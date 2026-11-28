@@ -37,6 +37,7 @@
 #include <bit>
 #include <cerrno>
 #include <cmath>
+#include <cstdio>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -382,6 +383,7 @@ configure_sw_params(snd_pcm_t* pcm, snd_pcm_uframes_t period_frames) {
     struct OwnedHint {
         std::string name;
         std::string ioid;
+        std::string desc;
     };
     std::vector<OwnedHint> owned;
     for (void** entry = hints.get(); *entry != nullptr; ++entry) {
@@ -390,22 +392,26 @@ configure_sw_params(snd_pcm_t* pcm, snd_pcm_uframes_t period_frames) {
             continue;
         }
         const MallocString ioid(snd_device_name_get_hint(*entry, "IOID"));
+        const MallocString desc(snd_device_name_get_hint(*entry, "DESC"));
         owned.push_back(OwnedHint{
             .name = name.get(),
             .ioid = ioid ? std::string(ioid.get()) : std::string{},
+            .desc = desc ? std::string(desc.get()) : std::string{},
         });
     }
 
     std::vector<DeviceHint> views;
     views.reserve(owned.size());
     for (const OwnedHint& entry : owned) {
-        views.push_back(DeviceHint{.name = entry.name, .ioid = entry.ioid});
+        views.push_back(DeviceHint{.name = entry.name, .ioid = entry.ioid, .desc = entry.desc});
     }
     return alsa_detail::filter_exclusive_hw_hints(views);
 }
 
 [[nodiscard]] std::vector<std::string> enumerate_hw_from_cards() {
     std::vector<std::string> devices;
+    std::vector<std::string> display_devices; // HDMI and DisplayPort go last
+
     snd_pcm_info_t* raw_info = nullptr;
     if (snd_pcm_info_malloc(&raw_info) < 0 || raw_info == nullptr) {
         return devices;
@@ -427,10 +433,15 @@ configure_sw_params(snd_pcm_t* pcm, snd_pcm_uframes_t period_frames) {
             snd_pcm_info_set_subdevice(info.get(), 0);
             snd_pcm_info_set_stream(info.get(), SND_PCM_STREAM_PLAYBACK);
             if (snd_ctl_pcm_info(ctl.get(), info.get()) >= 0) {
-                devices.push_back("hw:" + std::to_string(card) + "," + std::to_string(dev));
+                std::string name = "hw:" + std::to_string(card) + "," + std::to_string(dev);
+                const char* pcm_name = snd_pcm_info_get_name(info.get());
+                const bool display = pcm_name != nullptr && alsa_detail::is_display_audio(pcm_name);
+                (display ? display_devices : devices).push_back(std::move(name));
             }
         }
     }
+    devices.insert(devices.end(), std::make_move_iterator(display_devices.begin()),
+                   std::make_move_iterator(display_devices.end()));
     return devices;
 }
 
@@ -563,8 +574,9 @@ struct AlsaImpl final : linux_audio::Backend {
             }
 
             if (pcm_fd_count == 0) {
-                // Virtual plugins such as ALSA's "null" expose no poll
-                // descriptors and return immediately from writei. Render one
+                // Some virtual plugins expose no poll descriptors, and ALSA's
+                // "null" exposes one that never blocks (see
+                // open_single_alsa_device); both return at once from writei. Render one
                 // period, then pace via poll on wake_fd so stop()/Quit still
                 // wakes immediately.
                 render_and_write();
@@ -776,7 +788,13 @@ open_single_alsa_device(const AudioFormat& requested, AudioSink::RenderCallback&
     impl->pcm_buffer.assign(period_samples * alsa_detail::bytes_per_sample(impl->sample_format),
                             std::byte{0});
 
-    const int fd_count = snd_pcm_poll_descriptors_count(pcm.get());
+    // ALSA's "null" device hands out a poll descriptor that is always ready,
+    // so waiting on it never sleeps and the thread would spin until the
+    // real-time CPU cap kills it. Treat it like a device with no descriptors
+    // and pace it on a timer instead.
+    const int fd_count = snd_pcm_type(pcm.get()) == SND_PCM_TYPE_NULL
+                             ? 0
+                             : snd_pcm_poll_descriptors_count(pcm.get());
     impl->pcm_fd_count = std::max(0, fd_count);
     impl->poll_fds.resize(1U + static_cast<std::size_t>(impl->pcm_fd_count));
 
@@ -842,8 +860,13 @@ void convert_float_to_pcm(std::span<const float> input, SampleFormat format,
     }
 }
 
+bool is_display_audio(std::string_view desc) noexcept {
+    return desc.contains("HDMI") || desc.contains("DisplayPort");
+}
+
 std::vector<std::string> filter_exclusive_hw_hints(std::span<const DeviceHint> hints) {
     std::vector<std::string> result;
+    std::vector<std::string> display; // HDMI and DisplayPort go last
     for (const DeviceHint& hint : hints) {
         if (!hint.name.starts_with("hw:")) {
             continue;
@@ -851,10 +874,14 @@ std::vector<std::string> filter_exclusive_hw_hints(std::span<const DeviceHint> h
         if (!hint.ioid.empty() && hint.ioid != "Output") {
             continue;
         }
-        if (std::ranges::find(result, hint.name) == result.end()) {
-            result.emplace_back(hint.name);
+        if (std::ranges::find(result, hint.name) != result.end() ||
+            std::ranges::find(display, hint.name) != display.end()) {
+            continue;
         }
+        (is_display_audio(hint.desc) ? display : result).emplace_back(hint.name);
     }
+    result.insert(result.end(), std::make_move_iterator(display.begin()),
+                  std::make_move_iterator(display.end()));
     return result;
 }
 
@@ -894,7 +921,13 @@ open_alsa_backend(const AudioFormat& requested, AudioSink::RenderCallback render
     }
 
     if (const auto override_device = alsa_detail::resolve_exclusive_override(env_device)) {
-        return open_single_alsa_device(requested, render, OutputMode::Exclusive, *override_device);
+        auto opened =
+            open_single_alsa_device(requested, render, OutputMode::Exclusive, *override_device);
+        if (opened) {
+            std::fprintf(stderr, "audio: exclusive output on %s (from SCRATTER_ALSA_DEVICE)\n",
+                         override_device->c_str());
+        }
+        return opened;
     }
 
     const std::vector<std::string> candidates = enumerate_exclusive_hw_devices();
@@ -908,6 +941,12 @@ open_alsa_backend(const AudioFormat& requested, AudioSink::RenderCallback render
     for (const std::string& candidate : candidates) {
         auto opened = open_single_alsa_device(requested, render, OutputMode::Exclusive, candidate);
         if (opened) {
+            // Say which card we took, since the first free one may not be the
+            // one the person listens on.
+            std::fprintf(stderr,
+                         "audio: exclusive output on %s (first free sound card; `aplay -l` lists "
+                         "them, SCRATTER_ALSA_DEVICE=hw:CARD,DEV picks one)\n",
+                         candidate.c_str());
             return opened;
         }
         if (opened.error() == std::errc::device_or_resource_busy) {

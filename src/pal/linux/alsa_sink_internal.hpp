@@ -101,10 +101,17 @@ void convert_float_to_pcm(std::span<const float> input, SampleFormat format,
 struct DeviceHint {
     std::string_view name;
     std::string_view ioid; // "", "Output", or "Input"
+    std::string_view desc; // ALSA's description, such as "HDA Intel PCH, HDMI 0"
 };
+
+// True for a device ALSA describes as HDMI or DisplayPort: the sound output of
+// a screen, which is rarely where someone wants their music to go.
+[[nodiscard]] bool is_display_audio(std::string_view desc) noexcept;
 
 // Keeps playback-capable direct "hw:" devices from ALSA hints (skipping
 // capture-only "Input" entries and non-hw plugins), deduplicating in order.
+// HDMI and DisplayPort devices go after the others, because cards often list
+// them first.
 [[nodiscard]] std::vector<std::string> filter_exclusive_hw_hints(std::span<const DeviceHint> hints);
 
 // Resolves the ALSA device name for Shared mode from SCRATTER_ALSA_DEVICE

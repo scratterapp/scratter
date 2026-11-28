@@ -47,7 +47,26 @@ struct BusErrorGuard {
     void reset() noexcept { sd_bus_error_free(&raw); }
 };
 
+// Lowers RLIMIT_RTTIME to `limit` microseconds (or the hard limit, if that is
+// lower). A real-time thread that runs that long without sleeping gets
+// SIGXCPU and then SIGKILL, so a stuck audio loop can't freeze the machine.
+bool cap_rttime(rlim_t limit) noexcept {
+    rlimit current{};
+    if (::getrlimit(RLIMIT_RTTIME, &current) != 0) {
+        return false;
+    }
+    const rlim_t capped =
+        (current.rlim_max == RLIM_INFINITY) ? limit : std::min(limit, current.rlim_max);
+    const rlimit updated{.rlim_cur = capped, .rlim_max = capped};
+    return ::setrlimit(RLIMIT_RTTIME, &updated) == 0;
+}
+
 bool try_direct_sched_fifo() noexcept {
+    // Same safety cap rtkit insists on; without it the direct path would run
+    // real-time with no limit at all.
+    if (!cap_rttime(kDefaultRttimeUsec)) {
+        return false;
+    }
     const int min_prio = ::sched_get_priority_min(SCHED_FIFO);
     const int max_prio = ::sched_get_priority_max(SCHED_FIFO);
     if (min_prio < 0 || max_prio < min_prio) {
@@ -89,16 +108,8 @@ bool try_rtkit_realtime() noexcept {
 
     // rtkit requires both a finite RLIMIT_RTTIME (<= RTTimeUSecMax) and
     // SCHED_RESET_ON_FORK before it will grant SCHED_FIFO.
-    rlimit current{};
-    if (::getrlimit(RLIMIT_RTTIME, &current) != 0) {
-        return false;
-    }
     const auto allowed_max = static_cast<rlim_t>(max_rttime_usec);
-    const rlim_t target = std::min(kDefaultRttimeUsec, allowed_max);
-    const rlim_t capped =
-        (current.rlim_max == RLIM_INFINITY) ? target : std::min(target, current.rlim_max);
-    const rlimit updated{.rlim_cur = capped, .rlim_max = capped};
-    if (::setrlimit(RLIMIT_RTTIME, &updated) != 0) {
+    if (!cap_rttime(std::min(kDefaultRttimeUsec, allowed_max))) {
         return false;
     }
 

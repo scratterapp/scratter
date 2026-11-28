@@ -13,11 +13,12 @@
 //   --no-audio    don't open the sound card. Everything else works; the play
 //                 position just doesn't move. For CI machines with no audio.
 //   --exclusive   take the sound card for ourselves (WASAPI exclusive mode on
-//                 Windows, issue #13): no Windows mixer in between, and no
-//                 other app can play until the daemon quits. If it can't be
-//                 had, the daemon says why and shares the output instead.
-//                 Linux has no exclusive output yet (#7), so there it always
-//                 shares.
+//                 Windows, issue #13; a direct ALSA hw: device on Linux, #7):
+//                 no system mixer in between, and no other app can play until
+//                 the daemon quits. On Linux it takes the card named by
+//                 SCRATTER_ALSA_DEVICE, or else the first free one, and prints
+//                 which. If it can't be had, the daemon says why and shares
+//                 the output instead.
 //   --tone-length SECONDS
 //                 give the tone a length, so it can be seeked in and goes
 //                 round to 0 at the end like the films. The tests use it to
@@ -221,8 +222,8 @@ TelemetrySnapshot make_snapshot(const AudioPath& audio, const SpectrumAnalyzer& 
 
 // Opens the sound card. With --exclusive it asks for the device to itself
 // first, and if that can't be had (another app is playing, the device can't
-// do 48 kHz on its own, the platform has no exclusive mode yet) it says why
-// and shares it like everyone else.
+// do 48 kHz on its own, no sound card is free) it says why and shares it like
+// everyone else.
 //
 // The render callback reads `audio` through the pointer, which main() fills
 // in before the sink starts.

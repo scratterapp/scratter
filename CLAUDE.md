@@ -80,12 +80,12 @@ daemon went over budget (#89).
 
 What's real so far: everything in `src/common/`, every
 interface in `src/pal/interfaces/`, the Linux reactor, IPC
-socket, shared memory, PipeWire sink, keyring vault, MPRIS media controls and signal handling in
+socket, shared memory, PipeWire sink, ALSA sink (the fallback when PipeWire is missing, and exclusive with `scratterd --exclusive`), keyring vault, MPRIS media controls and signal handling in
 `src/pal/linux/`, their Windows counterparts in `src/pal/win32/` (IOCP reactor, named
 pipe, file mapping, WASAPI sink (shared, and exclusive with `scratterd --exclusive`), DPAPI vault, SMTC media controls, console Ctrl-C) plus the Windows CEF host
 (a CEF built with `third_party/cef-patches/widevine-cdm-dir.patch`, issue #8), and the
 drift controller and resampler in `src/daemon/audio_engine/`.
-Still stubs: Apple Music itself (#4), the ALSA sink and most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
+Still stubs: Apple Music itself (#4) and most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
 `SDL_Renderer`, so no platform code; issue #35), and its connection to the daemon is
 real: `am_client_core` (`src/client/daemon_link.hpp`, `ui_state.hpp`) connects on its own
 thread, sends commands, follows the state, reconnects, and reads the telemetry page. The
@@ -330,7 +330,8 @@ order and where each step stands:
 2. IPC frame, CRC32C and `ipc_channel.hpp`, then the Unix socket and named pipe
    transports. *(shared, then per platform, done)*
 3. Audio sinks playing a 440 Hz tone from the ring buffer: PipeWire and WASAPI.
-   *(per platform, done; the ALSA fallback is parked)*
+   *(per platform, done; ALSA too, as the fallback when PipeWire
+   isn't running and for `--exclusive` on Linux)*
 4. Headless CEF and `CefAudioHandler` in `src/daemon/cef_host/`. *(shared, plays
    Google's test films; Apple Music through MusicKit JS is #4)*
 5. `src/net/` (libcurl + simdjson) and the ImGui client in `src/client/`. *(shared;

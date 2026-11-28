@@ -37,6 +37,7 @@ using am::pal::alsa_detail::bytes_per_sample;
 using am::pal::alsa_detail::convert_float_to_pcm;
 using am::pal::alsa_detail::DeviceHint;
 using am::pal::alsa_detail::filter_exclusive_hw_hints;
+using am::pal::alsa_detail::is_display_audio;
 using am::pal::alsa_detail::is_valid_audio_format;
 using am::pal::alsa_detail::kFormatPreference;
 using am::pal::alsa_detail::open_alsa_for_test;
@@ -288,15 +289,15 @@ TEST_CASE("convert_float_to_pcm preserves multi-channel interleaved order", "[au
 TEST_CASE("ALSA device selection helpers filter exclusive hw: hints and resolve overrides",
           "[audio][alsa]") {
     const std::array<DeviceHint, 9> hints = {{
-        {.name = "null", .ioid = ""},
-        {.name = "default", .ioid = ""},
-        {.name = "plughw:CARD=PCH,DEV=0", .ioid = ""},
-        {.name = "front:CARD=PCH,DEV=0", .ioid = "Output"},
-        {.name = "hw:CARD=Mic,DEV=0", .ioid = "Input"},
-        {.name = "hw:CARD=PCH,DEV=0", .ioid = ""},
-        {.name = "hw:CARD=DAC,DEV=0", .ioid = "Output"},
-        {.name = "hw:CARD=PCH,DEV=0", .ioid = "Output"},
-        {.name = "hw:0,1", .ioid = ""},
+        {.name = "null", .ioid = "", .desc = ""},
+        {.name = "default", .ioid = "", .desc = ""},
+        {.name = "plughw:CARD=PCH,DEV=0", .ioid = "", .desc = ""},
+        {.name = "front:CARD=PCH,DEV=0", .ioid = "Output", .desc = ""},
+        {.name = "hw:CARD=Mic,DEV=0", .ioid = "Input", .desc = ""},
+        {.name = "hw:CARD=PCH,DEV=0", .ioid = "", .desc = ""},
+        {.name = "hw:CARD=DAC,DEV=0", .ioid = "Output", .desc = ""},
+        {.name = "hw:CARD=PCH,DEV=0", .ioid = "Output", .desc = ""},
+        {.name = "hw:0,1", .ioid = "", .desc = ""},
     }};
 
     const std::vector<std::string> selected = filter_exclusive_hw_hints(hints);
@@ -304,6 +305,21 @@ TEST_CASE("ALSA device selection helpers filter exclusive hw: hints and resolve 
     CHECK(selected[0] == "hw:CARD=PCH,DEV=0");
     CHECK(selected[1] == "hw:CARD=DAC,DEV=0");
     CHECK(selected[2] == "hw:0,1");
+
+    // HDMI and DisplayPort outputs go after the card's other outputs, even
+    // when ALSA lists them first.
+    const std::array<DeviceHint, 3> with_display = {{
+        {.name = "hw:CARD=PCH,DEV=3", .ioid = "Output", .desc = "HDA Intel PCH, HDMI 0"},
+        {.name = "hw:CARD=NVidia,DEV=7", .ioid = "", .desc = "HDA NVidia, DisplayPort 1"},
+        {.name = "hw:CARD=PCH,DEV=0", .ioid = "", .desc = "HDA Intel PCH, ALC1220 Analog"},
+    }};
+    const std::vector<std::string> ordered = filter_exclusive_hw_hints(with_display);
+    REQUIRE(ordered.size() == 3);
+    CHECK(ordered[0] == "hw:CARD=PCH,DEV=0");
+    CHECK(ordered[1] == "hw:CARD=PCH,DEV=3");
+    CHECK(ordered[2] == "hw:CARD=NVidia,DEV=7");
+    CHECK(is_display_audio("HDA Intel PCH, HDMI 0\nHDMI Audio Output"));
+    CHECK_FALSE(is_display_audio("USB Audio DAC"));
 
     CHECK(resolve_shared_device(nullptr) == "default");
     CHECK(resolve_shared_device("") == "default");
