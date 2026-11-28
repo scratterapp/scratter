@@ -860,6 +860,10 @@ void convert_float_to_pcm(std::span<const float> input, SampleFormat format,
     }
 }
 
+bool try_next_exclusive_candidate(std::error_code error) noexcept {
+    return error != std::errc::device_or_resource_busy;
+}
+
 bool is_display_audio(std::string_view desc) noexcept {
     return desc.contains("HDMI") || desc.contains("DisplayPort");
 }
@@ -936,30 +940,27 @@ open_alsa_backend(const AudioFormat& requested, AudioSink::RenderCallback render
     }
 
     std::error_code last_error = std::make_error_code(std::errc::not_supported);
-    bool saw_busy = false;
     bool saw_not_supported = false;
     for (const std::string& candidate : candidates) {
         auto opened = open_single_alsa_device(requested, render, OutputMode::Exclusive, candidate);
         if (opened) {
-            // Say which card we took, since the first free one may not be the
-            // one the person listens on.
+            // Say which card we took, since it may not be the one the person
+            // listens on.
             std::fprintf(stderr,
-                         "audio: exclusive output on %s (first free sound card; `aplay -l` lists "
+                         "audio: exclusive output on %s (first sound card; `aplay -l` lists "
                          "them, SCRATTER_ALSA_DEVICE=hw:CARD,DEV picks one)\n",
                          candidate.c_str());
             return opened;
         }
-        if (opened.error() == std::errc::device_or_resource_busy) {
-            saw_busy = true;
-        } else if (opened.error() == std::errc::not_supported) {
+        if (!alsa_detail::try_next_exclusive_candidate(opened.error())) {
+            return std::unexpected(opened.error());
+        }
+        if (opened.error() == std::errc::not_supported) {
             saw_not_supported = true;
         }
         last_error = opened.error();
     }
 
-    if (saw_busy) {
-        return std::unexpected(std::make_error_code(std::errc::device_or_resource_busy));
-    }
     if (saw_not_supported) {
         return std::unexpected(std::make_error_code(std::errc::not_supported));
     }

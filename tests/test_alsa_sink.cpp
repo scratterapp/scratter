@@ -44,6 +44,7 @@ using am::pal::alsa_detail::open_alsa_for_test;
 using am::pal::alsa_detail::resolve_exclusive_override;
 using am::pal::alsa_detail::resolve_shared_device;
 using am::pal::alsa_detail::SampleFormat;
+using am::pal::alsa_detail::try_next_exclusive_candidate;
 using namespace std::chrono_literals;
 
 static_assert(bytes_per_sample(SampleFormat::Float32) == 4);
@@ -320,6 +321,12 @@ TEST_CASE("ALSA device selection helpers filter exclusive hw: hints and resolve 
     CHECK(ordered[2] == "hw:CARD=NVidia,DEV=7");
     CHECK(is_display_audio("HDA Intel PCH, HDMI 0\nHDMI Audio Output"));
     CHECK_FALSE(is_display_audio("USB Audio DAC"));
+
+    // A busy card stops the search; a card that can't do the format doesn't.
+    CHECK_FALSE(
+        try_next_exclusive_candidate(std::make_error_code(std::errc::device_or_resource_busy)));
+    CHECK(try_next_exclusive_candidate(std::make_error_code(std::errc::not_supported)));
+    CHECK(try_next_exclusive_candidate(std::make_error_code(std::errc::no_such_device)));
 
     CHECK(resolve_shared_device(nullptr) == "default");
     CHECK(resolve_shared_device("") == "default");

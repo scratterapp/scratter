@@ -15,10 +15,10 @@
 //   --exclusive   take the sound card for ourselves (WASAPI exclusive mode on
 //                 Windows, issue #13; a direct ALSA hw: device on Linux, #7):
 //                 no system mixer in between, and no other app can play until
-//                 the daemon quits. On Linux it takes the card named by
-//                 SCRATTER_ALSA_DEVICE, or else the first free one, and prints
-//                 which. If it can't be had, the daemon says why and shares
-//                 the output instead.
+//                 the daemon quits. On Linux it takes the device named by
+//                 SCRATTER_ALSA_DEVICE, or else the first one (HDMI last),
+//                 and prints which. If it can't be had (PipeWire is using it,
+//                 say), the daemon says why and shares the output instead.
 //   --tone-length SECONDS
 //                 give the tone a length, so it can be seeked in and goes
 //                 round to 0 at the end like the films. The tests use it to

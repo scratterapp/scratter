@@ -114,6 +114,13 @@ struct DeviceHint {
 // them first.
 [[nodiscard]] std::vector<std::string> filter_exclusive_hw_hints(std::span<const DeviceHint> hints);
 
+// Whether --exclusive should go on to the next hw: device after `error` on
+// this one. Not after "busy": that is the card PipeWire or another app is
+// playing on, so it's almost always the one the person listens on, and the
+// next device is a different output (the same card's optical port, say) with
+// nothing plugged in. Giving up lets the daemon share that card instead.
+[[nodiscard]] bool try_next_exclusive_candidate(std::error_code error) noexcept;
+
 // Resolves the ALSA device name for Shared mode from SCRATTER_ALSA_DEVICE
 // (defaults to "default" when unset or empty).
 [[nodiscard]] std::string resolve_shared_device(const char* env_device);
