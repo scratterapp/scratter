@@ -126,41 +126,43 @@ TEST_CASE("a mono sink gets whole mono frames", "[audio][pipewire]") {
     }
 }
 
-TEST_CASE("with no PipeWire daemon to connect to, open fails", "[audio][pipewire]") {
-    // PIPEWIRE_REMOTE names the daemon's socket in $XDG_RUNTIME_DIR. Nothing
-    // listens on this one.
-    std::optional<std::string> old;
+TEST_CASE("with no PipeWire daemon and no ALSA device, open fails", "[audio][pipewire]") {
+    // PIPEWIRE_REMOTE names the daemon's socket in $XDG_RUNTIME_DIR, and
+    // SCRATTER_ALSA_DEVICE overrides the ALSA fallback. Neither exists here.
+    std::optional<std::string> old_pw;
     if (const char* remote = std::getenv("PIPEWIRE_REMOTE")) {
-        old = remote;
+        old_pw = remote;
+    }
+    std::optional<std::string> old_alsa;
+    if (const char* dev = std::getenv("SCRATTER_ALSA_DEVICE")) {
+        old_alsa = dev;
     }
     setenv("PIPEWIRE_REMOTE", "am-test-no-such-pipewire", 1);
+    setenv("SCRATTER_ALSA_DEVICE", "am-test-no-such-alsa", 1);
     auto sink =
         AudioSink::open({.sample_rate_hz = 48000, .channels = 2}, [](std::span<float>) noexcept {});
-    if (old) {
-        setenv("PIPEWIRE_REMOTE", old->c_str(), 1);
+    if (old_pw) {
+        setenv("PIPEWIRE_REMOTE", old_pw->c_str(), 1);
     } else {
         unsetenv("PIPEWIRE_REMOTE");
     }
-    // pw_stream_connect() finds no socket and says EHOSTDOWN, which has no
-    // std::errc name, so only check that it failed and said why.
+    if (old_alsa) {
+        setenv("SCRATTER_ALSA_DEVICE", old_alsa->c_str(), 1);
+    } else {
+        unsetenv("SCRATTER_ALSA_DEVICE");
+    }
     REQUIRE_FALSE(sink);
     CHECK(sink.error());
 }
 
-TEST_CASE("a shared sink says so, and exclusive mode is refused", "[audio][pipewire]") {
+TEST_CASE("a shared sink says so", "[audio][pipewire]") {
     Counters counters;
     if (auto sink = open_silent_sink(counters)) {
         CHECK(sink->mode() == am::pal::OutputMode::Shared);
     } else {
-        WARN("no PipeWire daemon, not testing the shared sink: " << sink.error().message());
+        WARN("no PipeWire daemon or ALSA output, not testing the shared sink: "
+             << sink.error().message());
     }
-
-    // PipeWire always mixes; exclusive output waits for the ALSA hw: sink (#7).
-    auto exclusive = AudioSink::open(
-        {.sample_rate_hz = 48000, .channels = 2}, [](std::span<float>) noexcept {},
-        am::pal::OutputMode::Exclusive);
-    REQUIRE_FALSE(exclusive);
-    CHECK(exclusive.error() == std::errc::not_supported);
 }
 
 TEST_CASE("a sink moved over another keeps playing", "[audio][pipewire]") {
