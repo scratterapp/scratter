@@ -14,7 +14,7 @@ and small source libraries through `FetchContent` (decided on the roadmap, #6).
 Needed now:
 
 ```sh
-sudo pacman -S --needed base-devel git cmake ninja clang pipewire libsecret systemd-libs curl
+sudo pacman -S --needed base-devel git cmake ninja clang pipewire alsa-lib libsecret systemd-libs curl
 sudo pacman -S --needed libx11 libxext libxrandr libxcursor libxi libxss libxtst libxkbcommon wayland wayland-protocols mesa libdecor
 ```
 
@@ -28,11 +28,12 @@ libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev
 libgl-dev libdecor-0-dev`.
 
 `pipewire` ships the headers and the `libpipewire-0.3` pkg-config file the audio sink
-builds against, `libsecret` does the same for the login-keyring vault, and
+builds against, `alsa-lib` provides the ALSA fallback and direct `hw:` exclusive sink,
+`libsecret` does the same for the login-keyring vault, and
 `systemd-libs` (already installed on any systemd Arch) for sd-bus, which the
-media keys use (`pkgconf` comes with `base-devel`). `curl` brings libcurl for the
+media keys and rtkit priority elevation use (`pkgconf` comes with `base-devel`). `curl` brings libcurl for the
 HTTP client in `src/net/`. On Ubuntu, which CI uses, the equivalent is
-`pkg-config libpipewire-0.3-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev`. The
+`pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev`. The
 vault tests also need a keyring daemon running (GNOME Keyring or KWallet, which
 your desktop normally starts); without one they skip. The media keys tests need a
 D-Bus session bus, which every desktop login has; without one they skip.
@@ -41,8 +42,7 @@ Later, by module:
 
 | Module | Packages |
 | --- | --- |
-| ALSA fallback sink | `alsa-lib` |
-| Real-time thread priority | `rtkit` |
+| Real-time thread priority (runtime daemon) | `rtkit` |
 | Tooling | `lldb` (debugger), `playerctl` (testing MPRIS) |
 
 SDL3, Dear ImGui and CEF aren't installed from pacman: CMake fetches SDL3 and

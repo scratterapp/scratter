@@ -463,8 +463,8 @@ Where both platforms can store the same members, there is a simpler form of the 
 |**Event Reactor**|`epoll_create1(EPOLL_CLOEXEC)` + `eventfd` (cross-thread wakeup) + `timerfd_create(CLOCK_MONOTONIC)`|`CreateIoCompletionPort` (IOCP) + `PostQueuedCompletionStatus` (cross-thread wakeup) + the timer deadline folded into the `GetQueuedCompletionStatusEx` timeout|
 |**Control IPC Transport**|`AF_UNIX` with `SOCK_SEQPACKET \| SOCK_NONBLOCK` in `$XDG_RUNTIME_DIR`|Named Pipes (`\\.\pipe\scratterd.<SID>`) with `PIPE_TYPE_MESSAGE \| FILE_FLAG_OVERLAPPED`|
 |**Shared Memory Telemetry**|`shm_open()` + `ftruncate()` + `mmap(PROT_READ, MAP_SHARED)`|`CreateFileMappingW(INVALID_HANDLE_VALUE, ...)` + `MapViewOfFile(FILE_MAP_READ)`|
-|**Primary Audio Sink**|`PipeWire` (`pw_stream` native graph node) with dynamic quantum negotiation; `ALSA` (`snd_pcm_open`) fallback, parked until after phase 3 (issue #7)|`WASAPI Shared Low-Latency` (`IAudioClient3::InitializeSharedAudioStream` at minimum periodicity, typically 2–10 ms)|
-|**Bit-Perfect Bypass Sink**|Direct hardware `ALSA` (`hw:X,Y`) bypassing user-space mixing, parked with the fallback (issue #7)|`WASAPI Exclusive Mode` (`AUDCLNT_SHAREMODE_EXCLUSIVE` + event-driven `AUDCLNT_STREAMFLAGS_EVENTCALLBACK`)|
+|**Primary Audio Sink**|`PipeWire` (`pw_stream` native graph node) with dynamic quantum negotiation; `ALSA` (`snd_pcm_open`) fallback on `"default"` / `SCRATTER_ALSA_DEVICE` (issue #7)|`WASAPI Shared Low-Latency` (`IAudioClient3::InitializeSharedAudioStream` at minimum periodicity, typically 2–10 ms)|
+|**Bit-Perfect Bypass Sink**|Direct hardware `ALSA` (`hw:X,Y`) with `SND_PCM_NO_AUTO_*` bypassing user-space mixing (issue #7)|`WASAPI Exclusive Mode` (`AUDCLNT_SHAREMODE_EXCLUSIVE` + event-driven `AUDCLNT_STREAMFLAGS_EVENTCALLBACK`)|
 |**Real-Time Thread Priority**|`org.freedesktop.RealtimeKit1` (`MakeThreadRealtime`) or `sched_setscheduler(SCHED_FIFO)`|Multimedia Class Scheduler Service (`AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_idx)`)|
 |**Physical RAM Pinning**|`mlock(ptr, len)` (faults pages in up front)|`VirtualLock(ptr, len)` (after adjusting `SetProcessWorkingSetSizeEx`)|
 |**Credential Vault**|`libsecret-1` (`org.freedesktop.secrets` over D-Bus)|DPAPI (`CryptProtectData`) + Windows Credential Manager (`wincred.h`)|
@@ -522,9 +522,10 @@ scratter/
 │   │   │   ├── epoll_reactor.cpp      # epoll + eventfd + timerfd
 │   │   │   ├── unix_seqpacket_ipc.cpp # AF_UNIX SOCK_SEQPACKET in $XDG_RUNTIME_DIR
 │   │   │   ├── posix_shm.cpp          # shm_open + ftruncate + mmap
-│   │   │   ├── pipewire_sink.cpp      # pw_stream primary sink
-│   │   │   ├── alsa_sink.cpp          # ALSA fallback and hw:X,Y bit-perfect bypass (parked until after phase 3)
-│   │   │   ├── rtkit_priority.cpp     # mlock (PipeWire gives its own thread RT priority)
+│   │   │   ├── pipewire_sink.cpp      # pw_stream primary sink + Linux PipeWire/ALSA dispatch
+│   │   │   ├── alsa_sink.cpp          # ALSA shared fallback and hw:X,Y exclusive bypass (#7)
+│   │   │   ├── alsa_sink_internal.hpp # Linux-internal AudioSink::Impl interface, rtkit hook, and testable ALSA helpers
+│   │   │   ├── rtkit_priority.cpp     # mlock and best-effort SCHED_FIFO / rtkit RT thread elevation
 │   │   │   ├── secret_vault.cpp       # libsecret (org.freedesktop.secrets), login keyring
 │   │   │   ├── signalfd_shutdown.cpp  # SIGINT/SIGTERM blocked and read through a signalfd
 │   │   │   ├── mpris_controls.cpp     # sd-bus MPRIS v2: org.mpris.MediaPlayer2.<name>, fd watched by the reactor
@@ -634,6 +635,7 @@ scratter/
     ├── data/catalog/                  # Hand-written Apple Music API responses (album, playlist, songs, search, 404); see its README
     ├── test_realtime.cpp              # lock_memory / unlock_memory
     ├── test_pipewire_sink.cpp         # Linux-only: PipeWire sink (passes with a warning if no daemon)
+    ├── test_alsa_sink.cpp             # Linux-only: ALSA PCM conversion, device selection, and null-PCM lifecycle/fallback tests
     ├── test_wasapi_sink.cpp           # Windows-only: WASAPI sink (passes with a warning if no output device)
     ├── test_audio_path.cpp            # The daemon's render callback: play, pause, stop, fades, volume, underruns, CEF's planar input, the spectrum's tap
     ├── test_spectrum.cpp              # The FFT, and the spectrum's bands: a sine peaks in its band, silence is the floor, bars fall slowly
