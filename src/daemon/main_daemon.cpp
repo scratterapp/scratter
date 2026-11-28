@@ -17,8 +17,10 @@
 //                 no system mixer in between, and no other app can play until
 //                 the daemon quits. On Linux it takes the device named by
 //                 SCRATTER_ALSA_DEVICE, or else the first one (HDMI last),
-//                 and prints which. If it can't be had (PipeWire is using it,
-//                 say), the daemon says why and shares the output instead.
+//                 and prints which. PipeWire is asked to hand the card over
+//                 and takes it back when the daemon quits. If it can't be had
+//                 (another program is using it), the daemon says why and
+//                 shares the output instead.
 //   --tone-length SECONDS
 //                 give the tone a length, so it can be seeked in and goes
 //                 round to 0 at the end like the films. The tests use it to

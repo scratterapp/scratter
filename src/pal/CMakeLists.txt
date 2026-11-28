@@ -4,6 +4,7 @@ if(LINUX)
     list(APPEND AM_PAL_SOURCES
         linux/alsa_sink.cpp
         linux/browser_files.cpp
+        linux/device_reservation.cpp
         linux/epoll_reactor.cpp
         linux/pipewire_sink.cpp
         linux/rtkit_priority.cpp

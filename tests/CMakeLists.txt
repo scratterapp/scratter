@@ -55,12 +55,13 @@ set(AM_TESTS
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
 # test_unix_seqpacket_ipc are Linux-only, and so is test_mpris_controls, which
 # talks D-Bus to the MPRIS code. test_browser_files checks Linux paths and file
-# modes, test_secret_vault plays a broken keyring on a private D-Bus bus, and
+# modes, test_secret_vault plays a broken keyring on a private D-Bus bus,
+# test_device_reservation plays WirePlumber holding a sound card on one, and
 # test_signalfd_shutdown sends itself SIGINT and SIGTERM. test_posix_shm covers
 # the ways /dev/shm can refuse a mapping, and test_launch_ui what test_daemon's
 # MPRIS Raise doesn't reach in launch_ui().
 if(LINUX)
-    list(APPEND AM_TESTS test_epoll_reactor test_pipewire_sink test_alsa_sink
+    list(APPEND AM_TESTS test_epoll_reactor test_pipewire_sink test_alsa_sink test_device_reservation
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui)
 endif()
@@ -89,6 +90,8 @@ endforeach()
 if(LINUX)
     # Plays the desktop's side of D-Bus with sd-bus directly.
     target_link_libraries(test_mpris_controls PRIVATE PkgConfig::LIBSYSTEMD)
+    # Plays a sound card's owner (WirePlumber) over D-Bus with sd-bus.
+    target_link_libraries(test_device_reservation PRIVATE PkgConfig::LIBSYSTEMD)
     # Plays a broken keyring with sd-bus, and resets libsecret between tests.
     target_link_libraries(test_secret_vault PRIVATE PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
 endif()

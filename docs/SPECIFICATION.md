@@ -525,6 +525,7 @@ scratter/
 │   │   │   ├── pipewire_sink.cpp      # pw_stream primary sink + Linux PipeWire/ALSA dispatch
 │   │   │   ├── alsa_sink.cpp          # ALSA shared fallback and hw:X,Y exclusive bypass (#7)
 │   │   │   ├── alsa_sink_internal.hpp # Linux-internal AudioSink::Impl interface, rtkit hook, and testable ALSA helpers
+│   │   │   ├── device_reservation.hpp/.cpp # borrows a card from PipeWire for --exclusive (org.freedesktop.ReserveDevice1)
 │   │   │   ├── rtkit_priority.cpp     # mlock and best-effort SCHED_FIFO / rtkit RT thread elevation
 │   │   │   ├── secret_vault.cpp       # libsecret (org.freedesktop.secrets), login keyring
 │   │   │   ├── signalfd_shutdown.cpp  # SIGINT/SIGTERM blocked and read through a signalfd
@@ -636,6 +637,7 @@ scratter/
     ├── test_realtime.cpp              # lock_memory / unlock_memory
     ├── test_pipewire_sink.cpp         # Linux-only: PipeWire sink (passes with a warning if no daemon)
     ├── test_alsa_sink.cpp             # Linux-only: ALSA PCM conversion, device selection, and null-PCM lifecycle/fallback tests
+    ├── test_device_reservation.cpp    # Linux-only: card reservation against a fake owner on a private D-Bus bus
     ├── test_wasapi_sink.cpp           # Windows-only: WASAPI sink (passes with a warning if no output device)
     ├── test_audio_path.cpp            # The daemon's render callback: play, pause, stop, fades, volume, underruns, CEF's planar input, the spectrum's tap
     ├── test_spectrum.cpp              # The FFT, and the spectrum's bands: a sine peaks in its band, silence is the floor, bars fall slowly

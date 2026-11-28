@@ -25,6 +25,7 @@
 
 #include "audio_sink.hpp"
 #include "pal/linux/alsa_sink_internal.hpp"
+#include "pal/linux/device_reservation.hpp"
 
 #include <alsa/asoundlib.h>
 #include <poll.h>
@@ -35,6 +36,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -68,6 +70,9 @@ constexpr int kSuspendPollMs = 20;
 constexpr snd_pcm_uframes_t kMinPeriodFrames = 64;
 constexpr snd_pcm_uframes_t kMaxPeriodFrames = 4096;
 constexpr snd_pcm_uframes_t kPeriodsPerBuffer = 4;
+// After PipeWire hands over a reserved card: up to 10 x 50 ms for it to close.
+constexpr int kReservedBusyRetries = 10;
+constexpr std::chrono::milliseconds kReservedBusyWait{50};
 
 // --- RAII wrappers for ALSA and POSIX handles ---
 
@@ -489,6 +494,9 @@ struct AlsaImpl final : linux_audio::Backend {
     int null_period_ms = 10;
 
     AudioSink::RenderCallback render;
+    // Declared before pcm so it's dropped after the card is closed: PipeWire
+    // reopens the card as soon as the reservation goes.
+    std::optional<linux_audio::DeviceReservation> reservation;
     PcmHandle pcm;
 
     // Pre-allocated at open() time; never resized on the audio thread.
@@ -748,10 +756,26 @@ open_single_alsa_device(const AudioFormat& requested, AudioSink::RenderCallback&
     const std::string device_name(device);
     const int open_flags = mode == OutputMode::Exclusive ? kExclusiveOpenFlags : kSharedOpenFlags;
 
+    // In exclusive mode, borrow the card from PipeWire first, so it closes
+    // the card now and reopens it once we're done (device_reservation.hpp).
+    std::optional<linux_audio::DeviceReservation> reservation;
+    if (mode == OutputMode::Exclusive) {
+        if (const auto card_id = linux_audio::hw_card_id(device)) {
+            if (const int card = snd_card_get_index(card_id->c_str()); card >= 0) {
+                reservation = linux_audio::DeviceReservation::acquire(card);
+            }
+        }
+    }
+
     snd_pcm_t* raw_pcm = nullptr;
-    if (const int err =
-            snd_pcm_open(&raw_pcm, device_name.c_str(), SND_PCM_STREAM_PLAYBACK, open_flags);
-        err < 0 || raw_pcm == nullptr) {
+    int err = snd_pcm_open(&raw_pcm, device_name.c_str(), SND_PCM_STREAM_PLAYBACK, open_flags);
+    // PipeWire may still be closing the card when it hands us the
+    // reservation, so give it a moment before calling the card busy.
+    for (int tries = 0; reservation && err == -EBUSY && tries < kReservedBusyRetries; ++tries) {
+        std::this_thread::sleep_for(kReservedBusyWait);
+        err = snd_pcm_open(&raw_pcm, device_name.c_str(), SND_PCM_STREAM_PLAYBACK, open_flags);
+    }
+    if (err < 0 || raw_pcm == nullptr) {
         return std::unexpected(error_from_alsa(err < 0 ? err : -EIO));
     }
     PcmHandle pcm(raw_pcm);
@@ -801,6 +825,7 @@ open_single_alsa_device(const AudioFormat& requested, AudioSink::RenderCallback&
     impl->wake_fd = std::move(*wake_fd);
     impl->done_fd = std::move(*done_fd);
     impl->pcm = std::move(pcm);
+    impl->reservation = std::move(reservation);
     impl->render = std::move(render);
 
     impl->thread = std::thread(&AlsaImpl::thread_main, impl.get());
