@@ -69,6 +69,10 @@ if(LINUX)
     pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
     target_link_libraries(am_pal PRIVATE PkgConfig::PIPEWIRE)
 
+    # ALSA fallback and direct hw: exclusive sink (Arch: alsa-lib, Ubuntu: libasound2-dev).
+    pkg_check_modules(ALSA REQUIRED IMPORTED_TARGET alsa)
+    target_link_libraries(am_pal PRIVATE PkgConfig::ALSA)
+
     # libsecret talks to the desktop keyring for the credential vault
     # (Arch: libsecret, Ubuntu: libsecret-1-dev). GLOBAL so the vault's
     # failure tests can link it too.
