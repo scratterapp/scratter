@@ -28,6 +28,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -276,11 +277,16 @@ std::expected<AudioSink, std::error_code> AudioSink::open(const AudioFormat& req
 
     // Shared mode: prefer PipeWire; if no PipeWire daemon is reachable, fall
     // back to ALSA ("default" or SCRATTER_ALSA_DEVICE).
-    if (auto pipewire = open_pipewire_backend(requested, render)) {
+    auto pipewire = open_pipewire_backend(requested, render);
+    if (pipewire) {
         auto impl = std::make_unique<Impl>();
         impl->backend = std::move(*pipewire);
         return AudioSink(std::move(impl));
     }
+    // Say why PipeWire didn't work, since only ALSA's error comes back if the
+    // fallback fails too.
+    std::fprintf(stderr, "audio: PipeWire unavailable (%s), trying ALSA\n",
+                 pipewire.error().message().c_str());
     auto alsa = linux_audio::open_alsa_backend(requested, std::move(render), OutputMode::Shared);
     if (!alsa) {
         return std::unexpected(alsa.error());
