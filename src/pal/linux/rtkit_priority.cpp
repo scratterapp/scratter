@@ -50,6 +50,7 @@ struct BusErrorGuard {
 // Lowers RLIMIT_RTTIME to `limit` microseconds (or the hard limit, if that is
 // lower). A real-time thread that runs that long without sleeping gets
 // SIGXCPU and then SIGKILL, so a stuck audio loop can't freeze the machine.
+// rtkit refuses unless the hard limit is at most its RTTimeUSecMax.
 bool cap_rttime(rlim_t limit) noexcept {
     rlimit current{};
     if (::getrlimit(RLIMIT_RTTIME, &current) != 0) {
@@ -61,12 +62,24 @@ bool cap_rttime(rlim_t limit) noexcept {
     return ::setrlimit(RLIMIT_RTTIME, &updated) == 0;
 }
 
-bool try_direct_sched_fifo() noexcept {
-    // Same safety cap rtkit insists on; without it the direct path would run
-    // real-time with no limit at all.
-    if (!cap_rttime(kDefaultRttimeUsec)) {
-        return false;
+// The direct path's cap: only the soft limit, so the hard limit stays where it
+// was (lowering it can't be undone) and crossing the soft one sends SIGXCPU
+// rather than an outright SIGKILL.
+void cap_rttime_soft(rlim_t limit) noexcept {
+    rlimit current{};
+    if (::getrlimit(RLIMIT_RTTIME, &current) != 0) {
+        return;
     }
+    const rlim_t soft =
+        (current.rlim_max == RLIM_INFINITY) ? limit : std::min(limit, current.rlim_max);
+    if (current.rlim_cur != RLIM_INFINITY && current.rlim_cur <= soft) {
+        return; // already capped at least this tightly
+    }
+    const rlimit updated{.rlim_cur = soft, .rlim_max = current.rlim_max};
+    (void)::setrlimit(RLIMIT_RTTIME, &updated);
+}
+
+bool try_direct_sched_fifo() noexcept {
     const int min_prio = ::sched_get_priority_min(SCHED_FIFO);
     const int max_prio = ::sched_get_priority_max(SCHED_FIFO);
     if (min_prio < 0 || max_prio < min_prio) {
@@ -74,7 +87,13 @@ bool try_direct_sched_fifo() noexcept {
     }
     sched_param param{};
     param.sched_priority = std::clamp(kTargetRtPriority, min_prio, max_prio);
-    return ::pthread_setschedparam(::pthread_self(), SCHED_FIFO, &param) == 0;
+    if (::pthread_setschedparam(::pthread_self(), SCHED_FIFO, &param) != 0) {
+        return false;
+    }
+    // Same 200 ms safety cap rtkit insists on, set only now that we know we
+    // run real-time, so a failed attempt leaves the limits alone.
+    cap_rttime_soft(kDefaultRttimeUsec);
+    return true;
 }
 
 bool try_rtkit_realtime() noexcept {
