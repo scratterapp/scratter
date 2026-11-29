@@ -315,6 +315,24 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         auto nak = client.wait_for_result(Opcode::CommandNak, seq);
         REQUIRE(nak.has_value());
         CHECK(nak->status == CommandStatus::NotSupported);
+
+        // An Apple Music song, until the player page is in (#4). Nothing
+        // changes: the tone is still what plays.
+        seq = client.send(Opcode::LoadTrackReq, LoadTrackBody{.catalog_id = 1440833098,
+                                                              .source = TrackSource::Catalog,
+                                                              .reserved = {}});
+        nak = client.wait_for_result(Opcode::CommandNak, seq);
+        REQUIRE(nak.has_value());
+        CHECK(nak->request_opcode == Opcode::LoadTrackReq);
+        CHECK(nak->status == CommandStatus::NotSupported);
+
+        // A song without a catalog id isn't a song at all.
+        seq = client.send(
+            Opcode::LoadTrackReq,
+            LoadTrackBody{.catalog_id = 0, .source = TrackSource::Catalog, .reserved = {}});
+        nak = client.wait_for_result(Opcode::CommandNak, seq);
+        REQUIRE(nak.has_value());
+        CHECK(nak->status == CommandStatus::BadRequest);
     }
 
     SECTION("a seek on the tone is refused: it has no length") {

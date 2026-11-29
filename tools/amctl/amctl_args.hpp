@@ -76,6 +76,8 @@ inline constexpr std::string_view kUsage =
         return "clear-film";
     case TrackSource::WidevineFilm:
         return "widevine-film";
+    case TrackSource::Catalog:
+        return "song";
     }
     return "unknown";
 }

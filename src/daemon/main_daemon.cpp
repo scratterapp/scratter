@@ -198,6 +198,8 @@ const char* title_of(TrackSource source) {
         return "Unencrypted test film (Tears of Steel)";
     case TrackSource::WidevineFilm:
         return "Widevine test film (Tears of Steel)";
+    case TrackSource::Catalog:
+        return "Apple Music song";
     }
     return "";
 }
@@ -432,6 +434,9 @@ int main(int argc, char** argv) {
     };
     std::optional<Seek> seeking;
     auto load_track = [&](TrackSource to) {
+        if (to == TrackSource::Catalog) {
+            return am::common::CommandStatus::NotSupported; // the player page comes with #4
+        }
         if (is_film(to) && !am::daemon::CefHost::built_in()) {
             return am::common::CommandStatus::NotSupported;
         }
