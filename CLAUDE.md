@@ -98,7 +98,7 @@ responses (songs, albums, playlists, search) into plain structs in the arena
 hand-written samples in `tests/data/catalog/`, since there's no Apple key yet, and
 nothing calls it until the library views. Catch2, SDL3, Dear ImGui and simdjson (via `FetchContent`, pinned by commit), libcurl
 (`pkg-config` on Linux, `FetchContent` pinned to a release with Schannel on Windows) and,
-on Linux, PipeWire, libsecret and libsystemd's sd-bus (system packages via `pkg-config`), plus FreeType
+on Linux, PipeWire, ALSA (alsa-lib), libsecret and libsystemd's sd-bus (system packages via `pkg-config`), plus FreeType
 for am-ui's text when `pkg-config` finds it, are the only
 third-party dependencies wired into CMake so far. SDL3 needs the X11 and Wayland
 development files to build its Linux video drivers (`docs/SETUP.md`).
@@ -151,7 +151,10 @@ on the Windows side, and the Windows issues in order.
 - **Our audio callback code must not allocate, lock, or make syscalls** after stream
   setup (spec section 6, phase 2 gate). The rule is about the code we write that
   runs in the callback. PipeWire's own thread still makes syscalls every cycle to
-  sleep and wake, and that's outside our control.
+  sleep and wake, and that's outside our control. The ALSA sink's playback loop
+  (`src/pal/linux/alsa_sink.cpp`) is the equivalent of PipeWire's thread: it has to
+  `poll` and `snd_pcm_writei` every period, but the render callback it calls stays
+  free of syscalls like any other.
 - **Keep it a player.** No recording, saving or exporting decrypted audio, no DRM
   bypass, and never ship the Widevine CDM. The spec's Non-goals section has the list.
 - **Never commit** credentials, tokens, CEF binaries, or Widevine blobs. `.gitignore`
