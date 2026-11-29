@@ -131,6 +131,18 @@ std::expected<void, std::error_code> CredentialVault::store(std::string_view nam
     if (!stored) {
         return std::unexpected(take_error(error));
     }
+
+    // libsecret 0.21.4 returns TRUE with no error even when the user dismisses
+    // the unlock or create-keyring prompt and nothing was saved (#111). Read
+    // the secret back to confirm the new value actually landed; a missing
+    // secret or a stale previous value both mean the store was refused.
+    const auto saved = load(name);
+    if (!saved) {
+        return std::unexpected(saved.error());
+    }
+    if (!*saved || **saved != secret) {
+        return std::unexpected(make_error(std::errc::permission_denied));
+    }
     return {};
 }
 
