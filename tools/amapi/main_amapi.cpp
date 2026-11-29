@@ -29,6 +29,8 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
+#include <iostream>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -100,24 +102,32 @@ void print_expiry(const DeveloperToken& token) {
     }
 }
 
-std::optional<std::string> read_file(std::string_view path) {
-    const std::string path_z(path);
-    std::FILE* file = path == "-" ? stdin : std::fopen(path_z.c_str(), "rb");
-    if (file == nullptr) {
-        std::fprintf(stderr, "amapi: can't open %s\n", path_z.c_str());
-        return std::nullopt;
-    }
+// Reads up to kMaxTokenFileBytes from `in`, or nullopt (and says why) if
+// there's more.
+std::optional<std::string> read_all(std::istream& in, std::string_view path) {
     std::string text(kMaxTokenFileBytes + 1, '\0');
-    const std::size_t got = std::fread(text.data(), 1, text.size(), file);
-    if (file != stdin) {
-        std::fclose(file);
-    }
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    const auto got = static_cast<std::size_t>(in.gcount());
     if (got > kMaxTokenFileBytes) {
-        std::fprintf(stderr, "amapi: %s is too big to be a developer token\n", path_z.c_str());
+        std::fprintf(stderr, "amapi: %.*s is too big to be a developer token\n",
+                     static_cast<int>(path.size()), path.data());
         return std::nullopt;
     }
     text.resize(got);
     return text;
+}
+
+std::optional<std::string> read_file(std::string_view path) {
+    if (path == "-") {
+        return read_all(std::cin, "stdin");
+    }
+    std::ifstream file{std::string(path), std::ios::binary};
+    if (!file) {
+        std::fprintf(stderr, "amapi: can't open %.*s\n", static_cast<int>(path.size()),
+                     path.data());
+        return std::nullopt;
+    }
+    return read_all(file, path);
 }
 
 std::optional<CredentialVault> open_vault() {
