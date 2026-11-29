@@ -50,6 +50,8 @@ set(AM_TESTS
     test_http_client
     test_track_metadata
     test_catalog_parser
+    test_developer_token
+    test_music_api
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
@@ -104,6 +106,21 @@ endif()
 target_link_libraries(test_catalog_parser PRIVATE am_net)
 target_compile_definitions(test_catalog_parser PRIVATE
     AM_CATALOG_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/catalog")
+
+# The developer token and the API requests, which are am_net's too.
+target_link_libraries(test_developer_token PRIVATE am_net)
+target_link_libraries(test_music_api PRIVATE am_net)
+
+# amapi run as a process (Linux only for now: it uses posix_spawn, like
+# test_daemon). It never gets as far as the keyring.
+if(LINUX)
+    add_executable(test_amapi test_amapi.cpp)
+    target_link_libraries(test_amapi PRIVATE Catch2::Catch2WithMain)
+    target_compile_definitions(test_amapi PRIVATE AM_AMAPI_PATH="$<TARGET_FILE:amapi>")
+    add_dependencies(test_amapi amapi)
+    am_enable_warnings(test_amapi)
+    catch_discover_tests(test_amapi DISCOVERY_MODE PRE_TEST)
+endif()
 
 # amctl's argument parser lives with amctl, in tools/.
 target_include_directories(test_amctl_args PRIVATE "${PROJECT_SOURCE_DIR}/tools")

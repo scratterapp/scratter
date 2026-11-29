@@ -95,8 +95,11 @@ client for the Apple Music API (#104): libcurl on a thread of its own, tested ag
 local server. `src/net/catalog_parser.hpp` (#105) turns Apple Music catalog
 responses (songs, albums, playlists, search) into plain structs in the arena
 (`src/common/arena_allocator.hpp`) with simdjson; it's tested and fuzzed against
-hand-written samples in `tests/data/catalog/`, since there's no Apple key yet, and
-nothing calls it until the library views. Catch2, SDL3, Dear ImGui and simdjson (via `FetchContent`, pinned by commit), libcurl
+hand-written samples in `tests/data/catalog/`. The developer token that every Apple Music API call needs is
+read and checked by `src/net/developer_token.hpp` (a signed JWT; the MusicKit key itself never
+enters our programs), and `amapi` (`tools/amapi/`) saves it in the keyring and runs a real
+catalog search with it (`src/net/music_api.hpp`, then the catalog parser), the first caller
+before the library views; see `docs/SETUP.md`. Catch2, SDL3, Dear ImGui and simdjson (via `FetchContent`, pinned by commit), libcurl
 (`pkg-config` on Linux, `FetchContent` pinned to a release with Schannel on Windows) and,
 on Linux, PipeWire, libsecret and libsystemd's sd-bus (system packages via `pkg-config`), plus FreeType
 for am-ui's text when `pkg-config` finds it, are the only
@@ -361,6 +364,8 @@ These aren't settled. Raise them with robbie and kero rather than picking one si
 - How far to take clang-tidy and coverage. clang-tidy starts with a short list of
   checks, and Windows and CEF code isn't checked yet. Coverage is measured but has no
   minimum, and code that only runs on Windows or with CEF isn't measured.
-- Where the daemon's Apple Music developer token comes from: a token signed with
-  your own Apple Developer account (ties users' activity to it, and the key must stay
-  private), or the token Apple's web player uses (a clearer terms problem).
+- Where the daemon's Apple Music developer token comes from. Settled 2026-11-29: robbie and
+  kero share one Apple Developer membership and one MusicKit key, which stays private with them;
+  tokens are signed from it off-machine and saved with `amapi token import` (`docs/SETUP.md`),
+  never the web player's token. Still open: how users get a token once Scratter ships, since the
+  key can't go out with it.

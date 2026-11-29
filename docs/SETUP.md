@@ -88,6 +88,32 @@ clang 18, which can't compile `std::expected`, so add
 there (CI does). Set the C compiler too whenever you pick a C++ one: SDL3 is C, and
 under a sanitizer its code and ours must come from the same compiler.
 
+## The Apple Music developer token
+
+Anything that talks to the Apple Music API needs a developer token: a long
+line of text starting with `eyJ`, signed from the project's MusicKit key and
+good for up to six months. Whoever holds the key signs one and passes it on
+privately. The key (the `.p8` file) never goes into Scratter, the keyring or
+the repo, and nor does the token (`.gitignore` skips `*.token` and `*.p8`).
+
+Save it in your keyring once. `-` reads it from stdin, so it never sits on
+the command line or in your shell history. Copy it from your password
+manager and pipe the clipboard in with `wl-paste` (`wl-clipboard` on Arch;
+`xclip -o -selection clipboard` on X11), or run `amapi token import -`, paste
+it, press Enter, then Ctrl-D.
+
+```sh
+wl-paste | build/linux-debug/amapi token import -
+build/linux-debug/amapi token status
+build/linux-debug/amapi search daft punk
+```
+
+`amapi token import <file>` works too, if you have it in a file. `status`
+says when it runs out and starts warning two weeks before; `search` warns
+too. When it does, sign a new one and import it again; `amapi token remove`
+deletes it. The token lives under the `developer-token` name of our
+`CredentialVault` (Seahorse shows it as "scratter developer-token").
+
 ## Windows 10/11
 
 The spec targets Windows 10 build 19041 or later, x86_64.
