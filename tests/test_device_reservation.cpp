@@ -14,7 +14,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <expected>
 #include <optional>
+#include <system_error>
 #include <string>
 #include <thread>
 
@@ -127,7 +129,8 @@ TEST_CASE("a free card is reserved until the reservation goes", "[audio][reserva
     const am::test::PrivateBus bus("reserve-free");
     REQUIRE(bus.running());
     {
-        const std::optional<DeviceReservation> reservation = DeviceReservation::acquire(3);
+        const std::expected<DeviceReservation, std::error_code> reservation =
+            DeviceReservation::acquire(3);
         REQUIRE(reservation.has_value());
         CHECK(name_has_owner(reservation_name(3)));
     }
@@ -140,7 +143,8 @@ TEST_CASE("a card's owner is asked to let go, and gets it back afterwards",
     REQUIRE(bus.running());
     const FakeOwner owner(0, /*agree=*/true);
     {
-        const std::optional<DeviceReservation> reservation = DeviceReservation::acquire(0);
+        const std::expected<DeviceReservation, std::error_code> reservation =
+            DeviceReservation::acquire(0);
         REQUIRE(reservation.has_value());
         CHECK(owner.asked() == 1);
     }
@@ -155,7 +159,8 @@ TEST_CASE("while we hold a card, we answer RequestRelease at once with no",
     // answer it missed our quitting and never reopened the card.
     const am::test::PrivateBus bus("reserve-answer");
     REQUIRE(bus.running());
-    const std::optional<DeviceReservation> reservation = DeviceReservation::acquire(2);
+    const std::expected<DeviceReservation, std::error_code> reservation =
+        DeviceReservation::acquire(2);
     REQUIRE(reservation.has_value());
 
     const Bus asker = open_bus();
@@ -183,16 +188,20 @@ TEST_CASE("while we hold a card, we answer RequestRelease at once with no",
     free(app); // NOLINT(cppcoreguidelines-no-malloc) -- sd-bus allocates it with malloc.
 }
 
-TEST_CASE("an owner that says no keeps the card", "[audio][reservation]") {
+TEST_CASE("an owner that says no keeps the card, and we report it busy", "[audio][reservation]") {
     const am::test::PrivateBus bus("reserve-refuse");
     REQUIRE(bus.running());
     const FakeOwner owner(1, /*agree=*/false);
-    CHECK_FALSE(DeviceReservation::acquire(1).has_value());
+    const auto refused = DeviceReservation::acquire(1);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == std::errc::device_or_resource_busy);
     CHECK(owner.asked() == 1);
     CHECK(name_has_owner(reservation_name(1)));
 }
 
-TEST_CASE("without a session bus there's no reservation, and no error", "[audio][reservation]") {
+TEST_CASE("without a session bus there's nothing to reserve", "[audio][reservation]") {
     const am::test::ScopedEnv no_bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus");
-    CHECK_FALSE(DeviceReservation::acquire(0).has_value());
+    const auto unreserved = DeviceReservation::acquire(0);
+    REQUIRE_FALSE(unreserved.has_value());
+    CHECK(unreserved.error() == std::errc::not_connected);
 }

@@ -525,17 +525,13 @@ TEST_CASE("moving an ALSA sink over another stops the replaced one cleanly", "[a
     CHECK(second_counters.calls.load() >= 2);
 }
 
-TEST_CASE("exclusive mode refuses an impossible sample rate without falling back",
+TEST_CASE("exclusive mode fails on a device it can't open instead of falling back",
           "[audio][alsa]") {
-    const ScopedEnv alsa_env("SCRATTER_ALSA_DEVICE", nullptr);
-    auto sink = AudioSink::open(
-        {.sample_rate_hz = 1, .channels = 2}, [](std::span<float>) noexcept {},
-        OutputMode::Exclusive);
-    REQUIRE_FALSE(sink);
-    CHECK(sink.error());
-
     // Even if a PipeWire daemon is running, an invalid exclusive device fails
-    // instead of silently falling back to Shared mode.
+    // instead of silently falling back to Shared mode. (Exclusive tests always
+    // name a device: with none, they'd list the machine's real cards and ask
+    // PipeWire to hand each one over, cutting off whatever the developer is
+    // listening to while the tests run.)
     const ScopedEnv bad_alsa("SCRATTER_ALSA_DEVICE", "am-test-no-such-exclusive-device");
     auto bad = AudioSink::open(
         {.sample_rate_hz = 48000, .channels = 2}, [](std::span<float>) noexcept {},

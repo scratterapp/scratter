@@ -131,10 +131,13 @@ DeviceReservation::DeviceReservation(DeviceReservation&&) noexcept = default;
 DeviceReservation& DeviceReservation::operator=(DeviceReservation&&) noexcept = default;
 DeviceReservation::~DeviceReservation() = default;
 
-std::optional<DeviceReservation> DeviceReservation::acquire(int card) {
+std::expected<DeviceReservation, std::error_code> DeviceReservation::acquire(int card) {
+    const auto busy = std::make_error_code(std::errc::device_or_resource_busy);
+    const auto no_bus = std::make_error_code(std::errc::not_connected);
+
     sd_bus* raw_bus = nullptr;
     if (sd_bus_open_user(&raw_bus) < 0 || raw_bus == nullptr) {
-        return std::nullopt;
+        return std::unexpected(no_bus);
     }
     std::unique_ptr<sd_bus, BusCloser> bus(raw_bus);
     (void)sd_bus_set_method_call_timeout(bus.get(), kReleaseTimeoutUsec);
@@ -142,10 +145,11 @@ std::optional<DeviceReservation> DeviceReservation::acquire(int card) {
     const std::string name = reservation_name(card);
     const std::string path = "/org/freedesktop/ReserveDevice1/Audio" + std::to_string(card);
     // The object goes up before the name, so whoever sees us own the name can
-    // ask us about it straight away.
+    // ask us about it straight away. Failing here means we can't take part in
+    // the protocol at all, so we can't safely touch a card someone may hold.
     if (sd_bus_add_object_vtable(bus.get(), nullptr, path.c_str(), kInterface, kVtable, nullptr) <
         0) {
-        return std::nullopt;
+        return std::unexpected(busy);
     }
 
     // ALLOW_REPLACEMENT, as the protocol asks of every owner, so whoever
@@ -156,7 +160,7 @@ std::optional<DeviceReservation> DeviceReservation::acquire(int card) {
         if (!ask_owner_to_release(bus.get(), name, path) ||
             sd_bus_request_name(bus.get(), name.c_str(),
                                 SD_BUS_NAME_ALLOW_REPLACEMENT | SD_BUS_NAME_REPLACE_EXISTING) < 0) {
-            return std::nullopt;
+            return std::unexpected(busy);
         }
     }
 

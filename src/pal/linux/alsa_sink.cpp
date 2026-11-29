@@ -491,7 +491,7 @@ struct AlsaImpl final : linux_audio::Backend {
     OutputMode output_mode = OutputMode::Shared;
     SampleFormat sample_format = SampleFormat::Float32;
     snd_pcm_uframes_t period_frames = 0;
-    int null_period_ms = 10;
+    int period_ms = 10;
 
     AudioSink::RenderCallback render;
     // Declared before pcm so it's dropped after the card is closed: PipeWire
@@ -587,10 +587,10 @@ struct AlsaImpl final : linux_audio::Backend {
                 // open_single_alsa_device); both return at once from writei. Render one
                 // period, then pace via poll on wake_fd so stop()/Quit still
                 // wakes immediately.
-                render_and_write();
+                (void)render_and_write();
                 if (pending_request.load(std::memory_order_acquire) == Request::None) {
                     pollfd wake_pfd{.fd = wake_fd.get(), .events = POLLIN, .revents = 0};
-                    (void)::poll(&wake_pfd, 1, null_period_ms);
+                    (void)::poll(&wake_pfd, 1, period_ms);
                 }
                 continue;
             }
@@ -634,8 +634,13 @@ struct AlsaImpl final : linux_audio::Backend {
                 }
                 continue;
             }
-            if ((revents & POLLOUT) != 0) {
-                render_and_write();
+            if ((revents & POLLOUT) != 0 && !render_and_write() && !device_lost) {
+                // The device said it had room but took nothing (EAGAIN, a
+                // short avail). Polling again at once could repeat that
+                // forever, and a real-time thread that never sleeps gets
+                // killed by RLIMIT_RTTIME, so wait about a period first.
+                pollfd wake_pfd{.fd = wake_fd.get(), .events = POLLIN, .revents = 0};
+                (void)::poll(&wake_pfd, 1, period_ms);
             }
         }
     }
@@ -659,7 +664,10 @@ struct AlsaImpl final : linux_audio::Backend {
 
         std::error_code err;
         if (req == Request::Start) {
-            if (!playing) {
+            // A lost device gets prepared again too, so start() reports the
+            // failure (ENODEV from an unplugged DAC, say) instead of claiming
+            // to play into nothing.
+            if (!playing || device_lost) {
                 if (const int prep = snd_pcm_prepare(pcm.get()); prep < 0) {
                     err = error_from_alsa(prep);
                 } else {
@@ -685,8 +693,9 @@ struct AlsaImpl final : linux_audio::Backend {
     }
 
     // Renders up to one period of floats, converts into the pre-allocated PCM
-    // buffer, and writes to ALSA. Zero allocations, zero locks.
-    void render_and_write() noexcept {
+    // buffer, and writes to ALSA. Zero allocations, zero locks. Returns whether
+    // any frames reached the device, so run() can sleep instead of spinning.
+    [[nodiscard]] bool render_and_write() noexcept {
         snd_pcm_sframes_t avail = snd_pcm_avail_update(pcm.get());
         if (avail < 0) {
             const int rec = recover_pcm(pcm.get(), static_cast<int>(avail), wake_fd.get());
@@ -694,18 +703,18 @@ struct AlsaImpl final : linux_audio::Backend {
                 if (rec != -EINTR) {
                     device_lost = true;
                 }
-                return;
+                return false;
             }
             avail = snd_pcm_avail_update(pcm.get());
             if (avail <= 0) {
-                return;
+                return false;
             }
         }
 
         const snd_pcm_uframes_t frames =
             std::min(static_cast<snd_pcm_uframes_t>(avail), period_frames);
         if (frames == 0) {
-            return;
+            return false;
         }
 
         const std::size_t sample_count = static_cast<std::size_t>(frames) * stream_format.channels;
@@ -720,58 +729,88 @@ struct AlsaImpl final : linux_audio::Backend {
 
         const std::byte* cursor = pcm_buffer.data();
         snd_pcm_uframes_t remaining = frames;
+        bool wrote_any = false;
         while (remaining > 0) {
             const snd_pcm_sframes_t written = snd_pcm_writei(pcm.get(), cursor, remaining);
             if (written > 0) {
                 const auto wrote = static_cast<snd_pcm_uframes_t>(written);
                 cursor += wrote * frame_bytes;
                 remaining -= wrote;
+                wrote_any = true;
                 continue;
             }
-            if (written == -EAGAIN) {
-                return;
-            }
-            if (written == 0) {
-                return;
+            if (written == -EAGAIN || written == 0) {
+                return wrote_any;
             }
             const int rec = recover_pcm(pcm.get(), static_cast<int>(written), wake_fd.get());
             if (rec < 0) {
                 if (rec != -EINTR) {
                     device_lost = true;
                 }
-                return;
+                return wrote_any;
             }
             // After XRUN/suspend recovery the device is freshly prepared; retry
             // writing the remaining frames of this period.
         }
+        return true;
     }
 };
 
+// The card an exclusive open has borrowed from PipeWire so far
+// (device_reservation.hpp). Probing keeps one per card, so trying several
+// devices on the same card makes PipeWire close it once, not once per device.
+struct CardReservation {
+    std::optional<linux_audio::DeviceReservation> held;
+    int card = -1;
+};
+
+// Makes sure `reservation` holds the card `device` is on, before the device is
+// opened. Fails with device_or_resource_busy when someone holds that card and
+// won't give it up: then the device must be left alone. A device that isn't a
+// direct hw: one, or a machine with no session bus, needs no reservation.
+[[nodiscard]] std::expected<void, std::error_code> reserve_card_of(std::string_view device,
+                                                                   CardReservation& reservation) {
+    const auto card_id = linux_audio::hw_card_id(device);
+    if (!card_id) {
+        return {};
+    }
+    const int card = snd_card_get_index(card_id->c_str());
+    if (card < 0) {
+        return {}; // no such card; opening the device will say so
+    }
+    if (reservation.held && reservation.card == card) {
+        return {};
+    }
+    reservation.held.reset(); // hand the previous card back first
+    auto acquired = linux_audio::DeviceReservation::acquire(card);
+    if (acquired) {
+        reservation.held = std::move(*acquired);
+        reservation.card = card;
+        return {};
+    }
+    if (acquired.error() == std::errc::not_connected) {
+        return {};
+    }
+    return std::unexpected(acquired.error());
+}
+
 // Opens a single named ALSA device and builds a ready-to-start AlsaImpl.
 // Leaves `render` untouched on failure so exclusive probing can try the next
-// hw: candidate.
+// hw: candidate. In exclusive mode, `reservation` must already hold the
+// device's card (reserve_card_of); on success the AlsaImpl takes it over and
+// hands the card back to PipeWire when it closes.
 [[nodiscard]] std::expected<std::unique_ptr<linux_audio::Backend>, std::error_code>
 open_single_alsa_device(const AudioFormat& requested, AudioSink::RenderCallback& render,
-                        OutputMode mode, std::string_view device) {
+                        OutputMode mode, std::string_view device, CardReservation& reservation) {
     const std::string device_name(device);
     const int open_flags = mode == OutputMode::Exclusive ? kExclusiveOpenFlags : kSharedOpenFlags;
-
-    // In exclusive mode, borrow the card from PipeWire first, so it closes
-    // the card now and reopens it once we're done (device_reservation.hpp).
-    std::optional<linux_audio::DeviceReservation> reservation;
-    if (mode == OutputMode::Exclusive) {
-        if (const auto card_id = linux_audio::hw_card_id(device)) {
-            if (const int card = snd_card_get_index(card_id->c_str()); card >= 0) {
-                reservation = linux_audio::DeviceReservation::acquire(card);
-            }
-        }
-    }
 
     snd_pcm_t* raw_pcm = nullptr;
     int err = snd_pcm_open(&raw_pcm, device_name.c_str(), SND_PCM_STREAM_PLAYBACK, open_flags);
     // PipeWire may still be closing the card when it hands us the
     // reservation, so give it a moment before calling the card busy.
-    for (int tries = 0; reservation && err == -EBUSY && tries < kReservedBusyRetries; ++tries) {
+    for (int tries = 0; reservation.held && err == -EBUSY && tries < kReservedBusyRetries;
+         ++tries) {
         std::this_thread::sleep_for(kReservedBusyWait);
         err = snd_pcm_open(&raw_pcm, device_name.c_str(), SND_PCM_STREAM_PLAYBACK, open_flags);
     }
@@ -804,7 +843,7 @@ open_single_alsa_device(const AudioFormat& requested, AudioSink::RenderCallback&
     impl->period_frames = negotiated->period_frames;
     const auto period_ms =
         static_cast<int>((negotiated->period_frames * 1000U) / negotiated->format.sample_rate_hz);
-    impl->null_period_ms = std::clamp(period_ms, 1, 50);
+    impl->period_ms = std::clamp(period_ms, 1, 50);
 
     const std::size_t period_samples =
         static_cast<std::size_t>(negotiated->period_frames) * negotiated->format.channels;
@@ -825,7 +864,7 @@ open_single_alsa_device(const AudioFormat& requested, AudioSink::RenderCallback&
     impl->wake_fd = std::move(*wake_fd);
     impl->done_fd = std::move(*done_fd);
     impl->pcm = std::move(pcm);
-    impl->reservation = std::move(reservation);
+    impl->reservation = std::move(reservation.held);
     impl->render = std::move(render);
 
     impl->thread = std::thread(&AlsaImpl::thread_main, impl.get());
@@ -934,7 +973,13 @@ open_alsa_for_test(const AudioFormat& requested, AudioSink::RenderCallback rende
     if (!is_valid_audio_format(requested) || !render || device.empty()) {
         return std::unexpected(std::make_error_code(std::errc::invalid_argument));
     }
-    return open_single_alsa_device(requested, render, mode, device);
+    CardReservation reservation;
+    if (mode == OutputMode::Exclusive) {
+        if (auto reserved = reserve_card_of(device, reservation); !reserved) {
+            return std::unexpected(reserved.error());
+        }
+    }
+    return open_single_alsa_device(requested, render, mode, device, reservation);
 }
 
 } // namespace alsa_detail
@@ -946,12 +991,17 @@ open_alsa_backend(const AudioFormat& requested, AudioSink::RenderCallback render
     const char* env_device = std::getenv("SCRATTER_ALSA_DEVICE");
     if (mode == OutputMode::Shared) {
         const std::string device = alsa_detail::resolve_shared_device(env_device);
-        return open_single_alsa_device(requested, render, OutputMode::Shared, device);
+        CardReservation none; // shared mode goes through ALSA's plugins, not around PipeWire
+        return open_single_alsa_device(requested, render, OutputMode::Shared, device, none);
     }
 
+    CardReservation reservation;
     if (const auto override_device = alsa_detail::resolve_exclusive_override(env_device)) {
-        auto opened =
-            open_single_alsa_device(requested, render, OutputMode::Exclusive, *override_device);
+        if (auto reserved = reserve_card_of(*override_device, reservation); !reserved) {
+            return std::unexpected(reserved.error());
+        }
+        auto opened = open_single_alsa_device(requested, render, OutputMode::Exclusive,
+                                              *override_device, reservation);
         if (opened) {
             std::fprintf(stderr, "audio: exclusive output on %s (from SCRATTER_ALSA_DEVICE)\n",
                          override_device->c_str());
@@ -967,7 +1017,12 @@ open_alsa_backend(const AudioFormat& requested, AudioSink::RenderCallback render
     std::error_code last_error = std::make_error_code(std::errc::not_supported);
     bool saw_not_supported = false;
     for (const std::string& candidate : candidates) {
-        auto opened = open_single_alsa_device(requested, render, OutputMode::Exclusive, candidate);
+        // Someone holding this card and refusing to hand it over is the same
+        // as the device being busy.
+        auto opened = reserve_card_of(candidate, reservation).and_then([&] {
+            return open_single_alsa_device(requested, render, OutputMode::Exclusive, candidate,
+                                           reservation);
+        });
         if (opened) {
             // Say which card we took, since it may not be the one the person
             // listens on.

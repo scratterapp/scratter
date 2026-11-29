@@ -22,10 +22,12 @@
 //
 // Linux-only, and only included from src/pal/linux/ and tests.
 
+#include <expected>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace am::pal::linux_audio {
 
@@ -33,10 +35,15 @@ namespace am::pal::linux_audio {
 class DeviceReservation {
   public:
     // Takes org.freedesktop.ReserveDevice1.Audio<card>, asking its current
-    // owner to let go first if there is one. Returns std::nullopt when there
-    // is no session bus or the owner says no; the caller then opens the
-    // device anyway, and finds out from ALSA whether it's free.
-    [[nodiscard]] static std::optional<DeviceReservation> acquire(int card);
+    // owner to let go first if there is one. Fails with
+    //   - errc::not_connected when there's no session bus to reserve on. No
+    //     one can be holding the card through the protocol then, so the
+    //     caller may go ahead and open the device;
+    //   - errc::device_or_resource_busy when someone holds the card and
+    //     didn't give it up (said no, didn't answer in time, or we lost the
+    //     race for the name). The caller must leave the device alone:
+    //     opening it behind the owner's back is what leaves PipeWire silent.
+    [[nodiscard]] static std::expected<DeviceReservation, std::error_code> acquire(int card);
 
     DeviceReservation(DeviceReservation&&) noexcept;
     DeviceReservation& operator=(DeviceReservation&&) noexcept;
