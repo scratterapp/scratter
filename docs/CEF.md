@@ -322,6 +322,23 @@ after `am:` saying which. Any other line is only logged, as today.
 The JSON after `am:track` is a single line. The page never prints the
 developer token, or a Music-User-Token, in any line.
 
+The daemon reads these lines with `parse_page_event()`
+(`src/daemon/cef_host/page_events.hpp`). It refuses a line that isn't exactly
+right, whole: an `am:track` with a missing or repeated field, a catalog id
+that isn't a string of digits, or a duration over a day. Fields it doesn't
+know are skipped, so the page can send more later. A cover art link that
+isn't `https://` is dropped, and control characters in `am:error`'s text are
+replaced, since it goes to the log.
+
+### Which sites the browser may load
+
+The page runs MusicKit JS, code Apple serves, with the developer token in
+reach. So the browser loads only what `is_allowed_url()`
+(`src/daemon/cef_host/page_policy.hpp`) allows: `player.invalid`, anything
+under `apple.com` and `mzstatic.com`, and the three hosts the test films use.
+It's https only, on the usual port, plus `data:` and `blob:`, which never
+leave the browser.
+
 ## When the renderer dies
 
 The page runs in its own renderer process, and that process can end without
