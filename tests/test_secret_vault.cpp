@@ -26,6 +26,7 @@
 #include <systemd/sd-bus.h>
 
 #include <atomic>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -63,13 +64,43 @@ struct ForgetSecretService {
     ForgetSecretService& operator=(const ForgetSecretService&) = delete;
 };
 
-// Plays a keyring on `bus` that answers every call with the D-Bus error
-// `error_name`, on its own thread. With no error name, it plays one whose
-// prompt the user dismisses instead (see dismiss()).
+// How the simulated keyring answers when it isn't rejecting every call with
+// one error.
+struct KeyringBehavior {
+    bool dismiss_create = false;
+    std::optional<std::string> secret;
+    std::string search_error;
+};
+
+// Plays a keyring on `bus`, on its own thread. Either answers every call with
+// the D-Bus error `error_name`, or speaks enough of the Secret Service API to
+// store, look up and dismiss prompts according to `behavior`.
 class BrokenKeyring {
   public:
     BrokenKeyring(const PrivateBus& bus, std::string error_name)
         : error_name_(std::move(error_name)) {
+        start(bus);
+    }
+
+    BrokenKeyring(const PrivateBus& bus, KeyringBehavior behavior)
+        : behavior_(std::move(behavior)) {
+        start(bus);
+    }
+
+    ~BrokenKeyring() {
+        stop_.store(true);
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+        sd_bus_flush_close_unref(bus_);
+    }
+    BrokenKeyring(const BrokenKeyring&) = delete;
+    BrokenKeyring& operator=(const BrokenKeyring&) = delete;
+
+    [[nodiscard]] bool running() const { return bus_ != nullptr; }
+
+  private:
+    void start(const PrivateBus& bus) {
         if (sd_bus_new(&bus_) < 0 || sd_bus_set_address(bus_, bus.address().c_str()) < 0 ||
             sd_bus_set_bus_client(bus_, 1) < 0 || sd_bus_start(bus_) < 0 ||
             sd_bus_add_filter(bus_, nullptr, &BrokenKeyring::answer, this) < 0 ||
@@ -87,45 +118,81 @@ class BrokenKeyring {
         });
     }
 
-    ~BrokenKeyring() {
-        stop_.store(true);
-        if (thread_.joinable()) {
-            thread_.join();
-        }
-        sd_bus_flush_close_unref(bus_);
-    }
-    BrokenKeyring(const BrokenKeyring&) = delete;
-    BrokenKeyring& operator=(const BrokenKeyring&) = delete;
-
-    [[nodiscard]] bool running() const { return bus_ != nullptr; }
-
-  private:
     static int answer(sd_bus_message* m, void* data, sd_bus_error* /*error*/) {
         auto* self = static_cast<BrokenKeyring*>(data);
         if (!sd_bus_message_is_method_call(m, nullptr, nullptr)) {
             return 0; // signals from the bus itself, such as NameAcquired
         }
         if (self->error_name_.empty()) {
-            return dismiss(self->bus_, m);
+            return self->simulate(m);
         }
         sd_bus_reply_method_errorf(m, self->error_name_.c_str(), "the test's broken keyring");
         return 1;
     }
 
-    // Plays a keyring whose "unlock" prompt the user dismisses: enough of the
-    // Secret Service API for libsecret to get to CreateItem, which answers
-    // with a prompt, and the prompt reports that it was dismissed.
-    static int dismiss(sd_bus* bus, sd_bus_message* m) {
+    // Minimal Secret Service implementation in "plain" session mode: handles
+    // OpenSession, CreateItem (either saving the secret or answering with a
+    // prompt that gets dismissed), Prompt, SearchItems and GetSecrets.
+    int simulate(sd_bus_message* m) {
         const std::string_view member = sd_bus_message_get_member(m);
         if (member == "OpenSession") {
-            // "plain": the secret travels as is, which is fine on a test bus.
-            sd_bus_reply_method_return(m, "vo", "s", "", "/org/freedesktop/secrets/session/s1");
+            // Only accept "plain" so the secret travels as-is on the test bus;
+            // libsecret tries DH first and falls back to "plain" on NotSupported.
+            const char* algorithm = nullptr;
+            if (sd_bus_message_read(m, "s", &algorithm) >= 0 && algorithm != nullptr &&
+                std::string_view(algorithm) != "plain") {
+                sd_bus_reply_method_errorf(m, "org.freedesktop.DBus.Error.NotSupported",
+                                           "plain session only in the test's keyring");
+            } else {
+                sd_bus_reply_method_return(m, "vo", "s", "", kSession);
+            }
         } else if (member == "CreateItem") {
-            sd_bus_reply_method_return(m, "oo", "/", kPrompt);
+            if (behavior_.dismiss_create) {
+                sd_bus_reply_method_return(m, "oo", "/", kPrompt);
+            } else {
+                const void* bytes = nullptr;
+                size_t length = 0;
+                if (sd_bus_message_skip(m, "a{sv}") >= 0 &&
+                    sd_bus_message_enter_container(m, SD_BUS_TYPE_STRUCT, "oayays") > 0 &&
+                    sd_bus_message_skip(m, "oay") >= 0 &&
+                    sd_bus_message_read_array(m, 'y', &bytes, &length) >= 0 && bytes != nullptr) {
+                    behavior_.secret.emplace(static_cast<const char*>(bytes), length);
+                }
+                sd_bus_reply_method_return(m, "oo", kItem, "/");
+            }
         } else if (member == "Prompt") {
             sd_bus_reply_method_return(m, "");
-            sd_bus_emit_signal(bus, kPrompt, "org.freedesktop.Secret.Prompt", "Completed", "bv", 1,
+            sd_bus_emit_signal(bus_, kPrompt, "org.freedesktop.Secret.Prompt", "Completed", "bv", 1,
                                "o", "/");
+        } else if (member == "SearchItems") {
+            if (!behavior_.search_error.empty()) {
+                sd_bus_reply_method_errorf(m, behavior_.search_error.c_str(),
+                                           "the test's broken keyring");
+            } else if (behavior_.secret.has_value()) {
+                sd_bus_reply_method_return(m, "aoao", 1, kItem, 0);
+            } else {
+                sd_bus_reply_method_return(m, "aoao", 0, 0);
+            }
+        } else if (member == "GetSecrets") {
+            sd_bus_message* reply = nullptr;
+            if (sd_bus_message_new_method_return(m, &reply) >= 0) {
+                sd_bus_message_open_container(reply, SD_BUS_TYPE_ARRAY, "{o(oayays)}");
+                if (behavior_.secret.has_value()) {
+                    sd_bus_message_open_container(reply, SD_BUS_TYPE_DICT_ENTRY, "o(oayays)");
+                    sd_bus_message_append(reply, "o", kItem);
+                    sd_bus_message_open_container(reply, SD_BUS_TYPE_STRUCT, "oayays");
+                    sd_bus_message_append(reply, "o", kSession);
+                    sd_bus_message_append_array(reply, 'y', nullptr, 0);
+                    sd_bus_message_append_array(reply, 'y', behavior_.secret->data(),
+                                                behavior_.secret->size());
+                    sd_bus_message_append(reply, "s", "text/plain");
+                    sd_bus_message_close_container(reply);
+                    sd_bus_message_close_container(reply);
+                }
+                sd_bus_message_close_container(reply);
+                sd_bus_send(bus_, reply, nullptr);
+                sd_bus_message_unref(reply);
+            }
         } else {
             sd_bus_reply_method_errorf(m, "org.freedesktop.DBus.Error.UnknownMethod",
                                        "not in the test's keyring");
@@ -133,9 +200,12 @@ class BrokenKeyring {
         return 1;
     }
 
+    static constexpr const char* kSession = "/org/freedesktop/secrets/session/s1";
+    static constexpr const char* kItem = "/org/freedesktop/secrets/collection/login/1";
     static constexpr const char* kPrompt = "/org/freedesktop/secrets/prompt/p1";
 
     std::string error_name_;
+    KeyringBehavior behavior_;
     sd_bus* bus_ = nullptr;
     std::thread thread_;
     std::atomic<bool> stop_{false};
@@ -249,13 +319,11 @@ TEST_CASE("any other keyring error is an I/O error", "[vault]") {
     check_every_call_fails_with("other", "org.example.Broken", std::errc::io_error);
 }
 
-TEST_CASE("storing past a dismissed prompt fails, or libsecret says it worked", "[vault]") {
+TEST_CASE("storing past a dismissed prompt is permission denied", "[vault]") {
     // When the keyring needs the user's OK (to unlock, or to create the login
-    // keyring) and they close the prompt, libsecret either fails without an
-    // error, which the vault reports as permission_denied, or, as libsecret
-    // 0.21.4 does, reports success though nothing was saved. The daemon finds
-    // out at the next load(). Either is accepted here, since which one depends
-    // on the libsecret version.
+    // keyring) and they close the prompt, libsecret 0.21.4 still reports
+    // success though nothing was saved (#111). The vault must detect that and
+    // report permission_denied.
     if (!first_bus_test()) {
         return;
     }
@@ -263,13 +331,89 @@ TEST_CASE("storing past a dismissed prompt fails, or libsecret says it worked", 
     if (!bus_or_skip(bus)) {
         return;
     }
-    const BrokenKeyring keyring(bus, "");
+    KeyringBehavior behavior;
+    behavior.dismiss_create = true;
+    const BrokenKeyring keyring(bus, std::move(behavior));
     REQUIRE(keyring.running());
     const ForgetSecretService forget;
     auto vault = CredentialVault::open("am-vault-test");
     REQUIRE(vault.has_value());
     auto stored = vault->store(kMusicUserTokenSecret, "token");
-    if (!stored) {
-        CHECK(stored.error() == std::errc::permission_denied);
+    REQUIRE_FALSE(stored.has_value());
+    CHECK(stored.error() == std::errc::permission_denied);
+}
+
+TEST_CASE("overwriting past a dismissed prompt is permission denied", "[vault]") {
+    // If an earlier secret is already saved, a dismissed prompt leaves the old
+    // value in place. Reading it back must see that the new secret didn't land
+    // rather than treating any non-empty read-back as success.
+    if (!first_bus_test()) {
+        return;
     }
+    const PrivateBus bus("dismissed-overwrite");
+    if (!bus_or_skip(bus)) {
+        return;
+    }
+    KeyringBehavior behavior;
+    behavior.dismiss_create = true;
+    behavior.secret = "old-token";
+    const BrokenKeyring keyring(bus, std::move(behavior));
+    REQUIRE(keyring.running());
+    const ForgetSecretService forget;
+    auto vault = CredentialVault::open("am-vault-test");
+    REQUIRE(vault.has_value());
+
+    auto stored = vault->store(kMusicUserTokenSecret, "new-token");
+    REQUIRE_FALSE(stored.has_value());
+    CHECK(stored.error() == std::errc::permission_denied);
+
+    auto loaded = vault->load(kMusicUserTokenSecret);
+    REQUIRE(loaded.has_value());
+    CHECK(*loaded == "old-token");
+}
+
+TEST_CASE("a keyring error during store verification is propagated", "[vault]") {
+    if (!first_bus_test()) {
+        return;
+    }
+    const PrivateBus bus("verify-error");
+    if (!bus_or_skip(bus)) {
+        return;
+    }
+    KeyringBehavior behavior;
+    behavior.search_error = "org.freedesktop.DBus.Error.ServiceUnknown";
+    const BrokenKeyring keyring(bus, std::move(behavior));
+    REQUIRE(keyring.running());
+    const ForgetSecretService forget;
+    auto vault = CredentialVault::open("am-vault-test");
+    REQUIRE(vault.has_value());
+
+    auto stored = vault->store(kMusicUserTokenSecret, "token");
+    REQUIRE_FALSE(stored.has_value());
+    CHECK(stored.error() == std::errc::function_not_supported);
+}
+
+TEST_CASE("storing and replacing a secret succeeds", "[vault]") {
+    if (!first_bus_test()) {
+        return;
+    }
+    const PrivateBus bus("store-round-trip");
+    if (!bus_or_skip(bus)) {
+        return;
+    }
+    const BrokenKeyring keyring(bus, KeyringBehavior{});
+    REQUIRE(keyring.running());
+    const ForgetSecretService forget;
+    auto vault = CredentialVault::open("am-vault-test");
+    REQUIRE(vault.has_value());
+
+    REQUIRE(vault->store(kMusicUserTokenSecret, "first-token").has_value());
+    auto loaded = vault->load(kMusicUserTokenSecret);
+    REQUIRE(loaded.has_value());
+    CHECK(*loaded == "first-token");
+
+    REQUIRE(vault->store(kMusicUserTokenSecret, "second-token").has_value());
+    loaded = vault->load(kMusicUserTokenSecret);
+    REQUIRE(loaded.has_value());
+    CHECK(*loaded == "second-token");
 }
