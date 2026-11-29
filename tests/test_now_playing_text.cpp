@@ -70,6 +70,7 @@ TEST_CASE("a refused switch says why, and each source has a label", "[now_playin
     CHECK(std::string(source_label(am::common::TrackSource::Tone)) == "Tone");
     CHECK(std::string(source_label(am::common::TrackSource::ClearFilm)) == "Clear film");
     CHECK(std::string(source_label(am::common::TrackSource::WidevineFilm)) == "Widevine film");
+    CHECK(std::string(source_label(am::common::TrackSource::Catalog)) == "Apple Music");
 }
 
 TEST_CASE("the position bar turns a mouse position into a point in the track", "[now_playing]") {

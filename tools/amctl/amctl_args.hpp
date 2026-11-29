@@ -28,7 +28,7 @@ enum class Command : std::uint8_t {
     Stop,
     Toggle, // play if paused or stopped, pause if playing
     Volume, // needs volume_percent
-    Load,   // needs source
+    Load,   // needs source, and catalog_id for a song
     Seek,   // needs seek_seconds and seek_direction
     Ping,   // checks the daemon is alive and answering
     Status, // reads the telemetry page, no IPC
@@ -39,6 +39,7 @@ struct Arguments {
     Command command = Command::Status;
     std::uint8_t volume_percent = 0;  // only for Command::Volume
     am::common::TrackSource source{}; // only for Command::Load
+    std::uint64_t catalog_id = 0;     // Load of a song (TrackSource::Catalog) only
     std::uint64_t seek_seconds = 0;   // only for Command::Seek
     int seek_direction = 0;           // Seek: 0 jumps to seek_seconds, +1 or -1 that far from here
     bool json = false;                // only for Status and Watch
@@ -56,6 +57,7 @@ inline constexpr std::string_view kUsage =
     "  volume PERCENT   set the volume, 0 to 100\n"
     "  load SOURCE      switch to tone, clear-film or widevine-film (the films\n"
     "                   need a daemon built with CEF)\n"
+    "  load song ID     play the Apple Music song with catalog id ID\n"
     "  seek TIME        jump to TIME (1:23, 1:02:03 or 83 seconds), or that far\n"
     "                   forward or back with +TIME or -TIME (seek +10)\n"
     "  ping             check the daemon is answering, and how fast\n"
@@ -76,6 +78,8 @@ inline constexpr std::string_view kUsage =
         return "clear-film";
     case TrackSource::WidevineFilm:
         return "widevine-film";
+    case TrackSource::Catalog:
+        return "song";
     }
     return "unknown";
 }
@@ -181,8 +185,23 @@ parse_arguments(std::span<const std::string_view> args) {
                 found = true;
             }
         }
+        if (text == source_name(TrackSource::Catalog)) {
+            // An Apple Music catalog id: plain digits, 1 or more. Apple sends
+            // them as strings in its JSON, but they're all numbers.
+            operands = 2;
+            const std::string_view id = i + 1 < args.size() ? args[i + 1] : std::string_view{};
+            std::uint64_t value = 0;
+            const auto [end, error] = std::from_chars(id.data(), id.data() + id.size(), value);
+            if (id.empty() || error != std::errc{} || end != id.data() + id.size() ||
+                !am::common::is_valid_catalog_id(TrackSource::Catalog, value)) {
+                return std::unexpected("load song needs a catalog id, like load song 1440833098");
+            }
+            parsed.source = TrackSource::Catalog;
+            parsed.catalog_id = value;
+            found = true;
+        }
         if (!found) {
-            return std::unexpected("load needs tone, clear-film or widevine-film");
+            return std::unexpected("load needs tone, clear-film, widevine-film or song ID");
         }
     } else if (command == "seek") {
         parsed.command = Command::Seek;

@@ -189,25 +189,52 @@ TEST_CASE("LoadTrackBody round-trips every source", "[ipc][messages]") {
         REQUIRE(received.has_value());
         CHECK(same_bytes(*received, sent));
     }
+    const LoadTrackBody song{
+        .catalog_id = 1440833098, .source = TrackSource::Catalog, .reserved = {}};
+    const auto received = round_trip(Opcode::LoadTrackReq, song);
+    REQUIRE(received.has_value());
+    CHECK(same_bytes(*received, song));
+    CHECK(received->catalog_id == 1440833098);
 
     const auto bytes = std::bit_cast<std::array<std::byte, 16>>(
         LoadTrackBody{.catalog_id = 0, .source = TrackSource::WidevineFilm, .reserved = {}});
     CHECK(bytes[8] == std::byte{0x02});
+    const auto song_bytes = std::bit_cast<std::array<std::byte, 16>>(song);
+    CHECK(song_bytes[0] == std::byte{0x4A}); // 1440833098 = 0x55E1'5E4A, little-endian
+    CHECK(song_bytes[3] == std::byte{0x55});
+    CHECK(song_bytes[8] == std::byte{0x03}); // Catalog
 }
 
-TEST_CASE("LoadTrackBody refuses an unknown source or a catalog id", "[ipc][messages]") {
+TEST_CASE("LoadTrackBody refuses an unknown source, or a catalog id on the wrong one",
+          "[ipc][messages]") {
     std::array<std::byte, sizeof(LoadTrackBody)> payload{};
     for (int source = 0; source <= 0xFF; ++source) {
         payload[8] = static_cast<std::byte>(source);
-        const bool known = source <= static_cast<int>(TrackSource::WidevineFilm);
-        CHECK(decode_body<LoadTrackBody>(payload).has_value() == known);
+        const bool test_source = source <= static_cast<int>(TrackSource::WidevineFilm);
+        CHECK(decode_body<LoadTrackBody>(payload).has_value() == test_source);
     }
 
-    // A catalog id means Apple Music, which this build can't play yet.
+    // A test source with a catalog id means something this build doesn't know.
     payload[8] = std::byte{0}; // Tone
     payload[0] = std::byte{1};
     CHECK(decode_body<LoadTrackBody>(payload).error() == BodyError::BadValue);
+
+    // A catalog song needs one: with it, it decodes; without it, it doesn't.
+    payload[8] = std::byte{3}; // Catalog
+    CHECK(decode_body<LoadTrackBody>(payload).has_value());
+    payload.fill(std::byte{0xFF});
+    payload[8] = std::byte{3};
+    CHECK(decode_body<LoadTrackBody>(payload).has_value()); // the biggest id is still an id
+    payload[0] = payload[1] = payload[2] = payload[3] = payload[4] = payload[5] = payload[6] =
+        payload[7] = std::byte{0};
+    CHECK(decode_body<LoadTrackBody>(payload).error() == BodyError::BadValue);
 }
+
+static_assert(is_valid_catalog_id(TrackSource::Catalog, 1));
+static_assert(!is_valid_catalog_id(TrackSource::Catalog, 0));
+static_assert(is_valid_catalog_id(TrackSource::Tone, 0));
+static_assert(!is_valid_catalog_id(TrackSource::ClearFilm, 7));
+static_assert(!is_valid_catalog_id(static_cast<TrackSource>(4), 0));
 
 TEST_CASE("TrackChangedBody round-trips and lands at the spec offsets", "[ipc][messages]") {
     const TrackChangedBody sent{
@@ -238,8 +265,12 @@ TEST_CASE("TrackChangedBody round-trips and lands at the spec offsets", "[ipc][m
     CHECK(bytes[792] == std::byte{'h'}); // artwork_url
 
     std::array<std::byte, sizeof(TrackChangedBody)> payload{};
-    payload[16] = std::byte{3}; // one past WidevineFilm
+    payload[16] = std::byte{4}; // one past Catalog
     CHECK(decode_body<TrackChangedBody>(payload).error() == BodyError::BadValue);
+    payload[16] = std::byte{3}; // Catalog, but no catalog id
+    CHECK(decode_body<TrackChangedBody>(payload).error() == BodyError::BadValue);
+    payload[0] = std::byte{1};
+    CHECK(decode_body<TrackChangedBody>(payload).has_value());
 }
 
 TEST_CASE("track titles are zero-padded, and cut whole characters at 256 bytes",

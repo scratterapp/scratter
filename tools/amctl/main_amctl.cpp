@@ -406,11 +406,12 @@ std::string json_string(std::string_view text) {
 void print_track(const TrackChangedBody& track, bool json) {
     if (json) {
         std::printf(
-            "{\"track\":{\"source\":\"%s\",\"title\":%s,\"artist\":%s,\"album\":%s,"
-            "\"artwork_url\":%s,\"duration_micros\":%llu}}\n",
-            am::amctl::source_name(track.source).data(), json_string(track_title(track)).c_str(),
-            json_string(track_artist(track)).c_str(), json_string(track_album(track)).c_str(),
-            json_string(track_artwork_url(track)).c_str(),
+            "{\"track\":{\"source\":\"%s\",\"catalog_id\":%llu,\"title\":%s,\"artist\":%s,"
+            "\"album\":%s,\"artwork_url\":%s,\"duration_micros\":%llu}}\n",
+            am::amctl::source_name(track.source).data(),
+            static_cast<unsigned long long>(track.catalog_id),
+            json_string(track_title(track)).c_str(), json_string(track_artist(track)).c_str(),
+            json_string(track_album(track)).c_str(), json_string(track_artwork_url(track)).c_str(),
             static_cast<unsigned long long>(track.duration_micros));
     } else {
         const std::string title(track_title(track));
@@ -525,10 +526,14 @@ int send_request(Connection& c, const Arguments& args) {
         break;
     case Command::Load:
         what = "load " + std::string(am::amctl::source_name(args.source));
-        sent = send_frame(
-            *c.channel,
-            encode_message(make_header(Opcode::LoadTrackReq, kRequestSeqId),
-                           LoadTrackBody{.catalog_id = 0, .source = args.source, .reserved = {}}));
+        if (args.source == TrackSource::Catalog) {
+            what += " " + std::to_string(args.catalog_id);
+        }
+        sent =
+            send_frame(*c.channel, encode_message(make_header(Opcode::LoadTrackReq, kRequestSeqId),
+                                                  LoadTrackBody{.catalog_id = args.catalog_id,
+                                                                .source = args.source,
+                                                                .reserved = {}}));
         break;
     case Command::Seek: {
         const auto target = seek_target(c, args);

@@ -133,20 +133,21 @@ struct PlaybackStateBody {
     std::array<std::uint8_t, 6> reserved; // sent as zero; makes the size 16 with no padding
 };
 
-// Where the audio comes from. Until the MusicKit key arrives (#4) these are
-// the daemon's own test sources; Apple Music tracks will be a fourth kind,
-// Catalog, that uses the catalog id. A daemon built without CEF can only play
-// the tone and refuses the films with CommandNak / NotSupported.
+// Where the audio comes from: the daemon's own test sources, or a song from
+// the Apple Music catalog, played through MusicKit JS in CEF (#4). Only
+// Catalog uses the catalog id. A daemon built without CEF can only play the
+// tone and refuses the others with CommandNak / NotSupported.
 enum class TrackSource : std::uint8_t {
     Tone = 0,         // the daemon's 440 Hz test tone
     ClearFilm = 1,    // Google's unencrypted test film, through CEF
     WidevineFilm = 2, // Google's Widevine test film, through CEF
+    Catalog = 3,      // an Apple Music song, by catalog id, through CEF
 };
 
 // LoadTrackReq. Stops whatever plays and switches to `source`. The play state
 // carries over: if it was playing, the new source plays.
 struct LoadTrackBody {
-    std::uint64_t catalog_id; // Apple Music catalog id; 0 for the test sources
+    std::uint64_t catalog_id; // Apple Music catalog id for Catalog; 0 for the test sources
     TrackSource source;
     std::array<std::uint8_t, 7> reserved; // sent as zero; makes the size 16 with no padding
 };
@@ -253,19 +254,26 @@ static_assert(offsetof(TrackChangedBody, artwork_url) == 792);
     case TrackSource::Tone:
     case TrackSource::ClearFilm:
     case TrackSource::WidevineFilm:
+    case TrackSource::Catalog:
         return true;
     }
     return false;
 }
 
-// The test sources have no catalog id, so a nonzero one means the sender
-// meant something this build doesn't know.
+// A catalog song needs its catalog id, and Apple's ids start at 1. The test
+// sources have none, so a nonzero one there means the sender meant something
+// this build doesn't know.
+[[nodiscard]] constexpr bool is_valid_catalog_id(TrackSource source,
+                                                 std::uint64_t catalog_id) noexcept {
+    return is_known(source) && (source == TrackSource::Catalog) == (catalog_id != 0);
+}
+
 [[nodiscard]] constexpr bool is_valid(const LoadTrackBody& body) noexcept {
-    return is_known(body.source) && body.catalog_id == 0;
+    return is_valid_catalog_id(body.source, body.catalog_id);
 }
 
 [[nodiscard]] constexpr bool is_valid(const TrackChangedBody& body) noexcept {
-    return is_known(body.source) && body.catalog_id == 0;
+    return is_valid_catalog_id(body.source, body.catalog_id);
 }
 
 // ---- Encode and decode -------------------------------------------------------

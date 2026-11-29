@@ -281,6 +281,47 @@ playing, the daemon also calls `CefHost::set_state()`, which runs `amPlay()`,
 `amPause()` or `amStop()` in the page, so the film stops producing audio
 instead of overflowing the ring buffer.
 
+## The Apple Music player page (#4)
+
+Apple Music songs play through a second built-in page, `player_page.hpp`,
+served on `player.invalid` like the test film. It loads MusicKit JS v3 and
+plays one song at a time by catalog id. The daemon drives it the same way as
+the film page: it runs functions in the page with `ExecuteJavaScript`, and the
+page answers with `console.log` lines. This section is the contract between
+the two, so the page and the daemon side can be written apart.
+
+`amctl load song ID` and the window send a `LoadTrackReq` with
+`source = TrackSource::Catalog` and the catalog id. The daemon acks it at once
+(within the 2 s every request gets), then starts the page; what happens next
+reaches clients as a `TrackChangedEvent` or a `PlaybackStateEvent`.
+
+### What the page offers
+
+| Function | What it does |
+| --- | --- |
+| `amConfigure(developerToken)` | Sets up MusicKit with the developer token. Called once after each page load, before anything else. |
+| `amLoad(catalogId)` | Loads the song and starts it in the play state last asked for. `catalogId` is a string (`"1440833098"`): ids can be bigger than a JavaScript number holds exactly. |
+| `amPlay()`, `amPause()`, `amStop()` | As for the film page. |
+| `amSeek(seconds)` | Jumps to `seconds` from the start of the song. |
+
+Volume isn't here: the daemon sets it in its own audio path, after the page.
+
+### What the page prints back
+
+Lines starting with `am:` are for the daemon, one event each, with the word
+after `am:` saying which. Any other line is only logged, as today.
+
+| Line | When |
+| --- | --- |
+| `am:ready` | MusicKit took the token and can load songs. |
+| `am:track {"id":"…","title":"…","artist":"…","album":"…","artwork_url":"…","duration_ms":N,"preview":B}` | A song has loaded. `artwork_url` has its `{w}` and `{h}` filled in. `preview` is `true` when only Apple's 30-second preview plays, because no one has signed in with an Apple ID yet. The daemon turns this into the `TrackChangedEvent`. |
+| `am:state playing`, `paused`, `stopped`, `buffering` | MusicKit's play state changed. |
+| `am:ended` | The song played to its end. |
+| `am:error KIND text` | Something failed. `KIND` is one word: `token` (Apple refused the developer token, or it ran out), `not-found` (no such song), `not-playable` (the song exists but can't play here, for example in this country), `network`, `license` (the Widevine license request failed, which is the VMP question in spec 3.1.1), or `other`. `text` is MusicKit's own message, for the log. |
+
+The JSON after `am:track` is a single line. The page never prints the
+developer token, or a Music-User-Token, in any line.
+
 ## When the renderer dies
 
 The page runs in its own renderer process, and that process can end without

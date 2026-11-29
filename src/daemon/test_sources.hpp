@@ -50,6 +50,8 @@ struct SourceInfo {
                 .artist = "Blender Foundation",
                 .album = "Widevine test film",
                 .artwork_url = kTestFilmPoster};
+    case common::TrackSource::Catalog:
+        return {}; // a song's title and the rest come from Apple, not from here
     }
     return {};
 }
