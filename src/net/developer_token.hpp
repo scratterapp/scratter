@@ -9,7 +9,7 @@
 //   eyJhbGciOiJFUzI1NiIsImtpZCI6IkFCQzEyMyJ9.eyJpc3MiOiJURUFNIiwiZXhwIjoxfQ.<signature>
 //   header {"alg":"ES256","kid":...}  .  payload {"iss":...,"iat":...,"exp":...}  .  signature
 //
-// signed by a developer with the MusicKit private key (a .p8 file) from their
+// signed by a developer with a MusicKit private key (a .p8 file) from their
 // Apple Developer account. `kid` is that key's id, `iss` the account's Team
 // ID, and `exp` when Apple stops taking it: at most about six months after
 // `iat`. Apple checks the signature; we can't (we don't have Apple's side of
@@ -17,8 +17,9 @@
 //
 // The private key never goes into our programs or the keyring. The developer
 // signs a token on their own machine, `amapi token import` checks it here and
-// saves it with CredentialVault under kDeveloperTokenSecret, and the daemon
-// and the window read it from there.
+// saves it with CredentialVault under kDeveloperTokenSecret. For now only
+// amapi reads it back; the daemon (#4) and the window's library views will
+// read it from there too.
 //
 //   const auto token = read_developer_token(text);
 //   if (!token) { say to_string(token.error()) }
@@ -49,8 +50,13 @@ enum class TokenError : std::uint8_t {
     NotJson,        // the header or payload isn't base64url-encoded JSON
     WrongAlgorithm, // `alg` isn't ES256, the only one Apple takes
     MissingClaim,   // no `kid`, `iss`, `iat` or `exp`, or one of the wrong type
-    BadLifetime,    // `exp` isn't after `iat`, or is more than kMaxLifetime after it
+    BadLifetime,    // `exp` isn't after `iat`, is more than kMaxLifetime after it, or either
+                    // is outside 1970 to kLatestTime
 };
+
+// The last second of 9999-12-31: a later `iat` or `exp` is refused, so dates
+// stay printable and the arithmetic on them can't overflow.
+inline constexpr std::chrono::seconds kLatestTime{253'402'300'799};
 
 // The longest a developer token may last, from `iat` to `exp`: Apple refuses
 // one that's good for longer than 15777000 seconds (six months).

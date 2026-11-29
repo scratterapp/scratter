@@ -363,6 +363,8 @@ These aren't settled. Raise them with robbie and kero rather than picking one si
 - How far to take clang-tidy and coverage. clang-tidy starts with a short list of
   checks, and Windows and CEF code isn't checked yet. Coverage is measured but has no
   minimum, and code that only runs on Windows or with CEF isn't measured.
-- Where the daemon's Apple Music developer token comes from: a token signed with
-  your own Apple Developer account (ties users' activity to it, and the key must stay
-  private), or the token Apple's web player uses (a clearer terms problem).
+- Where the daemon's Apple Music developer token comes from. Settled 2026-11-29: robbie and
+  kero share one Apple Developer membership and one MusicKit key, which stays private with them;
+  tokens are signed from it off-machine and saved with `amapi token import` (`docs/SETUP.md`),
+  never the web player's token. Still open: how users get a token once Scratter ships, since the
+  key can't go out with it.

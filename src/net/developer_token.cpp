@@ -173,7 +173,8 @@ std::string_view to_string(TokenError error) noexcept {
     case TokenError::MissingClaim:
         return "the token is missing kid, iss, iat or exp";
     case TokenError::BadLifetime:
-        return "the token's expiry is before it was issued, or more than six months after";
+        return "the token's dates are impossible: it expires before it was issued, more than six "
+               "months after, or outside 1970 to 9999";
     }
     return "unknown token error";
 }
@@ -216,8 +217,13 @@ std::expected<DeveloperToken, TokenError> read_developer_token(std::string_view 
         return std::unexpected(payload.error());
     }
 
-    const std::int64_t lifetime = payload->exp - payload->iat;
-    if (payload->exp <= payload->iat || lifetime > kMaxLifetime.count()) {
+    // Range first, so the subtraction below can't overflow, and every date
+    // after this has a year from 1970 to 9999.
+    const auto in_range = [](std::int64_t seconds) {
+        return seconds >= 0 && seconds <= kLatestTime.count();
+    };
+    if (!in_range(payload->iat) || !in_range(payload->exp) || payload->exp <= payload->iat ||
+        payload->exp - payload->iat > kMaxLifetime.count()) {
         return std::unexpected(TokenError::BadLifetime);
     }
 

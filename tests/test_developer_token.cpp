@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -150,13 +151,25 @@ TEST_CASE("a token lasts more than nothing and at most six months", "[token]") {
     CHECK(error_of(make_token(kHeader, R"({"iss":"T","iat":100,"exp":15777101})")) ==
           TokenError::BadLifetime);
     CHECK_FALSE(error_of(make_token(kHeader, R"({"iss":"T","iat":100,"exp":101})")));
+    // Dates before 1970 or after 9999, including ones whose difference would
+    // overflow a 64-bit number.
+    CHECK(error_of(make_token(
+              kHeader, R"({"iss":"T","iat":-9223372036854775808,"exp":9223372036854775807})")) ==
+          TokenError::BadLifetime);
+    CHECK(error_of(make_token(kHeader, R"({"iss":"T","iat":-10,"exp":10})")) ==
+          TokenError::BadLifetime);
+    CHECK(error_of(make_token(kHeader, R"({"iss":"T","iat":253402300000,"exp":253402300800})")) ==
+          TokenError::BadLifetime);
+    CHECK_FALSE(
+        error_of(make_token(kHeader, R"({"iss":"T","iat":253402300000,"exp":253402300799})")));
+    CHECK_FALSE(error_of(make_token(kHeader, R"({"iss":"T","iat":0,"exp":1})")));
     CHECK_FALSE(error_of(make_token(kHeader, R"({"iss":"T","iat":100,"exp":15777100})")));
 }
 
 TEST_CASE("every error has words", "[token]") {
     for (const TokenError error :
          {TokenError::Empty, TokenError::PrivateKey, TokenError::NotJwt, TokenError::NotJson,
-          TokenError::WrongAlgorithm, TokenError::MissingClaim}) {
+          TokenError::WrongAlgorithm, TokenError::MissingClaim, TokenError::BadLifetime}) {
         CHECK_FALSE(am::net::to_string(error).empty());
         CHECK(am::net::to_string(error) != "unknown token error");
     }

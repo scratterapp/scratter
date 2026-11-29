@@ -280,31 +280,33 @@ struct SearchOutcome {
     int exit_code = kExitFailed;
 };
 
-void report_response(const am::net::HttpResponse& response, am::net::CatalogParser& parser,
+// Prints what Apple answered. True only when results were printed.
+bool report_response(const am::net::HttpResponse& response, am::net::CatalogParser& parser,
                      am::common::LinearArena& arena) {
     if (response.error != am::net::HttpError::None) {
         const auto why = am::net::to_string(response.error);
         std::fprintf(stderr, "amapi: no answer from Apple: %.*s (%s)\n",
                      static_cast<int>(why.size()), why.data(), response.detail.c_str());
-        return;
+        return false;
     }
     if (response.status == 401) {
         std::fprintf(stderr, "amapi: Apple refused the developer token (401): it's expired, "
                              "revoked, or wasn't signed by a MusicKit key\n");
-        return;
+        return false;
     }
     if (response.status != 200) {
         std::fprintf(stderr, "amapi: Apple answered HTTP %ld\n", response.status);
-        return;
+        return false;
     }
     const auto results = parser.parse_search(response.body, arena);
     if (!results) {
         const auto why = am::net::to_string(results.error());
         std::fprintf(stderr, "amapi: can't read Apple's answer: %.*s\n",
                      static_cast<int>(why.size()), why.data());
-        return;
+        return false;
     }
     print_results(*results);
+    return true;
 }
 
 int search_catalog(std::string_view storefront, std::string_view term, std::uint32_t limit) {
@@ -316,8 +318,13 @@ int search_catalog(std::string_view storefront, std::string_view term, std::uint
     if (!token) {
         return kExitFailed;
     }
-    if (am::net::freshness(token->expires_at, now()) != Freshness::Fresh) {
+    // An expired token only gets a 401 from Apple, so say so and stop here.
+    const Freshness freshness = am::net::freshness(token->expires_at, now());
+    if (freshness != Freshness::Fresh) {
         print_expiry(*token, "Searching with the saved developer token.");
+    }
+    if (freshness == Freshness::Expired) {
+        return kExitFailed;
     }
 
     auto parser = am::net::CatalogParser::create();
@@ -329,8 +336,7 @@ int search_catalog(std::string_view storefront, std::string_view term, std::uint
 
     SearchOutcome outcome;
     auto http = am::net::HttpClient::create([&](const am::net::HttpResponse& response) {
-        report_response(response, *parser, *arena);
-        const bool worked = response.error == am::net::HttpError::None && response.status == 200;
+        const bool worked = report_response(response, *parser, *arena);
         const std::scoped_lock lock(outcome.mutex);
         outcome.exit_code = worked ? kExitOk : kExitFailed;
         outcome.done = true;
