@@ -102,6 +102,12 @@ target_include_directories(amctl PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tools")
 target_link_libraries(amctl PRIVATE am_pal am_common)
 am_enable_warnings(amctl)
 
+# The Apple Music API from the command line: saves the developer token in
+# the keyring and searches the catalog with it.
+add_executable(amapi tools/amapi/main_amapi.cpp)
+target_link_libraries(amapi PRIVATE am_net am_pal am_common)
+am_enable_warnings(amapi)
+
 # am-ui's connection to the daemon and its telemetry reader, kept apart from
 # the window so tests can use it without a screen. No graphics library here.
 find_package(Threads REQUIRED)

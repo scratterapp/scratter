@@ -547,7 +547,9 @@ scratter/
 │   │       └── cef_main_args.cpp      # CefMainArgs from GetModuleHandleW(nullptr)
 │   ├── net/                           # Target: am_net (Static Library - Async HTTP & JSON)
 │   │   ├── http_client.hpp/.cpp       # HttpClient: libcurl multi handle on its own thread (3.3.1)
-│   │   └── catalog_parser.hpp/.cpp    # CatalogParser: songs, albums, playlists, search into the arena (simdjson On-Demand, 3.3.2)
+│   │   ├── catalog_parser.hpp/.cpp    # CatalogParser: songs, albums, playlists, search into the arena (simdjson On-Demand, 3.3.2)
+│   │   ├── developer_token.hpp/.cpp   # Reads a signed developer token (JWT): key id, team, expiry; warns before it runs out
+│   │   └── music_api.hpp/.cpp         # Apple Music API requests for HttpClient: the catalog search so far
 │   ├── daemon/                        # Target: scratterd (Executable - Links am_common, am_pal, CEF)
 │   │   ├── main_daemon.cpp            # Daemon entry point: startup order, tick timer, reactor loop, shutdown
 │   │   ├── control_server.hpp/.cpp    # IPC clients: Hello, Play/Pause/Stop, SetVolume, state broadcasts
@@ -583,7 +585,9 @@ scratter/
 │           ├── library_view.cpp       # Playlists down the side, the open one's songs, a player bar (sample data for now)
 │           ├── screen.hpp             # Which view fills the window: now playing or the library
 │           └── drawing.cpp            # What the views share: the record, the app label, round buttons, chips
-├── tools/                             # Small helper programs (the C++ ones link am_common + am_pal only)
+├── tools/                             # Small helper programs (the C++ ones link am_common + am_pal, and amapi am_net too)
+│   ├── amapi/
+│   │   └── main_amapi.cpp             # The Apple Music API by hand: saves the developer token in the keyring, searches the catalog
 │   ├── amctl/                         # Command-line remote for the daemon, like mpc for mpd
 │   │   ├── main_amctl.cpp             # Every request the daemon handles, over IPC; status from telemetry
 │   │   └── amctl_args.hpp             # Command-line parsing, and which command sends each opcode
@@ -631,6 +635,8 @@ scratter/
     ├── fuzz_ipc_framing.cpp           # libFuzzer target for the frame parser and body decoders (linux-fuzz preset)
     ├── test_catalog_parser.cpp        # The catalog parser: every sample, missing fields, wrong types, cut short, not UTF-8, a full arena, 500 tracks
     ├── fuzz_catalog_parser.cpp        # libFuzzer target for the catalog parser, seeded from data/catalog/ (linux-fuzz preset)
+    ├── test_developer_token.cpp       # Reading a developer token: a good one, a .p8 key, every malformed shape, missing claims, expiry
+    ├── test_music_api.cpp             # The search request: URL, escaping of the search words, the token header
     ├── catalog_samples.hpp            # Reads data/catalog/, pads a body the way HttpResponse does, makes an n-track playlist
     ├── data/catalog/                  # Hand-written Apple Music API responses (album, playlist, songs, search, 404); see its README
     ├── test_realtime.cpp              # lock_memory / unlock_memory

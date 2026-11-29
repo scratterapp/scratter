@@ -1,0 +1,63 @@
+// Tests for the Apple Music API requests (src/net/music_api.hpp): the URL a
+// search asks for, how the search words are escaped, and the token header.
+
+#include "net/music_api.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <string>
+
+namespace {
+
+using am::net::catalog_search_request;
+using am::net::query_escape;
+
+} // namespace
+
+static_assert(am::net::valid_storefront("us"));
+static_assert(am::net::valid_storefront("jp"));
+static_assert(!am::net::valid_storefront("US"));
+static_assert(!am::net::valid_storefront("u"));
+static_assert(!am::net::valid_storefront("usa"));
+static_assert(!am::net::valid_storefront("u/"));
+static_assert(!am::net::valid_storefront(""));
+
+TEST_CASE("search words are escaped for a URL", "[music-api]") {
+    CHECK(query_escape("daft punk") == "daft+punk");
+    CHECK(query_escape("AZaz09-._~") == "AZaz09-._~");
+    CHECK(query_escape("a&b=c?d#e/f+g") == "a%26b%3Dc%3Fd%23e%2Ff%2Bg");
+    CHECK(query_escape("%") == "%25");
+    // UTF-8 goes byte by byte: "é" is C3 A9, "宇多田" nine bytes.
+    CHECK(query_escape("café") == "caf%C3%A9");
+    CHECK(query_escape("宇多田") == "%E5%AE%87%E5%A4%9A%E7%94%B0");
+    CHECK(query_escape(std::string("a\0b", 3)) == "a%00b");
+    CHECK(query_escape("").empty());
+}
+
+TEST_CASE("a catalog search asks for songs, albums and playlists", "[music-api]") {
+    const auto request = catalog_search_request("eyJ.test.token", "gb", "the xx", 5);
+    CHECK(request.url == "https://api.music.apple.com/v1/catalog/gb/search"
+                         "?types=songs,albums,playlists&limit=5&term=the+xx");
+    REQUIRE(request.headers.size() == 1);
+    CHECK(request.headers[0].name == "Authorization");
+    CHECK(request.headers[0].value == "Bearer eyJ.test.token");
+    CHECK(am::net::HttpClient::allowed_url(request.url));
+}
+
+TEST_CASE("a search limit is kept between 1 and 25", "[music-api]") {
+    const auto limit_in = [](std::uint32_t limit) {
+        const std::string url = catalog_search_request("t", "us", "x", limit).url;
+        const auto start = url.find("limit=") + 6;
+        return url.substr(start, url.find('&', start) - start);
+    };
+    CHECK(limit_in(0) == "1");
+    CHECK(limit_in(1) == "1");
+    CHECK(limit_in(25) == "25");
+    CHECK(limit_in(26) == "25");
+    CHECK(limit_in(1000) == "25");
+}
+
+TEST_CASE("a search term can't break out of the query", "[music-api]") {
+    const auto request = catalog_search_request("t", "us", "x&types=artists#", 5);
+    CHECK(request.url.ends_with("&term=x%26types%3Dartists%23"));
+}

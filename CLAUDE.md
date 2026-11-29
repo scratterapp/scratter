@@ -95,8 +95,11 @@ client for the Apple Music API (#104): libcurl on a thread of its own, tested ag
 local server. `src/net/catalog_parser.hpp` (#105) turns Apple Music catalog
 responses (songs, albums, playlists, search) into plain structs in the arena
 (`src/common/arena_allocator.hpp`) with simdjson; it's tested and fuzzed against
-hand-written samples in `tests/data/catalog/`, since there's no Apple key yet, and
-nothing calls it until the library views. Catch2, SDL3, Dear ImGui and simdjson (via `FetchContent`, pinned by commit), libcurl
+hand-written samples in `tests/data/catalog/`. The developer token that every Apple Music API call needs is
+read and checked by `src/net/developer_token.hpp` (a signed JWT; the MusicKit key itself never
+enters our programs), and `amapi` (`tools/amapi/`) saves it in the keyring and runs a real
+catalog search with it (`src/net/music_api.hpp`, then the catalog parser), the first caller
+before the library views; see `docs/SETUP.md`. Catch2, SDL3, Dear ImGui and simdjson (via `FetchContent`, pinned by commit), libcurl
 (`pkg-config` on Linux, `FetchContent` pinned to a release with Schannel on Windows) and,
 on Linux, PipeWire, libsecret and libsystemd's sd-bus (system packages via `pkg-config`) are the only
 third-party dependencies wired into CMake so far. SDL3 needs the X11 and Wayland

@@ -1,0 +1,83 @@
+#pragma once
+
+// The developer token: what lets our programs talk to the Apple Music API
+// at all (spec section 3.3.3). Every request to api.music.apple.com carries
+// it as "Authorization: Bearer <token>".
+//
+// It's a JSON Web Token (JWT): three base64url pieces joined by dots,
+//
+//   eyJhbGciOiJFUzI1NiIsImtpZCI6IkFCQzEyMyJ9.eyJpc3MiOiJURUFNIiwiZXhwIjoxfQ.<signature>
+//   header {"alg":"ES256","kid":...}  .  payload {"iss":...,"iat":...,"exp":...}  .  signature
+//
+// signed by a developer with the MusicKit private key (a .p8 file) from their
+// Apple Developer account. `kid` is that key's id, `iss` the account's Team
+// ID, and `exp` when Apple stops taking it: at most about six months after
+// `iat`. Apple checks the signature; we can't (we don't have Apple's side of
+// the key), so this only reads what the token says about itself.
+//
+// The private key never goes into our programs or the keyring. The developer
+// signs a token on their own machine, `amapi token import` checks it here and
+// saves it with CredentialVault under kDeveloperTokenSecret, and the daemon
+// and the window read it from there.
+//
+//   const auto token = read_developer_token(text);
+//   if (!token) { say to_string(token.error()) }
+//   switch (freshness(token->expires_at, now)) { ... }  // warn before it runs out
+//
+// Nothing here prints or logs the token itself.
+
+#include <chrono>
+#include <cstdint>
+#include <expected>
+#include <string>
+#include <string_view>
+
+namespace am::net {
+
+struct DeveloperToken {
+    std::string text;    // the token itself, without surrounding whitespace: a secret
+    std::string key_id;  // `kid`: which MusicKit key signed it
+    std::string team_id; // `iss`: the Apple Developer Team ID
+    std::chrono::sys_seconds issued_at{};  // `iat`
+    std::chrono::sys_seconds expires_at{}; // `exp`
+};
+
+enum class TokenError : std::uint8_t {
+    Empty,          // nothing but whitespace
+    PrivateKey,     // a "-----BEGIN PRIVATE KEY-----" file: the .p8 key, not a token
+    NotJwt,         // not three base64url pieces joined by dots
+    NotJson,        // the header or payload isn't base64url-encoded JSON
+    WrongAlgorithm, // `alg` isn't ES256, the only one Apple takes
+    MissingClaim,   // no `kid`, `iss`, `iat` or `exp`, or one of the wrong type
+};
+
+[[nodiscard]] std::string_view to_string(TokenError error) noexcept;
+
+// Reads a developer token from `text`, as saved in a file or the keyring.
+// Whitespace around it (a trailing newline, say) is dropped.
+[[nodiscard]] std::expected<DeveloperToken, TokenError>
+read_developer_token(std::string_view text) noexcept;
+
+enum class Freshness : std::uint8_t {
+    Fresh,       // more than kRenewWarning left
+    ExpiresSoon, // still works, but sign a new one
+    Expired,     // Apple refuses it now
+};
+
+// How long before `exp` to start warning. Signing a new token takes a minute,
+// but the person who has the key may not be around that day.
+inline constexpr std::chrono::days kRenewWarning{14};
+
+// Where a token that runs out at `expires_at` stands at `now`.
+[[nodiscard]] constexpr Freshness freshness(std::chrono::sys_seconds expires_at,
+                                            std::chrono::sys_seconds now) noexcept {
+    if (now >= expires_at) {
+        return Freshness::Expired;
+    }
+    if (expires_at - now <= kRenewWarning) {
+        return Freshness::ExpiresSoon;
+    }
+    return Freshness::Fresh;
+}
+
+} // namespace am::net

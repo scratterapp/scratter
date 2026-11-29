@@ -1,5 +1,5 @@
-# src/net: HTTP for the Apple Music API (libcurl, #104), and the catalog
-# parser (simdjson, #105).
+# src/net: HTTP for the Apple Music API (libcurl, #104), the catalog parser
+# (simdjson, #105), and the developer token and requests that go with them.
 #
 # Where libcurl comes from (decided on the roadmap, #6, 2026-11-22):
 #   Linux    the system package, through pkg-config (Arch and Ubuntu build it
@@ -74,7 +74,9 @@ FetchContent_MakeAvailable(simdjson)
 
 add_library(am_net STATIC
     catalog_parser.cpp
+    developer_token.cpp
     http_client.cpp
+    music_api.cpp
 )
 target_link_libraries(am_net PUBLIC am_pal am_common PRIVATE ${AM_CURL_TARGET} simdjson::simdjson)
 am_enable_warnings(am_net)
