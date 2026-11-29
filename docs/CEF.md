@@ -331,6 +331,35 @@ only if it's `https://` to a site the browser may load (below), with no
 spaces or control characters in it, and control characters in `am:error`'s
 text are replaced, since it goes to the log.
 
+### How the daemon drives it
+
+- **Starting.** The first song starts CEF on the player page; a film open by
+  then makes the browser go from the film page to `player.invalid/player.html`
+  (`PageClient::go_to()`). Going back to a film goes back the same way. Both
+  pages are on `player.invalid`, so Chromium can keep the renderer it has; the
+  films themselves never navigate, because a new renderer is what windowless
+  CEF on Windows failed to set up.
+- **The token.** The first song reads the developer token from the keyring on
+  a thread of its own (`src/daemon/token_reader.hpp`), since a locked keyring
+  asks for a password first and the daemon has audio and clients to keep
+  going meanwhile. It's checked (an expired one is a log line, not a request
+  to Apple), handed to `CefHost::set_developer_token()`, and the daemon's copy
+  wiped (`net::wipe_secret()`). The host keeps one copy, to run
+  `amConfigure()` again whenever the page loads (after a renderer crash, or
+  coming back from a film), and wipes it on shutdown, or after
+  `am:error token`, so the next song reads the keyring again.
+- **Events.** `PageClient::OnConsoleMessage` parses each `am:` line and wakes
+  the daemon's reactor, which takes them with `CefHost::take_page_events()`:
+  - `am:track` for the song now playing becomes its title, artist, album, cover
+    and length, for the media widget and a `TrackChangedEvent`. Before it
+    arrives a song is only its catalog id, with length 0, so it can't be
+    seeked yet.
+  - `am:ended`, and any `am:error`, stop playback: clients see a
+    `PlaybackStateEvent` with Stopped. There's no queue yet, so nothing plays
+    next.
+  - `am:ready` and `am:state` are only logged: what clients see is the
+    daemon's own play state, which the page follows.
+
 ### Which sites the browser may load
 
 The page runs MusicKit JS, code Apple serves, with the developer token in
@@ -408,6 +437,24 @@ window:
 
 Back in the first window, Ctrl-C should end with "stopped cleanly" and no
 "stack smashing detected" anywhere above it.
+
+An Apple Music song, with a developer token saved (`amapi token import`,
+docs/SETUP.md):
+
+```sh
+./build/linux-cef/amctl load song 617154366 # "Get Lucky", Daft Punk
+./build/linux-cef/amctl status              # position runs, "of 6:09"
+./build/linux-cef/amctl seek 0:20
+./build/linux-cef/amctl load clear-film     # back to the film page
+```
+
+Expect "reading the developer token from the keyring", `page: am:ready`,
+`page: am:track {...}`, then "playing "Get Lucky" by Daft Punk, ... (a
+30-second preview: nobody has signed in with an Apple ID yet)", and the
+preview from your speakers. When it ends, `page: am:ended` and the daemon
+stops. Until the real player page is in, the stand-in answers every song with
+`page: am:error other the player page is a stand-in` and the daemon stops at
+once.
 
 The film used to be Shaka's "Angel One" demo, licensed through
 `cwip-shaka-proxy.appspot.com`; now it's "Tears of Steel" through Widevine's own

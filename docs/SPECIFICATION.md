@@ -555,7 +555,9 @@ scratter/
 │   ├── daemon/                        # Target: scratterd (Executable - Links am_common, am_pal, CEF)
 │   │   ├── main_daemon.cpp            # Daemon entry point: startup order, tick timer, reactor loop, shutdown
 │   │   ├── control_server.hpp/.cpp    # IPC clients: Hello, Play/Pause/Stop, SetVolume, state broadcasts
-│   │   ├── test_sources.hpp           # Title, artist, album and artwork of the tone and films, until the page sends them (#4)
+│   │   ├── test_sources.hpp           # Title, artist, album and artwork of the tone and films
+│   │   ├── song_info.hpp              # The same for an Apple Music song, from the player page's am:track
+│   │   ├── token_reader.hpp           # Reads and checks the developer token from the keyring, on a thread of its own
 │   │   ├── cef_host/                  # Headless CEF (built only with AM_WITH_CEF; VMP check still to come)
 │   │   │   ├── cef_host.hpp           # CefHost: start CEF, play/pause/stop the page; no CEF types
 │   │   │   ├── cef_host.cpp           # CefApp, CefClient, CefAudioHandler -> AudioPath::write_planar
@@ -563,6 +565,8 @@ scratter/
 │   │   │   ├── cef_helper_main.cpp    # <daemon>-cef-helper: CEF's subprocesses (NO_STACK_PROTECTOR main)
 │   │   │   ├── page_events.hpp/.cpp   # The player page's am: console lines, parsed (am_page_events; no CEF)
 │   │   │   ├── page_policy.hpp        # Which addresses the hidden browser may load: Apple, the films' hosts
+│   │   │   ├── page_scripts.hpp       # The JavaScript calls the daemon runs in the pages: amConfigure, amLoad, amSeek
+│   │   │   ├── player_page.hpp        # Built-in page at https://player.invalid/player.html: MusicKit JS v3 (a stand-in for now)
 │   │   │   └── test_film_page.hpp     # Built-in page at https://player.invalid/: Widevine test film
 │   │   └── audio_engine/              # PI clock-drift controller, SIMD resampler, FFT tap
 │   │       ├── audio_path.hpp         # Ring buffer (tone or CEF writes it) -> drift -> resampler -> volume; the sink's render callback, and the spectrum's tap
@@ -647,6 +651,8 @@ scratter/
     ├── test_page_events.cpp           # The player page's am: lines: each event, every bad field, escapes, cut-off text
     ├── test_page_policy.cpp           # The browser's address list: Apple and the films' hosts in, look-alikes and other schemes out
     ├── fuzz_page_events.cpp           # libFuzzer target for the am: lines and the address list, with data/page_events.dict (linux-fuzz preset)
+    ├── test_page_scripts.cpp          # The scripts run in the pages: only a JWT reaches amConfigure, ids as strings, seek seconds
+    ├── test_token_reader.cpp          # The token read on its own thread: the answer, a failure, a second ask, the reader gone first
     ├── catalog_samples.hpp            # Reads data/catalog/, pads a body the way HttpResponse does, makes an n-track playlist
     ├── data/catalog/                  # Hand-written Apple Music API responses (album, playlist, songs, search, 404); see its README
     ├── test_realtime.cpp              # lock_memory / unlock_memory
@@ -664,7 +670,7 @@ scratter/
     ├── test_now_playing_text.cpp      # The now-playing view's clock, volume steps and error lines
     ├── test_library.cpp               # The library view's playlist summary, "…" cuts and sample playlists
     ├── test_library_view.cpp          # The library view drawn by ImGui with no window, clicked by hand
-    ├── test_track_metadata.cpp        # The test sources' metadata, the same for the media widget and TrackChangedEvent
+    ├── test_track_metadata.cpp        # The test sources' and songs' metadata, the same for the media widget and TrackChangedEvent
     ├── test_credential_vault.cpp      # CredentialVault contract (skips where there's no vault or no keyring running)
     ├── test_secret_vault.cpp          # Linux-only: the keyring vault against no bus, no keyring and a broken keyring on a private bus
     ├── test_media_controls.cpp        # MediaControls contract, daemon side (skips where there's no media control service)
