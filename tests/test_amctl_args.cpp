@@ -114,7 +114,7 @@ TEST_CASE("every request amctl claims to send has a command that parses", "[amct
     }
 }
 
-TEST_CASE("load takes one of the three sources", "[amctl]") {
+TEST_CASE("load takes one of the three test sources", "[amctl]") {
     using am::common::TrackSource;
     CHECK(parse({"load", "tone"})->source == TrackSource::Tone);
     CHECK(parse({"load", "clear-film"})->source == TrackSource::ClearFilm);
@@ -125,7 +125,32 @@ TEST_CASE("load takes one of the three sources", "[amctl]") {
     CHECK_FALSE(parse({"load", "film"}).has_value());
     CHECK_FALSE(parse({"load", "Tone"}).has_value());
     CHECK_FALSE(parse({"load", "tone", "extra"}).has_value());
+    CHECK(parse({"load", "tone"})->catalog_id == 0);
 }
+
+TEST_CASE("load song takes an Apple Music catalog id", "[amctl]") {
+    using am::common::TrackSource;
+    const auto song = parse({"load", "song", "1440833098"});
+    REQUIRE(song.has_value());
+    CHECK(song->command == Command::Load);
+    CHECK(song->source == TrackSource::Catalog);
+    CHECK(song->catalog_id == 1440833098);
+    CHECK(parse({"load", "song", "18446744073709551615"})->catalog_id == UINT64_MAX);
+    CHECK(parse({"--name", "x", "load", "song", "1"})->catalog_id == 1);
+
+    CHECK_FALSE(parse({"load", "song"}).has_value());
+    CHECK_FALSE(parse({"load", "song", "0"}).has_value()); // Apple's ids start at 1
+    CHECK_FALSE(parse({"load", "song", ""}).has_value());
+    CHECK_FALSE(parse({"load", "song", "-5"}).has_value());
+    CHECK_FALSE(parse({"load", "song", "+5"}).has_value());
+    CHECK_FALSE(parse({"load", "song", "12ab"}).has_value());
+    CHECK_FALSE(parse({"load", "song", "i.abc123"}).has_value()); // a library id, not a catalog one
+    CHECK_FALSE(parse({"load", "song", "18446744073709551616"}).has_value()); // 2^64
+    CHECK_FALSE(parse({"load", "song", "1", "2"}).has_value());
+    CHECK_FALSE(parse({"load", "1440833098"}).has_value()); // needs the word song
+}
+
+static_assert(am::amctl::source_name(am::common::TrackSource::Catalog) == "song");
 
 TEST_CASE("seek takes a time, or a jump forward or back", "[amctl]") {
     const auto to = parse({"seek", "1:23"});

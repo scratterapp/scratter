@@ -660,6 +660,8 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     if (!AM_DAEMON_HAS_CEF) {
         CHECK(run_amctl({"--name", name, "load", "clear-film"}) == 1);
     }
+    CHECK(run_amctl({"--name", name, "load", "song", "1440833098"}) == 1); // not yet (#4)
+    CHECK(run_amctl({"--name", name, "load", "song", "0"}) == 2);
 
     const auto json_file = dir.path / "status.json";
     CHECK(wait_for_amctl(start_amctl({"--name", name, "status", "--json"}, json_file)) == 0);
@@ -690,6 +692,7 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(watched.starts_with("{\"state\":\"paused\","));
     CHECK(watched.find("{\"state\":\"playing\",") != std::string::npos);
     // And the track, with its metadata (#106).
+    CHECK(watched.find("{\"track\":{\"source\":\"tone\",\"catalog_id\":0,") != std::string::npos);
     CHECK(watched.find("\"title\":\"440 Hz test tone\",\"artist\":\"" + std::string(kAppName) +
                        "\",\"album\":\"\",\"artwork_url\":\"\",") != std::string::npos);
 }
