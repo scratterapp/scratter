@@ -79,24 +79,32 @@ std::chrono::sys_seconds now() {
     return std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
 }
 
-// One line saying how long the token has left, on stdout, or on stderr when
-// it needs doing something about.
-void print_expiry(const DeveloperToken& token) {
+// Says when the token runs out, after `lead` ("A developer token is saved.").
+// Each line goes whole to one stream: the facts to stdout, and a warning or
+// an expired token to stderr.
+void print_expiry(const DeveloperToken& token, std::string_view lead) {
     const auto left = std::chrono::floor<std::chrono::days>(token.expires_at - now());
     const std::string date = date_of(token.expires_at);
+    const auto days_left = static_cast<long long>(left.count());
+    const int lead_size = static_cast<int>(lead.size());
     switch (am::net::freshness(token.expires_at, now())) {
     case Freshness::Fresh:
-        std::printf("expires %s (%lld days left)\n", date.c_str(),
-                    static_cast<long long>(left.count()));
+        std::printf("%.*s It expires %s (%lld days left).\n", lead_size, lead.data(), date.c_str(),
+                    days_left);
         break;
     case Freshness::ExpiresSoon:
+        std::printf("%.*s It expires %s (%lld days left).\n", lead_size, lead.data(), date.c_str(),
+                    days_left);
+        std::fflush(stdout);
         std::fprintf(stderr,
-                     "warning: the developer token expires %s (%lld days left); sign a "
-                     "new one and import it\n",
-                     date.c_str(), static_cast<long long>(left.count()));
+                     "warning: the developer token runs out in %lld days; sign a new one "
+                     "and import it\n",
+                     days_left);
         break;
     case Freshness::Expired:
-        std::fprintf(stderr, "the developer token expired on %s; sign a new one and import it\n",
+        std::fprintf(stderr,
+                     "amapi: the developer token expired on %s; sign a new one and "
+                     "import it\n",
                      date.c_str());
         break;
     }
@@ -117,9 +125,23 @@ std::optional<std::string> read_all(std::istream& in, std::string_view path) {
     return text;
 }
 
+// True when `path` is the token itself rather than a file name: someone typed
+// `amapi token import eyJ...`. It's already in their shell history then, but
+// we don't print it again.
+bool looks_like_token(std::string_view path) {
+    return path.starts_with("eyJ") || am::net::read_developer_token(path).has_value();
+}
+
 std::optional<std::string> read_file(std::string_view path) {
     if (path == "-") {
         return read_all(std::cin, "stdin");
+    }
+    if (looks_like_token(path)) {
+        std::fprintf(stderr,
+                     "amapi: that looks like the token itself, not a file. Pass the token on "
+                     "stdin with -, for example: wl-paste | amapi token import -\n"
+                     "(It's in your shell history now; delete it from there.)\n");
+        return std::nullopt;
     }
     std::ifstream file{std::string(path), std::ios::binary};
     if (!file) {
@@ -178,7 +200,7 @@ int token_import(std::string_view path) {
         return kExitFailed;
     }
     if (am::net::freshness(token->expires_at, now()) == Freshness::Expired) {
-        print_expiry(*token);
+        print_expiry(*token, "");
         return kExitFailed;
     }
     auto vault = open_vault();
@@ -190,8 +212,7 @@ int token_import(std::string_view path) {
                      stored.error().message().c_str());
         return kExitFailed;
     }
-    std::printf("Saved the developer token in the keyring. It ");
-    print_expiry(*token);
+    print_expiry(*token, "Saved the developer token in the keyring.");
     return kExitOk;
 }
 
@@ -204,8 +225,7 @@ int token_status() {
     if (!token) {
         return kExitFailed;
     }
-    std::printf("A developer token is saved. It ");
-    print_expiry(*token);
+    print_expiry(*token, "A developer token is saved.");
     return am::net::freshness(token->expires_at, now()) == Freshness::Expired ? kExitFailed
                                                                               : kExitOk;
 }
@@ -297,7 +317,7 @@ int search_catalog(std::string_view storefront, std::string_view term, std::uint
         return kExitFailed;
     }
     if (am::net::freshness(token->expires_at, now()) != Freshness::Fresh) {
-        print_expiry(*token);
+        print_expiry(*token, "Searching with the saved developer token.");
     }
 
     auto parser = am::net::CatalogParser::create();

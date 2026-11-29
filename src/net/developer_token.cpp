@@ -172,6 +172,8 @@ std::string_view to_string(TokenError error) noexcept {
         return "the token isn't signed with ES256, the only kind Apple accepts";
     case TokenError::MissingClaim:
         return "the token is missing kid, iss, iat or exp";
+    case TokenError::BadLifetime:
+        return "the token's expiry is before it was issued, or more than six months after";
     }
     return "unknown token error";
 }
@@ -212,6 +214,11 @@ std::expected<DeveloperToken, TokenError> read_developer_token(std::string_view 
     const auto payload = read_payload(pieces[1]);
     if (!payload) {
         return std::unexpected(payload.error());
+    }
+
+    const std::int64_t lifetime = payload->exp - payload->iat;
+    if (payload->exp <= payload->iat || lifetime > kMaxLifetime.count()) {
+        return std::unexpected(TokenError::BadLifetime);
     }
 
     return DeveloperToken{

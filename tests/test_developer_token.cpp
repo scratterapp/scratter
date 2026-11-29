@@ -142,6 +142,17 @@ TEST_CASE("kid, iss, iat and exp are all needed, with the right types", "[token]
           TokenError::MissingClaim);
 }
 
+TEST_CASE("a token lasts more than nothing and at most six months", "[token]") {
+    CHECK(error_of(make_token(kHeader, R"({"iss":"T","iat":100,"exp":100})")) ==
+          TokenError::BadLifetime);
+    CHECK(error_of(make_token(kHeader, R"({"iss":"T","iat":100,"exp":99})")) ==
+          TokenError::BadLifetime);
+    CHECK(error_of(make_token(kHeader, R"({"iss":"T","iat":100,"exp":15777101})")) ==
+          TokenError::BadLifetime);
+    CHECK_FALSE(error_of(make_token(kHeader, R"({"iss":"T","iat":100,"exp":101})")));
+    CHECK_FALSE(error_of(make_token(kHeader, R"({"iss":"T","iat":100,"exp":15777100})")));
+}
+
 TEST_CASE("every error has words", "[token]") {
     for (const TokenError error :
          {TokenError::Empty, TokenError::PrivateKey, TokenError::NotJwt, TokenError::NotJson,

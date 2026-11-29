@@ -111,6 +111,17 @@ target_compile_definitions(test_catalog_parser PRIVATE
 target_link_libraries(test_developer_token PRIVATE am_net)
 target_link_libraries(test_music_api PRIVATE am_net)
 
+# amapi run as a process (Linux only for now: it uses posix_spawn, like
+# test_daemon). It never gets as far as the keyring.
+if(LINUX)
+    add_executable(test_amapi test_amapi.cpp)
+    target_link_libraries(test_amapi PRIVATE Catch2::Catch2WithMain)
+    target_compile_definitions(test_amapi PRIVATE AM_AMAPI_PATH="$<TARGET_FILE:amapi>")
+    add_dependencies(test_amapi amapi)
+    am_enable_warnings(test_amapi)
+    catch_discover_tests(test_amapi DISCOVERY_MODE PRE_TEST)
+endif()
+
 # amctl's argument parser lives with amctl, in tools/.
 target_include_directories(test_amctl_args PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 

@@ -49,7 +49,12 @@ enum class TokenError : std::uint8_t {
     NotJson,        // the header or payload isn't base64url-encoded JSON
     WrongAlgorithm, // `alg` isn't ES256, the only one Apple takes
     MissingClaim,   // no `kid`, `iss`, `iat` or `exp`, or one of the wrong type
+    BadLifetime,    // `exp` isn't after `iat`, or is more than kMaxLifetime after it
 };
+
+// The longest a developer token may last, from `iat` to `exp`: Apple refuses
+// one that's good for longer than 15777000 seconds (six months).
+inline constexpr std::chrono::seconds kMaxLifetime{15'777'000};
 
 [[nodiscard]] std::string_view to_string(TokenError error) noexcept;
 

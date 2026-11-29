@@ -636,6 +636,7 @@ scratter/
     ├── test_catalog_parser.cpp        # The catalog parser: every sample, missing fields, wrong types, cut short, not UTF-8, a full arena, 500 tracks
     ├── fuzz_catalog_parser.cpp        # libFuzzer target for the catalog parser, seeded from data/catalog/ (linux-fuzz preset)
     ├── test_developer_token.cpp       # Reading a developer token: a good one, a .p8 key, every malformed shape, missing claims, expiry
+    ├── test_amapi.cpp                 # amapi as a process: exit codes, a token passed as a file name, a .p8, junk, an expired token
     ├── test_music_api.cpp             # The search request: URL, escaping of the search words, the token header
     ├── catalog_samples.hpp            # Reads data/catalog/, pads a body the way HttpResponse does, makes an n-track playlist
     ├── data/catalog/                  # Hand-written Apple Music API responses (album, playlist, songs, search, 404); see its README
