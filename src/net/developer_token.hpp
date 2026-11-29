@@ -24,6 +24,7 @@
 //   const auto token = read_developer_token(text);
 //   if (!token) { say to_string(token.error()) }
 //   switch (freshness(token->expires_at, now)) { ... }  // warn before it runs out
+//   wipe_secret(token->text);                             // once it has been handed on
 //
 // Nothing here prints or logs the token itself.
 
@@ -89,6 +90,19 @@ inline constexpr std::chrono::days kRenewWarning{14};
         return Freshness::ExpiresSoon;
     }
     return Freshness::Fresh;
+}
+
+// Overwrites a secret with zeros and empties it, so the token doesn't stay
+// behind in freed memory for a core dump or a swapped-out page to show. The
+// writes go through a volatile pointer, which the compiler can't drop as
+// "never read again". Only the string's own buffer: a copy made earlier
+// (by libsecret, say) is that code's to clear.
+inline void wipe_secret(std::string& secret) noexcept {
+    volatile char* bytes = secret.data();
+    for (std::size_t i = 0; i < secret.size(); ++i) {
+        bytes[i] = 0;
+    }
+    secret.clear();
 }
 
 } // namespace am::net

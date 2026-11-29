@@ -195,3 +195,22 @@ static_assert(am::net::freshness(sys_seconds{std::chrono::days{100}},
                                  sys_seconds{std::chrono::days{90}}) == Freshness::ExpiresSoon);
 static_assert(am::net::freshness(sys_seconds{std::chrono::days{100}},
                                  sys_seconds{std::chrono::days{100}}) == Freshness::Expired);
+
+TEST_CASE("a wiped secret is zeros, then empty", "[token]") {
+    std::string secret = "eyJhbGciOiJFUzI1NiJ9.payload.signature";
+    const char* const bytes = secret.data();
+    const std::size_t size = secret.size();
+    am::net::wipe_secret(secret);
+    CHECK(secret.empty());
+    // Still the same buffer: clear() keeps it, so what was there can be checked.
+    REQUIRE(secret.data() == bytes);
+    bool all_zero = true;
+    for (std::size_t i = 0; i < size; ++i) {
+        all_zero = all_zero && bytes[i] == 0;
+    }
+    CHECK(all_zero);
+
+    std::string empty;
+    am::net::wipe_secret(empty); // nothing to wipe is fine
+    CHECK(empty.empty());
+}
