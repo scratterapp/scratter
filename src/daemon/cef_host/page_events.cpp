@@ -1,0 +1,226 @@
+#include "daemon/cef_host/page_events.hpp"
+
+#include "common/ipc_messages.hpp"
+
+#include <simdjson.h>
+
+#include <array>
+#include <charconv>
+#include <utility>
+
+namespace am::daemon {
+
+namespace {
+
+namespace od = simdjson::ondemand;
+using common::PlaybackState;
+
+// The longest am:error text kept. MusicKit's messages are a sentence; the
+// rest of anything longer is dropped.
+constexpr std::size_t kMaxErrorTextBytes = 512;
+
+using Result = std::expected<PageEvent, std::string_view>;
+
+[[nodiscard]] std::unexpected<std::string_view> bad(std::string_view why) {
+    return std::unexpected(why);
+}
+
+[[nodiscard]] PageEvent event_of(PageEventKind kind) {
+    PageEvent event;
+    event.kind = kind;
+    return event;
+}
+
+[[nodiscard]] Result simple(PageEventKind kind, std::string_view rest) {
+    if (!rest.empty()) {
+        return bad("unexpected words after the event");
+    }
+    return event_of(kind);
+}
+
+[[nodiscard]] Result state(std::string_view word) {
+    constexpr std::array<std::pair<std::string_view, PlaybackState>, 4> kStates{{
+        {"playing", PlaybackState::Playing},
+        {"paused", PlaybackState::Paused},
+        {"stopped", PlaybackState::Stopped},
+        {"buffering", PlaybackState::Buffering},
+    }};
+    for (const auto& [name, value] : kStates) {
+        if (word == name) {
+            PageEvent event = event_of(PageEventKind::State);
+            event.state = value;
+            return event;
+        }
+    }
+    return bad("am:state needs playing, paused, stopped or buffering");
+}
+
+[[nodiscard]] Result error(std::string_view rest) {
+    const std::size_t space = rest.find(' ');
+    const std::string_view word = rest.substr(0, space);
+    PageEvent event = event_of(PageEventKind::Error);
+    bool known = false;
+    for (const PageError kind : {PageError::Token, PageError::NotFound, PageError::NotPlayable,
+                                 PageError::Network, PageError::License, PageError::Other}) {
+        if (word == page_error_name(kind)) {
+            event.error = kind;
+            known = true;
+        }
+    }
+    if (!known) {
+        return bad("am:error needs a known KIND word");
+    }
+    // The text goes to the daemon's log as is, so nothing in it may move the
+    // terminal's cursor or change its colours.
+    const std::string_view text =
+        space == std::string_view::npos ? std::string_view{} : rest.substr(space + 1);
+    event.text.reserve(std::min(text.size(), kMaxErrorTextBytes));
+    for (const char c : text.substr(0, kMaxErrorTextBytes)) {
+        const auto byte = static_cast<unsigned char>(c);
+        event.text += byte < 0x20 || byte == 0x7F ? '?' : c;
+    }
+    return event;
+}
+
+// "1440833098" as a number. Apple sends catalog ids as strings of digits.
+[[nodiscard]] std::optional<std::uint64_t> catalog_id(std::string_view text) {
+    std::uint64_t value = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (text.empty() || ec != std::errc{} || end != text.data() + text.size() ||
+        !common::is_valid_catalog_id(common::TrackSource::Catalog, value)) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+[[nodiscard]] Result track(std::string_view json) {
+    // simdjson reads a little past the end of what it's given, so the line
+    // goes into a padded copy first.
+    const simdjson::padded_string padded(json);
+    od::parser parser;
+    od::document doc;
+    if (parser.iterate(padded).get(doc) != simdjson::SUCCESS) {
+        return bad("am:track's JSON doesn't parse");
+    }
+    od::object object;
+    if (doc.get_object().get(object) != simdjson::SUCCESS) {
+        return bad("am:track needs a JSON object");
+    }
+
+    PageEvent event = event_of(PageEventKind::Track);
+    PageTrack& song = event.track;
+    // Which of the seven fields have been seen: each exactly once.
+    enum Field : unsigned { Id, Title, Artist, Album, Artwork, Duration, Preview, kFields };
+    unsigned seen = 0;
+    const auto first_time = [&seen](Field field) {
+        const unsigned bit = 1U << field;
+        const bool first = (seen & bit) == 0;
+        seen |= bit;
+        return first;
+    };
+    const auto read_string = [](od::value value, std::string& out) {
+        std::string_view text;
+        if (value.get_string().get(text) != simdjson::SUCCESS) {
+            return false;
+        }
+        out = text;
+        return true;
+    };
+
+    for (auto result : object) {
+        od::field field;
+        std::string_view key;
+        if (std::move(result).get(field) != simdjson::SUCCESS ||
+            field.unescaped_key().get(key) != simdjson::SUCCESS) {
+            return bad("am:track's JSON doesn't parse");
+        }
+        od::value value = field.value();
+        if (key == "id") {
+            std::string_view text;
+            if (!first_time(Id) || value.get_string().get(text) != simdjson::SUCCESS) {
+                return bad("am:track needs one id, a string");
+            }
+            const auto id = catalog_id(text);
+            if (!id) {
+                return bad("am:track's id isn't a catalog id");
+            }
+            song.catalog_id = *id;
+        } else if (key == "title") {
+            if (!first_time(Title) || !read_string(value, song.title)) {
+                return bad("am:track needs one title, a string");
+            }
+        } else if (key == "artist") {
+            if (!first_time(Artist) || !read_string(value, song.artist)) {
+                return bad("am:track needs one artist, a string");
+            }
+        } else if (key == "album") {
+            if (!first_time(Album) || !read_string(value, song.album)) {
+                return bad("am:track needs one album, a string");
+            }
+        } else if (key == "artwork_url") {
+            if (!first_time(Artwork) || !read_string(value, song.artwork_url)) {
+                return bad("am:track needs one artwork_url, a string");
+            }
+        } else if (key == "duration_ms") {
+            std::uint64_t millis = 0;
+            if (!first_time(Duration) || value.get_uint64().get(millis) != simdjson::SUCCESS) {
+                return bad("am:track needs one duration_ms, a whole number");
+            }
+            if (millis > static_cast<std::uint64_t>(kMaxSongDuration.count())) {
+                return bad("am:track's duration_ms is longer than any song");
+            }
+            song.duration = std::chrono::milliseconds{static_cast<std::int64_t>(millis)};
+        } else if (key == "preview" && (!first_time(Preview) ||
+                                        value.get_bool().get(song.preview) != simdjson::SUCCESS)) {
+            return bad("am:track needs one preview, true or false");
+        }
+        // Any other field is for a later daemon; skipped.
+    }
+    if (!doc.at_end()) {
+        return bad("am:track has something after its JSON object");
+    }
+    if (seen != (1U << kFields) - 1) {
+        return bad("am:track is missing a field");
+    }
+    // Only a real link reaches the desktop's media widget; anything else
+    // (javascript:, file:, a cut-off link) is left out.
+    if (!song.artwork_url.empty() && !song.artwork_url.starts_with("https://")) {
+        song.artwork_url.clear();
+    }
+    return event;
+}
+
+} // namespace
+
+std::expected<PageEvent, std::string_view> parse_page_event(std::string_view line) {
+    if (!is_page_event(line)) {
+        return bad("not an am: line");
+    }
+    if (line.size() > kMaxPageEventBytes) {
+        return bad("the line is too long");
+    }
+    line.remove_prefix(3); // "am:"
+    const std::size_t space = line.find(' ');
+    const std::string_view name = line.substr(0, space);
+    const std::string_view rest =
+        space == std::string_view::npos ? std::string_view{} : line.substr(space + 1);
+
+    if (name == "ready") {
+        return simple(PageEventKind::Ready, rest);
+    }
+    if (name == "ended") {
+        return simple(PageEventKind::Ended, rest);
+    }
+    if (name == "state") {
+        return state(rest);
+    }
+    if (name == "error") {
+        return error(rest);
+    }
+    if (name == "track") {
+        return track(rest);
+    }
+    return bad("unknown event");
+}
+
+} // namespace am::daemon

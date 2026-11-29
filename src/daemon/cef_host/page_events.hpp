@@ -1,0 +1,114 @@
+#pragma once
+
+// What the Apple Music player page tells the daemon. The page prints one
+// console line per event, starting with "am:" (the contract is in
+// docs/CEF.md, "The Apple Music player page"):
+//
+//   am:ready
+//   am:track {"id":"1440833098","title":"…","artist":"…","album":"…",
+//             "artwork_url":"https://…","duration_ms":215347,"preview":true}
+//   am:state playing            (or paused, stopped, buffering)
+//   am:ended
+//   am:error not-playable This song isn't available in your country.
+//
+// CEF hands the daemon each console line (PageClient::OnConsoleMessage); this
+// turns one into a PageEvent. No CEF types here, so the tests and fuzzer run
+// in every build, with or without CEF.
+//
+//   if (is_page_event(line)) {
+//       auto event = parse_page_event(line);
+//       if (!event) { log "the page sent a bad line: " << event.error() }
+//   } else {
+//       just log it, as for the test film
+//   }
+//
+// The page's lines come from JavaScript that loads code from Apple, so they
+// are treated as untrusted input: every field is checked, and a line that
+// isn't exactly right is refused whole rather than half used.
+
+#include "common/telemetry_shm.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <expected>
+#include <string>
+#include <string_view>
+
+namespace am::daemon {
+
+enum class PageEventKind : std::uint8_t {
+    Ready, // MusicKit took the developer token
+    Track, // a song loaded; see PageEvent::track
+    State, // MusicKit's play state changed; see PageEvent::state
+    Ended, // the song played to its end
+    Error, // something failed; see PageEvent::error and PageEvent::text
+};
+
+// am:error's KIND word.
+enum class PageError : std::uint8_t {
+    Token,       // Apple refused the developer token, or it ran out
+    NotFound,    // no such song
+    NotPlayable, // the song exists but can't play here
+    Network,     // Apple couldn't be reached
+    License,     // the Widevine license request failed (spec 3.1.1, VMP)
+    Other,
+};
+
+// What am:track says about the song that loaded.
+struct PageTrack {
+    std::uint64_t catalog_id = 0; // at least 1
+    std::string title;
+    std::string artist;
+    std::string album;
+    std::string artwork_url; // an https:// link, or empty
+    std::chrono::milliseconds duration{};
+    bool preview = false; // only Apple's 30-second preview plays (nobody signed in)
+};
+
+struct PageEvent {
+    PageEventKind kind = PageEventKind::Ready;
+    common::PlaybackState state = common::PlaybackState::Stopped; // State only
+    PageError error = PageError::Other;                           // Error only
+    PageTrack track;                                              // Track only
+    std::string text; // Error only: MusicKit's own message, for the log; may be empty
+};
+
+// The longest line parse_page_event() reads. am:track is the long one: four
+// text fields the size TrackChangedBody holds, with room for JSON escapes.
+inline constexpr std::size_t kMaxPageEventBytes = 8192;
+
+// The longest song duration taken: a day. Apple's longest tracks are a few
+// hours; anything past this is a broken page, not a song.
+inline constexpr std::chrono::milliseconds kMaxSongDuration = std::chrono::hours{24};
+
+// Whether `line` is meant for the daemon (starts with "am:") rather than a
+// log line from the page.
+[[nodiscard]] constexpr bool is_page_event(std::string_view line) noexcept {
+    return line.starts_with("am:");
+}
+
+// Reads one "am:" line. On failure the string says what was wrong with it,
+// for the log; it never quotes the line back, in case it holds something it
+// shouldn't.
+[[nodiscard]] std::expected<PageEvent, std::string_view> parse_page_event(std::string_view line);
+
+// am:error's KIND word for `error`: "token", "not-found" and so on.
+[[nodiscard]] constexpr std::string_view page_error_name(PageError error) noexcept {
+    switch (error) {
+    case PageError::Token:
+        return "token";
+    case PageError::NotFound:
+        return "not-found";
+    case PageError::NotPlayable:
+        return "not-playable";
+    case PageError::Network:
+        return "network";
+    case PageError::License:
+        return "license";
+    case PageError::Other:
+        return "other";
+    }
+    return "other";
+}
+
+} // namespace am::daemon
