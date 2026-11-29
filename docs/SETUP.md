@@ -92,8 +92,8 @@ under a sanitizer its code and ours must come from the same compiler.
 
 Anything that talks to the Apple Music API needs a developer token: a long
 line of text starting with `eyJ`, signed from the project's MusicKit key and
-good for up to six months. Whoever holds the key signs one and passes it on
-privately. The key (the `.p8` file) never goes into Scratter, the keyring or
+good for up to six months. Whoever holds the key signs one with
+`tools/musickit_token/musickit_token.py` and passes it on privately. The key (the `.p8` file) never goes into Scratter, the keyring or
 the repo, and nor does the token (`.gitignore` skips `*.token` and `*.p8`).
 
 Save it in your keyring once. `-` reads it from stdin, so it never sits on
