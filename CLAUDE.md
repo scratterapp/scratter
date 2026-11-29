@@ -80,12 +80,12 @@ daemon went over budget (#89).
 
 What's real so far: everything in `src/common/`, every
 interface in `src/pal/interfaces/`, the Linux reactor, IPC
-socket, shared memory, PipeWire sink, keyring vault, MPRIS media controls and signal handling in
+socket, shared memory, PipeWire sink, ALSA sink (the fallback when PipeWire is missing, and exclusive with `scratterd --exclusive`), keyring vault, MPRIS media controls and signal handling in
 `src/pal/linux/`, their Windows counterparts in `src/pal/win32/` (IOCP reactor, named
 pipe, file mapping, WASAPI sink (shared, and exclusive with `scratterd --exclusive`), DPAPI vault, SMTC media controls, console Ctrl-C) plus the Windows CEF host
 (a CEF built with `third_party/cef-patches/widevine-cdm-dir.patch`, issue #8), and the
 drift controller and resampler in `src/daemon/audio_engine/`.
-Still stubs: Apple Music itself (#4), the ALSA sink and most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
+Still stubs: Apple Music itself (#4) and most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
 `SDL_Renderer`, so no platform code; issue #35), and its connection to the daemon is
 real: `am_client_core` (`src/client/daemon_link.hpp`, `ui_state.hpp`) connects on its own
 thread, sends commands, follows the state, reconnects, and reads the telemetry page. The
@@ -101,7 +101,7 @@ enters our programs), and `amapi` (`tools/amapi/`) saves it in the keyring and r
 catalog search with it (`src/net/music_api.hpp`, then the catalog parser), the first caller
 before the library views; see `docs/SETUP.md`. Catch2, SDL3, Dear ImGui and simdjson (via `FetchContent`, pinned by commit), libcurl
 (`pkg-config` on Linux, `FetchContent` pinned to a release with Schannel on Windows) and,
-on Linux, PipeWire, libsecret and libsystemd's sd-bus (system packages via `pkg-config`), plus FreeType
+on Linux, PipeWire, ALSA (alsa-lib), libsecret and libsystemd's sd-bus (system packages via `pkg-config`), plus FreeType
 for am-ui's text when `pkg-config` finds it, are the only
 third-party dependencies wired into CMake so far. SDL3 needs the X11 and Wayland
 development files to build its Linux video drivers (`docs/SETUP.md`).
@@ -154,7 +154,10 @@ on the Windows side, and the Windows issues in order.
 - **Our audio callback code must not allocate, lock, or make syscalls** after stream
   setup (spec section 6, phase 2 gate). The rule is about the code we write that
   runs in the callback. PipeWire's own thread still makes syscalls every cycle to
-  sleep and wake, and that's outside our control.
+  sleep and wake, and that's outside our control. The ALSA sink's playback loop
+  (`src/pal/linux/alsa_sink.cpp`) is the equivalent of PipeWire's thread: it has to
+  `poll` and `snd_pcm_writei` every period, but the render callback it calls stays
+  free of syscalls like any other.
 - **Keep it a player.** No recording, saving or exporting decrypted audio, no DRM
   bypass, and never ship the Widevine CDM. The spec's Non-goals section has the list.
 - **Never commit** credentials, tokens, CEF binaries, or Widevine blobs. `.gitignore`
@@ -334,7 +337,8 @@ order and where each step stands:
 2. IPC frame, CRC32C and `ipc_channel.hpp`, then the Unix socket and named pipe
    transports. *(shared, then per platform, done)*
 3. Audio sinks playing a 440 Hz tone from the ring buffer: PipeWire and WASAPI.
-   *(per platform, done; the ALSA fallback is parked)*
+   *(per platform, done; ALSA too, as the fallback when PipeWire
+   isn't running and for `--exclusive` on Linux)*
 4. Headless CEF and `CefAudioHandler` in `src/daemon/cef_host/`. *(shared, plays
    Google's test films; Apple Music through MusicKit JS is #4)*
 5. `src/net/` (libcurl + simdjson) and the ImGui client in `src/client/`. *(shared;

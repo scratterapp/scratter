@@ -1,5 +1,8 @@
 // Linux implementation of am::pal::AudioSink (src/pal/interfaces/audio_sink.hpp)
-// on PipeWire.
+// on PipeWire, plus Linux backend dispatch between PipeWire and ALSA.
+//
+// Shared mode tries PipeWire first and falls back to ALSA (alsa_sink.cpp) when
+// PipeWire is unavailable. Exclusive mode goes straight to ALSA hw: bypass.
 //
 // PipeWire runs two threads for us:
 //
@@ -15,6 +18,7 @@
 // can just report what was asked for.
 
 #include "audio_sink.hpp"
+#include "pal/linux/alsa_sink_internal.hpp"
 
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
@@ -24,6 +28,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -31,6 +36,8 @@
 namespace am::pal {
 
 namespace {
+
+static_assert(alsa_detail::kMaxChannels == SPA_AUDIO_MAX_CHANNELS);
 
 std::unexpected<std::error_code> error_from(int err) {
     return std::unexpected(std::error_code(err, std::system_category()));
@@ -56,11 +63,9 @@ class LoopLock {
     pw_thread_loop* loop_;
 };
 
-} // namespace
-
-struct AudioSink::Impl {
-    AudioFormat format;
-    RenderCallback render;
+struct PipeWireBackend final : linux_audio::Backend {
+    AudioFormat stream_format;
+    AudioSink::RenderCallback render;
 
     pw_thread_loop* loop = nullptr;
     pw_stream* stream = nullptr;
@@ -72,11 +77,11 @@ struct AudioSink::Impl {
     std::atomic<bool> running{false};
     std::atomic<bool> in_callback{false};
 
-    Impl() { pw_init(nullptr, nullptr); }
-    Impl(const Impl&) = delete;
-    Impl& operator=(const Impl&) = delete;
+    PipeWireBackend() { pw_init(nullptr, nullptr); }
+    PipeWireBackend(const PipeWireBackend&) = delete;
+    PipeWireBackend& operator=(const PipeWireBackend&) = delete;
 
-    ~Impl() {
+    ~PipeWireBackend() override {
         // Stopping the thread loop first means nothing else touches the stream
         // while it's destroyed.
         if (loop != nullptr) {
@@ -91,18 +96,39 @@ struct AudioSink::Impl {
         pw_deinit();
     }
 
+    [[nodiscard]] std::expected<void, std::error_code> start() override {
+        running.store(true);
+        const LoopLock lock(loop);
+        return check(pw_stream_set_active(stream, true));
+    }
+
+    [[nodiscard]] std::expected<void, std::error_code> stop() override {
+        running.store(false);
+        // A callback that started before the store above may still be inside
+        // render(). Wait it out; it's a few microseconds at most.
+        while (in_callback.load()) {
+            std::this_thread::yield();
+        }
+        const LoopLock lock(loop);
+        return check(pw_stream_set_active(stream, false));
+    }
+
+    [[nodiscard]] AudioFormat format() const noexcept override { return stream_format; }
+
+    [[nodiscard]] OutputMode mode() const noexcept override { return OutputMode::Shared; }
+
     // Runs on the thread loop. open() waits for the first state change to
     // find out whether connecting to the PipeWire daemon worked.
     static void on_state_changed(void* data, pw_stream_state /*old*/, pw_stream_state /*state*/,
                                  const char* /*error*/) {
-        auto* self = static_cast<Impl*>(data);
+        auto* self = static_cast<PipeWireBackend*>(data);
         pw_thread_loop_signal(self->loop, false);
     }
 
     // Runs on PipeWire's real-time data thread. No allocation, locks or
     // syscalls from here on, in this function or in render().
     static void on_process(void* data) {
-        auto* self = static_cast<Impl*>(data);
+        auto* self = static_cast<PipeWireBackend*>(data);
 
         pw_buffer* buffer = pw_stream_dequeue_buffer(self->stream);
         if (buffer == nullptr) {
@@ -115,7 +141,7 @@ struct AudioSink::Impl {
             return;
         }
 
-        const std::uint32_t channels = self->format.channels;
+        const std::uint32_t channels = self->stream_format.channels;
         const std::uint32_t stride = static_cast<std::uint32_t>(sizeof(float)) * channels;
         std::uint64_t frames = plane.maxsize / stride;
         if (buffer->requested != 0) {
@@ -143,20 +169,12 @@ struct AudioSink::Impl {
     }
 };
 
-std::expected<AudioSink, std::error_code> AudioSink::open(const AudioFormat& requested,
-                                                          RenderCallback render, OutputMode mode) {
-    if (requested.channels == 0 || requested.channels > SPA_AUDIO_MAX_CHANNELS ||
-        requested.sample_rate_hz == 0) {
-        return std::unexpected(std::make_error_code(std::errc::invalid_argument));
-    }
-    if (mode == OutputMode::Exclusive) {
-        // PipeWire always mixes; exclusive output comes with the ALSA hw: sink (#7).
-        return std::unexpected(std::make_error_code(std::errc::not_supported));
-    }
-
-    auto impl = std::make_unique<Impl>();
-    impl->format = requested;
-    impl->render = std::move(render);
+// Opens a shared PipeWire stream. Leaves `render` untouched on failure so the
+// caller can pass it to the ALSA fallback.
+[[nodiscard]] std::expected<std::unique_ptr<linux_audio::Backend>, std::error_code>
+open_pipewire_backend(const AudioFormat& requested, AudioSink::RenderCallback& render) {
+    auto impl = std::make_unique<PipeWireBackend>();
+    impl->stream_format = requested;
 
     impl->loop = pw_thread_loop_new("am-audio", nullptr);
     if (impl->loop == nullptr) {
@@ -171,8 +189,8 @@ std::expected<AudioSink, std::error_code> AudioSink::open(const AudioFormat& req
                                              nullptr);
 
     impl->stream_events.version = PW_VERSION_STREAM_EVENTS;
-    impl->stream_events.state_changed = &Impl::on_state_changed;
-    impl->stream_events.process = &Impl::on_process;
+    impl->stream_events.state_changed = &PipeWireBackend::on_state_changed;
+    impl->stream_events.process = &PipeWireBackend::on_process;
 
     // pw_stream_new_simple takes ownership of props, even on failure.
     impl->stream = pw_stream_new_simple(pw_thread_loop_get_loop(impl->loop), AM_APP_NAME, props,
@@ -230,6 +248,51 @@ std::expected<AudioSink, std::error_code> AudioSink::open(const AudioFormat& req
         }
     }
 
+    // Safe to move now: the stream is inactive (`running` is false), so
+    // on_process() cannot access `render` until start() sets `running` true.
+    impl->render = std::move(render);
+    return impl;
+}
+
+} // namespace
+
+struct AudioSink::Impl {
+    std::unique_ptr<linux_audio::Backend> backend;
+};
+
+std::expected<AudioSink, std::error_code> AudioSink::open(const AudioFormat& requested,
+                                                          RenderCallback render, OutputMode mode) {
+    if (!alsa_detail::is_valid_audio_format(requested) || !render) {
+        return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+    }
+    if (mode == OutputMode::Exclusive) {
+        auto alsa = linux_audio::open_alsa_backend(requested, std::move(render), mode);
+        if (!alsa) {
+            return std::unexpected(alsa.error());
+        }
+        auto impl = std::make_unique<Impl>();
+        impl->backend = std::move(*alsa);
+        return AudioSink(std::move(impl));
+    }
+
+    // Shared mode: prefer PipeWire; if no PipeWire daemon is reachable, fall
+    // back to ALSA ("default" or SCRATTER_ALSA_DEVICE).
+    auto pipewire = open_pipewire_backend(requested, render);
+    if (pipewire) {
+        auto impl = std::make_unique<Impl>();
+        impl->backend = std::move(*pipewire);
+        return AudioSink(std::move(impl));
+    }
+    // Say why PipeWire didn't work, since only ALSA's error comes back if the
+    // fallback fails too.
+    std::fprintf(stderr, "audio: PipeWire unavailable (%s), trying ALSA\n",
+                 pipewire.error().message().c_str());
+    auto alsa = linux_audio::open_alsa_backend(requested, std::move(render), OutputMode::Shared);
+    if (!alsa) {
+        return std::unexpected(alsa.error());
+    }
+    auto impl = std::make_unique<Impl>();
+    impl->backend = std::move(*alsa);
     return AudioSink(std::move(impl));
 }
 
@@ -238,25 +301,12 @@ AudioSink::~AudioSink() = default;
 AudioSink::AudioSink(AudioSink&&) noexcept = default;
 AudioSink& AudioSink::operator=(AudioSink&&) noexcept = default;
 
-std::expected<void, std::error_code> AudioSink::start() {
-    impl_->running.store(true);
-    const LoopLock lock(impl_->loop);
-    return check(pw_stream_set_active(impl_->stream, true));
-}
+std::expected<void, std::error_code> AudioSink::start() { return impl_->backend->start(); }
 
-std::expected<void, std::error_code> AudioSink::stop() {
-    impl_->running.store(false);
-    // A callback that started before the store above may still be inside
-    // render(). Wait it out; it's a few microseconds at most.
-    while (impl_->in_callback.load()) {
-        std::this_thread::yield();
-    }
-    const LoopLock lock(impl_->loop);
-    return check(pw_stream_set_active(impl_->stream, false));
-}
+std::expected<void, std::error_code> AudioSink::stop() { return impl_->backend->stop(); }
 
-AudioFormat AudioSink::format() const noexcept { return impl_->format; }
+AudioFormat AudioSink::format() const noexcept { return impl_->backend->format(); }
 
-OutputMode AudioSink::mode() const noexcept { return OutputMode::Shared; }
+OutputMode AudioSink::mode() const noexcept { return impl_->backend->mode(); }
 
 } // namespace am::pal
