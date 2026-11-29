@@ -94,12 +94,14 @@ good for up to six months. Whoever holds the key signs one and passes it on
 privately. The key (the `.p8` file) never goes into Scratter, the keyring or
 the repo, and nor does the token (`.gitignore` skips `*.token` and `*.p8`).
 
-Save it in your keyring once. `-` reads it from the keyboard, so it never
-sits on the command line or in your shell history: paste it, press Enter,
-then Ctrl-D.
+Save it in your keyring once. `-` reads it from stdin, so it never sits on
+the command line or in your shell history. Copy it from your password
+manager and pipe the clipboard in with `wl-paste` (`wl-clipboard` on Arch;
+`xclip -o -selection clipboard` on X11), or run `amapi token import -`, paste
+it, press Enter, then Ctrl-D.
 
 ```sh
-build/linux-debug/amapi token import -
+wl-paste | build/linux-debug/amapi token import -
 build/linux-debug/amapi token status
 build/linux-debug/amapi search daft punk
 ```
