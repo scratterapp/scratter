@@ -13,14 +13,19 @@
 // and when we drop the name it takes it back and reopens the card. JACK and
 // other pro-audio programs do the same.
 //
+// While we hold the name we must answer RequestRelease ourselves. WirePlumber
+// asks it straight after handing the card over (it tries to take it back at
+// once), and while it waits for an answer it ignores the name going away. A
+// reservation that never answered made WirePlumber miss our quitting and
+// leave the card closed for good. So the reservation runs a small thread that
+// answers every RequestRelease with "no".
+//
 // Linux-only, and only included from src/pal/linux/ and tests.
 
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-
-struct sd_bus;
 
 namespace am::pal::linux_audio {
 
@@ -33,19 +38,20 @@ class DeviceReservation {
     // device anyway, and finds out from ALSA whether it's free.
     [[nodiscard]] static std::optional<DeviceReservation> acquire(int card);
 
-    DeviceReservation(DeviceReservation&&) noexcept = default;
-    DeviceReservation& operator=(DeviceReservation&&) noexcept = default;
+    DeviceReservation(DeviceReservation&&) noexcept;
+    DeviceReservation& operator=(DeviceReservation&&) noexcept;
     DeviceReservation(const DeviceReservation&) = delete;
     DeviceReservation& operator=(const DeviceReservation&) = delete;
-    ~DeviceReservation() = default; // closing the bus drops the name
+    // Stops answering and drops the name, which tells WirePlumber the card
+    // is free again.
+    ~DeviceReservation();
+
+    struct Held; // the bus connection and the thread that answers on it
 
   private:
-    struct BusCloser {
-        void operator()(sd_bus* bus) const noexcept;
-    };
-    explicit DeviceReservation(std::unique_ptr<sd_bus, BusCloser> bus) : bus_(std::move(bus)) {}
+    explicit DeviceReservation(std::unique_ptr<Held> held);
 
-    std::unique_ptr<sd_bus, BusCloser> bus_;
+    std::unique_ptr<Held> held_;
 };
 
 // The D-Bus name that reserves card `card`: org.freedesktop.ReserveDevice1.Audio0

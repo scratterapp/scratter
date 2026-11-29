@@ -3,6 +3,7 @@
 // session bus, and plays the card's current owner (WirePlumber, on a desktop)
 // on a second connection.
 
+#include "common/app_name.hpp"
 #include "pal/linux/device_reservation.hpp"
 #include "private_bus.hpp"
 
@@ -11,6 +12,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <string>
@@ -144,6 +146,41 @@ TEST_CASE("a card's owner is asked to let go, and gets it back afterwards",
     }
     // Once we let go, the name is free for the owner to take back.
     CHECK_FALSE(name_has_owner(reservation_name(0)));
+}
+
+TEST_CASE("while we hold a card, we answer RequestRelease at once with no",
+          "[audio][reservation]") {
+    // WirePlumber asks this straight after handing the card over, and
+    // ignores the card coming free until it has an answer. Without a prompt
+    // answer it missed our quitting and never reopened the card.
+    const am::test::PrivateBus bus("reserve-answer");
+    REQUIRE(bus.running());
+    const std::optional<DeviceReservation> reservation = DeviceReservation::acquire(2);
+    REQUIRE(reservation.has_value());
+
+    const Bus asker = open_bus();
+    REQUIRE(asker);
+    REQUIRE(sd_bus_set_method_call_timeout(asker.get(), 1'000'000) >= 0);
+    sd_bus_error error{};
+    sd_bus_message* reply = nullptr;
+    const int r = sd_bus_call_method(
+        asker.get(), reservation_name(2).c_str(), "/org/freedesktop/ReserveDevice1/Audio2",
+        "org.freedesktop.ReserveDevice1", "RequestRelease", &error, &reply, "i", std::int32_t{-20});
+    sd_bus_error_free(&error);
+    REQUIRE(r >= 0);
+    int released = 1;
+    REQUIRE(sd_bus_message_read(reply, "b", &released) >= 0);
+    sd_bus_message_unref(reply);
+    CHECK(released == 0);
+    CHECK(name_has_owner(reservation_name(2)));
+
+    char* app = nullptr;
+    REQUIRE(sd_bus_get_property_string(
+                asker.get(), reservation_name(2).c_str(), "/org/freedesktop/ReserveDevice1/Audio2",
+                "org.freedesktop.ReserveDevice1", "ApplicationName", &error, &app) >= 0);
+    sd_bus_error_free(&error);
+    CHECK(std::string(app) == std::string(am::common::kAppName));
+    free(app); // NOLINT(cppcoreguidelines-no-malloc) -- sd-bus allocates it with malloc.
 }
 
 TEST_CASE("an owner that says no keeps the card", "[audio][reservation]") {
