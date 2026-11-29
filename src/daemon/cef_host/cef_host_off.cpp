@@ -22,6 +22,16 @@ void CefHost::set_state(common::PlaybackState) {}
 
 void CefHost::load_film(bool) {}
 
+void CefHost::set_developer_token(std::string&&) {}
+
+bool CefHost::has_developer_token() const noexcept { return false; }
+
+void CefHost::forget_developer_token() {}
+
+void CefHost::load_song(std::uint64_t) {}
+
+std::vector<PageEvent> CefHost::take_page_events() { return {}; }
+
 void CefHost::seek(std::chrono::microseconds) {}
 
 bool CefHost::built_in() noexcept { return false; }

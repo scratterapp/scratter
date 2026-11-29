@@ -56,9 +56,9 @@ namespace am::daemon {
 
 // What the server asks main() about tracks: loading one, and what plays now.
 struct TrackHooks {
-    // LoadTrackReq. Ok means the switch has started; NotSupported or Failed
-    // means nothing changed.
-    std::function<common::CommandStatus(common::TrackSource)> load;
+    // LoadTrackReq: the source, and for a song its catalog id. Ok means the
+    // switch has started; NotSupported or Failed means nothing changed.
+    std::function<common::CommandStatus(const common::LoadTrackBody&)> load;
     // What plays now, for the TrackChangedEvent after each HelloAck.
     std::function<common::TrackChangedBody()> current;
     // SeekReq. Ok means the seek has started; NotSupported means what plays

@@ -2,6 +2,7 @@
 // issue #106): the same title, artist, album and artwork go to the desktop's
 // media widget and, in a TrackChangedEvent, to am-ui and amctl.
 
+#include "daemon/song_info.hpp"
 #include "daemon/test_sources.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -60,4 +61,38 @@ TEST_CASE("the desktop and the TrackChangedEvent hear the same thing", "[track-m
         CHECK(am::common::track_artwork_url(event) == desktop.artwork_url);
         CHECK(am::common::is_valid(event)); // what decode_body() will check on arrival
     }
+}
+
+TEST_CASE("a song is its catalog id until the page says more", "[track-metadata]") {
+    using am::daemon::PageTrack;
+    const PageTrack details{.catalog_id = 617154366,
+                            .title = "Get Lucky",
+                            .artist = "Daft Punk",
+                            .album = "Random Access Memories",
+                            .artwork_url = "https://is1-ssl.mzstatic.com/x/600x600bb.jpg",
+                            .duration = std::chrono::milliseconds{369629},
+                            .preview = true};
+
+    const auto known = am::daemon::song_changed(617154366, details);
+    CHECK(known.catalog_id == 617154366);
+    CHECK(known.source == TrackSource::Catalog);
+    CHECK(known.duration_micros == 369'629'000);
+    CHECK(am::common::track_title(known) == "Get Lucky");
+    CHECK(am::common::track_artist(known) == "Daft Punk");
+    CHECK(am::common::track_album(known) == "Random Access Memories");
+    CHECK(am::common::track_artwork_url(known) == "https://is1-ssl.mzstatic.com/x/600x600bb.jpg");
+    CHECK(am::common::is_valid(known));
+
+    const auto info = am::daemon::song_info(617154366, details);
+    CHECK(info.title == "Get Lucky");
+    CHECK(info.length == 369'629'000us);
+
+    // Details for another song (the one before, say) aren't this one's.
+    const auto unknown = am::daemon::song_changed(1, details);
+    CHECK(unknown.catalog_id == 1);
+    CHECK(unknown.duration_micros == 0);
+    CHECK(am::common::track_title(unknown).empty());
+    CHECK(am::common::is_valid(unknown));
+    CHECK(am::daemon::song_info(1, details).title.empty());
+    CHECK(am::daemon::song_info(1, details).length == 0us);
 }

@@ -316,15 +316,18 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         REQUIRE(nak.has_value());
         CHECK(nak->status == CommandStatus::NotSupported);
 
-        // An Apple Music song, until the player page is in (#4). Nothing
-        // changes: the tone is still what plays.
-        seq = client.send(Opcode::LoadTrackReq, LoadTrackBody{.catalog_id = 1440833098,
-                                                              .source = TrackSource::Catalog,
-                                                              .reserved = {}});
-        nak = client.wait_for_result(Opcode::CommandNak, seq);
-        REQUIRE(nak.has_value());
-        CHECK(nak->request_opcode == Opcode::LoadTrackReq);
-        CHECK(nak->status == CommandStatus::NotSupported);
+        // An Apple Music song plays through CEF, so a daemon without it
+        // refuses one, as it does the films. Nothing changes: the tone is
+        // still what plays.
+        if (!AM_DAEMON_HAS_CEF) {
+            seq = client.send(Opcode::LoadTrackReq, LoadTrackBody{.catalog_id = 1440833098,
+                                                                  .source = TrackSource::Catalog,
+                                                                  .reserved = {}});
+            nak = client.wait_for_result(Opcode::CommandNak, seq);
+            REQUIRE(nak.has_value());
+            CHECK(nak->request_opcode == Opcode::LoadTrackReq);
+            CHECK(nak->status == CommandStatus::NotSupported);
+        }
 
         // A song without a catalog id isn't a song at all.
         seq = client.send(
@@ -660,7 +663,9 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     if (!AM_DAEMON_HAS_CEF) {
         CHECK(run_amctl({"--name", name, "load", "clear-film"}) == 1);
     }
-    CHECK(run_amctl({"--name", name, "load", "song", "1440833098"}) == 1); // not yet (#4)
+    if (!AM_DAEMON_HAS_CEF) {
+        CHECK(run_amctl({"--name", name, "load", "song", "1440833098"}) == 1); // needs CEF
+    }
     CHECK(run_amctl({"--name", name, "load", "song", "0"}) == 2);
 
     const auto json_file = dir.path / "status.json";

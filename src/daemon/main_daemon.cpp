@@ -83,7 +83,9 @@
 #include "daemon/cef_host/cef_host.hpp"
 #include "daemon/cef_host/test_film_page.hpp"
 #include "daemon/control_server.hpp"
+#include "daemon/song_info.hpp"
 #include "daemon/test_sources.hpp"
+#include "daemon/token_reader.hpp"
 #include "ipc_channel.hpp"
 #include "browser_files.hpp"
 #include "media_controls.hpp"
@@ -186,7 +188,13 @@ std::optional<Options> parse_arguments(std::span<char*> args) {
     return options;
 }
 
-bool is_film(TrackSource source) { return source != TrackSource::Tone; }
+bool is_film(TrackSource source) {
+    return source == TrackSource::ClearFilm || source == TrackSource::WidevineFilm;
+}
+
+// Whether CEF's page plays `source` (a film or a song), rather than the tick
+// (the tone).
+bool uses_page(TrackSource source) { return source != TrackSource::Tone; }
 
 // For log lines. What the media widget, amctl and the window show is in
 // test_sources.hpp.
@@ -328,12 +336,23 @@ int main(int argc, char** argv) {
     std::vector<float> played(AudioPath::kTapFrames);
     am::audio::SineGenerator sine(sample_rate);
     TrackSource source = options->source; // what plays now; LoadTrackReq changes it
-    // How long a source is. The films loop, and so does a tone with a length.
+    // The song, when source is Catalog: its catalog id, and what the player
+    // page said about it (am:track), once it has. Until then `song` is for
+    // another id, or empty (song_info.hpp).
+    std::uint64_t song_id = 0;
+    am::daemon::PageTrack song;
+    // How long a source is. The films loop, and so does a tone with a
+    // length. A song's length is 0, "not known", until the page says.
     auto length_of = [&](TrackSource of) {
+        if (of == TrackSource::Catalog) {
+            return song.catalog_id == song_id
+                       ? std::chrono::duration_cast<microseconds>(song.duration)
+                       : microseconds{0};
+        }
         return is_film(of) ? microseconds{am::daemon::kTestFilmLength} : options->tone_length;
     };
     audio->set_length_frames(frames_in(length_of(source), sample_rate));
-    if (!is_film(source)) {
+    if (!uses_page(source)) {
         audio->top_up(sine); // full before the first callback asks for anything
     }
 
@@ -352,24 +371,36 @@ int main(int argc, char** argv) {
         }
     }
 
-    // While a film plays, CEF's audio thread fills the ring buffer instead of
-    // the tick. CEF starts with the daemon for --test-film or --clear-film,
-    // otherwise the first time a client loads a film, and then stays up until
-    // the daemon quits (CEF can't start twice in one process). Declared after
-    // `audio` and the sink so it's destroyed before them.
+    // While a film or a song plays, CEF's audio thread fills the ring buffer
+    // instead of the tick. CEF starts with the daemon for --test-film or
+    // --clear-film, otherwise the first time a client loads a film or a song,
+    // and then stays up until the daemon quits (CEF can't start twice in one
+    // process). Declared after `audio` and the sink so it's destroyed before
+    // them.
+    using Page = am::daemon::CefHostOptions::Page;
     std::optional<am::daemon::CefHost> cef;
-    bool page_has_clear_film = false; // which film the page has loaded
-    auto start_cef = [&](TrackSource film) {
+    Page page_open = Page::WidevineFilm; // which page the browser has, or is going to
+    auto page_for = [](TrackSource of) {
+        return of == TrackSource::Catalog     ? Page::Player
+               : of == TrackSource::ClearFilm ? Page::ClearFilm
+                                              : Page::WidevineFilm;
+    };
+    // The developer token, read from the keyring the first time a song plays,
+    // on a thread of its own (token_reader.hpp). Its answer, and the player
+    // page's events, arrive through the reactor's wake callback (below).
+    am::daemon::TokenReader token_reader(*reactor);
+    auto start_cef = [&](TrackSource to) {
         auto options_cef = options->cef;
         options_cef.sample_rate_hz = sample_rate;
-        options_cef.clear_film = film == TrackSource::ClearFilm;
+        options_cef.page = page_for(to);
+        options_cef.on_page_event = [&reactor] { reactor->wake(); };
         auto started = am::daemon::CefHost::start(options_cef, *audio);
         if (!started) {
             std::fprintf(stderr, "couldn't start CEF: %s\n", started.error().c_str());
             return false;
         }
         cef.emplace(std::move(*started));
-        page_has_clear_film = options_cef.clear_film;
+        page_open = options_cef.page;
         // On Windows, CEF has just put Chromium's own Ctrl-C handler in front
         // of ours, and it would end the process without the cleanup below.
         if (auto reclaimed = shutdown->reclaim(); !reclaimed) {
@@ -379,7 +410,7 @@ int main(int argc, char** argv) {
         }
         return true;
     };
-    if (is_film(source) && !start_cef(source)) {
+    if (uses_page(source) && !start_cef(source)) {
         return kExitSetupFailed;
     }
 
@@ -402,10 +433,11 @@ int main(int argc, char** argv) {
     std::optional<am::pal::MediaControls> media;
     std::function<void()> tick; // step 7
     // The page and the media widget follow the audio path's state. The page
-    // only plays while a film is the source; with the tone it stays stopped.
+    // only plays while a film or a song is the source; with the tone it stays
+    // stopped.
     auto sync_outputs = [&] {
         if (cef) {
-            cef->set_state(is_film(source) ? audio->state() : PlaybackState::Stopped);
+            cef->set_state(uses_page(source) ? audio->state() : PlaybackState::Stopped);
         }
         if (media) {
             media->set_playback_state(audio->state());
@@ -424,6 +456,7 @@ int main(int argc, char** argv) {
     // switch (finish_switch below) once the audio path is quiet().
     struct Switch {
         TrackSource to;
+        std::uint64_t catalog_id; // for a song
         PlaybackState resume;
     };
     std::optional<Switch> switching;
@@ -433,14 +466,12 @@ int main(int argc, char** argv) {
         PlaybackState resume;
     };
     std::optional<Seek> seeking;
-    auto load_track = [&](TrackSource to) {
-        if (to == TrackSource::Catalog) {
-            return am::common::CommandStatus::NotSupported; // the player page comes with #4
-        }
-        if (is_film(to) && !am::daemon::CefHost::built_in()) {
+    auto load_track = [&](const am::common::LoadTrackBody& body) {
+        const TrackSource to = body.source;
+        if (uses_page(to) && !am::daemon::CefHost::built_in()) {
             return am::common::CommandStatus::NotSupported;
         }
-        if (is_film(to) && !cef) {
+        if (uses_page(to) && !cef) {
             std::fprintf(stderr, "starting CEF for the %s\n", title_of(to));
             if (!start_cef(to)) {
                 return am::common::CommandStatus::Failed;
@@ -453,7 +484,7 @@ int main(int argc, char** argv) {
                                      : seeking ? seeking->resume
                                                : audio->state();
         seeking.reset();
-        switching = Switch{.to = to, .resume = resume};
+        switching = Switch{.to = to, .catalog_id = body.catalog_id, .resume = resume};
         audio->let_page_write(false); // from here the page can't touch the ring
         audio->set_state(PlaybackState::Stopped);
         audio->discard(); // also empties what the tone left in the ring while stopped
@@ -463,7 +494,11 @@ int main(int argc, char** argv) {
         (void)reactor->set_timer(std::chrono::milliseconds::zero(), [&tick] { tick(); });
         return am::common::CommandStatus::Ok;
     };
-    auto current_track = [&] { return am::daemon::track_changed(source, length_of(source)); };
+    auto current_track = [&] {
+        return source == TrackSource::Catalog
+                   ? am::daemon::song_changed(song_id, song)
+                   : am::daemon::track_changed(source, length_of(source));
+    };
 
     // Seeking (SeekReq, the media widget, the window's bar). Like a switch
     // without the change of source: pause, wait for the audio path to fade
@@ -495,7 +530,7 @@ int main(int argc, char** argv) {
         audio->set_state(PlaybackState::Paused);
         audio->discard(); // throw away the ring's audio even if already paused
         sync_outputs();   // pauses the page...
-        if (cef && is_film(source)) {
+        if (cef && uses_page(source)) {
             cef->seek(to); // ...then moves it
         }
         // As for a switch: the ack goes out first, then the tick takes over.
@@ -508,8 +543,32 @@ int main(int argc, char** argv) {
 
     auto show_track = [&] {
         if (media) {
-            media->set_track(am::daemon::track_info(source, length_of(source)));
+            media->set_track(source == TrackSource::Catalog
+                                 ? am::daemon::song_info(song_id, song)
+                                 : am::daemon::track_info(source, length_of(source)));
         }
+    };
+
+    // A song can't play: the token is missing or refused, the song can't
+    // play here, or it's over. Stop, and say so to everyone.
+    auto stop_song = [&] {
+        if (audio->state() == PlaybackState::Stopped) {
+            return;
+        }
+        audio->set_state(PlaybackState::Stopped);
+        publish();
+        server->broadcast_state();
+    };
+
+    // Asks the player page for the song, once it has the developer token.
+    // The first song reads the token from the keyring; the page keeps it.
+    auto request_song = [&] {
+        if (cef->has_developer_token()) {
+            cef->load_song(song_id);
+            return;
+        }
+        std::fprintf(stderr, "reading the developer token from the keyring\n");
+        token_reader.start(song_id);
     };
 
     // The tick calls this once the old source has faded out and render() has
@@ -517,23 +576,33 @@ int main(int argc, char** argv) {
     auto finish_switch = [&] {
         const Switch done = *switching;
         switching.reset();
-        if (is_film(done.to)) {
-            const bool clear = done.to == TrackSource::ClearFilm;
-            if (clear != page_has_clear_film) {
-                cef->load_film(clear);
-                page_has_clear_film = clear;
+        source = done.to;
+        if (done.to == TrackSource::Catalog) {
+            song_id = done.catalog_id;
+            song = {}; // until the page says what it is
+            page_open = Page::Player;
+            request_song();
+            audio->let_page_write(true);
+        } else if (is_film(done.to)) {
+            if (page_open != page_for(done.to)) {
+                cef->load_film(done.to == TrackSource::ClearFilm);
+                page_open = page_for(done.to);
             }
             audio->let_page_write(true);
         } else {
             audio->top_up(sine); // full before render() asks, like at startup
         }
-        source = done.to;
         // render() rewound when it saw the stop; without a sound card nothing
         // did. Either way the new source starts at 0.
         audio->set_position_frames(0);
         audio->set_length_frames(frames_in(length_of(source), sample_rate));
         audio->set_state(done.resume);
-        std::fprintf(stderr, "switched to the %s\n", title_of(source));
+        if (source == TrackSource::Catalog) {
+            std::fprintf(stderr, "switched to Apple Music song %llu\n",
+                         static_cast<unsigned long long>(song_id));
+        } else {
+            std::fprintf(stderr, "switched to the %s\n", title_of(source));
+        }
         show_track();
         sync_outputs();
         server->broadcast_state();
@@ -545,7 +614,7 @@ int main(int argc, char** argv) {
         const Seek done = *seeking;
         seeking.reset();
         audio->set_position_frames(frames_in(done.to, sample_rate));
-        if (!is_film(source)) {
+        if (!uses_page(source)) {
             audio->top_up(sine);
         }
         audio->set_state(done.resume);
@@ -707,7 +776,7 @@ int main(int argc, char** argv) {
         // Otherwise, and when it starts playing, the ring is filled to the
         // target so play starts at once. Without a sound card nothing reads
         // the ring, so it's just kept at the target.
-        if (!is_film(source) && !switching && !seeking) {
+        if (!uses_page(source) && !switching && !seeking) {
             if (sink && audio->state() == PlaybackState::Playing) {
                 const auto now = am::audio::TonePacer::Clock::now();
                 if (tone_pacer.running()) {
@@ -772,6 +841,78 @@ int main(int argc, char** argv) {
         (void)reactor->set_timer(next, [&tick] { tick(); });
     };
     tick();
+
+    // 8. What arrives from other threads: the developer token (token_reader)
+    // and the player page's events (CefHost). Both wake the reactor, and
+    // this runs on its thread.
+    auto on_token = [&](am::daemon::TokenReader::Result read) {
+        const bool wanted = cef && source == TrackSource::Catalog && !switching &&
+                            read.request == song_id && !cef->has_developer_token();
+        if (!read.token) {
+            std::fprintf(stderr, "can't play the song: %s\n", read.token.error().c_str());
+            if (wanted) {
+                stop_song();
+            }
+            return;
+        }
+        if (!wanted) {
+            am::net::wipe_secret(*read.token); // the song changed while the keyring answered
+            return;
+        }
+        cef->set_developer_token(std::move(*read.token)); // wipes ours
+        cef->load_song(song_id);
+    };
+    auto on_page_event = [&](am::daemon::PageEvent& event) {
+        using Kind = am::daemon::PageEventKind;
+        switch (event.kind) {
+        case Kind::Ready:
+        case Kind::State:
+            return; // logged by the host; the daemon's own state is what clients see
+        case Kind::Track:
+            // A late am:track for a song that's no longer playing is old news.
+            if (source != TrackSource::Catalog || event.track.catalog_id != song_id) {
+                return;
+            }
+            song = std::move(event.track);
+            audio->set_length_frames(frames_in(length_of(source), sample_rate));
+            std::fprintf(stderr, "playing \"%s\" by %s%s\n", song.title.c_str(),
+                         song.artist.c_str(),
+                         song.preview ? " (a 30-second preview: nobody has signed in "
+                                        "with an Apple ID yet)"
+                                      : "");
+            show_track();
+            server->broadcast_track();
+            publish();
+            return;
+        case Kind::Ended:
+            if (source == TrackSource::Catalog) {
+                stop_song(); // nothing comes next until there's a queue
+            }
+            return;
+        case Kind::Error:
+            if (event.error == am::daemon::PageError::Token) {
+                // Apple refused it: read the keyring again next time, in case
+                // a new one has been imported.
+                cef->forget_developer_token();
+                std::fprintf(stderr, "Apple refused the developer token; sign a new one and "
+                                     "import it with `amapi token import`\n");
+            }
+            if (source == TrackSource::Catalog) {
+                stop_song();
+            }
+            return;
+        }
+    };
+    reactor->set_wake_callback([&] {
+        if (auto read = token_reader.take()) {
+            on_token(std::move(*read));
+        }
+        if (cef) {
+            for (auto& event : cef->take_page_events()) {
+                on_page_event(event);
+            }
+        }
+    });
 
     std::fprintf(stderr, "%s: %s the %s at %u Hz, listening as %s. Ctrl-C quits.\n",
                  am::common::kDaemonName.data(),

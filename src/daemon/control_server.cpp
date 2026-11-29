@@ -158,7 +158,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         }
         // main() starts the switch and broadcasts the TrackChangedEvent when
         // it's done, a few milliseconds after this ack.
-        reply(client, header, tracks_.load(body->source));
+        reply(client, header, tracks_.load(*body));
         return;
     }
     case Opcode::SeekReq: {

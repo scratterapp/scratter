@@ -14,8 +14,15 @@
 // CI builds), cef_host_off.cpp stands in and start() fails with a message
 // saying how to turn it on. With it on, cef_host.cpp is the real thing.
 //
-// For now the only page is a built-in one that plays Google's public
-// Widevine test film (test_film_page.hpp). Apple Music comes with issue #4.
+// There are two built-in pages: one plays Google's public Widevine test
+// films (test_film_page.hpp), the other Apple Music songs through MusicKit JS
+// (player_page.hpp, #4). The browser goes from one to the other when the
+// daemon switches between a film and a song. Either way it may only load the
+// addresses page_policy.hpp allows.
+//
+// The player page answers with am: lines (page_events.hpp). The host collects
+// them on CEF's thread, calls CefHostOptions::on_page_event, and the daemon
+// takes them on its own thread with take_page_events().
 //
 // Call everything here from one thread, the daemon's reactor thread. CEF runs
 // on threads of its own (CefSettings::multi_threaded_message_loop), so the
@@ -23,13 +30,16 @@
 
 #include "common/telemetry_shm.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
+#include "daemon/cef_host/page_events.hpp"
 
 #include <chrono>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace am::daemon {
 
@@ -43,14 +53,22 @@ struct CefHostOptions {
     // The installed Widevine CDM folder. Empty: look in the usual places
     // (am::pal::find_widevine_cdm()).
     std::filesystem::path widevine_dir;
-    // Play the same film without encryption (--clear-film): no Widevine and
-    // no license server, so it plays even where licensing doesn't work.
-    bool clear_film = false;
+    // The page to open first.
+    enum class Page : std::uint8_t {
+        WidevineFilm,
+        ClearFilm, // the same film without encryption (--clear-film): no license server
+        Player,    // the Apple Music player page
+    };
+    Page page = Page::WidevineFilm;
+    // Called on CEF's UI thread when the player page has sent an event, so
+    // the daemon can wake its reactor (Reactor::wake() is safe from any
+    // thread) and call take_page_events(). Must not block.
+    std::function<void()> on_page_event;
 };
 
 class CefHost {
   public:
-    // Starts CEF and opens the test film page. The page's audio goes into
+    // Starts CEF and opens options.page. The page's audio goes into
     // `audio` through write_planar(), so nothing else may write to `audio`'s
     // ring buffer while the host runs, and `audio` has to outlive the host.
     // On failure the string says what went wrong, for the user.
@@ -70,12 +88,33 @@ class CefHost {
     // Cheap to call with the state it already has.
     void set_state(common::PlaybackState state);
 
-    // Switches the page to the other film (LoadTrackReq), from the start.
-    // The play state carries over: set_state() before or after this applies
-    // to the new film once it has loaded.
+    // Switches to a film (LoadTrackReq), from the start, going back to the
+    // film page first if the player page is open. The play state carries
+    // over: set_state() before or after this applies to the new film once it
+    // has loaded.
     void load_film(bool clear_film);
 
-    // Moves the film to `position` from its start (SeekReq). The daemon
+    // The developer token the player page needs before it can load a song
+    // (amConfigure). The host keeps it until forget_developer_token() or
+    // the end, so it can set up the page again after it reloads, and wipes
+    // it then. `token` is moved from and left empty.
+    void set_developer_token(std::string&& token);
+    // Whether set_developer_token() has given it one it still has.
+    [[nodiscard]] bool has_developer_token() const noexcept;
+    // Wipes the token, after Apple refused it, so the next song reads the
+    // keyring again (someone may have imported a new one by then).
+    void forget_developer_token();
+
+    // Plays the Apple Music song with this catalog id (LoadTrackReq), from
+    // the start, going to the player page first if a film is open. Needs a
+    // developer token first. The play state carries over, as for a film.
+    // The page answers with am:track, or am:error.
+    void load_song(std::uint64_t catalog_id);
+
+    // The player page's events since the last call, oldest first.
+    [[nodiscard]] std::vector<PageEvent> take_page_events();
+
+    // Moves the film or song to `position` from its start (SeekReq). The daemon
     // pauses the page first and plays it again once the old audio is gone,
     // so nothing from before the jump is heard. A seek before the film has
     // loaded happens once it has.
