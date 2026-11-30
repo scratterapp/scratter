@@ -41,8 +41,18 @@ enum class LinkStatus : std::uint8_t {
 // The commands the window can send. Toggle is play/pause, decided on the
 // connection thread from the newest state, like the play/pause media key.
 // LoadTrack switches sources (the tone or a test film), and Seek jumps to a
-// point in it.
-enum class Command : std::uint8_t { Play, Pause, Stop, Toggle, SetVolume, LoadTrack, Seek };
+// point in it. SignIn and SignOut are about the Apple ID (#127).
+enum class Command : std::uint8_t {
+    Play,
+    Pause,
+    Stop,
+    Toggle,
+    SetVolume,
+    LoadTrack,
+    Seek,
+    SignIn,
+    SignOut,
+};
 
 // How a command ended. The first four are the daemon's own answer
 // (CommandStatus); the rest are about the connection.
@@ -101,6 +111,11 @@ struct DaemonState {
     std::string track_album;
     std::string track_artwork_url;           // https:// link to the cover art
     std::uint64_t track_duration_micros = 0; // 0 when it has no end or isn't known
+
+    // From the newest AuthStatusEvent: whether an Apple ID is signed in, so
+    // songs play in full (#127). has_auth works like has_playback.
+    bool has_auth = false;
+    common::AuthState auth = common::AuthState::Checking;
 
     // The newest answer to a command, for "couldn't pause: ..." under the
     // controls. Empty until the first command finishes. Only the newest is

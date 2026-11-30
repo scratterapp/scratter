@@ -89,6 +89,12 @@ inline std::string command_failure_text(const CommandResult& result) {
     case Command::Seek:
         verb = "seek";
         break;
+    case Command::SignIn:
+        verb = "sign in";
+        break;
+    case Command::SignOut:
+        verb = "sign out";
+        break;
     }
     const char* why = nullptr;
     switch (result.outcome) {
@@ -102,11 +108,14 @@ inline std::string command_failure_text(const CommandResult& result) {
         // one seek is in something with no length.
         why = result.command == Command::LoadTrack
                   ? "this daemon was built without CEF, so it only has the tone"
-              : result.command == Command::Seek ? "the tone has no length to seek in"
-                                                : "the daemon can't do that yet";
+              : result.command == Command::Seek   ? "the tone has no length to seek in"
+              : result.command == Command::SignIn ? "the daemon can't open Apple's sign-in page yet"
+                                                  : "the daemon can't do that yet";
         break;
     case CommandOutcome::Failed:
-        why = "the daemon tried and it went wrong";
+        // The one sign-out a daemon refuses is with no keyring to sign out of.
+        why = result.command == Command::SignOut ? "there's no keyring to sign out of"
+                                                 : "the daemon tried and it went wrong";
         break;
     case CommandOutcome::NotConnected:
         why = "the daemon isn't running";
@@ -119,6 +128,42 @@ inline std::string command_failure_text(const CommandResult& result) {
         break;
     }
     return std::string{"Couldn't "} + verb + ": " + why + ".";
+}
+
+// The Apple ID chip's words (#127). Signed out, songs play as 30-second
+// previews; signed in, in full.
+inline const char* auth_label(common::AuthState state) {
+    switch (state) {
+    case common::AuthState::Checking:
+        return "Checking sign-in";
+    case common::AuthState::SignedOut:
+        return "Previews only";
+    case common::AuthState::SigningIn:
+        return "Signing in";
+    case common::AuthState::SignedIn:
+        return "Signed in";
+    case common::AuthState::Unavailable:
+        return "No keyring";
+    }
+    return "";
+}
+
+// What a hover over that chip explains.
+inline const char* auth_explanation(common::AuthState state) {
+    switch (state) {
+    case common::AuthState::Checking:
+        return "The daemon is reading the keyring to see whether an Apple ID is signed in.";
+    case common::AuthState::SignedOut:
+        return "No Apple ID is signed in, so songs play as 30-second previews.";
+    case common::AuthState::SigningIn:
+        return "Apple's sign-in page is open.";
+    case common::AuthState::SignedIn:
+        return "An Apple ID is signed in, so songs play in full.";
+    case common::AuthState::Unavailable:
+        return "There's no keyring to keep an Apple ID sign-in in, so songs play as "
+               "30-second previews. The daemon's log says why.";
+    }
+    return "";
 }
 
 // What the source picker calls each source.

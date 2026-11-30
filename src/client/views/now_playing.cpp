@@ -105,6 +105,31 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     }
     ImGui::SetItemTooltip("Browse the playlists");
 
+    // The Apple ID, left of it (#127): "Sign in" while nobody is, lit
+    // "Signed in" once someone is (a click signs out), and a word for the
+    // states in between. Signing in needs the daemon to open Apple's page,
+    // which it can't yet, so for now that click ends in the failure line.
+    if (state.has_auth) {
+        const bool signed_in = state.auth == common::AuthState::SignedIn;
+        const bool signed_out = state.auth == common::AuthState::SignedOut;
+        const char* label = signed_out ? "Sign in" : auth_label(state.auth);
+        const float auth_width = ImGui::CalcTextSize(label).x + em * 1.8f;
+        ImGui::SetCursorPos(
+            {size.x - em * 1.5f - library_width - em * 0.7f - auth_width, em * 1.2f});
+        if (chip(label, signed_in)) {
+            if (signed_out) {
+                link.sign_in();
+            } else if (signed_in) {
+                link.sign_out();
+            }
+        }
+        const std::string tip =
+            std::string(auth_explanation(state.auth)) + (signed_out  ? " Click to sign in."
+                                                         : signed_in ? " Click to sign out."
+                                                                     : "");
+        ImGui::SetItemTooltip("%s", tip.c_str());
+    }
+
     ImGui::SetCursorPos({margin, size.y * 0.16f});
     draw_app_label(fonts);
 

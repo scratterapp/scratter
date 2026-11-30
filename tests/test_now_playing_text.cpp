@@ -89,3 +89,23 @@ TEST_CASE("a refused seek says the tone has no length", "[now_playing]") {
               {.id = 3, .command = Command::Seek, .outcome = CommandOutcome::NotSupported}) ==
           "Couldn't seek: the tone has no length to seek in.");
 }
+
+TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_playing]") {
+    using am::common::AuthState;
+    CHECK(command_failure_text(
+              {.id = 4, .command = Command::SignIn, .outcome = CommandOutcome::NotSupported}) ==
+          "Couldn't sign in: the daemon can't open Apple's sign-in page yet.");
+    CHECK(command_failure_text(
+              {.id = 5, .command = Command::SignOut, .outcome = CommandOutcome::Failed}) ==
+          "Couldn't sign out: there's no keyring to sign out of.");
+    CHECK(command_failure_text(
+              {.id = 6, .command = Command::SignOut, .outcome = CommandOutcome::TimedOut}) ==
+          "Couldn't sign out: the daemon didn't answer in time.");
+
+    for (const AuthState state : {AuthState::Checking, AuthState::SignedOut, AuthState::SigningIn,
+                                  AuthState::SignedIn, AuthState::Unavailable}) {
+        CHECK_FALSE(std::string(auth_label(state)).empty());
+        CHECK_FALSE(std::string(auth_explanation(state)).empty());
+    }
+    CHECK(std::string(auth_label(AuthState::SignedIn)) == "Signed in");
+}
