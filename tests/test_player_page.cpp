@@ -25,7 +25,7 @@ namespace {
 
 // Served from the same made-up host as the test film, so the daemon's scheme
 // handler and the developer token's origin cover both.
-static_assert(kPlayerPageUrl.starts_with(kTestFilmOrigin));
+static_assert(kPlayerUrl.starts_with(kTestFilmOrigin));
 static_assert(kPlayerPage.starts_with("<!doctype html>"));
 static_assert(page_has("https://js-cdn.music.apple.com/musickit/v3/musickit.js"));
 

@@ -1,7 +1,7 @@
 #pragma once
 
 // The page that plays Apple Music songs (issue #4): MusicKit JS v3, one song
-// at a time by catalog id. CEF serves it from memory at kPlayerPageUrl, on the
+// at a time by catalog id. CEF serves it from memory at kPlayerUrl, on the
 // same made-up https host as the test film (test_film_page.hpp says why it
 // has to be https).
 //
@@ -33,7 +33,7 @@
 
 namespace am::daemon {
 
-inline constexpr std::string_view kPlayerPageUrl = "https://player.invalid/player.html";
+inline constexpr std::string_view kPlayerUrl = "https://player.invalid/player.html";
 
 // AM_APP_NAME (the root CMakeLists.txt) is the name MusicKit shows Apple as the
 // app's; it's spliced in between the two halves.
