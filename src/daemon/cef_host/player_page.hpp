@@ -1,0 +1,242 @@
+#pragma once
+
+// The page that plays Apple Music songs (issue #4): MusicKit JS v3, one song
+// at a time by catalog id. CEF serves it from memory at kPlayerPageUrl, on the
+// same made-up https host as the test film (test_film_page.hpp says why it
+// has to be https).
+//
+// docs/CEF.md, "The Apple Music player page", is the contract with the
+// daemon: the functions below (amConfigure, amLoad, amPlay, amPause, amStop,
+// amSeek) and the "am:" lines the page prints back (am:ready, am:track,
+// am:state, am:ended, am:error). Any other line the page prints is only
+// logged. The page never prints the developer token or a Music-User-Token:
+// every message from MusicKit goes through clean() first, which also cuts
+// out anything shaped like a token.
+//
+// Without an Apple ID sign-in MusicKit only plays Apple's 30-second preview,
+// so am:track says "preview":true until there is one, and its duration_ms is
+// the length of what actually plays.
+//
+// MusicKit JS comes from Apple's CDN without an integrity hash: Apple serves
+// it only at the moving v3 address and changes the file in place, so a hash
+// would break the page on Apple's next update. The daemon keeps the browser
+// to Apple's own sites instead.
+//
+// MusicKit's documented names and its runtime have differed between versions,
+// so where they might, the page listens for both names (nowPlayingItemDidChange
+// and mediaItemDidChange) and compares play states by name, never by number.
+//
+// tools/test_page/serve.py serves this page to an ordinary browser too, to try
+// it by hand with a real token.
+
+#include <string_view>
+
+namespace am::daemon {
+
+inline constexpr std::string_view kPlayerPageUrl = "https://player.invalid/player.html";
+
+// AM_APP_NAME (the root CMakeLists.txt) is the name MusicKit shows Apple as the
+// app's; it's spliced in between the two halves.
+inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Apple Music player</title>
+<script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" async></script>
+<script>
+const kAppName = ')html" AM_APP_NAME R"html(';
+
+// One line, at most 300 characters, with anything shaped like a token (a JWT,
+// or a long unbroken run of letters and digits) cut out, so no token can reach
+// the daemon's log.
+const clean = (text) => String(text)
+  .replace(/eyJ[\w-]*\.[\w-]*\.[\w-]*/g, '[token]')
+  .replace(/[\w+/=-]{100,}/g, '[token]')
+  .replace(/\s+/g, ' ').trim().slice(0, 300);
+
+const say = (line) => console.log(`am:${line}`);
+
+let music = null;         // the MusicKit instance, once amConfigure has worked
+let wanted = 'play';      // the play state the daemon last asked for
+let songId = null;        // the song the daemon last asked for
+let seekTo = null;        // an amSeek() from before the song had loaded
+let ready = false;        // the song has loaded and can play, pause and seek
+let loads = 0;            // counts amLoad calls, so a superseded load gives up
+let lastState = null;     // the last am:state line, so each is printed once
+let trackSent = null;     // the id of the song am:track was last printed for
+
+// Sorts a MusicKit error into one of the contract's kinds by its code.
+function errorKind(error) {
+  const code = String(error?.errorCode ?? error?.code ?? error?.name ?? '').toUpperCase();
+  if (/TOKEN|UNAUTHORIZED|AUTHORIZATION|CONFIGURATION|ACCESS_DENIED/.test(code)) return 'token';
+  if (/NOT_FOUND/.test(code)) return 'not-found';
+  if (/CONTENT|RESTRICTED|UNSUPPORTED|SUBSCRIPTION|GEO|UPSELL/.test(code)) return 'not-playable';
+  if (/MEDIA_LICENSE|MEDIA_KEY|MEDIA_CERTIFICATE|MEDIA_SESSION|WIDEVINE|LICENSE/.test(code)) {
+    return 'license';
+  }
+  if (/NETWORK|SERVICE_UNAVAILABLE|SERVER|TIMEOUT/.test(code)) return 'network';
+  return 'other';
+}
+
+function sayError(kind, error) {
+  const code = error?.errorCode ?? error?.code ?? '';
+  const text = error?.description || error?.message || String(error ?? '');
+  say(`error ${kind} ${clean(code ? `${code}: ${text}` : text)}`);
+}
+
+function sayState(state) {
+  if (state === lastState) return;
+  lastState = state;
+  say(`state ${state}`);
+}
+
+const nowPlaying = () => music?.nowPlayingItem ?? music?.player?.nowPlayingItem ?? null;
+
+// Seconds MusicKit says the loaded audio lasts: 30 or so for a preview.
+const playingSeconds = () =>
+  Number(music?.currentPlaybackDuration ?? music?.player?.currentPlaybackDuration) || 0;
+
+// Prints am:track once per song, once MusicKit knows how long it plays. A
+// preview's length only arrives after the song has loaded, sometimes only once
+// it plays, and until then MusicKit gives the whole song's. So a preview waits
+// for it, and gives up 2 seconds into playing (last) with what it has.
+function sendTrack(last = false) {
+  const item = nowPlaying();
+  if (!item || !ready) return;
+  const id = String(item.id ?? songId);
+  if (id === trackSent) return;
+  const a = item.attributes ?? {};
+  const preview = !music.isAuthorized;
+  const full = Number(a.durationInMillis ?? item.playbackDuration) || 0;
+  const playing = Math.round(playingSeconds() * 1000);
+  if (preview && !last && (playing <= 0 || playing === full)) return;
+  const art = a.artwork?.url ?? item.artwork?.url ?? item.artworkURL ?? '';
+  trackSent = id;
+  say(`track ${JSON.stringify({
+    id,
+    title: a.name ?? item.title ?? '',
+    artist: a.artistName ?? item.artistName ?? '',
+    album: a.albumName ?? item.albumName ?? '',
+    artwork_url: art.replace('{w}', '600').replace('{h}', '600'),
+    duration_ms: playing > 0 ? playing : full,
+    preview,
+  })}`);
+}
+
+// Turns MusicKit's play state into the contract's am:state and am:ended.
+function onPlaybackState(state) {
+  const S = MusicKit.PlaybackStates;
+  if (state === S.playing) {
+    sayState('playing');
+    const id = songId;
+    setTimeout(() => { if (songId === id) sendTrack(true); }, 2000);
+  } else if (state === S.paused) {
+    sayState('paused');
+  } else if (state === S.stopped || state === S.none) {
+    sayState('stopped');
+  } else if (state === S.ended || state === S.completed) {
+    if (lastState !== 'ended') { lastState = 'ended'; say('ended'); }
+  } else if (state === S.loading || state === S.waiting || state === S.stalled ||
+             state === S.seeking) {
+    sayState('buffering');
+  }
+}
+
+// Loads songId and leaves it in the play state last asked for.
+async function load() {
+  const mine = ++loads;
+  ready = false;
+  trackSent = null;
+  lastState = null;
+  try {
+    await music.setQueue({ song: songId });
+  } catch (e) {
+    if (mine === loads) sayError(errorKind(e), e);
+    return;
+  }
+  if (mine !== loads) return; // a newer amLoad took over
+  ready = true;
+  if (seekTo !== null) {
+    const at = seekTo;
+    seekTo = null;
+    try { await music.seekToTime(at); } catch (e) { sayError(errorKind(e), e); }
+  }
+  if (wanted === 'play') {
+    play();
+  } else {
+    sayState(wanted === 'stop' ? 'stopped' : 'paused');
+  }
+  sendTrack();
+}
+
+async function play() {
+  try { await music.play(); } catch (e) { sayError(errorKind(e), e); }
+}
+
+// --- What the daemon calls (docs/CEF.md) ---------------------------------
+
+window.amConfigure = async (developerToken) => {
+  try {
+    if (typeof MusicKit === 'undefined') {
+      await new Promise((resolve, reject) => {
+        document.addEventListener('musickitloaded', resolve, { once: true });
+        setTimeout(() => reject(new Error('MusicKit JS did not load; is the internet reachable?')),
+                   15000);
+      });
+    }
+    music = await MusicKit.configure({
+      developerToken,
+      app: { name: kAppName, build: '1' },
+    });
+  } catch (e) {
+    music = null;
+    sayError(e?.errorCode ? errorKind(e) : 'other', e);
+    return;
+  }
+  music.addEventListener('playbackStateDidChange', (e) => onPlaybackState(e?.state));
+  const itemChanged = () => sendTrack();
+  music.addEventListener('nowPlayingItemDidChange', itemChanged);
+  music.addEventListener('mediaItemDidChange', itemChanged);
+  music.addEventListener('playbackDurationDidChange', itemChanged);
+  music.addEventListener('playbackTimeDidChange', itemChanged);
+  music.addEventListener('mediaPlaybackError', (e) => {
+    const error = e?.error ?? e;
+    sayError(errorKind(error), error);
+  });
+  say('ready');
+  if (songId !== null) load(); // an amLoad that came before amConfigure
+};
+
+// catalogId is a string: ids can be bigger than a JavaScript number holds.
+window.amLoad = (catalogId) => {
+  songId = String(catalogId);
+  seekTo = null;
+  if (music) load();
+};
+
+window.amPlay = () => {
+  wanted = 'play';
+  if (music && ready) play();
+};
+
+window.amPause = () => {
+  wanted = 'pause';
+  if (music && ready) music.pause();
+};
+
+window.amStop = () => {
+  wanted = 'stop';
+  seekTo = null;
+  if (music && ready) music.stop();
+};
+
+// amSeek(83.5) jumps to 1:23.5 from the start of the song.
+window.amSeek = (seconds) => {
+  if (music && ready) {
+    music.seekToTime(seconds).catch((e) => sayError(errorKind(e), e));
+  } else {
+    seekTo = seconds;
+  }
+};
+</script>
+)html";
+
+} // namespace am::daemon

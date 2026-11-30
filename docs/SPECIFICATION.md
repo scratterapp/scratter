@@ -561,6 +561,7 @@ scratter/
 │   │   │   ├── cef_host.cpp           # CefApp, CefClient, CefAudioHandler -> AudioPath::write_planar
 │   │   │   ├── cef_host_off.cpp       # Stand-in when CEF is off: start() says how to turn it on
 │   │   │   ├── cef_helper_main.cpp    # <daemon>-cef-helper: CEF's subprocesses (NO_STACK_PROTECTOR main)
+│   │   │   ├── player_page.hpp        # Built-in page at https://player.invalid/player.html: Apple Music through MusicKit JS v3 (#4)
 │   │   │   └── test_film_page.hpp     # Built-in page at https://player.invalid/: Widevine test film
 │   │   └── audio_engine/              # PI clock-drift controller, SIMD resampler, FFT tap
 │   │       ├── audio_path.hpp         # Ring buffer (tone or CEF writes it) -> drift -> resampler -> volume; the sink's render callback, and the spectrum's tap

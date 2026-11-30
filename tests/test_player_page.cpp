@@ -1,0 +1,72 @@
+// The Apple Music player page (src/daemon/cef_host/player_page.hpp) against
+// its contract with the daemon in docs/CEF.md: every function the daemon
+// calls and every kind of line it reads back. What the page does with
+// MusicKit is checked by hand in a browser (tools/test_page/serve.py).
+
+#include "common/app_name.hpp"
+#include "daemon/cef_host/player_page.hpp"
+#include "daemon/cef_host/test_film_page.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <string>
+#include <string_view>
+
+using namespace am::daemon;
+
+namespace {
+
+[[nodiscard]] constexpr bool page_has(std::string_view text) {
+    return kPlayerPage.find(text) != std::string_view::npos;
+}
+
+} // namespace
+
+// Served from the same made-up host as the test film, so the daemon's scheme
+// handler and the developer token's origin cover both.
+static_assert(kPlayerPageUrl.starts_with(kTestFilmOrigin));
+static_assert(kPlayerPage.starts_with("<!doctype html>"));
+static_assert(page_has("https://js-cdn.music.apple.com/musickit/v3/musickit.js"));
+
+TEST_CASE("the page offers every function the daemon calls", "[player_page]") {
+    constexpr std::array functions{"window.amConfigure =", "window.amLoad =", "window.amPlay =",
+                                   "window.amPause =",     "window.amStop =", "window.amSeek ="};
+    for (const std::string_view function : functions) {
+        INFO(function);
+        CHECK(page_has(function));
+    }
+}
+
+TEST_CASE("the page prints every kind of am: line the daemon reads", "[player_page]") {
+    CHECK(page_has("console.log(`am:${line}`)"));
+    constexpr std::array lines{"say('ready')", "say(`track ${JSON.stringify(", "say(`state ${",
+                               "say('ended')", "say(`error ${kind}"};
+    for (const std::string_view line : lines) {
+        INFO(line);
+        CHECK(page_has(line));
+    }
+    // The play states the contract names.
+    for (const std::string_view state : {"'playing'", "'paused'", "'stopped'", "'buffering'"}) {
+        INFO(state);
+        CHECK(page_has(state));
+    }
+    // The error kinds the contract names.
+    for (const std::string_view kind :
+         {"'token'", "'not-found'", "'not-playable'", "'network'", "'license'", "'other'"}) {
+        INFO(kind);
+        CHECK(page_has(kind));
+    }
+}
+
+TEST_CASE("MusicKit is told the app's name from AM_APP_NAME", "[player_page]") {
+    CHECK(page_has(std::string{"const kAppName = '"} + std::string{am::common::kAppName} + "';"));
+    CHECK(page_has("app: { name: kAppName"));
+}
+
+TEST_CASE("everything the page prints from MusicKit goes through clean()", "[player_page]") {
+    // Error text is the only place MusicKit's own words reach a line.
+    CHECK(page_has("say(`error ${kind} ${clean("));
+    // clean() cuts out a JWT, which is what a developer token is.
+    CHECK(page_has(R"(.replace(/eyJ[\w-]*\.[\w-]*\.[\w-]*/g, '[token]'))"));
+}
