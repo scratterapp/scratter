@@ -22,8 +22,10 @@
 //   AuthEscalationReq     Query: CommandAck, then an AuthStatusEvent. SignOut:
 //                         CommandAck once it's started, and an AuthStatusEvent
 //                         to every client when it's done (main's
-//                         broadcast_auth()). SignIn: CommandNak / NotSupported
-//                         until the daemon can open Apple's sign-in (#127)
+//                         broadcast_auth()), with a problem if the keyring
+//                         refused. SignIn: CommandNak / NotSupported until
+//                         the daemon can open Apple's sign-in (#127). The
+//                         answers in each state are in ipc_messages.hpp.
 //   a bad body            CommandNak with BadRequest
 //   any other request     CommandNak with NotSupported
 //   a broken frame        nothing; the client is disconnected
@@ -73,10 +75,11 @@ struct TrackHooks {
 
 // What the server asks main() about the Apple ID sign-in (user_token.hpp).
 struct AuthHooks {
-    // AuthEscalationReq's SignIn or SignOut. Ok means it has started.
+    // AuthEscalationReq. For SignIn and SignOut, Ok means it has started
+    // (or there was nothing to do); for Query it's always Ok.
     std::function<common::CommandStatus(common::AuthAction)> request;
-    // Where sign-in stands, for each AuthStatusEvent.
-    std::function<common::AuthState()> current;
+    // Where sign-in stands, and the last problem, for each AuthStatusEvent.
+    std::function<common::AuthStatusBody()> current;
 };
 
 class ControlServer {

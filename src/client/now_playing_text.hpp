@@ -113,9 +113,11 @@ inline std::string command_failure_text(const CommandResult& result) {
                                                   : "the daemon can't do that yet";
         break;
     case CommandOutcome::Failed:
-        // The one sign-out a daemon refuses is with no keyring to sign out of.
-        why = result.command == Command::SignOut ? "there's no keyring to sign out of"
-                                                 : "the daemon tried and it went wrong";
+        // A sign-out (or sign-in) is refused while the daemon is still
+        // reading the keyring, and when there's no keyring at all.
+        why = result.command == Command::SignOut || result.command == Command::SignIn
+                  ? "the daemon is still reading the keyring, or there's no keyring"
+                  : "the daemon tried and it went wrong";
         break;
     case CommandOutcome::NotConnected:
         why = "the daemon isn't running";
@@ -164,6 +166,26 @@ inline const char* auth_explanation(common::AuthState state) {
                "30-second previews. The daemon's log says why.";
     }
     return "";
+}
+
+// The line under the controls after a sign-in, sign-out or keyring read
+// that didn't work (DaemonState::auth_problem); empty for None. A value a
+// later daemon adds still reads as a failure.
+inline std::string auth_problem_text(common::AuthProblem problem) {
+    switch (problem) {
+    case common::AuthProblem::None:
+        return {};
+    case common::AuthProblem::VaultRefused:
+        return "The keyring didn't let the daemon in, so nothing changed. Was its password "
+               "prompt dismissed?";
+    case common::AuthProblem::SignInCancelled:
+        return "The sign-in window was closed before it finished.";
+    case common::AuthProblem::SignInFailed:
+        return "Apple didn't take the sign-in.";
+    case common::AuthProblem::TokenRefused:
+        return "Apple stopped taking the saved sign-in, so it was forgotten. Sign in again.";
+    }
+    return "Something went wrong with the sign-in; the daemon's log says what.";
 }
 
 // What the source picker calls each source.

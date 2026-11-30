@@ -181,12 +181,18 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
             return;
         }
         if (body->action == common::AuthAction::Query) {
-            reply(client, header, CommandStatus::Ok);
+            reply(client, header, auth_.request(body->action)); // may start a new read
             send_auth(client);
             return;
         }
-        // main() starts it and broadcasts the state when it's done.
-        reply(client, header, auth_.request(body->action));
+        // main() starts it and broadcasts the state when it's done. A SignIn
+        // with nothing to do (someone is signed in already) is answered with
+        // the state, as for a Query, so the asker still hears back.
+        const CommandStatus status = auth_.request(body->action);
+        reply(client, header, status);
+        if (status == CommandStatus::Ok && body->action == common::AuthAction::SignIn) {
+            send_auth(client);
+        }
         return;
     }
     default:
@@ -223,8 +229,7 @@ void ControlServer::send_track(Client& client) {
 }
 
 void ControlServer::send_auth(Client& client) {
-    send(client, common::encode_message(next_header(Opcode::AuthStatusEvent),
-                                        common::AuthStatusBody{.state = auth_.current()}));
+    send(client, common::encode_message(next_header(Opcode::AuthStatusEvent), auth_.current()));
 }
 
 void ControlServer::broadcast_auth() {

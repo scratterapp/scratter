@@ -328,6 +328,7 @@ struct DaemonLink::Impl {
             publish([&](DaemonState& s) {
                 s.has_auth = true;
                 s.auth = body->state;
+                s.auth_problem = body->problem;
             });
             return true;
         }
@@ -416,7 +417,8 @@ struct DaemonLink::Impl {
             return send_frame(encode_message(
                 make_header(Opcode::AuthEscalationReq, r.id),
                 AuthEscalationBody{.action = r.command == Command::SignIn ? AuthAction::SignIn
-                                                                          : AuthAction::SignOut}));
+                                                                          : AuthAction::SignOut,
+                                   .reserved = {}}));
         }
         return false;
     }

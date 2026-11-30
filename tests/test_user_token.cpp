@@ -23,6 +23,7 @@
 namespace {
 
 using namespace std::chrono_literals;
+using am::common::AuthProblem;
 using am::common::AuthState;
 using am::common::CommandStatus;
 using am::daemon::SavedUserToken;
@@ -71,7 +72,7 @@ UserToken::Vault vault_with(SavedUserToken saved, std::shared_ptr<std::atomic<in
 }
 
 SavedUserToken signed_in() {
-    return {.state = AuthState::SignedIn, .token = "user-token", .problem = {}};
+    return {.state = AuthState::SignedIn, .token = "user-token", .problem = {}, .refused = false};
 }
 
 } // namespace
@@ -94,15 +95,18 @@ TEST_CASE("nothing saved is SignedOut, and no vault is Unavailable", "[user-toke
     REQUIRE(reactor.has_value());
     {
         UserToken user_token(
-            *reactor, vault_with({.state = AuthState::SignedOut, .token = {}, .problem = {}}));
+            *reactor,
+            vault_with(
+                {.state = AuthState::SignedOut, .token = {}, .problem = {}, .refused = false}));
         user_token.start_reading();
         REQUIRE(wait_for_finish(*reactor, user_token));
         CHECK(user_token.state() == AuthState::SignedOut);
     }
     {
-        UserToken user_token(
-            *reactor,
-            vault_with({.state = AuthState::Unavailable, .token = {}, .problem = "no keyring"}));
+        UserToken user_token(*reactor, vault_with({.state = AuthState::Unavailable,
+                                                   .token = {},
+                                                   .problem = "no keyring",
+                                                   .refused = false}));
         user_token.start_reading();
         REQUIRE(wait_for_finish(*reactor, user_token));
         CHECK(user_token.state() == AuthState::Unavailable);
@@ -141,9 +145,66 @@ TEST_CASE("a sign-out the vault refuses leaves it signed in", "[user-token]") {
                                     }});
     user_token.start_reading();
     REQUIRE(wait_for_finish(*reactor, user_token));
+    CHECK(user_token.problem() == AuthProblem::None);
     CHECK(user_token.sign_out() == CommandStatus::Ok);
     REQUIRE(wait_for_finish(*reactor, user_token));
     CHECK(user_token.state() == AuthState::SignedIn);
+    // ...and says why, so the client that asked can say it failed.
+    CHECK(user_token.problem() == AuthProblem::VaultRefused);
+
+    // The problem lasts until the next attempt starts.
+    CHECK(user_token.sign_out() == CommandStatus::Ok);
+    CHECK(user_token.problem() == AuthProblem::None);
+    REQUIRE(wait_for_finish(*reactor, user_token));
+    CHECK(user_token.problem() == AuthProblem::VaultRefused);
+}
+
+TEST_CASE("a keyring that wouldn't open is read again on a query", "[user-token]") {
+    auto reactor = am::pal::Reactor::create();
+    REQUIRE(reactor.has_value());
+    auto reads = std::make_shared<std::atomic<int>>(0);
+    UserToken user_token(*reactor,
+                         {.read =
+                              [reads] {
+                                  // Refused the first time (a dismissed
+                                  // password prompt), unlocked the second.
+                                  if (++*reads == 1) {
+                                      return SavedUserToken{.state = AuthState::Unavailable,
+                                                            .token = {},
+                                                            .problem = "dismissed",
+                                                            .refused = true};
+                                  }
+                                  return signed_in();
+                              },
+                          .remove = [] -> std::expected<void, std::string> { return {}; }});
+    user_token.start_reading();
+    REQUIRE(wait_for_finish(*reactor, user_token));
+    CHECK(user_token.state() == AuthState::Unavailable);
+    CHECK(user_token.problem() == AuthProblem::VaultRefused);
+
+    CHECK(user_token.read_again_if_refused());
+    CHECK(user_token.state() == AuthState::Checking);
+    CHECK_FALSE(user_token.read_again_if_refused()); // one read at a time
+    REQUIRE(wait_for_finish(*reactor, user_token));
+    CHECK(user_token.state() == AuthState::SignedIn);
+    CHECK(user_token.problem() == AuthProblem::None);
+    CHECK(*reads == 2);
+
+    // Nothing to read again once it's worked, or with no keyring at all.
+    CHECK_FALSE(user_token.read_again_if_refused());
+}
+
+TEST_CASE("no keyring at all isn't read again", "[user-token]") {
+    auto reactor = am::pal::Reactor::create();
+    REQUIRE(reactor.has_value());
+    UserToken user_token(*reactor, vault_with({.state = AuthState::Unavailable,
+                                               .token = {},
+                                               .problem = "no keyring",
+                                               .refused = false}));
+    user_token.start_reading();
+    REQUIRE(wait_for_finish(*reactor, user_token));
+    CHECK(user_token.problem() == AuthProblem::None);
+    CHECK_FALSE(user_token.read_again_if_refused());
 }
 
 TEST_CASE("a sign-out while the vault is still read fails, a second one joins the first",

@@ -614,13 +614,42 @@ int run_daemon(int argc, char** argv) {
         am::daemon::TrackHooks{.load = load_track, .current = current_track, .seek = seek},
         am::daemon::AuthHooks{.request =
                                   [&](am::common::AuthAction action) {
-                                      // Signing in needs Apple's sign-in page in a window, and
-                                      // the player page to take the token from it (#127, #4).
-                                      return action == am::common::AuthAction::SignOut
-                                                 ? user_token.sign_out()
-                                                 : am::common::CommandStatus::NotSupported;
+                                      using am::common::AuthAction;
+                                      using am::common::AuthState;
+                                      using am::common::CommandStatus;
+                                      switch (action) {
+                                      case AuthAction::Query:
+                                          // A keyring that wouldn't open last time may now.
+                                          (void)user_token.read_again_if_refused();
+                                          return CommandStatus::Ok;
+                                      case AuthAction::SignOut:
+                                          return user_token.sign_out();
+                                      case AuthAction::SignIn:
+                                          break;
+                                      }
+                                      // Signing in needs Apple's sign-in page in a window, and the
+                                      // player page to take the token from it (#127, #4). Until
+                                      // then only the answers that don't need it (the spec's
+                                      // table): signed in already is Ok with nothing to do.
+                                      switch (user_token.state()) {
+                                      case AuthState::SignedIn:
+                                      case AuthState::SigningIn:
+                                          return CommandStatus::Ok;
+                                      case AuthState::Checking:
+                                      case AuthState::Unavailable:
+                                          return CommandStatus::Failed;
+                                      case AuthState::SignedOut:
+                                          break;
+                                      }
+                                      return CommandStatus::NotSupported;
                                   },
-                              .current = [&] { return user_token.state(); }});
+                              .current =
+                                  [&] {
+                                      return am::common::AuthStatusBody{.state = user_token.state(),
+                                                                        .problem =
+                                                                            user_token.problem(),
+                                                                        .reserved = {}};
+                                  }});
 
     auto show_track = [&] {
         if (media) {
@@ -1056,8 +1085,9 @@ int main(int argc, char** argv) {
     const int code = run_daemon(argc, argv);
     // Everything of ours is closed and cleaned up by now. A keyring read
     // still waiting on a password prompt can't be stopped, so leave without
-    // the global destructors that would run under it (token_reader.hpp).
-    if (am::daemon::TokenReader::reads_under_way()) {
+    // the global destructors that would run under it (token_reader.hpp,
+    // user_token.hpp).
+    if (am::daemon::TokenReader::reads_under_way() || am::daemon::UserToken::calls_under_way()) {
         std::fprintf(stderr, "not waiting for the keyring's password prompt\n");
         std::fflush(stderr);
         std::_Exit(code);

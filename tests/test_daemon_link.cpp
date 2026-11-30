@@ -237,7 +237,10 @@ TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]
     const AuthState settled = l.state().auth;
     CHECK((settled == AuthState::SignedOut || settled == AuthState::Unavailable));
 
-    CHECK(outcome_of(window, l, l.sign_in()) == CommandOutcome::NotSupported);
+    CHECK(
+        outcome_of(window, l, l.sign_in()) ==
+        (settled == AuthState::SignedOut ? CommandOutcome::NotSupported : CommandOutcome::Failed));
+    CHECK(l.state().auth_problem == am::common::AuthProblem::None);
     CHECK(outcome_of(window, l, l.sign_out()) ==
           (settled == AuthState::SignedOut ? CommandOutcome::Ok : CommandOutcome::Failed));
     CHECK(l.state().auth == settled);

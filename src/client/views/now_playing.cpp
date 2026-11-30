@@ -296,6 +296,17 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     }
     ImGui::SetItemTooltip(spectrum_shown_ ? "Hide the spectrum" : "Show the spectrum");
 
+    // A sign-out the keyring refused, or a keyring that wouldn't open: the
+    // daemon says so after its ack, so it isn't a command's answer. It stays
+    // until the next attempt.
+    if (state.has_auth && state.auth_problem != common::AuthProblem::None) {
+        const std::string problem = auth_problem_text(state.auth_problem);
+        ImGui::SetCursorPosX(margin);
+        ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+        ImGui::TextUnformatted(problem.c_str());
+        ImGui::PopStyleColor();
+    }
+
     // The newest answer, when it's a no. A later command that works replaces
     // it, so it doesn't stay around once things are fine again.
     if (fresh_result) {

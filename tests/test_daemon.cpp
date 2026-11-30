@@ -741,20 +741,24 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
     const AuthState settled = *state;
 
     // A query: an ack, then the state, to the asker.
-    auto seq =
-        client.send(Opcode::AuthEscalationReq, AuthEscalationBody{.action = AuthAction::Query});
+    auto seq = client.send(Opcode::AuthEscalationReq,
+                           AuthEscalationBody{.action = AuthAction::Query, .reserved = {}});
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     CHECK(next_auth_state(client) == settled);
 
-    // Signing in needs Apple's page in a window, which the daemon can't open yet.
-    seq = client.send(Opcode::AuthEscalationReq, AuthEscalationBody{.action = AuthAction::SignIn});
+    // Signing in needs Apple's page in a window, which the daemon can't open
+    // yet; with no keyring there'd be nowhere to keep it anyway.
+    seq = client.send(Opcode::AuthEscalationReq,
+                      AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}});
     auto nak = client.wait_for_result(Opcode::CommandNak, seq);
     REQUIRE(nak.has_value());
-    CHECK(nak->status == CommandStatus::NotSupported);
+    CHECK(nak->status ==
+          (settled == AuthState::SignedOut ? CommandStatus::NotSupported : CommandStatus::Failed));
 
     // Signing out with nobody signed in still works and still says so; with
     // no keyring there's nothing to sign out of.
-    seq = client.send(Opcode::AuthEscalationReq, AuthEscalationBody{.action = AuthAction::SignOut});
+    seq = client.send(Opcode::AuthEscalationReq,
+                      AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}});
     if (settled == AuthState::SignedOut) {
         REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
         CHECK(next_auth_state(client) == AuthState::SignedOut);

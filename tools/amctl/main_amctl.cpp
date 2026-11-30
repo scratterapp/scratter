@@ -54,6 +54,9 @@ using Clock = std::chrono::steady_clock;
 
 // The daemon answers in well under a millisecond. Two seconds means it's stuck.
 constexpr auto kReplyTimeout = 2s;
+// How long `amctl auth sign-out` waits for the keyring once the daemon has
+// started: a locked one asks for its password first, which takes a person.
+constexpr std::chrono::seconds kKeyringTimeout = 2min;
 
 enum ExitCode : int {
     kExitOk = 0,
@@ -244,23 +247,24 @@ std::expected<Frame, ReadError> next_frame(Connection& c,
 }
 
 // For commands waiting on an answer, where a hang-up or silence is a failure.
-void report(ReadError error) {
+void report(ReadError error, std::chrono::seconds waited = kReplyTimeout) {
     if (error == ReadError::HungUp) {
         std::fprintf(stderr, "the daemon hung up\n");
     } else if (error == ReadError::TimedOut) {
         std::fprintf(stderr, "the daemon didn't answer within %lld s\n",
-                     static_cast<long long>(kReplyTimeout.count()));
+                     static_cast<long long>(waited.count()));
     }
 }
 
 // Reads messages until one with `opcode` arrives, skipping everything else
-// (the HelloAck, PlaybackStateEvents...), for up to kReplyTimeout.
-std::optional<Frame> wait_for(Connection& c, Opcode opcode) {
-    const auto deadline = Clock::now() + kReplyTimeout;
+// (the HelloAck, PlaybackStateEvents...), for up to `timeout`.
+std::optional<Frame> wait_for(Connection& c, Opcode opcode,
+                              std::chrono::seconds timeout = kReplyTimeout) {
+    const auto deadline = Clock::now() + timeout;
     for (;;) {
         auto frame = next_frame(c, deadline);
         if (!frame) {
-            report(frame.error());
+            report(frame.error(), timeout);
             return std::nullopt;
         }
         if (frame->header.opcode == opcode) {
@@ -482,16 +486,37 @@ std::string_view auth_state_text(AuthState state) {
     return "unknown";
 }
 
+// What went wrong on the way, after the state (AuthStatusBody::problem). A
+// value a later daemon adds still says that something failed.
+std::string_view auth_problem_text(AuthProblem problem) {
+    switch (problem) {
+    case AuthProblem::None:
+        return {};
+    case AuthProblem::VaultRefused:
+        return "the keyring wouldn't let the daemon in (a dismissed password prompt?)";
+    case AuthProblem::SignInCancelled:
+        return "the sign-in window was closed before it finished";
+    case AuthProblem::SignInFailed:
+        return "Apple didn't take the sign-in";
+    case AuthProblem::TokenRefused:
+        return "Apple stopped taking the saved sign-in, so it was forgotten";
+    }
+    return "something went wrong (the daemon's log says what)";
+}
+
 // The AuthStatusEvent after the ack is the answer: straight away for a
-// query, once the keyring is done for a sign-out. (The one that follows the
-// HelloAck came before the ack, so it's skipped.)
+// query, once the keyring is done for a sign-out, which can take a while if
+// the keyring asks for its password first. (The one that follows the
+// HelloAck came before the ack, so it's skipped.) A sign-out that ends
+// anything but signed out has failed, and says why.
 int auth(Connection& c, const Arguments& args) {
     const std::string_view what = args.auth_action == AuthAction::SignIn    ? "auth sign-in"
                                   : args.auth_action == AuthAction::SignOut ? "auth sign-out"
                                                                             : "auth";
-    if (!send_frame(*c.channel,
-                    encode_message(make_header(Opcode::AuthEscalationReq, kRequestSeqId),
-                                   AuthEscalationBody{.action = args.auth_action}))) {
+    if (!send_frame(
+            *c.channel,
+            encode_message(make_header(Opcode::AuthEscalationReq, kRequestSeqId),
+                           AuthEscalationBody{.action = args.auth_action, .reserved = {}}))) {
         return kExitFailed;
     }
     const auto answer = wait_for_answer(c, kRequestSeqId);
@@ -499,14 +524,23 @@ int auth(Connection& c, const Arguments& args) {
         return kExitFailed;
     }
     if (answer->status != CommandStatus::Ok) {
+        const bool sign_in = args.auth_action == AuthAction::SignIn;
         const std::string_view result =
-            args.auth_action == AuthAction::SignIn && answer->status == CommandStatus::NotSupported
+            sign_in && answer->status == CommandStatus::NotSupported
                 ? "the daemon can't open Apple's sign-in yet (#127)"
+            : answer->status == CommandStatus::Failed
+                ? "the daemon is still reading the keyring, or there's no keyring (`amctl auth` "
+                  "says which)"
                 : status_name(answer->status);
         std::printf("%s: %s\n", what.data(), result.data());
         return kExitFailed;
     }
-    auto event = wait_for(c, Opcode::AuthStatusEvent);
+    const bool signing_out = args.auth_action == AuthAction::SignOut;
+    if (signing_out) {
+        std::fprintf(stderr, "waiting for the keyring (it may ask for its password)\n");
+    }
+    auto event =
+        wait_for(c, Opcode::AuthStatusEvent, signing_out ? kKeyringTimeout : kReplyTimeout);
     if (!event) {
         return kExitFailed;
     }
@@ -515,7 +549,18 @@ int auth(Connection& c, const Arguments& args) {
         std::fprintf(stderr, "the daemon sent a sign-in state amctl can't read\n");
         return kExitFailed;
     }
+    const bool failed = signing_out && status->state != AuthState::SignedOut;
+    if (failed) {
+        const std::string_view why = auth_problem_text(status->problem);
+        std::printf("%s: didn't sign out: %s; still %s\n", what.data(),
+                    why.empty() ? "the daemon's log says why" : why.data(),
+                    auth_state_text(status->state).data());
+        return kExitFailed;
+    }
     std::printf("%s: %s\n", what.data(), auth_state_text(status->state).data());
+    if (const std::string_view why = auth_problem_text(status->problem); !why.empty()) {
+        std::printf("last attempt: %s\n", why.data());
+    }
     return kExitOk;
 }
 

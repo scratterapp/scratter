@@ -116,6 +116,10 @@ struct DaemonState {
     // songs play in full (#127). has_auth works like has_playback.
     bool has_auth = false;
     common::AuthState auth = common::AuthState::Checking;
+    // Why the last sign-in, sign-out or keyring read didn't do what was
+    // asked (a sign-out the keyring refused leaves `auth` at SignedIn), or
+    // None. It stays until the next attempt.
+    common::AuthProblem auth_problem = common::AuthProblem::None;
 
     // The newest answer to a command, for "couldn't pause: ..." under the
     // controls. Empty until the first command finishes. Only the newest is

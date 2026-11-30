@@ -97,7 +97,7 @@ TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_p
           "Couldn't sign in: the daemon can't open Apple's sign-in page yet.");
     CHECK(command_failure_text(
               {.id = 5, .command = Command::SignOut, .outcome = CommandOutcome::Failed}) ==
-          "Couldn't sign out: there's no keyring to sign out of.");
+          "Couldn't sign out: the daemon is still reading the keyring, or there's no keyring.");
     CHECK(command_failure_text(
               {.id = 6, .command = Command::SignOut, .outcome = CommandOutcome::TimedOut}) ==
           "Couldn't sign out: the daemon didn't answer in time.");
@@ -108,4 +108,15 @@ TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_p
         CHECK_FALSE(std::string(auth_explanation(state)).empty());
     }
     CHECK(std::string(auth_label(AuthState::SignedIn)) == "Signed in");
+}
+
+TEST_CASE("a sign-in problem has its own line, and none for None", "[now_playing]") {
+    using am::common::AuthProblem;
+    CHECK(auth_problem_text(AuthProblem::None).empty());
+    for (const AuthProblem problem :
+         {AuthProblem::VaultRefused, AuthProblem::SignInCancelled, AuthProblem::SignInFailed,
+          AuthProblem::TokenRefused, AuthProblem{200}}) { // one a later daemon adds
+        CHECK_FALSE(auth_problem_text(problem).empty());
+    }
+    CHECK(auth_problem_text(AuthProblem::VaultRefused).starts_with("The keyring didn't let"));
 }
