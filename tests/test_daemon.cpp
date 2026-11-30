@@ -659,14 +659,47 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
         REQUIRE(body.has_value());
         return *body;
     };
-    auto next_queue = [&] -> std::optional<QueueList> {
+    // A QueueChangedEvent says the queue changed: its length and revision,
+    // one more each time.
+    std::optional<std::uint32_t> last_revision;
+    auto queue_changed = [&] -> std::optional<QueueStatusBody> {
         auto payload = client.wait_for(Opcode::QueueChangedEvent);
+        if (!payload) {
+            return std::nullopt;
+        }
+        auto status = decode_body<QueueStatusBody>(*payload);
+        REQUIRE(status.has_value());
+        if (last_revision) {
+            CHECK(status->revision == *last_revision + 1);
+        }
+        last_revision = status->revision;
+        return *status;
+    };
+    // The list itself comes when asked for (QueueGetReq), to this client
+    // only. (wait_for() skips what comes first, so ask after the events the
+    // test waits for.)
+    auto get_queue = [&] -> std::optional<QueueList> {
+        const auto asked = client.send(Opcode::QueueGetReq);
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, asked).has_value());
+        auto payload = client.wait_for(Opcode::QueueListEvent);
         if (!payload) {
             return std::nullopt;
         }
         auto list = decode_queue_list(*payload);
         REQUIRE(list.has_value());
+        CHECK(list->revision == last_revision);
         return std::move(*list);
+    };
+    auto next_queue = [&] -> std::optional<QueueList> {
+        const auto status = queue_changed();
+        if (!status) {
+            return std::nullopt;
+        }
+        auto list = get_queue();
+        if (list) {
+            CHECK(list->items.size() == status->count);
+        }
+        return list;
     };
 
     // After the hello: the track, then the queue, which is what the daemon
@@ -685,13 +718,16 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     const std::vector three(3, tone);
     auto seq = client.send_queue(Opcode::QueueReplaceReq, 1, three);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
-    queue = next_queue();
-    REQUIRE(queue.has_value());
-    CHECK(queue->current_index == 1);
-    CHECK(queue->items.size() == 3);
+    auto status = queue_changed();
+    REQUIRE(status.has_value());
+    CHECK(status->count == 3);
     track = next_track();
     REQUIRE(track.has_value());
     CHECK(track->queue_index == 1);
+    queue = get_queue();
+    REQUIRE(queue.has_value());
+    CHECK(queue->current_index == 1);
+    CHECK(queue->items.size() == 3);
 
     // Next, and Next again on the last item, which is refused.
     seq = client.send(Opcode::NextTrackReq);
@@ -743,13 +779,16 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     // LoadTrackReq makes the queue one item again.
     seq = client.send(Opcode::LoadTrackReq, tone);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
-    queue = next_queue();
-    REQUIRE(queue.has_value());
-    CHECK(queue->current_index == 0);
-    CHECK(queue->items.size() == 1);
+    status = queue_changed();
+    REQUIRE(status.has_value());
+    CHECK(status->count == 1);
     track = next_track();
     REQUIRE(track.has_value());
     CHECK(track->queue_index == 0);
+    queue = get_queue();
+    REQUIRE(queue.has_value());
+    CHECK(queue->current_index == 0);
+    CHECK(queue->items.size() == 1);
 
     // The media keys: Next moves on, and on the last item it stops.
     sd_bus* bus = nullptr;
@@ -872,7 +911,9 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     const pid_t watcher = start_amctl({"--name", name, "watch", "--json"}, watch_file);
     REQUIRE(watcher > 0);
     const auto first_line = std::chrono::steady_clock::now() + 5s;
-    while (read_file(watch_file).find('\n') == std::string::npos) {
+    // The queue comes last of what the hello brings: amctl asks for it when
+    // the QueueChangedEvent arrives.
+    while (read_file(watch_file).find("{\"queue\":") == std::string::npos) {
         REQUIRE(std::chrono::steady_clock::now() < first_line);
         std::this_thread::sleep_for(10ms);
     }
@@ -890,8 +931,10 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
                        "\",\"album\":\"\",\"artwork_url\":\"\",") != std::string::npos);
     // And the queue (#129): the track says which item it is.
     CHECK(watched.find(",\"queue_index\":0}}") != std::string::npos);
-    CHECK(watched.find("{\"queue\":{\"current_index\":0,\"items\":[{\"source\":\"tone\","
-                       "\"catalog_id\":0}]}}") != std::string::npos);
+    // (Its revision is 1: the `load tone` above changed it once.)
+    CHECK(watched.find(
+              "{\"queue\":{\"current_index\":0,\"revision\":1,\"items\":[{\"source\":\"tone\","
+              "\"catalog_id\":0}]}}") != std::string::npos);
 }
 
 TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][amctl]") {

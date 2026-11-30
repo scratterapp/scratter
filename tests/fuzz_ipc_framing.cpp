@@ -62,9 +62,11 @@ void check_queue_list(std::span<const std::byte> payload) {
         list->current_index >= list->items.size()) {
         std::abort();
     }
-    const auto again = encode_queue_message(FrameHeader{}, list->current_index, list->items);
+    const auto again =
+        encode_queue_message(FrameHeader{}, list->current_index, list->items, list->revision);
     if (!again || again->size() != kFrameHeaderBytes + payload.size() ||
-        std::memcmp(again->data() + kFrameHeaderBytes, payload.data(), 8) != 0 ||
+        std::memcmp(again->data() + kFrameHeaderBytes, payload.data(),
+                    offsetof(QueueListHead, reserved)) != 0 ||
         std::memcmp(again->data() + kFrameHeaderBytes + sizeof(QueueListHead),
                     payload.data() + sizeof(QueueListHead),
                     payload.size() - sizeof(QueueListHead)) != 0) {
@@ -114,14 +116,18 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
         break;
     case Opcode::QueueReplaceReq:
     case Opcode::QueueAppendReq:
-    case Opcode::QueueChangedEvent:
+    case Opcode::QueueListEvent:
         check_queue_list(payload);
+        break;
+    case Opcode::QueueChangedEvent:
+        check_body<QueueStatusBody>(payload);
         break;
     case Opcode::PlayReq:
     case Opcode::PauseReq:
     case Opcode::StopReq:
     case Opcode::NextTrackReq:
     case Opcode::PreviousTrackReq:
+    case Opcode::QueueGetReq:
         if (expect_no_body(payload).has_value() != payload.empty()) {
             std::abort();
         }

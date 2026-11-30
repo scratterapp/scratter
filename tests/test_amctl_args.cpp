@@ -109,12 +109,13 @@ TEST_CASE("every request amctl claims to send has a command that parses", "[amct
             continue;
         }
         INFO("opcode 0x" << std::hex << byte << ", command " << std::string(c.command));
-        auto parsed = c.command == "volume"      ? parse({c.command, "50"})
-                      : c.command == "load"      ? parse({c.command, "tone"})
-                      : c.command == "seek"      ? parse({c.command, "1:23"})
-                      : c.command == "queue"     ? parse({c.command, "tone"})
-                      : c.command == "queue add" ? parse({"queue", "add", "tone"})
-                                                 : parse({c.command});
+        auto parsed = c.command == "volume"       ? parse({c.command, "50"})
+                      : c.command == "load"       ? parse({c.command, "tone"})
+                      : c.command == "seek"       ? parse({c.command, "1:23"})
+                      : c.command == "queue"      ? parse({c.command, "tone"})
+                      : c.command == "queue add"  ? parse({"queue", "add", "tone"})
+                      : c.command == "queue show" ? parse({"queue"})
+                                                  : parse({c.command});
         CHECK(parsed.has_value());
     }
 }

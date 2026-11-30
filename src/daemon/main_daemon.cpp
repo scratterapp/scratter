@@ -344,10 +344,12 @@ int run_daemon(int argc, char** argv) {
     // The play queue (#129). It starts as the source the daemon started with.
     // queue.index() is the item that plays, or that a switch under way is
     // going to; `playing_index` is the one in place now, for the
-    // TrackChangedEvent.
+    // TrackChangedEvent. It's empty from a replace (or a load) until its
+    // switch is done: what still plays then isn't an item of the new queue,
+    // and its old index could point past the new queue's end.
     am::daemon::PlayQueue queue(
         am::common::QueueItem{.catalog_id = 0, .source = source, .reserved = {}});
-    std::size_t playing_index = 0;
+    std::optional<std::size_t> playing_index = 0;
     // The song, when source is Catalog: its catalog id, and what the player
     // page said about it (am:track), once it has. Until then `song` is for
     // another id, or empty (song_info.hpp).
@@ -570,6 +572,7 @@ int run_daemon(int argc, char** argv) {
         const auto status = start_switch(body, 0);
         if (status == am::common::CommandStatus::Ok) {
             queue.replace(std::span(&body, 1), 0);
+            playing_index.reset(); // until the switch is done
         }
         return status;
     };
@@ -578,6 +581,7 @@ int run_daemon(int argc, char** argv) {
         const auto status = start_switch(list.items[list.current_index], list.current_index);
         if (status == am::common::CommandStatus::Ok) {
             queue.replace(list.items, list.current_index);
+            playing_index.reset(); // until the switch is done
         }
         return status;
     };
@@ -604,7 +608,8 @@ int run_daemon(int argc, char** argv) {
         auto track = source == TrackSource::Catalog
                          ? am::daemon::song_changed(song_id, song)
                          : am::daemon::track_changed(source, length_of(source));
-        track.queue_index = static_cast<std::uint32_t>(playing_index);
+        track.queue_index =
+            playing_index ? static_cast<std::uint32_t>(*playing_index) : am::common::kNoQueueIndex;
         return track;
     };
 

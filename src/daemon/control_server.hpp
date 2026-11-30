@@ -7,7 +7,8 @@
 //
 //   Client sends          Daemon answers
 //   HelloReq              HelloAck with its name, then a PlaybackStateEvent, a
-//                         TrackChangedEvent and a QueueChangedEvent
+//                         TrackChangedEvent and a QueueChangedEvent (the
+//                         queue's length and revision, not its items)
 //   Ping                  Pong with the Ping's seq_id
 //   PlayReq/PauseReq/     CommandAck, then a PlaybackStateEvent to every
 //   StopReq/SetVolumeReq  client (this one too) if something changed
@@ -25,6 +26,8 @@
 //                         for LoadTrackReq; a Previous that restarts what plays
 //                         is a seek to 0 instead. A CommandNak with Failed for
 //                         Next on the last item
+//   QueueGetReq           CommandAck, then a QueueListEvent with the whole
+//                         queue, to this client only
 //   SeekReq               CommandAck once the seek has started, and a
 //                         PlaybackStateEvent with the new position to every
 //                         client once it's done; a CommandNak with
@@ -117,8 +120,12 @@ class ControlServer {
     // calls it when a switch is done.
     void broadcast_track();
 
-    // Sends every client a QueueChangedEvent with the whole queue. The server
-    // does this itself after the requests that change it.
+    // The queue changed: one more revision, and every client gets a
+    // QueueChangedEvent with its length and the new revision. The server
+    // does this itself after the requests that change it. The items only go
+    // to a client that asks (QueueGetReq): a whole queue is up to 64 KiB, and
+    // sending that to every client on every change could fill a slow one's
+    // socket or pipe, which send() treats as a stuck client.
     void broadcast_queue();
 
     // Sends a RaiseWindowEvent to every connected window (a client whose
@@ -146,7 +153,8 @@ class ControlServer {
     void reply(Client& client, const common::FrameHeader& request, common::CommandStatus status);
     void send_state(Client& client);
     void send_track(Client& client);
-    void send_queue(Client& client);
+    void send_queue_status(Client& client);
+    void send_queue_list(Client& client);
     void send(Client& client, std::span<const std::byte> frame);
     void remove_closed_clients();
 
@@ -162,6 +170,7 @@ class ControlServer {
     std::vector<std::unique_ptr<Client>> clients_;
     std::vector<std::byte> receive_buffer_;
     std::uint64_t next_seq_id_ = 1;
+    std::uint32_t queue_revision_ = 0; // one more with every change to the queue
 };
 
 } // namespace am::daemon

@@ -9,10 +9,13 @@
 //   amctl seek 1:23      sends SeekReq (seek +10 jumps from where it is)
 //   amctl next           sends NextTrackReq (previous: PreviousTrackReq)
 //   amctl queue song 1 2 sends QueueReplaceReq (queue add: QueueAppendReq);
-//                        plain `amctl queue` prints the play queue
+//                        plain `amctl queue` sends QueueGetReq and prints the
+//                        play queue
 //   amctl ping           sends Ping and prints how long the Pong took
-//   amctl watch          prints each PlaybackStateEvent, TrackChangedEvent and
-//                        QueueChangedEvent as it arrives
+//   amctl watch          prints each PlaybackStateEvent and TrackChangedEvent
+//                        as it arrives, and the queue (asked for with
+//                        QueueGetReq) each time a QueueChangedEvent says it
+//                        changed
 //   amctl status         reads the telemetry page; no IPC at all
 //
 // Run it with no arguments for the full list. Exit codes: 0 when the daemon
@@ -449,8 +452,9 @@ void print_queue(const QueueList& queue, bool json) {
             items += "{\"source\":\"" + std::string(am::amctl::source_name(item.source)) +
                      "\",\"catalog_id\":" + std::to_string(item.catalog_id) + "}";
         }
-        std::printf("{\"queue\":{\"current_index\":%u,\"items\":[%s]}}\n",
-                    static_cast<unsigned>(queue.current_index), items.c_str());
+        std::printf("{\"queue\":{\"current_index\":%u,\"revision\":%u,\"items\":[%s]}}\n",
+                    static_cast<unsigned>(queue.current_index),
+                    static_cast<unsigned>(queue.revision), items.c_str());
     } else {
         std::printf("queue     %zu item%s\n", queue.items.size(),
                     queue.items.size() == 1 ? "" : "s");
@@ -471,9 +475,17 @@ std::optional<QueueList> read_queue(const Frame& frame) {
     return std::move(*queue);
 }
 
-// The first events are the state and the track at the time of the hello;
-// after that, one per change. Ends cleanly when the daemon quits.
+// Asks the daemon for the whole queue; a QueueListEvent comes back.
+bool ask_for_queue(Connection& c) {
+    return send_frame(*c.channel, encode_header(make_header(Opcode::QueueGetReq, kRequestSeqId)));
+}
+
+// The first events are the state, the track and the queue's revision at the
+// time of the hello; after that, one per change. The queue itself is asked
+// for each time its revision isn't the one last printed. Ends cleanly when
+// the daemon quits.
 int watch(Connection& c, bool json) {
+    std::optional<std::uint32_t> printed_revision;
     for (;;) {
         auto frame = next_frame(c, std::nullopt);
         if (!frame) {
@@ -495,11 +507,26 @@ int watch(Connection& c, bool json) {
             continue;
         }
         if (frame->header.opcode == Opcode::QueueChangedEvent) {
+            auto status = decode_body<QueueStatusBody>(frame->payload);
+            if (!status) {
+                std::fprintf(stderr, "the daemon sent a queue change amctl can't read\n");
+                return kExitFailed;
+            }
+            if (status->revision != printed_revision && !ask_for_queue(c)) {
+                return kExitFailed;
+            }
+            continue;
+        }
+        if (frame->header.opcode == Opcode::QueueListEvent) {
             auto queue = read_queue(*frame);
             if (!queue) {
                 return kExitFailed;
             }
-            print_queue(*queue, json);
+            // Two changes in a row can bring two lists of the same revision.
+            if (queue->revision != printed_revision) {
+                print_queue(*queue, json);
+                printed_revision = queue->revision;
+            }
             continue;
         }
         if (frame->header.opcode != Opcode::PlaybackStateEvent) {
@@ -515,9 +542,20 @@ int watch(Connection& c, bool json) {
 
 // ---- amctl queue (no items) -------------------------------------------------
 
-// The daemon sends the queue after every hello, so that's all it takes.
+// QueueGetReq: an ack, then the queue.
 int show_queue(Connection& c) {
-    auto frame = wait_for(c, Opcode::QueueChangedEvent);
+    if (!ask_for_queue(c)) {
+        return kExitFailed;
+    }
+    const auto answer = wait_for_answer(c, kRequestSeqId);
+    if (!answer) {
+        return kExitFailed;
+    }
+    if (answer->status != CommandStatus::Ok) {
+        std::printf("queue: %s\n", status_name(answer->status).data());
+        return kExitFailed;
+    }
+    auto frame = wait_for(c, Opcode::QueueListEvent);
     if (!frame) {
         return kExitFailed;
     }

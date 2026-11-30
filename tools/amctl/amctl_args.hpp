@@ -365,6 +365,8 @@ struct Coverage {
         return {Kind::Command, "queue"};
     case Opcode::QueueAppendReq:
         return {Kind::Command, "queue add"};
+    case Opcode::QueueGetReq:
+        return {Kind::Command, "queue show"};
 
     // Login, the audio mode, removing from and shuffling the queue: not in
     // the daemon yet.
@@ -384,6 +386,7 @@ struct Coverage {
     case Opcode::PlaybackStateEvent:
     case Opcode::RaiseWindowEvent:
     case Opcode::QueueChangedEvent:
+    case Opcode::QueueListEvent:
         return {Kind::FromDaemon, {}};
     }
     return {Kind::FromDaemon, {}}; // not a listed opcode at all

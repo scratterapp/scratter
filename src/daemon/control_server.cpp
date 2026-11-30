@@ -97,7 +97,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         send(client, ack);
         send_state(client);
         send_track(client);
-        send_queue(client);
+        send_queue_status(client);
         return;
     }
     case Opcode::Ping: {
@@ -195,6 +195,15 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
               header.opcode == Opcode::NextTrackReq ? tracks_.next() : tracks_.previous());
         return;
     }
+    case Opcode::QueueGetReq: {
+        if (!common::expect_no_body(payload)) {
+            reply(client, header, CommandStatus::BadRequest);
+            return;
+        }
+        reply(client, header, CommandStatus::Ok);
+        send_queue_list(client);
+        return;
+    }
     case Opcode::SeekReq: {
         const auto body = common::decode_body<common::SeekBody>(payload);
         if (!body) {
@@ -240,10 +249,19 @@ void ControlServer::send_track(Client& client) {
     send(client, common::encode_message(next_header(Opcode::TrackChangedEvent), tracks_.current()));
 }
 
-void ControlServer::send_queue(Client& client) {
+void ControlServer::send_queue_status(Client& client) {
     const QueueView view = tracks_.queue();
-    const auto frame = common::encode_queue_message(next_header(Opcode::QueueChangedEvent),
-                                                    view.current_index, view.items);
+    send(client, common::encode_message(
+                     next_header(Opcode::QueueChangedEvent),
+                     common::QueueStatusBody{.count = static_cast<std::uint32_t>(view.items.size()),
+                                             .revision = queue_revision_,
+                                             .reserved = {}}));
+}
+
+void ControlServer::send_queue_list(Client& client) {
+    const QueueView view = tracks_.queue();
+    const auto frame = common::encode_queue_message(
+        next_header(Opcode::QueueListEvent), view.current_index, view.items, queue_revision_);
     if (!frame) {
         // main() keeps the queue valid, so this can't happen.
         std::fprintf(stderr, "the play queue can't be sent (error %d)\n",
@@ -254,9 +272,10 @@ void ControlServer::send_queue(Client& client) {
 }
 
 void ControlServer::broadcast_queue() {
+    ++queue_revision_;
     for (auto& client : clients_) {
         if (!client->closed) {
-            send_queue(*client);
+            send_queue_status(*client);
         }
     }
 }
