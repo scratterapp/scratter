@@ -273,6 +273,7 @@ struct Coverage {
     case Opcode::PreviousTrackReq:
     case Opcode::QueueReplaceReq:
     case Opcode::QueueAppendReq:
+    case Opcode::QueueGetReq:
     case Opcode::QueueRemoveReq:
     case Opcode::QueueShuffleReq:
         return {Kind::NotYet, {}};
@@ -287,6 +288,7 @@ struct Coverage {
     case Opcode::PlaybackStateEvent:
     case Opcode::RaiseWindowEvent:
     case Opcode::QueueChangedEvent:
+    case Opcode::QueueListEvent:
         return {Kind::FromDaemon, {}};
     }
     return {Kind::FromDaemon, {}}; // not a listed opcode at all

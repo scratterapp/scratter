@@ -28,8 +28,11 @@
 //   QueueAppendReq       queue list           client, to add to the end of the queue
 //   NextTrackReq         (none)               client, to play the next item in the queue
 //   PreviousTrackReq     (none)               client, to go back an item or to the start
-//   QueueChangedEvent    queue list           daemon, after each replace or append, and
-//                                             right after HelloAck
+//   QueueGetReq          (none)               client, to be sent the whole queue
+//   QueueChangedEvent    QueueStatusBody      daemon, to every client after each replace or
+//                                             append, and right after HelloAck
+//   QueueListEvent       queue list           daemon, the whole queue, only to the client
+//                                             that sent QueueGetReq
 //
 // "(none)" means payload_bytes is 0 and the frame is just the header. That is
 // still a 32-byte message, so the IPC channel's "no empty messages" rule
@@ -177,7 +180,10 @@ inline constexpr std::size_t kTrackArtworkUrlBytes = 512;
 // the end of a song), and right after HelloAck, so a client that just
 // connected knows too. `queue_index` says which item of the play queue it
 // is; that's how a client hears the index moved, since the queue itself
-// (QueueChangedEvent) is only sent again when it changes. The
+// (QueueChangedEvent) is only sent again when it changes. It's kNoQueueIndex
+// while what plays isn't an item of the queue as last announced (a
+// QueueReplaceReq or LoadTrackReq is still switching), and a client checks
+// any other value against the queue's count before using it. The
 // same things the daemon hands the desktop's media controls (TrackInfo in
 // src/pal/interfaces/media_controls.hpp).
 //
@@ -192,7 +198,7 @@ struct TrackChangedBody {
     std::uint64_t duration_micros; // 0 when it has no end (the tone) or isn't known yet
     TrackSource source;
     std::array<std::uint8_t, 3> reserved; // sent as zero
-    std::uint32_t queue_index;            // which item of the play queue this is
+    std::uint32_t queue_index;            // which item of the play queue this is, or kNoQueueIndex
     std::array<char, kTrackTitleBytes> title;
     std::array<char, kTrackArtistBytes> artist;
     std::array<char, kTrackAlbumBytes> album;
@@ -204,19 +210,30 @@ struct TrackChangedBody {
 // The same song can be in it twice, so clients follow the index, not the id.
 using QueueItem = LoadTrackBody;
 
+// TrackChangedBody::queue_index when what plays isn't an item of the queue
+// clients were last told about.
+inline constexpr std::uint32_t kNoQueueIndex = 0xFFFF'FFFF;
+
 // The start of a queue list: QueueReplaceReq, QueueAppendReq and
-// QueueChangedEvent. `count` QueueItems follow it, with nothing in between.
+// QueueListEvent. `count` QueueItems follow it, with nothing in between.
 //
-//   QueueReplaceReq    the new queue; the daemon switches to item
-//                      `current_index`, and the play state carries over as
-//                      for a LoadTrackReq
-//   QueueAppendReq     items to add at the end; `current_index` is sent as 0
-//                      and what plays doesn't change
-//   QueueChangedEvent  the whole queue, and the item playing now
+//   QueueReplaceReq   the new queue; the daemon switches to item
+//                     `current_index`, and the play state carries over as for
+//                     a LoadTrackReq
+//   QueueAppendReq    items to add at the end; `current_index` is sent as 0
+//                     and ignored, and what plays doesn't change. If the
+//                     queue would pass kMaxQueueItems, nothing is added and
+//                     the answer is CommandNak / Failed.
+//   QueueListEvent    the whole queue, the item playing now (or the one a
+//                     switch is on its way to), and its revision; sent only
+//                     to the client that asked with QueueGetReq
+//
+// A request's `revision` is sent as 0 and ignored.
 struct QueueListHead {
     std::uint32_t count;                  // 1 to kMaxQueueItems
     std::uint32_t current_index;          // below count
-    std::array<std::uint8_t, 8> reserved; // sent as zero; makes the size 16 with no padding
+    std::uint32_t revision;               // QueueListEvent: as in QueueStatusBody
+    std::array<std::uint8_t, 4> reserved; // sent as zero; makes the size 16 with no padding
 };
 
 // The most items a queue list carries, and so the longest queue the daemon
@@ -224,6 +241,20 @@ struct QueueListHead {
 // client in one message. A longer playlist is cut there.
 inline constexpr std::size_t kMaxQueueItems =
     (kMaxPayloadBytes - sizeof(QueueListHead)) / sizeof(QueueItem);
+
+// QueueChangedEvent. The queue changed (a replace, an append, or a
+// LoadTrackReq making it one item): how long it is now and its revision,
+// which goes up by one with every change. Sent to every client, and to each
+// right after HelloAck. It's small on purpose: a whole queue can be 64 KiB,
+// and sending that to every client on every change could fill the socket or
+// pipe of one that's slow to read, which the daemon treats as stuck and
+// disconnects. A client that shows the queue sends QueueGetReq when the
+// revision isn't the one it has, and only it gets the list.
+struct QueueStatusBody {
+    std::uint32_t count;                  // 1 to kMaxQueueItems
+    std::uint32_t revision;               // wraps around after 2^32 changes
+    std::array<std::uint8_t, 8> reserved; // sent as zero; makes the size 16 with no padding
+};
 
 // What every body has to be for raw-byte sending to be safe: copyable as
 // plain bytes, and every byte belonging to a field (no padding, whose bytes
@@ -253,6 +284,9 @@ static_assert(offsetof(TrackChangedBody, album) == 536);
 static_assert(offsetof(TrackChangedBody, artwork_url) == 792);
 static_assert(WireBody<QueueListHead> && sizeof(QueueListHead) == 16);
 static_assert(offsetof(QueueListHead, current_index) == 4);
+static_assert(offsetof(QueueListHead, revision) == 8);
+static_assert(WireBody<QueueStatusBody> && sizeof(QueueStatusBody) == 16);
+static_assert(offsetof(QueueStatusBody, revision) == 4);
 static_assert(kMaxQueueItems == 4095);
 static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMaxPayloadBytes);
 
@@ -358,8 +392,9 @@ decode_body(std::span<const std::byte> payload) noexcept {
     return body;
 }
 
-// For PlayReq, PauseReq and StopReq, which carry no body: any payload at all
-// is a malformed request.
+// For the requests that carry no body (PlayReq, PauseReq, StopReq,
+// NextTrackReq, PreviousTrackReq and QueueGetReq): any payload at all is a
+// malformed request.
 [[nodiscard]] constexpr std::expected<void, BodyError>
 expect_no_body(std::span<const std::byte> payload) noexcept {
     if (!payload.empty()) {
@@ -373,8 +408,18 @@ expect_no_body(std::span<const std::byte> payload) noexcept {
 // A received queue list: the head's current_index, and the items.
 struct QueueList {
     std::uint32_t current_index = 0;
+    std::uint32_t revision = 0; // QueueListEvent only
     std::vector<QueueItem> items;
 };
+
+[[nodiscard]] constexpr bool is_valid(const QueueStatusBody& body) noexcept {
+    return body.count >= 1 && body.count <= kMaxQueueItems;
+}
+
+static_assert(is_valid(QueueStatusBody{.count = 1, .revision = 0, .reserved = {}}));
+static_assert(is_valid(QueueStatusBody{.count = 4095, .revision = 0xFFFF'FFFF, .reserved = {}}));
+static_assert(!is_valid(QueueStatusBody{.count = 0, .revision = 1, .reserved = {}}));
+static_assert(!is_valid(QueueStatusBody{.count = 4096, .revision = 1, .reserved = {}}));
 
 // Whether `count` items with `current_index` make a queue list: at least one
 // item, no more than kMaxQueueItems, and the index on one of them.
@@ -384,18 +429,20 @@ struct QueueList {
 }
 
 // A whole queue frame (header, QueueListHead, then the items), ready for
-// IpcChannel::send(). Sets header.payload_bytes. Refuses (BadValue) a list
+// IpcChannel::send(). Sets header.payload_bytes. `revision` is for a
+// QueueListEvent; requests leave it 0. Refuses (BadValue) a list
 // decode_queue_list() would refuse: empty, too long, the index past the end,
 // or an item that isn't a valid LoadTrackBody.
 [[nodiscard]] inline std::expected<std::vector<std::byte>, BodyError>
 encode_queue_message(FrameHeader header, std::size_t current_index,
-                     std::span<const QueueItem> items) {
+                     std::span<const QueueItem> items, std::uint32_t revision = 0) {
     if (!is_valid_queue_list(items.size(), current_index) ||
         !std::ranges::all_of(items, [](const QueueItem& item) { return is_valid(item); })) {
         return std::unexpected(BodyError::BadValue);
     }
     const QueueListHead head{.count = static_cast<std::uint32_t>(items.size()),
                              .current_index = static_cast<std::uint32_t>(current_index),
+                             .revision = revision,
                              .reserved = {}};
     const std::size_t payload = sizeof(QueueListHead) + items.size() * sizeof(QueueItem);
     header.payload_bytes = static_cast<std::uint32_t>(payload);
@@ -431,7 +478,7 @@ decode_queue_list(std::span<const std::byte> payload) {
     if (!is_valid_queue_list(head.count, head.current_index)) {
         return std::unexpected(BodyError::BadValue);
     }
-    QueueList list{.current_index = head.current_index, .items = {}};
+    QueueList list{.current_index = head.current_index, .revision = head.revision, .items = {}};
     list.items.reserve(head.count);
     for (std::size_t i = 0; i < head.count; ++i) {
         auto item = decode_body<QueueItem>(items.subspan(i * sizeof(QueueItem), sizeof(QueueItem)));
