@@ -137,3 +137,29 @@ TEST_CASE("a reader that goes away first never touches the reactor", "[token-rea
     (void)reactor->run_once(200ms);
     CHECK_FALSE(woke);
 }
+
+TEST_CASE("a read still waiting is known about after its reader is gone", "[token-reader]") {
+    auto reactor = am::pal::Reactor::create();
+    REQUIRE(reactor.has_value());
+    REQUIRE_FALSE(TokenReader::reads_under_way());
+
+    auto gate = std::make_shared<Gate>();
+    {
+        TokenReader reader(*reactor, [gate] {
+            gate->wait();
+            return std::expected<std::string, std::string>("t.o.k");
+        });
+        reader.start(1);
+        CHECK(TokenReader::reads_under_way());
+    }
+    // The daemon quits here: main() leaves with std::_Exit() instead of
+    // running global destructors under the read.
+    CHECK(TokenReader::reads_under_way());
+
+    gate->release();
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (TokenReader::reads_under_way() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK_FALSE(TokenReader::reads_under_way());
+}

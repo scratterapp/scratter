@@ -43,17 +43,30 @@ static_assert(!is_page_event("playing the Widevine test film"));
 static_assert(!is_page_event("AM:ready"));
 static_assert(page_error_name(PageError::NotPlayable) == "not-playable");
 
+namespace {
+
+// The event a line that has to parse comes out as. A REQUIRE first, so a
+// line that stops parsing fails the test instead of reading an empty result.
+PageEvent parsed(const std::string& line) {
+    auto event = parse_page_event(line);
+    INFO(line);
+    REQUIRE(event.has_value());
+    return *std::move(event);
+}
+
+} // namespace
+
 TEST_CASE("the page's simple events", "[page]") {
-    CHECK(parse_page_event("am:ready")->kind == PageEventKind::Ready);
-    CHECK(parse_page_event("am:ended")->kind == PageEventKind::Ended);
+    CHECK(parsed("am:ready").kind == PageEventKind::Ready);
+    CHECK(parsed("am:ended").kind == PageEventKind::Ended);
 
     const auto playing = parse_page_event("am:state playing");
     REQUIRE(playing.has_value());
     CHECK(playing->kind == PageEventKind::State);
     CHECK(playing->state == PlaybackState::Playing);
-    CHECK(parse_page_event("am:state paused")->state == PlaybackState::Paused);
-    CHECK(parse_page_event("am:state stopped")->state == PlaybackState::Stopped);
-    CHECK(parse_page_event("am:state buffering")->state == PlaybackState::Buffering);
+    CHECK(parsed("am:state paused").state == PlaybackState::Paused);
+    CHECK(parsed("am:state stopped").state == PlaybackState::Stopped);
+    CHECK(parsed("am:state buffering").state == PlaybackState::Buffering);
 
     CHECK_FALSE(parse_page_event("am:ready now").has_value());
     CHECK_FALSE(parse_page_event("am:ready ").has_value()); // not even a space after it
@@ -95,7 +108,30 @@ TEST_CASE("am:error has a kind and MusicKit's text", "[page]") {
     CHECK(escape->text == "?[31mred?[0m?tab");
     const auto long_text = parse_page_event("am:error other " + std::string(2000, 'x'));
     REQUIRE(long_text.has_value());
-    CHECK(long_text->text == std::string(512, 'x'));
+    CHECK(long_text->text == std::string(kMaxErrorTextBytes, 'x'));
+
+    // C1 controls (CSI is C2 9B), bytes that aren't UTF-8, and a character
+    // the cut would split.
+    CHECK(parsed("am:error other a\xC2\x9B"
+                 "31mb")
+              .text == "a?31mb");
+    CHECK(parsed("am:error other a\xFF\xC3(b").text == "a?"
+                                                       "?(b");
+    CHECK(parsed("am:error other \xED\xA0\x80").text == "???"); // a surrogate
+    CHECK(parsed("am:error other \xC0\xAF").text == "??");      // an overlong '/'
+    CHECK(parsed("am:error other Sigur R\xC3\xB3s").text == "Sigur R\xC3\xB3s");
+    const std::string split = std::string(kMaxErrorTextBytes - 1, 'x') + "\xC3\xA9";
+    CHECK(parsed("am:error other " + split).text == std::string(kMaxErrorTextBytes - 1, 'x'));
+}
+
+TEST_CASE("printable_text keeps valid UTF-8 and drops control characters", "[page]") {
+    CHECK(printable_text("plain", 100) == "plain");
+    CHECK(printable_text("line\nbreak\x7f", 100) == "line?break?");
+    CHECK(printable_text("\xE2\x82\xAC\xF0\x9F\x8E\xB5", 100) == "\xE2\x82\xAC\xF0\x9F\x8E\xB5");
+    CHECK(printable_text("\xE2\x82\xAC\xF0\x9F\x8E\xB5", 6) == "\xE2\x82\xAC");
+    CHECK(printable_text("\xF4\x90\x80\x80", 100) == "????"); // past U+10FFFF
+    CHECK(printable_text("\xE2\x82", 100) == "??");           // cut off
+    CHECK(printable_text("abc", 0).empty());
 }
 
 TEST_CASE("am:track reads the song's details", "[page]") {
@@ -122,6 +158,13 @@ TEST_CASE("am:track reads the song's details", "[page]") {
     CHECK(escaped->track.artist == "Sigur Rós");
     CHECK(escaped->track.duration == std::chrono::milliseconds{0});
     CHECK_FALSE(escaped->track.preview);
+
+    // The titles reach MPRIS, the window and the log, so control characters
+    // in them are replaced like am:error's.
+    const PageEvent controls = parsed(with("title", R"("a\u001b[2Jb\nc\u009bd")"));
+    CHECK(controls.track.title == "a?[2Jb?c?d");
+    CHECK(parsed(with("artist", R"("x\ty")")).track.artist == "x?y");
+    CHECK(parsed(with("album", R"("x\u007fy")")).track.album == "x?y");
 }
 
 TEST_CASE("am:track refuses a line that isn't exactly right", "[page]") {
@@ -158,29 +201,32 @@ TEST_CASE("am:track refuses a line that isn't exactly right", "[page]") {
     CHECK_FALSE(parse_page_event(track_line() + " {}").has_value()); // something after it
     CHECK_FALSE(parse_page_event(track_line() + "x").has_value());
 
+    // A field the parser doesn't know still has to be valid JSON.
+    CHECK(parse_page_event(track_line().insert(10, R"("genre":[1,2,true],)")).has_value());
+    CHECK_FALSE(parse_page_event(track_line().insert(10, R"("genre":[1 2 tru],)")).has_value());
+    CHECK_FALSE(parse_page_event(track_line().insert(10, R"("genre":{"a" 1},)")).has_value());
+
     // Too long to be real.
     CHECK_FALSE(parse_page_event(with("title", "\"" + std::string(kMaxPageEventBytes, 'x') + "\""))
                     .has_value());
 }
 
 TEST_CASE("am:track only keeps a cover art link to Apple's covers", "[page]") {
-    CHECK(parse_page_event(with("artwork_url", R"("https://a.mzstatic.com/x.jpg")"))
-              ->track.artwork_url == "https://a.mzstatic.com/x.jpg");
-    CHECK(parse_page_event(with("artwork_url", R"js("javascript:alert(1)")js"))
-              ->track.artwork_url.empty());
-    CHECK(parse_page_event(with("artwork_url", R"("file:///etc/passwd")"))
-              ->track.artwork_url.empty());
-    CHECK(parse_page_event(with("artwork_url", R"("http://a.mzstatic.com/x.jpg")"))
-              ->track.artwork_url.empty());
+    CHECK(parsed(with("artwork_url", R"("https://a.mzstatic.com/x.jpg")")).track.artwork_url ==
+          "https://a.mzstatic.com/x.jpg");
     for (const char* bad : {
-             R"("https://")",                            // no host at all
-             R"("https://evil.example/x.jpg")",          // not a site the browser may load
-             R"("https://a.mzstatic.com/x y.jpg")",      // a space
-             R"("https://a.mzstatic.com/x\ty.jpg")",     // a control character
-             R"("https://a.mzstatic.com/x\u007fy.jpg")", // DEL
-             R"("data:image/png;base64,iVBORw0KGgo=")",  // allowed in the browser, not as a link
+             R"js("javascript:alert(1)")js", R"("file:///etc/passwd")",
+             R"("http://a.mzstatic.com/x.jpg")",
+             R"("https://")",                                    // no host at all
+             R"("https://evil.example/x.jpg")",                  // another site
+             R"("https://music.apple.com/x.jpg")",               // Apple, but not its covers
+             R"("https://storage.googleapis.com/bucket/x.jpg")", // a film host
+             R"("https://a.mzstatic.com/x y.jpg")",              // a space
+             R"("https://a.mzstatic.com/x\ty.jpg")",             // a control character
+             R"("https://a.mzstatic.com/x\u007fy.jpg")",         // DEL
+             R"("data:image/png;base64,iVBORw0KGgo=")", // allowed in the browser, not as a link
          }) {
         INFO(bad);
-        CHECK(parse_page_event(with("artwork_url", bad))->track.artwork_url.empty());
+        CHECK(parsed(with("artwork_url", bad)).track.artwork_url.empty());
     }
 }

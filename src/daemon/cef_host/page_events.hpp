@@ -29,6 +29,7 @@
 #include "common/telemetry_shm.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <string>
@@ -60,7 +61,7 @@ struct PageTrack {
     std::string title;
     std::string artist;
     std::string album;
-    std::string artwork_url; // an https:// link to a site page_policy.hpp allows, or empty
+    std::string artwork_url; // an https:// link to Apple's covers (is_cover_art_url()), or empty
     std::chrono::milliseconds duration{};
     bool preview = false; // only Apple's 30-second preview plays (nobody signed in)
 };
@@ -77,6 +78,10 @@ struct PageEvent {
 // text fields the size TrackChangedBody holds, with room for JSON escapes.
 inline constexpr std::size_t kMaxPageEventBytes = 8192;
 
+// The longest am:error text kept, in bytes. MusicKit's messages are a
+// sentence; the rest of anything longer is dropped.
+inline constexpr std::size_t kMaxErrorTextBytes = 512;
+
 // The longest song duration taken: a day. Apple's longest tracks are a few
 // hours; anything past this is a broken page, not a song.
 inline constexpr std::chrono::milliseconds kMaxSongDuration = std::chrono::hours{24};
@@ -91,6 +96,13 @@ inline constexpr std::chrono::milliseconds kMaxSongDuration = std::chrono::hours
 // for the log; it never quotes the line back, in case it holds something it
 // shouldn't.
 [[nodiscard]] std::expected<PageEvent, std::string_view> parse_page_event(std::string_view line);
+
+// `text` made safe to print and to show: valid UTF-8 with no control
+// characters, cut at a character boundary to at most `max_bytes`. Control
+// characters (C0, DEL and the C1 range U+0080 to U+009F, which some
+// terminals read as escapes) and bytes that aren't valid UTF-8 each become
+// '?'. parse_page_event() runs every text field through it.
+[[nodiscard]] std::string printable_text(std::string_view text, std::size_t max_bytes);
 
 // am:error's KIND word for `error`: "token", "not-found" and so on.
 [[nodiscard]] constexpr std::string_view page_error_name(PageError error) noexcept {

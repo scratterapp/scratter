@@ -567,7 +567,7 @@ scratter/
 │   │   │   ├── cef_host_off.cpp       # Stand-in when CEF is off: start() says how to turn it on
 │   │   │   ├── cef_helper_main.cpp    # <daemon>-cef-helper: CEF's subprocesses (NO_STACK_PROTECTOR main)
 │   │   │   ├── page_events.hpp/.cpp   # The player page's am: console lines, parsed (am_page_events; no CEF)
-│   │   │   ├── page_policy.hpp        # Which addresses the hidden browser may load: Apple, the films' hosts
+│   │   │   ├── page_policy.hpp        # Which addresses the hidden browser may load: Apple for the player page, the films' hosts for the films
 │   │   │   ├── page_log.hpp           # What the browser says, made safe for the log: no control characters, origins only
 │   │   │   ├── page_scripts.hpp       # The JavaScript calls the daemon runs in the pages: amConfigure, amLoad, amSeek
 │   │   │   ├── player_page.hpp        # Built-in page at https://player.invalid/player.html: MusicKit JS v3 (a stand-in for now)
@@ -653,7 +653,7 @@ scratter/
     ├── test_amapi.cpp                 # amapi as a process: exit codes, a token passed as a file name, a .p8, junk, an expired token
     ├── test_music_api.cpp             # The search request: URL, escaping of the search words, the token header
     ├── test_page_events.cpp           # The player page's am: lines: each event, every bad field, escapes, cut-off text
-    ├── test_page_policy.cpp           # The browser's address list: Apple and the films' hosts in, look-alikes and other schemes out
+    ├── test_page_policy.cpp           # The browser's address lists: each page's sites in, the other page's, look-alikes and other schemes out; cover links
     ├── fuzz_page_events.cpp           # libFuzzer target for the am: lines and the address list, with data/page_events.dict (linux-fuzz preset)
     ├── test_page_log.cpp              # Page lines and refused addresses in the log: escapes replaced, only the origin
     ├── test_page_scripts.cpp          # The scripts run in the pages: only a JWT reaches amConfigure, ids as strings, seek seconds

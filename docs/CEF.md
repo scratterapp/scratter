@@ -331,10 +331,13 @@ The daemon reads these lines with `parse_page_event()`
 (`src/daemon/cef_host/page_events.hpp`). It refuses a line that isn't exactly
 right, whole: an `am:track` with a missing or repeated field, a catalog id
 that isn't a string of digits, or a duration over a day. Fields it doesn't
-know are skipped, so the page can send more later. A cover art link is kept
-only if it's `https://` to a site the browser may load (below), with no
-spaces or control characters in it, and control characters in `am:error`'s
-text are replaced, since it goes to the log.
+know are skipped, so the page can send more later, but they still have to be
+valid JSON. A cover art link is kept only if it's `https://` to Apple's covers
+under `mzstatic.com`, with no spaces or control characters in it. The text
+fields (`am:error`'s text, and the title, artist and album) go to the log,
+MPRIS, SMTC and the window, so `printable_text()` cleans them: control
+characters, C1 ones included, and bytes that aren't valid UTF-8 become `?`,
+and a cut never splits a character.
 
 ### How the daemon drives it
 
@@ -353,9 +356,16 @@ text are replaced, since it goes to the log.
   wiped (`net::wipe_secret()`). The host keeps one copy, to run
   `amConfigure()` again whenever the page loads (after a renderer crash, or
   coming back from a film), and wipes it on shutdown, or after
-  `am:error token`, so the next song reads the keyring again.
+  `am:error token`, so the next song reads the keyring again. A token that
+  arrives while a song-to-song switch fades out is kept for the new song, so
+  a locked keyring doesn't ask for its password twice.
+- **Starting before CEF is up.** A song asked for before CEF's context is
+  ready picks the page the browser is created on, so it isn't lost behind the
+  film the daemon started with.
 - **Events.** `PageClient::OnConsoleMessage` parses each `am:` line and wakes
-  the daemon's reactor, which takes them with `CefHost::take_page_events()`:
+  the daemon's reactor. The daemon takes them with `CefHost::take_page_events()`
+  after every pass of its event loop, not in the reactor's wake callback,
+  which `ShutdownSignal` owns on Windows:
   - `am:track` for the song now playing becomes its title, artist, album, cover
     and length, for the media widget and a `TrackChangedEvent`. Before it
     arrives a song is only its catalog id, with length 0, so it can't be
@@ -363,10 +373,18 @@ text are replaced, since it goes to the log.
   - `am:ended`, and any `am:error`, stop playback: clients see a
     `PlaybackStateEvent` with Stopped. There's no queue yet, so nothing plays
     next. Loading the next song plays it, though: a Stopped the song came to
-    by itself doesn't carry over the way one someone asked for does.
+    by itself doesn't carry over the way one someone asked for does (to a
+    song only; the tone or a film still loads Stopped). Play after such a
+    stop asks the page for the song again, reading the keyring again first
+    if the token was what failed, so Playing never shows over silence.
   - Neither names its song, so the events waiting when a switch starts are
     dropped, and the ones that arrive during it are ignored: an `am:ended`
-    from the old song mustn't stop the new one.
+    from the old song mustn't stop the new one. `am:error token` is the
+    exception: the token is forgotten even then, since it's refused for every
+    song. After a switch, `am:ended` only counts once the new song's
+    `am:track` has arrived, as a song can't end before it loads. `am:error`
+    can't wait for that, since a song that can't load says so instead of
+    `am:track`; closing that last gap needs the catalog id on the line.
   - `am:ready` and `am:state` are only logged: what clients see is the
     daemon's own play state, which the page follows.
 
@@ -374,13 +392,18 @@ text are replaced, since it goes to the log.
 
 The page runs MusicKit JS, code Apple serves, with the developer token in
 reach. So the browser loads only what `is_allowed_url()`
-(`src/daemon/cef_host/page_policy.hpp`) allows: `player.invalid`, anything
-under `apple.com` and `mzstatic.com`, and the three hosts the test films use.
-It's https only, on the usual port, plus `data:` and `blob:`, which never
-leave the browser. Popups (`window.open()`, `target="_blank"`) are refused
-outright. What the page logs goes through `loggable()`, and a refused address
-is logged as its origin only (`src/daemon/cef_host/page_log.hpp`), so neither
-a terminal escape nor a token in a query reaches the log.
+(`src/daemon/cef_host/page_policy.hpp`) allows for the page on show. Both
+pages get `player.invalid`. The player page also gets anything under
+`apple.com` and `mzstatic.com`; the test films get only the three hosts they
+use (`cdn.jsdelivr.net`, `storage.googleapis.com` and
+`proxy.uat.widevine.com`). Anyone can publish on the first two of those, so
+they're never on the player page's list: a script there could otherwise hand
+the token over in an address. It's https only, on the usual port, plus
+`data:` and `blob:`, which never leave the browser. Popups (`window.open()`,
+`target="_blank"`) are refused outright. What the page logs goes through
+`loggable()`, and a refused address is logged as its origin only
+(`src/daemon/cef_host/page_log.hpp`), so neither a terminal escape nor a
+token in a query reaches the log.
 
 ## When the renderer dies
 

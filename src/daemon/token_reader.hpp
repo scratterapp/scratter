@@ -7,20 +7,31 @@
 // answer within 2 s). So:
 //
 //   TokenReader reader(*reactor);       // after the reactor, so it goes first
-//   reactor->set_wake_callback([&] {
-//       if (auto result = reader.take()) { ... result->token ... }
-//   });
 //   reader.start(song_id);              // the reactor wakes when it's read
+//   while (...) {
+//       (void)reactor->run_once(timeout);
+//       if (auto result = reader.take()) { ... result->token ... }
+//   }
+//
+// (The daemon looks after every pass rather than in the wake callback, which
+// ShutdownSignal owns on Windows.)
 //
 // The token is checked (net/developer_token.hpp) before it's handed over, so
 // an expired or broken one is a message for the log rather than an
 // am:error from Apple. Once the reader is gone no thread touches the reactor,
 // even one still waiting on the keyring.
+//
+// A read can't be called off: a locked keyring's password prompt waits for
+// the user. So the daemon doesn't wait for one when it quits, but it mustn't
+// let exit() tear down libsecret (or DPAPI) under it either. After its own
+// cleanup it checks reads_under_way(), and if one is, it leaves with
+// std::_Exit(), which runs no more destructors.
 
 #include "credential_vault.hpp"
 #include "net/developer_token.hpp"
 #include "reactor.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -120,22 +131,23 @@ class TokenReader {
             return;
         }
         shared_->reading = true;
-        std::thread([shared = shared_, read = read_] {
-            auto token = read();
-            std::lock_guard thread_lock(shared->mutex);
-            shared->reading = false;
-            if (shared->reactor == nullptr) {
-                if (token) {
-                    net::wipe_secret(*token);
-                }
-                return;
+        running_.fetch_add(1, std::memory_order_relaxed);
+        std::thread([shared_in = shared_, read_in = read_]() mutable {
+            // Everything the thread holds, the token included, is gone by the
+            // end of this block, before the count says the read is over: the
+            // daemon may run exit() as soon as it does.
+            {
+                const std::shared_ptr<Shared> shared = std::move(shared_in);
+                const Read read = std::move(read_in);
+                finish(*shared, read());
             }
-            if (shared->result && shared->result->token) {
-                net::wipe_secret(*shared->result->token); // an older one nobody took
-            }
-            shared->result = Result{.request = shared->wanted, .token = std::move(token)};
-            shared->reactor->wake();
+            running_.fetch_sub(1, std::memory_order_release);
         }).detach();
+    }
+
+    // Whether any reader's thread, even a gone reader's, is still reading.
+    [[nodiscard]] static bool reads_under_way() noexcept {
+        return running_.load(std::memory_order_acquire) != 0;
     }
 
     // The finished read, once; nothing while it's still going.
@@ -145,6 +157,26 @@ class TokenReader {
     }
 
   private:
+    struct Shared;
+
+    // The thread's end of a read: hands `token` over, or wipes it if the
+    // reader is gone.
+    static void finish(Shared& shared, std::expected<std::string, std::string> token) {
+        std::lock_guard lock(shared.mutex);
+        shared.reading = false;
+        if (shared.reactor == nullptr) {
+            if (token) {
+                net::wipe_secret(*token);
+            }
+            return;
+        }
+        if (shared.result && shared.result->token) {
+            net::wipe_secret(*shared.result->token); // an older one nobody took
+        }
+        shared.result = Result{.request = shared.wanted, .token = std::move(token)};
+        shared.reactor->wake();
+    }
+
     // What the reader and its thread share. The thread holds it too, so it
     // outlives the reader if it has to.
     struct Shared {
@@ -156,6 +188,7 @@ class TokenReader {
     };
     std::shared_ptr<Shared> shared_;
     Read read_;
+    static inline std::atomic<int> running_{0}; // threads inside read()
 };
 
 } // namespace am::daemon
