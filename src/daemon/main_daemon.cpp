@@ -51,9 +51,11 @@
 // the tone and the two films while it runs (LoadTrackReq, `amctl load`). A
 // daemon built with CEF starts CEF the first time a film is asked for. The
 // films can be seeked in (SeekReq, `amctl seek`, the window's bar, MPRIS);
-// the tone only with --tone-length. There is no next track yet. Clicking the
-// player in the media widget brings the window to the front, or starts it
-// if none is open (issue #41).
+// the tone only with --tone-length. The daemon keeps a play queue (#129,
+// play_queue.hpp): when a song ends the next one plays, and Next and Previous
+// (QueueReplaceReq and the others, `amctl queue`, `amctl next`, the media
+// keys) move through it. Clicking the player in the media widget brings the
+// window to the front, or starts it if none is open (issue #41).
 //
 // Startup, in order:
 //
@@ -83,6 +85,7 @@
 #include "daemon/cef_host/cef_host.hpp"
 #include "daemon/cef_host/test_film_page.hpp"
 #include "daemon/control_server.hpp"
+#include "daemon/play_queue.hpp"
 #include "daemon/song_info.hpp"
 #include "daemon/test_sources.hpp"
 #include "daemon/token_reader.hpp"
@@ -338,6 +341,13 @@ int run_daemon(int argc, char** argv) {
     std::vector<float> played(AudioPath::kTapFrames);
     am::audio::SineGenerator sine(sample_rate);
     TrackSource source = options->source; // what plays now; LoadTrackReq changes it
+    // The play queue (#129). It starts as the source the daemon started with.
+    // queue.index() is the item that plays, or that a switch under way is
+    // going to; `playing_index` is the one in place now, for the
+    // TrackChangedEvent.
+    am::daemon::PlayQueue queue(
+        am::common::QueueItem{.catalog_id = 0, .source = source, .reserved = {}});
+    std::size_t playing_index = 0;
     // The song, when source is Catalog: its catalog id, and what the player
     // page said about it (am:track), once it has. Until then `song` is for
     // another id, or empty (song_info.hpp).
@@ -464,6 +474,7 @@ int run_daemon(int argc, char** argv) {
     struct Switch {
         TrackSource to;
         std::uint64_t catalog_id; // for a song
+        std::size_t queue_index;  // which item of the queue it is
         PlaybackState resume;
     };
     std::optional<Switch> switching;
@@ -486,8 +497,10 @@ int run_daemon(int argc, char** argv) {
                              "import it with `amapi token import`\n");
     };
 
-    auto load_track = [&](const am::common::LoadTrackBody& body) {
-        const TrackSource to = body.source;
+    // Starts the switch to `item`, item `index` of the queue. The callers
+    // below change the queue only once this says Ok.
+    auto start_switch = [&](const am::common::QueueItem& item, std::size_t index) {
+        const TrackSource to = item.source;
         if (uses_page(to) && !am::daemon::CefHost::built_in()) {
             return am::common::CommandStatus::NotSupported;
         }
@@ -516,7 +529,8 @@ int run_daemon(int argc, char** argv) {
             }
         }
         seeking.reset();
-        switching = Switch{.to = to, .catalog_id = body.catalog_id, .resume = resume};
+        switching =
+            Switch{.to = to, .catalog_id = item.catalog_id, .queue_index = index, .resume = resume};
         audio->let_page_write(false); // from here the page can't touch the ring
         audio->set_state(PlaybackState::Stopped);
         audio->discard(); // also empties what the tone left in the ring while stopped
@@ -526,10 +540,47 @@ int run_daemon(int argc, char** argv) {
         (void)reactor->set_timer(std::chrono::milliseconds::zero(), [&tick] { tick(); });
         return am::common::CommandStatus::Ok;
     };
+    // LoadTrackReq: the queue becomes this one item.
+    auto load_track = [&](const am::common::LoadTrackBody& body) {
+        const auto status = start_switch(body, 0);
+        if (status == am::common::CommandStatus::Ok) {
+            queue.replace(std::span(&body, 1), 0);
+        }
+        return status;
+    };
+    // QueueReplaceReq.
+    auto replace_queue = [&](const am::common::QueueList& list) {
+        const auto status = start_switch(list.items[list.current_index], list.current_index);
+        if (status == am::common::CommandStatus::Ok) {
+            queue.replace(list.items, list.current_index);
+        }
+        return status;
+    };
+    // QueueAppendReq. What plays doesn't change.
+    auto append_to_queue = [&](std::span<const am::common::QueueItem> items) {
+        return queue.append(items) ? am::common::CommandStatus::Ok
+                                   : am::common::CommandStatus::Failed;
+    };
+    // Next, Previous, and the queue moving on by itself.
+    auto play_item = [&](std::size_t index) {
+        const auto status = start_switch(queue.at(index), index);
+        if (status == am::common::CommandStatus::Ok) {
+            queue.move_to(index);
+        }
+        return status;
+    };
+    auto next_track = [&] {
+        if (!queue.has_next()) {
+            return am::common::CommandStatus::Failed;
+        }
+        return play_item(queue.index() + 1);
+    };
     auto current_track = [&] {
-        return source == TrackSource::Catalog
-                   ? am::daemon::song_changed(song_id, song)
-                   : am::daemon::track_changed(source, length_of(source));
+        auto track = source == TrackSource::Catalog
+                         ? am::daemon::song_changed(song_id, song)
+                         : am::daemon::track_changed(source, length_of(source));
+        track.queue_index = static_cast<std::uint32_t>(playing_index);
+        return track;
     };
 
     // Seeking (SeekReq, the media widget, the window's bar). Like a switch
@@ -569,9 +620,33 @@ int run_daemon(int argc, char** argv) {
         (void)reactor->set_timer(std::chrono::milliseconds::zero(), [&tick] { tick(); });
         return am::common::CommandStatus::Ok;
     };
-    server.emplace(
-        std::move(*listener), *audio, publish,
-        am::daemon::TrackHooks{.load = load_track, .current = current_track, .seek = seek});
+    // Previous: the item before, or this one again from the start
+    // (PlayQueue::previous_index()). A restart is a seek to 0 where what
+    // plays has a length, and loading it again where it hasn't (the tone,
+    // or a song before its am:track). During a switch the position belongs
+    // to the old item, so it counts as 0.
+    auto previous_track = [&] {
+        const microseconds position =
+            switching ? microseconds{0}
+                      : microseconds{static_cast<std::int64_t>(audio->position_micros())};
+        const std::size_t to = queue.previous_index(position);
+        if (to == queue.index() && !switching && length_of(source) > microseconds{0}) {
+            return seek(microseconds{0});
+        }
+        return play_item(to);
+    };
+    auto queue_view = [&] {
+        return am::daemon::QueueView{.current_index = queue.index(), .items = queue.items()};
+    };
+    server.emplace(std::move(*listener), *audio, publish,
+                   am::daemon::TrackHooks{.load = load_track,
+                                          .current = current_track,
+                                          .seek = seek,
+                                          .replace = replace_queue,
+                                          .append = append_to_queue,
+                                          .next = next_track,
+                                          .previous = previous_track,
+                                          .queue = queue_view});
 
     auto show_track = [&] {
         if (media) {
@@ -610,6 +685,7 @@ int run_daemon(int argc, char** argv) {
         const Switch done = *switching;
         switching.reset();
         source = done.to;
+        playing_index = done.queue_index;
         if (done.to == TrackSource::Catalog) {
             song_id = done.catalog_id;
             song = {}; // until the page says what it is
@@ -728,8 +804,15 @@ int run_daemon(int argc, char** argv) {
             (void)seek(request.position); // finish_seek() tells the widget and the clients
             return;
         case Kind::Next:
+            if (queue.has_next()) {
+                (void)next_track(); // finish_switch() tells the widget and the clients
+                return;
+            }
+            state = PlaybackState::Stopped; // MPRIS asks a player with nothing next to stop
+            break;
         case Kind::Previous:
-            return; // the test sources have no next track
+            (void)previous_track();
+            return;
         case Kind::Raise:
             raise_window();
             return;
@@ -901,6 +984,13 @@ int run_daemon(int argc, char** argv) {
         }
         cef->load_song(song_id);
     };
+    // A song is over, or can't play: the next item plays in the same state,
+    // or after the last one the daemon stops and keeps the queue.
+    auto play_next_or_stop = [&] {
+        if (!queue.has_next() || next_track() != am::common::CommandStatus::Ok) {
+            stop_song();
+        }
+    };
     auto on_page_event = [&](am::daemon::PageEvent& event) {
         using Kind = am::daemon::PageEventKind;
         // During a switch the page still speaks for the source on its way
@@ -935,14 +1025,24 @@ int run_daemon(int argc, char** argv) {
             // is the last song's, landing after the switch but before the
             // page ran amLoad() for this one.
             if (source == TrackSource::Catalog && song.catalog_id == song_id) {
-                stop_song(); // nothing comes next until there's a queue
+                play_next_or_stop();
             }
             return;
         case Kind::Error:
             // Not held back until am:track like Ended: a song that can't load
             // says so with am:error instead of am:track.
             forget_refused_token(event);
-            if (source == TrackSource::Catalog) {
+            if (source != TrackSource::Catalog) {
+                return;
+            }
+            // A song that isn't there or can't play here is skipped, as Apple
+            // Music does. The other errors would stop every song after it too.
+            if (event.error == am::daemon::PageError::NotFound ||
+                event.error == am::daemon::PageError::NotPlayable) {
+                std::fprintf(stderr, "skipping Apple Music song %llu: it can't play here\n",
+                             static_cast<unsigned long long>(song_id));
+                play_next_or_stop();
+            } else {
                 stop_song();
             }
             return;

@@ -97,6 +97,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         send(client, ack);
         send_state(client);
         send_track(client);
+        send_queue(client);
         return;
     }
     case Opcode::Ping: {
@@ -157,8 +158,41 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
             return;
         }
         // main() starts the switch and broadcasts the TrackChangedEvent when
-        // it's done, a few milliseconds after this ack.
-        reply(client, header, tracks_.load(*body));
+        // it's done, a few milliseconds after this ack. The queue is now
+        // this one item.
+        const CommandStatus status = tracks_.load(*body);
+        reply(client, header, status);
+        if (status == CommandStatus::Ok) {
+            broadcast_queue();
+        }
+        return;
+    }
+    case Opcode::QueueReplaceReq:
+    case Opcode::QueueAppendReq: {
+        const auto list = common::decode_queue_list(payload);
+        if (!list) {
+            reply(client, header, CommandStatus::BadRequest); // see decode_queue_list()
+            return;
+        }
+        const CommandStatus status = header.opcode == Opcode::QueueReplaceReq
+                                         ? tracks_.replace(*list)
+                                         : tracks_.append(list->items);
+        reply(client, header, status);
+        if (status == CommandStatus::Ok) {
+            broadcast_queue();
+        }
+        return;
+    }
+    case Opcode::NextTrackReq:
+    case Opcode::PreviousTrackReq: {
+        if (!common::expect_no_body(payload)) {
+            reply(client, header, CommandStatus::BadRequest);
+            return;
+        }
+        // Like LoadTrackReq: main() broadcasts the TrackChangedEvent, with
+        // the new queue_index, once the switch is done.
+        reply(client, header,
+              header.opcode == Opcode::NextTrackReq ? tracks_.next() : tracks_.previous());
         return;
     }
     case Opcode::SeekReq: {
@@ -174,7 +208,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         return;
     }
     default:
-        // A real opcode, just not one this daemon handles yet (the queue...),
+        // A real opcode, just not one this daemon handles yet (login...),
         // or one only the daemon is meant to send.
         reply(client, header, CommandStatus::NotSupported);
         return;
@@ -204,6 +238,27 @@ void ControlServer::send_state(Client& client) {
 
 void ControlServer::send_track(Client& client) {
     send(client, common::encode_message(next_header(Opcode::TrackChangedEvent), tracks_.current()));
+}
+
+void ControlServer::send_queue(Client& client) {
+    const QueueView view = tracks_.queue();
+    const auto frame = common::encode_queue_message(next_header(Opcode::QueueChangedEvent),
+                                                    view.current_index, view.items);
+    if (!frame) {
+        // main() keeps the queue valid, so this can't happen.
+        std::fprintf(stderr, "the play queue can't be sent (error %d)\n",
+                     static_cast<int>(frame.error()));
+        return;
+    }
+    send(client, *frame);
+}
+
+void ControlServer::broadcast_queue() {
+    for (auto& client : clients_) {
+        if (!client->closed) {
+            send_queue(*client);
+        }
+    }
 }
 
 void ControlServer::broadcast_track() {

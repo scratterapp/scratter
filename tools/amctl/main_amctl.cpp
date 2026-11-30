@@ -7,9 +7,12 @@
 //   amctl volume 30      sends SetVolumeReq
 //   amctl load tone      sends LoadTrackReq
 //   amctl seek 1:23      sends SeekReq (seek +10 jumps from where it is)
+//   amctl next           sends NextTrackReq (previous: PreviousTrackReq)
+//   amctl queue song 1 2 sends QueueReplaceReq (queue add: QueueAppendReq);
+//                        plain `amctl queue` prints the play queue
 //   amctl ping           sends Ping and prints how long the Pong took
-//   amctl watch          prints each PlaybackStateEvent and TrackChangedEvent
-//                        as it arrives
+//   amctl watch          prints each PlaybackStateEvent, TrackChangedEvent and
+//                        QueueChangedEvent as it arrives
 //   amctl status         reads the telemetry page; no IPC at all
 //
 // Run it with no arguments for the full list. Exit codes: 0 when the daemon
@@ -407,12 +410,13 @@ void print_track(const TrackChangedBody& track, bool json) {
     if (json) {
         std::printf(
             "{\"track\":{\"source\":\"%s\",\"catalog_id\":%llu,\"title\":%s,\"artist\":%s,"
-            "\"album\":%s,\"artwork_url\":%s,\"duration_micros\":%llu}}\n",
+            "\"album\":%s,\"artwork_url\":%s,\"duration_micros\":%llu,\"queue_index\":%u}}\n",
             am::amctl::source_name(track.source).data(),
             static_cast<unsigned long long>(track.catalog_id),
             json_string(track_title(track)).c_str(), json_string(track_artist(track)).c_str(),
             json_string(track_album(track)).c_str(), json_string(track_artwork_url(track)).c_str(),
-            static_cast<unsigned long long>(track.duration_micros));
+            static_cast<unsigned long long>(track.duration_micros),
+            static_cast<unsigned>(track.queue_index));
     } else {
         const std::string title(track_title(track));
         const std::string artist(track_artist(track));
@@ -426,6 +430,45 @@ void print_track(const TrackChangedBody& track, bool json) {
         }
     }
     std::fflush(stdout);
+}
+
+// "tone", "song 1440833098": the words `amctl queue` takes.
+std::string item_name(const QueueItem& item) {
+    std::string name(am::amctl::source_name(item.source));
+    if (item.source == TrackSource::Catalog) {
+        name += " " + std::to_string(item.catalog_id);
+    }
+    return name;
+}
+
+void print_queue(const QueueList& queue, bool json) {
+    if (json) {
+        std::string items;
+        for (const QueueItem& item : queue.items) {
+            items += items.empty() ? "" : ",";
+            items += "{\"source\":\"" + std::string(am::amctl::source_name(item.source)) +
+                     "\",\"catalog_id\":" + std::to_string(item.catalog_id) + "}";
+        }
+        std::printf("{\"queue\":{\"current_index\":%u,\"items\":[%s]}}\n",
+                    static_cast<unsigned>(queue.current_index), items.c_str());
+    } else {
+        std::printf("queue     %zu item%s\n", queue.items.size(),
+                    queue.items.size() == 1 ? "" : "s");
+        for (std::size_t i = 0; i < queue.items.size(); ++i) {
+            std::printf("%s %4zu  %s\n", i == queue.current_index ? ">" : " ", i + 1,
+                        item_name(queue.items[i]).c_str());
+        }
+    }
+    std::fflush(stdout);
+}
+
+std::optional<QueueList> read_queue(const Frame& frame) {
+    auto queue = decode_queue_list(frame.payload);
+    if (!queue) {
+        std::fprintf(stderr, "the daemon sent a queue amctl can't read\n");
+        return std::nullopt;
+    }
+    return std::move(*queue);
 }
 
 // The first events are the state and the track at the time of the hello;
@@ -451,6 +494,14 @@ int watch(Connection& c, bool json) {
             print_track(*track, json);
             continue;
         }
+        if (frame->header.opcode == Opcode::QueueChangedEvent) {
+            auto queue = read_queue(*frame);
+            if (!queue) {
+                return kExitFailed;
+            }
+            print_queue(*queue, json);
+            continue;
+        }
         if (frame->header.opcode != Opcode::PlaybackStateEvent) {
             continue;
         }
@@ -462,7 +513,23 @@ int watch(Connection& c, bool json) {
     }
 }
 
-// ---- play, pause, stop, toggle, volume ---------------------------------------
+// ---- amctl queue (no items) -------------------------------------------------
+
+// The daemon sends the queue after every hello, so that's all it takes.
+int show_queue(Connection& c) {
+    auto frame = wait_for(c, Opcode::QueueChangedEvent);
+    if (!frame) {
+        return kExitFailed;
+    }
+    auto queue = read_queue(*frame);
+    if (!queue) {
+        return kExitFailed;
+    }
+    print_queue(*queue, false);
+    return kExitOk;
+}
+
+// ---- play, pause, stop, toggle, volume, load, seek, the queue ----------------
 
 // Where `amctl seek` jumps to. A relative jump starts from the position in
 // the event that follows the HelloAck, which is where playback is right now,
@@ -545,10 +612,36 @@ int send_request(Connection& c, const Arguments& args) {
                                                      SeekBody{.position_micros = *target}));
         break;
     }
+    case Command::Next:
+        what = "next";
+        sent =
+            send_frame(*c.channel, encode_header(make_header(Opcode::NextTrackReq, kRequestSeqId)));
+        break;
+    case Command::Previous:
+        what = "previous";
+        sent = send_frame(*c.channel,
+                          encode_header(make_header(Opcode::PreviousTrackReq, kRequestSeqId)));
+        break;
+    case Command::ReplaceQueue:
+    case Command::AppendToQueue: {
+        const bool replace = command == Command::ReplaceQueue;
+        what = (replace ? "queue " : "queue add ") + std::to_string(args.queue_items.size()) +
+               (args.queue_items.size() == 1 ? " item" : " items");
+        const auto frame = encode_queue_message(
+            make_header(replace ? Opcode::QueueReplaceReq : Opcode::QueueAppendReq, kRequestSeqId),
+            0, args.queue_items);
+        if (!frame) {
+            std::fprintf(stderr, "amctl can't send that queue\n"); // parse_queue_items() checked it
+            return kExitFailed;
+        }
+        sent = send_frame(*c.channel, *frame);
+        break;
+    }
     case Command::Toggle: // turned into Play or Pause above
     case Command::Ping:   // main() sends these elsewhere; listed to keep the switch complete
     case Command::Status:
     case Command::Watch:
+    case Command::ShowQueue:
         return kExitFailed;
     }
     if (!sent) {
@@ -559,17 +652,24 @@ int send_request(Connection& c, const Arguments& args) {
     if (!answer) {
         return kExitFailed;
     }
-    // A seek is done when its PlaybackStateEvent arrives, a moment after the
-    // ack. Wait for it, so `amctl seek 1:23; amctl status` shows 1:23.
-    if (command == Command::Seek && answer->status == CommandStatus::Ok &&
-        !wait_for(c, Opcode::PlaybackStateEvent)) {
+    // A seek, or a switch to another item, is done when its
+    // PlaybackStateEvent arrives, a moment after the ack. Wait for it, so
+    // `amctl seek 1:23; amctl status` shows 1:23. (A Previous that restarts
+    // what plays is a seek.)
+    const bool moves = command == Command::Seek || command == Command::Next ||
+                       command == Command::Previous || command == Command::ReplaceQueue;
+    if (moves && answer->status == CommandStatus::Ok && !wait_for(c, Opcode::PlaybackStateEvent)) {
         return kExitFailed;
     }
-    // The one thing a daemon refuses a seek for is a source with no length.
-    const std::string_view result =
-        command == Command::Seek && answer->status == CommandStatus::NotSupported
-            ? "what plays has no length to seek in (the tone)"
-            : status_name(answer->status);
+    // What a refusal means, where there's only one reason for it.
+    std::string_view result = status_name(answer->status);
+    if (command == Command::Seek && answer->status == CommandStatus::NotSupported) {
+        result = "what plays has no length to seek in (the tone)";
+    } else if (command == Command::Next && answer->status == CommandStatus::Failed) {
+        result = "nothing comes after this in the queue";
+    } else if (command == Command::AppendToQueue && answer->status == CommandStatus::Failed) {
+        result = "the queue would be too long";
+    }
     std::printf("%s: %s\n", what.c_str(), result.data());
     return answer->status == CommandStatus::Ok ? kExitOk : kExitFailed;
 }
@@ -599,6 +699,8 @@ int main(int argc, char** argv) {
         return ping(*connection);
     case Command::Watch:
         return watch(*connection, args->json);
+    case Command::ShowQueue:
+        return show_queue(*connection);
     default:
         return send_request(*connection, *args);
     }

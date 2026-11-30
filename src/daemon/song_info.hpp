@@ -31,6 +31,7 @@ namespace am::daemon {
         .duration_micros = static_cast<std::uint64_t>(length.count()),
         .source = common::TrackSource::Catalog,
         .reserved = {},
+        .queue_index = 0,
         .title = common::make_text_field<common::kTrackTitleBytes>(known ? details.title : ""),
         .artist = common::make_text_field<common::kTrackArtistBytes>(known ? details.artist : ""),
         .album = common::make_text_field<common::kTrackAlbumBytes>(known ? details.album : ""),

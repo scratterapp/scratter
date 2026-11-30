@@ -57,6 +57,7 @@ set(AM_TESTS
     test_page_scripts
     test_page_log
     test_token_reader
+    test_play_queue
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
