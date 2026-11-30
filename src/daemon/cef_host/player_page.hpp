@@ -13,6 +13,10 @@
 // every message from MusicKit goes through clean() first, which also cuts
 // out anything shaped like a token.
 //
+// The daemon stops or skips a song on am:error, so the page prints at most one
+// for each amLoad, and none for a song it has already moved on from
+// (songError below).
+//
 // Without an Apple ID sign-in MusicKit only plays Apple's 30-second preview,
 // so am:track says "preview":true until there is one, and its duration_ms is
 // the length of what actually plays.
@@ -62,6 +66,7 @@ let ready = false;        // the song has loaded and can play, pause and seek
 let loads = 0;            // counts amLoad calls, so a superseded load gives up
 let lastState = null;     // the last am:state line, so each is printed once
 let trackSent = null;     // the id of the song am:track was last printed for
+let errorSent = 0;        // the load an am:error was last printed for
 
 // Sorts a MusicKit error into one of the contract's kinds by its code.
 function errorKind(error) {
@@ -80,6 +85,17 @@ function sayError(kind, error) {
   const code = error?.errorCode ?? error?.code ?? '';
   const text = error?.description || error?.message || String(error ?? '');
   say(`error ${kind} ${clean(code ? `${code}: ${text}` : text)}`);
+}
+
+// An error about a song, from whichever part of MusicKit noticed it: the load,
+// play(), a seek or MusicKit's own mediaPlaybackError. The daemon stops or skips
+// the song on an am:error, so each load prints at most one, and only while it's
+// still the current load: MusicKit can report one failure more than once, and
+// can report the previous song's after amLoad has moved on.
+function songError(load, error) {
+  if (load !== loads || errorSent === load) return;
+  errorSent = load;
+  sayError(errorKind(error), error);
 }
 
 function sayState(state) {
@@ -149,7 +165,7 @@ async function load() {
   try {
     await music.setQueue({ song: songId });
   } catch (e) {
-    if (mine === loads) sayError(errorKind(e), e);
+    songError(mine, e);
     return;
   }
   if (mine !== loads) return; // a newer amLoad took over
@@ -157,7 +173,7 @@ async function load() {
   if (seekTo !== null) {
     const at = seekTo;
     seekTo = null;
-    try { await music.seekToTime(at); } catch (e) { sayError(errorKind(e), e); }
+    try { await music.seekToTime(at); } catch (e) { songError(mine, e); }
   }
   if (wanted === 'play') {
     play();
@@ -168,7 +184,8 @@ async function load() {
 }
 
 async function play() {
-  try { await music.play(); } catch (e) { sayError(errorKind(e), e); }
+  const mine = loads;
+  try { await music.play(); } catch (e) { songError(mine, e); }
 }
 
 // --- What the daemon calls (docs/CEF.md) ---------------------------------
@@ -198,8 +215,11 @@ window.amConfigure = async (developerToken) => {
   music.addEventListener('playbackDurationDidChange', itemChanged);
   music.addEventListener('playbackTimeDidChange', itemChanged);
   music.addEventListener('mediaPlaybackError', (e) => {
-    const error = e?.error ?? e;
-    sayError(errorKind(error), error);
+    // While the next song loads, MusicKit's item is still the previous one, and
+    // an error now is about that one.
+    const item = nowPlaying();
+    if (item?.id != null && String(item.id) !== songId) return;
+    songError(loads, e?.error ?? e);
   });
   say('ready');
   if (songId !== null) load(); // an amLoad that came before amConfigure
@@ -231,7 +251,8 @@ window.amStop = () => {
 // amSeek(83.5) jumps to 1:23.5 from the start of the song.
 window.amSeek = (seconds) => {
   if (music && ready) {
-    music.seekToTime(seconds).catch((e) => sayError(errorKind(e), e));
+    const mine = loads;
+    music.seekToTime(seconds).catch((e) => songError(mine, e));
   } else {
     seekTo = seconds;
   }
