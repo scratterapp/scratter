@@ -195,6 +195,27 @@ TEST_CASE("the window's link connects, sends commands and follows the state", "[
     }
 }
 
+TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[daemon_link]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-song";
+    Daemon daemon(name);
+
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(window.wait_for(l, connected, 10s));
+
+    // The daemon reads the request and answers it. Until the player page is
+    // in (#4) it can't play the song: NotSupported, or Failed once it tries.
+    const auto song = outcome_of(window, l, l.load_song(1440833098));
+    CHECK((song == CommandOutcome::NotSupported || song == CommandOutcome::Failed));
+    // A song needs a catalog id, so the request went out with this one.
+    CHECK(outcome_of(window, l, l.load_song(0)) == CommandOutcome::BadRequest);
+    // Nothing changed: the tone still plays.
+    CHECK(l.state().track_source == am::common::TrackSource::Tone);
+}
+
 TEST_CASE("the window's link seeks, and the new position arrives", "[daemon_link][seek]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-link-seek";
