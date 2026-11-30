@@ -562,7 +562,8 @@ scratter/
 │   │   └── music_api.hpp/.cpp         # Apple Music API requests for HttpClient: the catalog search so far
 │   ├── daemon/                        # Target: scratterd (Executable - Links am_common, am_pal, CEF)
 │   │   ├── main_daemon.cpp            # Daemon entry point: startup order, tick timer, reactor loop, shutdown
-│   │   ├── control_server.hpp/.cpp    # IPC clients: Hello, Play/Pause/Stop, SetVolume, state broadcasts
+│   │   ├── control_server.hpp/.cpp    # IPC clients: Hello, Play/Pause/Stop, SetVolume, the queue, state broadcasts
+│   │   ├── play_queue.hpp             # PlayQueue: the play queue's items and the index of the one that plays (#129)
 │   │   ├── test_sources.hpp           # Title, artist, album and artwork of the tone and films
 │   │   ├── song_info.hpp              # The same for an Apple Music song, from the player page's am:track
 │   │   ├── token_reader.hpp           # Reads and checks the developer token from the keyring, on a thread of its own
@@ -681,6 +682,7 @@ scratter/
     ├── test_library.cpp               # The library view's playlist summary, "…" cuts and sample playlists
     ├── test_library_view.cpp          # The library view drawn by ImGui with no window, clicked by hand
     ├── test_track_metadata.cpp        # The test sources' and songs' metadata, the same for the media widget and TrackChangedEvent
+    ├── test_play_queue.cpp            # The play queue's list and index: replace, append, next, previous, the limit
     ├── test_credential_vault.cpp      # CredentialVault contract (skips where there's no vault or no keyring running)
     ├── test_secret_vault.cpp          # Linux-only: the keyring vault against no bus, no keyring and a broken keyring on a private bus
     ├── test_media_controls.cpp        # MediaControls contract, daemon side (skips where there's no media control service)

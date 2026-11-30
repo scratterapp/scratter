@@ -57,11 +57,13 @@ that moves a number.
 Phase 1, Linux phase 2 and the daemon skeleton are done. `scratterd` (built as
 `<AM_APP_NAME>d`, see `src/daemon/main_daemon.cpp`) runs: it plays a 440 Hz tone
 through ring buffer, drift controller and PipeWire, answers Hello, Ping, Play, Pause,
-Stop, SetVolume, LoadTrack and Seek over the IPC socket, publishes telemetry in shared memory, and
+Stop, SetVolume, LoadTrack, Seek, Next, Previous and the queue requests over the IPC socket, publishes telemetry in shared memory, and
 quits cleanly on Ctrl-C or SIGTERM. `amctl` (`tools/amctl/`) is a command-line
 remote for it: `amctl pause`, `amctl volume 30`, `amctl load clear-film`, `amctl seek 1:23`, `amctl watch`,
-`amctl status --json`.
-It can send every request the daemon handles, and `tests/test_daemon.cpp` fails if
+`amctl status --json`, `amctl queue song ID ID...`, `amctl next`.
+The daemon keeps a play queue (`src/daemon/play_queue.hpp`, #129): a song that ends
+plays the next one, and Next and Previous (from amctl or the media keys) move through it.
+amctl can send every request the daemon handles, and `tests/test_daemon.cpp` fails if
 the daemon learns one amctl lacks (`coverage()` in `tools/amctl/amctl_args.hpp`).
 On Linux the daemon also shows up in the desktop's media widget over MPRIS, so the
 media keys and `playerctl play-pause` pause it too, and clicking the player there
