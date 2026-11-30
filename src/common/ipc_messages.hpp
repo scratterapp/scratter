@@ -199,6 +199,22 @@ struct TrackChangedBody {
 //   SignIn    the CommandAck means it has started; every client gets an
 //   SignOut   AuthStatusEvent as it goes (SigningIn) and when it's done,
 //             whatever the outcome, so the asker always hears back
+//
+// What each action does in each state (the same list is in the
+// AuthEscalationReq row of the spec's message table):
+//
+//   Query     any state: Ack, then the state as it is, to the asker
+//   SignIn    SignedOut: starts. SigningIn (the window is already open) or
+//             SignedIn (sign out first): Ack, then the state, as for a Query.
+//             Checking (try again when it's done) or Unavailable: Nak Failed.
+//             A daemon that can't open the sign-in yet: Nak NotSupported.
+//   SignOut   SignedIn: starts. SignedOut: Ack, then the state, as for a
+//             Query. SigningIn: closes the sign-in window, then SignedOut.
+//             Checking or Unavailable: Nak Failed.
+//
+// The daemon never opens the sign-in by itself: with no Music-User-Token, or
+// one Apple stops taking, it says SignedOut and songs play as previews until
+// a client asks.
 enum class AuthAction : std::uint8_t {
     Query = 0,   // change nothing, just say where sign-in stands
     SignIn = 1,  // open Apple's sign-in window; NotSupported until the daemon can
@@ -207,6 +223,7 @@ enum class AuthAction : std::uint8_t {
 
 struct AuthEscalationBody {
     AuthAction action;
+    std::array<std::uint8_t, 7> reserved; // sent as zero, ignored when read: room to grow
 };
 
 // AuthStatusEvent. Where sign-in stands. Sent right after HelloAck (so a new
@@ -221,8 +238,27 @@ enum class AuthState : std::uint8_t {
     Unavailable = 4, // there's no vault to read or save a token in; the daemon's log says why
 };
 
+// Why the last sign-in, sign-out or vault read didn't do what was asked. The
+// state says where things stand; this says what went wrong on the way, so a
+// client can tell "signed out" from "your sign-out didn't happen". None on
+// every event that isn't the end of a failed attempt.
+//
+// A later daemon may add values. A client that gets one it doesn't know
+// treats it as "something went wrong" rather than refusing the event, so
+// is_valid() doesn't check it.
+enum class AuthProblem : std::uint8_t {
+    None = 0,
+    VaultRefused = 1,    // the vault couldn't be read or written: a locked keyring's prompt
+                         // was dismissed, or the keyring failed. The state is as before.
+    SignInCancelled = 2, // the sign-in window was closed before it finished
+    SignInFailed = 3,    // Apple refused the sign-in, or the page couldn't reach it
+    TokenRefused = 4,    // Apple stopped taking the saved Music-User-Token; it's forgotten
+};
+
 struct AuthStatusBody {
     AuthState state;
+    AuthProblem problem;
+    std::array<std::uint8_t, 6> reserved; // sent as zero, ignored when read: room to grow
 };
 
 // What every body has to be for raw-byte sending to be safe: copyable as
@@ -243,8 +279,9 @@ static_assert(offsetof(PlaybackStateBody, state) == 8);
 static_assert(offsetof(PlaybackStateBody, volume_percent) == 9);
 static_assert(WireBody<LoadTrackBody> && sizeof(LoadTrackBody) == 16);
 static_assert(offsetof(LoadTrackBody, source) == 8);
-static_assert(WireBody<AuthEscalationBody> && sizeof(AuthEscalationBody) == 1);
-static_assert(WireBody<AuthStatusBody> && sizeof(AuthStatusBody) == 1);
+static_assert(WireBody<AuthEscalationBody> && sizeof(AuthEscalationBody) == 8);
+static_assert(WireBody<AuthStatusBody> && sizeof(AuthStatusBody) == 8);
+static_assert(offsetof(AuthStatusBody, problem) == 1);
 static_assert(WireBody<TrackChangedBody> && sizeof(TrackChangedBody) == 1304);
 static_assert(offsetof(TrackChangedBody, duration_micros) == 8);
 static_assert(offsetof(TrackChangedBody, source) == 16);
@@ -331,6 +368,8 @@ static_assert(offsetof(TrackChangedBody, artwork_url) == 792);
     return false;
 }
 
+// The state only: `problem` may hold a value from a later daemon (see
+// AuthProblem).
 [[nodiscard]] constexpr bool is_valid(const AuthStatusBody& body) noexcept {
     switch (body.state) {
     case AuthState::Checking:
@@ -342,6 +381,14 @@ static_assert(offsetof(TrackChangedBody, artwork_url) == 792);
     }
     return false;
 }
+
+static_assert(is_valid(AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}}));
+static_assert(!is_valid(AuthEscalationBody{.action = AuthAction{3}, .reserved = {}}));
+static_assert(is_valid(AuthStatusBody{
+    .state = AuthState::Unavailable, .problem = {}, .reserved = {}}));
+static_assert(!is_valid(AuthStatusBody{.state = AuthState{5}, .problem = {}, .reserved = {}}));
+static_assert(is_valid(AuthStatusBody{
+    .state = AuthState::SignedIn, .problem = AuthProblem{200}, .reserved = {}}));
 
 // ---- Encode and decode -------------------------------------------------------
 
