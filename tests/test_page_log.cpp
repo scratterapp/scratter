@@ -1,0 +1,38 @@
+// What the hidden browser says, made safe for the daemon's log
+// (src/daemon/cef_host/page_log.hpp).
+
+#include "daemon/cef_host/page_log.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <string>
+
+using am::daemon::loggable;
+using am::daemon::origin_for_log;
+
+TEST_CASE("a page line can't steer the terminal, and a long one is cut", "[page]") {
+    CHECK(loggable("playing the Widevine test film") == "playing the Widevine test film");
+    CHECK(loggable("\x1b[2J\x1b[31mred\x7f\r\n") == "?[2J?[31mred???");
+    CHECK(loggable("am:state playing\tnow") == "am:state playing?now");
+    CHECK(loggable(std::string(1000, 'x')) == std::string(512, 'x'));
+    CHECK(loggable("abcdef", 3) == "abc");
+    CHECK(loggable("").empty());
+    CHECK(loggable("Sigur Rós") == "Sigur Rós"); // UTF-8 stays
+}
+
+TEST_CASE("only the origin of an address reaches the log", "[page]") {
+    CHECK(origin_for_log("https://api.music.apple.com/v1/me?x=1") == "https://api.music.apple.com");
+    CHECK(origin_for_log("https://evil.example?token=secret") == "https://evil.example");
+    CHECK(origin_for_log("https://evil.example#token=secret") == "https://evil.example");
+    CHECK(origin_for_log("https://user:secret@evil.example/x") == "https://evil.example");
+    CHECK(origin_for_log("https://evil.example") == "https://evil.example");
+    CHECK(origin_for_log("wss://evil.example:8443/") == "wss://evil.example:8443");
+    CHECK(origin_for_log("https://evil\x1b[31m.example/") == "https://evil?[31m.example");
+    CHECK(origin_for_log("https://" + std::string(500, 'a') + ".example/").size() == 120);
+
+    // No scheme://host to show: nothing of it at all.
+    CHECK(origin_for_log("javascript:alert(document.cookie)") == "(an address)");
+    CHECK(origin_for_log("data:text/html,<script>") == "(an address)");
+    CHECK(origin_for_log("") == "(an address)");
+    CHECK(origin_for_log("://x") == "(an address)");
+}

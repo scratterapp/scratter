@@ -65,11 +65,16 @@ namespace am::daemon {
         net::wipe_secret(token->text);
         return std::unexpected("the developer token has expired; sign a new one and import it "
                                "with `amapi token import`");
-    case net::Freshness::ExpiresSoon:
-        std::fprintf(stderr, "warning: the developer token runs out in %lld days\n",
-                     static_cast<long long>(
-                         std::chrono::floor<std::chrono::days>(token->expires_at - now).count()));
+    case net::Freshness::ExpiresSoon: {
+        const auto days = std::chrono::floor<std::chrono::days>(token->expires_at - now).count();
+        if (days == 0) {
+            std::fprintf(stderr, "warning: the developer token runs out in less than a day\n");
+        } else {
+            std::fprintf(stderr, "warning: the developer token runs out in %lld day%s\n",
+                         static_cast<long long>(days), days == 1 ? "" : "s");
+        }
         break;
+    }
     case net::Freshness::Fresh:
         break;
     }

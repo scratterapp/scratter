@@ -341,6 +341,10 @@ int main(int argc, char** argv) {
     // another id, or empty (song_info.hpp).
     std::uint64_t song_id = 0;
     am::daemon::PageTrack song;
+    // Set when a song stopped by itself (it ended, or couldn't play) rather
+    // than because someone asked. Loading the next song then plays it instead
+    // of carrying over that Stopped. Any command clears it (publish()).
+    bool song_stopped_itself = false;
     // How long a source is. The films loop, and so does a tone with a
     // length. A song's length is 0, "not known", until the page says.
     auto length_of = [&](TrackSource of) {
@@ -445,6 +449,7 @@ int main(int argc, char** argv) {
         }
     };
     auto publish = [&] {
+        song_stopped_itself = false;
         sync_outputs();
         tick(); // publishes telemetry, and speeds up or slows down to match the new state
     };
@@ -480,9 +485,18 @@ int main(int argc, char** argv) {
         // A second load during a switch keeps the first one's play state, and
         // a load during a seek the state from before the seek. The seek is
         // dropped: the new source starts at 0.
-        const PlaybackState resume = switching ? switching->resume
-                                     : seeking ? seeking->resume
-                                               : audio->state();
+        PlaybackState resume = switching ? switching->resume
+                               : seeking ? seeking->resume
+                                         : audio->state();
+        if (song_stopped_itself && resume == PlaybackState::Stopped) {
+            resume = PlaybackState::Playing; // the last song ended; this one should play
+        }
+        song_stopped_itself = false;
+        // What the page said about the old source is old news now: an
+        // am:ended or am:error still waiting must not stop the new one.
+        if (cef) {
+            (void)cef->take_page_events();
+        }
         seeking.reset();
         switching = Switch{.to = to, .catalog_id = body.catalog_id, .resume = resume};
         audio->let_page_write(false); // from here the page can't touch the ring
@@ -558,6 +572,7 @@ int main(int argc, char** argv) {
         audio->set_state(PlaybackState::Stopped);
         publish();
         server->broadcast_state();
+        song_stopped_itself = true; // after publish(), which clears it
     };
 
     // Asks the player page for the song, once it has the developer token.
@@ -581,6 +596,9 @@ int main(int argc, char** argv) {
             song_id = done.catalog_id;
             song = {}; // until the page says what it is
             page_open = Page::Player;
+            // Off the film page now, before the play state is sent below:
+            // otherwise the film would play on while the keyring is read.
+            cef->show_player();
             request_song();
             audio->let_page_write(true);
         } else if (is_film(done.to)) {
@@ -864,6 +882,11 @@ int main(int argc, char** argv) {
     };
     auto on_page_event = [&](am::daemon::PageEvent& event) {
         using Kind = am::daemon::PageEventKind;
+        // During a switch the page still speaks for the source on its way
+        // out; load_track() dropped what was waiting when it started.
+        if (switching && event.kind != Kind::Ready && event.kind != Kind::State) {
+            return;
+        }
         switch (event.kind) {
         case Kind::Ready:
         case Kind::State:

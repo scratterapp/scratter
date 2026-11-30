@@ -105,6 +105,11 @@ class CefHost {
     // keyring again (someone may have imported a new one by then).
     void forget_developer_token();
 
+    // Goes to the player page without a song yet, dropping whatever the film
+    // page had waiting, so the page loads while the developer token is read
+    // and no film plays meanwhile. load_song() follows once it's there.
+    void show_player();
+
     // Plays the Apple Music song with this catalog id (LoadTrackReq), from
     // the start, going to the player page first if a film is open. Needs a
     // developer token first. The play state carries over, as for a film.

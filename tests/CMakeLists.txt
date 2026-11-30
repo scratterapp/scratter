@@ -55,6 +55,7 @@ set(AM_TESTS
     test_page_events
     test_page_policy
     test_page_scripts
+    test_page_log
     test_token_reader
 )
 

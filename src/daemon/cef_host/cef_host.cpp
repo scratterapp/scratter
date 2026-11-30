@@ -19,6 +19,7 @@
 #include "browser_files.hpp"
 #include "cef_main_args.hpp"
 #include "common/app_name.hpp"
+#include "daemon/cef_host/page_log.hpp"
 #include "daemon/cef_host/page_policy.hpp"
 #include "daemon/cef_host/page_scripts.hpp"
 #include "daemon/cef_host/player_page.hpp"
@@ -121,15 +122,6 @@ std::expected<void, std::string> point_chromium_at_widevine(const std::filesyste
     return {};
 }
 
-// "https://api.music.apple.com" from a whole address, for the log: the rest
-// can hold things that don't belong in a log, like a token in a query.
-std::string origin_of(std::string_view url) {
-    const std::size_t scheme = url.find("://");
-    const std::size_t path =
-        scheme == std::string_view::npos ? std::string_view::npos : url.find('/', scheme + 3);
-    return std::string(url.substr(0, std::min({path, url.size(), std::size_t{80}})));
-}
-
 // Hands CEF the built-in pages from memory when it asks for their addresses.
 class PageSchemeHandlerFactory final : public CefSchemeHandlerFactory {
   public:
@@ -223,6 +215,19 @@ class PageClient final : public CefClient,
         if (browser_ && loaded_) {
             browser_->GetMainFrame()->ExecuteJavaScript(script, "", 0);
             film_script_.clear();
+        }
+    }
+
+    // Goes to the player page with no song yet, so it loads while the
+    // keyring is read. Whatever the film page had waiting is dropped: a film
+    // mustn't start again behind the song (the play state the daemon sends
+    // next waits for the player page, see run_script()).
+    void show_player() {
+        film_script_.clear();
+        song_script_.clear();
+        seek_script_.clear();
+        if (url_ != kPlayerUrl) {
+            go_to(std::string(kPlayerUrl));
         }
     }
 
@@ -340,9 +345,11 @@ class PageClient final : public CefClient,
     bool OnConsoleMessage(CefRefPtr<CefBrowser>, cef_log_severity_t, const CefString& message,
                           const CefString&, int) override {
         const std::string line = message.ToString();
+        // Printed here, so CEF needn't log it too, and through loggable():
+        // the page's code is Apple's, and a line could hold terminal escapes.
         if (!is_page_event(line)) {
-            std::fprintf(stderr, "page: %s\n", line.c_str());
-            return true; // printed here, so CEF needn't log it too
+            std::fprintf(stderr, "page: %s\n", loggable(line).c_str());
+            return true;
         }
         auto event = parse_page_event(line);
         if (!event) {
@@ -350,11 +357,7 @@ class PageClient final : public CefClient,
                          static_cast<int>(event.error().size()), event.error().data());
             return true;
         }
-        if (line.size() <= 300) {
-            std::fprintf(stderr, "page: %s\n", line.c_str());
-        } else {
-            std::fprintf(stderr, "page: %.300s…\n", line.c_str());
-        }
+        std::fprintf(stderr, "page: %s\n", loggable(line, 300).c_str());
         {
             std::lock_guard lock(events_mutex_);
             events_.push_back(std::move(*event));
@@ -378,6 +381,17 @@ class PageClient final : public CefClient,
         if (url_ != first_url_) {
             browser_->GetMainFrame()->LoadURL(url_);
         }
+    }
+
+    // UI thread. window.open() and target="_blank": the headless browser
+    // never gets a second window, whatever the page asks for.
+    bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString& target_url,
+                       const CefString&, CefLifeSpanHandler::WindowOpenDisposition, bool,
+                       const CefPopupFeatures&, CefWindowInfo&, CefRefPtr<CefClient>&,
+                       CefBrowserSettings&, CefRefPtr<CefDictionaryValue>&, bool*) override {
+        std::fprintf(stderr, "the page tried to open a window on %s; refused\n",
+                     origin_for_log(target_url.ToString()).c_str());
+        return true;
     }
 
     void OnBeforeClose(CefRefPtr<CefBrowser>) override {
@@ -423,7 +437,7 @@ class PageClient final : public CefClient,
         if (is_allowed_url(url)) {
             return false;
         }
-        std::fprintf(stderr, "the page tried to go to %s; refused\n", origin_of(url).c_str());
+        std::fprintf(stderr, "the page tried to go to %s; refused\n", origin_for_log(url).c_str());
         return true;
     }
 
@@ -444,7 +458,7 @@ class PageClient final : public CefClient,
             return RV_CONTINUE;
         }
         std::fprintf(stderr, "the page asked for something from %s; refused\n",
-                     origin_of(url).c_str());
+                     origin_for_log(url).c_str());
         return RV_CANCEL;
     }
 
@@ -761,6 +775,10 @@ bool CefHost::has_developer_token() const noexcept { return impl_->has_token; }
 void CefHost::forget_developer_token() {
     impl_->has_token = false;
     CefPostTask(TID_UI, base::BindOnce(&PageClient::forget_setup, impl_->client));
+}
+
+void CefHost::show_player() {
+    CefPostTask(TID_UI, base::BindOnce(&PageClient::show_player, impl_->client));
 }
 
 void CefHost::load_song(std::uint64_t catalog_id) {

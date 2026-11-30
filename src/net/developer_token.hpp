@@ -31,6 +31,7 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -97,11 +98,15 @@ inline constexpr std::chrono::days kRenewWarning{14};
 // writes go through a volatile pointer, which the compiler can't drop as
 // "never read again". Only the string's own buffer: a copy made earlier
 // (by libsecret, say) is that code's to clear.
-inline void wipe_secret(std::string& secret) noexcept {
-    volatile char* bytes = secret.data();
-    for (std::size_t i = 0; i < secret.size(); ++i) {
-        bytes[i] = 0;
+inline void wipe_bytes(std::span<char> bytes) noexcept {
+    volatile char* data = bytes.data();
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        data[i] = 0;
     }
+}
+
+inline void wipe_secret(std::string& secret) noexcept {
+    wipe_bytes(secret);
     secret.clear();
 }
 

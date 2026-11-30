@@ -28,6 +28,8 @@ bool CefHost::has_developer_token() const noexcept { return false; }
 
 void CefHost::forget_developer_token() {}
 
+void CefHost::show_player() {}
+
 void CefHost::load_song(std::uint64_t) {}
 
 std::vector<PageEvent> CefHost::take_page_events() { return {}; }

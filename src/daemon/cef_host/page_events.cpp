@@ -1,6 +1,7 @@
 #include "daemon/cef_host/page_events.hpp"
 
 #include "common/ipc_messages.hpp"
+#include "daemon/cef_host/page_log.hpp"
 #include "daemon/cef_host/page_policy.hpp"
 
 #include <simdjson.h>
@@ -89,11 +90,7 @@ using Result = std::expected<PageEvent, std::string_view>;
     // terminal's cursor or change its colours.
     const std::string_view text =
         space == std::string_view::npos ? std::string_view{} : rest.substr(space + 1);
-    event.text.reserve(std::min(text.size(), kMaxErrorTextBytes));
-    for (const char c : text.substr(0, kMaxErrorTextBytes)) {
-        const auto byte = static_cast<unsigned char>(c);
-        event.text += byte < 0x20 || byte == 0x7F ? '?' : c;
-    }
+    event.text = loggable(text, kMaxErrorTextBytes);
     return event;
 }
 
