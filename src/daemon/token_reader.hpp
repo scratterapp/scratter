@@ -132,23 +132,16 @@ class TokenReader {
         }
         shared_->reading = true;
         running_.fetch_add(1, std::memory_order_relaxed);
-        std::thread([shared = shared_, read = read_] {
-            auto token = read();
-            // Done with the keyring: from here exit() may run.
+        std::thread([shared_in = shared_, read_in = read_]() mutable {
+            // Everything the thread holds, the token included, is gone by the
+            // end of this block, before the count says the read is over: the
+            // daemon may run exit() as soon as it does.
+            {
+                const std::shared_ptr<Shared> shared = std::move(shared_in);
+                const Read read = std::move(read_in);
+                finish(*shared, read());
+            }
             running_.fetch_sub(1, std::memory_order_release);
-            std::lock_guard thread_lock(shared->mutex);
-            shared->reading = false;
-            if (shared->reactor == nullptr) {
-                if (token) {
-                    net::wipe_secret(*token);
-                }
-                return;
-            }
-            if (shared->result && shared->result->token) {
-                net::wipe_secret(*shared->result->token); // an older one nobody took
-            }
-            shared->result = Result{.request = shared->wanted, .token = std::move(token)};
-            shared->reactor->wake();
         }).detach();
     }
 
@@ -164,6 +157,26 @@ class TokenReader {
     }
 
   private:
+    struct Shared;
+
+    // The thread's end of a read: hands `token` over, or wipes it if the
+    // reader is gone.
+    static void finish(Shared& shared, std::expected<std::string, std::string> token) {
+        std::lock_guard lock(shared.mutex);
+        shared.reading = false;
+        if (shared.reactor == nullptr) {
+            if (token) {
+                net::wipe_secret(*token);
+            }
+            return;
+        }
+        if (shared.result && shared.result->token) {
+            net::wipe_secret(*shared.result->token); // an older one nobody took
+        }
+        shared.result = Result{.request = shared.wanted, .token = std::move(token)};
+        shared.reactor->wake();
+    }
+
     // What the reader and its thread share. The thread holds it too, so it
     // outlives the reader if it has to.
     struct Shared {

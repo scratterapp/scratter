@@ -18,6 +18,8 @@ TEST_CASE("a page line can't steer the terminal, and a long one is cut", "[page]
     CHECK(loggable("abcdef", 3) == "abc");
     CHECK(loggable("").empty());
     CHECK(loggable("Sigur Rós") == "Sigur Rós"); // UTF-8 stays
+    CHECK(loggable("a\xC2\x9B"
+                   "31mb\xFF") == "a?31mb?"); // C1 CSI, and a byte that isn't UTF-8
 }
 
 TEST_CASE("only the origin of an address reaches the log", "[page]") {
@@ -35,4 +37,13 @@ TEST_CASE("only the origin of an address reaches the log", "[page]") {
     CHECK(origin_for_log("data:text/html,<script>") == "(an address)");
     CHECK(origin_for_log("") == "(an address)");
     CHECK(origin_for_log("://x") == "(an address)");
+
+    // The scheme ends at the first ':', so a "://" later in the address
+    // doesn't make the rest of it look like a scheme.
+    CHECK(origin_for_log("javascript:fetch('/x?token=eyJhbGciOi&u=https://evil.example')") ==
+          "(an address)");
+    CHECK(origin_for_log("data:text/plain,eyJhbGciOi://x") == "(an address)");
+    CHECK(origin_for_log("1https://evil.example/") == "(an address)");
+    CHECK(origin_for_log("ht tps://evil.example/") == "(an address)");
+    CHECK(origin_for_log("chrome-extension://abc/x?y") == "chrome-extension://abc");
 }

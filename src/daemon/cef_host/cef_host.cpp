@@ -172,15 +172,21 @@ class PageClient final : public CefClient,
     // --- Called on CEF's UI thread by HostApp and CefHost ---------------
 
     void open(const std::string& url) {
-        url_ = url;
-        first_url_ = url;
+        // A song or film asked for before CEF's context was up has already
+        // picked the page (go_to() ran first); start on that one rather than
+        // the one the daemon started with, or the request would be lost.
+        if (url_.empty()) {
+            url_ = url;
+            sites_.store(sites_for(url_));
+        }
+        first_url_ = url_;
         CefWindowInfo window;
         window.SetAsWindowless(kNullWindowHandle); // no window at all
         CefBrowserSettings settings;
         // Redraw once a second at most (spec 3.1.1): nothing is shown, and a
         // lower rate saves CPU in Chromium's compositor.
         settings.windowless_frame_rate = 1;
-        creating_ = CefBrowserHost::CreateBrowser(window, this, url, settings, nullptr, nullptr);
+        creating_ = CefBrowserHost::CreateBrowser(window, this, url_, settings, nullptr, nullptr);
         if (!creating_) {
             std::fprintf(stderr, "CEF couldn't create the browser\n");
             mark_closed();
@@ -431,10 +437,10 @@ class PageClient final : public CefClient,
 
     // UI thread. A page to go to: our own, or a site page_policy.hpp allows.
     // Returning true cancels it.
-    bool OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest> request,
-                        bool, bool) override {
+    bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame>,
+                        CefRefPtr<CefRequest> request, bool, bool) override {
         const std::string url = request->GetURL().ToString();
-        if (is_allowed_url(url)) {
+        if (is_allowed_url(url, sites_now(browser))) {
             return false;
         }
         std::fprintf(stderr, "the page tried to go to %s; refused\n", origin_for_log(url).c_str());
@@ -450,11 +456,11 @@ class PageClient final : public CefClient,
 
     // IO thread. Something the page asks for (a script, a song, a license):
     // refused unless page_policy.hpp allows it.
-    ReturnValue OnBeforeResourceLoad(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
+    ReturnValue OnBeforeResourceLoad(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame>,
                                      CefRefPtr<CefRequest> request,
                                      CefRefPtr<CefCallback>) override {
         const std::string url = request->GetURL().ToString();
-        if (is_allowed_url(url)) {
+        if (is_allowed_url(url, sites_now(browser))) {
             return RV_CONTINUE;
         }
         std::fprintf(stderr, "the page asked for something from %s; refused\n",
@@ -495,11 +501,34 @@ class PageClient final : public CefClient,
                  int) override {}
 
   private:
+    // Which site list a page address gets (page_policy.hpp): the films' for
+    // the film page, the player page's for anything else.
+    [[nodiscard]] static PageSites sites_for(std::string_view url) {
+        return url.starts_with(kTestFilmUrl) ? PageSites::Film : PageSites::Player;
+    }
+
+    // Any thread (OnBeforeResourceLoad runs on CEF's IO thread). The films'
+    // list only while the daemon has asked for a film AND the page on show
+    // is the film page. The first alone would give the player page the
+    // films' hosts while it's on its way out; the second alone could be
+    // faked by the page with history.pushState(), which can change the
+    // address within player.invalid without leaving the page.
+    [[nodiscard]] PageSites sites_now(const CefRefPtr<CefBrowser>& browser) const {
+        if (sites_.load() != PageSites::Film || !browser) {
+            return PageSites::Player;
+        }
+        const CefRefPtr<CefFrame> frame = browser->GetMainFrame();
+        return frame && sites_for(frame->GetURL().ToString()) == PageSites::Film
+                   ? PageSites::Film
+                   : PageSites::Player;
+    }
+
     // UI thread. Goes to another of the built-in pages. Within player.invalid,
     // so Chromium can keep the same renderer (the switch Windows had trouble
     // with was to a new one; see load_film()).
     void go_to(const std::string& url) {
         url_ = url;
+        sites_.store(sites_for(url_));
         loaded_ = false;
         if (browser_) {
             browser_->GetMainFrame()->LoadURL(url);
@@ -528,6 +557,9 @@ class PageClient final : public CefClient,
     audio::AudioPath& audio_;
     const std::uint32_t sample_rate_hz_;
     std::atomic<int> channels_{2}; // written on the audio thread
+    // The site list for the page the daemon asked for: written on the UI
+    // thread, read on the IO thread (sites_now()).
+    std::atomic<PageSites> sites_{PageSites::Player};
     const std::function<void()> on_page_event_;
 
     // UI thread only.
