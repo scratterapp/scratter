@@ -8,6 +8,8 @@
 //   amctl load tone      sends LoadTrackReq
 //   amctl seek 1:23      sends SeekReq (seek +10 jumps from where it is)
 //   amctl ping           sends Ping and prints how long the Pong took
+//   amctl auth           sends AuthEscalationReq and prints where the Apple
+//                        ID sign-in stands (auth sign-out forgets it)
 //   amctl watch          prints each PlaybackStateEvent and TrackChangedEvent
 //                        as it arrives
 //   amctl status         reads the telemetry page; no IPC at all
@@ -462,6 +464,61 @@ int watch(Connection& c, bool json) {
     }
 }
 
+// ---- auth ------------------------------------------------------------------
+
+std::string_view auth_state_text(AuthState state) {
+    switch (state) {
+    case AuthState::Checking:
+        return "the daemon is still reading the keyring";
+    case AuthState::SignedOut:
+        return "signed out: songs play as 30-second previews";
+    case AuthState::SigningIn:
+        return "signing in";
+    case AuthState::SignedIn:
+        return "signed in with an Apple ID: songs play in full";
+    case AuthState::Unavailable:
+        return "there's no keyring to keep a sign-in in (the daemon's log says why)";
+    }
+    return "unknown";
+}
+
+// The AuthStatusEvent after the ack is the answer: straight away for a
+// query, once the keyring is done for a sign-out. (The one that follows the
+// HelloAck came before the ack, so it's skipped.)
+int auth(Connection& c, const Arguments& args) {
+    const std::string_view what = args.auth_action == AuthAction::SignIn    ? "auth sign-in"
+                                  : args.auth_action == AuthAction::SignOut ? "auth sign-out"
+                                                                            : "auth";
+    if (!send_frame(*c.channel,
+                    encode_message(make_header(Opcode::AuthEscalationReq, kRequestSeqId),
+                                   AuthEscalationBody{.action = args.auth_action}))) {
+        return kExitFailed;
+    }
+    const auto answer = wait_for_answer(c, kRequestSeqId);
+    if (!answer) {
+        return kExitFailed;
+    }
+    if (answer->status != CommandStatus::Ok) {
+        const std::string_view result =
+            args.auth_action == AuthAction::SignIn && answer->status == CommandStatus::NotSupported
+                ? "the daemon can't open Apple's sign-in yet (#127)"
+                : status_name(answer->status);
+        std::printf("%s: %s\n", what.data(), result.data());
+        return kExitFailed;
+    }
+    auto event = wait_for(c, Opcode::AuthStatusEvent);
+    if (!event) {
+        return kExitFailed;
+    }
+    auto status = decode_body<AuthStatusBody>(event->payload);
+    if (!status) {
+        std::fprintf(stderr, "the daemon sent a sign-in state amctl can't read\n");
+        return kExitFailed;
+    }
+    std::printf("%s: %s\n", what.data(), auth_state_text(status->state).data());
+    return kExitOk;
+}
+
 // ---- play, pause, stop, toggle, volume ---------------------------------------
 
 // Where `amctl seek` jumps to. A relative jump starts from the position in
@@ -549,6 +606,7 @@ int send_request(Connection& c, const Arguments& args) {
     case Command::Ping:   // main() sends these elsewhere; listed to keep the switch complete
     case Command::Status:
     case Command::Watch:
+    case Command::Auth:
         return kExitFailed;
     }
     if (!sent) {
@@ -599,6 +657,8 @@ int main(int argc, char** argv) {
         return ping(*connection);
     case Command::Watch:
         return watch(*connection, args->json);
+    case Command::Auth:
+        return auth(*connection, *args);
     default:
         return send_request(*connection, *args);
     }

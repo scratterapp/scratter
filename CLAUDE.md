@@ -63,6 +63,10 @@ remote for it: `amctl pause`, `amctl volume 30`, `amctl load clear-film`, `amctl
 `amctl status --json`.
 It can send every request the daemon handles, and `tests/test_daemon.cpp` fails if
 the daemon learns one amctl lacks (`coverage()` in `tools/amctl/amctl_args.hpp`).
+At startup the daemon reads the Apple ID sign-in (the Music-User-Token, #127) from the
+keyring (`src/daemon/user_token.hpp`) and tells clients where it stands (AuthStatusEvent);
+`amctl auth` and the window's sign-in chip show it and can sign out. Signing in itself
+waits on Apple's sign-in page and the real player page (#4).
 On Linux the daemon also shows up in the desktop's media widget over MPRIS, so the
 media keys and `playerctl play-pause` pause it too, and clicking the player there
 brings the window forward or starts it (#41). `cmake --install` puts in a launcher

@@ -702,6 +702,85 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
                        "\",\"album\":\"\",\"artwork_url\":\"\",") != std::string::npos);
 }
 
+namespace {
+
+std::optional<AuthState> next_auth_state(Client& client) {
+    auto payload = client.wait_for(Opcode::AuthStatusEvent);
+    if (!payload) {
+        return std::nullopt;
+    }
+    auto body = decode_body<AuthStatusBody>(*payload);
+    REQUIRE(body.has_value());
+    return body->state;
+}
+
+} // namespace
+
+// The daemon looks under a service nobody has signed in to (daemon_process.hpp),
+// so it finds no sign-in, or no keyring at all on a machine without one.
+TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-auth";
+    Daemon daemon(name);
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+
+    // After the hello, the state as it is; if the keyring is still being
+    // read, another event follows once it's done.
+    auto state = next_auth_state(client);
+    REQUIRE(state.has_value());
+    if (*state == AuthState::Checking) {
+        state = next_auth_state(client);
+        REQUIRE(state.has_value());
+    }
+    CHECK((*state == AuthState::SignedOut || *state == AuthState::Unavailable));
+    const AuthState settled = *state;
+
+    // A query: an ack, then the state, to the asker.
+    auto seq =
+        client.send(Opcode::AuthEscalationReq, AuthEscalationBody{.action = AuthAction::Query});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(next_auth_state(client) == settled);
+
+    // Signing in needs Apple's page in a window, which the daemon can't open yet.
+    seq = client.send(Opcode::AuthEscalationReq, AuthEscalationBody{.action = AuthAction::SignIn});
+    auto nak = client.wait_for_result(Opcode::CommandNak, seq);
+    REQUIRE(nak.has_value());
+    CHECK(nak->status == CommandStatus::NotSupported);
+
+    // Signing out with nobody signed in still works and still says so; with
+    // no keyring there's nothing to sign out of.
+    seq = client.send(Opcode::AuthEscalationReq, AuthEscalationBody{.action = AuthAction::SignOut});
+    if (settled == AuthState::SignedOut) {
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+        CHECK(next_auth_state(client) == AuthState::SignedOut);
+    } else {
+        nak = client.wait_for_result(Opcode::CommandNak, seq);
+        REQUIRE(nak.has_value());
+        CHECK(nak->status == CommandStatus::Failed);
+    }
+
+    // A header with no body is refused.
+    seq = client.send(Opcode::AuthEscalationReq);
+    nak = client.wait_for_result(Opcode::CommandNak, seq);
+    REQUIRE(nak.has_value());
+    CHECK(nak->status == CommandStatus::BadRequest);
+
+    // The same through amctl.
+    CHECK(run_amctl({"--name", name, "auth"}) == 0);
+    CHECK(run_amctl({"--name", name, "auth", "sign-in"}) == 1);
+    CHECK(run_amctl({"--name", name, "auth", "sign-out"}) ==
+          (settled == AuthState::SignedOut ? 0 : 1));
+    CHECK(run_amctl({"--name", name, "auth", "now"}) == 2);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][amctl]") {
     using am::amctl::Coverage;
     RuntimeDir dir;

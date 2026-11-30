@@ -66,9 +66,12 @@ struct Daemon {
     pid_t pid = -1;
 
     // `extra` goes on the daemon's command line after the usual arguments,
-    // such as {"--tone-length", "60"}.
+    // such as {"--tone-length", "60"}. The Apple ID sign-in is looked for
+    // under a keyring service of the daemon's own, so a test never reads or
+    // signs out the real one.
     explicit Daemon(const std::string& name, const std::vector<std::string>& extra = {}) {
-        std::vector<std::string> args = {AM_DAEMON_PATH, "--name", name, "--no-audio"};
+        std::vector<std::string> args = {AM_DAEMON_PATH, "--name",  name,
+                                         "--no-audio",   "--vault", name + "-vault"};
         args.insert(args.end(), extra.begin(), extra.end());
         std::vector<char*> argv;
         argv.reserve(args.size() + 1);

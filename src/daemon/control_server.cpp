@@ -16,9 +16,9 @@ using common::Opcode;
 using common::PlaybackState;
 
 ControlServer::ControlServer(pal::IpcListener listener, audio::AudioPath& audio,
-                             std::function<void()> on_change, TrackHooks tracks)
+                             std::function<void()> on_change, TrackHooks tracks, AuthHooks auth)
     : listener_(std::move(listener)), audio_(audio), on_change_(std::move(on_change)),
-      tracks_(std::move(tracks)), receive_buffer_(common::kMaxFrameBytes) {
+      tracks_(std::move(tracks)), auth_(std::move(auth)), receive_buffer_(common::kMaxFrameBytes) {
     listener_.set_accept_callback([this] { accept_clients(); });
 }
 
@@ -97,6 +97,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         send(client, ack);
         send_state(client);
         send_track(client);
+        send_auth(client);
         return;
     }
     case Opcode::Ping: {
@@ -173,6 +174,21 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
                   std::chrono::microseconds{static_cast<std::int64_t>(body->position_micros)}));
         return;
     }
+    case Opcode::AuthEscalationReq: {
+        const auto body = common::decode_body<common::AuthEscalationBody>(payload);
+        if (!body) {
+            reply(client, header, CommandStatus::BadRequest); // wrong size, or an unknown action
+            return;
+        }
+        if (body->action == common::AuthAction::Query) {
+            reply(client, header, CommandStatus::Ok);
+            send_auth(client);
+            return;
+        }
+        // main() starts it and broadcasts the state when it's done.
+        reply(client, header, auth_.request(body->action));
+        return;
+    }
     default:
         // A real opcode, just not one this daemon handles yet (the queue...),
         // or one only the daemon is meant to send.
@@ -204,6 +220,19 @@ void ControlServer::send_state(Client& client) {
 
 void ControlServer::send_track(Client& client) {
     send(client, common::encode_message(next_header(Opcode::TrackChangedEvent), tracks_.current()));
+}
+
+void ControlServer::send_auth(Client& client) {
+    send(client, common::encode_message(next_header(Opcode::AuthStatusEvent),
+                                        common::AuthStatusBody{.state = auth_.current()}));
+}
+
+void ControlServer::broadcast_auth() {
+    for (auto& client : clients_) {
+        if (!client->closed) {
+            send_auth(*client);
+        }
+    }
 }
 
 void ControlServer::broadcast_track() {

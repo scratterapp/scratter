@@ -2,7 +2,7 @@
 //
 //   scratterd [--name NAME] [--no-audio | --exclusive] [--tone-length SECONDS]
 //             [--test-film | --clear-film] [--widevine-dir DIR] [--no-sandbox]
-//             [--ui PROGRAM]
+//             [--ui PROGRAM] [--vault SERVICE]
 //
 //   --name NAME   listen on endpoint NAME and publish telemetry as
 //                 NAME_telemetry_v2 (default: the daemon's own name, which is
@@ -40,6 +40,10 @@
 //   --ui PROGRAM  what to start when the desktop asks to see the player (MPRIS
 //                 Raise) and no window is open. Default: the am-ui next to
 //                 this daemon. The tests point it at a stand-in.
+//   --vault SERVICE
+//                 the keyring service the Apple ID sign-in is kept under
+//                 (default: the app's own, which amapi uses too). The tests
+//                 use one of their own so they never touch a real sign-in.
 //
 // Exit codes: 0 after a clean shutdown (Ctrl-C or SIGTERM), 1 if setting
 // something up failed, 2 for bad arguments, 3 if a daemon is already running.
@@ -63,6 +67,7 @@
 //   3. the IPC listener, which doubles as the "already running?" check
 //   4. the audio sink and the audio path between it and the tone, or with
 //      --test-film, CEF and the page that feeds the audio path instead
+//      (and, on a thread of its own, the Apple ID sign-in from the keyring)
 //   5. the telemetry page in shared memory, and the control server
 //   6. media keys, which carry on without if the desktop has none
 //   7. a timer that keeps the ring buffer topped up and publishes telemetry,
@@ -86,6 +91,7 @@
 #include "daemon/song_info.hpp"
 #include "daemon/test_sources.hpp"
 #include "daemon/token_reader.hpp"
+#include "daemon/user_token.hpp"
 #include "ipc_channel.hpp"
 #include "browser_files.hpp"
 #include "media_controls.hpp"
@@ -144,10 +150,11 @@ struct Options {
     std::string name{am::common::kDaemonName};
     std::string media_name{am::common::kAppName};
     bool audio = true;
-    bool exclusive = false;                 // --exclusive
-    TrackSource source = TrackSource::Tone; // what plays first
-    microseconds tone_length{0};            // 0: the tone has no end
-    std::string ui_program;                 // --ui; empty: am-ui next to the daemon
+    bool exclusive = false;                            // --exclusive
+    TrackSource source = TrackSource::Tone;            // what plays first
+    microseconds tone_length{0};                       // 0: the tone has no end
+    std::string ui_program;                            // --ui; empty: am-ui next to the daemon
+    std::string vault_service{am::pal::kVaultService}; // --vault
     am::daemon::CefHostOptions cef;
 };
 
@@ -181,6 +188,8 @@ std::optional<Options> parse_arguments(std::span<char*> args) {
             options.cef.sandbox = false;
         } else if (arg == "--ui" && i + 1 < args.size()) {
             options.ui_program = args[++i];
+        } else if (arg == "--vault" && i + 1 < args.size()) {
+            options.vault_service = args[++i];
         } else {
             return std::nullopt;
         }
@@ -393,6 +402,12 @@ int main(int argc, char** argv) {
     // on a thread of its own (token_reader.hpp). Its answer, and the player
     // page's events, arrive through the reactor's wake callback (below).
     am::daemon::TokenReader token_reader(*reactor);
+    // The Apple ID sign-in (the Music-User-Token, #127), read from the
+    // keyring at once, also on a thread of its own (user_token.hpp). Clients
+    // hear Checking until it's done, then where sign-in stands.
+    am::daemon::UserToken user_token(*reactor,
+                                     am::daemon::UserToken::keyring(options->vault_service));
+    user_token.start_reading();
     auto start_cef = [&](TrackSource to) {
         auto options_cef = options->cef;
         options_cef.sample_rate_hz = sample_rate;
@@ -553,7 +568,16 @@ int main(int argc, char** argv) {
     };
     server.emplace(
         std::move(*listener), *audio, publish,
-        am::daemon::TrackHooks{.load = load_track, .current = current_track, .seek = seek});
+        am::daemon::TrackHooks{.load = load_track, .current = current_track, .seek = seek},
+        am::daemon::AuthHooks{.request =
+                                  [&](am::common::AuthAction action) {
+                                      // Signing in needs Apple's sign-in page in a window, and
+                                      // the player page to take the token from it (#127, #4).
+                                      return action == am::common::AuthAction::SignOut
+                                                 ? user_token.sign_out()
+                                                 : am::common::CommandStatus::NotSupported;
+                                  },
+                              .current = [&] { return user_token.state(); }});
 
     auto show_track = [&] {
         if (media) {
@@ -860,9 +884,9 @@ int main(int argc, char** argv) {
     };
     tick();
 
-    // 8. What arrives from other threads: the developer token (token_reader)
-    // and the player page's events (CefHost). Both wake the reactor, and
-    // this runs on its thread.
+    // 8. What arrives from other threads: the developer token (token_reader),
+    // the Apple ID sign-in (user_token) and the player page's events
+    // (CefHost). All of them wake the reactor, and this runs on its thread.
     auto on_token = [&](am::daemon::TokenReader::Result read) {
         const bool wanted = cef && source == TrackSource::Catalog && !switching &&
                             read.request == song_id && !cef->has_developer_token();
@@ -929,6 +953,9 @@ int main(int argc, char** argv) {
     reactor->set_wake_callback([&] {
         if (auto read = token_reader.take()) {
             on_token(std::move(*read));
+        }
+        if (user_token.take_finished()) {
+            server->broadcast_auth();
         }
         if (cef) {
             for (auto& event : cef->take_page_events()) {
