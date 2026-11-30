@@ -2,16 +2,23 @@
 
 // Which addresses the daemon's hidden browser may load. The browser runs
 // MusicKit JS, code that Apple serves and we can't read ahead of time, with
-// the developer token in reach, so it's kept to the sites the two built-in
-// pages need (spec 3.1.1):
+// the developer token in reach, so it's kept to the sites the page on show
+// needs (spec 3.1.1). Each page gets its own list:
 //
-//   player.invalid           our own pages, served from memory (docs/CEF.md)
-//   *.apple.com              MusicKit JS, the Apple Music API, playback and its
-//                            license server, and later the Apple ID sign-in
-//   *.mzstatic.com           Apple's cover art and other static files
-//   cdn.jsdelivr.net         Shaka Player, for the test films
-//   storage.googleapis.com   the test films themselves
-//   proxy.uat.widevine.com   the test film's license server
+//   any page          player.invalid           our own pages, served from
+//                                              memory (docs/CEF.md)
+//   the player page   *.apple.com              MusicKit JS, the Apple Music API,
+//                                              playback and its license server,
+//                                              and later the Apple ID sign-in
+//                     *.mzstatic.com           Apple's cover art and other
+//                                              static files
+//   the test films    cdn.jsdelivr.net         Shaka Player
+//                     storage.googleapis.com   the films themselves
+//                     proxy.uat.widevine.com   the films' license server
+//
+// The films' hosts are kept off the player page's list on purpose: anyone can
+// publish on the first two, so a script on the player page could hand the
+// token to them in an address. And the films never need Apple's sites.
 //
 // Everything else is refused, both as a page to go to (CefRequestHandler::
 // OnBeforeBrowse) and as something a page asks for (OnBeforeResourceLoad).
@@ -19,21 +26,31 @@
 // leave the browser, so they're allowed: MusicKit and Shaka build media
 // streams out of blob: addresses.
 //
-// No CEF types here, so the tests check the list in every build.
+// No CEF types here, so the tests check the lists in every build.
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace am::daemon {
 
-// Hosts allowed with every name under them ("apple.com" lets in
-// "js-cdn.music.apple.com" and "apple.com" itself).
-inline constexpr std::array<std::string_view, 2> kAllowedDomains{"apple.com", "mzstatic.com"};
+// Which page the browser shows, and so which list applies.
+enum class PageSites : std::uint8_t {
+    Player, // the Apple Music player page, with the developer token in reach
+    Film,   // the Widevine or clear test film
+};
 
-// Hosts allowed only by their exact name.
-inline constexpr std::array<std::string_view, 4> kAllowedHosts{
-    "player.invalid",
+// Our own pages' host, allowed for every page.
+inline constexpr std::string_view kOwnPagesHost = "player.invalid";
+
+// The player page's sites, with every name under them ("apple.com" lets in
+// "js-cdn.music.apple.com" and "apple.com" itself).
+inline constexpr std::array<std::string_view, 2> kPlayerDomains{"apple.com", "mzstatic.com"};
+
+// The test films' hosts, by their exact names only.
+inline constexpr std::array<std::string_view, 3> kFilmHosts{
     "cdn.jsdelivr.net",
     "storage.googleapis.com",
     "proxy.uat.widevine.com",
@@ -69,42 +86,95 @@ namespace page_policy_detail {
            c == '.';
 }
 
-} // namespace page_policy_detail
+// Whether `host` is `domain` or a name under it: "x.apple.com", but not
+// "evilapple.com", since the name before has to end at a dot.
+[[nodiscard]] constexpr bool is_under(std::string_view host, std::string_view domain) noexcept {
+    if (same_ignoring_case(host, domain)) {
+        return true;
+    }
+    return host.size() > domain.size() + 1 &&
+           same_ignoring_case(host.substr(host.size() - domain.size()), domain) &&
+           host[host.size() - domain.size() - 1] == '.';
+}
 
-// Whether `host` (a bare host name, no port) is on the lists above.
-[[nodiscard]] constexpr bool is_allowed_host(std::string_view host) noexcept {
-    using namespace page_policy_detail;
+// Whether `host` is a plain host name: letters, digits, '-' and '.', with no
+// empty name between the dots.
+[[nodiscard]] constexpr bool is_plain_host(std::string_view host) noexcept {
     if (host.empty() || host.front() == '.' || host.back() == '.' ||
         host.find("..") != std::string_view::npos) {
-        return false; // "", ".apple.com", "apple.com." or "api..apple.com" aren't plain names
+        return false; // "", ".apple.com", "apple.com." or "api..apple.com"
     }
     for (const char c : host) {
         if (!is_host_char(c)) {
             return false;
         }
     }
-    for (const std::string_view allowed : kAllowedHosts) {
-        if (same_ignoring_case(host, allowed)) {
-            return true;
-        }
+    return true;
+}
+
+// The host of an https:// address on the usual port ("api.music.apple.com"
+// from "https://api.music.apple.com:443/v1?x"), or nothing for any other
+// address, or one with "user@" in it.
+[[nodiscard]] constexpr std::optional<std::string_view> https_host(std::string_view url) noexcept {
+    constexpr std::string_view kHttps = "https://";
+    if (!starts_with_ignoring_case(url, kHttps)) {
+        return std::nullopt;
     }
-    for (const std::string_view domain : kAllowedDomains) {
-        if (same_ignoring_case(host, domain)) {
-            return true;
+    url.remove_prefix(kHttps.size());
+    // The host runs up to the path, query or fragment.
+    std::size_t end = 0;
+    while (end < url.size() && url[end] != '/' && url[end] != '?' && url[end] != '#') {
+        ++end;
+    }
+    std::string_view host = url.substr(0, end);
+    if (host.find('@') != std::string_view::npos) {
+        return std::nullopt; // "https://apple.com@evil.example/" goes to evil.example
+    }
+    if (const std::size_t colon = host.find(':'); colon != std::string_view::npos) {
+        if (host.substr(colon + 1) != "443") {
+            return std::nullopt;
         }
-        // "x.apple.com", but not "evilapple.com": the name before has to end
-        // at a dot.
-        if (host.size() > domain.size() + 1 &&
-            same_ignoring_case(host.substr(host.size() - domain.size()), domain) &&
-            host[host.size() - domain.size() - 1] == '.') {
-            return true;
+        host = host.substr(0, colon);
+    }
+    if (!is_plain_host(host)) {
+        return std::nullopt;
+    }
+    return host;
+}
+
+} // namespace page_policy_detail
+
+// Whether `host` (a bare host name, no port) is on the list for `sites`.
+[[nodiscard]] constexpr bool is_allowed_host(std::string_view host, PageSites sites) noexcept {
+    using namespace page_policy_detail;
+    if (!is_plain_host(host)) {
+        return false;
+    }
+    if (same_ignoring_case(host, kOwnPagesHost)) {
+        return true;
+    }
+    switch (sites) {
+    case PageSites::Player:
+        for (const std::string_view domain : kPlayerDomains) {
+            if (is_under(host, domain)) {
+                return true;
+            }
         }
+        return false;
+    case PageSites::Film:
+        for (const std::string_view allowed : kFilmHosts) {
+            if (same_ignoring_case(host, allowed)) {
+                return true;
+            }
+        }
+        return false;
     }
     return false;
 }
 
-// Whether the browser may load `url`, a whole address as CEF gives it.
-[[nodiscard]] constexpr bool is_allowed_url(std::string_view url) noexcept {
+// Whether the browser may load `url`, a whole address as CEF gives it, while
+// it shows the page `sites` names.
+[[nodiscard]] constexpr bool is_allowed_url(std::string_view url, PageSites sites) noexcept {
     using namespace page_policy_detail;
     // Schemes compare without case (Chromium hands them over in lower case
     // anyway), so all three are checked the same way.
@@ -119,27 +189,24 @@ namespace page_policy_detail {
             return false; // a blob of a blob isn't a thing
         }
     }
-    constexpr std::string_view kHttps = "https://";
-    if (!starts_with_ignoring_case(url, kHttps)) {
-        return false;
-    }
-    url.remove_prefix(kHttps.size());
-    // The host runs up to the path, query or fragment.
-    std::size_t end = 0;
-    while (end < url.size() && url[end] != '/' && url[end] != '?' && url[end] != '#') {
-        ++end;
-    }
-    std::string_view host = url.substr(0, end);
-    if (host.find('@') != std::string_view::npos) {
-        return false; // "https://apple.com@evil.example/" goes to evil.example
-    }
-    if (const std::size_t colon = host.find(':'); colon != std::string_view::npos) {
-        if (host.substr(colon + 1) != "443") {
+    const std::optional<std::string_view> host = https_host(url);
+    return host.has_value() && is_allowed_host(*host, sites);
+}
+
+// Whether `url` is a cover art link the desktop's media widget and the window
+// may fetch: https:// to Apple's covers under mzstatic.com, with nothing in it
+// that isn't a printable character. Those fetches happen outside the browser,
+// so the list is shorter than the player page's.
+[[nodiscard]] constexpr bool is_cover_art_url(std::string_view url) noexcept {
+    using namespace page_policy_detail;
+    for (const char c : url) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte <= 0x20 || byte >= 0x7F) {
             return false;
         }
-        host = host.substr(0, colon);
     }
-    return is_allowed_host(host);
+    const std::optional<std::string_view> host = https_host(url);
+    return host.has_value() && is_under(*host, "mzstatic.com");
 }
 
 } // namespace am::daemon

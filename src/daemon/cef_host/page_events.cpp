@@ -17,10 +17,6 @@ namespace {
 namespace od = simdjson::ondemand;
 using common::PlaybackState;
 
-// The longest am:error text kept. MusicKit's messages are a sentence; the
-// rest of anything longer is dropped.
-constexpr std::size_t kMaxErrorTextBytes = 512;
-
 using Result = std::expected<PageEvent, std::string_view>;
 
 [[nodiscard]] std::unexpected<std::string_view> bad(std::string_view why) {
@@ -40,17 +36,6 @@ using Result = std::expected<PageEvent, std::string_view>;
         return bad("unexpected words after the event");
     }
     return event_of(kind);
-}
-
-// A cover art link the desktop's media widget and the window may fetch: an
-// https:// link to a site the browser may load too (in practice Apple's
-// mzstatic.com), with nothing in it that isn't a printable character.
-[[nodiscard]] bool is_cover_url(std::string_view url) {
-    const bool printable = std::ranges::all_of(url, [](char c) {
-        const auto byte = static_cast<unsigned char>(c);
-        return byte > 0x20 && byte != 0x7F;
-    });
-    return printable && url.starts_with("https://") && is_allowed_url(url);
 }
 
 [[nodiscard]] Result state(std::string_view word) {
@@ -85,15 +70,11 @@ using Result = std::expected<PageEvent, std::string_view>;
     if (!known) {
         return bad("am:error needs a known KIND word");
     }
-    // The text goes to the daemon's log as is, so nothing in it may move the
+    // The text goes to the daemon's log, so nothing in it may move the
     // terminal's cursor or change its colours.
     const std::string_view text =
         space == std::string_view::npos ? std::string_view{} : rest.substr(space + 1);
-    event.text.reserve(std::min(text.size(), kMaxErrorTextBytes));
-    for (const char c : text.substr(0, kMaxErrorTextBytes)) {
-        const auto byte = static_cast<unsigned char>(c);
-        event.text += byte < 0x20 || byte == 0x7F ? '?' : c;
-    }
+    event.text = printable_text(text, kMaxErrorTextBytes);
     return event;
 }
 
@@ -112,6 +93,13 @@ using Result = std::expected<PageEvent, std::string_view>;
     // simdjson reads a little past the end of what it's given, so the line
     // goes into a padded copy first.
     const simdjson::padded_string padded(json);
+    // The on-demand parser below only checks what it reads, and it skips the
+    // fields it doesn't know without fully checking them. So the whole line
+    // is checked first, to refuse "genre":[1 2 tru] as well.
+    simdjson::dom::parser checker;
+    if (checker.parse(padded).error() != simdjson::SUCCESS) {
+        return bad("am:track's JSON doesn't parse");
+    }
     od::parser parser;
     od::document doc;
     if (parser.iterate(padded).get(doc) != simdjson::SUCCESS) {
@@ -133,12 +121,14 @@ using Result = std::expected<PageEvent, std::string_view>;
         seen |= bit;
         return first;
     };
+    // The titles reach MPRIS, SMTC, the window and the log, so they're
+    // cleaned of control characters the same way as am:error's text.
     const auto read_string = [](od::value value, std::string& out) {
         std::string_view text;
         if (value.get_string().get(text) != simdjson::SUCCESS) {
             return false;
         }
-        out = text;
+        out = printable_text(text, kMaxPageEventBytes);
         return true;
     };
 
@@ -173,9 +163,11 @@ using Result = std::expected<PageEvent, std::string_view>;
                 return bad("am:track needs one album, a string");
             }
         } else if (key == "artwork_url") {
-            if (!first_time(Artwork) || !read_string(value, song.artwork_url)) {
+            std::string_view link;
+            if (!first_time(Artwork) || value.get_string().get(link) != simdjson::SUCCESS) {
                 return bad("am:track needs one artwork_url, a string");
             }
+            song.artwork_url = link;
         } else if (key == "duration_ms") {
             std::uint64_t millis = 0;
             if (!first_time(Duration) || value.get_uint64().get(millis) != simdjson::SUCCESS) {
@@ -200,13 +192,82 @@ using Result = std::expected<PageEvent, std::string_view>;
     // Only a real link to Apple's covers reaches the desktop's media widget;
     // anything else (javascript:, file:, another site, a bare "https://",
     // spaces) is left out.
-    if (!is_cover_url(song.artwork_url)) {
+    if (!is_cover_art_url(song.artwork_url)) {
         song.artwork_url.clear();
     }
     return event;
 }
 
+// The length of the UTF-8 character that starts `text`, or 0 if it doesn't
+// start with a valid one (a stray continuation byte, a cut-off sequence, an
+// overlong form, a surrogate or a value past U+10FFFF). `code_point` gets its
+// value.
+[[nodiscard]] std::size_t utf8_char(std::string_view text, char32_t& code_point) {
+    const auto byte = [&text](std::size_t i) { return static_cast<unsigned char>(text[i]); };
+    const unsigned char lead = byte(0);
+    std::size_t length = 0;
+    char32_t value = 0;
+    char32_t smallest = 0;
+    if (lead < 0x80) {
+        code_point = lead;
+        return 1;
+    }
+    if (lead >= 0xC2 && lead <= 0xDF) {
+        length = 2;
+        value = lead & 0x1FU;
+        smallest = 0x80;
+    } else if (lead >= 0xE0 && lead <= 0xEF) {
+        length = 3;
+        value = lead & 0x0FU;
+        smallest = 0x800;
+    } else if (lead >= 0xF0 && lead <= 0xF4) {
+        length = 4;
+        value = lead & 0x07U;
+        smallest = 0x10000;
+    } else {
+        return 0;
+    }
+    if (text.size() < length) {
+        return 0;
+    }
+    for (std::size_t i = 1; i < length; ++i) {
+        if ((byte(i) & 0xC0U) != 0x80) {
+            return 0;
+        }
+        value = (value << 6U) | (byte(i) & 0x3FU);
+    }
+    if (value < smallest || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF)) {
+        return 0;
+    }
+    code_point = value;
+    return length;
+}
+
 } // namespace
+
+std::string printable_text(std::string_view text, std::size_t max_bytes) {
+    std::string out;
+    out.reserve(std::min(text.size(), max_bytes));
+    while (!text.empty()) {
+        char32_t code_point = 0;
+        const std::size_t length = utf8_char(text, code_point);
+        const bool control = code_point < 0x20 || (code_point >= 0x7F && code_point <= 0x9F);
+        if (length == 0 || control) {
+            if (out.size() + 1 > max_bytes) {
+                break;
+            }
+            out += '?';
+            text.remove_prefix(length == 0 ? 1 : length);
+            continue;
+        }
+        if (out.size() + length > max_bytes) {
+            break; // a character that doesn't fit whole is left out
+        }
+        out += text.substr(0, length);
+        text.remove_prefix(length);
+    }
+    return out;
+}
 
 std::expected<PageEvent, std::string_view> parse_page_event(std::string_view line) {
     if (!is_page_event(line)) {

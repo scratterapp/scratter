@@ -326,19 +326,26 @@ The daemon reads these lines with `parse_page_event()`
 (`src/daemon/cef_host/page_events.hpp`). It refuses a line that isn't exactly
 right, whole: an `am:track` with a missing or repeated field, a catalog id
 that isn't a string of digits, or a duration over a day. Fields it doesn't
-know are skipped, so the page can send more later. A cover art link is kept
-only if it's `https://` to a site the browser may load (below), with no
-spaces or control characters in it, and control characters in `am:error`'s
-text are replaced, since it goes to the log.
+know are skipped, so the page can send more later, but they still have to be
+valid JSON. A cover art link is kept only if it's `https://` to Apple's covers
+under `mzstatic.com`, with no spaces or control characters in it. The text
+fields (`am:error`'s text, and the title, artist and album) go to the log,
+MPRIS, SMTC and the window, so `printable_text()` cleans them: control
+characters, C1 ones included, and bytes that aren't valid UTF-8 become `?`,
+and a cut never splits a character.
 
 ### Which sites the browser may load
 
 The page runs MusicKit JS, code Apple serves, with the developer token in
 reach. So the browser loads only what `is_allowed_url()`
-(`src/daemon/cef_host/page_policy.hpp`) allows: `player.invalid`, anything
-under `apple.com` and `mzstatic.com`, and the three hosts the test films use.
-It's https only, on the usual port, plus `data:` and `blob:`, which never
-leave the browser.
+(`src/daemon/cef_host/page_policy.hpp`) allows for the page on show. Both
+pages get `player.invalid`. The player page also gets anything under
+`apple.com` and `mzstatic.com`; the test films get only the three hosts they
+use (`cdn.jsdelivr.net`, `storage.googleapis.com` and
+`proxy.uat.widevine.com`). Anyone can publish on the first two of those, so
+they're never on the player page's list: a script there could otherwise hand
+the token over in an address. It's https only, on the usual port, plus
+`data:` and `blob:`, which never leave the browser.
 
 ## When the renderer dies
 
