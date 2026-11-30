@@ -450,11 +450,6 @@ int run_daemon(int argc, char** argv) {
             media->set_volume(audio->volume());
         }
     };
-    auto publish = [&] {
-        song_stopped_itself = false;
-        sync_outputs();
-        tick(); // publishes telemetry, and speeds up or slows down to match the new state
-    };
 
     // Switching sources (LoadTrackReq). The old source fades out and the
     // audio path throws its audio away, as for a Stop. Then the ring buffer
@@ -467,6 +462,36 @@ int run_daemon(int argc, char** argv) {
         PlaybackState resume;
     };
     std::optional<Switch> switching;
+
+    // Asks the player page for the song, once it has the developer token.
+    // The first song reads the token from the keyring; the page keeps it.
+    auto request_song = [&] {
+        if (cef->has_developer_token()) {
+            cef->load_song(song_id);
+            return;
+        }
+        std::fprintf(stderr, "reading the developer token from the keyring\n");
+        token_reader.start(song_id);
+    };
+
+    // Play after a song stopped by itself (it ended, the token was missing or
+    // refused, it couldn't play) asks the page for it again, and reads the
+    // keyring again if the token was the trouble. Play alone would only tell
+    // the page to play a song it no longer has, and clients would see
+    // Playing with nothing to hear.
+    auto publish = [&] {
+        const bool replay = song_stopped_itself && cef && source == TrackSource::Catalog &&
+                            !switching && audio->state() == PlaybackState::Playing;
+        song_stopped_itself = false;
+        if (replay) {
+            std::fprintf(stderr, "playing Apple Music song %llu again\n",
+                         static_cast<unsigned long long>(song_id));
+            request_song();
+        }
+        sync_outputs();
+        tick(); // publishes telemetry, and speeds up or slows down to match the new state
+    };
+
     // A seek under way; see `seek` below.
     struct Seek {
         microseconds to;
@@ -591,17 +616,6 @@ int run_daemon(int argc, char** argv) {
         publish();
         server->broadcast_state();
         song_stopped_itself = true; // after publish(), which clears it
-    };
-
-    // Asks the player page for the song, once it has the developer token.
-    // The first song reads the token from the keyring; the page keeps it.
-    auto request_song = [&] {
-        if (cef->has_developer_token()) {
-            cef->load_song(song_id);
-            return;
-        }
-        std::fprintf(stderr, "reading the developer token from the keyring\n");
-        token_reader.start(song_id);
     };
 
     // The tick calls this once the old source has faded out and render() has
@@ -882,24 +896,34 @@ int run_daemon(int argc, char** argv) {
     // and the player page's events (CefHost). Both wake the reactor, and
     // this runs on its thread.
     auto on_token = [&](am::daemon::TokenReader::Result read) {
-        const bool wanted = cef && source == TrackSource::Catalog && !switching &&
-                            read.request == song_id && !cef->has_developer_token();
+        // For the song playing now, or for one a switch is on its way to: a
+        // token that lands while a song-to-song switch fades out is kept, and
+        // finish_switch() then finds it rather than reading the keyring (and
+        // maybe asking for its password) a second time.
+        const bool for_this_song =
+            cef && source == TrackSource::Catalog && !switching && read.request == song_id;
+        const bool for_next_song = cef && switching && switching->to == TrackSource::Catalog;
+        const bool wanted = (for_this_song || for_next_song) && !cef->has_developer_token();
         if (!read.token) {
             std::fprintf(stderr, "can't play the song: %s\n", read.token.error().c_str());
-            if (wanted) {
+            if (wanted && for_this_song) {
                 stop_song();
             }
             return;
         }
         if (!wanted) {
-            am::net::wipe_secret(*read.token); // the song changed while the keyring answered
+            am::net::wipe_secret(*read.token); // nobody wants a song any more, or the page has one
             return;
         }
         if (!cef->set_developer_token(std::move(*read.token))) { // wipes ours either way
-            stop_song(); // the host said why; amLoad() without amConfigure() can't play
+            if (for_this_song) {
+                stop_song(); // the host said why; amLoad() without amConfigure() can't play
+            }
             return;
         }
-        cef->load_song(song_id);
+        if (for_this_song) {
+            cef->load_song(song_id);
+        }
     };
     auto on_page_event = [&](am::daemon::PageEvent& event) {
         using Kind = am::daemon::PageEventKind;

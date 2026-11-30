@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <string>
 #include <string_view>
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
@@ -28,26 +29,23 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         const am::daemon::PageTrack& song = event->track;
         if (event->kind == am::daemon::PageEventKind::Track &&
             (song.catalog_id == 0 || song.duration > am::daemon::kMaxSongDuration ||
-             (!song.artwork_url.empty() && (!song.artwork_url.starts_with("https://") ||
-                                            !am::daemon::is_allowed_url(song.artwork_url))))) {
+             (!song.artwork_url.empty() && !am::daemon::is_cover_art_url(song.artwork_url)))) {
             std::abort();
         }
-        for (const char c : song.artwork_url) {
-            const auto byte = static_cast<unsigned char>(c);
-            if (byte <= 0x20 || byte == 0x7F) {
-                std::abort(); // a space or control character in a link
-            }
+        if (event->text.size() > am::daemon::kMaxErrorTextBytes) {
+            std::abort(); // am:error's text is cut
         }
-        if (event->text.size() > 512) {
-            std::abort(); // am:error's text is cut at 512 bytes
-        }
-        for (const char c : event->text) {
-            const auto byte = static_cast<unsigned char>(c);
-            if (byte < 0x20 || byte == 0x7F) {
-                std::abort(); // a control character would reach the log
+        // Every text field is already printable, so cleaning it again
+        // changes nothing: no control characters, and valid UTF-8.
+        for (const std::string* text : {&event->text, &song.title, &song.artist, &song.album}) {
+            if (am::daemon::printable_text(*text, text->size()) != *text) {
+                std::abort();
             }
         }
     }
-    (void)am::daemon::is_allowed_url(line);
+    (void)am::daemon::is_allowed_url(line, am::daemon::PageSites::Player);
+    (void)am::daemon::is_allowed_url(line, am::daemon::PageSites::Film);
+    (void)am::daemon::is_cover_art_url(line);
+    (void)am::daemon::printable_text(line, size / 2);
     return 0;
 }

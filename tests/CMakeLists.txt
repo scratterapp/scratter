@@ -122,6 +122,7 @@ target_link_libraries(test_music_api PRIVATE am_net)
 # The player page's am: lines (am_page_events), and which sites the hidden
 # browser may load (a header).
 target_link_libraries(test_page_events PRIVATE am_page_events)
+target_link_libraries(test_page_log PRIVATE am_page_events)
 
 # Reading the developer token on its own thread (token_reader.hpp), and what
 # the daemon says about a song (song_info.hpp, in test_track_metadata).
