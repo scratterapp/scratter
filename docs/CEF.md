@@ -355,7 +355,9 @@ text are replaced, since it goes to the log.
   coming back from a film), and wipes it on shutdown, or after
   `am:error token`, so the next song reads the keyring again.
 - **Events.** `PageClient::OnConsoleMessage` parses each `am:` line and wakes
-  the daemon's reactor, which takes them with `CefHost::take_page_events()`:
+  the daemon's reactor. The daemon takes them with `CefHost::take_page_events()`
+  after every pass of its event loop, not in the reactor's wake callback,
+  which `ShutdownSignal` owns on Windows:
   - `am:track` for the song now playing becomes its title, artist, album, cover
     and length, for the media widget and a `TrackChangedEvent`. Before it
     arrives a song is only its catalog id, with length 0, so it can't be
@@ -363,10 +365,16 @@ text are replaced, since it goes to the log.
   - `am:ended`, and any `am:error`, stop playback: clients see a
     `PlaybackStateEvent` with Stopped. There's no queue yet, so nothing plays
     next. Loading the next song plays it, though: a Stopped the song came to
-    by itself doesn't carry over the way one someone asked for does.
+    by itself doesn't carry over the way one someone asked for does (to a
+    song only; the tone or a film still loads Stopped).
   - Neither names its song, so the events waiting when a switch starts are
     dropped, and the ones that arrive during it are ignored: an `am:ended`
-    from the old song mustn't stop the new one.
+    from the old song mustn't stop the new one. `am:error token` is the
+    exception: the token is forgotten even then, since it's refused for every
+    song. After a switch, `am:ended` only counts once the new song's
+    `am:track` has arrived, as a song can't end before it loads. `am:error`
+    can't wait for that, since a song that can't load says so instead of
+    `am:track`; closing that last gap needs the catalog id on the line.
   - `am:ready` and `am:state` are only logged: what clients see is the
     daemon's own play state, which the page follows.
 

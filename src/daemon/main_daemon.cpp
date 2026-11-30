@@ -100,6 +100,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <expected>
 #include <filesystem>
 #include <functional>
@@ -237,7 +238,7 @@ TelemetrySnapshot make_snapshot(const AudioPath& audio, const SpectrumAnalyzer& 
 // do 48 kHz on its own, no sound card is free) it says why and shares it like
 // everyone else.
 //
-// The render callback reads `audio` through the pointer, which main() fills
+// The render callback reads `audio` through the pointer, which run_daemon() fills
 // in before the sink starts.
 std::expected<am::pal::AudioSink, std::error_code> open_sink(bool exclusive,
                                                              std::unique_ptr<AudioPath>& audio) {
@@ -257,9 +258,8 @@ std::expected<am::pal::AudioSink, std::error_code> open_sink(bool exclusive,
     return am::pal::AudioSink::open(format, render);
 }
 
-} // namespace
-
-int main(int argc, char** argv) {
+// The daemon, from start to "stopped cleanly". main() is below.
+int run_daemon(int argc, char** argv) {
     const auto options = parse_arguments(std::span(argv, static_cast<std::size_t>(argc)));
     if (!options) {
         std::fprintf(stderr,
@@ -279,10 +279,12 @@ int main(int argc, char** argv) {
         return kExitSetupFailed;
     }
 
-    // 2. Ctrl-C and SIGTERM stop the reactor, and everything below unwinds.
+    // 2. Ctrl-C and SIGTERM end the event loop (step 8), and everything
+    // below unwinds.
+    bool quitting = false;
     auto shutdown = am::pal::ShutdownSignal::watch(*reactor, [&] {
         std::fprintf(stderr, "quitting\n");
-        reactor->stop();
+        quitting = true;
     });
     if (!shutdown) {
         std::fprintf(stderr, "couldn't catch Ctrl-C: %s\n", shutdown.error().message().c_str());
@@ -471,6 +473,19 @@ int main(int argc, char** argv) {
         PlaybackState resume;
     };
     std::optional<Seek> seeking;
+
+    // Apple refused the developer token: read the keyring again next time, in
+    // case a new one has been imported.
+    auto forget_refused_token = [&](const am::daemon::PageEvent& event) {
+        if (event.kind != am::daemon::PageEventKind::Error ||
+            event.error != am::daemon::PageError::Token || !cef->has_developer_token()) {
+            return;
+        }
+        cef->forget_developer_token();
+        std::fprintf(stderr, "Apple refused the developer token; sign a new one and "
+                             "import it with `amapi token import`\n");
+    };
+
     auto load_track = [&](const am::common::LoadTrackBody& body) {
         const TrackSource to = body.source;
         if (uses_page(to) && !am::daemon::CefHost::built_in()) {
@@ -488,14 +503,17 @@ int main(int argc, char** argv) {
         PlaybackState resume = switching ? switching->resume
                                : seeking ? seeking->resume
                                          : audio->state();
-        if (song_stopped_itself && resume == PlaybackState::Stopped) {
+        if (song_stopped_itself && to == TrackSource::Catalog && resume == PlaybackState::Stopped) {
             resume = PlaybackState::Playing; // the last song ended; this one should play
         }
         song_stopped_itself = false;
         // What the page said about the old source is old news now: an
-        // am:ended or am:error still waiting must not stop the new one.
+        // am:ended or am:error still waiting must not stop the new one. A
+        // refused token still counts, so the new song doesn't use it again.
         if (cef) {
-            (void)cef->take_page_events();
+            for (const auto& event : cef->take_page_events()) {
+                forget_refused_token(event);
+            }
         }
         seeking.reset();
         switching = Switch{.to = to, .catalog_id = body.catalog_id, .resume = resume};
@@ -877,14 +895,19 @@ int main(int argc, char** argv) {
             am::net::wipe_secret(*read.token); // the song changed while the keyring answered
             return;
         }
-        cef->set_developer_token(std::move(*read.token)); // wipes ours
+        if (!cef->set_developer_token(std::move(*read.token))) { // wipes ours either way
+            stop_song(); // the host said why; amLoad() without amConfigure() can't play
+            return;
+        }
         cef->load_song(song_id);
     };
     auto on_page_event = [&](am::daemon::PageEvent& event) {
         using Kind = am::daemon::PageEventKind;
         // During a switch the page still speaks for the source on its way
-        // out; load_track() dropped what was waiting when it started.
+        // out; load_track() dropped what was waiting when it started. A
+        // refused token is the exception: it's refused for every song.
         if (switching && event.kind != Kind::Ready && event.kind != Kind::State) {
+            forget_refused_token(event);
             return;
         }
         switch (event.kind) {
@@ -908,25 +931,27 @@ int main(int argc, char** argv) {
             publish();
             return;
         case Kind::Ended:
-            if (source == TrackSource::Catalog) {
+            // A song can't end before its am:track, so one ended before that
+            // is the last song's, landing after the switch but before the
+            // page ran amLoad() for this one.
+            if (source == TrackSource::Catalog && song.catalog_id == song_id) {
                 stop_song(); // nothing comes next until there's a queue
             }
             return;
         case Kind::Error:
-            if (event.error == am::daemon::PageError::Token) {
-                // Apple refused it: read the keyring again next time, in case
-                // a new one has been imported.
-                cef->forget_developer_token();
-                std::fprintf(stderr, "Apple refused the developer token; sign a new one and "
-                                     "import it with `amapi token import`\n");
-            }
+            // Not held back until am:track like Ended: a song that can't load
+            // says so with am:error instead of am:track.
+            forget_refused_token(event);
             if (source == TrackSource::Catalog) {
                 stop_song();
             }
             return;
         }
     };
-    reactor->set_wake_callback([&] {
+    // They're picked up after every pass of the event loop rather than in
+    // the reactor's wake callback: on Windows that belongs to ShutdownSignal
+    // (shutdown_signal.hpp). Their wake() still ends the pass that's waiting.
+    auto take_from_other_threads = [&] {
         if (auto read = token_reader.take()) {
             on_token(std::move(*read));
         }
@@ -935,14 +960,20 @@ int main(int argc, char** argv) {
                 on_page_event(event);
             }
         }
-    });
+    };
 
     std::fprintf(stderr, "%s: %s the %s at %u Hz, listening as %s. Ctrl-C quits.\n",
                  am::common::kDaemonName.data(),
                  sink ? "playing" : "pretending to play (--no-audio)", title_of(source),
                  sample_rate, name);
 
-    auto ran = reactor->run();
+    // run() with a look at the other threads after each pass. The timeout
+    // only bounds a pass: wake(), the tick's timer and Ctrl-C all end one.
+    std::expected<void, std::error_code> ran;
+    while (!quitting && ran) {
+        ran = reactor->run_once(kIdleTickInterval);
+        take_from_other_threads();
+    }
 
     // Shutdown. Stop the audio first so nothing touches the ring buffer
     // while it's unlocked and freed; the destructors do the rest (the
@@ -966,4 +997,19 @@ int main(int argc, char** argv) {
                  static_cast<unsigned long long>(audio->late_buffers()),
                  static_cast<unsigned long long>(audio->dropped_frames()));
     return kExitOk;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const int code = run_daemon(argc, argv);
+    // Everything of ours is closed and cleaned up by now. A keyring read
+    // still waiting on a password prompt can't be stopped, so leave without
+    // the global destructors that would run under it (token_reader.hpp).
+    if (am::daemon::TokenReader::reads_under_way()) {
+        std::fprintf(stderr, "not waiting for the keyring's password prompt\n");
+        std::fflush(stderr);
+        std::_Exit(code);
+    }
+    return code;
 }

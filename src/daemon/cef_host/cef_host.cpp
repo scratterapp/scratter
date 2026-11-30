@@ -758,16 +758,17 @@ void CefHost::load_film(bool clear_film) {
                                        clear_film));
 }
 
-void CefHost::set_developer_token(std::string&& token) {
+bool CefHost::set_developer_token(std::string&& token) {
     auto script = configure_script(token);
     net::wipe_secret(token);
     if (!script) {
         std::fprintf(stderr, "the developer token has characters a token can't have; not used\n");
-        return;
+        return false;
     }
     impl_->has_token = true;
     // BindOnce moves the script into the call, so no copy stays behind here.
     CefPostTask(TID_UI, base::BindOnce(&PageClient::set_setup, impl_->client, std::move(*script)));
+    return true;
 }
 
 bool CefHost::has_developer_token() const noexcept { return impl_->has_token; }

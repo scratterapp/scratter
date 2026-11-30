@@ -97,8 +97,9 @@ class CefHost {
     // The developer token the player page needs before it can load a song
     // (amConfigure). The host keeps it until forget_developer_token() or
     // the end, so it can set up the page again after it reloads, and wipes
-    // it then. `token` is moved from and left empty.
-    void set_developer_token(std::string&& token);
+    // it then. `token` is moved from and left empty. False if it isn't a
+    // token (configure_script() refused it); it's wiped either way.
+    [[nodiscard]] bool set_developer_token(std::string&& token);
     // Whether set_developer_token() has given it one it still has.
     [[nodiscard]] bool has_developer_token() const noexcept;
     // Wipes the token, after Apple refused it, so the next song reads the

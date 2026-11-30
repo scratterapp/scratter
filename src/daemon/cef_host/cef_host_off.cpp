@@ -22,7 +22,7 @@ void CefHost::set_state(common::PlaybackState) {}
 
 void CefHost::load_film(bool) {}
 
-void CefHost::set_developer_token(std::string&&) {}
+bool CefHost::set_developer_token(std::string&&) { return false; }
 
 bool CefHost::has_developer_token() const noexcept { return false; }
 
