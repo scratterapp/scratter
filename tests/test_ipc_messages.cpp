@@ -53,6 +53,7 @@ TrackChangedBody titled(std::string_view title) {
         .duration_micros = 0,
         .source = TrackSource::Tone,
         .reserved = {},
+        .queue_index = 0,
         .title = make_text_field<kTrackTitleBytes>(title),
         .artist = {},
         .album = {},
@@ -242,6 +243,7 @@ TEST_CASE("TrackChangedBody round-trips and lands at the spec offsets", "[ipc][m
         .duration_micros = 0x0102030405060708,
         .source = TrackSource::ClearFilm,
         .reserved = {},
+        .queue_index = 7,
         .title = make_text_field<kTrackTitleBytes>("Tears of Steel"),
         .artist = make_text_field<kTrackArtistBytes>("Blender Foundation"),
         .album = make_text_field<kTrackAlbumBytes>("Open Movies"),
@@ -259,6 +261,8 @@ TEST_CASE("TrackChangedBody round-trips and lands at the spec offsets", "[ipc][m
     CHECK(bytes[8] == std::byte{0x08}); // duration, little-endian
     CHECK(bytes[15] == std::byte{0x01});
     CHECK(bytes[16] == std::byte{0x01}); // ClearFilm
+    CHECK(bytes[20] == std::byte{0x07}); // queue_index, little-endian
+    CHECK(bytes[21] == std::byte{0x00});
     CHECK(bytes[24] == std::byte{'T'});  // title
     CHECK(bytes[280] == std::byte{'B'}); // artist
     CHECK(bytes[536] == std::byte{'O'}); // album
@@ -325,8 +329,9 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     check_sizes(TrackChangedBody{});
 }
 
-TEST_CASE("Play, Pause and Stop are header-only frames", "[ipc][messages]") {
-    for (const Opcode opcode : {Opcode::PlayReq, Opcode::PauseReq, Opcode::StopReq}) {
+TEST_CASE("Play, Pause, Stop, Next and Previous are header-only frames", "[ipc][messages]") {
+    for (const Opcode opcode : {Opcode::PlayReq, Opcode::PauseReq, Opcode::StopReq,
+                                Opcode::NextTrackReq, Opcode::PreviousTrackReq}) {
         const auto frame = encode_header(header_for(opcode));
         const auto header = validate_frame(frame);
         REQUIRE(header.has_value());
@@ -336,4 +341,135 @@ TEST_CASE("Play, Pause and Stop are header-only frames", "[ipc][messages]") {
 
     const std::array stray{std::byte{0}};
     CHECK(expect_no_body(stray).error() == BodyError::WrongSize);
+}
+
+namespace {
+
+QueueItem song(std::uint64_t catalog_id) {
+    return {.catalog_id = catalog_id, .source = TrackSource::Catalog, .reserved = {}};
+}
+
+// Encodes a queue list into a frame, validates the frame like a receiver
+// would, and returns its payload.
+std::vector<std::byte> queue_payload(Opcode opcode, std::size_t current_index,
+                                     std::span<const QueueItem> items) {
+    const auto frame = encode_queue_message(header_for(opcode), current_index, items);
+    REQUIRE(frame.has_value());
+    const auto header = validate_frame(*frame);
+    REQUIRE(header.has_value());
+    CHECK(header->opcode == opcode);
+    CHECK(header->payload_bytes == frame->size() - kFrameHeaderBytes);
+    return {frame->begin() + kFrameHeaderBytes, frame->end()};
+}
+
+} // namespace
+
+TEST_CASE("a queue list round-trips for all three queue opcodes", "[ipc][messages][queue]") {
+    const std::array items{
+        song(1440833098),
+        QueueItem{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}},
+        song(1440833098), // the same song twice is fine
+    };
+    for (const Opcode opcode :
+         {Opcode::QueueReplaceReq, Opcode::QueueAppendReq, Opcode::QueueChangedEvent}) {
+        const auto payload = queue_payload(opcode, 2, items);
+        CHECK(payload.size() == 16 + 3 * 16);
+        const auto list = decode_queue_list(payload);
+        REQUIRE(list.has_value());
+        CHECK(list->current_index == 2);
+        REQUIRE(list->items.size() == 3);
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            CHECK(same_bytes(list->items[i], items[i]));
+        }
+    }
+}
+
+TEST_CASE("a queue list lands at the spec offsets", "[ipc][messages][queue]") {
+    const std::array items{song(0x0102030405060708), song(9)};
+    const auto payload = queue_payload(Opcode::QueueReplaceReq, 1, items);
+    REQUIRE(payload.size() == 48);
+    CHECK(payload[0] == std::byte{2});     // count, little-endian
+    CHECK(payload[4] == std::byte{1});     // current_index
+    CHECK(payload[8] == std::byte{0});     // reserved
+    CHECK(payload[16] == std::byte{0x08}); // first item's catalog id
+    CHECK(payload[23] == std::byte{0x01});
+    CHECK(payload[24] == std::byte{3}); // Catalog
+    CHECK(payload[32] == std::byte{9}); // second item
+}
+
+TEST_CASE("a queue list holds up to kMaxQueueItems, in one frame", "[ipc][messages][queue]") {
+    std::vector<QueueItem> items(kMaxQueueItems, song(1));
+    const auto full = encode_queue_message(header_for(Opcode::QueueChangedEvent), 0, items);
+    REQUIRE(full.has_value());
+    CHECK(full->size() == kMaxFrameBytes);
+    CHECK(validate_frame(*full).has_value());
+    const auto list = decode_queue_list(std::span(*full).subspan(kFrameHeaderBytes));
+    REQUIRE(list.has_value());
+    CHECK(list->items.size() == kMaxQueueItems);
+
+    items.push_back(song(1));
+    CHECK(encode_queue_message(header_for(Opcode::QueueChangedEvent), 0, items).error() ==
+          BodyError::BadValue);
+}
+
+TEST_CASE("encode_queue_message refuses a list the receiver would", "[ipc][messages][queue]") {
+    const FrameHeader header = header_for(Opcode::QueueReplaceReq);
+    const std::array items{song(5), song(6)};
+    CHECK(encode_queue_message(header, 0, std::span<const QueueItem>{}).error() ==
+          BodyError::BadValue);
+    CHECK(encode_queue_message(header, 2, items).error() == BodyError::BadValue);
+    const std::array no_id{song(0)}; // Catalog needs a catalog id
+    CHECK(encode_queue_message(header, 0, no_id).error() == BodyError::BadValue);
+}
+
+TEST_CASE("decode_queue_list refuses a broken list", "[ipc][messages][queue]") {
+    const std::array items{song(5), song(6)};
+    const auto good = queue_payload(Opcode::QueueReplaceReq, 1, items);
+    REQUIRE(decode_queue_list(good).has_value());
+
+    SECTION("too short for the head") {
+        CHECK(decode_queue_list({}).error() == BodyError::WrongSize);
+        CHECK(decode_queue_list(std::span(good).first(15)).error() == BodyError::WrongSize);
+    }
+    SECTION("an item short or long") {
+        CHECK(decode_queue_list(std::span(good).first(good.size() - 1)).error() ==
+              BodyError::WrongSize);
+        auto longer = good;
+        longer.push_back(std::byte{0});
+        CHECK(decode_queue_list(longer).error() == BodyError::WrongSize);
+    }
+    SECTION("a count that doesn't match the items") {
+        auto wrong = good;
+        wrong[0] = std::byte{3};
+        CHECK(decode_queue_list(wrong).error() == BodyError::WrongSize);
+    }
+    SECTION("a count past kMaxQueueItems") {
+        auto huge = good;
+        huge[0] = huge[1] = huge[2] = huge[3] = std::byte{0xFF};
+        CHECK(decode_queue_list(huge).error() == BodyError::WrongSize);
+        huge[0] = std::byte{0x00};
+        huge[1] = std::byte{0x10}; // 4096, one past the limit
+        huge[2] = huge[3] = std::byte{0};
+        CHECK(decode_queue_list(huge).error() == BodyError::WrongSize);
+    }
+    SECTION("an empty list") {
+        auto empty = std::vector<std::byte>(good.begin(), good.begin() + 16);
+        empty[0] = std::byte{0};
+        empty[4] = std::byte{0};
+        CHECK(decode_queue_list(empty).error() == BodyError::BadValue);
+    }
+    SECTION("the current index past the end") {
+        auto past = good;
+        past[4] = std::byte{2};
+        CHECK(decode_queue_list(past).error() == BodyError::BadValue);
+    }
+    SECTION("an item that isn't a valid LoadTrackBody") {
+        auto bad = good;
+        bad[16 + 16 + 8] = std::byte{4}; // the second item's source, one past Catalog
+        CHECK(decode_queue_list(bad).error() == BodyError::BadValue);
+        bad = good;
+        bad[16] = bad[17] = bad[18] = bad[19] = bad[20] = bad[21] = bad[22] = bad[23] =
+            std::byte{0}; // the first song, with no catalog id
+        CHECK(decode_queue_list(bad).error() == BodyError::BadValue);
+    }
 }

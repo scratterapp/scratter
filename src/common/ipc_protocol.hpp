@@ -70,6 +70,8 @@ enum class Opcode : std::uint8_t {
     SeekReq = 0x14,
     SetVolumeReq = 0x15,
     SetAudioModeReq = 0x16,
+    NextTrackReq = 0x17,     // the next item in the play queue
+    PreviousTrackReq = 0x18, // the item before, or the start of this one
 
     // Queue mutation (0x20 - 0x2F)
     QueueReplaceReq = 0x20,
@@ -84,6 +86,7 @@ enum class Opcode : std::uint8_t {
     EmeErrorEvent = 0x83,
     PlaybackStateEvent = 0x84,
     RaiseWindowEvent = 0x85,
+    QueueChangedEvent = 0x86,
 };
 
 // An Opcode can hold any byte, including ones that aren't listed above (a byte
@@ -103,6 +106,8 @@ enum class Opcode : std::uint8_t {
     case Opcode::SeekReq:
     case Opcode::SetVolumeReq:
     case Opcode::SetAudioModeReq:
+    case Opcode::NextTrackReq:
+    case Opcode::PreviousTrackReq:
     case Opcode::QueueReplaceReq:
     case Opcode::QueueAppendReq:
     case Opcode::QueueRemoveReq:
@@ -113,6 +118,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::EmeErrorEvent:
     case Opcode::PlaybackStateEvent:
     case Opcode::RaiseWindowEvent:
+    case Opcode::QueueChangedEvent:
         return true;
     }
     return false;
