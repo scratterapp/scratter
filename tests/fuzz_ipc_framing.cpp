@@ -91,6 +91,12 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
             }
         }
         break;
+    case Opcode::AuthEscalationReq:
+        check_body<AuthEscalationBody>(payload);
+        break;
+    case Opcode::AuthStatusEvent:
+        check_body<AuthStatusBody>(payload);
+        break;
     case Opcode::PlayReq:
     case Opcode::PauseReq:
     case Opcode::StopReq:

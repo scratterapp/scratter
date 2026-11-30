@@ -305,6 +305,43 @@ TEST_CASE("an artwork link that doesn't fit is left out, not cut", "[ipc][messag
     CHECK(text_field(make_url_field("")).empty());
 }
 
+TEST_CASE("AuthEscalationBody round-trips every action", "[ipc][messages]") {
+    for (const AuthAction action : {AuthAction::Query, AuthAction::SignIn, AuthAction::SignOut}) {
+        const auto received = round_trip(Opcode::AuthEscalationReq, AuthEscalationBody{action});
+        REQUIRE(received.has_value());
+        CHECK(received->action == action);
+    }
+    CHECK(std::bit_cast<std::byte>(AuthEscalationBody{AuthAction::SignOut}) == std::byte{0x02});
+}
+
+TEST_CASE("AuthEscalationBody refuses an unknown action", "[ipc][messages]") {
+    std::array<std::byte, sizeof(AuthEscalationBody)> payload{};
+    for (int action = 0; action <= 0xFF; ++action) {
+        payload[0] = static_cast<std::byte>(action);
+        const bool known = action <= static_cast<int>(AuthAction::SignOut);
+        CHECK(decode_body<AuthEscalationBody>(payload).has_value() == known);
+    }
+}
+
+TEST_CASE("AuthStatusBody round-trips every state", "[ipc][messages]") {
+    for (const AuthState state : {AuthState::Checking, AuthState::SignedOut, AuthState::SigningIn,
+                                  AuthState::SignedIn, AuthState::Unavailable}) {
+        const auto received = round_trip(Opcode::AuthStatusEvent, AuthStatusBody{state});
+        REQUIRE(received.has_value());
+        CHECK(received->state == state);
+    }
+    CHECK(std::bit_cast<std::byte>(AuthStatusBody{AuthState::SignedIn}) == std::byte{0x03});
+}
+
+TEST_CASE("AuthStatusBody refuses an unknown state", "[ipc][messages]") {
+    std::array<std::byte, sizeof(AuthStatusBody)> payload{};
+    for (int state = 0; state <= 0xFF; ++state) {
+        payload[0] = static_cast<std::byte>(state);
+        const bool known = state <= static_cast<int>(AuthState::Unavailable);
+        CHECK(decode_body<AuthStatusBody>(payload).has_value() == known);
+    }
+}
+
 TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages]") {
     const std::vector<std::byte> bytes(sizeof(TrackChangedBody) + 1); // the biggest body plus one
     const auto check_sizes = [&]<WireBody Body>(Body) {
@@ -323,6 +360,8 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     check_sizes(PlaybackStateBody{});
     check_sizes(LoadTrackBody{});
     check_sizes(TrackChangedBody{});
+    check_sizes(AuthEscalationBody{});
+    check_sizes(AuthStatusBody{});
 }
 
 TEST_CASE("Play, Pause and Stop are header-only frames", "[ipc][messages]") {
