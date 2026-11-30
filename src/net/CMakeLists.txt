@@ -6,11 +6,34 @@
 #            with HTTP/2 and the system's TLS and CA certificates).
 #   Windows  there is no system libcurl, so FetchContent builds it here, pinned
 #            to a release, with Schannel (Windows' own TLS and certificate
-#            store, so there's no OpenSSL to carry). No nghttp2 yet, so
-#            Windows speaks HTTP/1.1 with keep-alive; the code asks for HTTP/2
-#            and gets it wherever curl has it.
+#            store, so there's no OpenSSL to carry), and with nghttp2 for
+#            HTTP/2, also built here (#113).
 if(WIN32)
     include(FetchContent)
+
+    # nghttp2, the library only, static. Its install rules would put its
+    # headers, library and docs into Scratter's install folder; block() keeps
+    # CMAKE_SKIP_INSTALL_RULES (and the options) to nghttp2's own directories,
+    # which are the ones it's set in when they're added.
+    FetchContent_Declare(
+        nghttp2
+        GIT_REPOSITORY https://github.com/nghttp2/nghttp2.git
+        # v1.71.0, by commit.
+        GIT_TAG 80dcb8140af050fac91a7e6af4fc6dd013404bd1
+        SYSTEM
+        EXCLUDE_FROM_ALL
+    )
+    block(PROPAGATE nghttp2_SOURCE_DIR)
+        set(CMAKE_SKIP_INSTALL_RULES ON)
+        set(ENABLE_LIB_ONLY ON)
+        set(ENABLE_DOC OFF)
+        set(ENABLE_FAILMALLOC OFF)
+        set(BUILD_SHARED_LIBS OFF)
+        set(BUILD_STATIC_LIBS ON)
+        set(BUILD_TESTING OFF)
+        FetchContent_MakeAvailable(nghttp2)
+    endblock()
+
     # Plain variables, not cache entries: curl's option()s take them
     # (policy CMP0077), and they stay inside this directory.
     set(BUILD_SHARED_LIBS OFF)
@@ -31,7 +54,15 @@ if(WIN32)
     set(CURL_USE_OPENSSL OFF)
     set(CURL_USE_LIBPSL OFF)
     set(CURL_USE_LIBSSH2 OFF)
-    set(USE_NGHTTP2 OFF)
+    # curl's FindNGHTTP2 takes these two as given instead of searching the
+    # machine: a target is as good as a library path, and nghttp2_static
+    # brings its own include folders and NGHTTP2_STATICLIB. They're cache
+    # entries because curl asks for CMake 3.18, where find_path() and
+    # find_library() skip a plain variable and search anyway (CMP0125).
+    set(USE_NGHTTP2 ON)
+    set(NGHTTP2_USE_STATIC_LIBS ON)
+    set(NGHTTP2_INCLUDE_DIR "${nghttp2_SOURCE_DIR}/lib/includes" CACHE INTERNAL "")
+    set(NGHTTP2_LIBRARY nghttp2_static CACHE INTERNAL "")
     set(USE_LIBIDN2 OFF)
     # These three are cache strings in curl (AUTO, ON or OFF), which a plain
     # variable doesn't override. AUTO would link whatever copy it finds on the

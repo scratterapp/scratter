@@ -28,8 +28,7 @@ bool curl_ready() {
     return ready;
 }
 
-// Whether this libcurl was built with HTTP/2 (the Linux system one is; the
-// Windows one, without nghttp2, isn't yet).
+// Whether this libcurl was built with HTTP/2 (HttpClient::speaks_http2).
 bool curl_has_http2() {
     static const bool has =
         (curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_HTTP2) != 0;
@@ -140,6 +139,8 @@ std::string_view to_string(HttpError error) noexcept {
 bool HttpClient::allowed_url(std::string_view url) noexcept {
     return curl_ready() && parse_allowed(url) != nullptr;
 }
+
+bool HttpClient::speaks_http2() noexcept { return curl_ready() && curl_has_http2(); }
 
 // Everything below runs on the HTTP thread, except get(), cancel() and the
 // parts of the destructor marked otherwise, which only touch `queue_`.
@@ -278,6 +279,12 @@ struct HttpClient::Impl {
         response.error = error;
         if (error == HttpError::None) {
             curl_easy_getinfo(transfer->easy, CURLINFO_RESPONSE_CODE, &response.status);
+            long version = 0;
+            curl_easy_getinfo(transfer->easy, CURLINFO_HTTP_VERSION, &version);
+            response.http_version = version == CURL_HTTP_VERSION_3     ? 3
+                                    : version == CURL_HTTP_VERSION_2_0 ? 2
+                                    : version != 0                     ? 1
+                                                                       : 0;
             for (const std::string& name : transfer->want_headers) {
                 curl_header* found = nullptr;
                 if (curl_easy_header(transfer->easy, name.c_str(), 0, CURLH_HEADER, -1, &found) !=

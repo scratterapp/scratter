@@ -100,7 +100,7 @@ read and checked by `src/net/developer_token.hpp` (a signed JWT; the MusicKit ke
 enters our programs), and `amapi` (`tools/amapi/`) saves it in the keyring and runs a real
 catalog search with it (`src/net/music_api.hpp`, then the catalog parser), the first caller
 before the library views; see `docs/SETUP.md`. Catch2, SDL3, Dear ImGui and simdjson (via `FetchContent`, pinned by commit), libcurl
-(`pkg-config` on Linux, `FetchContent` pinned to a release with Schannel on Windows) and,
+(`pkg-config` on Linux, `FetchContent` pinned to a release with Schannel and nghttp2 on Windows) and,
 on Linux, PipeWire, ALSA (alsa-lib), libsecret and libsystemd's sd-bus (system packages via `pkg-config`), plus FreeType
 for am-ui's text when `pkg-config` finds it, are the only
 third-party dependencies wired into CMake so far. SDL3 needs the X11 and Wayland
@@ -360,7 +360,8 @@ These aren't settled. Raise them with robbie and kero rather than picking one si
   system libraries through `pkg-config`, small source libraries through
   `FetchContent` pinned by commit (Catch2, SDL3, ImGui, simdjson),
   and libcurl from `pkg-config` on Linux and `FetchContent` with Schannel on
-  Windows. Anything new still gets agreed first.
+  Windows, plus nghttp2 through `FetchContent` for its HTTP/2 (#113).
+  Anything new still gets agreed first.
 - How we build and ship our own CEF. The prebuilt downloads can't decode AAC, so we
   build CEF with AAC turned on (spec 3.1.1). Still open: where the build runs for
   releases (it takes hours, and it needs redoing for CEF security updates) and how

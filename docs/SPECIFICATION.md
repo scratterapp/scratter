@@ -398,7 +398,7 @@ Catalog searches, album views, and playlist fetches execute inside `am-ui` (and 
 
 1. One `HttpClient` owns a persistent `CURLM*` handle and runs it on a thread of its own with `curl_multi_poll()`. Any thread calls `get()`, which queues the request and wakes the thread with `curl_multi_wakeup()`; `cancel()` works the same way. Each request's answer comes back through one callback on the HTTP thread, which parses it there (or copies it) and wakes the window the way `DaemonLink` does.
 
-2. HTTP/2 multiplexing (`CURLPIPE_MULTIPLEX`, `CURLOPT_PIPEWAIT`) where libcurl has it: the Linux system libcurl does. The Windows build (`FetchContent`, Schannel) has no nghttp2 yet, so it speaks HTTP/1.1 with keep-alive. Connections, DNS answers and TLS sessions (a `CURLSH*` share) are reused between requests.
+2. HTTP/2 multiplexing (`CURLPIPE_MULTIPLEX`, `CURLOPT_PIPEWAIT`) where libcurl has it: the Linux system libcurl does, and the Windows build (`FetchContent`, Schannel) builds nghttp2 for it. `HttpResponse::http_version` says which version each answer came over. Connections, DNS answers and TLS sessions (a `CURLSH*` share) are reused between requests.
 
 3. TLS verification of the certificate and host name is always on, with no option to turn it off. Only `https://` is allowed, except plain `http://` to this machine for the tests; no redirects; a total and a connect timeout per request; a maximum body size. Request headers carry the developer and user tokens, so nothing logs them.
 
