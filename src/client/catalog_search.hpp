@@ -43,6 +43,7 @@ namespace am::client {
 
 // What one search found. `results` points into `arena`.
 struct SearchPage {
+    std::uint64_t search = 0; // the search() it answers (SearchState::searches then)
     std::string term;
     net::SearchResults results;
     common::LinearArena arena;
@@ -91,7 +92,10 @@ class CatalogSearch {
     using WakeCallback = std::function<void()>;
 
     CatalogSearch(CatalogSearchOptions options, TokenSource token, WakeCallback on_change);
-    // Stops both threads. Nothing calls back after this returns.
+    // Stops both threads. Nothing calls back after this returns. A search
+    // thread still waiting on the keyring (an unlock prompt nobody has
+    // answered) isn't waited for: it's let go, and ends by itself once the
+    // keyring answers.
     ~CatalogSearch();
     CatalogSearch(const CatalogSearch&) = delete;
     CatalogSearch& operator=(const CatalogSearch&) = delete;
@@ -105,9 +109,14 @@ class CatalogSearch {
 
     [[nodiscard]] SearchState state() const;
 
+    // Whether any search thread, even one let go when its CatalogSearch went,
+    // is still reading the keyring. am-ui's main() leaves with std::_Exit()
+    // when one is, so exit() doesn't tear libsecret down under it.
+    [[nodiscard]] static bool token_reads_under_way() noexcept;
+
   private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_;
 };
 
 } // namespace am::client

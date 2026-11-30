@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <expected>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -325,6 +326,51 @@ TEST_CASE("closing with a search out doesn't wait for its answer", "[search]") {
         REQUIRE(server.wait_for_requests(1, 5s));
     }
     CHECK(std::chrono::steady_clock::now() - start < 2s);
+}
+
+// A locked keyring's unlock prompt can wait as long as the person takes.
+// Closing the window meanwhile mustn't freeze it: the search thread is let
+// go, ends once the keyring answers, and calls nothing back.
+TEST_CASE("closing during a keyring read doesn't wait for the keyring", "[search]") {
+    struct Prompt {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool reading = false;
+        bool answered = false;
+    };
+    auto prompt = std::make_shared<Prompt>();
+    auto source = [prompt]() -> std::expected<std::string, std::string> {
+        std::unique_lock lock(prompt->mutex);
+        prompt->reading = true;
+        prompt->cv.notify_all();
+        prompt->cv.wait(lock, [&] { return prompt->answered; });
+        return std::string{kToken};
+    };
+    Wakes wakes;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        CatalogSearch search{{}, source, wakes.callback()};
+        search.search("rooms");
+        std::unique_lock lock(prompt->mutex);
+        REQUIRE(prompt->cv.wait_for(lock, 5s, [&] { return prompt->reading; }));
+        CHECK(CatalogSearch::token_reads_under_way());
+    }
+    CHECK(std::chrono::steady_clock::now() - start < 2s);
+    const int wakes_before = wakes.count();
+
+    // The keyring answers after the window has gone: the thread ends by
+    // itself, without a wake, and the count goes back to none.
+    {
+        const std::scoped_lock lock(prompt->mutex);
+        prompt->answered = true;
+    }
+    prompt->cv.notify_all();
+    const auto until = std::chrono::steady_clock::now() + 5s;
+    while (CatalogSearch::token_reads_under_way() && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK_FALSE(CatalogSearch::token_reads_under_way());
+    CHECK(wakes.count() == wakes_before);
 }
 
 } // namespace

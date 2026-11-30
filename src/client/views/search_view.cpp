@@ -96,7 +96,10 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     if (!found.page->results.songs.empty()) {
         ImGui::Dummy({0.0f, em * 1.2f});
         small_caps(fonts, "SONGS", kTextDim);
-        draw_songs(*found.page, found.searches, link);
+        // The page's own search number, not the newest search's: while a new
+        // search is out the old page is still shown, and a click on it
+        // belongs to it.
+        draw_songs(*found.page, found.page->search, link);
     }
     if (!found.page->results.albums.empty()) {
         ImGui::Dummy({0.0f, em * 1.2f});

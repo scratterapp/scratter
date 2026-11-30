@@ -43,6 +43,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <string>
@@ -245,9 +246,9 @@ bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys)
     }
 }
 
-} // namespace
-
-int main(int argc, char** argv) {
+// The whole window, from its options to its last frame. main() below only
+// decides how to leave.
+int run_window(int argc, char** argv) {
     // Starts the clock first thing, before anything that takes time.
     const auto started = std::chrono::steady_clock::now();
     const std::optional<Options> options = parse_options(argc, argv);
@@ -470,4 +471,19 @@ int main(int argc, char** argv) {
         }
     }
     return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const int code = run_window(argc, argv);
+    // Everything of ours is closed by now. A search still waiting on the
+    // keyring's unlock prompt can't be stopped, so leave without the global
+    // destructors that would run under it (catalog_search.hpp).
+    if (am::client::CatalogSearch::token_reads_under_way()) {
+        std::fflush(stdout);
+        std::fflush(stderr);
+        std::_Exit(code);
+    }
+    return code;
 }

@@ -4,6 +4,7 @@
 #include "net/developer_token.hpp"
 #include "net/http_client.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -97,6 +98,11 @@ std::string search_status_line(const SearchState& state) {
 struct CatalogSearch::Impl {
     Impl(CatalogSearchOptions o, TokenSource t, WakeCallback w)
         : options(std::move(o)), token_source(std::move(t)), on_change(std::move(w)) {}
+    ~Impl() = default;
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+    Impl(Impl&&) = delete;
+    Impl& operator=(Impl&&) = delete;
 
     const CatalogSearchOptions options;
     TokenSource token_source; // called on the search thread only
@@ -108,6 +114,10 @@ struct CatalogSearch::Impl {
     SearchState state;
     std::optional<std::string> pending; // words waiting for the search thread
     bool stopping = false;
+    // The search thread is in token_source(), which can wait on the
+    // keyring's unlock prompt for as long as the person takes. The window
+    // doesn't wait for that when it closes (see ~CatalogSearch).
+    bool reading_token = false;
     std::string token; // empty until read, and after a 401
     // The request out now, and the search and words it was sent for. Its
     // answer is shown only while that search is still the newest one.
@@ -121,17 +131,21 @@ struct CatalogSearch::Impl {
     std::unique_ptr<net::HttpClient> http;
     std::thread thread;
 
+    // Search threads, this one's or a let-go one's, still in token_source().
+    static inline std::atomic<int> token_reads{0};
+
     void wake() const {
         if (on_change) {
             on_change();
         }
     }
 
-    // Ends search number `search` with `failure`, unless a newer one started.
+    // Ends search number `search` with `failure`, unless a newer one started
+    // or the window is closing.
     void fail(std::uint64_t search, Failure failure) {
         {
             const std::scoped_lock lock(mutex);
-            if (search != state.searches) {
+            if (stopping || search != state.searches) {
                 return;
             }
             state.status = failure.status;
@@ -142,22 +156,34 @@ struct CatalogSearch::Impl {
     }
 
     // The search thread: takes the newest words, makes sure there's a token
-    // and an HTTP client, and sends the request.
-    void run() {
+    // and an HTTP client, and sends the request. True when it ends in the
+    // middle of a token read (still counted in token_reads).
+    bool run() {
         std::unique_lock lock(mutex);
         for (;;) {
             work_changed.wait(lock, [&] { return stopping || pending.has_value(); });
             if (stopping) {
-                return;
+                return false;
             }
             const std::string term = std::move(*pending);
             pending.reset();
             const std::uint64_t search = state.searches;
 
             if (token.empty()) {
+                reading_token = true;
+                token_reads.fetch_add(1, std::memory_order_relaxed);
                 lock.unlock();
                 auto read = token_source();
                 lock.lock();
+                reading_token = false;
+                if (stopping) {
+                    // The window closed meanwhile and didn't wait: nobody
+                    // wants the token, and nothing may be called back. The
+                    // thread's lambda counts this read done once it has let
+                    // go of everything.
+                    return true;
+                }
+                token_reads.fetch_sub(1, std::memory_order_release);
                 if (!read) {
                     lock.unlock();
                     fail(search, {SearchStatus::NoToken, std::move(read.error())});
@@ -178,7 +204,10 @@ struct CatalogSearch::Impl {
                 }
             }
             if (search != state.searches) {
-                continue; // a newer search came while the keyring was read
+                // A newer search came while the keyring was read. The request
+                // still out, if any, is cancelled on the next pass, when the
+                // newer one is sent.
+                continue;
             }
             if (current_request != 0) {
                 http->cancel(current_request);
@@ -233,6 +262,7 @@ struct CatalogSearch::Impl {
             if (outcome) {
                 state.status = SearchStatus::Done;
                 state.message.clear();
+                (*outcome)->search = current_search;
                 (*outcome)->term = current_term;
                 state.page = std::move(*outcome);
             } else {
@@ -274,7 +304,7 @@ struct CatalogSearch::Impl {
             return std::unexpected(Failure{.message = "Out of memory for the results"});
         }
         auto page = std::make_shared<SearchPage>(
-            SearchPage{.term = {}, .results = {}, .arena = std::move(*arena)});
+            SearchPage{.search = 0, .term = {}, .results = {}, .arena = std::move(*arena)});
         // `parser` is only ever used here, on the HTTP thread.
         const auto results = parser->parse_search(response.body, page->arena);
         if (!results) {
@@ -289,19 +319,41 @@ struct CatalogSearch::Impl {
 
 CatalogSearch::CatalogSearch(CatalogSearchOptions options, TokenSource token,
                              WakeCallback on_change)
-    : impl_(std::make_unique<Impl>(std::move(options), std::move(token), std::move(on_change))) {}
+    : impl_(std::make_shared<Impl>(std::move(options), std::move(token), std::move(on_change))) {}
 
 CatalogSearch::~CatalogSearch() {
+    bool reading_token = false;
     {
         const std::scoped_lock lock(impl_->mutex);
         impl_->stopping = true;
+        reading_token = impl_->reading_token;
     }
     impl_->work_changed.notify_all();
     if (impl_->thread.joinable()) {
-        impl_->thread.join();
+        // A thread waiting on the keyring's unlock prompt could keep the
+        // window frozen on screen until someone answers it. So it's let go:
+        // it holds the Impl, sees `stopping` once the keyring answers, and
+        // ends without calling back. main() doesn't run exit() under it
+        // (token_reads_under_way()).
+        if (reading_token) {
+            impl_->thread.detach();
+        } else {
+            impl_->thread.join();
+        }
     }
-    // Stops the HTTP thread before the parser and the state it writes go.
-    impl_->http.reset();
+    // Stops the HTTP thread before the parser and the state it writes go. A
+    // let-go search thread never touches `http` again: it checks `stopping`
+    // first.
+    std::unique_ptr<net::HttpClient> http;
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        http = std::move(impl_->http);
+    }
+    http.reset();
+}
+
+bool CatalogSearch::token_reads_under_way() noexcept {
+    return Impl::token_reads.load(std::memory_order_acquire) != 0;
 }
 
 void CatalogSearch::search(std::string_view term) {
@@ -317,8 +369,15 @@ void CatalogSearch::search(std::string_view term) {
         impl_->state.message.clear();
         impl_->pending = std::string{words};
         if (!impl_->thread.joinable()) {
-            Impl* raw = impl_.get();
-            impl_->thread = std::thread([raw] { raw->run(); });
+            // The thread holds the Impl too, so a thread let go while it
+            // waits on the keyring (~CatalogSearch) still has it.
+            impl_->thread = std::thread([self = impl_]() mutable {
+                const bool mid_read = self->run();
+                self.reset(); // maybe the last owner: the Impl goes here
+                if (mid_read) {
+                    Impl::token_reads.fetch_sub(1, std::memory_order_release);
+                }
+            });
         }
     }
     impl_->work_changed.notify_one();
