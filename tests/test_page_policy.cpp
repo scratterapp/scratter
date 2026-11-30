@@ -35,6 +35,8 @@ TEST_CASE("the browser may load Apple's sites and the films' hosts", "[page]") {
              "https://apple.com#top",
              "https://apple.com",
              "data:image/png;base64,iVBORw0KGgo=",
+             "DATA:image/png;base64,iVBORw0KGgo=", // schemes compare without case
+             "Blob:https://player.invalid/1f0c",
              "blob:https://player.invalid/1f0c2d3e-0000-4000-8000-000000000000",
          }) {
         INFO(url);
@@ -60,11 +62,14 @@ TEST_CASE("the browser may load nothing else", "[page]") {
              "https:///",
              "https://.apple.com/",
              "https://apple.com./",
-             "https://api..apple.com_/",
+             "https://api..apple.com/",      // an empty name between the dots
+             "https://api_music.apple.com/", // _ isn't in a host name
+             "https://apple.com_/",
              "https://storage.googleapis.com.evil.example/",
              "https://x.storage.googleapis.com/", // exact hosts only, not names under them
              "blob:https://example.com/1f0c",
              "blob:blob:https://player.invalid/1f0c",
+             "blob:BLOB:https://player.invalid/1f0c",
              "blob:data:text/html,hi",
          }) {
         INFO(url);
@@ -78,6 +83,8 @@ TEST_CASE("host names are matched whole and without case", "[page]") {
     CHECK(is_allowed_host("mzstatic.com"));
     CHECK_FALSE(is_allowed_host("pple.com"));
     CHECK_FALSE(is_allowed_host("apple.co"));
+    CHECK_FALSE(is_allowed_host("api..apple.com"));
+    CHECK_FALSE(is_allowed_host("music..mzstatic.com"));
     CHECK_FALSE(is_allowed_host(std::string_view("apple.com\0.evil", 15))); // a NUL inside
     CHECK_FALSE(is_allowed_host("xn--pple-43d.com"));
 }

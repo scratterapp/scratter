@@ -60,7 +60,7 @@ struct PageTrack {
     std::string title;
     std::string artist;
     std::string album;
-    std::string artwork_url; // an https:// link, or empty
+    std::string artwork_url; // an https:// link to a site page_policy.hpp allows, or empty
     std::chrono::milliseconds duration{};
     bool preview = false; // only Apple's 30-second preview plays (nobody signed in)
 };

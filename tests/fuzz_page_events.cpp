@@ -28,11 +28,22 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         const am::daemon::PageTrack& song = event->track;
         if (event->kind == am::daemon::PageEventKind::Track &&
             (song.catalog_id == 0 || song.duration > am::daemon::kMaxSongDuration ||
-             (!song.artwork_url.empty() && !song.artwork_url.starts_with("https://")))) {
+             (!song.artwork_url.empty() && (!song.artwork_url.starts_with("https://") ||
+                                            !am::daemon::is_allowed_url(song.artwork_url))))) {
             std::abort();
         }
+        for (const char c : song.artwork_url) {
+            const auto byte = static_cast<unsigned char>(c);
+            if (byte <= 0x20 || byte == 0x7F) {
+                std::abort(); // a space or control character in a link
+            }
+        }
+        if (event->text.size() > 512) {
+            std::abort(); // am:error's text is cut at 512 bytes
+        }
         for (const char c : event->text) {
-            if (static_cast<unsigned char>(c) < 0x20) {
+            const auto byte = static_cast<unsigned char>(c);
+            if (byte < 0x20 || byte == 0x7F) {
                 std::abort(); // a control character would reach the log
             }
         }

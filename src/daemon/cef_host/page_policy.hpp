@@ -57,6 +57,13 @@ namespace page_policy_detail {
     return true;
 }
 
+// Whether `text` starts with `prefix`, ignoring case, the way schemes compare.
+[[nodiscard]] constexpr bool starts_with_ignoring_case(std::string_view text,
+                                                       std::string_view prefix) noexcept {
+    return text.size() >= prefix.size() &&
+           same_ignoring_case(text.substr(0, prefix.size()), prefix);
+}
+
 [[nodiscard]] constexpr bool is_host_char(char c) noexcept {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
            c == '.';
@@ -67,8 +74,9 @@ namespace page_policy_detail {
 // Whether `host` (a bare host name, no port) is on the lists above.
 [[nodiscard]] constexpr bool is_allowed_host(std::string_view host) noexcept {
     using namespace page_policy_detail;
-    if (host.empty() || host.front() == '.' || host.back() == '.') {
-        return false; // "" or ".apple.com" or "apple.com." aren't plain names
+    if (host.empty() || host.front() == '.' || host.back() == '.' ||
+        host.find("..") != std::string_view::npos) {
+        return false; // "", ".apple.com", "apple.com." or "api..apple.com" aren't plain names
     }
     for (const char c : host) {
         if (!is_host_char(c)) {
@@ -98,19 +106,21 @@ namespace page_policy_detail {
 // Whether the browser may load `url`, a whole address as CEF gives it.
 [[nodiscard]] constexpr bool is_allowed_url(std::string_view url) noexcept {
     using namespace page_policy_detail;
-    if (url.starts_with("data:")) {
+    // Schemes compare without case (Chromium hands them over in lower case
+    // anyway), so all three are checked the same way.
+    if (starts_with_ignoring_case(url, "data:")) {
         return true;
     }
     // blob:https://player.invalid/1f0c…: a blob belongs to the page that made
     // it, so it's allowed when that page's address is.
-    if (url.starts_with("blob:")) {
+    if (starts_with_ignoring_case(url, "blob:")) {
         url.remove_prefix(5);
-        if (url.starts_with("blob:")) {
+        if (starts_with_ignoring_case(url, "blob:")) {
             return false; // a blob of a blob isn't a thing
         }
     }
     constexpr std::string_view kHttps = "https://";
-    if (url.size() < kHttps.size() || !same_ignoring_case(url.substr(0, kHttps.size()), kHttps)) {
+    if (!starts_with_ignoring_case(url, kHttps)) {
         return false;
     }
     url.remove_prefix(kHttps.size());

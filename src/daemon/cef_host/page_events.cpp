@@ -1,9 +1,11 @@
 #include "daemon/cef_host/page_events.hpp"
 
 #include "common/ipc_messages.hpp"
+#include "daemon/cef_host/page_policy.hpp"
 
 #include <simdjson.h>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <utility>
@@ -31,11 +33,24 @@ using Result = std::expected<PageEvent, std::string_view>;
     return event;
 }
 
-[[nodiscard]] Result simple(PageEventKind kind, std::string_view rest) {
-    if (!rest.empty()) {
+// am:ready and am:ended are the word alone: anything after it, even one
+// space, means the page meant something else.
+[[nodiscard]] Result simple(PageEventKind kind, bool more) {
+    if (more) {
         return bad("unexpected words after the event");
     }
     return event_of(kind);
+}
+
+// A cover art link the desktop's media widget and the window may fetch: an
+// https:// link to a site the browser may load too (in practice Apple's
+// mzstatic.com), with nothing in it that isn't a printable character.
+[[nodiscard]] bool is_cover_url(std::string_view url) {
+    const bool printable = std::ranges::all_of(url, [](char c) {
+        const auto byte = static_cast<unsigned char>(c);
+        return byte > 0x20 && byte != 0x7F;
+    });
+    return printable && url.starts_with("https://") && is_allowed_url(url);
 }
 
 [[nodiscard]] Result state(std::string_view word) {
@@ -182,9 +197,10 @@ using Result = std::expected<PageEvent, std::string_view>;
     if (seen != (1U << kFields) - 1) {
         return bad("am:track is missing a field");
     }
-    // Only a real link reaches the desktop's media widget; anything else
-    // (javascript:, file:, a cut-off link) is left out.
-    if (!song.artwork_url.empty() && !song.artwork_url.starts_with("https://")) {
+    // Only a real link to Apple's covers reaches the desktop's media widget;
+    // anything else (javascript:, file:, another site, a bare "https://",
+    // spaces) is left out.
+    if (!is_cover_url(song.artwork_url)) {
         song.artwork_url.clear();
     }
     return event;
@@ -205,11 +221,12 @@ std::expected<PageEvent, std::string_view> parse_page_event(std::string_view lin
     const std::string_view rest =
         space == std::string_view::npos ? std::string_view{} : line.substr(space + 1);
 
+    const bool more = space != std::string_view::npos;
     if (name == "ready") {
-        return simple(PageEventKind::Ready, rest);
+        return simple(PageEventKind::Ready, more);
     }
     if (name == "ended") {
-        return simple(PageEventKind::Ended, rest);
+        return simple(PageEventKind::Ended, more);
     }
     if (name == "state") {
         return state(rest);

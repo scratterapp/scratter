@@ -56,6 +56,8 @@ TEST_CASE("the page's simple events", "[page]") {
     CHECK(parse_page_event("am:state buffering")->state == PlaybackState::Buffering);
 
     CHECK_FALSE(parse_page_event("am:ready now").has_value());
+    CHECK_FALSE(parse_page_event("am:ready ").has_value()); // not even a space after it
+    CHECK_FALSE(parse_page_event("am:ended ").has_value());
     CHECK_FALSE(parse_page_event("am:state").has_value());
     CHECK_FALSE(parse_page_event("am:state Playing").has_value());
     CHECK_FALSE(parse_page_event("am:state playing loudly").has_value());
@@ -161,7 +163,7 @@ TEST_CASE("am:track refuses a line that isn't exactly right", "[page]") {
                     .has_value());
 }
 
-TEST_CASE("am:track only keeps a cover art link that's https", "[page]") {
+TEST_CASE("am:track only keeps a cover art link to Apple's covers", "[page]") {
     CHECK(parse_page_event(with("artwork_url", R"("https://a.mzstatic.com/x.jpg")"))
               ->track.artwork_url == "https://a.mzstatic.com/x.jpg");
     CHECK(parse_page_event(with("artwork_url", R"js("javascript:alert(1)")js"))
@@ -170,4 +172,15 @@ TEST_CASE("am:track only keeps a cover art link that's https", "[page]") {
               ->track.artwork_url.empty());
     CHECK(parse_page_event(with("artwork_url", R"("http://a.mzstatic.com/x.jpg")"))
               ->track.artwork_url.empty());
+    for (const char* bad : {
+             R"("https://")",                            // no host at all
+             R"("https://evil.example/x.jpg")",          // not a site the browser may load
+             R"("https://a.mzstatic.com/x y.jpg")",      // a space
+             R"("https://a.mzstatic.com/x\ty.jpg")",     // a control character
+             R"("https://a.mzstatic.com/x\u007fy.jpg")", // DEL
+             R"("data:image/png;base64,iVBORw0KGgo=")",  // allowed in the browser, not as a link
+         }) {
+        INFO(bad);
+        CHECK(parse_page_event(with("artwork_url", bad))->track.artwork_url.empty());
+    }
 }

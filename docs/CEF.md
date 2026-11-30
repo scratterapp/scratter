@@ -326,9 +326,10 @@ The daemon reads these lines with `parse_page_event()`
 (`src/daemon/cef_host/page_events.hpp`). It refuses a line that isn't exactly
 right, whole: an `am:track` with a missing or repeated field, a catalog id
 that isn't a string of digits, or a duration over a day. Fields it doesn't
-know are skipped, so the page can send more later. A cover art link that
-isn't `https://` is dropped, and control characters in `am:error`'s text are
-replaced, since it goes to the log.
+know are skipped, so the page can send more later. A cover art link is kept
+only if it's `https://` to a site the browser may load (below), with no
+spaces or control characters in it, and control characters in `am:error`'s
+text are replaced, since it goes to the log.
 
 ### Which sites the browser may load
 
