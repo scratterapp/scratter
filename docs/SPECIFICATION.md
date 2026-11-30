@@ -565,6 +565,7 @@ scratter/
 │   │   │   ├── cef_helper_main.cpp    # <daemon>-cef-helper: CEF's subprocesses (NO_STACK_PROTECTOR main)
 │   │   │   ├── page_events.hpp/.cpp   # The player page's am: console lines, parsed (am_page_events; no CEF)
 │   │   │   ├── page_policy.hpp        # Which addresses the hidden browser may load: Apple, the films' hosts
+│   │   │   ├── page_log.hpp           # What the browser says, made safe for the log: no control characters, origins only
 │   │   │   ├── page_scripts.hpp       # The JavaScript calls the daemon runs in the pages: amConfigure, amLoad, amSeek
 │   │   │   ├── player_page.hpp        # Built-in page at https://player.invalid/player.html: MusicKit JS v3 (a stand-in for now)
 │   │   │   └── test_film_page.hpp     # Built-in page at https://player.invalid/: Widevine test film
@@ -651,6 +652,7 @@ scratter/
     ├── test_page_events.cpp           # The player page's am: lines: each event, every bad field, escapes, cut-off text
     ├── test_page_policy.cpp           # The browser's address list: Apple and the films' hosts in, look-alikes and other schemes out
     ├── fuzz_page_events.cpp           # libFuzzer target for the am: lines and the address list, with data/page_events.dict (linux-fuzz preset)
+    ├── test_page_log.cpp              # Page lines and refused addresses in the log: escapes replaced, only the origin
     ├── test_page_scripts.cpp          # The scripts run in the pages: only a JWT reaches amConfigure, ids as strings, seek seconds
     ├── test_token_reader.cpp          # The token read on its own thread: the answer, a failure, a second ask, the reader gone first
     ├── catalog_samples.hpp            # Reads data/catalog/, pads a body the way HttpResponse does, makes an n-track playlist

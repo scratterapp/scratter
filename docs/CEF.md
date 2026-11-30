@@ -306,6 +306,11 @@ reaches clients as a `TrackChangedEvent` or a `PlaybackStateEvent`.
 
 Volume isn't here: the daemon sets it in its own audio path, after the page.
 
+The daemon sends `amLoad()` and then the play state (`amPlay()` and the
+others) straight after it, without waiting. So while a song is still loading,
+`amPlay()` and `amPause()` only note what's wanted: playing the old queue then
+would replay the song before for a moment.
+
 ### What the page prints back
 
 Lines starting with `am:` are for the daemon, one event each, with the word
@@ -335,7 +340,8 @@ text are replaced, since it goes to the log.
 
 - **Starting.** The first song starts CEF on the player page; a film open by
   then makes the browser go from the film page to `player.invalid/player.html`
-  (`PageClient::go_to()`). Going back to a film goes back the same way. Both
+  (`PageClient::go_to()`) as soon as the switch is done, before the token is
+  read, so the film can't play on meanwhile and the page loads in parallel. Going back to a film goes back the same way. Both
   pages are on `player.invalid`, so Chromium can keep the renderer it has; the
   films themselves never navigate, because a new renderer is what windowless
   CEF on Windows failed to set up.
@@ -356,7 +362,11 @@ text are replaced, since it goes to the log.
     seeked yet.
   - `am:ended`, and any `am:error`, stop playback: clients see a
     `PlaybackStateEvent` with Stopped. There's no queue yet, so nothing plays
-    next.
+    next. Loading the next song plays it, though: a Stopped the song came to
+    by itself doesn't carry over the way one someone asked for does.
+  - Neither names its song, so the events waiting when a switch starts are
+    dropped, and the ones that arrive during it are ignored: an `am:ended`
+    from the old song mustn't stop the new one.
   - `am:ready` and `am:state` are only logged: what clients see is the
     daemon's own play state, which the page follows.
 
@@ -367,7 +377,10 @@ reach. So the browser loads only what `is_allowed_url()`
 (`src/daemon/cef_host/page_policy.hpp`) allows: `player.invalid`, anything
 under `apple.com` and `mzstatic.com`, and the three hosts the test films use.
 It's https only, on the usual port, plus `data:` and `blob:`, which never
-leave the browser.
+leave the browser. Popups (`window.open()`, `target="_blank"`) are refused
+outright. What the page logs goes through `loggable()`, and a refused address
+is logged as its origin only (`src/daemon/cef_host/page_log.hpp`), so neither
+a terminal escape nor a token in a query reaches the log.
 
 ## When the renderer dies
 
