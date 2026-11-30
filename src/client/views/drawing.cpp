@@ -1,8 +1,10 @@
 #include "client/views/drawing.hpp"
 
+#include "client/library.hpp"
 #include "common/app_name.hpp"
 
 #include <algorithm>
+#include <array>
 #include <string>
 
 namespace am::client {
@@ -116,6 +118,38 @@ void small_caps(const Fonts& fonts, const char* text, ImVec4 color) {
     ImGui::TextUnformatted(text);
     ImGui::PopStyleColor();
     ImGui::PopFont();
+}
+
+bool draw_fitted(ImDrawList& draw, ImVec2 pos, std::string_view text, float width, ImU32 color) {
+    const std::string shown = elide(text, width, [](std::string_view t) {
+        return ImGui::CalcTextSize(t.data(), t.data() + t.size()).x;
+    });
+    draw.AddText(ImGui::GetFont(), ImGui::GetFontSize(), pos, color, shown.data(),
+                 shown.data() + shown.size());
+    return shown.size() != text.size();
+}
+
+void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which) {
+    struct Colors {
+        ImVec4 light;
+        ImVec4 dark;
+    };
+    constexpr std::array kColors{
+        Colors{palette::kAccent, {0.12f, 0.05f, 0.04f, 1.0f}},
+        Colors{{0.85f, 0.62f, 0.32f, 1.0f}, {0.18f, 0.10f, 0.05f, 1.0f}},
+        Colors{{0.42f, 0.56f, 0.48f, 1.0f}, {0.06f, 0.10f, 0.08f, 1.0f}},
+        Colors{{0.28f, 0.42f, 0.56f, 1.0f}, {0.04f, 0.06f, 0.09f, 1.0f}},
+        Colors{{0.62f, 0.38f, 0.58f, 1.0f}, {0.09f, 0.05f, 0.09f, 1.0f}},
+    };
+    const Colors& c = kColors[which % kColors.size()];
+    const ImVec2 far{corner.x + side, corner.y + side};
+    draw.AddRectFilledMultiColor(corner, far, to_u32(c.light), to_u32(c.dark, 0.9f), to_u32(c.dark),
+                                 to_u32(c.light, 0.85f));
+    const ImVec2 center{corner.x + side * 0.68f, corner.y + side * 0.62f};
+    for (float r = side * 0.12f; r < side * 0.36f; r += std::max(2.0f, side * 0.025f)) {
+        draw.AddCircle(center, r, to_u32(palette::kText, 0.10f), 48, 1.0f);
+    }
+    draw.AddCircleFilled(center, side * 0.08f, to_u32(palette::kBackground, 0.8f), 32);
 }
 
 } // namespace am::client

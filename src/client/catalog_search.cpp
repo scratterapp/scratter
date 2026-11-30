@@ -1,0 +1,332 @@
+#include "client/catalog_search.hpp"
+
+#include "credential_vault.hpp"
+#include "net/developer_token.hpp"
+#include "net/http_client.hpp"
+
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdio>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <utility>
+
+namespace am::client {
+
+namespace {
+
+// Room for what a search copies out of Apple's answer: 25 songs, albums and
+// playlists come to about 40 KB of strings and structs.
+constexpr std::size_t kPageArenaBytes = std::size_t{512} * 1024;
+
+constexpr std::string_view kImportHint = "amapi token import <file> (docs/SETUP.md)";
+
+// "2027-05-28", in UTC.
+std::string date_of(std::chrono::sys_seconds time) {
+    const std::chrono::year_month_day day{std::chrono::floor<std::chrono::days>(time)};
+    char text[16] = {};
+    std::snprintf(text, sizeof text, "%04d-%02u-%02u", static_cast<int>(day.year()),
+                  static_cast<unsigned>(day.month()), static_cast<unsigned>(day.day()));
+    return text;
+}
+
+std::string_view trimmed(std::string_view text) {
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos) {
+        return {};
+    }
+    return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+}
+
+// What a finished request comes to: a page, or the status and line to show.
+struct Failure {
+    SearchStatus status = SearchStatus::Failed;
+    std::string message;
+};
+
+} // namespace
+
+std::expected<std::string, std::string> developer_token_from_keyring() {
+    auto vault = pal::CredentialVault::open();
+    if (!vault) {
+        return std::unexpected("Can't open the keyring: " + vault.error().message());
+    }
+    const auto saved = vault->load(pal::kDeveloperTokenSecret);
+    if (!saved) {
+        return std::unexpected("Can't read the keyring: " + saved.error().message());
+    }
+    if (!*saved) {
+        return std::unexpected("No developer token saved. Save one with " +
+                               std::string{kImportHint});
+    }
+    auto token = net::read_developer_token(**saved);
+    if (!token) {
+        return std::unexpected("The saved developer token is broken (" +
+                               std::string{net::to_string(token.error())} +
+                               "). Save it again with " + std::string{kImportHint});
+    }
+    const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+    if (net::freshness(token->expires_at, now) == net::Freshness::Expired) {
+        return std::unexpected("The developer token expired on " + date_of(token->expires_at) +
+                               ". Sign a new one and save it with " + std::string{kImportHint});
+    }
+    return std::move(token->text);
+}
+
+std::string search_status_line(const SearchState& state) {
+    const std::string quoted = "\xE2\x80\x9C" + state.term + "\xE2\x80\x9D"; // “term”
+    switch (state.status) {
+    case SearchStatus::Idle:
+        return {};
+    case SearchStatus::Searching:
+        return "Searching for " + quoted + "\xE2\x80\xA6"; // …
+    case SearchStatus::Done:
+        if (state.page && state.page->results.songs.empty() && state.page->results.albums.empty()) {
+            return "Nothing found for " + quoted;
+        }
+        return {};
+    case SearchStatus::NoToken:
+    case SearchStatus::Failed:
+        return state.message;
+    }
+    return {};
+}
+
+struct CatalogSearch::Impl {
+    Impl(CatalogSearchOptions o, TokenSource t, WakeCallback w)
+        : options(std::move(o)), token_source(std::move(t)), on_change(std::move(w)) {}
+
+    const CatalogSearchOptions options;
+    TokenSource token_source; // called on the search thread only
+    const WakeCallback on_change;
+
+    // Guards everything below it, apart from what's marked otherwise.
+    mutable std::mutex mutex;
+    std::condition_variable work_changed;
+    SearchState state;
+    std::optional<std::string> pending; // words waiting for the search thread
+    bool stopping = false;
+    std::string token; // empty until read, and after a 401
+    // The request out now, and the search and words it was sent for. Its
+    // answer is shown only while that search is still the newest one.
+    net::RequestId current_request = 0; // 0 for none
+    std::uint64_t current_search = 0;
+    std::string current_term;
+
+    // Made on the search thread before the first request; then the parser is
+    // used only on the HTTP thread, in its callback.
+    std::optional<net::CatalogParser> parser;
+    std::unique_ptr<net::HttpClient> http;
+    std::thread thread;
+
+    void wake() const {
+        if (on_change) {
+            on_change();
+        }
+    }
+
+    // Ends search number `search` with `failure`, unless a newer one started.
+    void fail(std::uint64_t search, Failure failure) {
+        {
+            const std::scoped_lock lock(mutex);
+            if (search != state.searches) {
+                return;
+            }
+            state.status = failure.status;
+            state.message = std::move(failure.message);
+            state.page.reset();
+        }
+        wake();
+    }
+
+    // The search thread: takes the newest words, makes sure there's a token
+    // and an HTTP client, and sends the request.
+    void run() {
+        std::unique_lock lock(mutex);
+        for (;;) {
+            work_changed.wait(lock, [&] { return stopping || pending.has_value(); });
+            if (stopping) {
+                return;
+            }
+            const std::string term = std::move(*pending);
+            pending.reset();
+            const std::uint64_t search = state.searches;
+
+            if (token.empty()) {
+                lock.unlock();
+                auto read = token_source();
+                lock.lock();
+                if (!read) {
+                    lock.unlock();
+                    fail(search, {SearchStatus::NoToken, std::move(read.error())});
+                    lock.lock();
+                    continue;
+                }
+                token = std::move(*read);
+            }
+            if (!http) {
+                lock.unlock();
+                const std::optional<Failure> started = start_http();
+                lock.lock();
+                if (started) {
+                    lock.unlock();
+                    fail(search, *started);
+                    lock.lock();
+                    continue;
+                }
+            }
+            if (search != state.searches) {
+                continue; // a newer search came while the keyring was read
+            }
+            if (current_request != 0) {
+                http->cancel(current_request);
+            }
+            // Under the lock, so the answer can't be looked at before
+            // current_request says it's the one wanted. get() never calls
+            // back from inside itself.
+            current_request = http->get(net::catalog_search_request(token, options.storefront, term,
+                                                                    options.limit, options.origin));
+            current_search = search;
+            current_term = term;
+        }
+    }
+
+    // Nothing when it worked.
+    std::optional<Failure> start_http() {
+        auto made = net::CatalogParser::create();
+        if (!made) {
+            return Failure{.message = "Out of memory for the search"};
+        }
+        parser.emplace(std::move(*made));
+        auto client = net::HttpClient::create(
+            [this](const net::HttpResponse& response) { on_response(response); });
+        if (!client) {
+            return Failure{.message = "Can't start HTTP: " + client.error().message()};
+        }
+        const std::scoped_lock lock(mutex);
+        http = std::move(*client);
+        return std::nullopt;
+    }
+
+    [[nodiscard]] bool is_current(net::RequestId id) const {
+        const std::scoped_lock lock(mutex);
+        return id == current_request;
+    }
+
+    // On the HTTP thread.
+    void on_response(const net::HttpResponse& response) {
+        if (!is_current(response.id)) {
+            return; // an older search's, cancelled or overtaken
+        }
+        std::expected<std::shared_ptr<SearchPage>, Failure> outcome = read(response);
+        {
+            const std::scoped_lock lock(mutex);
+            if (response.id != current_request) {
+                return;
+            }
+            current_request = 0;
+            if (current_search != state.searches) {
+                return; // a newer search is on its way to the HTTP client
+            }
+            if (outcome) {
+                state.status = SearchStatus::Done;
+                state.message.clear();
+                (*outcome)->term = current_term;
+                state.page = std::move(*outcome);
+            } else {
+                if (response.status == 401) {
+                    token.clear(); // read the keyring again next time
+                }
+                state.status = outcome.error().status;
+                state.message = std::move(outcome.error().message);
+                state.page.reset();
+            }
+        }
+        wake();
+    }
+
+    std::expected<std::shared_ptr<SearchPage>, Failure> read(const net::HttpResponse& response) {
+        if (response.error != net::HttpError::None) {
+            return std::unexpected(Failure{.message = "No answer from Apple (" +
+                                                      std::string{to_string(response.error)} +
+                                                      ")"});
+        }
+        if (response.status == 401) {
+            return std::unexpected(
+                Failure{SearchStatus::NoToken,
+                        "Apple refused the developer token (401): it's expired, revoked, or "
+                        "wasn't signed by a MusicKit key. Save a new one with " +
+                            std::string{kImportHint}});
+        }
+        if (response.status == 429) {
+            return std::unexpected(
+                Failure{.message = "Apple says too many searches (429). Wait a moment and "
+                                   "try again"});
+        }
+        if (response.status != 200) {
+            return std::unexpected(
+                Failure{.message = "Apple answered HTTP " + std::to_string(response.status)});
+        }
+        auto arena = common::LinearArena::create(kPageArenaBytes);
+        if (!arena) {
+            return std::unexpected(Failure{.message = "Out of memory for the results"});
+        }
+        auto page = std::make_shared<SearchPage>(
+            SearchPage{.term = {}, .results = {}, .arena = std::move(*arena)});
+        // `parser` is only ever used here, on the HTTP thread.
+        const auto results = parser->parse_search(response.body, page->arena);
+        if (!results) {
+            return std::unexpected(Failure{.message = "Can't read Apple's answer (" +
+                                                      std::string{to_string(results.error())} +
+                                                      ")"});
+        }
+        page->results = *results;
+        return page;
+    }
+};
+
+CatalogSearch::CatalogSearch(CatalogSearchOptions options, TokenSource token,
+                             WakeCallback on_change)
+    : impl_(std::make_unique<Impl>(std::move(options), std::move(token), std::move(on_change))) {}
+
+CatalogSearch::~CatalogSearch() {
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        impl_->stopping = true;
+    }
+    impl_->work_changed.notify_all();
+    if (impl_->thread.joinable()) {
+        impl_->thread.join();
+    }
+    // Stops the HTTP thread before the parser and the state it writes go.
+    impl_->http.reset();
+}
+
+void CatalogSearch::search(std::string_view term) {
+    const std::string_view words = trimmed(term);
+    if (words.empty()) {
+        return;
+    }
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        ++impl_->state.searches;
+        impl_->state.term = words;
+        impl_->state.status = SearchStatus::Searching;
+        impl_->state.message.clear();
+        impl_->pending = std::string{words};
+        if (!impl_->thread.joinable()) {
+            Impl* raw = impl_.get();
+            impl_->thread = std::thread([raw] { raw->run(); });
+        }
+    }
+    impl_->work_changed.notify_one();
+}
+
+SearchState CatalogSearch::state() const {
+    const std::scoped_lock lock(impl_->mutex);
+    return impl_->state;
+}
+
+} // namespace am::client

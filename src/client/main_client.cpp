@@ -1,7 +1,8 @@
 // am-ui: the app window. It connects to the daemon in the background
 // (daemon_link.hpp) and shows what's playing, with play/pause, stop and volume
 // (views/now_playing.cpp), the playlists (views/library_view.cpp, sample data
-// for now), or a waiting screen while the daemon isn't there.
+// for now) and a search of the Apple Music catalog (views/search_view.cpp), or
+// a waiting screen while the daemon isn't there.
 // Closing it only disconnects: the music keeps playing in the daemon. SDL3
 // makes the window and reads input, Dear ImGui decides what goes in it, and
 // SDL_Renderer draws it with whatever the machine has (OpenGL or Vulkan on
@@ -18,6 +19,7 @@
 //                      the renderer took (see StartupClock).
 //                      tools/relaunch/relaunch.py reads it.
 
+#include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
 #include "client/frame_pacer.hpp"
 #include "client/sample_library.hpp"
@@ -26,6 +28,7 @@
 #include "client/views/library_view.hpp"
 #include "client/views/now_playing.hpp"
 #include "client/views/screen.hpp"
+#include "client/views/search_view.hpp"
 #include "client/views/spectrum.hpp"
 #include "client/views/waiting_view.hpp"
 #include "common/app_name.hpp"
@@ -312,6 +315,9 @@ int main(int argc, char** argv) {
     // started from. Where settings live is decided later.
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    // A blinking caret in the search box would need a frame every half
+    // second; a steady one needs none while nothing happens.
+    io.ConfigInputTextCursorBlink = false;
     am::client::apply_style(scale);
     const am::client::Fonts fonts = am::client::load_fonts();
     imgui.platform_backend_started =
@@ -330,16 +336,17 @@ int main(int argc, char** argv) {
     // SDL_PushEvent is safe from any thread. The link is declared after `sdl`,
     // so it stops before SDL_Quit runs.
     const Uint32 wake_event = SDL_RegisterEvents(1);
-    am::client::DaemonLinkOptions link_options;
-    link_options.name = options->daemon_name;
-    const auto link_started = std::chrono::steady_clock::now(); // for --print-startup-time
-    auto link = am::client::DaemonLink::start(std::move(link_options), [wake_event] {
+    const auto wake = [wake_event] {
         if (wake_event != 0) {
             SDL_Event event{};
             event.type = wake_event;
             SDL_PushEvent(&event);
         }
-    });
+    };
+    am::client::DaemonLinkOptions link_options;
+    link_options.name = options->daemon_name;
+    const auto link_started = std::chrono::steady_clock::now(); // for --print-startup-time
+    auto link = am::client::DaemonLink::start(std::move(link_options), wake);
     if (!link) {
         std::fprintf(stderr, "am-ui: can't start the daemon connection: %s\n",
                      link.error().message().c_str());
@@ -347,7 +354,12 @@ int main(int argc, char** argv) {
     }
     am::client::TelemetryReader telemetry{options->daemon_name};
     am::client::NowPlayingView now_playing{renderer_name};
-    am::client::LibraryView library{am::client::sample::kPlaylists};
+    // The catalog search wakes the window the same way when its results come
+    // in. It starts nothing (no keyring, no curl, no thread) until the first
+    // search, so it costs the window's start-up nothing.
+    am::client::CatalogSearch catalog_search{{}, &am::client::developer_token_from_keyring, wake};
+    am::client::SearchView search_view{catalog_search};
+    am::client::LibraryView library{am::client::sample::kPlaylists, &search_view};
     am::client::Screen screen = am::client::Screen::NowPlaying;
 
     // The daemon's raise_count when the window last came to the front.

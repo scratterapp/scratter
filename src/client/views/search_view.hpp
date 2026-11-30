@@ -1,0 +1,67 @@
+#pragma once
+
+// The search pane (issue #128): a search box, then the songs and albums the
+// Apple Music catalog has for it. The library view draws it in its middle
+// pane while "Search" is open in the side bar.
+//
+// The search itself runs off the window's thread (client/catalog_search.hpp);
+// this only hands it the words and draws the newest state. Clicking a song
+// sends LoadTrack with TrackSource::Catalog and the song's catalog id, the
+// request `amctl load song ID` makes, and the daemon's answer shows under the
+// search box. Until the player page is in (#4) that answer is a no.
+
+#include "client/catalog_search.hpp"
+#include "client/daemon_link.hpp"
+#include "client/theme.hpp"
+#include "client/ui_state.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace am::client {
+
+// What the window says about the daemon's answer to a song it was asked to
+// play. Nothing yet (nullopt) is "Asking the daemon…".
+[[nodiscard]] std::string_view song_answer_line(std::optional<CommandOutcome> outcome);
+
+class SearchView {
+  public:
+    // `search` must outlive the view.
+    explicit SearchView(CatalogSearch& search) : search_(search) {}
+
+    // Draws into the current ImGui window, from the cursor down. Call between
+    // ImGui::NewFrame() and ImGui::Render().
+    void draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link);
+
+    // Puts the keyboard in the search box at the next draw(): the library
+    // view calls it when Search is opened.
+    void focus_box() { focus_box_ = true; }
+
+    // The catalog id of the song clicked last, for the tests.
+    [[nodiscard]] std::optional<std::uint64_t> asked_for() const { return asked_song_; }
+
+  private:
+    // `searches` is the search number the page belongs to (SearchState::searches).
+    void draw_songs(const SearchPage& page, std::uint64_t searches, DaemonLink& link);
+    void draw_albums(const SearchPage& page);
+
+    CatalogSearch& search_;
+    std::array<char, 256> box_{}; // the search box's words, as ImGui wants them
+    bool focus_box_ = false;
+
+    // The song clicked last: its row in the page of search number
+    // `asked_search_` (lit while that page is shown), its title and catalog
+    // id, and the daemon's answer.
+    std::uint64_t asked_search_ = 0;
+    std::optional<std::size_t> asked_row_;
+    std::string asked_title_;
+    std::optional<std::uint64_t> asked_song_;
+    RequestId asked_request_ = 0;
+    std::optional<CommandOutcome> asked_outcome_;
+};
+
+} // namespace am::client
