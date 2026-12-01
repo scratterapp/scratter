@@ -185,12 +185,16 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
             send_auth(client);
             return;
         }
-        // main() starts it and broadcasts the state when it's done. A SignIn
-        // with nothing to do (someone is signed in already) is answered with
-        // the state, as for a Query, so the asker still hears back.
+        // main() starts it and broadcasts the state when it's done. One with
+        // nothing to do is answered with the state, as for a Query, so the
+        // asker still hears back: a SignIn while someone is signed in
+        // already, or a SignOut while nobody is (one under way is still
+        // SignedIn until the keyring is done).
         const CommandStatus status = auth_.request(body->action);
         reply(client, header, status);
-        if (status == CommandStatus::Ok && body->action == common::AuthAction::SignIn) {
+        const bool nothing_to_do = body->action == common::AuthAction::SignIn ||
+                                   auth_.current().state == common::AuthState::SignedOut;
+        if (status == CommandStatus::Ok && nothing_to_do) {
             send_auth(client);
         }
         return;

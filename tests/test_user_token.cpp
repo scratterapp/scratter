@@ -128,12 +128,13 @@ TEST_CASE("signing out removes the token and says SignedOut", "[user-token]") {
     CHECK(user_token.state() == AuthState::SignedOut);
     CHECK(*removes == 1);
 
-    // Signing out again still asks the vault, and still finishes, so whoever
-    // asked hears back.
+    // Signing out again has nothing to do: Ok, but the vault isn't asked
+    // (a locked keyring would ask for its password for nothing), so there's
+    // no call to finish. The server tells the asker the state itself.
     CHECK(user_token.sign_out() == CommandStatus::Ok);
-    REQUIRE(wait_for_finish(*reactor, user_token));
+    CHECK_FALSE(wait_for_finish(*reactor, user_token));
     CHECK(user_token.state() == AuthState::SignedOut);
-    CHECK(*removes == 2);
+    CHECK(*removes == 1);
 }
 
 TEST_CASE("a sign-out the vault refuses leaves it signed in", "[user-token]") {

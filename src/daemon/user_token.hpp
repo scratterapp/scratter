@@ -160,9 +160,10 @@ class UserToken {
 
     // AuthEscalationReq / SignOut. Ok once the token is on its way out of the
     // vault; take_finished() says when it's done. Ok as well, with nothing to
-    // do, when nobody is signed in (the spec's table: Ack, then the state).
-    // Failed while the vault is still being read (Checking), or when there's
-    // no vault to sign out of (Unavailable).
+    // do and no vault call, when nobody is signed in (the spec's table: Ack,
+    // then the state, which stays SignedOut). Failed while the vault is still
+    // being read (Checking), or when there's no vault to sign out of
+    // (Unavailable).
     [[nodiscard]] common::CommandStatus sign_out() {
         if (job_ == Job::Remove) {
             return common::CommandStatus::Ok; // already going
@@ -170,6 +171,9 @@ class UserToken {
         if (job_ == Job::Read || state_ == common::AuthState::Checking ||
             state_ == common::AuthState::Unavailable) {
             return common::CommandStatus::Failed;
+        }
+        if (state_ == common::AuthState::SignedOut) {
+            return common::CommandStatus::Ok; // nothing saved: the keyring isn't asked
         }
         run(Job::Remove);
         return common::CommandStatus::Ok;
