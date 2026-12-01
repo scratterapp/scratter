@@ -345,7 +345,8 @@ int run_daemon(int argc, char** argv) {
     am::daemon::PageTrack song;
     // Set when a song stopped by itself (it ended, or couldn't play) rather
     // than because someone asked. Loading the next song then plays it instead
-    // of carrying over that Stopped. Any command clears it (publish()).
+    // of carrying over that Stopped. Playing clears it (publish()), as does
+    // loading something else.
     bool song_stopped_itself = false;
     // How long a source is. The films loop, and so does a tone with a
     // length. A song's length is 0, "not known", until the page says, and a
@@ -485,13 +486,22 @@ int run_daemon(int argc, char** argv) {
     // keyring again if the token was the trouble. Play alone would only tell
     // the page to play a song it no longer has, and clients would see
     // Playing with nothing to hear.
+    //
+    // The flag only goes once the player plays: a volume change, a pause or
+    // a seek while stopped mustn't make the next Play forget the song is gone. The
+    // song starts again from 0, so the position does too, wherever a seek
+    // since the stop left it, and whatever the ring still held is dropped.
     auto publish = [&] {
         const bool replay = song_stopped_itself && cef && source == TrackSource::Catalog &&
                             !switching && audio->state() == PlaybackState::Playing;
-        song_stopped_itself = false;
+        if (audio->state() == PlaybackState::Playing) {
+            song_stopped_itself = false;
+        }
         if (replay) {
             std::fprintf(stderr, "playing Apple Music song %llu again\n",
                          static_cast<unsigned long long>(song_id));
+            audio->discard();
+            audio->set_position_frames(0);
             request_song();
         }
         sync_outputs();
@@ -621,9 +631,9 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         audio->set_state(PlaybackState::Stopped);
+        song_stopped_itself = true;
         publish();
         server->broadcast_state();
-        song_stopped_itself = true; // after publish(), which clears it
     };
 
     // The tick calls this once the old source has faded out and render() has

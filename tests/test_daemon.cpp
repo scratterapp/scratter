@@ -894,6 +894,16 @@ TEST_CASE("a song goes to the player page, and stops when the page can't play it
     CHECK(telemetry_shows(page, PlaybackState::Stopped, 10s));
     CHECK(keyring.secret_reads() == 1);
 
+    // A volume change or a pause in between doesn't make Play forget the
+    // song is gone: it still asks the page again, and doesn't sit in
+    // Playing over silence.
+    CHECK(run_amctl({"--name", name, "volume", "40"}) == 0);
+    CHECK(run_amctl({"--name", name, "pause"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Paused);
+    CHECK(run_amctl({"--name", name, "play"}) == 0);
+    CHECK(telemetry_shows(page, PlaybackState::Stopped, 10s));
+    CHECK(keyring.secret_reads() == 1);
+
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
