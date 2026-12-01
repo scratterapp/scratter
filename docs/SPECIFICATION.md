@@ -561,6 +561,8 @@ scratter/
 │   │   │   ├── cef_host.cpp           # CefApp, CefClient, CefAudioHandler -> AudioPath::write_planar
 │   │   │   ├── cef_host_off.cpp       # Stand-in when CEF is off: start() says how to turn it on
 │   │   │   ├── cef_helper_main.cpp    # <daemon>-cef-helper: CEF's subprocesses (NO_STACK_PROTECTOR main)
+│   │   │   ├── page_events.hpp/.cpp   # The player page's am: console lines, parsed (am_page_events; no CEF)
+│   │   │   ├── page_policy.hpp        # Which addresses the hidden browser may load: Apple for the player page, the films' hosts for the films
 │   │   │   └── test_film_page.hpp     # Built-in page at https://player.invalid/: Widevine test film
 │   │   └── audio_engine/              # PI clock-drift controller, SIMD resampler, FFT tap
 │   │       ├── audio_path.hpp         # Ring buffer (tone or CEF writes it) -> drift -> resampler -> volume; the sink's render callback, and the spectrum's tap
@@ -642,6 +644,9 @@ scratter/
     ├── test_developer_token.cpp       # Reading a developer token: a good one, a .p8 key, every malformed shape, missing claims, expiry
     ├── test_amapi.cpp                 # amapi as a process: exit codes, a token passed as a file name, a .p8, junk, an expired token
     ├── test_music_api.cpp             # The search request: URL, escaping of the search words, the token header
+    ├── test_page_events.cpp           # The player page's am: lines: each event, every bad field, escapes, cut-off text
+    ├── test_page_policy.cpp           # The browser's address lists: each page's sites in, the other page's, look-alikes and other schemes out; cover links
+    ├── fuzz_page_events.cpp           # libFuzzer target for the am: lines and the address list, with data/page_events.dict (linux-fuzz preset)
     ├── catalog_samples.hpp            # Reads data/catalog/, pads a body the way HttpResponse does, makes an n-track playlist
     ├── data/catalog/                  # Hand-written Apple Music API responses (album, playlist, songs, search, 404); see its README
     ├── test_realtime.cpp              # lock_memory / unlock_memory
