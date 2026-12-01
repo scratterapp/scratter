@@ -70,12 +70,15 @@ enum class Opcode : std::uint8_t {
     SeekReq = 0x14,
     SetVolumeReq = 0x15,
     SetAudioModeReq = 0x16,
+    NextTrackReq = 0x17,     // the next item in the play queue
+    PreviousTrackReq = 0x18, // the item before, or the start of this one
 
     // Queue mutation (0x20 - 0x2F)
     QueueReplaceReq = 0x20,
     QueueAppendReq = 0x21,
     QueueRemoveReq = 0x22,
     QueueShuffleReq = 0x23,
+    QueueGetReq = 0x24, // send me the whole queue (a QueueListEvent)
 
     // Asynchronous daemon events (0x80 - 0xFF)
     CommandAck = 0x80,
@@ -84,6 +87,8 @@ enum class Opcode : std::uint8_t {
     EmeErrorEvent = 0x83,
     PlaybackStateEvent = 0x84,
     RaiseWindowEvent = 0x85,
+    QueueChangedEvent = 0x86, // the queue changed: its length and revision, not the items
+    QueueListEvent = 0x87,    // the whole queue, to the client that sent QueueGetReq
 };
 
 // An Opcode can hold any byte, including ones that aren't listed above (a byte
@@ -103,16 +108,21 @@ enum class Opcode : std::uint8_t {
     case Opcode::SeekReq:
     case Opcode::SetVolumeReq:
     case Opcode::SetAudioModeReq:
+    case Opcode::NextTrackReq:
+    case Opcode::PreviousTrackReq:
     case Opcode::QueueReplaceReq:
     case Opcode::QueueAppendReq:
     case Opcode::QueueRemoveReq:
     case Opcode::QueueShuffleReq:
+    case Opcode::QueueGetReq:
     case Opcode::CommandAck:
     case Opcode::CommandNak:
     case Opcode::TrackChangedEvent:
     case Opcode::EmeErrorEvent:
     case Opcode::PlaybackStateEvent:
     case Opcode::RaiseWindowEvent:
+    case Opcode::QueueChangedEvent:
+    case Opcode::QueueListEvent:
         return true;
     }
     return false;

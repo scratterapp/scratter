@@ -19,6 +19,8 @@
 #include <thread>
 
 #include <spawn.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h> // environ
 
@@ -110,11 +112,17 @@ class PrivateBus {
             pid_ = -1;
             return;
         }
-        // It's ready once its socket shows up.
-        for (int i = 0; i < 500 && !fs::exists(socket); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        // It's ready once it accepts a connection. The socket file shows up
+        // a moment before that (bind() makes it, listen() opens it), and a
+        // test that connects in between is refused.
+        bool ready = false;
+        for (int i = 0; i < 500 && !ready; ++i) {
+            ready = accepts_connections(socket);
+            if (!ready) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
         }
-        if (!fs::exists(socket)) {
+        if (!ready) {
             stop_daemon();
             return;
         }
@@ -136,6 +144,24 @@ class PrivateBus {
     }
 
   private:
+    [[nodiscard]] static bool accepts_connections(const fs::path& socket) {
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        const std::string path = socket.string();
+        if (path.size() >= sizeof(address.sun_path)) {
+            return false;
+        }
+        path.copy(address.sun_path, path.size());
+        const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) {
+            return false;
+        }
+        const bool connected =
+            ::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+        ::close(fd);
+        return connected;
+    }
+
     void stop_daemon() {
         if (pid_ > 0) {
             kill(pid_, SIGTERM);

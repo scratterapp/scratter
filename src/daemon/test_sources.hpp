@@ -76,6 +76,7 @@ track_changed(common::TrackSource source, std::chrono::microseconds length) noex
         .duration_micros = static_cast<std::uint64_t>(length.count()),
         .source = source,
         .reserved = {},
+        .queue_index = 0,
         .title = common::make_text_field<common::kTrackTitleBytes>(info.title),
         .artist = common::make_text_field<common::kTrackArtistBytes>(info.artist),
         .album = common::make_text_field<common::kTrackAlbumBytes>(info.album),

@@ -57,12 +57,18 @@ that moves a number.
 Phase 1, Linux phase 2 and the daemon skeleton are done. `scratterd` (built as
 `<AM_APP_NAME>d`, see `src/daemon/main_daemon.cpp`) runs: it plays a 440 Hz tone
 through ring buffer, drift controller and PipeWire, answers Hello, Ping, Play, Pause,
-Stop, SetVolume, LoadTrack and Seek over the IPC socket, publishes telemetry in shared memory, and
+Stop, SetVolume, LoadTrack, Seek and AuthEscalation over the IPC socket, publishes telemetry in shared memory, and
 quits cleanly on Ctrl-C or SIGTERM. `amctl` (`tools/amctl/`) is a command-line
 remote for it: `amctl pause`, `amctl volume 30`, `amctl load clear-film`, `amctl seek 1:23`, `amctl watch`,
 `amctl status --json`.
 It can send every request the daemon handles, and `tests/test_daemon.cpp` fails if
 the daemon learns one amctl lacks (`coverage()` in `tools/amctl/amctl_args.hpp`).
+At startup the daemon reads the Apple ID sign-in (the Music-User-Token, #127) from the
+keyring (`src/daemon/user_token.hpp`) and tells clients where it stands (AuthStatusEvent);
+`amctl auth` and the window's sign-in chip show it and can sign out; a sign-out the
+keyring refuses comes back as a problem (`AuthProblem`), and `amctl auth sign-out`
+exits 1. Signing in itself
+waits on Apple's sign-in page and the real player page (#4).
 On Linux the daemon also shows up in the desktop's media widget over MPRIS, so the
 media keys and `playerctl play-pause` pause it too, and clicking the player there
 brings the window forward or starts it (#41). `cmake --install` puts in a launcher
@@ -85,7 +91,12 @@ socket, shared memory, PipeWire sink, ALSA sink (the fallback when PipeWire is m
 pipe, file mapping, WASAPI sink (shared, and exclusive with `scratterd --exclusive`), DPAPI vault, SMTC media controls, console Ctrl-C) plus the Windows CEF host
 (a CEF built with `third_party/cef-patches/widevine-cdm-dir.patch`, issue #8), and the
 drift controller and resampler in `src/daemon/audio_engine/`.
-Still stubs: Apple Music itself (#4) and most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
+Apple Music (#4) is half there: the daemon side is in. `amctl load song ID` makes
+the daemon read the developer token from the keyring, take the browser to the player page
+(`src/daemon/cef_host/player_page.hpp`) and act on the `am:` lines it prints back
+(`page_events.hpp`), with the browser kept to Apple's sites (`page_policy.hpp`); see
+`docs/CEF.md`. The player page itself is still a stand-in that answers every song with
+`am:error`. Still stubs: that page and most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
 `SDL_Renderer`, so no platform code; issue #35), and its connection to the daemon is
 real: `am_client_core` (`src/client/daemon_link.hpp`, `ui_state.hpp`) connects on its own
 thread, sends commands, follows the state, reconnects, and reads the telemetry page. The

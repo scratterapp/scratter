@@ -64,7 +64,9 @@
 // path, waits for quiet() so the old audio has faded out and been thrown
 // away, then moves the position with set_position_frames() and plays on.
 // A source with a length (set_length_frames()) loops, like the test films
-// do, so the position counts from 0 again each time round.
+// do, so the position counts from 0 again each time round. A song doesn't:
+// with AtTheEnd::Hold its position stops at the length, and the page says
+// when it's over (am:ended).
 //
 // render() also copies what it plays, mixed to mono, into a second small
 // ring, the tap, for the spectrum (spectrum.hpp, #40). The reactor thread
@@ -91,6 +93,12 @@
 namespace am::audio {
 
 using common::PlaybackState;
+
+// What a source's position does at its end (AudioPath::set_length_frames()).
+enum class AtTheEnd : std::uint8_t {
+    Loop, // back to 0, like the test films
+    Hold, // stays at the end, like a song
+};
 
 class AudioPath {
   public:
@@ -250,9 +258,11 @@ class AudioPath {
     }
 
     // How long the source is, so position_frames() goes round to 0 at the
-    // end, the way the looping test films do. 0 (the default) means it has
-    // no end: the tone.
-    void set_length_frames(std::uint64_t frames) noexcept {
+    // end, the way the looping test films do, or with AtTheEnd::Hold stays
+    // at the end, the way a song does. 0 (the default) means it has no end:
+    // the tone.
+    void set_length_frames(std::uint64_t frames, AtTheEnd at_the_end = AtTheEnd::Loop) noexcept {
+        holds_at_end_.store(at_the_end == AtTheEnd::Hold, std::memory_order_relaxed);
         length_frames_.store(frames, std::memory_order_relaxed);
     }
 
@@ -303,11 +313,16 @@ class AudioPath {
     [[nodiscard]] std::size_t fade_frames() const noexcept { return fade_frames_; }
 
     // Where playback is, in frames: played since the last Stop or seek (Pause
-    // keeps the place), going round to 0 at the end of a source with a length.
+    // keeps the place), going round to 0 at the end of a source with a length
+    // (or staying at the end, with AtTheEnd::Hold).
     [[nodiscard]] std::uint64_t position_frames() const noexcept {
         const std::uint64_t played = position_frames_.load(std::memory_order_relaxed);
         const std::uint64_t length = length_frames_.load(std::memory_order_relaxed);
-        return length > 0 ? played % length : played;
+        if (length == 0) {
+            return played;
+        }
+        return holds_at_end_.load(std::memory_order_relaxed) ? std::min(played, length)
+                                                             : played % length;
     }
     [[nodiscard]] std::uint64_t length_frames() const noexcept {
         return length_frames_.load(std::memory_order_relaxed);
@@ -465,6 +480,7 @@ class AudioPath {
     std::atomic<std::uint8_t> volume_percent_{100};
     std::atomic<std::uint64_t> state_changes_{1}; // set_state() calls that changed it
     std::atomic<std::uint64_t> length_frames_{0}; // 0: no end
+    std::atomic<bool> holds_at_end_{false};       // AtTheEnd::Hold rather than Loop
 
     // Written by the audio thread, read by the reactor thread: the value of
     // state_changes_ when render() last went quiet (0: not yet). See quiet().

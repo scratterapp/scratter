@@ -285,12 +285,15 @@ enum class Opcode : uint8_t {
     SeekReq           = 0x14,
     SetVolumeReq      = 0x15,
     SetAudioModeReq   = 0x16,
+    NextTrackReq      = 0x17,
+    PreviousTrackReq  = 0x18,
 
     // Queue Mutation (0x20 - 0x2F)
     QueueReplaceReq   = 0x20,
     QueueAppendReq    = 0x21,
     QueueRemoveReq    = 0x22,
     QueueShuffleReq   = 0x23,
+    QueueGetReq       = 0x24,
 
     // Asynchronous Daemon Events (0x80 - 0xFF)
     CommandAck        = 0x80,
@@ -298,7 +301,9 @@ enum class Opcode : uint8_t {
     TrackChangedEvent = 0x82,
     EmeErrorEvent     = 0x83,
     PlaybackStateEvent = 0x84,
-    RaiseWindowEvent  = 0x85
+    RaiseWindowEvent  = 0x85,
+    QueueChangedEvent = 0x86,
+    QueueListEvent    = 0x87
 };
 
 struct alignas(8) FrameHeader {
@@ -322,22 +327,27 @@ static_assert(std::has_unique_object_representations_v<FrameHeader>, "Implicit p
 
 In the repo this lives in `src/common/ipc_protocol.hpp` under `am::common`, next to `encode_header()` and `validate_frame()`.
 
-**Message bodies.** The payload after the header is a fixed-size, trivially copyable struct per opcode, sent as its raw little-endian bytes with no padding (checked by `static_assert`s). They live in `src/common/ipc_messages.hpp`, with `encode_message()` (header plus body in one buffer, `payload_bytes` filled in) and `decode_body<T>()`, which refuses a payload whose length isn't exactly `sizeof(T)` and any enum or range field this build doesn't accept. Bodies defined so far:
+**Message bodies.** The payload after the header is a fixed-size, trivially copyable struct per opcode (the queue lists below are the one exception), sent as its raw little-endian bytes with no padding (checked by `static_assert`s). They live in `src/common/ipc_messages.hpp`, with `encode_message()` (header plus body in one buffer, `payload_bytes` filled in) and `decode_body<T>()`, which refuses a payload whose length isn't exactly `sizeof(T)` and any enum or range field this build doesn't accept. Bodies defined so far:
 
 | Opcode | Body | Bytes | Fields |
 | --- | --- | --- | --- |
 | `HelloReq`, `HelloAck` | `HelloBody` | 32 | `name`: sender's name, UTF-8, zero-padded (not necessarily zero-terminated). No version field: the header's `version` already rejects a mismatched peer. |
 | `Ping`, `Pong` | none | 0 | Header-only. The daemon answers each `Ping` with a `Pong` whose header `seq_id` is the `Ping`'s, so the client can match them. |
 | `PlayReq`, `PauseReq`, `StopReq` | none | 0 | Header-only frames. Any payload is refused. |
+| `NextTrackReq`, `PreviousTrackReq`, `QueueGetReq` | none | 0 | Header-only. `QueueGetReq` asks for the whole queue: `CommandAck`, then a `QueueListEvent` to the asker only. Next and Previous move through the play queue (below). Next on the last item is `CommandNak` / `Failed`, with nothing changed. Previous restarts the current item if it's more than 3 s in, and goes to the item before otherwise; on the first item it restarts it. |
 | `SetVolumeReq` | `SetVolumeBody` | 1 | `volume_percent`: 0 to 100 |
 | `SeekReq` | `SeekBody` | 8 | `position_micros` (u64): where to jump to, from the start of the track, at most 2^63 - 1. Always absolute; the sender works out a relative jump from the last position it heard. The daemon clamps a position past the end to the end, and answers a seek on the tone (no length) with `CommandNak` / `NotSupported`. |
 | `CommandAck`, `CommandNak` | `CommandResultBody` | 16 | `request_seq_id` (u64, the request's `seq_id`), `request_opcode` (u8), `status` (u8: 0 Ok, 1 BadRequest, 2 NotSupported, 3 Failed; Ack carries Ok, Nak the others), 6 reserved zero bytes |
 | `PlaybackStateEvent` | `PlaybackStateBody` | 16 | `position_micros` (u64), `state` (u8, the telemetry page's `PlaybackState`), `volume_percent` (u8), 6 reserved zero bytes |
-| `LoadTrackReq` | `LoadTrackBody` | 16 | `catalog_id` (u64: the Apple Music catalog id, at least 1, for Catalog; 0 for the test sources), `source` (u8: 0 Tone, 1 ClearFilm, 2 WidevineFilm, 3 Catalog), 7 reserved zero bytes. A body with a catalog id on the wrong source is `BadRequest`. A daemon built without CEF answers the films and songs with `CommandNak` / `NotSupported`; until the player page is in (#4), every daemon answers songs that way. The player page's side is in `docs/CEF.md`. |
-| `TrackChangedEvent` | `TrackChangedBody` | 1304 | `catalog_id` (u64, as in `LoadTrackBody`), `duration_micros` (u64, 0 for the tone or when not known yet), `source` (u8), 7 reserved zero bytes, then four zero-padded UTF-8 fields: `title` (256 bytes), `artist` (256), `album` (256), each cut at a character boundary, and `artwork_url` (512, an https:// link, left empty rather than cut if it doesn't fit). Any of them can be empty. The same fields the daemon gives the desktop's media controls. Sent after each switch and right after `HelloAck`. |
+| `LoadTrackReq` | `LoadTrackBody` | 16 | `catalog_id` (u64: the Apple Music catalog id, at least 1, for Catalog; 0 for the test sources), `source` (u8: 0 Tone, 1 ClearFilm, 2 WidevineFilm, 3 Catalog), 7 reserved zero bytes. A body with a catalog id on the wrong source is `BadRequest`. The play queue becomes this one item. A daemon built without CEF answers the films and songs with `CommandNak` / `NotSupported`; until the player page is in (#4), every daemon answers songs that way. The player page's side is in `docs/CEF.md`. |
+| `TrackChangedEvent` | `TrackChangedBody` | 1304 | `catalog_id` (u64, as in `LoadTrackBody`), `duration_micros` (u64, 0 for the tone or when not known yet), `source` (u8), 3 reserved zero bytes, `queue_index` (u32 at offset 20, which item of the play queue this is; `kNoQueueIndex`, 0xFFFFFFFF, while a replace or load is still switching; a client checks any other value against the queue's count), then four zero-padded UTF-8 fields: `title` (256 bytes), `artist` (256), `album` (256), each cut at a character boundary, and `artwork_url` (512, an https:// link, left empty rather than cut if it doesn't fit). Any of them can be empty. The same fields the daemon gives the desktop's media controls. Sent after each switch (including the queue moving on, Next and Previous) and right after `HelloAck`; it's how clients hear the queue index moved. |
 | `RaiseWindowEvent` | none | 0 | Header-only. The daemon sends it to every connected window (a client whose `HelloReq` name is `kWindowPeerName`, "am-ui") when the desktop asks to raise the player (MPRIS `Raise`). The window brings itself to the front. With no window connected the daemon starts one instead (`src/pal/interfaces/process_launch.hpp`). |
+| `QueueReplaceReq`, `QueueAppendReq`, `QueueListEvent` | queue list | 16 + 16 × `count` | A `QueueListHead`: `count` (u32, 1 to `kMaxQueueItems` = 4095, what fits in one 64 KiB payload), `current_index` (u32, below `count`), `revision` (u32, `QueueListEvent` only; 0 in requests, ignored), 4 reserved zero bytes; then `count` `QueueItem`s, each a `LoadTrackBody` (16 bytes). The one payload whose length varies: `encode_queue_message()` and `decode_queue_list()` replace `encode_message()` and `decode_body<T>()`, and the decoder refuses a length that isn't exactly the head plus `count` items (WrongSize), and an empty list, an index past the end or an item `decode_body<LoadTrackBody>()` refuses (BadValue). Replace: the new queue, playing from item `current_index` in the play state it had, as for `LoadTrackReq`. Append: items added at the end, `current_index` sent as 0 and ignored, what plays unchanged; if the queue would pass `kMaxQueueItems`, nothing is added and the answer is `CommandNak` / `Failed`. List: the whole queue, the item playing (or the one a switch is on its way to) and the revision, only to the client that sent `QueueGetReq`. |
+| `QueueChangedEvent` | `QueueStatusBody` | 16 | `count` (u32, 1 to 4095), `revision` (u32, one more with every change, wrapping), 8 reserved zero bytes. To every client after each replace or append (so after a `LoadTrackReq` too), and to each client right after `HelloAck`, after its `TrackChangedEvent`. It doesn't carry the items: a whole queue is up to 64 KiB, and sending that to every client on every change can fill the socket or pipe of one that's slow to read, which the daemon treats as stuck and disconnects. A client that shows the queue sends `QueueGetReq` when the revision isn't the one it has, with at most one in flight: it waits for the `QueueListEvent` (two unread lists can fill a Windows pipe the same way) and asks again if that list's revision is already behind. A client that missed events, or was disconnected and came back, starts again from the `QueueChangedEvent` after `HelloAck`. |
 | `AuthEscalationReq` | `AuthEscalationBody` | 8 | `action` (u8: 0 Query, 1 SignIn, 2 SignOut), 7 reserved zero bytes. Query changes nothing; SignIn opens Apple's sign-in (3.3.3); SignOut forgets the saved Music-User-Token. Answered with `CommandAck` or `CommandNak`. After the Ack, a Query gets an `AuthStatusEvent` straight away; for SignIn and SignOut the Ack means they've started, and every client gets an `AuthStatusEvent` as they go and when they're done, whatever the outcome. In each state: Query is always Ack; from Unavailable with the problem VaultRefused (a keyring that wouldn't hand the token over) it also reads the vault again: the asker gets Checking, then every client gets the result. SignIn from SignedOut starts; from SigningIn or SignedIn it's Ack, then the state as it is to the asker, as for a Query; from Checking or Unavailable it's `CommandNak` / `Failed`; a daemon that can't open the sign-in yet answers `NotSupported`. SignOut from SignedIn starts; from SignedOut it's Ack, then the state, as for a Query; from SigningIn it closes the sign-in window and ends SignedOut; from Checking or Unavailable it's `Failed`. The daemon never opens the sign-in by itself. |
 | `AuthStatusEvent` | `AuthStatusBody` | 8 | `state` (u8: 0 Checking, the vault is still being read; 1 SignedOut, songs play as previews; 2 SigningIn, Apple's sign-in is open; 3 SignedIn, a Music-User-Token is saved and songs play in full; 4 Unavailable, no vault to keep a token in, or with VaultRefused one that wouldn't be read), `problem` (u8: 0 None; 1 VaultRefused, the vault couldn't be read or written and the state is as before; 2 SignInCancelled; 3 SignInFailed; 4 TokenRefused, Apple stopped taking the saved token and it's forgotten), 6 reserved zero bytes. `problem` says why the last attempt didn't do what was asked, and stays on every event (after `HelloAck`, for a Query) until the next attempt starts; a value a client doesn't know means "it failed" and doesn't make the body invalid. Sent right after `HelloAck`, to every client when the vault check at startup is done, and as each `AuthEscalationReq` is answered or done. The token itself never goes over IPC; only the daemon and the player page see it. |
+
+**The play queue** (#129). The daemon keeps a list of items and the index of the one that plays. There's always at least one: the source the daemon started with, until a client replaces it. When a song ends the next item plays; after the last one the daemon stops and keeps the queue. An item can be a test source too, which the tests use; those loop, so only Next moves on from them. The same song can be in the queue twice, so clients follow the index, not the catalog id.
 
 The other opcodes get bodies when the code that needs them is written. Until the first release, adding opcodes or bodies keeps `kProtocolVersion` at 2; after it, any change to an existing body's layout or meaning bumps it.
 
@@ -421,7 +431,7 @@ Apple Music's REST API returns deeply nested JSON-API payloads (`data[].relation
 
 To satisfy Apple’s SRP-6a password exchange, 2FA verification, and anti-bot JS challenges without keeping a visible browser running:
 
-1. **Cold Boot Vault Check:** On startup, `scratterd` queries the OS credential store for the `Developer-Token` and `Music-User-Token`. Where the developer token comes from is not decided yet (see the open decisions in `CLAUDE.md`). Developer keys and tokens are never committed or shipped.
+1. **Cold Boot Vault Check:** On startup, `scratterd` queries the OS credential store for the `Developer-Token` and `Music-User-Token`. (Today it reads the `Music-User-Token` at startup and the developer token when a song first plays; `src/daemon/user_token.hpp` and `token_reader.hpp`.) Where the developer token comes from is not decided yet (see the open decisions in `CLAUDE.md`). Developer keys and tokens are never committed or shipped.
     
     - **Linux:** Communicates over D-Bus with `org.freedesktop.secrets` (`libsecret-1`) storing tokens encrypted in the user's login keyring (GNOME Keyring / KWallet).
         
@@ -556,8 +566,11 @@ scratter/
 │   │   └── music_api.hpp/.cpp         # Apple Music API requests for HttpClient: the catalog search so far
 │   ├── daemon/                        # Target: scratterd (Executable - Links am_common, am_pal, CEF)
 │   │   ├── main_daemon.cpp            # Daemon entry point: startup order, tick timer, reactor loop, shutdown
-│   │   ├── control_server.hpp/.cpp    # IPC clients: Hello, Play/Pause/Stop, SetVolume, state broadcasts
-│   │   ├── test_sources.hpp           # Title, artist, album and artwork of the tone and films, until the page sends them (#4)
+│   │   ├── control_server.hpp/.cpp    # IPC clients: Hello, Play/Pause/Stop, SetVolume, sign-in, state broadcasts
+│   │   ├── test_sources.hpp           # Title, artist, album and artwork of the tone and films
+│   │   ├── song_info.hpp              # The same for an Apple Music song, from the player page's am:track
+│   │   ├── token_reader.hpp           # Reads and checks the developer token from the keyring, on a thread of its own
+│   │   ├── user_token.hpp             # The Apple ID sign-in (Music-User-Token): read from the keyring at startup and signed out of, on a thread of its own
 │   │   ├── cef_host/                  # Headless CEF (built only with AM_WITH_CEF; VMP check still to come)
 │   │   │   ├── cef_host.hpp           # CefHost: start CEF, play/pause/stop the page; no CEF types
 │   │   │   ├── cef_host.cpp           # CefApp, CefClient, CefAudioHandler -> AudioPath::write_planar
@@ -565,6 +578,9 @@ scratter/
 │   │   │   ├── cef_helper_main.cpp    # <daemon>-cef-helper: CEF's subprocesses (NO_STACK_PROTECTOR main)
 │   │   │   ├── page_events.hpp/.cpp   # The player page's am: console lines, parsed (am_page_events; no CEF)
 │   │   │   ├── page_policy.hpp        # Which addresses the hidden browser may load: Apple for the player page, the films' hosts for the films
+│   │   │   ├── page_log.hpp           # What the browser says, made safe for the log: no control characters, origins only
+│   │   │   ├── page_scripts.hpp       # The JavaScript calls the daemon runs in the pages: amConfigure, amLoad, amSeek
+│   │   │   ├── player_page.hpp        # Built-in page at https://player.invalid/player.html: MusicKit JS v3 (a stand-in for now)
 │   │   │   └── test_film_page.hpp     # Built-in page at https://player.invalid/: Widevine test film
 │   │   └── audio_engine/              # PI clock-drift controller, SIMD resampler, FFT tap
 │   │       ├── audio_path.hpp         # Ring buffer (tone or CEF writes it) -> drift -> resampler -> volume; the sink's render callback, and the spectrum's tap
@@ -653,6 +669,10 @@ scratter/
     ├── test_page_events.cpp           # The player page's am: lines: each event, every bad field, escapes, cut-off text
     ├── test_page_policy.cpp           # The browser's address lists: each page's sites in, the other page's, look-alikes and other schemes out; cover links
     ├── fuzz_page_events.cpp           # libFuzzer target for the am: lines and the address list, with data/page_events.dict (linux-fuzz preset)
+    ├── test_page_log.cpp              # Page lines and refused addresses in the log: escapes replaced, only the origin
+    ├── test_page_scripts.cpp          # The scripts run in the pages: only a JWT reaches amConfigure, ids as strings, seek seconds
+    ├── test_token_reader.cpp          # The token read on its own thread: the answer, a failure, a second ask, the reader gone first
+    ├── test_user_token.cpp            # The sign-in's keyring calls on their own thread: each state, sign-out, a refused one, gone first
     ├── catalog_samples.hpp            # Reads data/catalog/, pads a body the way HttpResponse does, makes an n-track playlist
     ├── data/catalog/                  # Hand-written Apple Music API responses (album, playlist, songs, search, 404); see its README
     ├── test_realtime.cpp              # lock_memory / unlock_memory
@@ -670,12 +690,13 @@ scratter/
     ├── test_now_playing_text.cpp      # The now-playing view's clock, volume steps and error lines
     ├── test_library.cpp               # The library view's playlist summary, "…" cuts and sample playlists
     ├── test_library_view.cpp          # The library view and its search pane drawn by ImGui with no window, typed in and clicked by hand
-    ├── test_track_metadata.cpp        # The test sources' metadata, the same for the media widget and TrackChangedEvent
+    ├── test_track_metadata.cpp        # The test sources' and songs' metadata, the same for the media widget and TrackChangedEvent
     ├── test_credential_vault.cpp      # CredentialVault contract (skips where there's no vault or no keyring running)
     ├── test_secret_vault.cpp          # Linux-only: the keyring vault against no bus, no keyring and a broken keyring on a private bus
     ├── test_media_controls.cpp        # MediaControls contract, daemon side (skips where there's no media control service)
     ├── test_mpris_controls.cpp        # Linux-only: plays the desktop's side of MPRIS over D-Bus (skips with no session bus)
-    ├── private_bus.hpp                # A private dbus-daemon for one test, used by test_secret_vault and test_mpris_controls
+    ├── private_bus.hpp                # A private dbus-daemon for one test, used by test_secret_vault, test_mpris_controls and test_daemon
+    ├── test_keyring.hpp               # A Secret Service keyring played on that bus: broken, or holding one secret (test_secret_vault, test_daemon)
     ├── test_smtc_controls.cpp         # Windows-only: the desktop's side of SMTC through Windows' session manager (skips with no desktop session)
     ├── test_process_launch.cpp        # Windows-only: launch_ui() quoting, standard handles, missing program, no leaked handles
     ├── test_launch_ui.cpp             # Linux-only: launch_ui() with a missing program, a folder, and reaping a closed window

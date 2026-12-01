@@ -16,9 +16,9 @@ using common::Opcode;
 using common::PlaybackState;
 
 ControlServer::ControlServer(pal::IpcListener listener, audio::AudioPath& audio,
-                             std::function<void()> on_change, TrackHooks tracks)
+                             std::function<void()> on_change, TrackHooks tracks, AuthHooks auth)
     : listener_(std::move(listener)), audio_(audio), on_change_(std::move(on_change)),
-      tracks_(std::move(tracks)), receive_buffer_(common::kMaxFrameBytes) {
+      tracks_(std::move(tracks)), auth_(std::move(auth)), receive_buffer_(common::kMaxFrameBytes) {
     listener_.set_accept_callback([this] { accept_clients(); });
 }
 
@@ -97,6 +97,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         send(client, ack);
         send_state(client);
         send_track(client);
+        send_auth(client);
         return;
     }
     case Opcode::Ping: {
@@ -158,7 +159,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         }
         // main() starts the switch and broadcasts the TrackChangedEvent when
         // it's done, a few milliseconds after this ack.
-        reply(client, header, tracks_.load(body->source));
+        reply(client, header, tracks_.load(*body));
         return;
     }
     case Opcode::SeekReq: {
@@ -171,6 +172,31 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         reply(client, header,
               tracks_.seek(
                   std::chrono::microseconds{static_cast<std::int64_t>(body->position_micros)}));
+        return;
+    }
+    case Opcode::AuthEscalationReq: {
+        const auto body = common::decode_body<common::AuthEscalationBody>(payload);
+        if (!body) {
+            reply(client, header, CommandStatus::BadRequest); // wrong size, or an unknown action
+            return;
+        }
+        if (body->action == common::AuthAction::Query) {
+            reply(client, header, auth_.request(body->action)); // may start a new read
+            send_auth(client);
+            return;
+        }
+        // main() starts it and broadcasts the state when it's done. One with
+        // nothing to do is answered with the state, as for a Query, so the
+        // asker still hears back: a SignIn while someone is signed in
+        // already, or a SignOut while nobody is (one under way is still
+        // SignedIn until the keyring is done).
+        const CommandStatus status = auth_.request(body->action);
+        reply(client, header, status);
+        const bool nothing_to_do = body->action == common::AuthAction::SignIn ||
+                                   auth_.current().state == common::AuthState::SignedOut;
+        if (status == CommandStatus::Ok && nothing_to_do) {
+            send_auth(client);
+        }
         return;
     }
     default:
@@ -204,6 +230,18 @@ void ControlServer::send_state(Client& client) {
 
 void ControlServer::send_track(Client& client) {
     send(client, common::encode_message(next_header(Opcode::TrackChangedEvent), tracks_.current()));
+}
+
+void ControlServer::send_auth(Client& client) {
+    send(client, common::encode_message(next_header(Opcode::AuthStatusEvent), auth_.current()));
+}
+
+void ControlServer::broadcast_auth() {
+    for (auto& client : clients_) {
+        if (!client->closed) {
+            send_auth(*client);
+        }
+    }
 }
 
 void ControlServer::broadcast_track() {
