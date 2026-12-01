@@ -18,7 +18,8 @@
 //     connection thread calls the wake callback, so a pause from the media
 //     keys shows up at once, even while the window sleeps waiting for events.
 //     A RaiseWindowEvent (the player clicked in the media widget) arrives
-//     the same way, as DaemonState::raise_count going up.
+//     the same way, as DaemonState::raise_count going up, and so does where
+//     the Apple ID sign-in stands (an AuthStatusEvent, DaemonState::auth).
 //
 // A mutex is fine here: the "no locks" rule is for the audio callback, and
 // neither thread is that. The lock is held only to copy a small struct.
@@ -89,18 +90,32 @@ class DaemonLink {
     // DaemonState's track_* fields change when it's done. A daemon built
     // without CEF answers the films with NotSupported.
     RequestId load_track(common::TrackSource source);
+    // The same for an Apple Music song (TrackSource::Catalog), by its catalog
+    // id: the request `amctl load song ID` makes. Until the player page is in
+    // (#4) the daemon answers NotSupported or Failed; catalog id 0 isn't a
+    // song, and gets BadRequest.
+    RequestId load_song(std::uint64_t catalog_id);
     // Jumps to `position_micros` from the start of what plays. Ok once the
     // seek has started; the new position arrives in DaemonState (and the
     // telemetry page) when it's done. NotSupported when what plays has no
     // length (the tone). Past the end, the daemon stops at the end.
     RequestId seek(std::uint64_t position_micros);
+    // The Apple ID sign-in (#127). Ok once it has started; DaemonState::auth
+    // changes when it's done. Signing in gets NotSupported until the daemon
+    // can open Apple's sign-in page.
+    RequestId sign_in();
+    RequestId sign_out();
+    // Asks where sign-in stands. When the keyring wouldn't hand the sign-in
+    // over (Unavailable with VaultRefused), the daemon reads it again:
+    // DaemonState::auth goes to Checking, then to what it found.
+    RequestId check_sign_in();
 
   private:
     struct Impl;
     explicit DaemonLink(std::unique_ptr<Impl> impl);
     RequestId ask(Command command, std::uint8_t volume_percent,
                   common::TrackSource source = common::TrackSource::Tone,
-                  std::uint64_t position_micros = 0);
+                  std::uint64_t position_micros = 0, std::uint64_t catalog_id = 0);
     std::unique_ptr<Impl> impl_;
 };
 

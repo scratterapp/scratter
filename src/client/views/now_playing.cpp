@@ -105,6 +105,35 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     }
     ImGui::SetItemTooltip("Browse the playlists");
 
+    // The Apple ID, left of it (#127): "Sign in" while nobody is, lit
+    // "Signed in" once someone is (a click signs out), and a word for the
+    // states in between. Signing in needs the daemon to open Apple's page,
+    // which it can't yet, so for now that click ends in the failure line.
+    if (state.has_auth) {
+        const bool signed_in = state.auth == common::AuthState::SignedIn;
+        const bool signed_out = state.auth == common::AuthState::SignedOut;
+        const bool refused = keyring_refused(state.auth, state.auth_problem);
+        const char* label = signed_out ? "Sign in" : auth_label(state.auth, state.auth_problem);
+        const float auth_width = ImGui::CalcTextSize(label).x + em * 1.8f;
+        ImGui::SetCursorPos(
+            {size.x - em * 1.5f - library_width - em * 0.7f - auth_width, em * 1.2f});
+        if (chip(label, signed_in)) {
+            if (signed_out) {
+                link.sign_in();
+            } else if (signed_in) {
+                link.sign_out();
+            } else if (refused) {
+                link.check_sign_in();
+            }
+        }
+        const std::string tip = std::string(auth_explanation(state.auth, state.auth_problem)) +
+                                (signed_out  ? " Click to sign in."
+                                 : signed_in ? " Click to sign out."
+                                 : refused   ? " Click to ask the keyring again."
+                                             : "");
+        ImGui::SetItemTooltip("%s", tip.c_str());
+    }
+
     ImGui::SetCursorPos({margin, size.y * 0.16f});
     draw_app_label(fonts);
 
@@ -270,6 +299,19 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         spectrum_shown_ = !spectrum_shown_;
     }
     ImGui::SetItemTooltip(spectrum_shown_ ? "Hide the spectrum" : "Show the spectrum");
+
+    // A sign-out the keyring refused: the daemon says so after its ack, so
+    // it isn't a command's answer. It stays until the next attempt. A
+    // keyring that wouldn't be read at all has the chip ("Keyring locked")
+    // to say so instead.
+    if (state.has_auth && state.auth_problem != common::AuthProblem::None &&
+        !keyring_refused(state.auth, state.auth_problem)) {
+        const std::string problem = auth_problem_text(state.auth_problem);
+        ImGui::SetCursorPosX(margin);
+        ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+        ImGui::TextUnformatted(problem.c_str());
+        ImGui::PopStyleColor();
+    }
 
     // The newest answer, when it's a no. A later command that works replaces
     // it, so it doesn't stay around once things are fine again.

@@ -7,9 +7,17 @@
 //   amctl volume 30      sends SetVolumeReq
 //   amctl load tone      sends LoadTrackReq
 //   amctl seek 1:23      sends SeekReq (seek +10 jumps from where it is)
+//   amctl next           sends NextTrackReq (previous: PreviousTrackReq)
+//   amctl queue song 1 2 sends QueueReplaceReq (queue add: QueueAppendReq);
+//                        plain `amctl queue` sends QueueGetReq and prints the
+//                        play queue
 //   amctl ping           sends Ping and prints how long the Pong took
+//   amctl auth           sends AuthEscalationReq and prints where the Apple
+//                        ID sign-in stands (auth sign-out forgets it)
 //   amctl watch          prints each PlaybackStateEvent and TrackChangedEvent
-//                        as it arrives
+//                        as it arrives, and the queue (asked for with
+//                        QueueGetReq) each time a QueueChangedEvent says it
+//                        changed
 //   amctl status         reads the telemetry page; no IPC at all
 //
 // Run it with no arguments for the full list. Exit codes: 0 when the daemon
@@ -52,6 +60,9 @@ using Clock = std::chrono::steady_clock;
 
 // The daemon answers in well under a millisecond. Two seconds means it's stuck.
 constexpr auto kReplyTimeout = 2s;
+// How long `amctl auth sign-out` waits for the keyring once the daemon has
+// started: a locked one asks for its password first, which takes a person.
+constexpr std::chrono::seconds kKeyringTimeout = 2min;
 
 enum ExitCode : int {
     kExitOk = 0,
@@ -242,23 +253,24 @@ std::expected<Frame, ReadError> next_frame(Connection& c,
 }
 
 // For commands waiting on an answer, where a hang-up or silence is a failure.
-void report(ReadError error) {
+void report(ReadError error, std::chrono::seconds waited = kReplyTimeout) {
     if (error == ReadError::HungUp) {
         std::fprintf(stderr, "the daemon hung up\n");
     } else if (error == ReadError::TimedOut) {
         std::fprintf(stderr, "the daemon didn't answer within %lld s\n",
-                     static_cast<long long>(kReplyTimeout.count()));
+                     static_cast<long long>(waited.count()));
     }
 }
 
 // Reads messages until one with `opcode` arrives, skipping everything else
-// (the HelloAck, PlaybackStateEvents...), for up to kReplyTimeout.
-std::optional<Frame> wait_for(Connection& c, Opcode opcode) {
-    const auto deadline = Clock::now() + kReplyTimeout;
+// (the HelloAck, PlaybackStateEvents...), for up to `timeout`.
+std::optional<Frame> wait_for(Connection& c, Opcode opcode,
+                              std::chrono::seconds timeout = kReplyTimeout) {
+    const auto deadline = Clock::now() + timeout;
     for (;;) {
         auto frame = next_frame(c, deadline);
         if (!frame) {
-            report(frame.error());
+            report(frame.error(), timeout);
             return std::nullopt;
         }
         if (frame->header.opcode == opcode) {
@@ -407,12 +419,13 @@ void print_track(const TrackChangedBody& track, bool json) {
     if (json) {
         std::printf(
             "{\"track\":{\"source\":\"%s\",\"catalog_id\":%llu,\"title\":%s,\"artist\":%s,"
-            "\"album\":%s,\"artwork_url\":%s,\"duration_micros\":%llu}}\n",
+            "\"album\":%s,\"artwork_url\":%s,\"duration_micros\":%llu,\"queue_index\":%u}}\n",
             am::amctl::source_name(track.source).data(),
             static_cast<unsigned long long>(track.catalog_id),
             json_string(track_title(track)).c_str(), json_string(track_artist(track)).c_str(),
             json_string(track_album(track)).c_str(), json_string(track_artwork_url(track)).c_str(),
-            static_cast<unsigned long long>(track.duration_micros));
+            static_cast<unsigned long long>(track.duration_micros),
+            static_cast<unsigned>(track.queue_index));
     } else {
         const std::string title(track_title(track));
         const std::string artist(track_artist(track));
@@ -428,9 +441,68 @@ void print_track(const TrackChangedBody& track, bool json) {
     std::fflush(stdout);
 }
 
-// The first events are the state and the track at the time of the hello;
-// after that, one per change. Ends cleanly when the daemon quits.
+// "tone", "song 1440833098": the words `amctl queue` takes.
+std::string item_name(const QueueItem& item) {
+    std::string name(am::amctl::source_name(item.source));
+    if (item.source == TrackSource::Catalog) {
+        name += " " + std::to_string(item.catalog_id);
+    }
+    return name;
+}
+
+void print_queue(const QueueList& queue, bool json) {
+    if (json) {
+        std::string items;
+        for (const QueueItem& item : queue.items) {
+            items += items.empty() ? "" : ",";
+            items += "{\"source\":\"" + std::string(am::amctl::source_name(item.source)) +
+                     "\",\"catalog_id\":" + std::to_string(item.catalog_id) + "}";
+        }
+        std::printf("{\"queue\":{\"current_index\":%u,\"revision\":%u,\"items\":[%s]}}\n",
+                    static_cast<unsigned>(queue.current_index),
+                    static_cast<unsigned>(queue.revision), items.c_str());
+    } else {
+        std::printf("queue     %zu item%s\n", queue.items.size(),
+                    queue.items.size() == 1 ? "" : "s");
+        for (std::size_t i = 0; i < queue.items.size(); ++i) {
+            std::printf("%s %4zu  %s\n", i == queue.current_index ? ">" : " ", i + 1,
+                        item_name(queue.items[i]).c_str());
+        }
+    }
+    std::fflush(stdout);
+}
+
+std::optional<QueueList> read_queue(const Frame& frame) {
+    auto queue = decode_queue_list(frame.payload);
+    if (!queue) {
+        std::fprintf(stderr, "the daemon sent a queue amctl can't read\n");
+        return std::nullopt;
+    }
+    return std::move(*queue);
+}
+
+// Asks the daemon for the whole queue; a QueueListEvent comes back.
+bool ask_for_queue(Connection& c) {
+    return send_frame(*c.channel, encode_header(make_header(Opcode::QueueGetReq, kRequestSeqId)));
+}
+
+// The first events are the state, the track and the queue's revision at the
+// time of the hello; after that, one per change. The queue itself is asked
+// for when its revision isn't the one last printed, with one QueueGetReq in
+// flight at most (the spec's QueueChangedEvent row): changes that come while
+// a list is on its way are asked for once it's here. Ends cleanly when the
+// daemon quits.
 int watch(Connection& c, bool json) {
+    std::optional<std::uint32_t> printed_revision;
+    std::optional<std::uint32_t> newest_revision; // from the last QueueChangedEvent
+    bool list_asked_for = false;
+    auto ask_if_behind = [&] {
+        if (list_asked_for || newest_revision == printed_revision) {
+            return true;
+        }
+        list_asked_for = true;
+        return ask_for_queue(c);
+    };
     for (;;) {
         auto frame = next_frame(c, std::nullopt);
         if (!frame) {
@@ -451,6 +523,34 @@ int watch(Connection& c, bool json) {
             print_track(*track, json);
             continue;
         }
+        if (frame->header.opcode == Opcode::QueueChangedEvent) {
+            auto status = decode_body<QueueStatusBody>(frame->payload);
+            if (!status) {
+                std::fprintf(stderr, "the daemon sent a queue change amctl can't read\n");
+                return kExitFailed;
+            }
+            newest_revision = status->revision;
+            if (!ask_if_behind()) {
+                return kExitFailed;
+            }
+            continue;
+        }
+        if (frame->header.opcode == Opcode::QueueListEvent) {
+            auto queue = read_queue(*frame);
+            if (!queue) {
+                return kExitFailed;
+            }
+            list_asked_for = false;
+            if (queue->revision != printed_revision) {
+                print_queue(*queue, json);
+                printed_revision = queue->revision;
+            }
+            // The queue changed again while this list was on its way.
+            if (!ask_if_behind()) {
+                return kExitFailed;
+            }
+            continue;
+        }
         if (frame->header.opcode != Opcode::PlaybackStateEvent) {
             continue;
         }
@@ -462,7 +562,146 @@ int watch(Connection& c, bool json) {
     }
 }
 
-// ---- play, pause, stop, toggle, volume ---------------------------------------
+// ---- amctl queue (no items) -------------------------------------------------
+
+// QueueGetReq: an ack, then the queue.
+int show_queue(Connection& c) {
+    if (!ask_for_queue(c)) {
+        return kExitFailed;
+    }
+    const auto answer = wait_for_answer(c, kRequestSeqId);
+    if (!answer) {
+        return kExitFailed;
+    }
+    if (answer->status != CommandStatus::Ok) {
+        std::printf("queue: %s\n", status_name(answer->status).data());
+        return kExitFailed;
+    }
+    auto frame = wait_for(c, Opcode::QueueListEvent);
+    if (!frame) {
+        return kExitFailed;
+    }
+    auto queue = read_queue(*frame);
+    if (!queue) {
+        return kExitFailed;
+    }
+    print_queue(*queue, false);
+    return kExitOk;
+}
+
+// ---- auth ------------------------------------------------------------------
+
+std::string_view auth_state_text(AuthState state, AuthProblem problem) {
+    if (state == AuthState::Unavailable && problem == AuthProblem::VaultRefused) {
+        return "the keyring wouldn't hand over the sign-in (`amctl auth` asks it again)";
+    }
+    switch (state) {
+    case AuthState::Checking:
+        return "the daemon is still reading the keyring";
+    case AuthState::SignedOut:
+        return "signed out: songs play as 30-second previews";
+    case AuthState::SigningIn:
+        return "signing in";
+    case AuthState::SignedIn:
+        return "signed in with an Apple ID: songs play in full";
+    case AuthState::Unavailable:
+        return "there's no keyring to keep a sign-in in (the daemon's log says why)";
+    }
+    return "unknown";
+}
+
+// What went wrong on the way, after the state (AuthStatusBody::problem). A
+// value a later daemon adds still says that something failed.
+std::string_view auth_problem_text(AuthProblem problem) {
+    switch (problem) {
+    case AuthProblem::None:
+        return {};
+    case AuthProblem::VaultRefused:
+        return "the keyring wouldn't let the daemon in (a dismissed password prompt?)";
+    case AuthProblem::SignInCancelled:
+        return "the sign-in window was closed before it finished";
+    case AuthProblem::SignInFailed:
+        return "Apple didn't take the sign-in";
+    case AuthProblem::TokenRefused:
+        return "Apple stopped taking the saved sign-in, so it was forgotten";
+    }
+    return "something went wrong (the daemon's log says what)";
+}
+
+// The AuthStatusEvent after the ack is the answer: straight away for a
+// query, once the keyring is done for a sign-out, which can take a while if
+// the keyring asks for its password first. (The one that follows the
+// HelloAck came before the ack, so it's skipped.) A query answered with
+// Checking (the daemon's first read, or a keyring that wouldn't open being
+// read again) waits for the read's result the same way. A sign-out that
+// ends anything but signed out has failed, and says why.
+int auth(Connection& c, const Arguments& args) {
+    const std::string_view what = args.auth_action == AuthAction::SignIn    ? "auth sign-in"
+                                  : args.auth_action == AuthAction::SignOut ? "auth sign-out"
+                                                                            : "auth";
+    if (!send_frame(
+            *c.channel,
+            encode_message(make_header(Opcode::AuthEscalationReq, kRequestSeqId),
+                           AuthEscalationBody{.action = args.auth_action, .reserved = {}}))) {
+        return kExitFailed;
+    }
+    const auto answer = wait_for_answer(c, kRequestSeqId);
+    if (!answer) {
+        return kExitFailed;
+    }
+    if (answer->status != CommandStatus::Ok) {
+        const bool sign_in = args.auth_action == AuthAction::SignIn;
+        const std::string_view result =
+            sign_in && answer->status == CommandStatus::NotSupported
+                ? "the daemon can't open Apple's sign-in yet (#127)"
+            : answer->status == CommandStatus::Failed
+                ? "the daemon is still reading the keyring, or there's no keyring (`amctl auth` "
+                  "says which)"
+                : status_name(answer->status);
+        std::printf("%s: %s\n", what.data(), result.data());
+        return kExitFailed;
+    }
+    const bool signing_out = args.auth_action == AuthAction::SignOut;
+    if (signing_out) {
+        std::fprintf(stderr, "waiting for the keyring (it may ask for its password)\n");
+    }
+    auto event =
+        wait_for(c, Opcode::AuthStatusEvent, signing_out ? kKeyringTimeout : kReplyTimeout);
+    if (!event) {
+        return kExitFailed;
+    }
+    auto status = decode_body<AuthStatusBody>(event->payload);
+    if (status && status->state == AuthState::Checking) {
+        std::fprintf(stderr, "waiting for the keyring (it may ask for its password)\n");
+        event = wait_for(c, Opcode::AuthStatusEvent, kKeyringTimeout);
+        if (!event) {
+            return kExitFailed;
+        }
+        status = decode_body<AuthStatusBody>(event->payload);
+    }
+    if (!status) {
+        std::fprintf(stderr, "the daemon sent a sign-in state amctl can't read\n");
+        return kExitFailed;
+    }
+    const bool failed = signing_out && status->state != AuthState::SignedOut;
+    if (failed) {
+        const std::string_view why = auth_problem_text(status->problem);
+        std::printf("%s: didn't sign out: %s; still %s\n", what.data(),
+                    why.empty() ? "the daemon's log says why" : why.data(),
+                    auth_state_text(status->state, status->problem).data());
+        return kExitFailed;
+    }
+    std::printf("%s: %s\n", what.data(), auth_state_text(status->state, status->problem).data());
+    const bool said_already =
+        status->state == AuthState::Unavailable && status->problem == AuthProblem::VaultRefused;
+    if (const std::string_view why = auth_problem_text(status->problem);
+        !why.empty() && !said_already) {
+        std::printf("last attempt: %s\n", why.data());
+    }
+    return kExitOk;
+}
+
+// ---- play, pause, stop, toggle, volume, load, seek, the queue ----------------
 
 // Where `amctl seek` jumps to. A relative jump starts from the position in
 // the event that follows the HelloAck, which is where playback is right now,
@@ -545,10 +784,37 @@ int send_request(Connection& c, const Arguments& args) {
                                                      SeekBody{.position_micros = *target}));
         break;
     }
+    case Command::Next:
+        what = "next";
+        sent =
+            send_frame(*c.channel, encode_header(make_header(Opcode::NextTrackReq, kRequestSeqId)));
+        break;
+    case Command::Previous:
+        what = "previous";
+        sent = send_frame(*c.channel,
+                          encode_header(make_header(Opcode::PreviousTrackReq, kRequestSeqId)));
+        break;
+    case Command::ReplaceQueue:
+    case Command::AppendToQueue: {
+        const bool replace = command == Command::ReplaceQueue;
+        what = (replace ? "queue " : "queue add ") + std::to_string(args.queue_items.size()) +
+               (args.queue_items.size() == 1 ? " item" : " items");
+        const auto frame = encode_queue_message(
+            make_header(replace ? Opcode::QueueReplaceReq : Opcode::QueueAppendReq, kRequestSeqId),
+            0, args.queue_items);
+        if (!frame) {
+            std::fprintf(stderr, "amctl can't send that queue\n"); // parse_queue_items() checked it
+            return kExitFailed;
+        }
+        sent = send_frame(*c.channel, *frame);
+        break;
+    }
     case Command::Toggle: // turned into Play or Pause above
     case Command::Ping:   // main() sends these elsewhere; listed to keep the switch complete
     case Command::Status:
     case Command::Watch:
+    case Command::ShowQueue:
+    case Command::Auth:
         return kExitFailed;
     }
     if (!sent) {
@@ -559,17 +825,24 @@ int send_request(Connection& c, const Arguments& args) {
     if (!answer) {
         return kExitFailed;
     }
-    // A seek is done when its PlaybackStateEvent arrives, a moment after the
-    // ack. Wait for it, so `amctl seek 1:23; amctl status` shows 1:23.
-    if (command == Command::Seek && answer->status == CommandStatus::Ok &&
-        !wait_for(c, Opcode::PlaybackStateEvent)) {
+    // A seek, or a switch to another item, is done when its
+    // PlaybackStateEvent arrives, a moment after the ack. Wait for it, so
+    // `amctl seek 1:23; amctl status` shows 1:23. (A Previous that restarts
+    // what plays is a seek.)
+    const bool moves = command == Command::Seek || command == Command::Next ||
+                       command == Command::Previous || command == Command::ReplaceQueue;
+    if (moves && answer->status == CommandStatus::Ok && !wait_for(c, Opcode::PlaybackStateEvent)) {
         return kExitFailed;
     }
-    // The one thing a daemon refuses a seek for is a source with no length.
-    const std::string_view result =
-        command == Command::Seek && answer->status == CommandStatus::NotSupported
-            ? "what plays has no length to seek in (the tone)"
-            : status_name(answer->status);
+    // What a refusal means, where there's only one reason for it.
+    std::string_view result = status_name(answer->status);
+    if (command == Command::Seek && answer->status == CommandStatus::NotSupported) {
+        result = "what plays has no length to seek in (the tone)";
+    } else if (command == Command::Next && answer->status == CommandStatus::Failed) {
+        result = "nothing comes after this in the queue";
+    } else if (command == Command::AppendToQueue && answer->status == CommandStatus::Failed) {
+        result = "the queue would be too long";
+    }
     std::printf("%s: %s\n", what.c_str(), result.data());
     return answer->status == CommandStatus::Ok ? kExitOk : kExitFailed;
 }
@@ -599,6 +872,10 @@ int main(int argc, char** argv) {
         return ping(*connection);
     case Command::Watch:
         return watch(*connection, args->json);
+    case Command::ShowQueue:
+        return show_queue(*connection);
+    case Command::Auth:
+        return auth(*connection, *args);
     default:
         return send_request(*connection, *args);
     }

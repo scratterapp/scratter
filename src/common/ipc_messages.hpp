@@ -24,6 +24,18 @@
 //                                             HelloAck, so a new client knows what plays
 //   RaiseWindowEvent     (none)               daemon, to every connected window, when the
 //                                             desktop asks to raise the player (MPRIS Raise)
+//   QueueReplaceReq      queue list           client, to play a list (an album, a playlist)
+//   QueueAppendReq       queue list           client, to add to the end of the queue
+//   NextTrackReq         (none)               client, to play the next item in the queue
+//   PreviousTrackReq     (none)               client, to go back an item or to the start
+//   QueueGetReq          (none)               client, to be sent the whole queue
+//   QueueChangedEvent    QueueStatusBody      daemon, to every client after each replace or
+//                                             append, and right after HelloAck
+//   QueueListEvent       queue list           daemon, the whole queue, only to the client
+//                                             that sent QueueGetReq
+//   AuthEscalationReq    AuthEscalationBody   client, about the Apple ID sign-in (#127)
+//   AuthStatusEvent      AuthStatusBody       daemon, right after HelloAck, then whenever
+//                                             where sign-in stands changes or is asked
 //
 // "(none)" means payload_bytes is 0 and the frame is just the header. That is
 // still a 32-byte message, so the IPC channel's "no empty messages" rule
@@ -41,8 +53,12 @@
 // as the header and for the same reasons (see ipc_protocol.hpp): no padding,
 // little-endian on both platforms, converted with std::bit_cast and memcpy.
 //
-// Other opcodes (the queue messages...) get bodies when
-// the code that needs them is written.
+// A "queue list" is the one payload whose length varies: a QueueListHead and
+// then `count` QueueItems, each fixed-size the same way. It has its own pair
+// of functions, encode_queue_message() and decode_queue_list(), at the end.
+//
+// Other opcodes (QueueRemoveReq, QueueShuffleReq, ...) get bodies when the
+// code that needs them is written.
 
 #include "common/ipc_protocol.hpp"
 #include "common/telemetry_shm.hpp"
@@ -57,6 +73,7 @@
 #include <span>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 namespace am::common {
 
@@ -145,7 +162,8 @@ enum class TrackSource : std::uint8_t {
 };
 
 // LoadTrackReq. Stops whatever plays and switches to `source`. The play state
-// carries over: if it was playing, the new source plays.
+// carries over: if it was playing, the new source plays. The daemon's play
+// queue becomes this one item (see QueueItem below).
 struct LoadTrackBody {
     std::uint64_t catalog_id; // Apple Music catalog id for Catalog; 0 for the test sources
     TrackSource source;
@@ -160,8 +178,15 @@ inline constexpr std::size_t kTrackArtistBytes = 256;
 inline constexpr std::size_t kTrackAlbumBytes = 256;
 inline constexpr std::size_t kTrackArtworkUrlBytes = 512;
 
-// TrackChangedEvent. What plays now: sent after each LoadTrackReq that worked,
-// and right after HelloAck, so a client that just connected knows too. The
+// TrackChangedEvent. What plays now: sent after each switch (a LoadTrackReq,
+// a QueueReplaceReq, Next and Previous, or the queue moving on by itself at
+// the end of a song), and right after HelloAck, so a client that just
+// connected knows too. `queue_index` says which item of the play queue it
+// is; that's how a client hears the index moved, since the queue itself
+// (QueueChangedEvent) is only sent again when it changes. It's kNoQueueIndex
+// while what plays isn't an item of the queue as last announced (a
+// QueueReplaceReq or LoadTrackReq is still switching), and a client checks
+// any other value against the queue's count before using it. The
 // same things the daemon hands the desktop's media controls (TrackInfo in
 // src/pal/interfaces/media_controls.hpp).
 //
@@ -175,11 +200,148 @@ struct TrackChangedBody {
     std::uint64_t catalog_id;      // as in LoadTrackBody
     std::uint64_t duration_micros; // 0 when it has no end (the tone) or isn't known yet
     TrackSource source;
-    std::array<std::uint8_t, 7> reserved; // sent as zero; keeps the text 8-byte aligned
+    std::array<std::uint8_t, 3> reserved; // sent as zero
+    std::uint32_t queue_index;            // which item of the play queue this is, or kNoQueueIndex
     std::array<char, kTrackTitleBytes> title;
     std::array<char, kTrackArtistBytes> artist;
     std::array<char, kTrackAlbumBytes> album;
     std::array<char, kTrackArtworkUrlBytes> artwork_url; // https:// link to the cover art
+};
+
+// The daemon's play queue (#129) is a list of these, one per song (or test
+// source), and a current index. An item is exactly what a LoadTrackReq loads.
+// The same song can be in it twice, so clients follow the index, not the id.
+using QueueItem = LoadTrackBody;
+
+// TrackChangedBody::queue_index when what plays isn't an item of the queue
+// clients were last told about.
+inline constexpr std::uint32_t kNoQueueIndex = 0xFFFF'FFFF;
+
+// The start of a queue list: QueueReplaceReq, QueueAppendReq and
+// QueueListEvent. `count` QueueItems follow it, with nothing in between.
+//
+//   QueueReplaceReq   the new queue; the daemon switches to item
+//                     `current_index`, and the play state carries over as for
+//                     a LoadTrackReq
+//   QueueAppendReq    items to add at the end; `current_index` is sent as 0
+//                     and ignored, and what plays doesn't change. If the
+//                     queue would pass kMaxQueueItems, nothing is added and
+//                     the answer is CommandNak / Failed.
+//   QueueListEvent    the whole queue, the item playing now (or the one a
+//                     switch is on its way to), and its revision; sent only
+//                     to the client that asked with QueueGetReq
+//
+// A request's `revision` is sent as 0 and ignored.
+struct QueueListHead {
+    std::uint32_t count;                  // 1 to kMaxQueueItems
+    std::uint32_t current_index;          // below count
+    std::uint32_t revision;               // QueueListEvent: as in QueueStatusBody
+    std::array<std::uint8_t, 4> reserved; // sent as zero; makes the size 16 with no padding
+};
+
+// The most items a queue list carries, and so the longest queue the daemon
+// keeps: as many as fit in one frame, so the whole queue always goes to a
+// client in one message. A longer playlist is cut there.
+inline constexpr std::size_t kMaxQueueItems =
+    (kMaxPayloadBytes - sizeof(QueueListHead)) / sizeof(QueueItem);
+
+// QueueChangedEvent. The queue changed (a replace, an append, or a
+// LoadTrackReq making it one item): how long it is now and its revision,
+// which goes up by one with every change. Sent to every client, and to each
+// right after HelloAck. It's small on purpose: a whole queue can be 64 KiB,
+// and sending that to every client on every change could fill the socket or
+// pipe of one that's slow to read, which the daemon treats as stuck and
+// disconnects. A client that shows the queue sends QueueGetReq when the
+// revision isn't the one it has, and only it gets the list. It keeps one
+// QueueGetReq in flight, waiting for the QueueListEvent before it asks again:
+// two unread lists can fill a Windows pipe the same way. If the revision in
+// that list is already behind, it asks once more.
+struct QueueStatusBody {
+    std::uint32_t count;                  // 1 to kMaxQueueItems
+    std::uint32_t revision;               // wraps around after 2^32 changes
+    std::array<std::uint8_t, 8> reserved; // sent as zero; makes the size 16 with no padding
+};
+
+// The Apple ID sign-in (#127, spec 3.3.3). With only the developer token,
+// MusicKit plays Apple's 30-second previews; a full song needs the
+// Music-User-Token Apple hands out when someone signs in. The daemon keeps that
+// token in the credential vault and gives it only to the player page. It never
+// goes over IPC: these two messages carry what to do and where sign-in stands,
+// nothing else.
+
+// AuthEscalationReq. What the client wants done about sign-in. The daemon
+// answers with CommandAck or CommandNak like any request. After the CommandAck:
+//
+//   Query     an AuthStatusEvent to the asker, straight away
+//   SignIn    the CommandAck means it has started; every client gets an
+//   SignOut   AuthStatusEvent as it goes (SigningIn) and when it's done,
+//             whatever the outcome, so the asker always hears back
+//
+// What each action does in each state (the same list is in the
+// AuthEscalationReq row of the spec's message table):
+//
+//   Query     any state: Ack, then the state as it is, to the asker. One
+//             exception: Unavailable with VaultRefused (there is a keyring,
+//             but it wouldn't hand the token over) reads the vault again,
+//             since it may be unlocked now. The asker gets Checking, then
+//             every client gets the result, as at startup.
+//   SignIn    SignedOut: starts. SigningIn (the window is already open) or
+//             SignedIn (sign out first): Ack, then the state, as for a Query.
+//             Checking (try again when it's done) or Unavailable: Nak Failed.
+//             A daemon that can't open the sign-in yet: Nak NotSupported.
+//   SignOut   SignedIn: starts. SignedOut: Ack, then the state, as for a
+//             Query. SigningIn: closes the sign-in window, then SignedOut.
+//             Checking or Unavailable: Nak Failed.
+//
+// The daemon never opens the sign-in by itself: with no Music-User-Token, or
+// one Apple stops taking, it says SignedOut and songs play as previews until
+// a client asks.
+enum class AuthAction : std::uint8_t {
+    Query = 0,   // say where sign-in stands (and read a refusing vault again)
+    SignIn = 1,  // open Apple's sign-in window; NotSupported until the daemon can
+    SignOut = 2, // forget the saved Music-User-Token: previews only from then on
+};
+
+struct AuthEscalationBody {
+    AuthAction action;
+    std::array<std::uint8_t, 7> reserved; // sent as zero, ignored when read: room to grow
+};
+
+// AuthStatusEvent. Where sign-in stands. Sent right after HelloAck (so a new
+// client knows), to every client when the vault check at startup is done
+// (Checking turns into one of the others), and as described above for each
+// AuthEscalationReq.
+enum class AuthState : std::uint8_t {
+    Checking = 0,    // the daemon is still reading the vault (a locked keyring asks first)
+    SignedOut = 1,   // no Music-User-Token saved: songs play as previews
+    SigningIn = 2,   // Apple's sign-in window is open
+    SignedIn = 3,    // a Music-User-Token is saved: songs play in full
+    Unavailable = 4, // no vault to read or save a token in, or (with VaultRefused) one that
+                     // wouldn't be read; the daemon's log says why
+};
+
+// Why the last sign-in, sign-out or vault read didn't do what was asked. The
+// state says where things stand; this says what went wrong on the way, so a
+// client can tell "signed out" from "your sign-out didn't happen". It stays on
+// every event after that, to the client that connects later and to each
+// Query, until the next attempt starts; None until one fails.
+//
+// A later daemon may add values. A client that gets one it doesn't know
+// treats it as "something went wrong" rather than refusing the event, so
+// is_valid() doesn't check it.
+enum class AuthProblem : std::uint8_t {
+    None = 0,
+    VaultRefused = 1,    // the vault couldn't be read or written: a locked keyring's prompt
+                         // was dismissed, or the keyring failed. The state is as before.
+    SignInCancelled = 2, // the sign-in window was closed before it finished
+    SignInFailed = 3,    // Apple refused the sign-in, or the page couldn't reach it
+    TokenRefused = 4,    // Apple stopped taking the saved Music-User-Token; it's forgotten
+};
+
+struct AuthStatusBody {
+    AuthState state;
+    AuthProblem problem;
+    std::array<std::uint8_t, 6> reserved; // sent as zero, ignored when read: room to grow
 };
 
 // What every body has to be for raw-byte sending to be safe: copyable as
@@ -200,13 +362,24 @@ static_assert(offsetof(PlaybackStateBody, state) == 8);
 static_assert(offsetof(PlaybackStateBody, volume_percent) == 9);
 static_assert(WireBody<LoadTrackBody> && sizeof(LoadTrackBody) == 16);
 static_assert(offsetof(LoadTrackBody, source) == 8);
+static_assert(WireBody<AuthEscalationBody> && sizeof(AuthEscalationBody) == 8);
+static_assert(WireBody<AuthStatusBody> && sizeof(AuthStatusBody) == 8);
+static_assert(offsetof(AuthStatusBody, problem) == 1);
 static_assert(WireBody<TrackChangedBody> && sizeof(TrackChangedBody) == 1304);
 static_assert(offsetof(TrackChangedBody, duration_micros) == 8);
 static_assert(offsetof(TrackChangedBody, source) == 16);
+static_assert(offsetof(TrackChangedBody, queue_index) == 20);
 static_assert(offsetof(TrackChangedBody, title) == 24);
 static_assert(offsetof(TrackChangedBody, artist) == 280);
 static_assert(offsetof(TrackChangedBody, album) == 536);
 static_assert(offsetof(TrackChangedBody, artwork_url) == 792);
+static_assert(WireBody<QueueListHead> && sizeof(QueueListHead) == 16);
+static_assert(offsetof(QueueListHead, current_index) == 4);
+static_assert(offsetof(QueueListHead, revision) == 8);
+static_assert(WireBody<QueueStatusBody> && sizeof(QueueStatusBody) == 16);
+static_assert(offsetof(QueueStatusBody, revision) == 4);
+static_assert(kMaxQueueItems == 4095);
+static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMaxPayloadBytes);
 
 // ---- Field checks ------------------------------------------------------------
 //
@@ -276,6 +449,38 @@ static_assert(offsetof(TrackChangedBody, artwork_url) == 792);
     return is_valid_catalog_id(body.source, body.catalog_id);
 }
 
+[[nodiscard]] constexpr bool is_valid(const AuthEscalationBody& body) noexcept {
+    switch (body.action) {
+    case AuthAction::Query:
+    case AuthAction::SignIn:
+    case AuthAction::SignOut:
+        return true;
+    }
+    return false;
+}
+
+// The state only: `problem` may hold a value from a later daemon (see
+// AuthProblem).
+[[nodiscard]] constexpr bool is_valid(const AuthStatusBody& body) noexcept {
+    switch (body.state) {
+    case AuthState::Checking:
+    case AuthState::SignedOut:
+    case AuthState::SigningIn:
+    case AuthState::SignedIn:
+    case AuthState::Unavailable:
+        return true;
+    }
+    return false;
+}
+
+static_assert(is_valid(AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}}));
+static_assert(!is_valid(AuthEscalationBody{.action = AuthAction{3}, .reserved = {}}));
+static_assert(is_valid(AuthStatusBody{
+    .state = AuthState::Unavailable, .problem = {}, .reserved = {}}));
+static_assert(!is_valid(AuthStatusBody{.state = AuthState{5}, .problem = {}, .reserved = {}}));
+static_assert(is_valid(AuthStatusBody{
+    .state = AuthState::SignedIn, .problem = AuthProblem{200}, .reserved = {}}));
+
 // ---- Encode and decode -------------------------------------------------------
 
 // A whole frame (header then body) as one block of bytes, ready for
@@ -310,14 +515,102 @@ decode_body(std::span<const std::byte> payload) noexcept {
     return body;
 }
 
-// For PlayReq, PauseReq and StopReq, which carry no body: any payload at all
-// is a malformed request.
+// For the requests that carry no body (PlayReq, PauseReq, StopReq,
+// NextTrackReq, PreviousTrackReq and QueueGetReq): any payload at all is a
+// malformed request.
 [[nodiscard]] constexpr std::expected<void, BodyError>
 expect_no_body(std::span<const std::byte> payload) noexcept {
     if (!payload.empty()) {
         return std::unexpected(BodyError::WrongSize);
     }
     return {};
+}
+
+// ---- Queue lists -------------------------------------------------------------
+
+// A received queue list: the head's current_index, and the items.
+struct QueueList {
+    std::uint32_t current_index = 0;
+    std::uint32_t revision = 0; // QueueListEvent only
+    std::vector<QueueItem> items;
+};
+
+[[nodiscard]] constexpr bool is_valid(const QueueStatusBody& body) noexcept {
+    return body.count >= 1 && body.count <= kMaxQueueItems;
+}
+
+static_assert(is_valid(QueueStatusBody{.count = 1, .revision = 0, .reserved = {}}));
+static_assert(is_valid(QueueStatusBody{.count = 4095, .revision = 0xFFFF'FFFF, .reserved = {}}));
+static_assert(!is_valid(QueueStatusBody{.count = 0, .revision = 1, .reserved = {}}));
+static_assert(!is_valid(QueueStatusBody{.count = 4096, .revision = 1, .reserved = {}}));
+
+// Whether `count` items with `current_index` make a queue list: at least one
+// item, no more than kMaxQueueItems, and the index on one of them.
+[[nodiscard]] constexpr bool is_valid_queue_list(std::size_t count,
+                                                 std::size_t current_index) noexcept {
+    return count >= 1 && count <= kMaxQueueItems && current_index < count;
+}
+
+// A whole queue frame (header, QueueListHead, then the items), ready for
+// IpcChannel::send(). Sets header.payload_bytes. `revision` is for a
+// QueueListEvent; requests leave it 0. Refuses (BadValue) a list
+// decode_queue_list() would refuse: empty, too long, the index past the end,
+// or an item that isn't a valid LoadTrackBody.
+[[nodiscard]] inline std::expected<std::vector<std::byte>, BodyError>
+encode_queue_message(FrameHeader header, std::size_t current_index,
+                     std::span<const QueueItem> items, std::uint32_t revision = 0) {
+    if (!is_valid_queue_list(items.size(), current_index) ||
+        !std::ranges::all_of(items, [](const QueueItem& item) { return is_valid(item); })) {
+        return std::unexpected(BodyError::BadValue);
+    }
+    const QueueListHead head{.count = static_cast<std::uint32_t>(items.size()),
+                             .current_index = static_cast<std::uint32_t>(current_index),
+                             .revision = revision,
+                             .reserved = {}};
+    const std::size_t payload = sizeof(QueueListHead) + items.size() * sizeof(QueueItem);
+    header.payload_bytes = static_cast<std::uint32_t>(payload);
+    std::vector<std::byte> frame(kFrameHeaderBytes + payload);
+    const FrameHeaderBytes head_bytes = encode_header(header);
+    auto out = std::ranges::copy(head_bytes, frame.begin()).out;
+    out = std::ranges::copy(std::bit_cast<std::array<std::byte, sizeof(QueueListHead)>>(head), out)
+              .out;
+    for (const QueueItem& item : items) {
+        out = std::ranges::copy(std::bit_cast<std::array<std::byte, sizeof(QueueItem)>>(item), out)
+                  .out;
+    }
+    return frame;
+}
+
+// Reads a queue list out of a received payload. WrongSize unless the payload
+// is exactly a head and `count` items; BadValue for a list
+// is_valid_queue_list() refuses, or any item decode_body<LoadTrackBody>()
+// would refuse.
+[[nodiscard]] inline std::expected<QueueList, BodyError>
+decode_queue_list(std::span<const std::byte> payload) {
+    if (payload.size() < sizeof(QueueListHead)) {
+        return std::unexpected(BodyError::WrongSize);
+    }
+    std::array<std::byte, sizeof(QueueListHead)> raw{};
+    std::memcpy(raw.data(), payload.data(), raw.size());
+    const auto head = std::bit_cast<QueueListHead>(raw);
+    const auto items = payload.subspan(sizeof(QueueListHead));
+    // Checked before multiplying, so a huge count can't wrap around.
+    if (head.count > kMaxQueueItems || items.size() != head.count * sizeof(QueueItem)) {
+        return std::unexpected(BodyError::WrongSize);
+    }
+    if (!is_valid_queue_list(head.count, head.current_index)) {
+        return std::unexpected(BodyError::BadValue);
+    }
+    QueueList list{.current_index = head.current_index, .revision = head.revision, .items = {}};
+    list.items.reserve(head.count);
+    for (std::size_t i = 0; i < head.count; ++i) {
+        auto item = decode_body<QueueItem>(items.subspan(i * sizeof(QueueItem), sizeof(QueueItem)));
+        if (!item) {
+            return std::unexpected(item.error());
+        }
+        list.items.push_back(*item);
+    }
+    return list;
 }
 
 // ---- Names -------------------------------------------------------------------

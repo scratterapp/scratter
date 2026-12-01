@@ -91,6 +91,9 @@ struct HttpResponse {
     RequestId id = 0;
     HttpError error = HttpError::None;
     long status = 0; // the HTTP status, or 0 when no answer came
+    // The HTTP version the answer came over: 1 (1.0 or 1.1), 2 or 3, or 0 when
+    // no answer came.
+    int http_version = 0;
     // The headers asked for in want_headers that the answer had, in the order
     // asked. A header sent twice appears once, with its last value.
     std::vector<HttpHeader> headers;
@@ -140,6 +143,11 @@ class HttpClient {
 
     // True for the URLs get() accepts (see the top of this file).
     [[nodiscard]] static bool allowed_url(std::string_view url) noexcept;
+
+    // Whether this libcurl was built with HTTP/2. On every platform it should
+    // be: Linux's system libcurl has it, and Windows builds it with nghttp2
+    // (src/net/CMakeLists.txt). Without it requests still work, over HTTP/1.1.
+    [[nodiscard]] static bool speaks_http2() noexcept;
 
   private:
     struct Impl;

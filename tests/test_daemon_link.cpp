@@ -195,6 +195,29 @@ TEST_CASE("the window's link connects, sends commands and follows the state", "[
     }
 }
 
+TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[daemon_link]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-song";
+    Daemon daemon(name);
+
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(window.wait_for(l, connected, 10s));
+
+    // A song needs a catalog id, so the daemon turns away one without it.
+    CHECK(outcome_of(window, l, l.load_song(0)) == CommandOutcome::BadRequest);
+    // A daemon without CEF reads the request and refuses the song. One with CEF
+    // would start a browser for it, which needs a display; test_daemon.cpp
+    // plays songs through CEF.
+    if (!AM_DAEMON_HAS_CEF) {
+        CHECK(outcome_of(window, l, l.load_song(1440833098)) == CommandOutcome::NotSupported);
+    }
+    // Nothing changed: the tone still plays.
+    CHECK(l.state().track_source == am::common::TrackSource::Tone);
+}
+
 TEST_CASE("the window's link seeks, and the new position arrives", "[daemon_link][seek]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-link-seek";
@@ -218,6 +241,36 @@ TEST_CASE("the window's link seeks, and the new position arrives", "[daemon_link
     // Past the end: the end, which for the looping tone is the start again.
     CHECK(outcome_of(window, l, l.seek(~std::uint64_t{0})) == CommandOutcome::Ok);
     CHECK(window.wait_for(l, [](const DaemonState& s) { return s.position_micros == 0; }));
+}
+
+TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]") {
+    using am::common::AuthState;
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-auth";
+    Daemon daemon(name); // under a keyring service nobody signed in to
+
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(window.wait_for(l, connected, 10s));
+    // Once the daemon has read the keyring: nobody, or no keyring at all.
+    REQUIRE(window.wait_for(
+        l, [](const DaemonState& s) { return s.has_auth && s.auth != AuthState::Checking; }));
+    const AuthState settled = l.state().auth;
+    CHECK((settled == AuthState::SignedOut || settled == AuthState::Unavailable));
+
+    CHECK(
+        outcome_of(window, l, l.sign_in()) ==
+        (settled == AuthState::SignedOut ? CommandOutcome::NotSupported : CommandOutcome::Failed));
+    CHECK(l.state().auth_problem == am::common::AuthProblem::None);
+    CHECK(outcome_of(window, l, l.sign_out()) ==
+          (settled == AuthState::SignedOut ? CommandOutcome::Ok : CommandOutcome::Failed));
+    CHECK(l.state().auth == settled);
+    // A check is always Ok, and changes nothing here: the keyring didn't
+    // refuse, so it isn't read again.
+    CHECK(outcome_of(window, l, l.check_sign_in()) == CommandOutcome::Ok);
+    CHECK(l.state().auth == settled);
 }
 
 TEST_CASE("the window's link says when the daemon isn't running and reconnects", "[daemon_link]") {

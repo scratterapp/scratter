@@ -12,6 +12,11 @@
 // The media keys part plays the desktop's side of MPRIS over D-Bus, and skips
 // with no session bus (CI runs ctest under dbus-run-session, which has one).
 //
+// With CEF built in, the song tests start the browser too. They never read
+// the real keyring: one has no session bus at all, and the other hands the
+// daemon its developer token from a keyring of its own on a private bus
+// (test_keyring.hpp).
+//
 // Linux-only for now: it starts and signals the child with posix_spawn and
 // kill, and the daemon needs the Linux reactor, socket and shared memory.
 
@@ -19,9 +24,12 @@
 #include "daemon_process.hpp"
 #include "common/ipc_messages.hpp"
 #include "common/telemetry_shm.hpp"
+#include "credential_vault.hpp"
 #include "ipc_channel.hpp"
+#include "private_bus.hpp"
 #include "reactor.hpp"
 #include "shm_mapping.hpp"
+#include "test_keyring.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -37,10 +45,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -102,6 +112,22 @@ struct Client {
         return h.seq_id;
     }
 
+    // Sends a queue list (QueueReplaceReq, QueueAppendReq). `patch` can
+    // break the encoded frame first, to try bodies the encoder won't make.
+    std::uint64_t send_queue(Opcode opcode, std::size_t current, std::span<const QueueItem> items,
+                             const std::function<void(std::vector<std::byte>&)>& patch = {}) {
+        FrameHeader h{};
+        h.opcode = opcode;
+        h.seq_id = next_seq_id++;
+        auto frame = encode_queue_message(h, current, items);
+        REQUIRE(frame.has_value());
+        if (patch) {
+            patch(*frame);
+        }
+        REQUIRE(channel->send(*frame) == IoStatus::Done);
+        return h.seq_id;
+    }
+
     // Reads messages until one with `opcode` arrives, skipping others (the
     // PlaybackStateEvents that come with every change, for example). Returns
     // its payload, or nothing on timeout or hang-up.
@@ -141,9 +167,11 @@ struct Client {
     }
 };
 
-// Reads the telemetry page until the play state is `wanted`, or 2 s pass.
-bool telemetry_shows(const TelemetryPage& page, PlaybackState wanted) {
-    const auto deadline = std::chrono::steady_clock::now() + 2s;
+// Reads the telemetry page until the play state is `wanted`, or `timeout`
+// passes.
+bool telemetry_shows(const TelemetryPage& page, PlaybackState wanted,
+                     std::chrono::milliseconds timeout = 2s) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
         if (auto s = page.try_read(); s && s->playback_state == wanted) {
             return true;
@@ -197,6 +225,90 @@ int run_amctl(std::vector<std::string> args) {
 std::string read_file(const std::filesystem::path& path) {
     std::ifstream in(path);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// What CEF needs to start in a test: it draws nothing but still opens the
+// desktop's display. RuntimeDir moves $XDG_RUNTIME_DIR, where Wayland's
+// socket is, so this names the socket in full while it lives. available is
+// false, after printing AM_TEST_SKIPPED, with no CEF in the daemon or no
+// display.
+struct CefDisplay {
+    bool available = false;
+    std::optional<am::test::ScopedEnv> wayland_path;
+
+    CefDisplay() {
+        if (!AM_DAEMON_HAS_CEF) {
+            std::puts("AM_TEST_SKIPPED: the song and the films need a daemon built with CEF");
+            return;
+        }
+        const char* wayland = std::getenv("WAYLAND_DISPLAY");
+        const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+        if ((wayland == nullptr || runtime == nullptr) && std::getenv("DISPLAY") == nullptr) {
+            std::puts("AM_TEST_SKIPPED: CEF needs a display");
+            return;
+        }
+        if (wayland != nullptr && runtime != nullptr && wayland[0] != '/') {
+            wayland_path.emplace("WAYLAND_DISPLAY",
+                                 (std::filesystem::path(runtime) / wayland).string());
+        }
+        available = true;
+    }
+};
+
+// A browser profile of the test's own, under its RuntimeDir, while it lives:
+// the daemon keeps CEF's profile in $XDG_CACHE_HOME. Chromium lets only one
+// browser use a profile, so two CEF tests at once (ctest -j) would otherwise
+// stop each other's CEF starting, and none should touch the real profile,
+// which holds Apple Music's login.
+struct ScopedCache {
+    am::test::ScopedEnv env;
+    explicit ScopedCache(const RuntimeDir& dir)
+        : env("XDG_CACHE_HOME", (dir.path / "cache").string()) {}
+};
+
+// Maps the daemon's telemetry page, waiting for the daemon to create it.
+std::optional<ShmMapping> open_telemetry(const std::string& name) {
+    auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    for (int i = 0; !shm && i < 500; ++i) {
+        std::this_thread::sleep_for(20ms);
+        shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    }
+    if (!shm) {
+        return std::nullopt;
+    }
+    return std::move(*shm);
+}
+
+std::string base64url(std::string_view in) {
+    static constexpr std::string_view kAlphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string out;
+    unsigned bits = 0;
+    int bit_count = 0;
+    for (const char c : in) {
+        bits = (bits << 8U) | static_cast<unsigned char>(c);
+        bit_count += 8;
+        while (bit_count >= 6) {
+            bit_count -= 6;
+            out.push_back(kAlphabet[(bits >> static_cast<unsigned>(bit_count)) & 0x3FU]);
+        }
+    }
+    if (bit_count > 0) {
+        out.push_back(kAlphabet[(bits << static_cast<unsigned>(6 - bit_count)) & 0x3FU]);
+    }
+    return out;
+}
+
+// A developer token the daemon takes (net/developer_token.hpp): issued a day
+// ago, good for five months more. Its signature is made up; only Apple
+// checks that, and the stand-in page never asks Apple.
+std::string developer_token() {
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                         std::chrono::system_clock::now().time_since_epoch())
+                         .count();
+    const std::string payload = R"({"iss":"TEAM456XYZ","iat":)" + std::to_string(now - 86'400) +
+                                R"(,"exp":)" + std::to_string(now + 150 * 86'400) + "}";
+    return base64url(R"({"alg":"ES256","kid":"ABC123DEFG"})") + "." + base64url(payload) + ".sig";
 }
 
 } // namespace
@@ -316,15 +428,18 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         REQUIRE(nak.has_value());
         CHECK(nak->status == CommandStatus::NotSupported);
 
-        // An Apple Music song, until the player page is in (#4). Nothing
-        // changes: the tone is still what plays.
-        seq = client.send(Opcode::LoadTrackReq, LoadTrackBody{.catalog_id = 1440833098,
-                                                              .source = TrackSource::Catalog,
-                                                              .reserved = {}});
-        nak = client.wait_for_result(Opcode::CommandNak, seq);
-        REQUIRE(nak.has_value());
-        CHECK(nak->request_opcode == Opcode::LoadTrackReq);
-        CHECK(nak->status == CommandStatus::NotSupported);
+        // An Apple Music song plays through CEF, so a daemon without it
+        // refuses one, as it does the films. Nothing changes: the tone is
+        // still what plays.
+        if (!AM_DAEMON_HAS_CEF) {
+            seq = client.send(Opcode::LoadTrackReq, LoadTrackBody{.catalog_id = 1440833098,
+                                                                  .source = TrackSource::Catalog,
+                                                                  .reserved = {}});
+            nak = client.wait_for_result(Opcode::CommandNak, seq);
+            REQUIRE(nak.has_value());
+            CHECK(nak->request_opcode == Opcode::LoadTrackReq);
+            CHECK(nak->status == CommandStatus::NotSupported);
+        }
 
         // A song without a catalog id isn't a song at all.
         seq = client.send(
@@ -522,9 +637,14 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
     const auto args_file = dir.path / "ui-args";
     const auto stand_in = dir.path / "fake-ui";
     {
+        // The blocked signals are read from grep's own status (/proc/self),
+        // not the shell's (/proc/$$). A child starts with the mask the shell
+        // got from the daemon, but bash (Arch's /bin/sh) blocks SIGCHLD in
+        // itself while it starts and waits for a command, so the shell's own
+        // status shows SIGCHLD blocked even when the daemon passed on none.
         std::ofstream script(stand_in);
         script << "#!/bin/sh\necho started >> '" << started_file.string() << "'\n"
-               << "grep '^SigBlk' /proc/$$/status > '" << signals_file.string() << "'\n"
+               << "grep '^SigBlk' /proc/self/status > '" << signals_file.string() << "'\n"
                << "echo \"$*\" > '" << args_file.string() << "'\n";
     }
     REQUIRE(::chmod(stand_in.c_str(), 0700) == 0);
@@ -615,6 +735,254 @@ TEST_CASE("the daemon refuses a runtime dir other users can open", "[daemon]") {
     CHECK(daemon.wait_for_exit(10s) == 1); // kExitSetupFailed
 }
 
+// The play queue (#129), driven with the tone so it runs without CEF. The
+// tone never ends, so here only Next and Previous move through it; a song
+// that ends moving on by itself needs the player page.
+TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon][queue]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-queue";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+
+    auto next_track = [&] -> std::optional<TrackChangedBody> {
+        auto payload = client.wait_for(Opcode::TrackChangedEvent);
+        if (!payload) {
+            return std::nullopt;
+        }
+        auto body = decode_body<TrackChangedBody>(*payload);
+        REQUIRE(body.has_value());
+        return *body;
+    };
+    // A QueueChangedEvent says the queue changed: its length and revision,
+    // one more each time.
+    std::optional<std::uint32_t> last_revision;
+    auto queue_changed = [&] -> std::optional<QueueStatusBody> {
+        auto payload = client.wait_for(Opcode::QueueChangedEvent);
+        if (!payload) {
+            return std::nullopt;
+        }
+        auto status = decode_body<QueueStatusBody>(*payload);
+        REQUIRE(status.has_value());
+        if (last_revision) {
+            CHECK(status->revision == *last_revision + 1);
+        }
+        last_revision = status->revision;
+        return *status;
+    };
+    // The list itself comes when asked for (QueueGetReq), to this client
+    // only. (wait_for() skips what comes first, so ask after the events the
+    // test waits for.)
+    auto get_queue = [&] -> std::optional<QueueList> {
+        const auto asked = client.send(Opcode::QueueGetReq);
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, asked).has_value());
+        auto payload = client.wait_for(Opcode::QueueListEvent);
+        if (!payload) {
+            return std::nullopt;
+        }
+        auto list = decode_queue_list(*payload);
+        REQUIRE(list.has_value());
+        CHECK(list->revision == last_revision);
+        return std::move(*list);
+    };
+    auto next_queue = [&] -> std::optional<QueueList> {
+        const auto status = queue_changed();
+        if (!status) {
+            return std::nullopt;
+        }
+        auto list = get_queue();
+        if (list) {
+            CHECK(list->items.size() == status->count);
+        }
+        return list;
+    };
+
+    // After the hello: the track, then the queue, which is what the daemon
+    // started with.
+    auto track = next_track();
+    REQUIRE(track.has_value());
+    CHECK(track->queue_index == 0);
+    auto queue = next_queue();
+    REQUIRE(queue.has_value());
+    CHECK(queue->current_index == 0);
+    REQUIRE(queue->items.size() == 1);
+    CHECK(queue->items[0].source == TrackSource::Tone);
+
+    // Replace: ack, the new queue, then the switch to its current item.
+    const QueueItem tone{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}};
+    const std::vector three(3, tone);
+    auto seq = client.send_queue(Opcode::QueueReplaceReq, 1, three);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto status = queue_changed();
+    REQUIRE(status.has_value());
+    CHECK(status->count == 3);
+    track = next_track();
+    REQUIRE(track.has_value());
+    CHECK(track->queue_index == 1);
+    queue = get_queue();
+    REQUIRE(queue.has_value());
+    CHECK(queue->current_index == 1);
+    CHECK(queue->items.size() == 3);
+
+    // Next, and Next again on the last item, which is refused.
+    seq = client.send(Opcode::NextTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    track = next_track();
+    REQUIRE(track.has_value());
+    CHECK(track->queue_index == 2);
+    seq = client.send(Opcode::NextTrackReq);
+    auto nak = client.wait_for_result(Opcode::CommandNak, seq);
+    REQUIRE(nak.has_value());
+    CHECK(nak->status == CommandStatus::Failed);
+
+    // Previous near the start goes back one...
+    seq = client.send(Opcode::PreviousTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    track = next_track();
+    REQUIRE(track.has_value());
+    CHECK(track->queue_index == 1);
+
+    // ...and further in, it starts this one again: a seek to 0.
+    seq = client.send(Opcode::SeekReq, SeekBody{.position_micros = 30'000'000});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto state = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(state.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*state)->position_micros == 30'000'000);
+    seq = client.send(Opcode::PreviousTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    state = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(state.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*state)->position_micros == 0);
+    CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Playing);
+
+    // Append: what plays doesn't change.
+    seq = client.send_queue(Opcode::QueueAppendReq, 0, std::span(&tone, 1));
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    queue = next_queue();
+    REQUIRE(queue.has_value());
+    CHECK(queue->current_index == 1);
+    CHECK(queue->items.size() == 4);
+
+    // A list the decoder refuses: the index past the end.
+    seq = client.send_queue(Opcode::QueueReplaceReq, 0, three, [](std::vector<std::byte>& frame) {
+        frame[kFrameHeaderBytes + offsetof(QueueListHead, current_index)] = std::byte{3};
+    });
+    nak = client.wait_for_result(Opcode::CommandNak, seq);
+    REQUIRE(nak.has_value());
+    CHECK(nak->status == CommandStatus::BadRequest);
+
+    // LoadTrackReq makes the queue one item again.
+    seq = client.send(Opcode::LoadTrackReq, tone);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    status = queue_changed();
+    REQUIRE(status.has_value());
+    CHECK(status->count == 1);
+    track = next_track();
+    REQUIRE(track.has_value());
+    CHECK(track->queue_index == 0);
+    queue = get_queue();
+    REQUIRE(queue.has_value());
+    CHECK(queue->current_index == 0);
+    CHECK(queue->items.size() == 1);
+
+    // The media keys: Next moves on, and on the last item it stops.
+    sd_bus* bus = nullptr;
+    if (sd_bus_open_user(&bus) < 0) {
+        WARN("no D-Bus session bus here, skipping the MPRIS part");
+    } else {
+        const std::string bus_name = "org.mpris.MediaPlayer2." + name;
+        auto press = [&](const char* method) {
+            CHECK(sd_bus_call_method(bus, bus_name.c_str(), "/org/mpris/MediaPlayer2",
+                                     "org.mpris.MediaPlayer2.Player", method, nullptr, nullptr,
+                                     "") >= 0);
+        };
+        seq = client.send_queue(Opcode::QueueReplaceReq, 0, std::span(three).first(2));
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+        track = next_track();
+        REQUIRE(track.has_value());
+        CHECK(track->queue_index == 0);
+        press("Next");
+        track = next_track();
+        REQUIRE(track.has_value());
+        CHECK(track->queue_index == 1);
+        press("Previous");
+        track = next_track();
+        REQUIRE(track.has_value());
+        CHECK(track->queue_index == 0);
+        press("Next");
+        REQUIRE(next_track().has_value());
+        press("Next"); // the last item: stop
+        bool stopped = false;
+        while (!stopped) {
+            state = client.wait_for(Opcode::PlaybackStateEvent);
+            REQUIRE(state.has_value());
+            stopped = decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Stopped;
+        }
+        sd_bus_flush_close_unref(bus);
+    }
+
+    // amctl: replace, next, previous, and the queue printed with what plays marked.
+    CHECK(run_amctl({"--name", name, "queue", "tone", "tone", "tone"}) == 0);
+    CHECK(run_amctl({"--name", name, "next"}) == 0);
+    CHECK(run_amctl({"--name", name, "next"}) == 0);
+    CHECK(run_amctl({"--name", name, "next"}) == 1); // nothing after the last
+    CHECK(run_amctl({"--name", name, "previous"}) == 0);
+    CHECK(run_amctl({"--name", name, "queue", "add", "tone"}) == 0);
+    const auto queue_file = dir.path / "queue.txt";
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "queue"}, queue_file)) == 0);
+    CHECK(read_file(queue_file) == "queue     4 items\n"
+                                   "     1  tone\n"
+                                   ">    2  tone\n"
+                                   "     3  tone\n"
+                                   "     4  tone\n");
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+// Previous on a stopped item with a length loads it again rather than
+// seeking to 0: a seek would turn Stopped into Paused. The first item always
+// restarts in place, so this needs no position.
+TEST_CASE("Previous on a stopped item keeps it stopped", "[daemon][queue]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-previous-stopped";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    REQUIRE(client.wait_for(Opcode::TrackChangedEvent).has_value());
+
+    auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+
+    auto seq = client.send(Opcode::StopReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value()); // the stop
+
+    seq = client.send(Opcode::PreviousTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto state = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(state.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Stopped);
+    CHECK(decode_body<PlaybackStateBody>(*state)->position_micros == 0);
+    // The page is written before the event goes out.
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+    auto track = client.wait_for(Opcode::TrackChangedEvent);
+    REQUIRE(track.has_value());
+    CHECK(decode_body<TrackChangedBody>(*track)->queue_index == 0);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-amctl";
@@ -660,7 +1028,9 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     if (!AM_DAEMON_HAS_CEF) {
         CHECK(run_amctl({"--name", name, "load", "clear-film"}) == 1);
     }
-    CHECK(run_amctl({"--name", name, "load", "song", "1440833098"}) == 1); // not yet (#4)
+    if (!AM_DAEMON_HAS_CEF) {
+        CHECK(run_amctl({"--name", name, "load", "song", "1440833098"}) == 1); // needs CEF
+    }
     CHECK(run_amctl({"--name", name, "load", "song", "0"}) == 2);
 
     const auto json_file = dir.path / "status.json";
@@ -679,7 +1049,9 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     const pid_t watcher = start_amctl({"--name", name, "watch", "--json"}, watch_file);
     REQUIRE(watcher > 0);
     const auto first_line = std::chrono::steady_clock::now() + 5s;
-    while (read_file(watch_file).find('\n') == std::string::npos) {
+    // The queue comes last of what the hello brings: amctl asks for it when
+    // the QueueChangedEvent arrives.
+    while (read_file(watch_file).find("{\"queue\":") == std::string::npos) {
         REQUIRE(std::chrono::steady_clock::now() < first_line);
         std::this_thread::sleep_for(10ms);
     }
@@ -695,6 +1067,469 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(watched.find("{\"track\":{\"source\":\"tone\",\"catalog_id\":0,") != std::string::npos);
     CHECK(watched.find("\"title\":\"440 Hz test tone\",\"artist\":\"" + std::string(kAppName) +
                        "\",\"album\":\"\",\"artwork_url\":\"\",") != std::string::npos);
+    // And the queue (#129): the track says which item it is.
+    CHECK(watched.find(",\"queue_index\":0}}") != std::string::npos);
+    // (Its revision is 1: the `load tone` above changed it once.)
+    CHECK(watched.find(
+              "{\"queue\":{\"current_index\":0,\"revision\":1,\"items\":[{\"source\":\"tone\","
+              "\"catalog_id\":0}]}}") != std::string::npos);
+}
+
+namespace {
+
+std::optional<AuthState> next_auth_state(Client& client) {
+    auto payload = client.wait_for(Opcode::AuthStatusEvent);
+    if (!payload) {
+        return std::nullopt;
+    }
+    auto body = decode_body<AuthStatusBody>(*payload);
+    REQUIRE(body.has_value());
+    return body->state;
+}
+
+} // namespace
+
+// The daemon looks under a service nobody has signed in to (daemon_process.hpp),
+// so it finds no sign-in, or no keyring at all on a machine without one.
+TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-auth";
+    Daemon daemon(name);
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+
+    // After the hello, the state as it is; if the keyring is still being
+    // read, another event follows once it's done.
+    auto state = next_auth_state(client);
+    REQUIRE(state.has_value());
+    if (*state == AuthState::Checking) {
+        state = next_auth_state(client);
+        REQUIRE(state.has_value());
+    }
+    CHECK((*state == AuthState::SignedOut || *state == AuthState::Unavailable));
+    const AuthState settled = *state;
+
+    // A query: an ack, then the state, to the asker.
+    auto seq = client.send(Opcode::AuthEscalationReq,
+                           AuthEscalationBody{.action = AuthAction::Query, .reserved = {}});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(next_auth_state(client) == settled);
+
+    // Signing in needs Apple's page in a window, which the daemon can't open
+    // yet; with no keyring there'd be nowhere to keep it anyway.
+    seq = client.send(Opcode::AuthEscalationReq,
+                      AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}});
+    auto nak = client.wait_for_result(Opcode::CommandNak, seq);
+    REQUIRE(nak.has_value());
+    CHECK(nak->status ==
+          (settled == AuthState::SignedOut ? CommandStatus::NotSupported : CommandStatus::Failed));
+
+    // Signing out with nobody signed in still works and still says so; with
+    // no keyring there's nothing to sign out of.
+    seq = client.send(Opcode::AuthEscalationReq,
+                      AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}});
+    if (settled == AuthState::SignedOut) {
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+        CHECK(next_auth_state(client) == AuthState::SignedOut);
+    } else {
+        nak = client.wait_for_result(Opcode::CommandNak, seq);
+        REQUIRE(nak.has_value());
+        CHECK(nak->status == CommandStatus::Failed);
+    }
+
+    // A header with no body is refused.
+    seq = client.send(Opcode::AuthEscalationReq);
+    nak = client.wait_for_result(Opcode::CommandNak, seq);
+    REQUIRE(nak.has_value());
+    CHECK(nak->status == CommandStatus::BadRequest);
+
+    // The same through amctl.
+    CHECK(run_amctl({"--name", name, "auth"}) == 0);
+    CHECK(run_amctl({"--name", name, "auth", "sign-in"}) == 1);
+    CHECK(run_amctl({"--name", name, "auth", "sign-out"}) ==
+          (settled == AuthState::SignedOut ? 0 : 1));
+    CHECK(run_amctl({"--name", name, "auth", "now"}) == 2);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+TEST_CASE("a keyring that wouldn't open is read again on a query", "[daemon][auth]") {
+    // A keyring on a bus of the test's own that answers every call the way
+    // a locked one whose password prompt was dismissed does.
+    const am::test::PrivateBus bus("daemon-auth-locked");
+    if (!bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    const am::test::TestKeyring keyring(bus, "org.freedesktop.Secret.Error.IsLocked");
+    REQUIRE(keyring.running());
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-auth-locked";
+    Daemon daemon(name);
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    auto next_status = [&] {
+        auto payload = client.wait_for(Opcode::AuthStatusEvent);
+        REQUIRE(payload.has_value());
+        auto body = decode_body<AuthStatusBody>(*payload);
+        REQUIRE(body.has_value());
+        return *body;
+    };
+
+    // There's a keyring, but it wouldn't be read: Unavailable, and the
+    // problem says why, on this event and the ones after it.
+    auto status = next_status();
+    if (status.state == AuthState::Checking) {
+        status = next_status();
+    }
+    CHECK(status.state == AuthState::Unavailable);
+    CHECK(status.problem == AuthProblem::VaultRefused);
+
+    // A query reads it again: Checking to the asker, then the result.
+    const auto seq = client.send(Opcode::AuthEscalationReq,
+                                 AuthEscalationBody{.action = AuthAction::Query, .reserved = {}});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    status = next_status();
+    CHECK(status.state == AuthState::Checking);
+    CHECK(status.problem == AuthProblem::None); // a new attempt
+    status = next_status();
+    CHECK(status.state == AuthState::Unavailable);
+    CHECK(status.problem == AuthProblem::VaultRefused);
+
+    // amctl waits for that read rather than printing "checking", and says
+    // which kind of Unavailable it is.
+    const std::filesystem::path out = dir.path / "auth.txt";
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "auth"}, out)) == 0);
+    const std::string printed = read_file(out);
+    CHECK(printed.find("the keyring wouldn't hand over the sign-in") != std::string::npos);
+    CHECK(printed.find("checking") == std::string::npos);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+namespace {
+
+// A test keyring that holds a sign-in, for the daemon on a bus of the test's
+// own. Null (and the test skipped) when there's no dbus-daemon to run one.
+struct SignedInKeyring {
+    explicit SignedInKeyring(const char* bus_name, std::string delete_error = {}) : bus(bus_name) {
+        if (!bus.running()) {
+            return;
+        }
+        am::test::KeyringBehavior behavior;
+        behavior.secret = "test-music-user-token";
+        behavior.delete_error = std::move(delete_error);
+        keyring.emplace(bus, std::move(behavior));
+    }
+    am::test::PrivateBus bus;
+    std::optional<am::test::TestKeyring> keyring;
+};
+
+AuthStatusBody next_auth_status(Client& client) {
+    auto payload = client.wait_for(Opcode::AuthStatusEvent);
+    REQUIRE(payload.has_value());
+    auto body = decode_body<AuthStatusBody>(*payload);
+    REQUIRE(body.has_value());
+    return *body;
+}
+
+// Says hello and returns the state once the startup read is done.
+AuthStatusBody settled_auth_status(Client& client) {
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    auto status = next_auth_status(client);
+    if (status.state == AuthState::Checking) {
+        status = next_auth_status(client);
+    }
+    return status;
+}
+
+} // namespace
+
+TEST_CASE("a signed-in daemon signs out, and only asks the keyring once", "[daemon][auth]") {
+    SignedInKeyring keys("daemon-auth-signed-in");
+    if (!keys.keyring) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    REQUIRE(keys.keyring->running());
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-auth-signed-in";
+    Daemon daemon(name);
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    auto status = settled_auth_status(client);
+    CHECK(status.state == AuthState::SignedIn);
+    CHECK(status.problem == AuthProblem::None);
+
+    // SignIn with someone signed in already has nothing to do: an ack, then
+    // the state to the asker straight away, as for a Query.
+    auto seq = client.send(Opcode::AuthEscalationReq,
+                           AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(next_auth_status(client).state == AuthState::SignedIn);
+
+    const std::filesystem::path out = dir.path / "auth.txt";
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "auth"}, out)) == 0);
+    CHECK(read_file(out).find("signed in with an Apple ID") != std::string::npos);
+    CHECK(run_amctl({"--name", name, "auth", "sign-in"}) == 0);
+    CHECK(keys.keyring->deletes() == 0);
+
+    // amctl's sign-out takes the token out of the keyring, and every client
+    // hears that nobody is signed in now.
+    CHECK(run_amctl({"--name", name, "auth", "sign-out"}) == 0);
+    CHECK(keys.keyring->deletes() == 1);
+    status = next_auth_status(client);
+    CHECK(status.state == AuthState::SignedOut);
+    CHECK(status.problem == AuthProblem::None);
+
+    // Signed out, a SignOut is answered straight away and doesn't go to the
+    // keyring again (on a locked one, that's a password prompt).
+    seq = client.send(Opcode::AuthEscalationReq,
+                      AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(next_auth_status(client).state == AuthState::SignedOut);
+    CHECK(run_amctl({"--name", name, "auth", "sign-out"}) == 0);
+    CHECK(keys.keyring->deletes() == 1);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+TEST_CASE("a sign-out the keyring refuses stays signed in and says so", "[daemon][auth]") {
+    // Reads work, but deleting fails the way a dismissed unlock prompt does.
+    SignedInKeyring keys("daemon-auth-refused", "org.freedesktop.Secret.Error.IsLocked");
+    if (!keys.keyring) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    REQUIRE(keys.keyring->running());
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-auth-refused";
+    Daemon daemon(name);
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    REQUIRE(settled_auth_status(client).state == AuthState::SignedIn);
+
+    // The ack says it has started; the state comes once the keyring is done,
+    // still SignedIn, with the problem saying why.
+    const auto seq = client.send(Opcode::AuthEscalationReq,
+                                 AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto status = next_auth_status(client);
+    CHECK(status.state == AuthState::SignedIn);
+    CHECK(status.problem == AuthProblem::VaultRefused);
+    CHECK(keys.keyring->deletes() == 1);
+
+    // amctl fails rather than carrying on as if signed out, and says why.
+    const std::filesystem::path out = dir.path / "sign-out.txt";
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "auth", "sign-out"}, out)) == 1);
+    const std::string printed = read_file(out);
+    CHECK(printed.find("didn't sign out") != std::string::npos);
+    CHECK(printed.find("the keyring wouldn't let the daemon in") != std::string::npos);
+    CHECK(keys.keyring->deletes() == 2);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    // No session bus, so reading the developer token from the keyring fails
+    // at once: the song stops by itself, as it does when the page can't play
+    // it.
+    const am::test::ScopedEnv no_bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+    RuntimeDir dir;
+    const ScopedCache cache(dir);
+    const std::string name = unique_name() + "-song-stopped";
+    Daemon daemon(name);
+    const auto shm = open_telemetry(name);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 10s));
+
+    // Starting CEF the first time takes a while.
+    REQUIRE(run_amctl({"--name", name, "load", "song", "1440833098"}) == 0);
+    REQUIRE(telemetry_shows(page, PlaybackState::Stopped, 30s));
+
+    // Nobody stopped it, so the film plays, though a load otherwise keeps
+    // the play state.
+    CHECK(run_amctl({"--name", name, "load", "clear-film"}) == 0);
+    CHECK(telemetry_shows(page, PlaybackState::Playing, 10s));
+
+    // Stopped by someone, it stays stopped across a load.
+    CHECK(run_amctl({"--name", name, "stop"}) == 0);
+    CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
+    CHECK_FALSE(telemetry_shows(page, PlaybackState::Playing));
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+TEST_CASE("a song goes to the player page, and stops when the page can't play it",
+          "[daemon][cef]") {
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    // The developer token comes from a keyring of the test's own, on a bus
+    // of its own, never from the real one.
+    const am::test::PrivateBus bus("daemon-song");
+    if (!bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    am::test::KeyringBehavior behavior;
+    behavior.secret = developer_token();
+    behavior.only_name = am::pal::kDeveloperTokenSecret; // nobody signed in to an Apple ID
+    const am::test::TestKeyring keyring(bus, std::move(behavior));
+    REQUIRE(keyring.running());
+    RuntimeDir dir;
+    const ScopedCache cache(dir);
+    const std::string name = unique_name() + "-song-page";
+    Daemon daemon(name);
+    const auto shm = open_telemetry(name);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 10s));
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+
+    // The ack first (starting CEF the first time doesn't hold it up past
+    // the 2 s every request gets), then the song, known by its id alone
+    // until the page says more.
+    constexpr std::uint64_t kSong = 1440833098;
+    const auto seq = client.send(
+        Opcode::LoadTrackReq,
+        LoadTrackBody{.catalog_id = kSong, .source = TrackSource::Catalog, .reserved = {}});
+    const auto result = client.wait_for_result(Opcode::CommandAck, seq);
+    REQUIRE(result.has_value());
+    CHECK(result->status == CommandStatus::Ok);
+    const auto changed = client.wait_for(Opcode::TrackChangedEvent);
+    REQUIRE(changed.has_value());
+    const auto track = decode_body<TrackChangedBody>(*changed);
+    REQUIRE(track.has_value());
+    CHECK(track->source == TrackSource::Catalog);
+    CHECK(track->catalog_id == kSong);
+    CHECK(track->duration_micros == 0);
+    CHECK(track_title(*track).empty());
+
+    // The daemon reads the token and hands it and the song to the page. The
+    // stand-in page answers with am:error, and the song stops by itself.
+    REQUIRE(telemetry_shows(page, PlaybackState::Stopped, 30s));
+    CHECK(keyring.secret_reads() == 1);
+
+    // Play asks the page for the song again, with the token the page
+    // already has: no second read of the keyring (a second password prompt
+    // on a locked one). The page says no again, and the song stops again.
+    CHECK(run_amctl({"--name", name, "play"}) == 0);
+    CHECK(telemetry_shows(page, PlaybackState::Stopped, 10s));
+    CHECK(keyring.secret_reads() == 1);
+
+    // A volume change or a pause in between doesn't make Play forget the
+    // song is gone: it still asks the page again, and doesn't sit in
+    // Playing over silence.
+    CHECK(run_amctl({"--name", name, "volume", "40"}) == 0);
+    CHECK(run_amctl({"--name", name, "pause"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Paused);
+    CHECK(run_amctl({"--name", name, "play"}) == 0);
+    CHECK(telemetry_shows(page, PlaybackState::Stopped, 10s));
+    CHECK(keyring.secret_reads() == 1);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+TEST_CASE("a song asked for while the keyring is read uses that one read", "[daemon][cef]") {
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    const am::test::PrivateBus bus("daemon-song-switch");
+    if (!bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    // A keyring slow to answer, as one waiting on its unlock prompt is.
+    am::test::KeyringBehavior behavior;
+    behavior.secret = developer_token();
+    behavior.only_name = am::pal::kDeveloperTokenSecret; // nobody signed in to an Apple ID
+    behavior.secret_delay = 2s;
+    const am::test::TestKeyring keyring(bus, std::move(behavior));
+    REQUIRE(keyring.running());
+    RuntimeDir dir;
+    const ScopedCache cache(dir);
+    const std::string name = unique_name() + "-song-switch";
+    Daemon daemon(name);
+    const auto shm = open_telemetry(name);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 10s));
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    auto load_song = [&](std::uint64_t id) {
+        const auto seq = client.send(
+            Opcode::LoadTrackReq,
+            LoadTrackBody{.catalog_id = id, .source = TrackSource::Catalog, .reserved = {}});
+        const auto result = client.wait_for_result(Opcode::CommandAck, seq);
+        REQUIRE(result.has_value());
+        CHECK(result->status == CommandStatus::Ok);
+    };
+
+    // The first song starts the keyring read. The second comes before it's
+    // done: the switch from one song to the other must neither throw that
+    // read's token away nor start a second read (a second password prompt).
+    constexpr std::uint64_t kFirst = 1440833098;
+    constexpr std::uint64_t kSecond = 1440833099;
+    load_song(kFirst);
+    const auto deadline = std::chrono::steady_clock::now() + 30s; // starting CEF takes a while
+    while (keyring.secret_reads() == 0) {
+        REQUIRE(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(10ms);
+    }
+    load_song(kSecond);
+    bool switched = false;
+    while (!switched) {
+        const auto changed = client.wait_for(Opcode::TrackChangedEvent);
+        REQUIRE(changed.has_value());
+        const auto track = decode_body<TrackChangedBody>(*changed);
+        REQUIRE(track.has_value());
+        switched = track->catalog_id == kSecond;
+    }
+    CHECK(keyring.secret_reads() == 1);
+
+    // The token reaches the page with the second song, and the stand-in page
+    // answers with am:error, so it stops by itself.
+    REQUIRE(telemetry_shows(page, PlaybackState::Stopped, 30s));
+    CHECK(keyring.secret_reads() == 1);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
 TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][amctl]") {

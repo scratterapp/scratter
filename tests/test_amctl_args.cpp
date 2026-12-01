@@ -33,6 +33,10 @@ TEST_CASE("each command parses", "[amctl]") {
     CHECK(parse({"ping"})->command == Command::Ping);
     CHECK(parse({"status"})->command == Command::Status);
     CHECK(parse({"watch"})->command == Command::Watch);
+    CHECK(parse({"next"})->command == Command::Next);
+    CHECK(parse({"previous"})->command == Command::Previous);
+    CHECK(parse({"queue"})->command == Command::ShowQueue);
+    CHECK(parse({"auth"})->command == Command::Auth);
 
     const auto volume = parse({"volume", "30"});
     REQUIRE(volume.has_value());
@@ -106,10 +110,13 @@ TEST_CASE("every request amctl claims to send has a command that parses", "[amct
             continue;
         }
         INFO("opcode 0x" << std::hex << byte << ", command " << std::string(c.command));
-        auto parsed = c.command == "volume" ? parse({c.command, "50"})
-                      : c.command == "load" ? parse({c.command, "tone"})
-                      : c.command == "seek" ? parse({c.command, "1:23"})
-                                            : parse({c.command});
+        auto parsed = c.command == "volume"       ? parse({c.command, "50"})
+                      : c.command == "load"       ? parse({c.command, "tone"})
+                      : c.command == "seek"       ? parse({c.command, "1:23"})
+                      : c.command == "queue"      ? parse({c.command, "tone"})
+                      : c.command == "queue add"  ? parse({"queue", "add", "tone"})
+                      : c.command == "queue show" ? parse({"queue"})
+                                                  : parse({c.command});
         CHECK(parsed.has_value());
     }
 }
@@ -192,4 +199,68 @@ TEST_CASE("seek takes a time, or a jump forward or back", "[amctl]") {
     CHECK(parse({"seek", "8640000"})->seek_seconds == 8'640'000); // 100 days, the most
     CHECK_FALSE(parse({"seek", "8640001"}).has_value());
     CHECK_FALSE(parse({"seek", "10", "20"}).has_value());
+}
+
+TEST_CASE("queue takes test sources and songs, several ids after one song", "[amctl][queue]") {
+    using am::common::TrackSource;
+    const auto replaced = parse({"queue", "song", "1440833098", "1440833099", "tone", "song", "7"});
+    REQUIRE(replaced.has_value());
+    CHECK(replaced->command == Command::ReplaceQueue);
+    REQUIRE(replaced->queue_items.size() == 4);
+    CHECK(replaced->queue_items[0].source == TrackSource::Catalog);
+    CHECK(replaced->queue_items[0].catalog_id == 1440833098);
+    CHECK(replaced->queue_items[1].catalog_id == 1440833099);
+    CHECK(replaced->queue_items[2].source == TrackSource::Tone);
+    CHECK(replaced->queue_items[2].catalog_id == 0);
+    CHECK(replaced->queue_items[3].catalog_id == 7);
+
+    const auto added = parse({"--name", "x", "queue", "add", "clear-film", "widevine-film"});
+    REQUIRE(added.has_value());
+    CHECK(added->command == Command::AppendToQueue);
+    REQUIRE(added->queue_items.size() == 2);
+    CHECK(added->queue_items[0].source == TrackSource::ClearFilm);
+    CHECK(added->queue_items[1].source == TrackSource::WidevineFilm);
+
+    CHECK(parse({"queue"})->queue_items.empty());
+}
+
+TEST_CASE("queue refuses what isn't an item", "[amctl][queue]") {
+    CHECK_FALSE(parse({"queue", "add"}).has_value());       // nothing to add
+    CHECK_FALSE(parse({"queue", "song"}).has_value());      // no id
+    CHECK_FALSE(parse({"queue", "song", "0"}).has_value()); // not a catalog id
+    CHECK_FALSE(parse({"queue", "song", "12x"}).has_value());
+    CHECK_FALSE(parse({"queue", "1440833098"}).has_value()); // an id needs `song` before it
+    CHECK_FALSE(parse({"queue", "tone", "film"}).has_value());
+    CHECK_FALSE(parse({"queue", "add", "add", "tone"}).has_value());
+    CHECK_FALSE(parse({"next", "tone"}).has_value());
+    CHECK_FALSE(parse({"previous", "2"}).has_value());
+
+    const auto bad = parse({"queue", "tone", "Tone"});
+    REQUIRE_FALSE(bad.has_value());
+    CHECK(bad.error().find("\"Tone\"") != std::string::npos);
+}
+
+TEST_CASE("queue takes at most as many items as the daemon keeps", "[amctl][queue]") {
+    std::vector<std::string_view> words{"queue"};
+    for (std::size_t i = 0; i < am::common::kMaxQueueItems; ++i) {
+        words.emplace_back("tone");
+    }
+    CHECK(parse_arguments(words).has_value());
+    words.emplace_back("tone");
+    CHECK_FALSE(parse_arguments(words).has_value());
+}
+
+TEST_CASE("auth asks where sign-in stands, or signs in or out", "[amctl]") {
+    using am::common::AuthAction;
+    const auto query = parse({"auth"});
+    REQUIRE(query.has_value());
+    CHECK(query->command == Command::Auth);
+    CHECK(query->auth_action == AuthAction::Query);
+    CHECK(parse({"auth", "sign-in"})->auth_action == AuthAction::SignIn);
+    CHECK(parse({"auth", "sign-out"})->auth_action == AuthAction::SignOut);
+
+    CHECK_FALSE(parse({"auth", "login"}).has_value());
+    CHECK_FALSE(parse({"auth", "Sign-in"}).has_value());
+    CHECK_FALSE(parse({"auth", ""}).has_value());
+    CHECK_FALSE(parse({"auth", "sign-out", "now"}).has_value());
 }

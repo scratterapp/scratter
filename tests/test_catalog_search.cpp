@@ -1,0 +1,378 @@
+// Tests for am-ui's catalog search (src/client/catalog_search.hpp, issue #128),
+// against the local HTTP server in http_test_server.hpp answering with the
+// saved responses in tests/data/catalog/. The token comes from a stand-in for
+// the keyring, so nothing here needs one.
+
+#include "client/catalog_search.hpp"
+#include "net/music_api.hpp"
+
+#include "catalog_samples.hpp"
+#include "http_test_server.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <expected>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <thread>
+
+namespace {
+
+using namespace std::chrono_literals;
+using am::client::CatalogSearch;
+using am::client::CatalogSearchOptions;
+using am::client::search_status_line;
+using am::client::SearchState;
+using am::client::SearchStatus;
+using am::test::Answer;
+using am::test::read_sample;
+using am::test::TestServer;
+
+constexpr std::string_view kToken = "test-developer-token";
+
+// The path (with its query) a search for `term` asks the server for.
+std::string path_for(std::string_view term) {
+    return am::net::catalog_search_request(kToken, "us", term, 25, "").url;
+}
+
+// A stand-in keyring: counts its reads, and has a token or not.
+class Keyring {
+  public:
+    am::client::TokenSource source() {
+        return [this] {
+            using Read = std::expected<std::string, std::string>;
+            ++reads_;
+            return has_token_ ? Read{std::string{kToken}}
+                              : Read{std::unexpect, "No developer token saved"};
+        };
+    }
+    void set_has_token(bool has) { has_token_ = has; }
+    [[nodiscard]] int reads() const { return reads_; }
+
+  private:
+    std::atomic<int> reads_{0};
+    std::atomic<bool> has_token_{true};
+};
+
+// Counts the wake calls, and waits for the state to come to something.
+class Wakes {
+  public:
+    CatalogSearch::WakeCallback callback() {
+        return [this] {
+            {
+                const std::scoped_lock lock(mutex_);
+                ++count_;
+            }
+            changed_.notify_all();
+        };
+    }
+    [[nodiscard]] int count() const {
+        const std::scoped_lock lock(mutex_);
+        return count_;
+    }
+    // Waits, a wake at a time, until `done` holds for the search's state.
+    [[nodiscard]] bool wait_for(const CatalogSearch& search,
+                                const std::function<bool(const SearchState&)>& done,
+                                std::chrono::milliseconds timeout = 5s) {
+        const auto until = std::chrono::steady_clock::now() + timeout;
+        std::unique_lock lock(mutex_);
+        for (;;) {
+            const int seen = count_;
+            lock.unlock();
+            if (done(search.state())) {
+                return true;
+            }
+            lock.lock();
+            if (!changed_.wait_until(lock, until, [&] { return count_ != seen; })) {
+                lock.unlock();
+                return done(search.state());
+            }
+        }
+    }
+
+  private:
+    mutable std::mutex mutex_;
+    std::condition_variable changed_;
+    int count_ = 0;
+};
+
+bool finished(const SearchState& s) {
+    return s.status != SearchStatus::Idle && s.status != SearchStatus::Searching;
+}
+
+CatalogSearchOptions options_for(const TestServer& server) {
+    return CatalogSearchOptions{.storefront = "us", .limit = 25, .origin = server.url("")};
+}
+
+TEST_CASE("a search shows what the catalog found, and wakes the window", "[search]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(path_for("hallway light"), Answer{.body = read_sample("search.json")});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    search.search("  hallway light \n");
+    const SearchState asked = search.state();
+    CHECK(asked.searches == 1);
+    CHECK(asked.term == "hallway light"); // spaces dropped
+    CHECK(asked.status == SearchStatus::Searching);
+    CHECK(search_status_line(asked) ==
+          "Searching for \xE2\x80\x9Challway light\xE2\x80\x9D\xE2\x80\xA6");
+
+    REQUIRE(wakes.wait_for(search, finished));
+    const SearchState s = search.state();
+    REQUIRE(s.status == SearchStatus::Done);
+    REQUIRE(s.page);
+    CHECK(s.page->search == 1);
+    CHECK(s.page->term == "hallway light");
+    REQUIRE(s.page->results.songs.size() == 1);
+    CHECK(s.page->results.songs[0].title == "Hallway Light");
+    CHECK(s.page->results.songs[0].catalog_id != 0);
+    CHECK(s.page->results.albums.size() == 2);
+    CHECK(search_status_line(s).empty());
+    CHECK(wakes.count() >= 1);
+    CHECK(server.last_request().find("Authorization: Bearer test-developer-token") !=
+          std::string::npos);
+
+    SECTION("the next search reuses the token") {
+        search.search("hallway light");
+        REQUIRE(wakes.wait_for(
+            search, [](const SearchState& n) { return n.searches == 2 && finished(n); }));
+        CHECK(search.state().status == SearchStatus::Done);
+        CHECK(server.requests() == 2);
+        CHECK(keyring.reads() == 1);
+    }
+}
+
+TEST_CASE("a search with nothing in it is ignored", "[search]") {
+    Keyring keyring;
+    CatalogSearch search{{}, keyring.source(), {}};
+    search.search("");
+    search.search(" \t ");
+    const SearchState s = search.state();
+    CHECK(s.searches == 0);
+    CHECK(s.status == SearchStatus::Idle);
+    CHECK(search_status_line(s).empty());
+    CHECK(keyring.reads() == 0);
+}
+
+TEST_CASE("a search that finds nothing says so", "[search]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(path_for("zzzz"), Answer{.body = read_sample("search-empty.json")});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    search.search("zzzz");
+    REQUIRE(wakes.wait_for(search, finished));
+    const SearchState s = search.state();
+    CHECK(s.status == SearchStatus::Done);
+    CHECK(search_status_line(s) == "Nothing found for \xE2\x80\x9Czzzz\xE2\x80\x9D");
+}
+
+TEST_CASE("without a token the search says how to save one, and asks again next time", "[search]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(path_for("rooms"), Answer{.body = read_sample("search.json")});
+    Keyring keyring;
+    keyring.set_has_token(false);
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    search.search("rooms");
+    REQUIRE(wakes.wait_for(search, finished));
+    SearchState s = search.state();
+    CHECK(s.status == SearchStatus::NoToken);
+    CHECK(search_status_line(s) == "No developer token saved");
+    CHECK_FALSE(s.page);
+    CHECK(server.requests() == 0); // nothing went out without one
+
+    keyring.set_has_token(true); // as after `amapi token import`
+    search.search("rooms");
+    REQUIRE(wakes.wait_for(search,
+                           [](const SearchState& n) { return n.searches == 2 && finished(n); }));
+    s = search.state();
+    CHECK(s.status == SearchStatus::Done);
+    CHECK(keyring.reads() == 2);
+}
+
+TEST_CASE("a token Apple refuses is read from the keyring again", "[search]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(path_for("rooms"), Answer{.status = 401, .body = ""});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    search.search("rooms");
+    REQUIRE(wakes.wait_for(search, finished));
+    const SearchState s = search.state();
+    CHECK(s.status == SearchStatus::NoToken);
+    CHECK(s.message.find("401") != std::string::npos);
+
+    server.answer(path_for("rooms"), Answer{.body = read_sample("search.json")});
+    search.search("rooms");
+    REQUIRE(wakes.wait_for(search,
+                           [](const SearchState& n) { return n.searches == 2 && finished(n); }));
+    CHECK(search.state().status == SearchStatus::Done);
+    CHECK(keyring.reads() == 2);
+}
+
+TEST_CASE("a search fails with a line that says why", "[search]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    SECTION("an answer that isn't a search response") {
+        server.answer(path_for("rooms"), Answer{.body = "{\"data\": ["});
+        search.search("rooms");
+        REQUIRE(wakes.wait_for(search, finished));
+        CHECK(search.state().status == SearchStatus::Failed);
+        CHECK(search.state().message.starts_with("Can't read Apple's answer"));
+    }
+    SECTION("too many searches") {
+        server.answer(path_for("rooms"), Answer{.status = 429, .body = ""});
+        search.search("rooms");
+        REQUIRE(wakes.wait_for(search, finished));
+        CHECK(search.state().status == SearchStatus::Failed);
+        CHECK(search.state().message.find("429") != std::string::npos);
+    }
+    SECTION("another HTTP status") {
+        search.search("not answered"); // the server says 404
+        REQUIRE(wakes.wait_for(search, finished));
+        CHECK(search.state().status == SearchStatus::Failed);
+        CHECK(search.state().message == "Apple answered HTTP 404");
+    }
+    CHECK_FALSE(search.state().page);
+}
+
+TEST_CASE("a search with no server to answer it fails", "[search]") {
+    std::string origin;
+    {
+        const TestServer gone;
+        REQUIRE(gone.ok());
+        origin = gone.url("");
+    } // closed: nothing listens there now
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{
+        {.storefront = "us", .limit = 25, .origin = origin}, keyring.source(), wakes.callback()};
+    search.search("rooms");
+    REQUIRE(wakes.wait_for(search, finished));
+    CHECK(search.state().status == SearchStatus::Failed);
+    CHECK(search.state().message.starts_with("No answer from Apple"));
+}
+
+TEST_CASE("a newer search wins over a slow one before it", "[search]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(path_for("slow"),
+                  Answer{.body = read_sample("search-empty.json"), .delay = 400ms});
+    server.answer(path_for("fast"), Answer{.body = read_sample("search.json")});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    search.search("slow");
+    REQUIRE(server.wait_for_requests(1, 5s));
+    search.search("fast");
+    REQUIRE(wakes.wait_for(search,
+                           [](const SearchState& n) { return n.searches == 2 && finished(n); }));
+    // Past the slow one's answer: it must not replace the newer page.
+    std::this_thread::sleep_for(600ms);
+    const SearchState s = search.state();
+    CHECK(s.term == "fast");
+    CHECK(s.status == SearchStatus::Done);
+    REQUIRE(s.page);
+    CHECK(s.page->search == 2);
+    CHECK(s.page->term == "fast");
+    CHECK(s.page->results.songs.size() == 1);
+}
+
+TEST_CASE("a page outlives the search that made it", "[search]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(path_for("rooms"), Answer{.body = read_sample("search.json")});
+    Keyring keyring;
+    Wakes wakes;
+    std::shared_ptr<const am::client::SearchPage> page;
+    {
+        CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+        search.search("rooms");
+        REQUIRE(wakes.wait_for(search, finished));
+        page = search.state().page;
+    }
+    REQUIRE(page);
+    CHECK(page->results.songs[0].title == "Hallway Light");
+}
+
+TEST_CASE("closing with a search out doesn't wait for its answer", "[search]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(path_for("rooms"), Answer{.body = read_sample("search.json"), .delay = 3s});
+    Keyring keyring;
+    Wakes wakes;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+        search.search("rooms");
+        REQUIRE(server.wait_for_requests(1, 5s));
+    }
+    CHECK(std::chrono::steady_clock::now() - start < 2s);
+}
+
+// A locked keyring's unlock prompt can wait as long as the person takes.
+// Closing the window meanwhile mustn't freeze it: the search thread is let
+// go, ends once the keyring answers, and calls nothing back.
+TEST_CASE("closing during a keyring read doesn't wait for the keyring", "[search]") {
+    struct Prompt {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool reading = false;
+        bool answered = false;
+    };
+    auto prompt = std::make_shared<Prompt>();
+    auto source = [prompt]() -> std::expected<std::string, std::string> {
+        std::unique_lock lock(prompt->mutex);
+        prompt->reading = true;
+        prompt->cv.notify_all();
+        prompt->cv.wait(lock, [&] { return prompt->answered; });
+        return std::string{kToken};
+    };
+    Wakes wakes;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        CatalogSearch search{{}, source, wakes.callback()};
+        search.search("rooms");
+        std::unique_lock lock(prompt->mutex);
+        REQUIRE(prompt->cv.wait_for(lock, 5s, [&] { return prompt->reading; }));
+        CHECK(CatalogSearch::token_reads_under_way());
+    }
+    CHECK(std::chrono::steady_clock::now() - start < 2s);
+    const int wakes_before = wakes.count();
+
+    // The keyring answers after the window has gone: the thread ends by
+    // itself, without a wake, and the count goes back to none.
+    {
+        const std::scoped_lock lock(prompt->mutex);
+        prompt->answered = true;
+    }
+    prompt->cv.notify_all();
+    const auto until = std::chrono::steady_clock::now() + 5s;
+    while (CatalogSearch::token_reads_under_way() && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK_FALSE(CatalogSearch::token_reads_under_way());
+    CHECK(wakes.count() == wakes_before);
+}
+
+} // namespace

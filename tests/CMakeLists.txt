@@ -53,6 +53,14 @@ set(AM_TESTS
     test_developer_token
     test_music_api
     test_player_page
+    test_catalog_search
+    test_page_events
+    test_page_policy
+    test_page_scripts
+    test_page_log
+    test_token_reader
+    test_play_queue
+    test_user_token
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
@@ -114,6 +122,26 @@ target_compile_definitions(test_catalog_parser PRIVATE
 # The developer token and the API requests, which are am_net's too.
 target_link_libraries(test_developer_token PRIVATE am_net)
 target_link_libraries(test_music_api PRIVATE am_net)
+
+# am-ui's catalog search, against the local HTTP server and the saved samples.
+target_link_libraries(test_catalog_search PRIVATE am_client_search)
+target_compile_definitions(test_catalog_search PRIVATE
+    AM_CATALOG_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/catalog")
+if(WIN32)
+    target_link_libraries(test_catalog_search PRIVATE ws2_32)
+endif()
+
+# The player page's am: lines (am_page_events), and which sites the hidden
+# browser may load (a header).
+target_link_libraries(test_page_events PRIVATE am_page_events)
+target_link_libraries(test_page_log PRIVATE am_page_events)
+
+# Reading the developer token on its own thread (token_reader.hpp), and what
+# the daemon says about a song (song_info.hpp, in test_track_metadata).
+target_link_libraries(test_token_reader PRIVATE am_net)
+# The Music-User-Token's vault calls (user_token.hpp).
+target_link_libraries(test_user_token PRIVATE am_net)
+target_link_libraries(test_track_metadata PRIVATE am_page_events)
 
 # amapi run as a process (Linux only for now: it uses posix_spawn, like
 # test_daemon). It never gets as far as the keyring.
@@ -195,7 +223,10 @@ if(LINUX)
     add_dependencies(test_daemon ${AM_DAEMON_TARGET} amctl)
     target_include_directories(test_daemon PRIVATE "${PROJECT_SOURCE_DIR}/tools")
     am_enable_warnings(test_daemon)
-    catch_discover_tests(test_daemon DISCOVERY_MODE PRE_TEST)
+    # Without CEF the song and the films can't load, so the test of what
+    # follows a song prints AM_TEST_SKIPPED; ctest reports it as Skipped.
+    catch_discover_tests(test_daemon DISCOVERY_MODE PRE_TEST
+                         PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
 
     # am-ui's connection to the daemon (src/client/), against the real daemon.
     add_executable(test_daemon_link test_daemon_link.cpp)
@@ -291,6 +322,19 @@ if(AM_BUILD_FUZZERS)
     add_test(NAME fuzz_catalog_parser
              COMMAND fuzz_catalog_parser -runs=100000 "${catalog_corpus}"
                      "${CMAKE_CURRENT_SOURCE_DIR}/data/catalog")
+
+    # The player page's am: lines and the browser's address list. The
+    # dictionary holds the contract's words, so the fuzzer gets past "am:"
+    # and into the JSON quickly.
+    add_executable(fuzz_page_events fuzz_page_events.cpp)
+    target_link_libraries(fuzz_page_events PRIVATE am_page_events)
+    target_compile_options(fuzz_page_events PRIVATE -fsanitize=fuzzer)
+    target_link_options(fuzz_page_events PRIVATE -fsanitize=fuzzer)
+    target_compile_options(am_page_events PRIVATE -fsanitize=fuzzer-no-link)
+    am_enable_warnings(fuzz_page_events)
+    add_test(NAME fuzz_page_events
+             COMMAND fuzz_page_events -runs=100000
+                     "-dict=${CMAKE_CURRENT_SOURCE_DIR}/data/page_events.dict")
 endif()
 
 # The library view drawn by Dear ImGui with no window (see the file), so it
@@ -298,8 +342,15 @@ endif()
 # a program, not a library.
 add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/search_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
-target_link_libraries(test_library_view PRIVATE am_client_core am_imgui Catch2::Catch2WithMain)
+target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_imgui
+                                                Catch2::Catch2WithMain)
+target_compile_definitions(test_library_view PRIVATE
+    AM_CATALOG_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/catalog")
+if(WIN32)
+    target_link_libraries(test_library_view PRIVATE ws2_32)
+endif()
 am_enable_warnings(test_library_view)
 catch_discover_tests(test_library_view)
 

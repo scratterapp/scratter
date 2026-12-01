@@ -57,12 +57,20 @@ that moves a number.
 Phase 1, Linux phase 2 and the daemon skeleton are done. `scratterd` (built as
 `<AM_APP_NAME>d`, see `src/daemon/main_daemon.cpp`) runs: it plays a 440 Hz tone
 through ring buffer, drift controller and PipeWire, answers Hello, Ping, Play, Pause,
-Stop, SetVolume, LoadTrack and Seek over the IPC socket, publishes telemetry in shared memory, and
+Stop, SetVolume, LoadTrack, Seek, Next, Previous, the queue requests and AuthEscalation over the IPC socket, publishes telemetry in shared memory, and
 quits cleanly on Ctrl-C or SIGTERM. `amctl` (`tools/amctl/`) is a command-line
 remote for it: `amctl pause`, `amctl volume 30`, `amctl load clear-film`, `amctl seek 1:23`, `amctl watch`,
-`amctl status --json`.
-It can send every request the daemon handles, and `tests/test_daemon.cpp` fails if
+`amctl status --json`, `amctl queue song ID ID...`, `amctl next`.
+The daemon keeps a play queue (`src/daemon/play_queue.hpp`, #129): a song that ends
+plays the next one, and Next and Previous (from amctl or the media keys) move through it.
+amctl can send every request the daemon handles, and `tests/test_daemon.cpp` fails if
 the daemon learns one amctl lacks (`coverage()` in `tools/amctl/amctl_args.hpp`).
+At startup the daemon reads the Apple ID sign-in (the Music-User-Token, #127) from the
+keyring (`src/daemon/user_token.hpp`) and tells clients where it stands (AuthStatusEvent);
+`amctl auth` and the window's sign-in chip show it and can sign out; a sign-out the
+keyring refuses comes back as a problem (`AuthProblem`), and `amctl auth sign-out`
+exits 1. Signing in itself
+waits on Apple's sign-in page and the real player page (#4).
 On Linux the daemon also shows up in the desktop's media widget over MPRIS, so the
 media keys and `playerctl play-pause` pause it too, and clicking the player there
 brings the window forward or starts it (#41). `cmake --install` puts in a launcher
@@ -85,11 +93,16 @@ socket, shared memory, PipeWire sink, ALSA sink (the fallback when PipeWire is m
 pipe, file mapping, WASAPI sink (shared, and exclusive with `scratterd --exclusive`), DPAPI vault, SMTC media controls, console Ctrl-C) plus the Windows CEF host
 (a CEF built with `third_party/cef-patches/widevine-cdm-dir.patch`, issue #8), and the
 drift controller and resampler in `src/daemon/audio_engine/`.
-Still stubs: Apple Music itself (#4) and most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
+Apple Music (#4) is half there: the daemon side is in. `amctl load song ID` makes
+the daemon read the developer token from the keyring, take the browser to the player page
+(`src/daemon/cef_host/player_page.hpp`) and act on the `am:` lines it prints back
+(`page_events.hpp`), with the browser kept to Apple's sites (`page_policy.hpp`); see
+`docs/CEF.md`. The player page itself is still a stand-in that answers every song with
+`am:error`. Still stubs: that page and most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
 `SDL_Renderer`, so no platform code; issue #35), and its connection to the daemon is
 real: `am_client_core` (`src/client/daemon_link.hpp`, `ui_state.hpp`) connects on its own
 thread, sends commands, follows the state, reconnects, and reads the telemetry page. The
-window shows it: a now-playing view with play/pause, stop and volume (#37), a spectrum strip the daemon fills from what it plays (#40), and a library view of playlists that shows made-up sample data until the MusicKit key exists (`src/client/sample_library.hpp`). It configures,
+window shows it: a now-playing view with play/pause, stop and volume (#37), a spectrum strip the daemon fills from what it plays (#40), a library view of playlists that shows made-up sample data until the MusicKit key exists (`src/client/sample_library.hpp`), and a search pane in it that searches the Apple Music catalog with the saved developer token and asks the daemon for a song by its catalog id when it's clicked (`src/client/catalog_search.hpp`, #128). It configures,
 builds and passes its tests on Linux and Windows. `src/net/http_client.hpp` is the HTTP
 client for the Apple Music API (#104): libcurl on a thread of its own, tested against a
 local server. `src/net/catalog_parser.hpp` (#105) turns Apple Music catalog
@@ -100,7 +113,7 @@ read and checked by `src/net/developer_token.hpp` (a signed JWT; the MusicKit ke
 enters our programs), and `amapi` (`tools/amapi/`) saves it in the keyring and runs a real
 catalog search with it (`src/net/music_api.hpp`, then the catalog parser), the first caller
 before the library views; see `docs/SETUP.md`. Catch2, SDL3, Dear ImGui and simdjson (via `FetchContent`, pinned by commit), libcurl
-(`pkg-config` on Linux, `FetchContent` pinned to a release with Schannel on Windows) and,
+(`pkg-config` on Linux, `FetchContent` pinned to a release with Schannel and nghttp2 on Windows) and,
 on Linux, PipeWire, ALSA (alsa-lib), libsecret and libsystemd's sd-bus (system packages via `pkg-config`), plus FreeType
 for am-ui's text when `pkg-config` finds it, are the only
 third-party dependencies wired into CMake so far. SDL3 needs the X11 and Wayland
@@ -360,7 +373,8 @@ These aren't settled. Raise them with robbie and kero rather than picking one si
   system libraries through `pkg-config`, small source libraries through
   `FetchContent` pinned by commit (Catch2, SDL3, ImGui, simdjson),
   and libcurl from `pkg-config` on Linux and `FetchContent` with Schannel on
-  Windows. Anything new still gets agreed first.
+  Windows, plus nghttp2 through `FetchContent` for its HTTP/2 (#113).
+  Anything new still gets agreed first.
 - How we build and ship our own CEF. The prebuilt downloads can't decode AAC, so we
   build CEF with AAC turned on (spec 3.1.1). Still open: where the build runs for
   releases (it takes hours, and it needs redoing for CEF security updates) and how

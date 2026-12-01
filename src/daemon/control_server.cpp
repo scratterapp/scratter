@@ -16,9 +16,9 @@ using common::Opcode;
 using common::PlaybackState;
 
 ControlServer::ControlServer(pal::IpcListener listener, audio::AudioPath& audio,
-                             std::function<void()> on_change, TrackHooks tracks)
+                             std::function<void()> on_change, TrackHooks tracks, AuthHooks auth)
     : listener_(std::move(listener)), audio_(audio), on_change_(std::move(on_change)),
-      tracks_(std::move(tracks)), receive_buffer_(common::kMaxFrameBytes) {
+      tracks_(std::move(tracks)), auth_(std::move(auth)), receive_buffer_(common::kMaxFrameBytes) {
     listener_.set_accept_callback([this] { accept_clients(); });
 }
 
@@ -97,6 +97,8 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         send(client, ack);
         send_state(client);
         send_track(client);
+        send_queue_status(client);
+        send_auth(client);
         return;
     }
     case Opcode::Ping: {
@@ -157,8 +159,50 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
             return;
         }
         // main() starts the switch and broadcasts the TrackChangedEvent when
-        // it's done, a few milliseconds after this ack.
-        reply(client, header, tracks_.load(body->source));
+        // it's done, a few milliseconds after this ack. The queue is now
+        // this one item.
+        const CommandStatus status = tracks_.load(*body);
+        reply(client, header, status);
+        if (status == CommandStatus::Ok) {
+            broadcast_queue();
+        }
+        return;
+    }
+    case Opcode::QueueReplaceReq:
+    case Opcode::QueueAppendReq: {
+        const auto list = common::decode_queue_list(payload);
+        if (!list) {
+            reply(client, header, CommandStatus::BadRequest); // see decode_queue_list()
+            return;
+        }
+        const CommandStatus status = header.opcode == Opcode::QueueReplaceReq
+                                         ? tracks_.replace(*list)
+                                         : tracks_.append(list->items);
+        reply(client, header, status);
+        if (status == CommandStatus::Ok) {
+            broadcast_queue();
+        }
+        return;
+    }
+    case Opcode::NextTrackReq:
+    case Opcode::PreviousTrackReq: {
+        if (!common::expect_no_body(payload)) {
+            reply(client, header, CommandStatus::BadRequest);
+            return;
+        }
+        // Like LoadTrackReq: main() broadcasts the TrackChangedEvent, with
+        // the new queue_index, once the switch is done.
+        reply(client, header,
+              header.opcode == Opcode::NextTrackReq ? tracks_.next() : tracks_.previous());
+        return;
+    }
+    case Opcode::QueueGetReq: {
+        if (!common::expect_no_body(payload)) {
+            reply(client, header, CommandStatus::BadRequest);
+            return;
+        }
+        reply(client, header, CommandStatus::Ok);
+        send_queue_list(client);
         return;
     }
     case Opcode::SeekReq: {
@@ -173,8 +217,24 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
                   std::chrono::microseconds{static_cast<std::int64_t>(body->position_micros)}));
         return;
     }
+    case Opcode::AuthEscalationReq: {
+        const auto body = common::decode_body<common::AuthEscalationBody>(payload);
+        if (!body) {
+            reply(client, header, CommandStatus::BadRequest); // wrong size, or an unknown action
+            return;
+        }
+        // main() starts it and broadcasts the state when it's done. One with
+        // nothing to do (always a Query, which may still start a new read)
+        // is answered with the state as it is, so the asker hears back.
+        const AuthAnswer answer = auth_.request(body->action);
+        reply(client, header, answer.status);
+        if (answer.status == CommandStatus::Ok && answer.answer_now) {
+            send_auth(client);
+        }
+        return;
+    }
     default:
-        // A real opcode, just not one this daemon handles yet (the queue...),
+        // A real opcode, just not one this daemon handles yet (login...),
         // or one only the daemon is meant to send.
         reply(client, header, CommandStatus::NotSupported);
         return;
@@ -204,6 +264,49 @@ void ControlServer::send_state(Client& client) {
 
 void ControlServer::send_track(Client& client) {
     send(client, common::encode_message(next_header(Opcode::TrackChangedEvent), tracks_.current()));
+}
+
+void ControlServer::send_queue_status(Client& client) {
+    const QueueView view = tracks_.queue();
+    send(client, common::encode_message(
+                     next_header(Opcode::QueueChangedEvent),
+                     common::QueueStatusBody{.count = static_cast<std::uint32_t>(view.items.size()),
+                                             .revision = queue_revision_,
+                                             .reserved = {}}));
+}
+
+void ControlServer::send_queue_list(Client& client) {
+    const QueueView view = tracks_.queue();
+    const auto frame = common::encode_queue_message(
+        next_header(Opcode::QueueListEvent), view.current_index, view.items, queue_revision_);
+    if (!frame) {
+        // main() keeps the queue valid, so this can't happen.
+        std::fprintf(stderr, "the play queue can't be sent (error %d)\n",
+                     static_cast<int>(frame.error()));
+        return;
+    }
+    send(client, *frame);
+}
+
+void ControlServer::broadcast_queue() {
+    ++queue_revision_;
+    for (auto& client : clients_) {
+        if (!client->closed) {
+            send_queue_status(*client);
+        }
+    }
+}
+
+void ControlServer::send_auth(Client& client) {
+    send(client, common::encode_message(next_header(Opcode::AuthStatusEvent), auth_.current()));
+}
+
+void ControlServer::broadcast_auth() {
+    for (auto& client : clients_) {
+        if (!client->closed) {
+            send_auth(*client);
+        }
+    }
 }
 
 void ControlServer::broadcast_track() {

@@ -89,3 +89,54 @@ TEST_CASE("a refused seek says the tone has no length", "[now_playing]") {
               {.id = 3, .command = Command::Seek, .outcome = CommandOutcome::NotSupported}) ==
           "Couldn't seek: the tone has no length to seek in.");
 }
+
+TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_playing]") {
+    using am::common::AuthState;
+    CHECK(command_failure_text(
+              {.id = 4, .command = Command::SignIn, .outcome = CommandOutcome::NotSupported}) ==
+          "Couldn't sign in: the daemon can't open Apple's sign-in page yet.");
+    CHECK(command_failure_text(
+              {.id = 5, .command = Command::SignOut, .outcome = CommandOutcome::Failed}) ==
+          "Couldn't sign out: the daemon is still reading the keyring, or there's no keyring.");
+    CHECK(command_failure_text(
+              {.id = 6, .command = Command::SignOut, .outcome = CommandOutcome::TimedOut}) ==
+          "Couldn't sign out: the daemon didn't answer in time.");
+
+    CHECK(command_failure_text(
+              {.id = 7, .command = Command::CheckSignIn, .outcome = CommandOutcome::TimedOut}) ==
+          "Couldn't check the sign-in: the daemon didn't answer in time.");
+
+    using am::common::AuthProblem;
+    for (const AuthState state : {AuthState::Checking, AuthState::SignedOut, AuthState::SigningIn,
+                                  AuthState::SignedIn, AuthState::Unavailable}) {
+        CHECK_FALSE(std::string(auth_label(state, AuthProblem::None)).empty());
+        CHECK_FALSE(std::string(auth_explanation(state, AuthProblem::None)).empty());
+    }
+    CHECK(std::string(auth_label(AuthState::SignedIn, AuthProblem::None)) == "Signed in");
+    // No keyring at all, and one that wouldn't open, read differently.
+    CHECK(std::string(auth_label(AuthState::Unavailable, AuthProblem::None)) == "No keyring");
+    CHECK(std::string(auth_label(AuthState::Unavailable, AuthProblem::VaultRefused)) ==
+          "Keyring locked");
+    CHECK(std::string(auth_explanation(AuthState::Unavailable, AuthProblem::VaultRefused))
+              .starts_with("The keyring wouldn't hand over"));
+    // A sign-out the keyring refused leaves the state, so the label too.
+    CHECK(std::string(auth_label(AuthState::SignedIn, AuthProblem::VaultRefused)) == "Signed in");
+}
+
+static_assert(am::client::keyring_refused(am::common::AuthState::Unavailable,
+                                          am::common::AuthProblem::VaultRefused));
+static_assert(!am::client::keyring_refused(am::common::AuthState::Unavailable,
+                                           am::common::AuthProblem::None));
+static_assert(!am::client::keyring_refused(am::common::AuthState::SignedIn,
+                                           am::common::AuthProblem::VaultRefused));
+
+TEST_CASE("a sign-in problem has its own line, and none for None", "[now_playing]") {
+    using am::common::AuthProblem;
+    CHECK(auth_problem_text(AuthProblem::None).empty());
+    for (const AuthProblem problem :
+         {AuthProblem::VaultRefused, AuthProblem::SignInCancelled, AuthProblem::SignInFailed,
+          AuthProblem::TokenRefused, AuthProblem{200}}) { // one a later daemon adds
+        CHECK_FALSE(auth_problem_text(problem).empty());
+    }
+    CHECK(auth_problem_text(AuthProblem::VaultRefused).starts_with("The keyring didn't let"));
+}

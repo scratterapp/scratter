@@ -1,31 +1,11 @@
 // Tests for the HTTP client (src/net/http_client.hpp, issue #104), against a
-// small HTTP/1.1 server this file starts on 127.0.0.1. It answers each path
-// the way a test told it to: a status, a body, a delay, extra headers.
-//
-// The server is plain sockets. Winsock and BSD sockets differ in a few names,
-// so it has the only platform #ifdefs in the tests; src/ has none.
+// small HTTP/1.1 server on 127.0.0.1 (http_test_server.hpp). It answers each
+// path the way a test told it to: a status, a body, a delay, extra headers.
 
 #include "net/http_client.hpp"
+#include "http_test_server.hpp"
 
 #include <catch2/catch_test_macros.hpp>
-
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <unistd.h>
-#endif
 
 #include <algorithm>
 #include <array>
@@ -50,233 +30,7 @@ using am::net::HttpError;
 using am::net::HttpResponse;
 using am::net::kBodyPadding;
 using am::net::RequestId;
-
-// ---- Sockets, both ways ------------------------------------------------------
-
-#ifdef _WIN32
-using Socket = SOCKET;
-constexpr Socket kNoSocket = INVALID_SOCKET;
-void close_socket(Socket s) { ::closesocket(s); }
-bool readable_within(Socket s, int millis) {
-    WSAPOLLFD p{.fd = s, .events = POLLRDNORM, .revents = 0};
-    return ::WSAPoll(&p, 1, millis) > 0;
-}
-void set_receive_timeout(Socket s, std::chrono::milliseconds timeout) {
-    const auto millis = static_cast<DWORD>(timeout.count());
-    ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&millis),
-                 sizeof(millis));
-}
-constexpr int kSendFlags = 0;
-using IoLength = int; // send() and recv() take an int length here
-struct SocketLibrary {
-    SocketLibrary() {
-        WSADATA data{};
-        ok = ::WSAStartup(MAKEWORD(2, 2), &data) == 0;
-    }
-    ~SocketLibrary() {
-        if (ok) {
-            ::WSACleanup();
-        }
-    }
-    SocketLibrary(const SocketLibrary&) = delete;
-    SocketLibrary& operator=(const SocketLibrary&) = delete;
-    bool ok = false;
-};
-#else
-using Socket = int;
-constexpr Socket kNoSocket = -1;
-void close_socket(Socket s) { ::close(s); }
-bool readable_within(Socket s, int millis) {
-    pollfd p{.fd = s, .events = POLLIN, .revents = 0};
-    return ::poll(&p, 1, millis) > 0;
-}
-void set_receive_timeout(Socket s, std::chrono::milliseconds timeout) {
-    const timeval tv{.tv_sec = static_cast<time_t>(timeout.count() / 1000),
-                     .tv_usec = static_cast<suseconds_t>((timeout.count() % 1000) * 1000)};
-    ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-}
-constexpr int kSendFlags = MSG_NOSIGNAL; // a client that hung up is an error, not SIGPIPE
-using IoLength = std::size_t;
-struct SocketLibrary {
-    bool ok = true;
-};
-#endif
-
-bool send_all(Socket s, std::string_view data) {
-    while (!data.empty()) {
-        const auto chunk = std::min<std::size_t>(data.size(), 64 * 1024);
-        const auto sent = ::send(s, data.data(), static_cast<IoLength>(chunk), kSendFlags);
-        if (sent <= 0) {
-            return false;
-        }
-        data.remove_prefix(static_cast<std::size_t>(sent));
-    }
-    return true;
-}
-
-// ---- The server --------------------------------------------------------------
-
-struct Answer {
-    int status = 200;
-    std::string body{};
-    std::chrono::milliseconds delay{0}; // before answering
-    std::vector<std::pair<std::string, std::string>> headers{};
-    bool send_length = true; // false: no Content-Length, the end of the body is the hang-up
-};
-
-class TestServer {
-  public:
-    TestServer() {
-        if (!library_.ok) {
-            return;
-        }
-        listener_ = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (listener_ == kNoSocket) {
-            return;
-        }
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        address.sin_port = 0; // any free port
-        socklen_t length = sizeof(address);
-        if (::bind(listener_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
-            ::listen(listener_, 128) != 0 ||
-            ::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
-            return;
-        }
-        port_ = ntohs(address.sin_port);
-        accepting_ = std::thread([this] { accept_loop(); });
-    }
-
-    ~TestServer() {
-        {
-            const std::lock_guard lock(mutex_);
-            stopping_ = true;
-        }
-        woken_.notify_all();
-        if (accepting_.joinable()) {
-            accepting_.join();
-        }
-        for (std::thread& connection : connections_) {
-            connection.join();
-        }
-        if (listener_ != kNoSocket) {
-            close_socket(listener_);
-        }
-    }
-    TestServer(const TestServer&) = delete;
-    TestServer& operator=(const TestServer&) = delete;
-
-    [[nodiscard]] bool ok() const { return port_ != 0; }
-
-    [[nodiscard]] std::string url(std::string_view path) const {
-        return "http://127.0.0.1:" + std::to_string(port_) + std::string(path);
-    }
-
-    void answer(const std::string& path, Answer how) {
-        const std::lock_guard lock(mutex_);
-        answers_[path] = std::move(how);
-    }
-
-    // How many requests have arrived, and the newest one's header block.
-    [[nodiscard]] int requests() const {
-        const std::lock_guard lock(mutex_);
-        return requests_;
-    }
-    [[nodiscard]] std::string last_request() const {
-        const std::lock_guard lock(mutex_);
-        return last_request_;
-    }
-
-    // Waits until `count` requests have arrived.
-    [[nodiscard]] bool wait_for_requests(int count, std::chrono::milliseconds timeout) const {
-        std::unique_lock lock(mutex_);
-        return arrived_.wait_for(lock, timeout, [&] { return requests_ >= count; });
-    }
-
-  private:
-    void accept_loop() {
-        for (;;) {
-            {
-                const std::lock_guard lock(mutex_);
-                if (stopping_) {
-                    return;
-                }
-            }
-            if (!readable_within(listener_, 20)) {
-                continue;
-            }
-            const Socket connection = ::accept(listener_, nullptr, nullptr);
-            if (connection == kNoSocket) {
-                continue;
-            }
-            connections_.emplace_back([this, connection] {
-                serve(connection);
-                close_socket(connection);
-            });
-        }
-    }
-
-    void serve(Socket connection) {
-        set_receive_timeout(connection, 5s);
-        std::string request;
-        std::array<char, 4096> chunk{};
-        while (request.find("\r\n\r\n") == std::string::npos && request.size() < 64 * 1024) {
-            const auto got =
-                ::recv(connection, chunk.data(), static_cast<IoLength>(chunk.size()), 0);
-            if (got <= 0) {
-                return;
-            }
-            request.append(chunk.data(), static_cast<std::size_t>(got));
-        }
-        // "GET /path HTTP/1.1"
-        const std::size_t path_start = request.find(' ') + 1;
-        const std::string path =
-            request.substr(path_start, request.find(' ', path_start) - path_start);
-
-        Answer how{.status = 404, .body = "not found"};
-        {
-            const std::lock_guard lock(mutex_);
-            ++requests_;
-            last_request_ = request;
-            if (const auto found = answers_.find(path); found != answers_.end()) {
-                how = found->second;
-            }
-        }
-        arrived_.notify_all();
-
-        if (how.delay > 0ms) {
-            std::unique_lock lock(mutex_);
-            if (woken_.wait_for(lock, how.delay, [&] { return stopping_; })) {
-                return; // shutting down
-            }
-        }
-        std::string head = "HTTP/1.1 " + std::to_string(how.status) + " Test\r\n";
-        if (how.send_length) {
-            head += "Content-Length: " + std::to_string(how.body.size()) + "\r\n";
-        }
-        for (const auto& [name, value] : how.headers) {
-            head.append(name).append(": ").append(value).append("\r\n");
-        }
-        head += "Connection: close\r\n\r\n";
-        if (send_all(connection, head)) {
-            (void)send_all(connection, how.body);
-        }
-    }
-
-    SocketLibrary library_;
-    Socket listener_ = kNoSocket;
-    std::uint16_t port_ = 0;
-    mutable std::mutex mutex_;
-    mutable std::condition_variable arrived_;
-    std::condition_variable woken_;
-    bool stopping_ = false;
-    std::map<std::string, Answer> answers_;
-    int requests_ = 0;
-    std::string last_request_;
-    std::thread accepting_;
-    std::vector<std::thread> connections_; // only the accept thread adds to it
-};
+using am::test::TestServer;
 
 // ---- What the client's callback saw -------------------------------------------
 
@@ -284,6 +38,7 @@ struct Seen {
     RequestId id = 0;
     HttpError error = HttpError::None;
     long status = 0;
+    int http_version = 0;
     std::string body;
     bool padded = false; // kBodyPadding zero bytes after the body
     std::vector<am::net::HttpHeader> headers;
@@ -297,6 +52,7 @@ class Recorder {
             Seen seen{.id = r.id,
                       .error = r.error,
                       .status = r.status,
+                      .http_version = r.http_version,
                       .body =
                           std::string(reinterpret_cast<const char*>(r.body.data()), r.body.size()),
                       .padded = true,
@@ -378,6 +134,7 @@ TEST_CASE("a 200 comes back with its body, padded, and the headers asked for", "
     CHECK(r.id == id);
     CHECK(r.error == HttpError::None);
     CHECK(r.status == 200);
+    CHECK(r.http_version == 1); // plain http:// is always HTTP/1.1
     CHECK(r.body == R"({"data":[{"id":"1440857781"}]})");
     CHECK(r.padded);
     REQUIRE(r.headers.size() == 1); // X-Missing wasn't in the answer
@@ -583,8 +340,15 @@ TEST_CASE("nobody listening is a network error", "[http]") {
     const auto done = seen.wait_for(1, 15s);
     REQUIRE(done.has_value());
     CHECK(done->front().error == HttpError::Network);
+    CHECK(done->front().http_version == 0); // no answer, so no version
     CHECK_FALSE(done->front().detail.empty());
 }
+
+// HTTP/2 shares one connection between the requests to a host, which matters
+// once a view asks for many covers at once. Linux's system libcurl has it,
+// and the Windows build adds nghttp2 for it (#113), so this fails if either
+// loses it.
+TEST_CASE("this libcurl speaks HTTP/2", "[http]") { CHECK(HttpClient::speaks_http2()); }
 
 // Real TLS, so it needs the internet: hidden from ctest ([.]), run it by hand
 // with `test_http_client [network]`. badssl.com serves broken certificates on
@@ -610,4 +374,20 @@ TEST_CASE("certificates are checked (needs the internet)", "[.][network]") {
             CHECK(r.error == HttpError::Network);
         }
     }
+}
+
+// Needs the internet, like the test above. Apple's servers speak HTTP/2, and
+// curl asks for it over TLS, so the answer has to come back over it.
+TEST_CASE("an https answer comes over HTTP/2 (needs the internet)", "[.][network]") {
+    Recorder seen;
+    auto http = HttpClient::create(seen.callback());
+    REQUIRE(http.has_value());
+
+    (void)(*http)->get({.url = "https://www.apple.com/"});
+    const auto done = seen.wait_for(1, 30s);
+    REQUIRE(done.has_value());
+    const Seen& r = done->front();
+    INFO(r.detail);
+    CHECK(r.error == HttpError::None);
+    CHECK(r.http_version == 2);
 }

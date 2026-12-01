@@ -306,6 +306,11 @@ reaches clients as a `TrackChangedEvent` or a `PlaybackStateEvent`.
 
 Volume isn't here: the daemon sets it in its own audio path, after the page.
 
+The daemon sends `amLoad()` and then the play state (`amPlay()` and the
+others) straight after it, without waiting. So while a song is still loading,
+`amPlay()` and `amPause()` only note what's wanted: playing the old queue then
+would replay the song before for a moment.
+
 ### What the page prints back
 
 Lines starting with `am:` are for the daemon, one event each, with the word
@@ -321,6 +326,104 @@ after `am:` saying which. Any other line is only logged, as today.
 
 The JSON after `am:track` is a single line. The page never prints the
 developer token, or a Music-User-Token, in any line.
+
+The daemon reads these lines with `parse_page_event()`
+(`src/daemon/cef_host/page_events.hpp`). It refuses a line that isn't exactly
+right, whole: an `am:track` with a missing or repeated field, a catalog id
+that isn't a string of digits, or a duration over a day. Fields it doesn't
+know are skipped, so the page can send more later, but they still have to be
+valid JSON. A cover art link is kept only if it's `https://` to Apple's covers
+under `mzstatic.com`, with no spaces or control characters in it. The text
+fields (`am:error`'s text, and the title, artist and album) go to the log,
+MPRIS, SMTC and the window, so `printable_text()` cleans them: control
+characters, C1 ones included, and bytes that aren't valid UTF-8 become `?`,
+and a cut never splits a character.
+
+### How the daemon drives it
+
+- **Starting.** The first song starts CEF on the player page; a film open by
+  then makes the browser go from the film page to `player.invalid/player.html`
+  (`PageClient::go_to()`) as soon as the switch is done, before the token is
+  read, so the film can't play on meanwhile and the page loads in parallel. Going back to a film goes back the same way. Both
+  pages are on `player.invalid`, so Chromium can keep the renderer it has; the
+  films themselves never navigate, because a new renderer is what windowless
+  CEF on Windows failed to set up.
+- **The token.** The first song reads the developer token from the keyring on
+  a thread of its own (`src/daemon/token_reader.hpp`), since a locked keyring
+  asks for a password first and the daemon has audio and clients to keep
+  going meanwhile. It's checked (an expired one is a log line, not a request
+  to Apple), handed to `CefHost::set_developer_token()`, and the daemon's copy
+  wiped (`net::wipe_secret()`). The host keeps one copy, to run
+  `amConfigure()` again whenever the page loads (after a renderer crash, or
+  coming back from a film), and wipes it on shutdown, or after
+  `am:error token`, so the next song reads the keyring again. A token that
+  arrives while a song-to-song switch fades out is kept for the new song, so
+  a locked keyring doesn't ask for its password twice.
+- **Starting before CEF is up.** A song asked for before CEF's context is
+  ready picks the page the browser is created on, so it isn't lost behind the
+  film the daemon started with.
+- **Events.** `PageClient::OnConsoleMessage` parses each `am:` line and wakes
+  the daemon's reactor. The daemon takes them with `CefHost::take_page_events()`
+  after every pass of its event loop, not in the reactor's wake callback,
+  which `ShutdownSignal` owns on Windows:
+  - `am:track` for the song now playing becomes its title, artist, album, cover
+    and length, for the media widget and a `TrackChangedEvent`. Before it
+    arrives a song is only its catalog id, with length 0, so it can't be
+    seeked yet. A preview's length is never more than 30 seconds, whatever
+    `duration_ms` says, so a seek can't go past what the page can play
+    (`song_length()` in `src/daemon/song_info.hpp`). A song doesn't loop the
+    way the films do: its position stays at the end until `am:ended`.
+  - `am:ended` moves the daemon's play queue on (#129, `play_queue.hpp`): the
+    next item loads, in the play state the daemon had. So do `am:error
+    not-found` and `am:error not-playable`, which skip the song, as Apple Music
+    does. After the last item, and on any other `am:error` (which would fail
+    for every song after it too), playback stops: clients see a
+    `PlaybackStateEvent` with Stopped, and the queue stays. Whatever loads
+    next plays, though, a song, the tone or a film: a Stopped the song came
+    to by itself doesn't carry over the way one someone asked for does. None
+    of this changes the page's side: moving on is an `amLoad()` like any
+    other, after the same switch as a `LoadTrackReq`. Play after such a stop
+    asks the page for the song again, reading the keyring again first if the
+    token was what failed, so Playing never shows over silence.
+  - Neither names its song, so the events waiting when a switch starts are
+    dropped, and the ones that arrive during it are ignored: an `am:ended`
+    from the old song mustn't stop the new one. `am:error token` is the
+    exception: the token is forgotten even then, since it's refused for every
+    song. After a switch, `am:ended` only counts once the new song's
+    `am:track` has arrived, as a song can't end before it loads. `am:error`
+    can't wait for that, since a song that can't load says so instead of
+    `am:track`.
+  - **Known gap:** an `am:error` from the old song that lands after the
+    switch, before the page has run `amLoad()` for the new one, stops the new
+    song. Closing it needs a change to the page's contract: the catalog id on
+    `am:ended` and `am:error`, or a number for each `amLoad()` that the page
+    sends back.
+  - `am:ready` and `am:state` are only logged: what clients see is the
+    daemon's own play state, which the page follows.
+
+### Which sites the browser may load
+
+The page runs MusicKit JS, code Apple serves, with the developer token in
+reach. So the browser loads only what `is_allowed_url()`
+(`src/daemon/cef_host/page_policy.hpp`) allows for the page on show. Both
+pages get `player.invalid`. The player page also gets anything under
+`apple.com` and `mzstatic.com`; the test films get only the three hosts they
+use (`cdn.jsdelivr.net`, `storage.googleapis.com` and
+`proxy.uat.widevine.com`). Anyone can publish on the first two of those, so
+they're never on the player page's list: a script there could otherwise hand
+the token over in an address. "On show" is what CEF's `OnLoadStart` last said
+for the main frame, not the frame's address, which the page could change with
+`history.pushState()`. Chromium can send the film page's first requests before
+`OnLoadStart` runs, so while the daemon is switching to a film, the film
+page's one outside script (Shaka Player, at the exact address the page names,
+pinned by its hash) waits for it, without a referrer, and is dropped if another
+page comes instead. Any other request for a film host then is refused.
+It's https only, on the usual port, plus
+`data:` and `blob:`, which never leave the browser. Popups (`window.open()`,
+`target="_blank"`) are refused outright. What the page logs goes through
+`loggable()`, and a refused address is logged as its origin only
+(`src/daemon/cef_host/page_log.hpp`), so neither a terminal escape nor a
+token in a query reaches the log.
 
 ## When the renderer dies
 
@@ -390,6 +493,25 @@ window:
 
 Back in the first window, Ctrl-C should end with "stopped cleanly" and no
 "stack smashing detected" anywhere above it.
+
+An Apple Music song, with a developer token saved (`amapi token import`,
+docs/SETUP.md):
+
+```sh
+./build/linux-cef/amctl load song 617154366 # "Get Lucky", Daft Punk
+./build/linux-cef/amctl status              # position runs, "of 0:30" for a preview
+./build/linux-cef/amctl seek 0:20
+./build/linux-cef/amctl load clear-film     # back to the film page
+```
+
+Expect "reading the developer token from the keyring", `page: am:ready`,
+`page: am:track {...}`, then "playing "Get Lucky" by Daft Punk, ... (a
+30-second preview: nobody has signed in with an Apple ID yet)", and the
+preview from your speakers. When it ends, `page: am:ended` and the daemon
+stops, or plays the next song if there's one in the queue (`amctl queue song
+ID ID...`). Until the real player page is in, the stand-in answers every song with
+`page: am:error other the player page is a stand-in` and the daemon stops at
+once.
 
 The film used to be Shaka's "Angel One" demo, licensed through
 `cwip-shaka-proxy.appspot.com`; now it's "Tears of Steel" through Widevine's own

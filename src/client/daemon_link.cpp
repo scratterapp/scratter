@@ -50,6 +50,7 @@ struct Request {
     std::uint8_t volume_percent;   // SetVolume only
     TrackSource source;            // LoadTrack only
     std::uint64_t position_micros; // Seek only
+    std::uint64_t catalog_id;      // LoadTrack of TrackSource::Catalog only
 };
 
 // A command that went out, waiting for its CommandAck or CommandNak.
@@ -283,6 +284,7 @@ struct DaemonLink::Impl {
                 // sends its own state straight after the hello.
                 s.has_playback = false;
                 s.has_track = false;
+                s.has_auth = false;
             });
             arm_timer();
             return true;
@@ -316,6 +318,18 @@ struct DaemonLink::Impl {
                 s.track_album = std::string(track_album(*body));
                 s.track_artwork_url = std::string(track_artwork_url(*body));
                 s.track_duration_micros = body->duration_micros;
+            });
+            return true;
+        }
+        case Opcode::AuthStatusEvent: {
+            auto body = decode_body<AuthStatusBody>(payload);
+            if (!body) {
+                return false;
+            }
+            publish([&](DaemonState& s) {
+                s.has_auth = true;
+                s.auth = body->state;
+                s.auth_problem = body->problem;
             });
             return true;
         }
@@ -393,12 +407,21 @@ struct DaemonLink::Impl {
             return send_frame(encode_message(make_header(Opcode::SetVolumeReq, r.id),
                                              SetVolumeBody{.volume_percent = r.volume_percent}));
         case Command::LoadTrack:
-            return send_frame(
-                encode_message(make_header(Opcode::LoadTrackReq, r.id),
-                               LoadTrackBody{.catalog_id = 0, .source = r.source, .reserved = {}}));
+            return send_frame(encode_message(
+                make_header(Opcode::LoadTrackReq, r.id),
+                LoadTrackBody{.catalog_id = r.catalog_id, .source = r.source, .reserved = {}}));
         case Command::Seek:
             return send_frame(encode_message(make_header(Opcode::SeekReq, r.id),
                                              SeekBody{.position_micros = r.position_micros}));
+        case Command::SignIn:
+        case Command::SignOut:
+        case Command::CheckSignIn:
+            return send_frame(encode_message(
+                make_header(Opcode::AuthEscalationReq, r.id),
+                AuthEscalationBody{.action = r.command == Command::SignIn    ? AuthAction::SignIn
+                                             : r.command == Command::SignOut ? AuthAction::SignOut
+                                                                             : AuthAction::Query,
+                                   .reserved = {}}));
         }
         return false;
     }
@@ -432,12 +455,12 @@ DaemonState DaemonLink::state() const {
 }
 
 RequestId DaemonLink::ask(Command command, std::uint8_t volume_percent, TrackSource source,
-                          std::uint64_t position_micros) {
+                          std::uint64_t position_micros, std::uint64_t catalog_id) {
     RequestId id = 0;
     {
         std::lock_guard lock(impl_->mutex);
         id = impl_->next_seq_id++;
-        impl_->queue.push_back({id, command, volume_percent, source, position_micros});
+        impl_->queue.push_back({id, command, volume_percent, source, position_micros, catalog_id});
     }
     impl_->reactor.wake();
     return id;
@@ -449,6 +472,12 @@ RequestId DaemonLink::stop() { return ask(Command::Stop, 0); }
 RequestId DaemonLink::toggle() { return ask(Command::Toggle, 0); }
 RequestId DaemonLink::set_volume(std::uint8_t percent) { return ask(Command::SetVolume, percent); }
 RequestId DaemonLink::load_track(TrackSource source) { return ask(Command::LoadTrack, 0, source); }
+RequestId DaemonLink::load_song(std::uint64_t catalog_id) {
+    return ask(Command::LoadTrack, 0, TrackSource::Catalog, 0, catalog_id);
+}
+RequestId DaemonLink::sign_in() { return ask(Command::SignIn, 0); }
+RequestId DaemonLink::sign_out() { return ask(Command::SignOut, 0); }
+RequestId DaemonLink::check_sign_in() { return ask(Command::CheckSignIn, 0); }
 RequestId DaemonLink::seek(std::uint64_t position_micros) {
     // More than SeekBody takes would only come back as BadRequest.
     return ask(Command::Seek, 0, TrackSource::Tone,
