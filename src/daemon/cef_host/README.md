@@ -8,6 +8,6 @@ together.
 
 Built only with the `AM_WITH_CEF` CMake option (the `linux-cef` preset). Without
 it, `cef_host_off.cpp` stands in. `player_page.hpp` is the
-Apple Music page (MusicKit JS, #4); the daemon doesn't load it yet. Still to come: the login window (#3) and the VMP signature check.
+Apple Music page (MusicKit JS, #4), which the daemon loads for `amctl load song ID`. Still to come: the login window (#3) and the VMP signature check.
 
 Owners: @cocoa55 @kerelosgayed

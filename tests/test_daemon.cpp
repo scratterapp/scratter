@@ -300,8 +300,8 @@ std::string base64url(std::string_view in) {
 }
 
 // A developer token the daemon takes (net/developer_token.hpp): issued a day
-// ago, good for five months more. Its signature is made up; only Apple
-// checks that, and the stand-in page never asks Apple.
+// ago, good for five months more. Its signature is made up, so the daemon
+// takes it, and the player page can't play a song with it.
 std::string developer_token() {
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                          std::chrono::system_clock::now().time_since_epoch())
@@ -1437,7 +1437,8 @@ TEST_CASE("a song goes to the player page, and stops when the page can't play it
     CHECK(track_title(*track).empty());
 
     // The daemon reads the token and hands it and the song to the page. The
-    // stand-in page answers with am:error, and the song stops by itself.
+    // page can't play it with a made-up token and answers with am:error, and
+    // the song stops by itself.
     REQUIRE(telemetry_shows(page, PlaybackState::Stopped, 30s));
     CHECK(keyring.secret_reads() == 1);
 
@@ -1523,8 +1524,8 @@ TEST_CASE("a song asked for while the keyring is read uses that one read", "[dae
     }
     CHECK(keyring.secret_reads() == 1);
 
-    // The token reaches the page with the second song, and the stand-in page
-    // answers with am:error, so it stops by itself.
+    // The token reaches the page with the second song, and the page answers
+    // with am:error, as the token is made up, so it stops by itself.
     REQUIRE(telemetry_shows(page, PlaybackState::Stopped, 30s));
     CHECK(keyring.secret_reads() == 1);
 
