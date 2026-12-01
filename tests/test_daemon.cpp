@@ -24,6 +24,7 @@
 #include "daemon_process.hpp"
 #include "common/ipc_messages.hpp"
 #include "common/telemetry_shm.hpp"
+#include "credential_vault.hpp"
 #include "ipc_channel.hpp"
 #include "private_bus.hpp"
 #include "reactor.hpp"
@@ -878,6 +879,65 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
+TEST_CASE("a keyring that wouldn't open is read again on a query", "[daemon][auth]") {
+    // A keyring on a bus of the test's own that answers every call the way
+    // a locked one whose password prompt was dismissed does.
+    const am::test::PrivateBus bus("daemon-auth-locked");
+    if (!bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    const am::test::TestKeyring keyring(bus, "org.freedesktop.Secret.Error.IsLocked");
+    REQUIRE(keyring.running());
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-auth-locked";
+    Daemon daemon(name);
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    auto next_status = [&] {
+        auto payload = client.wait_for(Opcode::AuthStatusEvent);
+        REQUIRE(payload.has_value());
+        auto body = decode_body<AuthStatusBody>(*payload);
+        REQUIRE(body.has_value());
+        return *body;
+    };
+
+    // There's a keyring, but it wouldn't be read: Unavailable, and the
+    // problem says why, on this event and the ones after it.
+    auto status = next_status();
+    if (status.state == AuthState::Checking) {
+        status = next_status();
+    }
+    CHECK(status.state == AuthState::Unavailable);
+    CHECK(status.problem == AuthProblem::VaultRefused);
+
+    // A query reads it again: Checking to the asker, then the result.
+    const auto seq = client.send(Opcode::AuthEscalationReq,
+                                 AuthEscalationBody{.action = AuthAction::Query, .reserved = {}});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    status = next_status();
+    CHECK(status.state == AuthState::Checking);
+    CHECK(status.problem == AuthProblem::None); // a new attempt
+    status = next_status();
+    CHECK(status.state == AuthState::Unavailable);
+    CHECK(status.problem == AuthProblem::VaultRefused);
+
+    // amctl waits for that read rather than printing "checking", and says
+    // which kind of Unavailable it is.
+    const std::filesystem::path out = dir.path / "auth.txt";
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "auth"}, out)) == 0);
+    const std::string printed = read_file(out);
+    CHECK(printed.find("the keyring wouldn't hand over the sign-in") != std::string::npos);
+    CHECK(printed.find("checking") == std::string::npos);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
     const CefDisplay display;
     if (!display.available) {
@@ -930,6 +990,7 @@ TEST_CASE("a song goes to the player page, and stops when the page can't play it
     }
     am::test::KeyringBehavior behavior;
     behavior.secret = developer_token();
+    behavior.only_name = am::pal::kDeveloperTokenSecret; // nobody signed in to an Apple ID
     const am::test::TestKeyring keyring(bus, std::move(behavior));
     REQUIRE(keyring.running());
     RuntimeDir dir;
@@ -1004,6 +1065,7 @@ TEST_CASE("a song asked for while the keyring is read uses that one read", "[dae
     // A keyring slow to answer, as one waiting on its unlock prompt is.
     am::test::KeyringBehavior behavior;
     behavior.secret = developer_token();
+    behavior.only_name = am::pal::kDeveloperTokenSecret; // nobody signed in to an Apple ID
     behavior.secret_delay = 2s;
     const am::test::TestKeyring keyring(bus, std::move(behavior));
     REQUIRE(keyring.running());
