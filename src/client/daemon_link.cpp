@@ -414,10 +414,12 @@ struct DaemonLink::Impl {
                                              SeekBody{.position_micros = r.position_micros}));
         case Command::SignIn:
         case Command::SignOut:
+        case Command::CheckSignIn:
             return send_frame(encode_message(
                 make_header(Opcode::AuthEscalationReq, r.id),
-                AuthEscalationBody{.action = r.command == Command::SignIn ? AuthAction::SignIn
-                                                                          : AuthAction::SignOut,
+                AuthEscalationBody{.action = r.command == Command::SignIn    ? AuthAction::SignIn
+                                             : r.command == Command::SignOut ? AuthAction::SignOut
+                                                                             : AuthAction::Query,
                                    .reserved = {}}));
         }
         return false;
@@ -471,6 +473,7 @@ RequestId DaemonLink::set_volume(std::uint8_t percent) { return ask(Command::Set
 RequestId DaemonLink::load_track(TrackSource source) { return ask(Command::LoadTrack, 0, source); }
 RequestId DaemonLink::sign_in() { return ask(Command::SignIn, 0); }
 RequestId DaemonLink::sign_out() { return ask(Command::SignOut, 0); }
+RequestId DaemonLink::check_sign_in() { return ask(Command::CheckSignIn, 0); }
 RequestId DaemonLink::seek(std::uint64_t position_micros) {
     // More than SeekBody takes would only come back as BadRequest.
     return ask(Command::Seek, 0, TrackSource::Tone,

@@ -102,13 +102,33 @@ TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_p
               {.id = 6, .command = Command::SignOut, .outcome = CommandOutcome::TimedOut}) ==
           "Couldn't sign out: the daemon didn't answer in time.");
 
+    CHECK(command_failure_text(
+              {.id = 7, .command = Command::CheckSignIn, .outcome = CommandOutcome::TimedOut}) ==
+          "Couldn't check the sign-in: the daemon didn't answer in time.");
+
+    using am::common::AuthProblem;
     for (const AuthState state : {AuthState::Checking, AuthState::SignedOut, AuthState::SigningIn,
                                   AuthState::SignedIn, AuthState::Unavailable}) {
-        CHECK_FALSE(std::string(auth_label(state)).empty());
-        CHECK_FALSE(std::string(auth_explanation(state)).empty());
+        CHECK_FALSE(std::string(auth_label(state, AuthProblem::None)).empty());
+        CHECK_FALSE(std::string(auth_explanation(state, AuthProblem::None)).empty());
     }
-    CHECK(std::string(auth_label(AuthState::SignedIn)) == "Signed in");
+    CHECK(std::string(auth_label(AuthState::SignedIn, AuthProblem::None)) == "Signed in");
+    // No keyring at all, and one that wouldn't open, read differently.
+    CHECK(std::string(auth_label(AuthState::Unavailable, AuthProblem::None)) == "No keyring");
+    CHECK(std::string(auth_label(AuthState::Unavailable, AuthProblem::VaultRefused)) ==
+          "Keyring locked");
+    CHECK(std::string(auth_explanation(AuthState::Unavailable, AuthProblem::VaultRefused))
+              .starts_with("The keyring wouldn't hand over"));
+    // A sign-out the keyring refused leaves the state, so the label too.
+    CHECK(std::string(auth_label(AuthState::SignedIn, AuthProblem::VaultRefused)) == "Signed in");
 }
+
+static_assert(am::client::keyring_refused(am::common::AuthState::Unavailable,
+                                          am::common::AuthProblem::VaultRefused));
+static_assert(!am::client::keyring_refused(am::common::AuthState::Unavailable,
+                                           am::common::AuthProblem::None));
+static_assert(!am::client::keyring_refused(am::common::AuthState::SignedIn,
+                                           am::common::AuthProblem::VaultRefused));
 
 TEST_CASE("a sign-in problem has its own line, and none for None", "[now_playing]") {
     using am::common::AuthProblem;

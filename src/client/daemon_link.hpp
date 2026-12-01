@@ -100,6 +100,10 @@ class DaemonLink {
     // can open Apple's sign-in page.
     RequestId sign_in();
     RequestId sign_out();
+    // Asks where sign-in stands. When the keyring wouldn't hand the sign-in
+    // over (Unavailable with VaultRefused), the daemon reads it again:
+    // DaemonState::auth goes to Checking, then to what it found.
+    RequestId check_sign_in();
 
   private:
     struct Impl;

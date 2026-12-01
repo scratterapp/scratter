@@ -244,6 +244,10 @@ TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]
     CHECK(outcome_of(window, l, l.sign_out()) ==
           (settled == AuthState::SignedOut ? CommandOutcome::Ok : CommandOutcome::Failed));
     CHECK(l.state().auth == settled);
+    // A check is always Ok, and changes nothing here: the keyring didn't
+    // refuse, so it isn't read again.
+    CHECK(outcome_of(window, l, l.check_sign_in()) == CommandOutcome::Ok);
+    CHECK(l.state().auth == settled);
 }
 
 TEST_CASE("the window's link says when the daemon isn't running and reconnects", "[daemon_link]") {

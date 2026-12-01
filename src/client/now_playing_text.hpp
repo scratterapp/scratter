@@ -95,6 +95,9 @@ inline std::string command_failure_text(const CommandResult& result) {
     case Command::SignOut:
         verb = "sign out";
         break;
+    case Command::CheckSignIn:
+        verb = "check the sign-in";
+        break;
     }
     const char* why = nullptr;
     switch (result.outcome) {
@@ -115,7 +118,8 @@ inline std::string command_failure_text(const CommandResult& result) {
     case CommandOutcome::Failed:
         // A sign-out (or sign-in) is refused while the daemon is still
         // reading the keyring, and when there's no keyring at all.
-        why = result.command == Command::SignOut || result.command == Command::SignIn
+        why = result.command == Command::SignOut || result.command == Command::SignIn ||
+                      result.command == Command::CheckSignIn
                   ? "the daemon is still reading the keyring, or there's no keyring"
                   : "the daemon tried and it went wrong";
         break;
@@ -132,9 +136,19 @@ inline std::string command_failure_text(const CommandResult& result) {
     return std::string{"Couldn't "} + verb + ": " + why + ".";
 }
 
+// Unavailable with VaultRefused: there is a keyring, but it wouldn't hand
+// the sign-in over (a dismissed password prompt). Unlike no keyring at all,
+// asking again can work, so the chip says so and a click asks.
+[[nodiscard]] constexpr bool keyring_refused(common::AuthState state, common::AuthProblem problem) {
+    return state == common::AuthState::Unavailable && problem == common::AuthProblem::VaultRefused;
+}
+
 // The Apple ID chip's words (#127). Signed out, songs play as 30-second
 // previews; signed in, in full.
-inline const char* auth_label(common::AuthState state) {
+inline const char* auth_label(common::AuthState state, common::AuthProblem problem) {
+    if (keyring_refused(state, problem)) {
+        return "Keyring locked";
+    }
     switch (state) {
     case common::AuthState::Checking:
         return "Checking sign-in";
@@ -151,7 +165,11 @@ inline const char* auth_label(common::AuthState state) {
 }
 
 // What a hover over that chip explains.
-inline const char* auth_explanation(common::AuthState state) {
+inline const char* auth_explanation(common::AuthState state, common::AuthProblem problem) {
+    if (keyring_refused(state, problem)) {
+        return "The keyring wouldn't hand over the Apple ID sign-in, so songs play as "
+               "30-second previews. Was its password prompt dismissed?";
+    }
     switch (state) {
     case common::AuthState::Checking:
         return "The daemon is reading the keyring to see whether an Apple ID is signed in.";
