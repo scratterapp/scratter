@@ -51,6 +51,29 @@ template <WireBody Body> void check_body(std::span<const std::byte> payload) {
     }
 }
 
+// A queue list that decodes must encode back to the same bytes (reserved
+// bytes aside, which the decoder doesn't read), and hold what the limits say.
+void check_queue_list(std::span<const std::byte> payload) {
+    const auto list = decode_queue_list(payload);
+    if (!list) {
+        return;
+    }
+    if (list->items.empty() || list->items.size() > kMaxQueueItems ||
+        list->current_index >= list->items.size()) {
+        std::abort();
+    }
+    const auto again =
+        encode_queue_message(FrameHeader{}, list->current_index, list->items, list->revision);
+    if (!again || again->size() != kFrameHeaderBytes + payload.size() ||
+        std::memcmp(again->data() + kFrameHeaderBytes, payload.data(),
+                    offsetof(QueueListHead, reserved)) != 0 ||
+        std::memcmp(again->data() + kFrameHeaderBytes + sizeof(QueueListHead),
+                    payload.data() + sizeof(QueueListHead),
+                    payload.size() - sizeof(QueueListHead)) != 0) {
+        std::abort();
+    }
+}
+
 // Decodes the payload as the body its opcode carries, the way the daemon and
 // client will. Opcodes with no body defined yet are skipped.
 void check_payload(Opcode opcode, std::span<const std::byte> payload) {
@@ -91,6 +114,14 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
             }
         }
         break;
+    case Opcode::QueueReplaceReq:
+    case Opcode::QueueAppendReq:
+    case Opcode::QueueListEvent:
+        check_queue_list(payload);
+        break;
+    case Opcode::QueueChangedEvent:
+        check_body<QueueStatusBody>(payload);
+        break;
     case Opcode::AuthEscalationReq:
         check_body<AuthEscalationBody>(payload);
         break;
@@ -100,6 +131,9 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
     case Opcode::PlayReq:
     case Opcode::PauseReq:
     case Opcode::StopReq:
+    case Opcode::NextTrackReq:
+    case Opcode::PreviousTrackReq:
+    case Opcode::QueueGetReq:
         if (expect_no_body(payload).has_value() != payload.empty()) {
             std::abort();
         }

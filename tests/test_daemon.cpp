@@ -619,9 +619,14 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
     const auto args_file = dir.path / "ui-args";
     const auto stand_in = dir.path / "fake-ui";
     {
+        // The blocked signals are read from grep's own status (/proc/self),
+        // not the shell's (/proc/$$). A child starts with the mask the shell
+        // got from the daemon, but bash (Arch's /bin/sh) blocks SIGCHLD in
+        // itself while it starts and waits for a command, so the shell's own
+        // status shows SIGCHLD blocked even when the daemon passed on none.
         std::ofstream script(stand_in);
         script << "#!/bin/sh\necho started >> '" << started_file.string() << "'\n"
-               << "grep '^SigBlk' /proc/$$/status > '" << signals_file.string() << "'\n"
+               << "grep '^SigBlk' /proc/self/status > '" << signals_file.string() << "'\n"
                << "echo \"$*\" > '" << args_file.string() << "'\n";
     }
     REQUIRE(::chmod(stand_in.c_str(), 0700) == 0);

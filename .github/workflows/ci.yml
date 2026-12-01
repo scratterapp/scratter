@@ -101,9 +101,11 @@ jobs:
         run: cmake --build --preset linux-fuzz --target fuzz_ipc_framing fuzz_catalog_parser
       - name: Fuzz
         # On a crash libFuzzer writes the input that caused it to crash-<hash>
-        # in the working directory; the next step uploads it.
+        # in the working directory; the next step uploads it. -max_len is a
+        # whole frame and one byte more, so a full-size queue list (4095
+        # items) is reachable; libFuzzer's default stops at 4096 bytes.
         working-directory: build/linux-fuzz
-        run: ./tests/fuzz_ipc_framing -runs=10000000 -print_final_stats=1
+        run: ./tests/fuzz_ipc_framing -runs=10000000 -max_len=65569 -print_final_stats=1
       - name: Fuzz the catalog parser
         # Not part of the phase 1 gate, but the parser reads what comes from
         # the internet (#105). A million inputs takes about two minutes,

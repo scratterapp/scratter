@@ -254,7 +254,7 @@ struct Coverage {
         Command,    // `command` sends it
         Automatic,  // every command sends it (the HelloReq)
         FromDaemon, // only the daemon sends this one; nothing for amctl to do
-        NotYet,     // the daemon can't do it yet; arrives with the CEF player
+        NotYet,     // the daemon can't do it yet
     };
     Kind kind;
     std::string_view command; // the amctl word, for Kind::Command only
@@ -288,10 +288,13 @@ struct Coverage {
     case Opcode::AuthEscalationReq:
         return {Kind::Command, "auth"};
 
-    // The audio mode and the queue: all need the real player.
+    // The audio mode and the play queue (#129): not in the daemon yet.
     case Opcode::SetAudioModeReq:
+    case Opcode::NextTrackReq:
+    case Opcode::PreviousTrackReq:
     case Opcode::QueueReplaceReq:
     case Opcode::QueueAppendReq:
+    case Opcode::QueueGetReq:
     case Opcode::QueueRemoveReq:
     case Opcode::QueueShuffleReq:
         return {Kind::NotYet, {}};
@@ -305,6 +308,8 @@ struct Coverage {
     case Opcode::EmeErrorEvent:
     case Opcode::PlaybackStateEvent:
     case Opcode::RaiseWindowEvent:
+    case Opcode::QueueChangedEvent:
+    case Opcode::QueueListEvent:
         return {Kind::FromDaemon, {}};
     }
     return {Kind::FromDaemon, {}}; // not a listed opcode at all
