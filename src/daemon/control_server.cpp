@@ -16,9 +16,9 @@ using common::Opcode;
 using common::PlaybackState;
 
 ControlServer::ControlServer(pal::IpcListener listener, audio::AudioPath& audio,
-                             std::function<void()> on_change, TrackHooks tracks)
+                             std::function<void()> on_change, TrackHooks tracks, AuthHooks auth)
     : listener_(std::move(listener)), audio_(audio), on_change_(std::move(on_change)),
-      tracks_(std::move(tracks)), receive_buffer_(common::kMaxFrameBytes) {
+      tracks_(std::move(tracks)), auth_(std::move(auth)), receive_buffer_(common::kMaxFrameBytes) {
     listener_.set_accept_callback([this] { accept_clients(); });
 }
 
@@ -98,6 +98,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         send_state(client);
         send_track(client);
         send_queue_status(client);
+        send_auth(client);
         return;
     }
     case Opcode::Ping: {
@@ -216,6 +217,31 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
                   std::chrono::microseconds{static_cast<std::int64_t>(body->position_micros)}));
         return;
     }
+    case Opcode::AuthEscalationReq: {
+        const auto body = common::decode_body<common::AuthEscalationBody>(payload);
+        if (!body) {
+            reply(client, header, CommandStatus::BadRequest); // wrong size, or an unknown action
+            return;
+        }
+        if (body->action == common::AuthAction::Query) {
+            reply(client, header, auth_.request(body->action)); // may start a new read
+            send_auth(client);
+            return;
+        }
+        // main() starts it and broadcasts the state when it's done. One with
+        // nothing to do is answered with the state, as for a Query, so the
+        // asker still hears back: a SignIn while someone is signed in
+        // already, or a SignOut while nobody is (one under way is still
+        // SignedIn until the keyring is done).
+        const CommandStatus status = auth_.request(body->action);
+        reply(client, header, status);
+        const bool nothing_to_do = body->action == common::AuthAction::SignIn ||
+                                   auth_.current().state == common::AuthState::SignedOut;
+        if (status == CommandStatus::Ok && nothing_to_do) {
+            send_auth(client);
+        }
+        return;
+    }
     default:
         // A real opcode, just not one this daemon handles yet (login...),
         // or one only the daemon is meant to send.
@@ -276,6 +302,18 @@ void ControlServer::broadcast_queue() {
     for (auto& client : clients_) {
         if (!client->closed) {
             send_queue_status(*client);
+        }
+    }
+}
+
+void ControlServer::send_auth(Client& client) {
+    send(client, common::encode_message(next_header(Opcode::AuthStatusEvent), auth_.current()));
+}
+
+void ControlServer::broadcast_auth() {
+    for (auto& client : clients_) {
+        if (!client->closed) {
+            send_auth(*client);
         }
     }
 }

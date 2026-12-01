@@ -39,6 +39,7 @@ enum class Command : std::uint8_t {
     Ping,          // checks the daemon is alive and answering
     Status,        // reads the telemetry page, no IPC
     Watch,         // prints every state change until the daemon quits
+    Auth,          // needs auth_action: where the Apple ID sign-in stands, or a change to it
 };
 
 struct Arguments {
@@ -49,6 +50,7 @@ struct Arguments {
     std::uint64_t seek_seconds = 0;   // only for Command::Seek
     int seek_direction = 0;           // Seek: 0 jumps to seek_seconds, +1 or -1 that far from here
     std::vector<am::common::QueueItem> queue_items; // ReplaceQueue and AppendToQueue
+    am::common::AuthAction auth_action{};           // only for Command::Auth
     bool json = false;                              // only for Status and Watch
     std::string name{am::common::kDaemonName};      // the daemon's --name
 };
@@ -80,6 +82,10 @@ inline constexpr std::string_view kUsage =
     "  status [--json]  show the play state, position and volume\n"
     "  watch [--json]   print what's playing, then each change of track, play\n"
     "                   state or volume until the daemon quits (Ctrl-C stops)\n"
+    "  auth             say whether an Apple ID is signed in (full songs) or not\n"
+    "                   (30-second previews)\n"
+    "  auth sign-in     sign in with an Apple ID (not possible yet, #127)\n"
+    "  auth sign-out    forget the Apple ID sign-in\n"
     "\n"
     "--name NAME talks to a daemon started with the same --name.\n"
     "--json prints JSON instead of text, one object per line.\n";
@@ -295,6 +301,20 @@ parse_arguments(std::span<const std::string_view> args) {
         if (!found) {
             return std::unexpected("load needs tone, clear-film, widevine-film or song ID");
         }
+    } else if (command == "auth") {
+        parsed.command = Command::Auth;
+        parsed.auth_action = am::common::AuthAction::Query;
+        if (i < args.size()) {
+            operands = 1;
+            if (args[i] == "sign-in") {
+                parsed.auth_action = am::common::AuthAction::SignIn;
+            } else if (args[i] == "sign-out") {
+                parsed.auth_action = am::common::AuthAction::SignOut;
+            } else {
+                return std::unexpected("auth takes nothing, sign-in or sign-out, not \"" +
+                                       std::string(args[i]) + "\"");
+            }
+        }
     } else if (command == "seek") {
         parsed.command = Command::Seek;
         operands = 1;
@@ -367,10 +387,11 @@ struct Coverage {
         return {Kind::Command, "queue add"};
     case Opcode::QueueGetReq:
         return {Kind::Command, "queue show"};
-
-    // Login, the audio mode, removing from and shuffling the queue: not in
-    // the daemon yet.
     case Opcode::AuthEscalationReq:
+        return {Kind::Command, "auth"};
+
+    // The audio mode, removing from and shuffling the queue: not in the
+    // daemon yet.
     case Opcode::SetAudioModeReq:
     case Opcode::QueueRemoveReq:
     case Opcode::QueueShuffleReq:

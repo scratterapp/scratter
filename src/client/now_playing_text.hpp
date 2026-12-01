@@ -89,6 +89,15 @@ inline std::string command_failure_text(const CommandResult& result) {
     case Command::Seek:
         verb = "seek";
         break;
+    case Command::SignIn:
+        verb = "sign in";
+        break;
+    case Command::SignOut:
+        verb = "sign out";
+        break;
+    case Command::CheckSignIn:
+        verb = "check the sign-in";
+        break;
     }
     const char* why = nullptr;
     switch (result.outcome) {
@@ -102,11 +111,17 @@ inline std::string command_failure_text(const CommandResult& result) {
         // one seek is in something with no length.
         why = result.command == Command::LoadTrack
                   ? "this daemon was built without CEF, so it only has the tone"
-              : result.command == Command::Seek ? "the tone has no length to seek in"
-                                                : "the daemon can't do that yet";
+              : result.command == Command::Seek   ? "the tone has no length to seek in"
+              : result.command == Command::SignIn ? "the daemon can't open Apple's sign-in page yet"
+                                                  : "the daemon can't do that yet";
         break;
     case CommandOutcome::Failed:
-        why = "the daemon tried and it went wrong";
+        // A sign-out (or sign-in) is refused while the daemon is still
+        // reading the keyring, and when there's no keyring at all.
+        why = result.command == Command::SignOut || result.command == Command::SignIn ||
+                      result.command == Command::CheckSignIn
+                  ? "the daemon is still reading the keyring, or there's no keyring"
+                  : "the daemon tried and it went wrong";
         break;
     case CommandOutcome::NotConnected:
         why = "the daemon isn't running";
@@ -119,6 +134,76 @@ inline std::string command_failure_text(const CommandResult& result) {
         break;
     }
     return std::string{"Couldn't "} + verb + ": " + why + ".";
+}
+
+// Unavailable with VaultRefused: there is a keyring, but it wouldn't hand
+// the sign-in over (a dismissed password prompt). Unlike no keyring at all,
+// asking again can work, so the chip says so and a click asks.
+[[nodiscard]] constexpr bool keyring_refused(common::AuthState state, common::AuthProblem problem) {
+    return state == common::AuthState::Unavailable && problem == common::AuthProblem::VaultRefused;
+}
+
+// The Apple ID chip's words (#127). Signed out, songs play as 30-second
+// previews; signed in, in full.
+inline const char* auth_label(common::AuthState state, common::AuthProblem problem) {
+    if (keyring_refused(state, problem)) {
+        return "Keyring locked";
+    }
+    switch (state) {
+    case common::AuthState::Checking:
+        return "Checking sign-in";
+    case common::AuthState::SignedOut:
+        return "Previews only";
+    case common::AuthState::SigningIn:
+        return "Signing in";
+    case common::AuthState::SignedIn:
+        return "Signed in";
+    case common::AuthState::Unavailable:
+        return "No keyring";
+    }
+    return "";
+}
+
+// What a hover over that chip explains.
+inline const char* auth_explanation(common::AuthState state, common::AuthProblem problem) {
+    if (keyring_refused(state, problem)) {
+        return "The keyring wouldn't hand over the Apple ID sign-in, so songs play as "
+               "30-second previews. Was its password prompt dismissed?";
+    }
+    switch (state) {
+    case common::AuthState::Checking:
+        return "The daemon is reading the keyring to see whether an Apple ID is signed in.";
+    case common::AuthState::SignedOut:
+        return "No Apple ID is signed in, so songs play as 30-second previews.";
+    case common::AuthState::SigningIn:
+        return "Apple's sign-in page is open.";
+    case common::AuthState::SignedIn:
+        return "An Apple ID is signed in, so songs play in full.";
+    case common::AuthState::Unavailable:
+        return "There's no keyring to keep an Apple ID sign-in in, so songs play as "
+               "30-second previews. The daemon's log says why.";
+    }
+    return "";
+}
+
+// The line under the controls after a sign-in, sign-out or keyring read
+// that didn't work (DaemonState::auth_problem); empty for None. A value a
+// later daemon adds still reads as a failure.
+inline std::string auth_problem_text(common::AuthProblem problem) {
+    switch (problem) {
+    case common::AuthProblem::None:
+        return {};
+    case common::AuthProblem::VaultRefused:
+        return "The keyring didn't let the daemon in, so nothing changed. Was its password "
+               "prompt dismissed?";
+    case common::AuthProblem::SignInCancelled:
+        return "The sign-in window was closed before it finished.";
+    case common::AuthProblem::SignInFailed:
+        return "Apple didn't take the sign-in.";
+    case common::AuthProblem::TokenRefused:
+        return "Apple stopped taking the saved sign-in, so it was forgotten. Sign in again.";
+    }
+    return "Something went wrong with the sign-in; the daemon's log says what.";
 }
 
 // What the source picker calls each source.

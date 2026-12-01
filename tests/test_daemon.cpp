@@ -24,6 +24,7 @@
 #include "daemon_process.hpp"
 #include "common/ipc_messages.hpp"
 #include "common/telemetry_shm.hpp"
+#include "credential_vault.hpp"
 #include "ipc_channel.hpp"
 #include "private_bus.hpp"
 #include "reactor.hpp"
@@ -636,9 +637,14 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
     const auto args_file = dir.path / "ui-args";
     const auto stand_in = dir.path / "fake-ui";
     {
+        // The blocked signals are read from grep's own status (/proc/self),
+        // not the shell's (/proc/$$). A child starts with the mask the shell
+        // got from the daemon, but bash (Arch's /bin/sh) blocks SIGCHLD in
+        // itself while it starts and waits for a command, so the shell's own
+        // status shows SIGCHLD blocked even when the daemon passed on none.
         std::ofstream script(stand_in);
         script << "#!/bin/sh\necho started >> '" << started_file.string() << "'\n"
-               << "grep '^SigBlk' /proc/$$/status > '" << signals_file.string() << "'\n"
+               << "grep '^SigBlk' /proc/self/status > '" << signals_file.string() << "'\n"
                << "echo \"$*\" > '" << args_file.string() << "'\n";
     }
     REQUIRE(::chmod(stand_in.c_str(), 0700) == 0);
@@ -1069,6 +1075,148 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
               "\"catalog_id\":0}]}}") != std::string::npos);
 }
 
+namespace {
+
+std::optional<AuthState> next_auth_state(Client& client) {
+    auto payload = client.wait_for(Opcode::AuthStatusEvent);
+    if (!payload) {
+        return std::nullopt;
+    }
+    auto body = decode_body<AuthStatusBody>(*payload);
+    REQUIRE(body.has_value());
+    return body->state;
+}
+
+} // namespace
+
+// The daemon looks under a service nobody has signed in to (daemon_process.hpp),
+// so it finds no sign-in, or no keyring at all on a machine without one.
+TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-auth";
+    Daemon daemon(name);
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+
+    // After the hello, the state as it is; if the keyring is still being
+    // read, another event follows once it's done.
+    auto state = next_auth_state(client);
+    REQUIRE(state.has_value());
+    if (*state == AuthState::Checking) {
+        state = next_auth_state(client);
+        REQUIRE(state.has_value());
+    }
+    CHECK((*state == AuthState::SignedOut || *state == AuthState::Unavailable));
+    const AuthState settled = *state;
+
+    // A query: an ack, then the state, to the asker.
+    auto seq = client.send(Opcode::AuthEscalationReq,
+                           AuthEscalationBody{.action = AuthAction::Query, .reserved = {}});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(next_auth_state(client) == settled);
+
+    // Signing in needs Apple's page in a window, which the daemon can't open
+    // yet; with no keyring there'd be nowhere to keep it anyway.
+    seq = client.send(Opcode::AuthEscalationReq,
+                      AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}});
+    auto nak = client.wait_for_result(Opcode::CommandNak, seq);
+    REQUIRE(nak.has_value());
+    CHECK(nak->status ==
+          (settled == AuthState::SignedOut ? CommandStatus::NotSupported : CommandStatus::Failed));
+
+    // Signing out with nobody signed in still works and still says so; with
+    // no keyring there's nothing to sign out of.
+    seq = client.send(Opcode::AuthEscalationReq,
+                      AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}});
+    if (settled == AuthState::SignedOut) {
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+        CHECK(next_auth_state(client) == AuthState::SignedOut);
+    } else {
+        nak = client.wait_for_result(Opcode::CommandNak, seq);
+        REQUIRE(nak.has_value());
+        CHECK(nak->status == CommandStatus::Failed);
+    }
+
+    // A header with no body is refused.
+    seq = client.send(Opcode::AuthEscalationReq);
+    nak = client.wait_for_result(Opcode::CommandNak, seq);
+    REQUIRE(nak.has_value());
+    CHECK(nak->status == CommandStatus::BadRequest);
+
+    // The same through amctl.
+    CHECK(run_amctl({"--name", name, "auth"}) == 0);
+    CHECK(run_amctl({"--name", name, "auth", "sign-in"}) == 1);
+    CHECK(run_amctl({"--name", name, "auth", "sign-out"}) ==
+          (settled == AuthState::SignedOut ? 0 : 1));
+    CHECK(run_amctl({"--name", name, "auth", "now"}) == 2);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+TEST_CASE("a keyring that wouldn't open is read again on a query", "[daemon][auth]") {
+    // A keyring on a bus of the test's own that answers every call the way
+    // a locked one whose password prompt was dismissed does.
+    const am::test::PrivateBus bus("daemon-auth-locked");
+    if (!bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    const am::test::TestKeyring keyring(bus, "org.freedesktop.Secret.Error.IsLocked");
+    REQUIRE(keyring.running());
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-auth-locked";
+    Daemon daemon(name);
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    auto next_status = [&] {
+        auto payload = client.wait_for(Opcode::AuthStatusEvent);
+        REQUIRE(payload.has_value());
+        auto body = decode_body<AuthStatusBody>(*payload);
+        REQUIRE(body.has_value());
+        return *body;
+    };
+
+    // There's a keyring, but it wouldn't be read: Unavailable, and the
+    // problem says why, on this event and the ones after it.
+    auto status = next_status();
+    if (status.state == AuthState::Checking) {
+        status = next_status();
+    }
+    CHECK(status.state == AuthState::Unavailable);
+    CHECK(status.problem == AuthProblem::VaultRefused);
+
+    // A query reads it again: Checking to the asker, then the result.
+    const auto seq = client.send(Opcode::AuthEscalationReq,
+                                 AuthEscalationBody{.action = AuthAction::Query, .reserved = {}});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    status = next_status();
+    CHECK(status.state == AuthState::Checking);
+    CHECK(status.problem == AuthProblem::None); // a new attempt
+    status = next_status();
+    CHECK(status.state == AuthState::Unavailable);
+    CHECK(status.problem == AuthProblem::VaultRefused);
+
+    // amctl waits for that read rather than printing "checking", and says
+    // which kind of Unavailable it is.
+    const std::filesystem::path out = dir.path / "auth.txt";
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "auth"}, out)) == 0);
+    const std::string printed = read_file(out);
+    CHECK(printed.find("the keyring wouldn't hand over the sign-in") != std::string::npos);
+    CHECK(printed.find("checking") == std::string::npos);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
     const CefDisplay display;
     if (!display.available) {
@@ -1121,6 +1269,7 @@ TEST_CASE("a song goes to the player page, and stops when the page can't play it
     }
     am::test::KeyringBehavior behavior;
     behavior.secret = developer_token();
+    behavior.only_name = am::pal::kDeveloperTokenSecret; // nobody signed in to an Apple ID
     const am::test::TestKeyring keyring(bus, std::move(behavior));
     REQUIRE(keyring.running());
     RuntimeDir dir;
@@ -1195,6 +1344,7 @@ TEST_CASE("a song asked for while the keyring is read uses that one read", "[dae
     // A keyring slow to answer, as one waiting on its unlock prompt is.
     am::test::KeyringBehavior behavior;
     behavior.secret = developer_token();
+    behavior.only_name = am::pal::kDeveloperTokenSecret; // nobody signed in to an Apple ID
     behavior.secret_delay = 2s;
     const am::test::TestKeyring keyring(bus, std::move(behavior));
     REQUIRE(keyring.running());

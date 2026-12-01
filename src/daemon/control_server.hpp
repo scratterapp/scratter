@@ -7,8 +7,9 @@
 //
 //   Client sends          Daemon answers
 //   HelloReq              HelloAck with its name, then a PlaybackStateEvent, a
-//                         TrackChangedEvent and a QueueChangedEvent (the
-//                         queue's length and revision, not its items)
+//                         TrackChangedEvent, a QueueChangedEvent (the queue's
+//                         length and revision, not its items) and an
+//                         AuthStatusEvent
 //   Ping                  Pong with the Ping's seq_id
 //   PlayReq/PauseReq/     CommandAck, then a PlaybackStateEvent to every
 //   StopReq/SetVolumeReq  client (this one too) if something changed
@@ -32,6 +33,13 @@
 //                         PlaybackStateEvent with the new position to every
 //                         client once it's done; a CommandNak with
 //                         NotSupported if what plays has no length (the tone)
+//   AuthEscalationReq     Query: CommandAck, then an AuthStatusEvent. SignOut:
+//                         CommandAck once it's started, and an AuthStatusEvent
+//                         to every client when it's done (main's
+//                         broadcast_auth()), with a problem if the keyring
+//                         refused. SignIn: CommandNak / NotSupported until
+//                         the daemon can open Apple's sign-in (#127). The
+//                         answers in each state are in ipc_messages.hpp.
 //   a bad body            CommandNak with BadRequest
 //   any other request     CommandNak with NotSupported
 //   a broken frame        nothing; the client is disconnected
@@ -99,13 +107,22 @@ struct TrackHooks {
     std::function<QueueView()> queue;
 };
 
+// What the server asks main() about the Apple ID sign-in (user_token.hpp).
+struct AuthHooks {
+    // AuthEscalationReq. For SignIn and SignOut, Ok means it has started
+    // (or there was nothing to do); for Query it's always Ok.
+    std::function<common::CommandStatus(common::AuthAction)> request;
+    // Where sign-in stands, and the last problem, for each AuthStatusEvent.
+    std::function<common::AuthStatusBody()> current;
+};
+
 class ControlServer {
   public:
     // Takes over a listener that's already open. main() opens it first,
     // because a listener that fails with address_in_use is how the daemon
     // finds out another copy is already running.
     ControlServer(pal::IpcListener listener, audio::AudioPath& audio,
-                  std::function<void()> on_change, TrackHooks tracks);
+                  std::function<void()> on_change, TrackHooks tracks, AuthHooks auth);
 
     // Its callbacks point back at this object, so it can't be copied or moved.
     ControlServer(const ControlServer&) = delete;
@@ -128,6 +145,10 @@ class ControlServer {
     // sending that to every client on every change could fill a slow one's
     // socket or pipe, which send() treats as a stuck client.
     void broadcast_queue();
+
+    // Sends every client an AuthStatusEvent with where sign-in stands.
+    // main() calls it when a vault call is done.
+    void broadcast_auth();
 
     // Sends a RaiseWindowEvent to every connected window (a client whose
     // hello said common::kWindowPeerName), so it comes to the front. Returns
@@ -156,6 +177,7 @@ class ControlServer {
     void send_track(Client& client);
     void send_queue_status(Client& client);
     void send_queue_list(Client& client);
+    void send_auth(Client& client);
     void send(Client& client, std::span<const std::byte> frame);
     void remove_closed_clients();
 
@@ -166,6 +188,7 @@ class ControlServer {
     audio::AudioPath& audio_;
     std::function<void()> on_change_;
     TrackHooks tracks_;
+    AuthHooks auth_;
     // unique_ptr so each Client stays at one address: its readable callback
     // holds a pointer to it.
     std::vector<std::unique_ptr<Client>> clients_;

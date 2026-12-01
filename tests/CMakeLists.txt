@@ -58,6 +58,7 @@ set(AM_TESTS
     test_page_log
     test_token_reader
     test_play_queue
+    test_user_token
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
@@ -128,6 +129,8 @@ target_link_libraries(test_page_log PRIVATE am_page_events)
 # Reading the developer token on its own thread (token_reader.hpp), and what
 # the daemon says about a song (song_info.hpp, in test_track_metadata).
 target_link_libraries(test_token_reader PRIVATE am_net)
+# The Music-User-Token's vault calls (user_token.hpp).
+target_link_libraries(test_user_token PRIVATE am_net)
 target_link_libraries(test_track_metadata PRIVATE am_page_events)
 
 # amapi run as a process (Linux only for now: it uses posix_spawn, like
