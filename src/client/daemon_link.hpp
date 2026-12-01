@@ -90,6 +90,11 @@ class DaemonLink {
     // DaemonState's track_* fields change when it's done. A daemon built
     // without CEF answers the films with NotSupported.
     RequestId load_track(common::TrackSource source);
+    // The same for an Apple Music song (TrackSource::Catalog), by its catalog
+    // id: the request `amctl load song ID` makes. Until the player page is in
+    // (#4) the daemon answers NotSupported or Failed; catalog id 0 isn't a
+    // song, and gets BadRequest.
+    RequestId load_song(std::uint64_t catalog_id);
     // Jumps to `position_micros` from the start of what plays. Ok once the
     // seek has started; the new position arrives in DaemonState (and the
     // telemetry page) when it's done. NotSupported when what plays has no
@@ -110,7 +115,7 @@ class DaemonLink {
     explicit DaemonLink(std::unique_ptr<Impl> impl);
     RequestId ask(Command command, std::uint8_t volume_percent,
                   common::TrackSource source = common::TrackSource::Tone,
-                  std::uint64_t position_micros = 0);
+                  std::uint64_t position_micros = 0, std::uint64_t catalog_id = 0);
     std::unique_ptr<Impl> impl_;
 };
 

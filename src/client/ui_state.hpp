@@ -40,10 +40,10 @@ enum class LinkStatus : std::uint8_t {
 
 // The commands the window can send. Toggle is play/pause, decided on the
 // connection thread from the newest state, like the play/pause media key.
-// LoadTrack switches sources (the tone or a test film), and Seek jumps to a
-// point in it. SignIn, SignOut and CheckSignIn are about the Apple ID
-// (#127); CheckSignIn is the Query that reads a keyring that wouldn't open
-// again.
+// LoadTrack switches sources (the tone, a test film or an Apple Music
+// song), and Seek jumps to a point in it. SignIn, SignOut and CheckSignIn
+// are about the Apple ID (#127); CheckSignIn is the Query that reads a
+// keyring that wouldn't open again.
 enum class Command : std::uint8_t {
     Play,
     Pause,

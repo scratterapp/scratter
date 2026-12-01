@@ -44,9 +44,11 @@ inline constexpr std::uint32_t kMaxSearchLimit = 25;
 
 // GET /v1/catalog/{storefront}/search for songs, albums and playlists
 // matching `term`, up to `limit` of each (1 to kMaxSearchLimit; anything else
-// is clamped). The answer goes to CatalogParser::parse_search().
+// is clamped). The answer goes to CatalogParser::parse_search(). `origin` is
+// Apple's unless a test points it at a server of its own on this machine.
 [[nodiscard]] HttpRequest catalog_search_request(std::string_view developer_token,
                                                  std::string_view storefront, std::string_view term,
-                                                 std::uint32_t limit);
+                                                 std::uint32_t limit,
+                                                 std::string_view origin = kMusicApiOrigin);
 
 } // namespace am::net

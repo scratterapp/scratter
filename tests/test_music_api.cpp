@@ -44,6 +44,13 @@ TEST_CASE("a catalog search asks for songs, albums and playlists", "[music-api]"
     CHECK(am::net::HttpClient::allowed_url(request.url));
 }
 
+TEST_CASE("a catalog search can go to another origin, for the tests", "[music-api]") {
+    const auto request = catalog_search_request("t", "us", "x", 5, "http://127.0.0.1:8080");
+    CHECK(request.url == "http://127.0.0.1:8080/v1/catalog/us/search"
+                         "?types=songs,albums,playlists&limit=5&term=x");
+    CHECK(am::net::HttpClient::allowed_url(request.url));
+}
+
 TEST_CASE("a search limit is kept between 1 and 25", "[music-api]") {
     const auto limit_in = [](std::uint32_t limit) {
         const std::string url = catalog_search_request("t", "us", "x", limit).url;

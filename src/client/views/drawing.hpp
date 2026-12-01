@@ -7,7 +7,9 @@
 
 #include <imgui.h>
 
+#include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace am::client {
 
@@ -34,6 +36,16 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
 
 // A pill-shaped button, filled with the accent color when `lit`.
 bool chip(const char* label, bool lit);
+
+// `text` at `pos` in the font pushed now, cut short with "…" to fit `width`.
+// Returns true when it had to be cut, so the caller can offer the whole of it
+// in a tooltip.
+bool draw_fitted(ImDrawList& draw, ImVec2 pos, std::string_view text, float width, ImU32 color);
+
+// Stand-in artwork until am-ui loads real covers: a square in warm gradients
+// with a few record grooves, a different pair of colors for each `which`, so
+// playlists and search results are told apart at a glance.
+void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which);
 
 // A word in small bold capitals, like the "VOL" label beside the volume.
 void small_caps(const Fonts& fonts, const char* text, ImVec4 color);

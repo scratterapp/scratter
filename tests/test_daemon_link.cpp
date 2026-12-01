@@ -195,6 +195,29 @@ TEST_CASE("the window's link connects, sends commands and follows the state", "[
     }
 }
 
+TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[daemon_link]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-song";
+    Daemon daemon(name);
+
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(window.wait_for(l, connected, 10s));
+
+    // A song needs a catalog id, so the daemon turns away one without it.
+    CHECK(outcome_of(window, l, l.load_song(0)) == CommandOutcome::BadRequest);
+    // A daemon without CEF reads the request and refuses the song. One with CEF
+    // would start a browser for it, which needs a display; test_daemon.cpp
+    // plays songs through CEF.
+    if (!AM_DAEMON_HAS_CEF) {
+        CHECK(outcome_of(window, l, l.load_song(1440833098)) == CommandOutcome::NotSupported);
+    }
+    // Nothing changed: the tone still plays.
+    CHECK(l.state().track_source == am::common::TrackSource::Tone);
+}
+
 TEST_CASE("the window's link seeks, and the new position arrives", "[daemon_link][seek]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-link-seek";
