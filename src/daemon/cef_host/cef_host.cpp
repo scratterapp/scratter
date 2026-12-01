@@ -4,8 +4,9 @@
 //
 // Which thread runs what:
 //
-//   reactor thread   start(), set_state(), load_film(), seek(), ~CefHost(). Posts work to CEF's
-//                    UI thread and, on shutdown, waits for it.
+//   reactor thread   start(), set_state(), load_film(), load_song(), seek(), the developer
+//                    token, take_page_events(), ~CefHost(). Posts work to CEF's UI thread
+//                    and, on shutdown, waits for it.
 //   CEF UI thread    everything in PageClient and HostApp except the audio
 //                    callbacks below. It's CEF's own thread because the
 //                    daemon sets multi_threaded_message_loop.
@@ -18,7 +19,12 @@
 #include "browser_files.hpp"
 #include "cef_main_args.hpp"
 #include "common/app_name.hpp"
+#include "daemon/cef_host/page_log.hpp"
+#include "daemon/cef_host/page_policy.hpp"
+#include "daemon/cef_host/page_scripts.hpp"
+#include "daemon/cef_host/player_page.hpp"
 #include "daemon/cef_host/test_film_page.hpp"
+#include "net/developer_token.hpp"
 
 #include "include/base/cef_callback.h"
 #include "include/cef_app.h"
@@ -30,6 +36,7 @@
 #include "include/cef_load_handler.h"
 #include "include/cef_render_handler.h"
 #include "include/cef_request_handler.h"
+#include "include/cef_resource_request_handler.h"
 #include "include/cef_scheme.h"
 #include "include/cef_version.h"
 #include "include/wrapper/cef_closure_task.h"
@@ -45,6 +52,7 @@
 #include <span>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace am::daemon {
 
@@ -114,18 +122,22 @@ std::expected<void, std::string> point_chromium_at_widevine(const std::filesyste
     return {};
 }
 
-// Hands CEF the built-in page from memory when it asks for kTestFilmUrl.
+// Hands CEF the built-in pages from memory when it asks for their addresses.
 class PageSchemeHandlerFactory final : public CefSchemeHandlerFactory {
   public:
     CefRefPtr<CefResourceHandler> Create(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
                                          const CefString&, CefRefPtr<CefRequest> request) override {
         const std::string url = request->GetURL().ToString();
-        if (url != kTestFilmUrl && url != kClearFilmUrl) {
+        std::string_view page;
+        if (url == kTestFilmUrl || url == kClearFilmUrl) {
+            page = kTestFilmPage;
+        } else if (url == kPlayerUrl) {
+            page = kPlayerPage;
+        } else {
             return nullptr; // anything else on this host doesn't exist
         }
         // CreateForData wants a non-const pointer but only reads from it.
-        auto stream = CefStreamReader::CreateForData(const_cast<char*>(kTestFilmPage.data()),
-                                                     kTestFilmPage.size());
+        auto stream = CefStreamReader::CreateForData(const_cast<char*>(page.data()), page.size());
         return new CefStreamResourceHandler("text/html", stream);
     }
 
@@ -134,18 +146,21 @@ class PageSchemeHandlerFactory final : public CefSchemeHandlerFactory {
 };
 
 // The invisible browser: its audio, its console, its lifetime, bringing it
-// back when its renderer dies, and the do-nothing drawing that windowless
-// rendering asks for.
+// back when its renderer dies, where it may go, and the do-nothing drawing
+// that windowless rendering asks for.
 class PageClient final : public CefClient,
                          public CefAudioHandler,
                          public CefDisplayHandler,
                          public CefLifeSpanHandler,
                          public CefLoadHandler,
                          public CefRenderHandler,
-                         public CefRequestHandler {
+                         public CefRequestHandler,
+                         public CefResourceRequestHandler {
   public:
-    PageClient(audio::AudioPath& audio, std::uint32_t sample_rate_hz)
-        : audio_(audio), sample_rate_hz_(sample_rate_hz) {}
+    PageClient(audio::AudioPath& audio, std::uint32_t sample_rate_hz,
+               std::function<void()> on_page_event)
+        : audio_(audio), sample_rate_hz_(sample_rate_hz), on_page_event_(std::move(on_page_event)) {
+    }
 
     CefRefPtr<CefAudioHandler> GetAudioHandler() override { return this; }
     CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
@@ -157,13 +172,21 @@ class PageClient final : public CefClient,
     // --- Called on CEF's UI thread by HostApp and CefHost ---------------
 
     void open(const std::string& url) {
+        // A song or film asked for before CEF's context was up has already
+        // picked the page (go_to() ran first); start on that one rather than
+        // the one the daemon started with, or the request would be lost.
+        if (url_.empty()) {
+            url_ = url;
+            sites_.store(sites_for(url_));
+        }
+        first_url_ = url_;
         CefWindowInfo window;
         window.SetAsWindowless(kNullWindowHandle); // no window at all
         CefBrowserSettings settings;
         // Redraw once a second at most (spec 3.1.1): nothing is shown, and a
         // lower rate saves CPU in Chromium's compositor.
         settings.windowless_frame_rate = 1;
-        creating_ = CefBrowserHost::CreateBrowser(window, this, url, settings, nullptr, nullptr);
+        creating_ = CefBrowserHost::CreateBrowser(window, this, url_, settings, nullptr, nullptr);
         if (!creating_) {
             std::fprintf(stderr, "CEF couldn't create the browser\n");
             mark_closed();
@@ -180,18 +203,70 @@ class PageClient final : public CefClient,
         }
     }
 
-    // Runs amLoad() in the page to switch films. The page loads the other
-    // film itself, in the same document: navigating to another address
+    // Runs amLoad() in the film page to switch films. The page loads the
+    // other film itself, in the same document: navigating to another address
     // would start a new renderer process, which windowless CEF on Windows
     // fails to set up ("Timeout of new browser info response"). Kept apart
     // from last_script_, which holds the play state; a page that hasn't
-    // loaded yet runs it first, in OnLoadEnd.
-    void load_film(const std::string& script) {
+    // loaded yet runs it first, in OnLoadEnd. From the player page it goes
+    // back to the film page first (go_to below).
+    void load_film(const std::string& script, bool clear_film) {
         film_script_ = script;
+        song_script_.clear();
         seek_script_.clear(); // a new film starts at 0, not where the old one was asked to go
+        // Before CEF's context is up (url_ still empty) the page the daemon
+        // started with may be the player page, so pick the film page here;
+        // open() then starts on it.
+        if (url_.empty() || url_ == kPlayerUrl) {
+            go_to(std::string(clear_film ? kClearFilmUrl : kTestFilmUrl));
+            return;
+        }
         if (browser_ && loaded_) {
             browser_->GetMainFrame()->ExecuteJavaScript(script, "", 0);
             film_script_.clear();
+        }
+    }
+
+    // Goes to the player page with no song yet, so it loads while the
+    // keyring is read. Whatever the film page had waiting is dropped: a film
+    // mustn't start again behind the song (the play state the daemon sends
+    // next waits for the player page, see run_script()).
+    void show_player() {
+        film_script_.clear();
+        song_script_.clear();
+        seek_script_.clear();
+        if (url_ != kPlayerUrl) {
+            go_to(std::string(kPlayerUrl));
+        }
+    }
+
+    // amConfigure(token) for the player page, run on every load of it before
+    // anything else. It holds the developer token, so it's wiped when it's
+    // no longer wanted (forget_setup(), close()).
+    void set_setup(std::string script) {
+        net::wipe_secret(setup_script_);
+        setup_script_ = std::move(script);
+        if (browser_ && loaded_ && url_ == kPlayerUrl) {
+            browser_->GetMainFrame()->ExecuteJavaScript(setup_script_, "", 0);
+        }
+    }
+
+    void forget_setup() { net::wipe_secret(setup_script_); }
+
+    // Runs amLoad("<id>") in the player page, going there first if the film
+    // page is open. Run again on every load of the page, so a song whose
+    // renderer died starts again (from the beginning: unlike the film page,
+    // the player page doesn't remember where it was).
+    void load_song(const std::string& script) {
+        song_script_ = script;
+        film_script_.clear();
+        seek_script_.clear(); // a new song starts at 0
+        if (url_ != kPlayerUrl) {
+            go_to(std::string(kPlayerUrl));
+            return;
+        }
+        if (browser_ && loaded_) {
+            browser_->GetMainFrame()->ExecuteJavaScript(script, "", 0);
         }
     }
 
@@ -208,6 +283,7 @@ class PageClient final : public CefClient,
     }
 
     void close() {
+        net::wipe_secret(setup_script_);
         close_requested_ = true;
         if (browser_) {
             browser_->GetHost()->CloseBrowser(true);
@@ -218,6 +294,11 @@ class PageClient final : public CefClient,
     }
 
     // --- Called on the reactor thread ------------------------------------
+
+    std::vector<PageEvent> take_events() {
+        std::lock_guard lock(events_mutex_);
+        return std::exchange(events_, {});
+    }
 
     bool wait_until_closed() {
         std::unique_lock lock(closed_mutex_);
@@ -267,10 +348,33 @@ class PageClient final : public CefClient,
 
     // --- CefDisplayHandler: the page's console.log lines ------------------
 
+    // am: lines are the player page's events (page_events.hpp): parsed
+    // here and handed to the daemon. The rest are only logged. The page
+    // never prints the token (docs/CEF.md), so the am: lines are logged too.
     bool OnConsoleMessage(CefRefPtr<CefBrowser>, cef_log_severity_t, const CefString& message,
                           const CefString&, int) override {
-        std::fprintf(stderr, "page: %s\n", message.ToString().c_str());
-        return true; // printed here, so CEF needn't log it too
+        const std::string line = message.ToString();
+        // Printed here, so CEF needn't log it too, and through loggable():
+        // the page's code is Apple's, and a line could hold terminal escapes.
+        if (!is_page_event(line)) {
+            std::fprintf(stderr, "page: %s\n", loggable(line).c_str());
+            return true;
+        }
+        auto event = parse_page_event(line);
+        if (!event) {
+            std::fprintf(stderr, "the page sent a bad am: line (%.*s)\n",
+                         static_cast<int>(event.error().size()), event.error().data());
+            return true;
+        }
+        std::fprintf(stderr, "page: %s\n", loggable(line, 300).c_str());
+        {
+            std::lock_guard lock(events_mutex_);
+            events_.push_back(std::move(*event));
+        }
+        if (on_page_event_) {
+            on_page_event_();
+        }
+        return true;
     }
 
     // --- CefLifeSpanHandler ----------------------------------------------
@@ -280,23 +384,59 @@ class PageClient final : public CefClient,
         creating_ = false;
         if (close_requested_) {
             browser_->GetHost()->CloseBrowser(true); // the daemon quit while it started
+            return;
+        }
+        // A switch of page asked for while the browser was being created.
+        if (url_ != first_url_) {
+            browser_->GetMainFrame()->LoadURL(url_);
         }
     }
 
+    // UI thread. window.open() and target="_blank": the headless browser
+    // never gets a second window, whatever the page asks for.
+    bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString& target_url,
+                       const CefString&, CefLifeSpanHandler::WindowOpenDisposition, bool,
+                       const CefPopupFeatures&, CefWindowInfo&, CefRefPtr<CefClient>&,
+                       CefBrowserSettings&, CefRefPtr<CefDictionaryValue>&, bool*) override {
+        std::fprintf(stderr, "the page tried to open a window on %s; refused\n",
+                     origin_for_log(target_url.ToString()).c_str());
+        return true;
+    }
+
     void OnBeforeClose(CefRefPtr<CefBrowser>) override {
+        set_film_on_show(false);
         browser_ = nullptr;
         mark_closed();
     }
 
     // --- CefLoadHandler ---------------------------------------------------
 
+    // UI thread, once a page has replaced the one before it in a frame (not
+    // for history.pushState(), which keeps the page). The film page's
+    // requests for the films' hosts may have come in before this, as CEF
+    // only updates the frame's address here: they waited, and go on now.
+    void OnLoadStart(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, TransitionType) override {
+        if (frame->IsMain()) {
+            set_film_on_show(sites_for(frame->GetURL().ToString()) == PageSites::Film);
+        }
+    }
+
     void OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, int) override {
-        if (!frame->IsMain()) {
+        // Only the page we're on: the one we left can still finish loading
+        // after go_to() asked for the next.
+        if (!frame->IsMain() || frame->GetURL().ToString() != url_) {
             return;
         }
         loaded_ = true;
         loaded_at_ = Clock::now();
-        if (!film_script_.empty()) {
+        if (url_ == kPlayerUrl) {
+            if (!setup_script_.empty()) {
+                browser->GetMainFrame()->ExecuteJavaScript(setup_script_, "", 0);
+            }
+            if (!song_script_.empty()) {
+                browser->GetMainFrame()->ExecuteJavaScript(song_script_, "", 0);
+            }
+        } else if (!film_script_.empty()) {
             browser->GetMainFrame()->ExecuteJavaScript(std::exchange(film_script_, {}), "", 0);
         }
         if (!seek_script_.empty()) {
@@ -305,6 +445,77 @@ class PageClient final : public CefClient,
         if (!last_script_.empty()) {
             browser->GetMainFrame()->ExecuteJavaScript(last_script_, "", 0);
         }
+    }
+
+    // --- CefRequestHandler and CefResourceRequestHandler: where it may go ---
+
+    // UI thread. A page to go to: our own, or a site page_policy.hpp allows.
+    // Returning true cancels it.
+    bool OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest> request,
+                        bool, bool) override {
+        const std::string url = request->GetURL().ToString();
+        if (is_allowed_url(url, sites_now())) {
+            return false;
+        }
+        std::fprintf(stderr, "the page tried to go to %s; refused\n", origin_for_log(url).c_str());
+        return true;
+    }
+
+    // Every request the page makes passes OnBeforeResourceLoad below.
+    CefRefPtr<CefResourceRequestHandler>
+    GetResourceRequestHandler(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest>,
+                              bool, bool, const CefString&, bool&) override {
+        return this;
+    }
+
+    // IO thread. Something the page asks for (a script, a song, a license):
+    // refused unless page_policy.hpp allows it for the page the daemon has
+    // asked for. Our own pages, data: and blob: are on both lists; Apple's
+    // sites only while it's the player page, the films' only while it's the
+    // film page.
+    //
+    // The daemon has asked for a film but the film page hasn't replaced the
+    // player page yet: Shaka Player's script waits for OnLoadStart to say
+    // which page it came from. Chromium can send the new page's first
+    // requests here before it tells the UI thread the page has changed, so
+    // refusing them would leave the film without Shaka Player. Nothing else
+    // waits: the film page asks for nothing else before it loads, and the
+    // player page on its way out could otherwise reach the films' hosts with
+    // a script tag, a keepalive fetch or a beacon, the token in its address.
+    // Only the exact address kTestFilmPage asks for waits, so the outgoing
+    // page can't choose what it says, and it waits without a referrer, which
+    // the outgoing page could have set to an address holding the token.
+    ReturnValue OnBeforeResourceLoad(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
+                                     CefRefPtr<CefRequest> request,
+                                     CefRefPtr<CefCallback> callback) override {
+        const std::string url = request->GetURL().ToString();
+        const bool for_player = is_allowed_url(url, PageSites::Player);
+        const bool for_film = is_allowed_url(url, PageSites::Film);
+        if (for_player && for_film) {
+            return RV_CONTINUE;
+        }
+        if (for_player && sites_.load() == PageSites::Player) {
+            return RV_CONTINUE;
+        }
+        if (for_film) {
+            std::lock_guard lock(film_mutex_);
+            // Read under the lock: go_to() changes sites_ before it takes the
+            // lock in set_film_on_show(), so a request parked here is always
+            // either let through or refused there.
+            if (sites_.load() == PageSites::Film) {
+                if (film_on_show_) {
+                    return RV_CONTINUE;
+                }
+                if (request->GetResourceType() == RT_SCRIPT && url == kShakaPlayerUrl) {
+                    request->SetReferrer("", REFERRER_POLICY_NO_REFERRER);
+                    waiting_for_film_.push_back(callback);
+                    return RV_CONTINUE_ASYNC;
+                }
+            }
+        }
+        std::fprintf(stderr, "the page asked for something from %s; refused\n",
+                     origin_for_log(url).c_str());
+        return RV_CANCEL;
     }
 
     // --- CefRequestHandler: the renderer died ------------------------------
@@ -340,6 +551,61 @@ class PageClient final : public CefClient,
                  int) override {}
 
   private:
+    // Which site list a page address gets (page_policy.hpp): the films' for
+    // the film page, the player page's for anything else.
+    [[nodiscard]] static PageSites sites_for(std::string_view url) {
+        return url.starts_with(kTestFilmUrl) ? PageSites::Film : PageSites::Player;
+    }
+
+    // UI thread (OnBeforeBrowse). The films' list only while the daemon has
+    // asked for a film AND the film page is on show (OnLoadStart). The first
+    // alone would give the player page the films' hosts while it's on its
+    // way out; the second alone, read from the frame's address, could be
+    // faked by the page with history.pushState(), which can change the
+    // address within player.invalid without leaving the page.
+    [[nodiscard]] PageSites sites_now() {
+        if (sites_.load() != PageSites::Film) {
+            return PageSites::Player;
+        }
+        std::lock_guard lock(film_mutex_);
+        return film_on_show_ ? PageSites::Film : PageSites::Player;
+    }
+
+    // UI thread. Whether the film page is the one on show. Requests that
+    // were waiting for it go on if it is, and are dropped if another page
+    // came instead.
+    void set_film_on_show(bool on_show) {
+        std::vector<CefRefPtr<CefCallback>> waiting;
+        {
+            std::lock_guard lock(film_mutex_);
+            film_on_show_ = on_show;
+            waiting.swap(waiting_for_film_);
+        }
+        for (const CefRefPtr<CefCallback>& callback : waiting) {
+            if (on_show) {
+                callback->Continue();
+            } else {
+                callback->Cancel();
+            }
+        }
+    }
+
+    // UI thread. Goes to another of the built-in pages. Within player.invalid,
+    // so Chromium can keep the same renderer (the switch Windows had trouble
+    // with was to a new one; see load_film()).
+    void go_to(const std::string& url) {
+        url_ = url;
+        sites_.store(sites_for(url_));
+        set_film_on_show(false); // until OnLoadStart says it is
+        loaded_ = false;
+        if (browser_) {
+            browser_->GetMainFrame()->LoadURL(url);
+        }
+        // Otherwise the browser is still being created, with the first page
+        // HostApp asked for. OnLoadEnd ignores that one, as it isn't url_, so
+        // load it once it's there: OnAfterCreated() goes to url_.
+    }
+
     // UI thread, kFirstReloadDelay or more after the renderer died. Reloading
     // starts a new renderer.
     void reload() {
@@ -359,17 +625,36 @@ class PageClient final : public CefClient,
     audio::AudioPath& audio_;
     const std::uint32_t sample_rate_hz_;
     std::atomic<int> channels_{2}; // written on the audio thread
+    // The site list for the page the daemon asked for: written on the UI
+    // thread, read on the IO thread (OnBeforeResourceLoad).
+    std::atomic<PageSites> sites_{PageSites::Player};
+    // Whether the film page has replaced the page before it (OnLoadStart),
+    // and the films' requests that came before it had: set on the UI
+    // thread, read on the IO thread.
+    std::mutex film_mutex_;
+    bool film_on_show_ = false;
+    std::vector<CefRefPtr<CefCallback>> waiting_for_film_;
+    const std::function<void()> on_page_event_;
 
     // UI thread only.
     CefRefPtr<CefBrowser> browser_;
     bool creating_ = false;
     bool close_requested_ = false;
     bool loaded_ = false;
-    std::string last_script_; // the last play/pause/stop asked for
-    std::string film_script_; // an amLoad() waiting for the page to load
-    std::string seek_script_; // an amSeek() waiting for the page to load
+    std::string url_;          // the page open, or on its way
+    std::string first_url_;    // the page the browser was created with
+    std::string last_script_;  // the last play/pause/stop asked for
+    std::string film_script_;  // an amLoad() waiting for the film page to load
+    std::string song_script_;  // the player page's amLoad("<id>"), run on each load
+    std::string setup_script_; // amConfigure(token), run on each load: a secret
+    std::string seek_script_;  // an amSeek() waiting for the page to load
     Clock::time_point loaded_at_{};
     int deaths_in_a_row_ = 0; // renderer deaths, each soon after the page loaded
+
+    // The player page's events: added on the UI thread, taken on the
+    // reactor thread.
+    std::mutex events_mutex_;
+    std::vector<PageEvent> events_;
 
     // Set on the UI thread, waited for on the reactor thread.
     std::mutex closed_mutex_;
@@ -447,11 +732,25 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
     IMPLEMENT_REFCOUNTING(HostApp);
 };
 
+// The first page's address.
+std::string_view url_of(CefHostOptions::Page page) {
+    switch (page) {
+    case CefHostOptions::Page::WidevineFilm:
+        return kTestFilmUrl;
+    case CefHostOptions::Page::ClearFilm:
+        return kClearFilmUrl;
+    case CefHostOptions::Page::Player:
+        return kPlayerUrl;
+    }
+    return kTestFilmUrl;
+}
+
 } // namespace
 
 struct CefHost::Impl {
     CefRefPtr<PageClient> client;
     PlaybackState state = PlaybackState::Playing; // the page starts playing by itself
+    bool has_token = false;
 };
 
 std::expected<CefHost, std::string> CefHost::start(const CefHostOptions& options,
@@ -510,7 +809,7 @@ std::expected<CefHost, std::string> CefHost::start(const CefHostOptions& options
     settings.log_severity = LOGSEVERITY_WARNING;
 
     auto impl = std::make_unique<Impl>();
-    impl->client = new PageClient(audio, options.sample_rate_hz);
+    impl->client = new PageClient(audio, options.sample_rate_hz, options.on_page_event);
 
     // CEF reads Chromium switches from the program's arguments. The daemon's
     // own aren't for it, so on Linux it only gets the program's path. Windows
@@ -519,10 +818,8 @@ std::expected<CefHost, std::string> CefHost::start(const CefHostOptions& options
     static char* argv[] = {program.data(), nullptr};
     const CefMainArgs main_args = pal::cef_main_args(1, argv);
 
-    if (!CefInitialize(
-            main_args, settings,
-            new HostApp(impl->client, options.clear_film ? kClearFilmUrl : kTestFilmUrl, cdm),
-            nullptr)) {
+    if (!CefInitialize(main_args, settings, new HostApp(impl->client, url_of(options.page), cdm),
+                       nullptr)) {
         return std::unexpected("CEF didn't start (exit code " + std::to_string(CefGetExitCode()) +
                                "). Its log is " + (*profile / "cef.log").string());
     }
@@ -563,18 +860,44 @@ void CefHost::set_state(PlaybackState state) {
 
 void CefHost::load_film(bool clear_film) {
     std::string script = clear_film ? "amLoad(true)" : "amLoad(false)";
-    CefPostTask(TID_UI, base::BindOnce(&PageClient::load_film, impl_->client, std::move(script)));
+    CefPostTask(TID_UI, base::BindOnce(&PageClient::load_film, impl_->client, std::move(script),
+                                       clear_film));
 }
 
+bool CefHost::set_developer_token(std::string&& token) {
+    auto script = configure_script(token);
+    net::wipe_secret(token);
+    if (!script) {
+        std::fprintf(stderr, "the developer token has characters a token can't have; not used\n");
+        return false;
+    }
+    impl_->has_token = true;
+    // BindOnce moves the script into the call, so no copy stays behind here.
+    CefPostTask(TID_UI, base::BindOnce(&PageClient::set_setup, impl_->client, std::move(*script)));
+    return true;
+}
+
+bool CefHost::has_developer_token() const noexcept { return impl_->has_token; }
+
+void CefHost::forget_developer_token() {
+    impl_->has_token = false;
+    CefPostTask(TID_UI, base::BindOnce(&PageClient::forget_setup, impl_->client));
+}
+
+void CefHost::show_player() {
+    CefPostTask(TID_UI, base::BindOnce(&PageClient::show_player, impl_->client));
+}
+
+void CefHost::load_song(std::uint64_t catalog_id) {
+    CefPostTask(TID_UI, base::BindOnce(&PageClient::load_song, impl_->client,
+                                       load_song_script(catalog_id)));
+}
+
+std::vector<PageEvent> CefHost::take_page_events() { return impl_->client->take_events(); }
+
 void CefHost::seek(std::chrono::microseconds position) {
-    // Seconds, the unit video.currentTime takes, written as a sum of whole
-    // numbers: %f would print a comma instead of a point under a locale
-    // that uses one, and JavaScript would read that as two arguments.
-    const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(position).count();
-    char script[64];
-    std::snprintf(script, sizeof script, "amSeek(%lld + %lld / 1000)",
-                  static_cast<long long>(millis / 1000), static_cast<long long>(millis % 1000));
-    CefPostTask(TID_UI, base::BindOnce(&PageClient::seek, impl_->client, std::string(script)));
+    // Seconds, the unit video.currentTime and MusicKit take.
+    CefPostTask(TID_UI, base::BindOnce(&PageClient::seek, impl_->client, seek_script(position)));
 }
 
 bool CefHost::built_in() noexcept { return true; }

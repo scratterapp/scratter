@@ -283,6 +283,7 @@ struct DaemonLink::Impl {
                 // sends its own state straight after the hello.
                 s.has_playback = false;
                 s.has_track = false;
+                s.has_auth = false;
             });
             arm_timer();
             return true;
@@ -316,6 +317,18 @@ struct DaemonLink::Impl {
                 s.track_album = std::string(track_album(*body));
                 s.track_artwork_url = std::string(track_artwork_url(*body));
                 s.track_duration_micros = body->duration_micros;
+            });
+            return true;
+        }
+        case Opcode::AuthStatusEvent: {
+            auto body = decode_body<AuthStatusBody>(payload);
+            if (!body) {
+                return false;
+            }
+            publish([&](DaemonState& s) {
+                s.has_auth = true;
+                s.auth = body->state;
+                s.auth_problem = body->problem;
             });
             return true;
         }
@@ -399,6 +412,15 @@ struct DaemonLink::Impl {
         case Command::Seek:
             return send_frame(encode_message(make_header(Opcode::SeekReq, r.id),
                                              SeekBody{.position_micros = r.position_micros}));
+        case Command::SignIn:
+        case Command::SignOut:
+        case Command::CheckSignIn:
+            return send_frame(encode_message(
+                make_header(Opcode::AuthEscalationReq, r.id),
+                AuthEscalationBody{.action = r.command == Command::SignIn    ? AuthAction::SignIn
+                                             : r.command == Command::SignOut ? AuthAction::SignOut
+                                                                             : AuthAction::Query,
+                                   .reserved = {}}));
         }
         return false;
     }
@@ -449,6 +471,9 @@ RequestId DaemonLink::stop() { return ask(Command::Stop, 0); }
 RequestId DaemonLink::toggle() { return ask(Command::Toggle, 0); }
 RequestId DaemonLink::set_volume(std::uint8_t percent) { return ask(Command::SetVolume, percent); }
 RequestId DaemonLink::load_track(TrackSource source) { return ask(Command::LoadTrack, 0, source); }
+RequestId DaemonLink::sign_in() { return ask(Command::SignIn, 0); }
+RequestId DaemonLink::sign_out() { return ask(Command::SignOut, 0); }
+RequestId DaemonLink::check_sign_in() { return ask(Command::CheckSignIn, 0); }
 RequestId DaemonLink::seek(std::uint64_t position_micros) {
     // More than SeekBody takes would only come back as BadRequest.
     return ask(Command::Seek, 0, TrackSource::Tone,

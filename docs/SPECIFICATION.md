@@ -431,7 +431,7 @@ Apple Music's REST API returns deeply nested JSON-API payloads (`data[].relation
 
 To satisfy Apple’s SRP-6a password exchange, 2FA verification, and anti-bot JS challenges without keeping a visible browser running:
 
-1. **Cold Boot Vault Check:** On startup, `scratterd` queries the OS credential store for the `Developer-Token` and `Music-User-Token`. Where the developer token comes from is not decided yet (see the open decisions in `CLAUDE.md`). Developer keys and tokens are never committed or shipped.
+1. **Cold Boot Vault Check:** On startup, `scratterd` queries the OS credential store for the `Developer-Token` and `Music-User-Token`. (Today it reads the `Music-User-Token` at startup and the developer token when a song first plays; `src/daemon/user_token.hpp` and `token_reader.hpp`.) Where the developer token comes from is not decided yet (see the open decisions in `CLAUDE.md`). Developer keys and tokens are never committed or shipped.
     
     - **Linux:** Communicates over D-Bus with `org.freedesktop.secrets` (`libsecret-1`) storing tokens encrypted in the user's login keyring (GNOME Keyring / KWallet).
         
@@ -566,8 +566,11 @@ scratter/
 │   │   └── music_api.hpp/.cpp         # Apple Music API requests for HttpClient: the catalog search so far
 │   ├── daemon/                        # Target: scratterd (Executable - Links am_common, am_pal, CEF)
 │   │   ├── main_daemon.cpp            # Daemon entry point: startup order, tick timer, reactor loop, shutdown
-│   │   ├── control_server.hpp/.cpp    # IPC clients: Hello, Play/Pause/Stop, SetVolume, state broadcasts
-│   │   ├── test_sources.hpp           # Title, artist, album and artwork of the tone and films, until the page sends them (#4)
+│   │   ├── control_server.hpp/.cpp    # IPC clients: Hello, Play/Pause/Stop, SetVolume, sign-in, state broadcasts
+│   │   ├── test_sources.hpp           # Title, artist, album and artwork of the tone and films
+│   │   ├── song_info.hpp              # The same for an Apple Music song, from the player page's am:track
+│   │   ├── token_reader.hpp           # Reads and checks the developer token from the keyring, on a thread of its own
+│   │   ├── user_token.hpp             # The Apple ID sign-in (Music-User-Token): read from the keyring at startup and signed out of, on a thread of its own
 │   │   ├── cef_host/                  # Headless CEF (built only with AM_WITH_CEF; VMP check still to come)
 │   │   │   ├── cef_host.hpp           # CefHost: start CEF, play/pause/stop the page; no CEF types
 │   │   │   ├── cef_host.cpp           # CefApp, CefClient, CefAudioHandler -> AudioPath::write_planar
@@ -575,6 +578,9 @@ scratter/
 │   │   │   ├── cef_helper_main.cpp    # <daemon>-cef-helper: CEF's subprocesses (NO_STACK_PROTECTOR main)
 │   │   │   ├── page_events.hpp/.cpp   # The player page's am: console lines, parsed (am_page_events; no CEF)
 │   │   │   ├── page_policy.hpp        # Which addresses the hidden browser may load: Apple for the player page, the films' hosts for the films
+│   │   │   ├── page_log.hpp           # What the browser says, made safe for the log: no control characters, origins only
+│   │   │   ├── page_scripts.hpp       # The JavaScript calls the daemon runs in the pages: amConfigure, amLoad, amSeek
+│   │   │   ├── player_page.hpp        # Built-in page at https://player.invalid/player.html: MusicKit JS v3 (a stand-in for now)
 │   │   │   └── test_film_page.hpp     # Built-in page at https://player.invalid/: Widevine test film
 │   │   └── audio_engine/              # PI clock-drift controller, SIMD resampler, FFT tap
 │   │       ├── audio_path.hpp         # Ring buffer (tone or CEF writes it) -> drift -> resampler -> volume; the sink's render callback, and the spectrum's tap
@@ -659,6 +665,10 @@ scratter/
     ├── test_page_events.cpp           # The player page's am: lines: each event, every bad field, escapes, cut-off text
     ├── test_page_policy.cpp           # The browser's address lists: each page's sites in, the other page's, look-alikes and other schemes out; cover links
     ├── fuzz_page_events.cpp           # libFuzzer target for the am: lines and the address list, with data/page_events.dict (linux-fuzz preset)
+    ├── test_page_log.cpp              # Page lines and refused addresses in the log: escapes replaced, only the origin
+    ├── test_page_scripts.cpp          # The scripts run in the pages: only a JWT reaches amConfigure, ids as strings, seek seconds
+    ├── test_token_reader.cpp          # The token read on its own thread: the answer, a failure, a second ask, the reader gone first
+    ├── test_user_token.cpp            # The sign-in's keyring calls on their own thread: each state, sign-out, a refused one, gone first
     ├── catalog_samples.hpp            # Reads data/catalog/, pads a body the way HttpResponse does, makes an n-track playlist
     ├── data/catalog/                  # Hand-written Apple Music API responses (album, playlist, songs, search, 404); see its README
     ├── test_realtime.cpp              # lock_memory / unlock_memory
@@ -676,12 +686,13 @@ scratter/
     ├── test_now_playing_text.cpp      # The now-playing view's clock, volume steps and error lines
     ├── test_library.cpp               # The library view's playlist summary, "…" cuts and sample playlists
     ├── test_library_view.cpp          # The library view drawn by ImGui with no window, clicked by hand
-    ├── test_track_metadata.cpp        # The test sources' metadata, the same for the media widget and TrackChangedEvent
+    ├── test_track_metadata.cpp        # The test sources' and songs' metadata, the same for the media widget and TrackChangedEvent
     ├── test_credential_vault.cpp      # CredentialVault contract (skips where there's no vault or no keyring running)
     ├── test_secret_vault.cpp          # Linux-only: the keyring vault against no bus, no keyring and a broken keyring on a private bus
     ├── test_media_controls.cpp        # MediaControls contract, daemon side (skips where there's no media control service)
     ├── test_mpris_controls.cpp        # Linux-only: plays the desktop's side of MPRIS over D-Bus (skips with no session bus)
-    ├── private_bus.hpp                # A private dbus-daemon for one test, used by test_secret_vault and test_mpris_controls
+    ├── private_bus.hpp                # A private dbus-daemon for one test, used by test_secret_vault, test_mpris_controls and test_daemon
+    ├── test_keyring.hpp               # A Secret Service keyring played on that bus: broken, or holding one secret (test_secret_vault, test_daemon)
     ├── test_smtc_controls.cpp         # Windows-only: the desktop's side of SMTC through Windows' session manager (skips with no desktop session)
     ├── test_process_launch.cpp        # Windows-only: launch_ui() quoting, standard handles, missing program, no leaked handles
     ├── test_launch_ui.cpp             # Linux-only: launch_ui() with a missing program, a folder, and reaping a closed window

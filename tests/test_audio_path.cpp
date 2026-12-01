@@ -250,6 +250,23 @@ TEST_CASE("a source with a length goes round to 0 at its end", "[audio_path]") {
     CHECK(f.audio->position_frames() == 3 * kBufferFrames);
 }
 
+TEST_CASE("a song's position stays at its end rather than going round", "[audio_path]") {
+    Fixture f;
+    f.audio->set_length_frames(3 * kBufferFrames, am::audio::AtTheEnd::Hold);
+    f.render(2);
+    CHECK(f.audio->position_frames() == 2 * kBufferFrames);
+    f.render(2); // the page plays on past the length it gave
+    CHECK(f.audio->position_frames() == 3 * kBufferFrames);
+
+    // A seek past the end is the end, not the start.
+    f.audio->set_position_frames(5 * kBufferFrames);
+    CHECK(f.audio->position_frames() == 3 * kBufferFrames);
+
+    // Looping again (a film after the song) goes round as before.
+    f.audio->set_length_frames(3 * kBufferFrames);
+    CHECK(f.audio->position_frames() == 2 * kBufferFrames);
+}
+
 TEST_CASE("volume scales the output", "[audio_path]") {
     Fixture f;
     f.render(4);
