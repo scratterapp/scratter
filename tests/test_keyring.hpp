@@ -149,12 +149,12 @@ class TestKeyring {
             sd_bus_emit_signal(bus_, kPrompt, "org.freedesktop.Secret.Prompt", "Completed", "bv", 1,
                                "o", "/");
         } else if (member == "SearchItems") {
-            if (!behavior_.only_name.empty() && searched_name(m) != behavior_.only_name) {
-                sd_bus_reply_method_return(m, "aoao", 0, 0);
-            } else if (!behavior_.search_error.empty()) {
+            const bool other_item =
+                !behavior_.only_name.empty() && searched_name(m) != behavior_.only_name;
+            if (!other_item && !behavior_.search_error.empty()) {
                 sd_bus_reply_method_errorf(m, behavior_.search_error.c_str(),
                                            "the test's broken keyring");
-            } else if (behavior_.secret.has_value()) {
+            } else if (!other_item && behavior_.secret.has_value()) {
                 sd_bus_reply_method_return(m, "aoao", 1, kItem, 0);
             } else {
                 sd_bus_reply_method_return(m, "aoao", 0, 0);
