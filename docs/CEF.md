@@ -369,14 +369,17 @@ and a cut never splits a character.
   - `am:track` for the song now playing becomes its title, artist, album, cover
     and length, for the media widget and a `TrackChangedEvent`. Before it
     arrives a song is only its catalog id, with length 0, so it can't be
-    seeked yet.
+    seeked yet. A preview's length is never more than 30 seconds, whatever
+    `duration_ms` says, so a seek can't go past what the page can play
+    (`song_length()` in `src/daemon/song_info.hpp`). A song doesn't loop the
+    way the films do: its position stays at the end until `am:ended`.
   - `am:ended`, and any `am:error`, stop playback: clients see a
     `PlaybackStateEvent` with Stopped. There's no queue yet, so nothing plays
-    next. Loading the next song plays it, though: a Stopped the song came to
-    by itself doesn't carry over the way one someone asked for does (to a
-    song only; the tone or a film still loads Stopped). Play after such a
-    stop asks the page for the song again, reading the keyring again first
-    if the token was what failed, so Playing never shows over silence.
+    next. Whatever loads next plays, though, a song, the tone or a film: a
+    Stopped the song came to by itself doesn't carry over the way one
+    someone asked for does. Play after such a stop asks the page for the
+    song again, reading the keyring again first if the token was what
+    failed, so Playing never shows over silence.
   - Neither names its song, so the events waiting when a switch starts are
     dropped, and the ones that arrive during it are ignored: an `am:ended`
     from the old song mustn't stop the new one. `am:error token` is the
@@ -384,7 +387,12 @@ and a cut never splits a character.
     song. After a switch, `am:ended` only counts once the new song's
     `am:track` has arrived, as a song can't end before it loads. `am:error`
     can't wait for that, since a song that can't load says so instead of
-    `am:track`; closing that last gap needs the catalog id on the line.
+    `am:track`.
+  - **Known gap:** an `am:error` from the old song that lands after the
+    switch, before the page has run `amLoad()` for the new one, stops the new
+    song. Closing it needs a change to the page's contract: the catalog id on
+    `am:ended` and `am:error`, or a number for each `amLoad()` that the page
+    sends back.
   - `am:ready` and `am:state` are only logged: what clients see is the
     daemon's own play state, which the page follows.
 
