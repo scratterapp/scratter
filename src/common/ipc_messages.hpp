@@ -203,7 +203,11 @@ struct TrackChangedBody {
 // What each action does in each state (the same list is in the
 // AuthEscalationReq row of the spec's message table):
 //
-//   Query     any state: Ack, then the state as it is, to the asker
+//   Query     any state: Ack, then the state as it is, to the asker. One
+//             exception: Unavailable with VaultRefused (there is a keyring,
+//             but it wouldn't hand the token over) reads the vault again,
+//             since it may be unlocked now. The asker gets Checking, then
+//             every client gets the result, as at startup.
 //   SignIn    SignedOut: starts. SigningIn (the window is already open) or
 //             SignedIn (sign out first): Ack, then the state, as for a Query.
 //             Checking (try again when it's done) or Unavailable: Nak Failed.
@@ -216,7 +220,7 @@ struct TrackChangedBody {
 // one Apple stops taking, it says SignedOut and songs play as previews until
 // a client asks.
 enum class AuthAction : std::uint8_t {
-    Query = 0,   // change nothing, just say where sign-in stands
+    Query = 0,   // say where sign-in stands (and read a refusing vault again)
     SignIn = 1,  // open Apple's sign-in window; NotSupported until the daemon can
     SignOut = 2, // forget the saved Music-User-Token: previews only from then on
 };
@@ -235,13 +239,15 @@ enum class AuthState : std::uint8_t {
     SignedOut = 1,   // no Music-User-Token saved: songs play as previews
     SigningIn = 2,   // Apple's sign-in window is open
     SignedIn = 3,    // a Music-User-Token is saved: songs play in full
-    Unavailable = 4, // there's no vault to read or save a token in; the daemon's log says why
+    Unavailable = 4, // no vault to read or save a token in, or (with VaultRefused) one that
+                     // wouldn't be read; the daemon's log says why
 };
 
 // Why the last sign-in, sign-out or vault read didn't do what was asked. The
 // state says where things stand; this says what went wrong on the way, so a
-// client can tell "signed out" from "your sign-out didn't happen". None on
-// every event that isn't the end of a failed attempt.
+// client can tell "signed out" from "your sign-out didn't happen". It stays on
+// every event after that, to the client that connects later and to each
+// Query, until the next attempt starts; None until one fails.
 //
 // A later daemon may add values. A client that gets one it doesn't know
 // treats it as "something went wrong" rather than refusing the event, so
