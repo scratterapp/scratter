@@ -14,6 +14,7 @@
 #include <systemd/sd-bus.h>
 
 #include <atomic>
+#include <chrono>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,6 +29,9 @@ struct KeyringBehavior {
     bool dismiss_create = false;
     std::optional<std::string> secret;
     std::string search_error;
+    // How long a read of the secret takes, like a keyring waiting on its
+    // unlock prompt.
+    std::chrono::milliseconds secret_delay{0};
 };
 
 // Plays a keyring on `bus`, on its own thread. Either answers every call with
@@ -135,6 +139,7 @@ class TestKeyring {
             }
         } else if (member == "GetSecrets") {
             secret_reads_.fetch_add(1);
+            std::this_thread::sleep_for(behavior_.secret_delay);
             sd_bus_message* reply = nullptr;
             if (sd_bus_message_new_method_return(m, &reply) >= 0) {
                 sd_bus_message_open_container(reply, SD_BUS_TYPE_ARRAY, "{o(oayays)}");

@@ -908,6 +908,75 @@ TEST_CASE("a song goes to the player page, and stops when the page can't play it
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
+TEST_CASE("a song asked for while the keyring is read uses that one read", "[daemon][cef]") {
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    const am::test::PrivateBus bus("daemon-song-switch");
+    if (!bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    // A keyring slow to answer, as one waiting on its unlock prompt is.
+    am::test::KeyringBehavior behavior;
+    behavior.secret = developer_token();
+    behavior.secret_delay = 2s;
+    const am::test::TestKeyring keyring(bus, std::move(behavior));
+    REQUIRE(keyring.running());
+    RuntimeDir dir;
+    const ScopedCache cache(dir);
+    const std::string name = unique_name() + "-song-switch";
+    Daemon daemon(name);
+    const auto shm = open_telemetry(name);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 10s));
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    auto load_song = [&](std::uint64_t id) {
+        const auto seq = client.send(
+            Opcode::LoadTrackReq,
+            LoadTrackBody{.catalog_id = id, .source = TrackSource::Catalog, .reserved = {}});
+        const auto result = client.wait_for_result(Opcode::CommandAck, seq);
+        REQUIRE(result.has_value());
+        CHECK(result->status == CommandStatus::Ok);
+    };
+
+    // The first song starts the keyring read. The second comes before it's
+    // done: the switch from one song to the other must neither throw that
+    // read's token away nor start a second read (a second password prompt).
+    constexpr std::uint64_t kFirst = 1440833098;
+    constexpr std::uint64_t kSecond = 1440833099;
+    load_song(kFirst);
+    const auto deadline = std::chrono::steady_clock::now() + 30s; // starting CEF takes a while
+    while (keyring.secret_reads() == 0) {
+        REQUIRE(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(10ms);
+    }
+    load_song(kSecond);
+    bool switched = false;
+    while (!switched) {
+        const auto changed = client.wait_for(Opcode::TrackChangedEvent);
+        REQUIRE(changed.has_value());
+        const auto track = decode_body<TrackChangedBody>(*changed);
+        REQUIRE(track.has_value());
+        switched = track->catalog_id == kSecond;
+    }
+    CHECK(keyring.secret_reads() == 1);
+
+    // The token reaches the page with the second song, and the stand-in page
+    // answers with am:error, so it stops by itself.
+    REQUIRE(telemetry_shows(page, PlaybackState::Stopped, 30s));
+    CHECK(keyring.secret_reads() == 1);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][amctl]") {
     using am::amctl::Coverage;
     RuntimeDir dir;

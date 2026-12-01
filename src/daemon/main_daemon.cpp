@@ -490,7 +490,9 @@ int run_daemon(int argc, char** argv) {
     // The flag only goes once the player plays: a volume change, a pause or
     // a seek while stopped mustn't make the next Play forget the song is gone. The
     // song starts again from 0, so the position does too, wherever a seek
-    // since the stop left it, and whatever the ring still held is dropped.
+    // since the stop left it. The ring needs no discard(): render() emptied
+    // it once the stop had faded out, and the page wrote nothing while
+    // stopped.
     auto publish = [&] {
         const bool replay = song_stopped_itself && cef && source == TrackSource::Catalog &&
                             !switching && audio->state() == PlaybackState::Playing;
@@ -500,7 +502,6 @@ int run_daemon(int argc, char** argv) {
         if (replay) {
             std::fprintf(stderr, "playing Apple Music song %llu again\n",
                          static_cast<unsigned long long>(song_id));
-            audio->discard();
             audio->set_position_frames(0);
             request_song();
         }
