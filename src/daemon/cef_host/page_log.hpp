@@ -55,7 +55,7 @@ inline constexpr std::size_t kMaxLoggedLineBytes = 512;
         }
     }
     std::string_view authority = url.substr(colon + 3);
-    authority = authority.substr(0, authority.find_first_of("/?#"));
+    authority = authority.substr(0, authority.find_first_of("/?#\\"));
     // "user:password@host": keep the host only.
     if (const std::size_t at = authority.rfind('@'); at != std::string_view::npos) {
         authority = authority.substr(at + 1);

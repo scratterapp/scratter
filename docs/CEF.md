@@ -492,7 +492,7 @@ docs/SETUP.md):
 
 ```sh
 ./build/linux-cef/amctl load song 617154366 # "Get Lucky", Daft Punk
-./build/linux-cef/amctl status              # position runs, "of 6:09"
+./build/linux-cef/amctl status              # position runs, "of 0:30" for a preview
 ./build/linux-cef/amctl seek 0:20
 ./build/linux-cef/amctl load clear-film     # back to the film page
 ```
