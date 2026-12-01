@@ -210,7 +210,10 @@ if(LINUX)
     add_dependencies(test_daemon ${AM_DAEMON_TARGET} amctl)
     target_include_directories(test_daemon PRIVATE "${PROJECT_SOURCE_DIR}/tools")
     am_enable_warnings(test_daemon)
-    catch_discover_tests(test_daemon DISCOVERY_MODE PRE_TEST)
+    # Without CEF the song and the films can't load, so the test of what
+    # follows a song prints AM_TEST_SKIPPED; ctest reports it as Skipped.
+    catch_discover_tests(test_daemon DISCOVERY_MODE PRE_TEST
+                         PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
 
     # am-ui's connection to the daemon (src/client/), against the real daemon.
     add_executable(test_daemon_link test_daemon_link.cpp)

@@ -20,6 +20,7 @@
 #include "common/ipc_messages.hpp"
 #include "common/telemetry_shm.hpp"
 #include "ipc_channel.hpp"
+#include "private_bus.hpp"
 #include "reactor.hpp"
 #include "shm_mapping.hpp"
 
@@ -159,9 +160,11 @@ struct Client {
     }
 };
 
-// Reads the telemetry page until the play state is `wanted`, or 2 s pass.
-bool telemetry_shows(const TelemetryPage& page, PlaybackState wanted) {
-    const auto deadline = std::chrono::steady_clock::now() + 2s;
+// Reads the telemetry page until the play state is `wanted`, or `timeout`
+// passes.
+bool telemetry_shows(const TelemetryPage& page, PlaybackState wanted,
+                     std::chrono::milliseconds timeout = 2s) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
         if (auto s = page.try_read(); s && s->playback_state == wanted) {
             return true;
@@ -935,6 +938,59 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(watched.find(
               "{\"queue\":{\"current_index\":0,\"revision\":1,\"items\":[{\"source\":\"tone\","
               "\"catalog_id\":0}]}}") != std::string::npos);
+}
+
+TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
+    if (!AM_DAEMON_HAS_CEF) {
+        std::puts("AM_TEST_SKIPPED: the song and the films need a daemon built with CEF");
+        return;
+    }
+    // CEF draws nothing but still opens the desktop's display. RuntimeDir
+    // moves $XDG_RUNTIME_DIR, where Wayland's socket is, so name it in full.
+    const char* wayland = std::getenv("WAYLAND_DISPLAY");
+    const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+    if ((wayland == nullptr || runtime == nullptr) && std::getenv("DISPLAY") == nullptr) {
+        std::puts("AM_TEST_SKIPPED: CEF needs a display");
+        return;
+    }
+    std::optional<am::test::ScopedEnv> wayland_path;
+    if (wayland != nullptr && runtime != nullptr && wayland[0] != '/') {
+        wayland_path.emplace("WAYLAND_DISPLAY",
+                             (std::filesystem::path(runtime) / wayland).string());
+    }
+    // No session bus, so reading the developer token from the keyring fails
+    // at once: the song stops by itself, as it does when the page can't play
+    // it.
+    const am::test::ScopedEnv no_bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-song-stopped";
+    Daemon daemon(name);
+    auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    for (int i = 0; !shm && i < 500; ++i) {
+        std::this_thread::sleep_for(20ms);
+        shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    }
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 10s));
+
+    // Starting CEF the first time takes a while.
+    REQUIRE(run_amctl({"--name", name, "load", "song", "1440833098"}) == 0);
+    REQUIRE(telemetry_shows(page, PlaybackState::Stopped, 30s));
+
+    // Nobody stopped it, so the film plays, though a load otherwise keeps
+    // the play state.
+    CHECK(run_amctl({"--name", name, "load", "clear-film"}) == 0);
+    CHECK(telemetry_shows(page, PlaybackState::Playing, 10s));
+
+    // Stopped by someone, it stays stopped across a load.
+    CHECK(run_amctl({"--name", name, "stop"}) == 0);
+    CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
+    CHECK_FALSE(telemetry_shows(page, PlaybackState::Playing));
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
 TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][amctl]") {
