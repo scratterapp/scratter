@@ -481,7 +481,10 @@ class PageClient final : public CefClient,
     // refusing them would leave the film without Shaka Player. Nothing else
     // waits: the film page asks for nothing else before it loads, and the
     // player page on its way out could otherwise reach the films' hosts with
-    // a keepalive fetch or a beacon, the token in its address.
+    // a script tag, a keepalive fetch or a beacon, the token in its address.
+    // Only the exact address kTestFilmPage asks for waits, so the outgoing
+    // page can't choose what it says, and it waits without a referrer, which
+    // the outgoing page could have set to an address holding the token.
     ReturnValue OnBeforeResourceLoad(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
                                      CefRefPtr<CefRequest> request,
                                      CefRefPtr<CefCallback> callback) override {
@@ -503,7 +506,8 @@ class PageClient final : public CefClient,
                 if (film_on_show_) {
                     return RV_CONTINUE;
                 }
-                if (request->GetResourceType() == RT_SCRIPT) {
+                if (request->GetResourceType() == RT_SCRIPT && url == kShakaPlayerUrl) {
+                    request->SetReferrer("", REFERRER_POLICY_NO_REFERRER);
                     waiting_for_film_.push_back(callback);
                     return RV_CONTINUE_ASYNC;
                 }

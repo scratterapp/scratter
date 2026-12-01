@@ -72,6 +72,11 @@ inline constexpr std::string_view kTestFilmUrl = "https://player.invalid/test-fi
 // The same page asked to play the film's unencrypted copy (--clear-film).
 inline constexpr std::string_view kClearFilmUrl = "https://player.invalid/test-film.html?clear";
 
+// The one script the film page loads from another site. It's the only request
+// that may wait while the daemon switches to the film page (cef_host.cpp).
+inline constexpr std::string_view kShakaPlayerUrl =
+    "https://cdn.jsdelivr.net/npm/shaka-player@4.11.2/dist/shaka-player.compiled.js";
+
 inline constexpr std::string_view kTestFilmPage = R"html(<!doctype html>
 <meta charset="utf-8">
 <title>Widevine test film</title>
@@ -336,5 +341,8 @@ async function main() {
 main();
 </script>
 )html";
+
+static_assert(kTestFilmPage.find(kShakaPlayerUrl) != std::string_view::npos,
+              "the film page must load Shaka Player from kShakaPlayerUrl");
 
 } // namespace am::daemon
