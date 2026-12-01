@@ -19,6 +19,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace am::amctl {
 
@@ -26,14 +27,19 @@ enum class Command : std::uint8_t {
     Play,
     Pause,
     Stop,
-    Toggle, // play if paused or stopped, pause if playing
-    Volume, // needs volume_percent
-    Load,   // needs source, and catalog_id for a song
-    Seek,   // needs seek_seconds and seek_direction
-    Ping,   // checks the daemon is alive and answering
-    Status, // reads the telemetry page, no IPC
-    Watch,  // prints every state change until the daemon quits
-    Auth,   // needs auth_action: where the Apple ID sign-in stands, or a change to it
+    Toggle,        // play if paused or stopped, pause if playing
+    Volume,        // needs volume_percent
+    Load,          // needs source, and catalog_id for a song
+    Seek,          // needs seek_seconds and seek_direction
+    Next,          // the next item in the play queue
+    Previous,      // the item before, or this one again from the start
+    ShowQueue,     // prints the play queue
+    ReplaceQueue,  // needs queue_items; plays from the first
+    AppendToQueue, // needs queue_items
+    Ping,          // checks the daemon is alive and answering
+    Status,        // reads the telemetry page, no IPC
+    Watch,         // prints every state change until the daemon quits
+    Auth,          // needs auth_action: where the Apple ID sign-in stands, or a change to it
 };
 
 struct Arguments {
@@ -43,9 +49,10 @@ struct Arguments {
     std::uint64_t catalog_id = 0;     // Load of a song (TrackSource::Catalog) only
     std::uint64_t seek_seconds = 0;   // only for Command::Seek
     int seek_direction = 0;           // Seek: 0 jumps to seek_seconds, +1 or -1 that far from here
-    am::common::AuthAction auth_action{};      // only for Command::Auth
-    bool json = false;                         // only for Status and Watch
-    std::string name{am::common::kDaemonName}; // the daemon's --name
+    std::vector<am::common::QueueItem> queue_items; // ReplaceQueue and AppendToQueue
+    am::common::AuthAction auth_action{};           // only for Command::Auth
+    bool json = false;                              // only for Status and Watch
+    std::string name{am::common::kDaemonName};      // the daemon's --name
 };
 
 inline constexpr std::string_view kUsage =
@@ -62,6 +69,15 @@ inline constexpr std::string_view kUsage =
     "  load song ID     play the Apple Music song with catalog id ID\n"
     "  seek TIME        jump to TIME (1:23, 1:02:03 or 83 seconds), or that far\n"
     "                   forward or back with +TIME or -TIME (seek +10)\n"
+    "  next             play the next item in the play queue\n"
+    "  previous         go back one item, or to the start of this one if it's\n"
+    "                   more than 3 seconds in\n"
+    "  queue            show the play queue, with what plays marked\n"
+    "  queue ITEM...    play these, one after the other, from the first\n"
+    "  queue add ITEM...\n"
+    "                   add these to the end of the play queue\n"
+    "                   (an ITEM is tone, clear-film, widevine-film or song ID;\n"
+    "                   song ID ID... is several songs)\n"
     "  ping             check the daemon is answering, and how fast\n"
     "  status [--json]  show the play state, position and volume\n"
     "  watch [--json]   print what's playing, then each change of track, play\n"
@@ -125,6 +141,67 @@ inline constexpr std::uint64_t kMaxSeekSeconds = 100ULL * 24 * 3600;
     }
 }
 
+// An Apple Music catalog id: plain digits, 1 or more. Apple sends them as
+// strings in its JSON, but they're all numbers.
+[[nodiscard]] inline std::optional<std::uint64_t> parse_catalog_id(std::string_view text) {
+    std::uint64_t value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (text.empty() || error != std::errc{} || end != text.data() + text.size() ||
+        !am::common::is_valid_catalog_id(am::common::TrackSource::Catalog, value)) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+// The items of `amctl queue` and `amctl queue add`: tone, clear-film,
+// widevine-film, or song followed by one or more catalog ids. At least one,
+// and no more than the daemon's queue holds.
+[[nodiscard]] inline std::expected<std::vector<am::common::QueueItem>, std::string>
+parse_queue_items(std::span<const std::string_view> words) {
+    using am::common::QueueItem;
+    using am::common::TrackSource;
+    std::vector<QueueItem> items;
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        const std::string_view word = words[i];
+        bool found = false;
+        for (const TrackSource source :
+             {TrackSource::Tone, TrackSource::ClearFilm, TrackSource::WidevineFilm}) {
+            if (word == source_name(source)) {
+                items.push_back({.catalog_id = 0, .source = source, .reserved = {}});
+                found = true;
+            }
+        }
+        if (word == source_name(TrackSource::Catalog)) {
+            // Every catalog id after it, up to the next word that isn't one.
+            std::size_t ids = 0;
+            while (i + 1 < words.size()) {
+                const auto id = parse_catalog_id(words[i + 1]);
+                if (!id) {
+                    break;
+                }
+                items.push_back(
+                    {.catalog_id = *id, .source = TrackSource::Catalog, .reserved = {}});
+                ++ids;
+                ++i;
+            }
+            found = ids > 0;
+        }
+        if (!found) {
+            return std::unexpected("queue needs items: tone, clear-film, widevine-film or "
+                                   "song ID..., not \"" +
+                                   std::string(word) + "\"");
+        }
+    }
+    if (items.empty()) {
+        return std::unexpected("queue add needs items to add");
+    }
+    if (items.size() > am::common::kMaxQueueItems) {
+        return std::unexpected("the play queue holds at most " +
+                               std::to_string(am::common::kMaxQueueItems) + " items");
+    }
+    return items;
+}
+
 // `args` is argv without the program name. On failure the error is a one-line
 // message saying what was wrong; print it with kUsage.
 [[nodiscard]] inline std::expected<Arguments, std::string>
@@ -156,6 +233,25 @@ parse_arguments(std::span<const std::string_view> args) {
         parsed.command = Command::Toggle;
     } else if (command == "ping") {
         parsed.command = Command::Ping;
+    } else if (command == "next") {
+        parsed.command = Command::Next;
+    } else if (command == "previous") {
+        parsed.command = Command::Previous;
+    } else if (command == "queue") {
+        // queue, queue ITEM..., queue add ITEM...
+        const bool add = i < args.size() && args[i] == "add";
+        const auto words = args.subspan(add ? i + 1 : i);
+        parsed.command = add             ? Command::AppendToQueue
+                         : words.empty() ? Command::ShowQueue
+                                         : Command::ReplaceQueue;
+        operands = args.size() - i;
+        if (parsed.command != Command::ShowQueue) {
+            auto items = parse_queue_items(words);
+            if (!items) {
+                return std::unexpected(items.error());
+            }
+            parsed.queue_items = std::move(*items);
+        }
     } else if (command == "status" || command == "watch") {
         parsed.command = command == "status" ? Command::Status : Command::Watch;
         if (i < args.size() && args[i] == "--json") {
@@ -192,18 +288,14 @@ parse_arguments(std::span<const std::string_view> args) {
             }
         }
         if (text == source_name(TrackSource::Catalog)) {
-            // An Apple Music catalog id: plain digits, 1 or more. Apple sends
-            // them as strings in its JSON, but they're all numbers.
             operands = 2;
-            const std::string_view id = i + 1 < args.size() ? args[i + 1] : std::string_view{};
-            std::uint64_t value = 0;
-            const auto [end, error] = std::from_chars(id.data(), id.data() + id.size(), value);
-            if (id.empty() || error != std::errc{} || end != id.data() + id.size() ||
-                !am::common::is_valid_catalog_id(TrackSource::Catalog, value)) {
+            const auto id =
+                parse_catalog_id(i + 1 < args.size() ? args[i + 1] : std::string_view{});
+            if (!id) {
                 return std::unexpected("load song needs a catalog id, like load song 1440833098");
             }
             parsed.source = TrackSource::Catalog;
-            parsed.catalog_id = value;
+            parsed.catalog_id = *id;
             found = true;
         }
         if (!found) {
@@ -285,16 +377,22 @@ struct Coverage {
         return {Kind::Command, "load"};
     case Opcode::SeekReq:
         return {Kind::Command, "seek"};
+    case Opcode::NextTrackReq:
+        return {Kind::Command, "next"};
+    case Opcode::PreviousTrackReq:
+        return {Kind::Command, "previous"};
+    case Opcode::QueueReplaceReq:
+        return {Kind::Command, "queue"};
+    case Opcode::QueueAppendReq:
+        return {Kind::Command, "queue add"};
+    case Opcode::QueueGetReq:
+        return {Kind::Command, "queue show"};
     case Opcode::AuthEscalationReq:
         return {Kind::Command, "auth"};
 
-    // The audio mode and the play queue (#129): not in the daemon yet.
+    // The audio mode, removing from and shuffling the queue: not in the
+    // daemon yet.
     case Opcode::SetAudioModeReq:
-    case Opcode::NextTrackReq:
-    case Opcode::PreviousTrackReq:
-    case Opcode::QueueReplaceReq:
-    case Opcode::QueueAppendReq:
-    case Opcode::QueueGetReq:
     case Opcode::QueueRemoveReq:
     case Opcode::QueueShuffleReq:
         return {Kind::NotYet, {}};

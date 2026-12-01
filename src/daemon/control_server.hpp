@@ -7,14 +7,28 @@
 //
 //   Client sends          Daemon answers
 //   HelloReq              HelloAck with its name, then a PlaybackStateEvent, a
-//                         TrackChangedEvent and an AuthStatusEvent
+//                         TrackChangedEvent, a QueueChangedEvent (the queue's
+//                         length and revision, not its items) and an
+//                         AuthStatusEvent
 //   Ping                  Pong with the Ping's seq_id
 //   PlayReq/PauseReq/     CommandAck, then a PlaybackStateEvent to every
 //   StopReq/SetVolumeReq  client (this one too) if something changed
-//   LoadTrackReq          CommandAck once the switch has started, and a
-//                         TrackChangedEvent to every client once the new
+//   LoadTrackReq          CommandAck once the switch has started, then a
+//                         QueueChangedEvent (the queue is now this one item),
+//                         and a TrackChangedEvent to every client once the new
 //                         source is in place (main's broadcast_track()); a
 //                         CommandNak if the daemon can't play that source
+//   QueueReplaceReq       the same, for the item at the list's current_index
+//   QueueAppendReq        CommandAck and a QueueChangedEvent to every client;
+//                         a CommandNak with Failed if the queue would grow past
+//                         kMaxQueueItems
+//   NextTrackReq/         CommandAck once the switch to the next item (or the
+//   PreviousTrackReq      one before) has started, then a TrackChangedEvent as
+//                         for LoadTrackReq; a Previous that restarts what plays
+//                         is a seek to 0 instead. A CommandNak with Failed for
+//                         Next on the last item
+//   QueueGetReq           CommandAck, then a QueueListEvent with the whole
+//                         queue, to this client only
 //   SeekReq               CommandAck once the seek has started, and a
 //                         PlaybackStateEvent with the new position to every
 //                         client once it's done; a CommandNak with
@@ -61,7 +75,16 @@
 
 namespace am::daemon {
 
-// What the server asks main() about tracks: loading one, and what plays now.
+// The play queue as the server sends it: the item that plays (or that a
+// switch under way is going to), and all of them.
+struct QueueView {
+    std::size_t current_index = 0;
+    std::span<const common::QueueItem> items;
+};
+
+// What the server asks main() about tracks: loading one, the play queue
+// (#129), and what plays now. Every hook that returns a CommandStatus changes
+// nothing unless it returns Ok.
 struct TrackHooks {
     // LoadTrackReq: the source, and for a song its catalog id. Ok means the
     // switch has started; NotSupported or Failed means nothing changed.
@@ -71,6 +94,17 @@ struct TrackHooks {
     // SeekReq. Ok means the seek has started; NotSupported means what plays
     // can't seek.
     std::function<common::CommandStatus(std::chrono::microseconds)> seek;
+    // QueueReplaceReq: a new queue, and a switch to its current item, as for
+    // `load`.
+    std::function<common::CommandStatus(const common::QueueList&)> replace;
+    // QueueAppendReq. Failed if the queue would grow too long.
+    std::function<common::CommandStatus(std::span<const common::QueueItem>)> append;
+    // NextTrackReq and PreviousTrackReq.
+    std::function<common::CommandStatus()> next;
+    std::function<common::CommandStatus()> previous;
+    // The queue, for the QueueChangedEvent after each HelloAck and change,
+    // and the QueueListEvent a QueueGetReq asks for.
+    std::function<QueueView()> queue;
 };
 
 // main()'s answer to an AuthEscalationReq.
@@ -116,6 +150,14 @@ class ControlServer {
     // calls it when a switch is done.
     void broadcast_track();
 
+    // The queue changed: one more revision, and every client gets a
+    // QueueChangedEvent with its length and the new revision. The server
+    // does this itself after the requests that change it. The items only go
+    // to a client that asks (QueueGetReq): a whole queue is up to 64 KiB, and
+    // sending that to every client on every change could fill a slow one's
+    // socket or pipe, which send() treats as a stuck client.
+    void broadcast_queue();
+
     // Sends every client an AuthStatusEvent with where sign-in stands.
     // main() calls it when a vault call is done.
     void broadcast_auth();
@@ -145,6 +187,8 @@ class ControlServer {
     void reply(Client& client, const common::FrameHeader& request, common::CommandStatus status);
     void send_state(Client& client);
     void send_track(Client& client);
+    void send_queue_status(Client& client);
+    void send_queue_list(Client& client);
     void send_auth(Client& client);
     void send(Client& client, std::span<const std::byte> frame);
     void remove_closed_clients();
@@ -162,6 +206,7 @@ class ControlServer {
     std::vector<std::unique_ptr<Client>> clients_;
     std::vector<std::byte> receive_buffer_;
     std::uint64_t next_seq_id_ = 1;
+    std::uint32_t queue_revision_ = 0; // one more with every change to the queue
 };
 
 } // namespace am::daemon

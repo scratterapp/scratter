@@ -45,10 +45,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -107,6 +109,22 @@ struct Client {
         h.seq_id = next_seq_id++;
         const auto frame = encode_message(h, body);
         REQUIRE(channel->send(frame) == IoStatus::Done);
+        return h.seq_id;
+    }
+
+    // Sends a queue list (QueueReplaceReq, QueueAppendReq). `patch` can
+    // break the encoded frame first, to try bodies the encoder won't make.
+    std::uint64_t send_queue(Opcode opcode, std::size_t current, std::span<const QueueItem> items,
+                             const std::function<void(std::vector<std::byte>&)>& patch = {}) {
+        FrameHeader h{};
+        h.opcode = opcode;
+        h.seq_id = next_seq_id++;
+        auto frame = encode_queue_message(h, current, items);
+        REQUIRE(frame.has_value());
+        if (patch) {
+            patch(*frame);
+        }
+        REQUIRE(channel->send(*frame) == IoStatus::Done);
         return h.seq_id;
     }
 
@@ -717,6 +735,254 @@ TEST_CASE("the daemon refuses a runtime dir other users can open", "[daemon]") {
     CHECK(daemon.wait_for_exit(10s) == 1); // kExitSetupFailed
 }
 
+// The play queue (#129), driven with the tone so it runs without CEF. The
+// tone never ends, so here only Next and Previous move through it; a song
+// that ends moving on by itself needs the player page.
+TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon][queue]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-queue";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+
+    auto next_track = [&] -> std::optional<TrackChangedBody> {
+        auto payload = client.wait_for(Opcode::TrackChangedEvent);
+        if (!payload) {
+            return std::nullopt;
+        }
+        auto body = decode_body<TrackChangedBody>(*payload);
+        REQUIRE(body.has_value());
+        return *body;
+    };
+    // A QueueChangedEvent says the queue changed: its length and revision,
+    // one more each time.
+    std::optional<std::uint32_t> last_revision;
+    auto queue_changed = [&] -> std::optional<QueueStatusBody> {
+        auto payload = client.wait_for(Opcode::QueueChangedEvent);
+        if (!payload) {
+            return std::nullopt;
+        }
+        auto status = decode_body<QueueStatusBody>(*payload);
+        REQUIRE(status.has_value());
+        if (last_revision) {
+            CHECK(status->revision == *last_revision + 1);
+        }
+        last_revision = status->revision;
+        return *status;
+    };
+    // The list itself comes when asked for (QueueGetReq), to this client
+    // only. (wait_for() skips what comes first, so ask after the events the
+    // test waits for.)
+    auto get_queue = [&] -> std::optional<QueueList> {
+        const auto asked = client.send(Opcode::QueueGetReq);
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, asked).has_value());
+        auto payload = client.wait_for(Opcode::QueueListEvent);
+        if (!payload) {
+            return std::nullopt;
+        }
+        auto list = decode_queue_list(*payload);
+        REQUIRE(list.has_value());
+        CHECK(list->revision == last_revision);
+        return std::move(*list);
+    };
+    auto next_queue = [&] -> std::optional<QueueList> {
+        const auto status = queue_changed();
+        if (!status) {
+            return std::nullopt;
+        }
+        auto list = get_queue();
+        if (list) {
+            CHECK(list->items.size() == status->count);
+        }
+        return list;
+    };
+
+    // After the hello: the track, then the queue, which is what the daemon
+    // started with.
+    auto track = next_track();
+    REQUIRE(track.has_value());
+    CHECK(track->queue_index == 0);
+    auto queue = next_queue();
+    REQUIRE(queue.has_value());
+    CHECK(queue->current_index == 0);
+    REQUIRE(queue->items.size() == 1);
+    CHECK(queue->items[0].source == TrackSource::Tone);
+
+    // Replace: ack, the new queue, then the switch to its current item.
+    const QueueItem tone{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}};
+    const std::vector three(3, tone);
+    auto seq = client.send_queue(Opcode::QueueReplaceReq, 1, three);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto status = queue_changed();
+    REQUIRE(status.has_value());
+    CHECK(status->count == 3);
+    track = next_track();
+    REQUIRE(track.has_value());
+    CHECK(track->queue_index == 1);
+    queue = get_queue();
+    REQUIRE(queue.has_value());
+    CHECK(queue->current_index == 1);
+    CHECK(queue->items.size() == 3);
+
+    // Next, and Next again on the last item, which is refused.
+    seq = client.send(Opcode::NextTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    track = next_track();
+    REQUIRE(track.has_value());
+    CHECK(track->queue_index == 2);
+    seq = client.send(Opcode::NextTrackReq);
+    auto nak = client.wait_for_result(Opcode::CommandNak, seq);
+    REQUIRE(nak.has_value());
+    CHECK(nak->status == CommandStatus::Failed);
+
+    // Previous near the start goes back one...
+    seq = client.send(Opcode::PreviousTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    track = next_track();
+    REQUIRE(track.has_value());
+    CHECK(track->queue_index == 1);
+
+    // ...and further in, it starts this one again: a seek to 0.
+    seq = client.send(Opcode::SeekReq, SeekBody{.position_micros = 30'000'000});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto state = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(state.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*state)->position_micros == 30'000'000);
+    seq = client.send(Opcode::PreviousTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    state = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(state.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*state)->position_micros == 0);
+    CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Playing);
+
+    // Append: what plays doesn't change.
+    seq = client.send_queue(Opcode::QueueAppendReq, 0, std::span(&tone, 1));
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    queue = next_queue();
+    REQUIRE(queue.has_value());
+    CHECK(queue->current_index == 1);
+    CHECK(queue->items.size() == 4);
+
+    // A list the decoder refuses: the index past the end.
+    seq = client.send_queue(Opcode::QueueReplaceReq, 0, three, [](std::vector<std::byte>& frame) {
+        frame[kFrameHeaderBytes + offsetof(QueueListHead, current_index)] = std::byte{3};
+    });
+    nak = client.wait_for_result(Opcode::CommandNak, seq);
+    REQUIRE(nak.has_value());
+    CHECK(nak->status == CommandStatus::BadRequest);
+
+    // LoadTrackReq makes the queue one item again.
+    seq = client.send(Opcode::LoadTrackReq, tone);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    status = queue_changed();
+    REQUIRE(status.has_value());
+    CHECK(status->count == 1);
+    track = next_track();
+    REQUIRE(track.has_value());
+    CHECK(track->queue_index == 0);
+    queue = get_queue();
+    REQUIRE(queue.has_value());
+    CHECK(queue->current_index == 0);
+    CHECK(queue->items.size() == 1);
+
+    // The media keys: Next moves on, and on the last item it stops.
+    sd_bus* bus = nullptr;
+    if (sd_bus_open_user(&bus) < 0) {
+        WARN("no D-Bus session bus here, skipping the MPRIS part");
+    } else {
+        const std::string bus_name = "org.mpris.MediaPlayer2." + name;
+        auto press = [&](const char* method) {
+            CHECK(sd_bus_call_method(bus, bus_name.c_str(), "/org/mpris/MediaPlayer2",
+                                     "org.mpris.MediaPlayer2.Player", method, nullptr, nullptr,
+                                     "") >= 0);
+        };
+        seq = client.send_queue(Opcode::QueueReplaceReq, 0, std::span(three).first(2));
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+        track = next_track();
+        REQUIRE(track.has_value());
+        CHECK(track->queue_index == 0);
+        press("Next");
+        track = next_track();
+        REQUIRE(track.has_value());
+        CHECK(track->queue_index == 1);
+        press("Previous");
+        track = next_track();
+        REQUIRE(track.has_value());
+        CHECK(track->queue_index == 0);
+        press("Next");
+        REQUIRE(next_track().has_value());
+        press("Next"); // the last item: stop
+        bool stopped = false;
+        while (!stopped) {
+            state = client.wait_for(Opcode::PlaybackStateEvent);
+            REQUIRE(state.has_value());
+            stopped = decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Stopped;
+        }
+        sd_bus_flush_close_unref(bus);
+    }
+
+    // amctl: replace, next, previous, and the queue printed with what plays marked.
+    CHECK(run_amctl({"--name", name, "queue", "tone", "tone", "tone"}) == 0);
+    CHECK(run_amctl({"--name", name, "next"}) == 0);
+    CHECK(run_amctl({"--name", name, "next"}) == 0);
+    CHECK(run_amctl({"--name", name, "next"}) == 1); // nothing after the last
+    CHECK(run_amctl({"--name", name, "previous"}) == 0);
+    CHECK(run_amctl({"--name", name, "queue", "add", "tone"}) == 0);
+    const auto queue_file = dir.path / "queue.txt";
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "queue"}, queue_file)) == 0);
+    CHECK(read_file(queue_file) == "queue     4 items\n"
+                                   "     1  tone\n"
+                                   ">    2  tone\n"
+                                   "     3  tone\n"
+                                   "     4  tone\n");
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+// Previous on a stopped item with a length loads it again rather than
+// seeking to 0: a seek would turn Stopped into Paused. The first item always
+// restarts in place, so this needs no position.
+TEST_CASE("Previous on a stopped item keeps it stopped", "[daemon][queue]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-previous-stopped";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    REQUIRE(client.wait_for(Opcode::TrackChangedEvent).has_value());
+
+    auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+
+    auto seq = client.send(Opcode::StopReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value()); // the stop
+
+    seq = client.send(Opcode::PreviousTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto state = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(state.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Stopped);
+    CHECK(decode_body<PlaybackStateBody>(*state)->position_micros == 0);
+    // The page is written before the event goes out.
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+    auto track = client.wait_for(Opcode::TrackChangedEvent);
+    REQUIRE(track.has_value());
+    CHECK(decode_body<TrackChangedBody>(*track)->queue_index == 0);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-amctl";
@@ -783,7 +1049,9 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     const pid_t watcher = start_amctl({"--name", name, "watch", "--json"}, watch_file);
     REQUIRE(watcher > 0);
     const auto first_line = std::chrono::steady_clock::now() + 5s;
-    while (read_file(watch_file).find('\n') == std::string::npos) {
+    // The queue comes last of what the hello brings: amctl asks for it when
+    // the QueueChangedEvent arrives.
+    while (read_file(watch_file).find("{\"queue\":") == std::string::npos) {
         REQUIRE(std::chrono::steady_clock::now() < first_line);
         std::this_thread::sleep_for(10ms);
     }
@@ -799,6 +1067,12 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(watched.find("{\"track\":{\"source\":\"tone\",\"catalog_id\":0,") != std::string::npos);
     CHECK(watched.find("\"title\":\"440 Hz test tone\",\"artist\":\"" + std::string(kAppName) +
                        "\",\"album\":\"\",\"artwork_url\":\"\",") != std::string::npos);
+    // And the queue (#129): the track says which item it is.
+    CHECK(watched.find(",\"queue_index\":0}}") != std::string::npos);
+    // (Its revision is 1: the `load tone` above changed it once.)
+    CHECK(watched.find(
+              "{\"queue\":{\"current_index\":0,\"revision\":1,\"items\":[{\"source\":\"tone\","
+              "\"catalog_id\":0}]}}") != std::string::npos);
 }
 
 namespace {

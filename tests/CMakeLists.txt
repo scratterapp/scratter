@@ -58,6 +58,7 @@ set(AM_TESTS
     test_page_scripts
     test_page_log
     test_token_reader
+    test_play_queue
     test_user_token
 )
 

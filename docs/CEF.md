@@ -373,13 +373,18 @@ and a cut never splits a character.
     `duration_ms` says, so a seek can't go past what the page can play
     (`song_length()` in `src/daemon/song_info.hpp`). A song doesn't loop the
     way the films do: its position stays at the end until `am:ended`.
-  - `am:ended`, and any `am:error`, stop playback: clients see a
-    `PlaybackStateEvent` with Stopped. There's no queue yet, so nothing plays
-    next. Whatever loads next plays, though, a song, the tone or a film: a
-    Stopped the song came to by itself doesn't carry over the way one
-    someone asked for does. Play after such a stop asks the page for the
-    song again, reading the keyring again first if the token was what
-    failed, so Playing never shows over silence.
+  - `am:ended` moves the daemon's play queue on (#129, `play_queue.hpp`): the
+    next item loads, in the play state the daemon had. So do `am:error
+    not-found` and `am:error not-playable`, which skip the song, as Apple Music
+    does. After the last item, and on any other `am:error` (which would fail
+    for every song after it too), playback stops: clients see a
+    `PlaybackStateEvent` with Stopped, and the queue stays. Whatever loads
+    next plays, though, a song, the tone or a film: a Stopped the song came
+    to by itself doesn't carry over the way one someone asked for does. None
+    of this changes the page's side: moving on is an `amLoad()` like any
+    other, after the same switch as a `LoadTrackReq`. Play after such a stop
+    asks the page for the song again, reading the keyring again first if the
+    token was what failed, so Playing never shows over silence.
   - Neither names its song, so the events waiting when a switch starts are
     dropped, and the ones that arrive during it are ignored: an `am:ended`
     from the old song mustn't stop the new one. `am:error token` is the
@@ -503,7 +508,8 @@ Expect "reading the developer token from the keyring", `page: am:ready`,
 `page: am:track {...}`, then "playing "Get Lucky" by Daft Punk, ... (a
 30-second preview: nobody has signed in with an Apple ID yet)", and the
 preview from your speakers. When it ends, `page: am:ended` and the daemon
-stops. Until the real player page is in, the stand-in answers every song with
+stops, or plays the next song if there's one in the queue (`amctl queue song
+ID ID...`). Until the real player page is in, the stand-in answers every song with
 `page: am:error other the player page is a stand-in` and the daemon stops at
 once.
 
