@@ -348,16 +348,22 @@ int run_daemon(int argc, char** argv) {
     // of carrying over that Stopped. Any command clears it (publish()).
     bool song_stopped_itself = false;
     // How long a source is. The films loop, and so does a tone with a
-    // length. A song's length is 0, "not known", until the page says.
+    // length. A song's length is 0, "not known", until the page says, and a
+    // preview's is no more than 30 seconds (song_length()).
     auto length_of = [&](TrackSource of) {
         if (of == TrackSource::Catalog) {
-            return song.catalog_id == song_id
-                       ? std::chrono::duration_cast<microseconds>(song.duration)
-                       : microseconds{0};
+            return song.catalog_id == song_id ? am::daemon::song_length(song) : microseconds{0};
         }
         return is_film(of) ? microseconds{am::daemon::kTestFilmLength} : options->tone_length;
     };
-    audio->set_length_frames(frames_in(length_of(source), sample_rate));
+    // The position bar's length for what plays now. A song doesn't loop: its
+    // position stays at the end until the page says it's over.
+    auto set_audio_length = [&] {
+        audio->set_length_frames(frames_in(length_of(source), sample_rate),
+                                 source == TrackSource::Catalog ? am::audio::AtTheEnd::Hold
+                                                                : am::audio::AtTheEnd::Loop);
+    };
+    set_audio_length();
     if (!uses_page(source)) {
         audio->top_up(sine); // full before the first callback asks for anything
     }
@@ -647,7 +653,7 @@ int run_daemon(int argc, char** argv) {
         // render() rewound when it saw the stop; without a sound card nothing
         // did. Either way the new source starts at 0.
         audio->set_position_frames(0);
-        audio->set_length_frames(frames_in(length_of(source), sample_rate));
+        set_audio_length();
         audio->set_state(done.resume);
         if (source == TrackSource::Catalog) {
             std::fprintf(stderr, "switched to Apple Music song %llu\n",
@@ -946,7 +952,7 @@ int run_daemon(int argc, char** argv) {
                 return;
             }
             song = std::move(event.track);
-            audio->set_length_frames(frames_in(length_of(source), sample_rate));
+            set_audio_length();
             std::fprintf(stderr, "playing \"%s\" by %s%s\n", song.title.c_str(),
                          song.artist.c_str(),
                          song.preview ? " (a 30-second preview: nobody has signed in "
