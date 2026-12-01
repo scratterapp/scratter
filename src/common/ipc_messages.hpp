@@ -249,7 +249,10 @@ inline constexpr std::size_t kMaxQueueItems =
 // and sending that to every client on every change could fill the socket or
 // pipe of one that's slow to read, which the daemon treats as stuck and
 // disconnects. A client that shows the queue sends QueueGetReq when the
-// revision isn't the one it has, and only it gets the list.
+// revision isn't the one it has, and only it gets the list. It keeps one
+// QueueGetReq in flight, waiting for the QueueListEvent before it asks again:
+// two unread lists can fill a Windows pipe the same way. If the revision in
+// that list is already behind, it asks once more.
 struct QueueStatusBody {
     std::uint32_t count;                  // 1 to kMaxQueueItems
     std::uint32_t revision;               // wraps around after 2^32 changes
