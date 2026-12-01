@@ -45,8 +45,7 @@ class SearchView {
     [[nodiscard]] std::optional<std::uint64_t> asked_for() const { return asked_song_; }
 
   private:
-    // `searches` is the search number the page belongs to (SearchState::searches).
-    void draw_songs(const SearchPage& page, std::uint64_t searches, DaemonLink& link);
+    void draw_songs(const SearchPage& page, DaemonLink& link);
     void draw_albums(const SearchPage& page);
 
     CatalogSearch& search_;

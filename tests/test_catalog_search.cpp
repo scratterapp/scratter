@@ -130,6 +130,7 @@ TEST_CASE("a search shows what the catalog found, and wakes the window", "[searc
     const SearchState s = search.state();
     REQUIRE(s.status == SearchStatus::Done);
     REQUIRE(s.page);
+    CHECK(s.page->search == 1);
     CHECK(s.page->term == "hallway light");
     REQUIRE(s.page->results.songs.size() == 1);
     CHECK(s.page->results.songs[0].title == "Hallway Light");
@@ -292,6 +293,7 @@ TEST_CASE("a newer search wins over a slow one before it", "[search]") {
     CHECK(s.term == "fast");
     CHECK(s.status == SearchStatus::Done);
     REQUIRE(s.page);
+    CHECK(s.page->search == 2);
     CHECK(s.page->term == "fast");
     CHECK(s.page->results.songs.size() == 1);
 }

@@ -99,7 +99,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         // The page's own search number, not the newest search's: while a new
         // search is out the old page is still shown, and a click on it
         // belongs to it.
-        draw_songs(*found.page, found.page->search, link);
+        draw_songs(*found.page, link);
     }
     if (!found.page->results.albums.empty()) {
         ImGui::Dummy({0.0f, em * 1.2f});
@@ -109,7 +109,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     ImGui::Dummy({0.0f, em});
 }
 
-void SearchView::draw_songs(const SearchPage& page, std::uint64_t searches, DaemonLink& link) {
+void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -132,7 +132,7 @@ void SearchView::draw_songs(const SearchPage& page, std::uint64_t searches, Daem
         if (ImGui::InvisibleButton("##song", {right - left, row_height},
                                    ImGuiButtonFlags_EnableNav) &&
             song.catalog_id != 0) {
-            asked_search_ = searches;
+            asked_search_ = page.search;
             asked_row_ = index;
             asked_title_ = song.title;
             asked_song_ = song.catalog_id;
@@ -144,7 +144,7 @@ void SearchView::draw_songs(const SearchPage& page, std::uint64_t searches, Daem
             ImGui::SetItemTooltip("This song has no catalog id, so it can't be asked for");
         }
         ImGui::PopID();
-        const bool picked = asked_search_ == searches && asked_row_ == index;
+        const bool picked = asked_search_ == page.search && asked_row_ == index;
         if (picked || hovered) {
             draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
                                {right + em * 0.6f, at.y + row_height - em * 0.1f},
