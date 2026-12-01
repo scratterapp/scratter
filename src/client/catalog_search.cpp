@@ -196,6 +196,11 @@ struct CatalogSearch::Impl {
                 lock.unlock();
                 const std::optional<Failure> started = start_http();
                 lock.lock();
+                if (stopping) {
+                    // The window closed while the HTTP client started; the
+                    // destructor waits for this thread, then stops `http`.
+                    return false;
+                }
                 if (started) {
                     lock.unlock();
                     fail(search, *started);
@@ -241,7 +246,7 @@ struct CatalogSearch::Impl {
 
     [[nodiscard]] bool is_current(net::RequestId id) const {
         const std::scoped_lock lock(mutex);
-        return id == current_request;
+        return !stopping && id == current_request;
     }
 
     // On the HTTP thread.
@@ -252,8 +257,8 @@ struct CatalogSearch::Impl {
         std::expected<std::shared_ptr<SearchPage>, Failure> outcome = read(response);
         {
             const std::scoped_lock lock(mutex);
-            if (response.id != current_request) {
-                return;
+            if (stopping || response.id != current_request) {
+                return; // the window is closing, or a newer search took over
             }
             current_request = 0;
             if (current_search != state.searches) {
