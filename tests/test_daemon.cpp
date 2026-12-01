@@ -12,6 +12,11 @@
 // The media keys part plays the desktop's side of MPRIS over D-Bus, and skips
 // with no session bus (CI runs ctest under dbus-run-session, which has one).
 //
+// With CEF built in, the song tests start the browser too. They never read
+// the real keyring: one has no session bus at all, and the other hands the
+// daemon its developer token from a keyring of its own on a private bus
+// (test_keyring.hpp).
+//
 // Linux-only for now: it starts and signals the child with posix_spawn and
 // kill, and the daemon needs the Linux reactor, socket and shared memory.
 
@@ -23,6 +28,7 @@
 #include "private_bus.hpp"
 #include "reactor.hpp"
 #include "shm_mapping.hpp"
+#include "test_keyring.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -200,6 +206,90 @@ int run_amctl(std::vector<std::string> args) {
 std::string read_file(const std::filesystem::path& path) {
     std::ifstream in(path);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// What CEF needs to start in a test: it draws nothing but still opens the
+// desktop's display. RuntimeDir moves $XDG_RUNTIME_DIR, where Wayland's
+// socket is, so this names the socket in full while it lives. available is
+// false, after printing AM_TEST_SKIPPED, with no CEF in the daemon or no
+// display.
+struct CefDisplay {
+    bool available = false;
+    std::optional<am::test::ScopedEnv> wayland_path;
+
+    CefDisplay() {
+        if (!AM_DAEMON_HAS_CEF) {
+            std::puts("AM_TEST_SKIPPED: the song and the films need a daemon built with CEF");
+            return;
+        }
+        const char* wayland = std::getenv("WAYLAND_DISPLAY");
+        const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+        if ((wayland == nullptr || runtime == nullptr) && std::getenv("DISPLAY") == nullptr) {
+            std::puts("AM_TEST_SKIPPED: CEF needs a display");
+            return;
+        }
+        if (wayland != nullptr && runtime != nullptr && wayland[0] != '/') {
+            wayland_path.emplace("WAYLAND_DISPLAY",
+                                 (std::filesystem::path(runtime) / wayland).string());
+        }
+        available = true;
+    }
+};
+
+// A browser profile of the test's own, under its RuntimeDir, while it lives:
+// the daemon keeps CEF's profile in $XDG_CACHE_HOME. Chromium lets only one
+// browser use a profile, so two CEF tests at once (ctest -j) would otherwise
+// stop each other's CEF starting, and none should touch the real profile,
+// which holds Apple Music's login.
+struct ScopedCache {
+    am::test::ScopedEnv env;
+    explicit ScopedCache(const RuntimeDir& dir)
+        : env("XDG_CACHE_HOME", (dir.path / "cache").string()) {}
+};
+
+// Maps the daemon's telemetry page, waiting for the daemon to create it.
+std::optional<ShmMapping> open_telemetry(const std::string& name) {
+    auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    for (int i = 0; !shm && i < 500; ++i) {
+        std::this_thread::sleep_for(20ms);
+        shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    }
+    if (!shm) {
+        return std::nullopt;
+    }
+    return std::move(*shm);
+}
+
+std::string base64url(std::string_view in) {
+    static constexpr std::string_view kAlphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string out;
+    unsigned bits = 0;
+    int bit_count = 0;
+    for (const char c : in) {
+        bits = (bits << 8U) | static_cast<unsigned char>(c);
+        bit_count += 8;
+        while (bit_count >= 6) {
+            bit_count -= 6;
+            out.push_back(kAlphabet[(bits >> static_cast<unsigned>(bit_count)) & 0x3FU]);
+        }
+    }
+    if (bit_count > 0) {
+        out.push_back(kAlphabet[(bits << static_cast<unsigned>(6 - bit_count)) & 0x3FU]);
+    }
+    return out;
+}
+
+// A developer token the daemon takes (net/developer_token.hpp): issued a day
+// ago, good for five months more. Its signature is made up; only Apple
+// checks that, and the stand-in page never asks Apple.
+std::string developer_token() {
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                         std::chrono::system_clock::now().time_since_epoch())
+                         .count();
+    const std::string payload = R"({"iss":"TEAM456XYZ","iat":)" + std::to_string(now - 86'400) +
+                                R"(,"exp":)" + std::to_string(now + 150 * 86'400) + "}";
+    return base64url(R"({"alg":"ES256","kid":"ABC123DEFG"})") + "." + base64url(payload) + ".sig";
 }
 
 } // namespace
@@ -706,35 +796,19 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
 }
 
 TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
-    if (!AM_DAEMON_HAS_CEF) {
-        std::puts("AM_TEST_SKIPPED: the song and the films need a daemon built with CEF");
+    const CefDisplay display;
+    if (!display.available) {
         return;
-    }
-    // CEF draws nothing but still opens the desktop's display. RuntimeDir
-    // moves $XDG_RUNTIME_DIR, where Wayland's socket is, so name it in full.
-    const char* wayland = std::getenv("WAYLAND_DISPLAY");
-    const char* runtime = std::getenv("XDG_RUNTIME_DIR");
-    if ((wayland == nullptr || runtime == nullptr) && std::getenv("DISPLAY") == nullptr) {
-        std::puts("AM_TEST_SKIPPED: CEF needs a display");
-        return;
-    }
-    std::optional<am::test::ScopedEnv> wayland_path;
-    if (wayland != nullptr && runtime != nullptr && wayland[0] != '/') {
-        wayland_path.emplace("WAYLAND_DISPLAY",
-                             (std::filesystem::path(runtime) / wayland).string());
     }
     // No session bus, so reading the developer token from the keyring fails
     // at once: the song stops by itself, as it does when the page can't play
     // it.
     const am::test::ScopedEnv no_bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
     RuntimeDir dir;
+    const ScopedCache cache(dir);
     const std::string name = unique_name() + "-song-stopped";
     Daemon daemon(name);
-    auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
-    for (int i = 0; !shm && i < 500; ++i) {
-        std::this_thread::sleep_for(20ms);
-        shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
-    }
+    const auto shm = open_telemetry(name);
     REQUIRE(shm.has_value());
     const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
     REQUIRE(telemetry_shows(page, PlaybackState::Playing, 10s));
@@ -753,6 +827,72 @@ TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
     CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
     CHECK_FALSE(telemetry_shows(page, PlaybackState::Playing));
     CHECK(page.read().playback_state == PlaybackState::Stopped);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+TEST_CASE("a song goes to the player page, and stops when the page can't play it",
+          "[daemon][cef]") {
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    // The developer token comes from a keyring of the test's own, on a bus
+    // of its own, never from the real one.
+    const am::test::PrivateBus bus("daemon-song");
+    if (!bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    am::test::KeyringBehavior behavior;
+    behavior.secret = developer_token();
+    const am::test::TestKeyring keyring(bus, std::move(behavior));
+    REQUIRE(keyring.running());
+    RuntimeDir dir;
+    const ScopedCache cache(dir);
+    const std::string name = unique_name() + "-song-page";
+    Daemon daemon(name);
+    const auto shm = open_telemetry(name);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 10s));
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+
+    // The ack first (starting CEF the first time doesn't hold it up past
+    // the 2 s every request gets), then the song, known by its id alone
+    // until the page says more.
+    constexpr std::uint64_t kSong = 1440833098;
+    const auto seq = client.send(
+        Opcode::LoadTrackReq,
+        LoadTrackBody{.catalog_id = kSong, .source = TrackSource::Catalog, .reserved = {}});
+    const auto result = client.wait_for_result(Opcode::CommandAck, seq);
+    REQUIRE(result.has_value());
+    CHECK(result->status == CommandStatus::Ok);
+    const auto changed = client.wait_for(Opcode::TrackChangedEvent);
+    REQUIRE(changed.has_value());
+    const auto track = decode_body<TrackChangedBody>(*changed);
+    REQUIRE(track.has_value());
+    CHECK(track->source == TrackSource::Catalog);
+    CHECK(track->catalog_id == kSong);
+    CHECK(track->duration_micros == 0);
+    CHECK(track_title(*track).empty());
+
+    // The daemon reads the token and hands it and the song to the page. The
+    // stand-in page answers with am:error, and the song stops by itself.
+    REQUIRE(telemetry_shows(page, PlaybackState::Stopped, 30s));
+    CHECK(keyring.secret_reads() == 1);
+
+    // Play asks the page for the song again, with the token the page
+    // already has: no second read of the keyring (a second password prompt
+    // on a locked one). The page says no again, and the song stops again.
+    CHECK(run_amctl({"--name", name, "play"}) == 0);
+    CHECK(telemetry_shows(page, PlaybackState::Stopped, 10s));
+    CHECK(keyring.secret_reads() == 1);
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
