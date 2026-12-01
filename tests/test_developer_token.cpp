@@ -9,6 +9,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -195,3 +196,18 @@ static_assert(am::net::freshness(sys_seconds{std::chrono::days{100}},
                                  sys_seconds{std::chrono::days{90}}) == Freshness::ExpiresSoon);
 static_assert(am::net::freshness(sys_seconds{std::chrono::days{100}},
                                  sys_seconds{std::chrono::days{100}}) == Freshness::Expired);
+
+TEST_CASE("a wiped secret is zeros, then empty", "[token]") {
+    // The zeros, on bytes the test still owns.
+    std::array<char, 6> bytes{'s', 'e', 'c', 'r', 'e', 't'};
+    am::net::wipe_bytes(bytes);
+    CHECK(bytes == std::array<char, 6>{});
+
+    std::string secret = "eyJhbGciOiJFUzI1NiJ9.payload.signature";
+    am::net::wipe_secret(secret);
+    CHECK(secret.empty());
+
+    std::string empty;
+    am::net::wipe_secret(empty); // nothing to wipe is fine
+    CHECK(empty.empty());
+}

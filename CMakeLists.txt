@@ -44,7 +44,7 @@ add_executable(${AM_DAEMON_TARGET}
     src/daemon/main_daemon.cpp
     src/daemon/control_server.cpp
 )
-target_link_libraries(${AM_DAEMON_TARGET} PRIVATE am_pal am_common)
+target_link_libraries(${AM_DAEMON_TARGET} PRIVATE am_page_events am_net am_pal am_common)
 am_enable_warnings(${AM_DAEMON_TARGET})
 # The window the daemon starts when the desktop asks to see the player (MPRIS
 # Raise, issue #41): its file name, with .exe on Windows. It sits next to the

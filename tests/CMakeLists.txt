@@ -54,6 +54,9 @@ set(AM_TESTS
     test_music_api
     test_page_events
     test_page_policy
+    test_page_scripts
+    test_page_log
+    test_token_reader
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
@@ -119,6 +122,12 @@ target_link_libraries(test_music_api PRIVATE am_net)
 # The player page's am: lines (am_page_events), and which sites the hidden
 # browser may load (a header).
 target_link_libraries(test_page_events PRIVATE am_page_events)
+target_link_libraries(test_page_log PRIVATE am_page_events)
+
+# Reading the developer token on its own thread (token_reader.hpp), and what
+# the daemon says about a song (song_info.hpp, in test_track_metadata).
+target_link_libraries(test_token_reader PRIVATE am_net)
+target_link_libraries(test_track_metadata PRIVATE am_page_events)
 
 # amapi run as a process (Linux only for now: it uses posix_spawn, like
 # test_daemon). It never gets as far as the keyring.
@@ -200,7 +209,10 @@ if(LINUX)
     add_dependencies(test_daemon ${AM_DAEMON_TARGET} amctl)
     target_include_directories(test_daemon PRIVATE "${PROJECT_SOURCE_DIR}/tools")
     am_enable_warnings(test_daemon)
-    catch_discover_tests(test_daemon DISCOVERY_MODE PRE_TEST)
+    # Without CEF the song and the films can't load, so the test of what
+    # follows a song prints AM_TEST_SKIPPED; ctest reports it as Skipped.
+    catch_discover_tests(test_daemon DISCOVERY_MODE PRE_TEST
+                         PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
 
     # am-ui's connection to the daemon (src/client/), against the real daemon.
     add_executable(test_daemon_link test_daemon_link.cpp)

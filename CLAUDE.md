@@ -85,7 +85,12 @@ socket, shared memory, PipeWire sink, ALSA sink (the fallback when PipeWire is m
 pipe, file mapping, WASAPI sink (shared, and exclusive with `scratterd --exclusive`), DPAPI vault, SMTC media controls, console Ctrl-C) plus the Windows CEF host
 (a CEF built with `third_party/cef-patches/widevine-cdm-dir.patch`, issue #8), and the
 drift controller and resampler in `src/daemon/audio_engine/`.
-Still stubs: Apple Music itself (#4) and most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
+Apple Music (#4) is half there: the daemon side is in. `amctl load song ID` makes
+the daemon read the developer token from the keyring, take the browser to the player page
+(`src/daemon/cef_host/player_page.hpp`) and act on the `am:` lines it prints back
+(`page_events.hpp`), with the browser kept to Apple's sites (`page_policy.hpp`); see
+`docs/CEF.md`. The player page itself is still a stand-in that answers every song with
+`am:error`. Still stubs: that page and most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
 `SDL_Renderer`, so no platform code; issue #35), and its connection to the daemon is
 real: `am_client_core` (`src/client/daemon_link.hpp`, `ui_state.hpp`) connects on its own
 thread, sends commands, follows the state, reconnects, and reads the telemetry page. The
