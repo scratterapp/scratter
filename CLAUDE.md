@@ -57,12 +57,18 @@ that moves a number.
 Phase 1, Linux phase 2 and the daemon skeleton are done. `scratterd` (built as
 `<AM_APP_NAME>d`, see `src/daemon/main_daemon.cpp`) runs: it plays a 440 Hz tone
 through ring buffer, drift controller and PipeWire, answers Hello, Ping, Play, Pause,
-Stop, SetVolume, LoadTrack and Seek over the IPC socket, publishes telemetry in shared memory, and
+Stop, SetVolume, LoadTrack, Seek and AuthEscalation over the IPC socket, publishes telemetry in shared memory, and
 quits cleanly on Ctrl-C or SIGTERM. `amctl` (`tools/amctl/`) is a command-line
 remote for it: `amctl pause`, `amctl volume 30`, `amctl load clear-film`, `amctl seek 1:23`, `amctl watch`,
 `amctl status --json`.
 It can send every request the daemon handles, and `tests/test_daemon.cpp` fails if
 the daemon learns one amctl lacks (`coverage()` in `tools/amctl/amctl_args.hpp`).
+At startup the daemon reads the Apple ID sign-in (the Music-User-Token, #127) from the
+keyring (`src/daemon/user_token.hpp`) and tells clients where it stands (AuthStatusEvent);
+`amctl auth` and the window's sign-in chip show it and can sign out; a sign-out the
+keyring refuses comes back as a problem (`AuthProblem`), and `amctl auth sign-out`
+exits 1. Signing in itself
+waits on Apple's sign-in page and the real player page (#4).
 On Linux the daemon also shows up in the desktop's media widget over MPRIS, so the
 media keys and `playerctl play-pause` pause it too, and clicking the player there
 brings the window forward or starts it (#41). `cmake --install` puts in a launcher

@@ -32,6 +32,9 @@ struct KeyringBehavior {
     // How long a read of the secret takes, like a keyring waiting on its
     // unlock prompt.
     std::chrono::milliseconds secret_delay{0};
+    // When set, only the item with this "name" attribute holds the secret
+    // (pal::kDeveloperTokenSecret, say); a search for any other finds nothing.
+    std::string only_name;
 };
 
 // Plays a keyring on `bus`, on its own thread. Either answers every call with
@@ -94,6 +97,23 @@ class TestKeyring {
         return 1;
     }
 
+    // The "name" attribute a SearchItems call asks for, or "".
+    static std::string searched_name(sd_bus_message* m) {
+        std::string name;
+        if (sd_bus_message_enter_container(m, SD_BUS_TYPE_ARRAY, "{ss}") <= 0) {
+            return name;
+        }
+        const char* key = nullptr;
+        const char* value = nullptr;
+        while (sd_bus_message_read(m, "{ss}", &key, &value) > 0) {
+            if (std::string_view(key) == "name") {
+                name = value;
+            }
+        }
+        sd_bus_message_exit_container(m);
+        return name;
+    }
+
     // Minimal Secret Service implementation in "plain" session mode: handles
     // OpenSession, CreateItem (either saving the secret or answering with a
     // prompt that gets dismissed), Prompt, SearchItems and GetSecrets.
@@ -129,10 +149,12 @@ class TestKeyring {
             sd_bus_emit_signal(bus_, kPrompt, "org.freedesktop.Secret.Prompt", "Completed", "bv", 1,
                                "o", "/");
         } else if (member == "SearchItems") {
-            if (!behavior_.search_error.empty()) {
+            const bool other_item =
+                !behavior_.only_name.empty() && searched_name(m) != behavior_.only_name;
+            if (!other_item && !behavior_.search_error.empty()) {
                 sd_bus_reply_method_errorf(m, behavior_.search_error.c_str(),
                                            "the test's broken keyring");
-            } else if (behavior_.secret.has_value()) {
+            } else if (!other_item && behavior_.secret.has_value()) {
                 sd_bus_reply_method_return(m, "aoao", 1, kItem, 0);
             } else {
                 sd_bus_reply_method_return(m, "aoao", 0, 0);

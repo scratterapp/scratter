@@ -33,6 +33,7 @@ TEST_CASE("each command parses", "[amctl]") {
     CHECK(parse({"ping"})->command == Command::Ping);
     CHECK(parse({"status"})->command == Command::Status);
     CHECK(parse({"watch"})->command == Command::Watch);
+    CHECK(parse({"auth"})->command == Command::Auth);
 
     const auto volume = parse({"volume", "30"});
     REQUIRE(volume.has_value());
@@ -192,4 +193,19 @@ TEST_CASE("seek takes a time, or a jump forward or back", "[amctl]") {
     CHECK(parse({"seek", "8640000"})->seek_seconds == 8'640'000); // 100 days, the most
     CHECK_FALSE(parse({"seek", "8640001"}).has_value());
     CHECK_FALSE(parse({"seek", "10", "20"}).has_value());
+}
+
+TEST_CASE("auth asks where sign-in stands, or signs in or out", "[amctl]") {
+    using am::common::AuthAction;
+    const auto query = parse({"auth"});
+    REQUIRE(query.has_value());
+    CHECK(query->command == Command::Auth);
+    CHECK(query->auth_action == AuthAction::Query);
+    CHECK(parse({"auth", "sign-in"})->auth_action == AuthAction::SignIn);
+    CHECK(parse({"auth", "sign-out"})->auth_action == AuthAction::SignOut);
+
+    CHECK_FALSE(parse({"auth", "login"}).has_value());
+    CHECK_FALSE(parse({"auth", "Sign-in"}).has_value());
+    CHECK_FALSE(parse({"auth", ""}).has_value());
+    CHECK_FALSE(parse({"auth", "sign-out", "now"}).has_value());
 }

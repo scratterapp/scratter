@@ -10,6 +10,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -305,6 +306,76 @@ TEST_CASE("an artwork link that doesn't fit is left out, not cut", "[ipc][messag
     CHECK(text_field(make_url_field("")).empty());
 }
 
+TEST_CASE("AuthEscalationBody round-trips every action", "[ipc][messages]") {
+    for (const AuthAction action : {AuthAction::Query, AuthAction::SignIn, AuthAction::SignOut}) {
+        const auto received = round_trip(Opcode::AuthEscalationReq,
+                                         AuthEscalationBody{.action = action, .reserved = {}});
+        REQUIRE(received.has_value());
+        CHECK(received->action == action);
+    }
+    const auto bytes = std::bit_cast<std::array<std::byte, 8>>(
+        AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}});
+    CHECK(bytes[0] == std::byte{0x02});
+    CHECK(std::ranges::all_of(std::span(bytes).subspan(1),
+                              [](std::byte b) { return b == std::byte{0}; }));
+}
+
+TEST_CASE("AuthEscalationBody refuses an unknown action", "[ipc][messages]") {
+    std::array<std::byte, sizeof(AuthEscalationBody)> payload{};
+    for (int action = 0; action <= 0xFF; ++action) {
+        payload[0] = static_cast<std::byte>(action);
+        const bool known = action <= static_cast<int>(AuthAction::SignOut);
+        CHECK(decode_body<AuthEscalationBody>(payload).has_value() == known);
+    }
+    // The reserved bytes are for later: a later client may set them, and
+    // they're ignored.
+    payload.fill(std::byte{0xFF});
+    payload[0] = std::byte{1};
+    const auto later = decode_body<AuthEscalationBody>(payload);
+    REQUIRE(later.has_value());
+    CHECK(later->action == AuthAction::SignIn);
+}
+
+TEST_CASE("AuthStatusBody round-trips every state", "[ipc][messages]") {
+    for (const AuthState state : {AuthState::Checking, AuthState::SignedOut, AuthState::SigningIn,
+                                  AuthState::SignedIn, AuthState::Unavailable}) {
+        for (const AuthProblem problem :
+             {AuthProblem::None, AuthProblem::VaultRefused, AuthProblem::SignInCancelled,
+              AuthProblem::SignInFailed, AuthProblem::TokenRefused}) {
+            const auto received =
+                round_trip(Opcode::AuthStatusEvent,
+                           AuthStatusBody{.state = state, .problem = problem, .reserved = {}});
+            REQUIRE(received.has_value());
+            CHECK(received->state == state);
+            CHECK(received->problem == problem);
+        }
+    }
+    const auto bytes = std::bit_cast<std::array<std::byte, 8>>(AuthStatusBody{
+        .state = AuthState::SignedIn, .problem = AuthProblem::VaultRefused, .reserved = {}});
+    CHECK(bytes[0] == std::byte{0x03});
+    CHECK(bytes[1] == std::byte{0x01});
+}
+
+TEST_CASE("AuthStatusBody refuses an unknown state", "[ipc][messages]") {
+    std::array<std::byte, sizeof(AuthStatusBody)> payload{};
+    for (int state = 0; state <= 0xFF; ++state) {
+        payload[0] = static_cast<std::byte>(state);
+        const bool known = state <= static_cast<int>(AuthState::Unavailable);
+        CHECK(decode_body<AuthStatusBody>(payload).has_value() == known);
+    }
+}
+
+TEST_CASE("AuthStatusBody takes a problem and reserved bytes from a later daemon",
+          "[ipc][messages]") {
+    std::array<std::byte, sizeof(AuthStatusBody)> payload{};
+    payload.fill(std::byte{0xEE});
+    payload[0] = std::byte{1}; // SignedOut
+    const auto later = decode_body<AuthStatusBody>(payload);
+    REQUIRE(later.has_value());
+    CHECK(later->state == AuthState::SignedOut);
+    CHECK(static_cast<int>(later->problem) == 0xEE); // unknown to this build, still taken
+}
+
 TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages]") {
     const std::vector<std::byte> bytes(sizeof(TrackChangedBody) + 1); // the biggest body plus one
     const auto check_sizes = [&]<WireBody Body>(Body) {
@@ -323,6 +394,8 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     check_sizes(PlaybackStateBody{});
     check_sizes(LoadTrackBody{});
     check_sizes(TrackChangedBody{});
+    check_sizes(AuthEscalationBody{});
+    check_sizes(AuthStatusBody{});
 }
 
 TEST_CASE("Play, Pause and Stop are header-only frames", "[ipc][messages]") {

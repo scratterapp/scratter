@@ -220,6 +220,36 @@ TEST_CASE("the window's link seeks, and the new position arrives", "[daemon_link
     CHECK(window.wait_for(l, [](const DaemonState& s) { return s.position_micros == 0; }));
 }
 
+TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]") {
+    using am::common::AuthState;
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-auth";
+    Daemon daemon(name); // under a keyring service nobody signed in to
+
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(window.wait_for(l, connected, 10s));
+    // Once the daemon has read the keyring: nobody, or no keyring at all.
+    REQUIRE(window.wait_for(
+        l, [](const DaemonState& s) { return s.has_auth && s.auth != AuthState::Checking; }));
+    const AuthState settled = l.state().auth;
+    CHECK((settled == AuthState::SignedOut || settled == AuthState::Unavailable));
+
+    CHECK(
+        outcome_of(window, l, l.sign_in()) ==
+        (settled == AuthState::SignedOut ? CommandOutcome::NotSupported : CommandOutcome::Failed));
+    CHECK(l.state().auth_problem == am::common::AuthProblem::None);
+    CHECK(outcome_of(window, l, l.sign_out()) ==
+          (settled == AuthState::SignedOut ? CommandOutcome::Ok : CommandOutcome::Failed));
+    CHECK(l.state().auth == settled);
+    // A check is always Ok, and changes nothing here: the keyring didn't
+    // refuse, so it isn't read again.
+    CHECK(outcome_of(window, l, l.check_sign_in()) == CommandOutcome::Ok);
+    CHECK(l.state().auth == settled);
+}
+
 TEST_CASE("the window's link says when the daemon isn't running and reconnects", "[daemon_link]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-link-restart";
