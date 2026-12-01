@@ -32,6 +32,13 @@ target_compile_definitions(am_common INTERFACE AM_APP_NAME="${AM_APP_NAME}")
 add_subdirectory(src/pal)
 add_subdirectory(src/net)
 
+# What the Apple Music player page tells the daemon (its am: console lines,
+# #4), apart from the daemon so the tests and the fuzzer can use it. No CEF.
+add_library(am_page_events STATIC src/daemon/cef_host/page_events.cpp)
+target_include_directories(am_page_events PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(am_page_events PUBLIC am_common PRIVATE simdjson::simdjson)
+am_enable_warnings(am_page_events)
+
 set(AM_DAEMON_TARGET "${AM_APP_NAME}d")
 add_executable(${AM_DAEMON_TARGET}
     src/daemon/main_daemon.cpp
