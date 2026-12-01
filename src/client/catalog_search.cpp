@@ -309,7 +309,7 @@ struct CatalogSearch::Impl {
             return std::unexpected(Failure{.message = "Out of memory for the results"});
         }
         auto page = std::make_shared<SearchPage>(
-            SearchPage{.search = 0, .term = {}, .results = {}, .arena = std::move(*arena)});
+            SearchPage{.search = 0, .term = {}, .arena = std::move(*arena), .results = {}});
         // `parser` is only ever used here, on the HTTP thread.
         const auto results = parser->parse_search(response.body, page->arena);
         if (!results) {

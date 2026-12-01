@@ -41,12 +41,13 @@
 
 namespace am::client {
 
-// What one search found. `results` points into `arena`.
+// What one search found. `results` points into `arena`, which is declared
+// first so it outlives them.
 struct SearchPage {
     std::uint64_t search = 0; // the search() it answers (SearchState::searches then)
     std::string term;
-    net::SearchResults results;
     common::LinearArena arena;
+    net::SearchResults results;
 };
 
 enum class SearchStatus : std::uint8_t {
