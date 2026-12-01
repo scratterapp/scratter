@@ -943,6 +943,137 @@ TEST_CASE("a keyring that wouldn't open is read again on a query", "[daemon][aut
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
+namespace {
+
+// A test keyring that holds a sign-in, for the daemon on a bus of the test's
+// own. Null (and the test skipped) when there's no dbus-daemon to run one.
+struct SignedInKeyring {
+    explicit SignedInKeyring(const char* bus_name, std::string delete_error = {}) : bus(bus_name) {
+        if (!bus.running()) {
+            return;
+        }
+        am::test::KeyringBehavior behavior;
+        behavior.secret = "test-music-user-token";
+        behavior.delete_error = std::move(delete_error);
+        keyring.emplace(bus, std::move(behavior));
+    }
+    am::test::PrivateBus bus;
+    std::optional<am::test::TestKeyring> keyring;
+};
+
+AuthStatusBody next_auth_status(Client& client) {
+    auto payload = client.wait_for(Opcode::AuthStatusEvent);
+    REQUIRE(payload.has_value());
+    auto body = decode_body<AuthStatusBody>(*payload);
+    REQUIRE(body.has_value());
+    return *body;
+}
+
+// Says hello and returns the state once the startup read is done.
+AuthStatusBody settled_auth_status(Client& client) {
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    auto status = next_auth_status(client);
+    if (status.state == AuthState::Checking) {
+        status = next_auth_status(client);
+    }
+    return status;
+}
+
+} // namespace
+
+TEST_CASE("a signed-in daemon signs out, and only asks the keyring once", "[daemon][auth]") {
+    SignedInKeyring keys("daemon-auth-signed-in");
+    if (!keys.keyring) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    REQUIRE(keys.keyring->running());
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-auth-signed-in";
+    Daemon daemon(name);
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    auto status = settled_auth_status(client);
+    CHECK(status.state == AuthState::SignedIn);
+    CHECK(status.problem == AuthProblem::None);
+
+    // SignIn with someone signed in already has nothing to do: an ack, then
+    // the state to the asker straight away, as for a Query.
+    auto seq = client.send(Opcode::AuthEscalationReq,
+                           AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(next_auth_status(client).state == AuthState::SignedIn);
+
+    const std::filesystem::path out = dir.path / "auth.txt";
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "auth"}, out)) == 0);
+    CHECK(read_file(out).find("signed in with an Apple ID") != std::string::npos);
+    CHECK(run_amctl({"--name", name, "auth", "sign-in"}) == 0);
+    CHECK(keys.keyring->deletes() == 0);
+
+    // amctl's sign-out takes the token out of the keyring, and every client
+    // hears that nobody is signed in now.
+    CHECK(run_amctl({"--name", name, "auth", "sign-out"}) == 0);
+    CHECK(keys.keyring->deletes() == 1);
+    status = next_auth_status(client);
+    CHECK(status.state == AuthState::SignedOut);
+    CHECK(status.problem == AuthProblem::None);
+
+    // Signed out, a SignOut is answered straight away and doesn't go to the
+    // keyring again (on a locked one, that's a password prompt).
+    seq = client.send(Opcode::AuthEscalationReq,
+                      AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(next_auth_status(client).state == AuthState::SignedOut);
+    CHECK(run_amctl({"--name", name, "auth", "sign-out"}) == 0);
+    CHECK(keys.keyring->deletes() == 1);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+TEST_CASE("a sign-out the keyring refuses stays signed in and says so", "[daemon][auth]") {
+    // Reads work, but deleting fails the way a dismissed unlock prompt does.
+    SignedInKeyring keys("daemon-auth-refused", "org.freedesktop.Secret.Error.IsLocked");
+    if (!keys.keyring) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    REQUIRE(keys.keyring->running());
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-auth-refused";
+    Daemon daemon(name);
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    REQUIRE(settled_auth_status(client).state == AuthState::SignedIn);
+
+    // The ack says it has started; the state comes once the keyring is done,
+    // still SignedIn, with the problem saying why.
+    const auto seq = client.send(Opcode::AuthEscalationReq,
+                                 AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto status = next_auth_status(client);
+    CHECK(status.state == AuthState::SignedIn);
+    CHECK(status.problem == AuthProblem::VaultRefused);
+    CHECK(keys.keyring->deletes() == 1);
+
+    // amctl fails rather than carrying on as if signed out, and says why.
+    const std::filesystem::path out = dir.path / "sign-out.txt";
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "auth", "sign-out"}, out)) == 1);
+    const std::string printed = read_file(out);
+    CHECK(printed.find("didn't sign out") != std::string::npos);
+    CHECK(printed.find("the keyring wouldn't let the daemon in") != std::string::npos);
+    CHECK(keys.keyring->deletes() == 2);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
     const CefDisplay display;
     if (!display.available) {
