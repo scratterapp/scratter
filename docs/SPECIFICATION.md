@@ -689,7 +689,8 @@ scratter/
     ├── test_secret_vault.cpp          # Linux-only: the keyring vault against no bus, no keyring and a broken keyring on a private bus
     ├── test_media_controls.cpp        # MediaControls contract, daemon side (skips where there's no media control service)
     ├── test_mpris_controls.cpp        # Linux-only: plays the desktop's side of MPRIS over D-Bus (skips with no session bus)
-    ├── private_bus.hpp                # A private dbus-daemon for one test, used by test_secret_vault and test_mpris_controls
+    ├── private_bus.hpp                # A private dbus-daemon for one test, used by test_secret_vault, test_mpris_controls and test_daemon
+    ├── test_keyring.hpp               # A Secret Service keyring played on that bus: broken, or holding one secret (test_secret_vault, test_daemon)
     ├── test_smtc_controls.cpp         # Windows-only: the desktop's side of SMTC through Windows' session manager (skips with no desktop session)
     ├── test_process_launch.cpp        # Windows-only: launch_ui() quoting, standard handles, missing program, no leaked handles
     ├── test_launch_ui.cpp             # Linux-only: launch_ui() with a missing program, a folder, and reaping a closed window

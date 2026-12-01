@@ -214,7 +214,10 @@ class PageClient final : public CefClient,
         film_script_ = script;
         song_script_.clear();
         seek_script_.clear(); // a new film starts at 0, not where the old one was asked to go
-        if (url_ == kPlayerUrl) {
+        // Before CEF's context is up (url_ still empty) the page the daemon
+        // started with may be the player page, so pick the film page here;
+        // open() then starts on it.
+        if (url_.empty() || url_ == kPlayerUrl) {
             go_to(std::string(clear_film ? kClearFilmUrl : kTestFilmUrl));
             return;
         }
@@ -466,27 +469,49 @@ class PageClient final : public CefClient,
     }
 
     // IO thread. Something the page asks for (a script, a song, a license):
-    // refused unless page_policy.hpp allows it.
+    // refused unless page_policy.hpp allows it for the page the daemon has
+    // asked for. Our own pages, data: and blob: are on both lists; Apple's
+    // sites only while it's the player page, the films' only while it's the
+    // film page.
     //
     // The daemon has asked for a film but the film page hasn't replaced the
-    // player page yet: a request for one of the films' hosts waits for
-    // OnLoadStart to say which page it came from. Chromium can send the new
-    // page's first requests here before it tells the UI thread the page has
-    // changed, so refusing them would leave the film without Shaka Player.
+    // player page yet: Shaka Player's script waits for OnLoadStart to say
+    // which page it came from. Chromium can send the new page's first
+    // requests here before it tells the UI thread the page has changed, so
+    // refusing them would leave the film without Shaka Player. Nothing else
+    // waits: the film page asks for nothing else before it loads, and the
+    // player page on its way out could otherwise reach the films' hosts with
+    // a script tag, a keepalive fetch or a beacon, the token in its address.
+    // Only the exact address kTestFilmPage asks for waits, so the outgoing
+    // page can't choose what it says, and it waits without a referrer, which
+    // the outgoing page could have set to an address holding the token.
     ReturnValue OnBeforeResourceLoad(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
                                      CefRefPtr<CefRequest> request,
                                      CefRefPtr<CefCallback> callback) override {
         const std::string url = request->GetURL().ToString();
-        if (is_allowed_url(url, PageSites::Player)) {
+        const bool for_player = is_allowed_url(url, PageSites::Player);
+        const bool for_film = is_allowed_url(url, PageSites::Film);
+        if (for_player && for_film) {
             return RV_CONTINUE;
         }
-        if (sites_.load() == PageSites::Film && is_allowed_url(url, PageSites::Film)) {
+        if (for_player && sites_.load() == PageSites::Player) {
+            return RV_CONTINUE;
+        }
+        if (for_film) {
             std::lock_guard lock(film_mutex_);
-            if (film_on_show_) {
-                return RV_CONTINUE;
+            // Read under the lock: go_to() changes sites_ before it takes the
+            // lock in set_film_on_show(), so a request parked here is always
+            // either let through or refused there.
+            if (sites_.load() == PageSites::Film) {
+                if (film_on_show_) {
+                    return RV_CONTINUE;
+                }
+                if (request->GetResourceType() == RT_SCRIPT && url == kShakaPlayerUrl) {
+                    request->SetReferrer("", REFERRER_POLICY_NO_REFERRER);
+                    waiting_for_film_.push_back(callback);
+                    return RV_CONTINUE_ASYNC;
+                }
             }
-            waiting_for_film_.push_back(callback);
-            return RV_CONTINUE_ASYNC;
         }
         std::fprintf(stderr, "the page asked for something from %s; refused\n",
                      origin_for_log(url).c_str());
