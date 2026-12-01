@@ -369,14 +369,17 @@ and a cut never splits a character.
   - `am:track` for the song now playing becomes its title, artist, album, cover
     and length, for the media widget and a `TrackChangedEvent`. Before it
     arrives a song is only its catalog id, with length 0, so it can't be
-    seeked yet.
+    seeked yet. A preview's length is never more than 30 seconds, whatever
+    `duration_ms` says, so a seek can't go past what the page can play
+    (`song_length()` in `src/daemon/song_info.hpp`). A song doesn't loop the
+    way the films do: its position stays at the end until `am:ended`.
   - `am:ended`, and any `am:error`, stop playback: clients see a
     `PlaybackStateEvent` with Stopped. There's no queue yet, so nothing plays
-    next. Loading the next song plays it, though: a Stopped the song came to
-    by itself doesn't carry over the way one someone asked for does (to a
-    song only; the tone or a film still loads Stopped). Play after such a
-    stop asks the page for the song again, reading the keyring again first
-    if the token was what failed, so Playing never shows over silence.
+    next. Whatever loads next plays, though, a song, the tone or a film: a
+    Stopped the song came to by itself doesn't carry over the way one
+    someone asked for does. Play after such a stop asks the page for the
+    song again, reading the keyring again first if the token was what
+    failed, so Playing never shows over silence.
   - Neither names its song, so the events waiting when a switch starts are
     dropped, and the ones that arrive during it are ignored: an `am:ended`
     from the old song mustn't stop the new one. `am:error token` is the
@@ -384,7 +387,12 @@ and a cut never splits a character.
     song. After a switch, `am:ended` only counts once the new song's
     `am:track` has arrived, as a song can't end before it loads. `am:error`
     can't wait for that, since a song that can't load says so instead of
-    `am:track`; closing that last gap needs the catalog id on the line.
+    `am:track`.
+  - **Known gap:** an `am:error` from the old song that lands after the
+    switch, before the page has run `amLoad()` for the new one, stops the new
+    song. Closing it needs a change to the page's contract: the catalog id on
+    `am:ended` and `am:error`, or a number for each `amLoad()` that the page
+    sends back.
   - `am:ready` and `am:state` are only logged: what clients see is the
     daemon's own play state, which the page follows.
 
@@ -401,8 +409,10 @@ they're never on the player page's list: a script there could otherwise hand
 the token over in an address. "On show" is what CEF's `OnLoadStart` last said
 for the main frame, not the frame's address, which the page could change with
 `history.pushState()`. Chromium can send the film page's first requests before
-`OnLoadStart` runs, so a request for a film host made while the daemon is
-switching to a film waits for it, and is dropped if another page comes instead.
+`OnLoadStart` runs, so while the daemon is switching to a film, the film
+page's one outside script (Shaka Player, at the exact address the page names,
+pinned by its hash) waits for it, without a referrer, and is dropped if another
+page comes instead. Any other request for a film host then is refused.
 It's https only, on the usual port, plus
 `data:` and `blob:`, which never leave the browser. Popups (`window.open()`,
 `target="_blank"`) are refused outright. What the page logs goes through
@@ -484,7 +494,7 @@ docs/SETUP.md):
 
 ```sh
 ./build/linux-cef/amctl load song 617154366 # "Get Lucky", Daft Punk
-./build/linux-cef/amctl status              # position runs, "of 6:09"
+./build/linux-cef/amctl status              # position runs, "of 0:30" for a preview
 ./build/linux-cef/amctl seek 0:20
 ./build/linux-cef/amctl load clear-film     # back to the film page
 ```

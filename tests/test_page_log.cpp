@@ -26,6 +26,8 @@ TEST_CASE("only the origin of an address reaches the log", "[page]") {
     CHECK(origin_for_log("https://api.music.apple.com/v1/me?x=1") == "https://api.music.apple.com");
     CHECK(origin_for_log("https://evil.example?token=secret") == "https://evil.example");
     CHECK(origin_for_log("https://evil.example#token=secret") == "https://evil.example");
+    // A backslash ends the host too, as it does in Chromium for https.
+    CHECK(origin_for_log("https://evil.example\\?token=secret") == "https://evil.example");
     CHECK(origin_for_log("https://user:secret@evil.example/x") == "https://evil.example");
     CHECK(origin_for_log("https://evil.example") == "https://evil.example");
     CHECK(origin_for_log("wss://evil.example:8443/") == "wss://evil.example:8443");
