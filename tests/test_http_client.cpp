@@ -38,6 +38,7 @@ struct Seen {
     RequestId id = 0;
     HttpError error = HttpError::None;
     long status = 0;
+    int http_version = 0;
     std::string body;
     bool padded = false; // kBodyPadding zero bytes after the body
     std::vector<am::net::HttpHeader> headers;
@@ -51,6 +52,7 @@ class Recorder {
             Seen seen{.id = r.id,
                       .error = r.error,
                       .status = r.status,
+                      .http_version = r.http_version,
                       .body =
                           std::string(reinterpret_cast<const char*>(r.body.data()), r.body.size()),
                       .padded = true,
@@ -132,6 +134,7 @@ TEST_CASE("a 200 comes back with its body, padded, and the headers asked for", "
     CHECK(r.id == id);
     CHECK(r.error == HttpError::None);
     CHECK(r.status == 200);
+    CHECK(r.http_version == 1); // plain http:// is always HTTP/1.1
     CHECK(r.body == R"({"data":[{"id":"1440857781"}]})");
     CHECK(r.padded);
     REQUIRE(r.headers.size() == 1); // X-Missing wasn't in the answer
@@ -337,8 +340,15 @@ TEST_CASE("nobody listening is a network error", "[http]") {
     const auto done = seen.wait_for(1, 15s);
     REQUIRE(done.has_value());
     CHECK(done->front().error == HttpError::Network);
+    CHECK(done->front().http_version == 0); // no answer, so no version
     CHECK_FALSE(done->front().detail.empty());
 }
+
+// HTTP/2 shares one connection between the requests to a host, which matters
+// once a view asks for many covers at once. Linux's system libcurl has it,
+// and the Windows build adds nghttp2 for it (#113), so this fails if either
+// loses it.
+TEST_CASE("this libcurl speaks HTTP/2", "[http]") { CHECK(HttpClient::speaks_http2()); }
 
 // Real TLS, so it needs the internet: hidden from ctest ([.]), run it by hand
 // with `test_http_client [network]`. badssl.com serves broken certificates on
@@ -364,4 +374,20 @@ TEST_CASE("certificates are checked (needs the internet)", "[.][network]") {
             CHECK(r.error == HttpError::Network);
         }
     }
+}
+
+// Needs the internet, like the test above. Apple's servers speak HTTP/2, and
+// curl asks for it over TLS, so the answer has to come back over it.
+TEST_CASE("an https answer comes over HTTP/2 (needs the internet)", "[.][network]") {
+    Recorder seen;
+    auto http = HttpClient::create(seen.callback());
+    REQUIRE(http.has_value());
+
+    (void)(*http)->get({.url = "https://www.apple.com/"});
+    const auto done = seen.wait_for(1, 30s);
+    REQUIRE(done.has_value());
+    const Seen& r = done->front();
+    INFO(r.detail);
+    CHECK(r.error == HttpError::None);
+    CHECK(r.http_version == 2);
 }
