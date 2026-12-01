@@ -19,7 +19,12 @@
 //
 // Without an Apple ID sign-in MusicKit only plays Apple's 30-second preview,
 // so am:track says "preview":true until there is one, and its duration_ms is
-// the length of what actually plays.
+// the length of what actually plays. That length can arrive late, so a
+// preview's am:track can come twice (sendTrack below).
+//
+// am:track carries the catalog id the daemon asked for, never MusicKit's id
+// for the item: Apple can play an equivalent song under another id, and the
+// daemon ignores an am:track that isn't for the song it loaded.
 //
 // MusicKit JS comes from Apple's CDN without an integrity hash: Apple serves
 // it only at the moving v3 address and changes the file in place, so a hash
@@ -59,13 +64,17 @@ const clean = (text) => String(text)
 const say = (line) => console.log(`am:${line}`);
 
 let music = null;         // the MusicKit instance, once amConfigure has worked
+let listening = null;     // the instance the page's listeners are on
+let configures = 0;       // counts amConfigure calls, so a superseded one gives up
 let wanted = 'play';      // the play state the daemon last asked for
 let songId = null;        // the song the daemon last asked for
+let item = null;          // MusicKit's item for songId, once it has loaded
 let seekTo = null;        // an amSeek() from before the song had loaded
 let ready = false;        // the song has loaded and can play, pause and seek
-let loads = 0;            // counts amLoad calls, so a superseded load gives up
+let loads = 0;            // counts loads, so a superseded one gives up
 let lastState = null;     // the last am:state line, so each is printed once
-let trackSent = null;     // the id of the song am:track was last printed for
+let trackSent = false;    // am:track has been printed for this load
+let trackDone = false;    // ...with the length that actually plays
 let errorSent = 0;        // the load an am:error was last printed for
 
 // Sorts a MusicKit error into one of the contract's kinds by its code.
@@ -110,24 +119,26 @@ const nowPlaying = () => music?.nowPlayingItem ?? music?.player?.nowPlayingItem 
 const playingSeconds = () =>
   Number(music?.currentPlaybackDuration ?? music?.player?.currentPlaybackDuration) || 0;
 
-// Prints am:track once per song, once MusicKit knows how long it plays. A
+// Prints am:track for the loaded song, once MusicKit knows how long it plays. A
 // preview's length only arrives after the song has loaded, sometimes only once
 // it plays, and until then MusicKit gives the whole song's. So a preview waits
-// for it, and gives up 2 seconds into playing (last) with what it has.
-function sendTrack(last = false) {
-  const item = nowPlaying();
-  if (!item || !ready) return;
-  const id = String(item.id ?? songId);
-  if (id === trackSent) return;
+// for it; 2 seconds after the load (fallback) it prints what it has anyway, so a
+// song loaded while paused still gets a title and can be seeked, and prints
+// am:track again with the preview's length once that arrives.
+function sendTrack(fallback = false) {
+  if (!item || !ready || trackDone) return;
   const a = item.attributes ?? {};
   const preview = !music.isAuthorized;
   const full = Number(a.durationInMillis ?? item.playbackDuration) || 0;
   const playing = Math.round(playingSeconds() * 1000);
-  if (preview && !last && (playing <= 0 || playing === full)) return;
+  // A preview's length has arrived once it's clearly shorter than the song.
+  const known = !preview || (playing > 0 && (full <= 0 || playing < full - 1000));
+  if (!known && (!fallback || trackSent)) return;
   const art = a.artwork?.url ?? item.artwork?.url ?? item.artworkURL ?? '';
-  trackSent = id;
+  trackSent = true;
+  trackDone = known;
   say(`track ${JSON.stringify({
-    id,
+    id: songId,
     title: a.name ?? item.title ?? '',
     artist: a.artistName ?? item.artistName ?? '',
     album: a.albumName ?? item.albumName ?? '',
@@ -142,8 +153,6 @@ function onPlaybackState(state) {
   const S = MusicKit.PlaybackStates;
   if (state === S.playing) {
     sayState('playing');
-    const id = songId;
-    setTimeout(() => { if (songId === id) sendTrack(true); }, 2000);
   } else if (state === S.paused) {
     sayState('paused');
   } else if (state === S.stopped || state === S.none) {
@@ -160,20 +169,26 @@ function onPlaybackState(state) {
 async function load() {
   const mine = ++loads;
   ready = false;
-  trackSent = null;
+  item = null;
+  trackSent = false;
+  trackDone = false;
   lastState = null;
+  let queue = null;
   try {
-    await music.setQueue({ song: songId });
+    queue = await music.setQueue({ song: songId });
   } catch (e) {
     songError(mine, e);
     return;
   }
-  if (mine !== loads) return; // a newer amLoad took over
+  if (mine !== loads) return; // a newer load took over
+  item = queue?.items?.[0] ?? music.queue?.items?.[0] ?? nowPlaying();
   ready = true;
+  setTimeout(() => { if (mine === loads) sendTrack(true); }, 2000);
   if (seekTo !== null) {
     const at = seekTo;
     seekTo = null;
     try { await music.seekToTime(at); } catch (e) { songError(mine, e); }
+    if (mine !== loads) return;
   }
   if (wanted === 'play') {
     play();
@@ -190,37 +205,57 @@ async function play() {
 
 // --- What the daemon calls (docs/CEF.md) ---------------------------------
 
+// Resolves true once MusicKit JS has loaded, false if it hasn't in 15 seconds.
+const musicKitLoaded = () => new Promise((resolve) => {
+  if (typeof MusicKit !== 'undefined') { resolve(true); return; }
+  document.addEventListener('musickitloaded', () => resolve(true), { once: true });
+  setTimeout(() => resolve(typeof MusicKit !== 'undefined'), 15000);
+});
+
+// The daemon runs amConfigure again on a page that's already configured when a
+// new token arrives after am:error token. Until it's done the page is as if new:
+// no instance, and any load in progress gives up, to be redone at the end.
 window.amConfigure = async (developerToken) => {
-  try {
-    if (typeof MusicKit === 'undefined') {
-      await new Promise((resolve, reject) => {
-        document.addEventListener('musickitloaded', resolve, { once: true });
-        setTimeout(() => reject(new Error('MusicKit JS did not load; is the internet reachable?')),
-                   15000);
-      });
+  const mine = ++configures;
+  music = null;
+  ready = false;
+  ++loads;
+  if (!(await musicKitLoaded())) {
+    if (mine === configures) {
+      say('error network MusicKit JS did not load; is the internet reachable?');
     }
-    music = await MusicKit.configure({
+    return;
+  }
+  let configured = null;
+  try {
+    configured = await MusicKit.configure({
       developerToken,
       app: { name: kAppName, build: '1' },
     });
   } catch (e) {
-    music = null;
-    sayError(e?.errorCode ? errorKind(e) : 'other', e);
+    if (mine === configures) sayError(e?.errorCode ? errorKind(e) : 'other', e);
     return;
   }
-  music.addEventListener('playbackStateDidChange', (e) => onPlaybackState(e?.state));
-  const itemChanged = () => sendTrack();
-  music.addEventListener('nowPlayingItemDidChange', itemChanged);
-  music.addEventListener('mediaItemDidChange', itemChanged);
-  music.addEventListener('playbackDurationDidChange', itemChanged);
-  music.addEventListener('playbackTimeDidChange', itemChanged);
-  music.addEventListener('mediaPlaybackError', (e) => {
-    // While the next song loads, MusicKit's item is still the previous one, and
-    // an error now is about that one.
-    const item = nowPlaying();
-    if (item?.id != null && String(item.id) !== songId) return;
-    songError(loads, e?.error ?? e);
-  });
+  if (mine !== configures) return;
+  // configure() may hand back the instance the listeners are already on.
+  if (listening !== configured) {
+    listening = configured;
+    configured.addEventListener('playbackStateDidChange', (e) => {
+      if (music === configured) onPlaybackState(e?.state);
+    });
+    const itemChanged = () => { if (music === configured) sendTrack(); };
+    configured.addEventListener('nowPlayingItemDidChange', itemChanged);
+    configured.addEventListener('mediaItemDidChange', itemChanged);
+    configured.addEventListener('playbackDurationDidChange', itemChanged);
+    configured.addEventListener('playbackTimeDidChange', itemChanged);
+    configured.addEventListener('mediaPlaybackError', (e) => {
+      // Until the current load's setQueue() has finished, MusicKit is still on
+      // the previous song, and an error now is about that one. A failure of the
+      // load itself comes from setQueue().
+      if (music === configured && ready) songError(loads, e?.error ?? e);
+    });
+  }
+  music = configured;
   say('ready');
   if (songId !== null) load(); // an amLoad that came before amConfigure
 };

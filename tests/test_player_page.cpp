@@ -59,6 +59,22 @@ TEST_CASE("the page prints every kind of am: line the daemon reads", "[player_pa
     }
 }
 
+TEST_CASE("am:track carries the catalog id the daemon asked for", "[player_page]") {
+    // MusicKit can play an equivalent song under another id, and the daemon
+    // drops an am:track that isn't for the song it loaded.
+    CHECK(page_has("id: songId,"));
+    CHECK_FALSE(page_has("item.id"));
+}
+
+TEST_CASE("a preview loaded while paused still gets an am:track", "[player_page]") {
+    // The fallback starts when the load finishes, whatever the play state.
+    CHECK(page_has("setTimeout(() => { if (mine === loads) sendTrack(true); }, 2000);"));
+}
+
+TEST_CASE("MusicKit JS not loading is a network error", "[player_page]") {
+    CHECK(page_has("say('error network MusicKit JS did not load"));
+}
+
 TEST_CASE("MusicKit is told the app's name from AM_APP_NAME", "[player_page]") {
     CHECK(page_has(std::string{"const kAppName = '"} + std::string{am::common::kAppName} + "';"));
     CHECK(page_has("app: { name: kAppName"));

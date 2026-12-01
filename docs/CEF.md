@@ -319,7 +319,7 @@ after `am:` saying which. Any other line is only logged, as today.
 | Line | When |
 | --- | --- |
 | `am:ready` | MusicKit took the token and can load songs. |
-| `am:track {"id":"…","title":"…","artist":"…","album":"…","artwork_url":"…","duration_ms":N,"preview":B}` | A song has loaded. `artwork_url` has its `{w}` and `{h}` filled in. `preview` is `true` when only Apple's 30-second preview plays, because no one has signed in with an Apple ID yet. The daemon turns this into the `TrackChangedEvent`. |
+| `am:track {"id":"…","title":"…","artist":"…","album":"…","artwork_url":"…","duration_ms":N,"preview":B}` | A song has loaded. `id` is the catalog id passed to `amLoad`, even if Apple plays it under another. `artwork_url` has its `{w}` and `{h}` filled in. `preview` is `true` when only Apple's 30-second preview plays, because no one has signed in with an Apple ID yet. A preview's length can arrive late, often only once it plays, so its `am:track` can come twice: first with the whole song's `duration_ms`, then with the preview's. The daemon turns each into the `TrackChangedEvent`. |
 | `am:state playing`, `paused`, `stopped`, `buffering` | MusicKit's play state changed. |
 | `am:ended` | The song played to its end. |
 | `am:error KIND text` | Something failed. `KIND` is one word: `token` (Apple refused the developer token, or it ran out), `not-found` (no such song), `not-playable` (the song exists but can't play here, for example in this country), `network`, `license` (the Widevine license request failed, which is the VMP question in spec 3.1.1), or `other`. `text` is MusicKit's own message, for the log. |
@@ -509,9 +509,7 @@ Expect "reading the developer token from the keyring", `page: am:ready`,
 30-second preview: nobody has signed in with an Apple ID yet)", and the
 preview from your speakers. When it ends, `page: am:ended` and the daemon
 stops, or plays the next song if there's one in the queue (`amctl queue song
-ID ID...`). Until the real player page is in, the stand-in answers every song with
-`page: am:error other the player page is a stand-in` and the daemon stops at
-once.
+ID ID...`).
 
 The film used to be Shaka's "Angel One" demo, licensed through
 `cwip-shaka-proxy.appspot.com`; now it's "Tears of Steel" through Widevine's own
