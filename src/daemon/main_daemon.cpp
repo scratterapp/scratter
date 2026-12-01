@@ -543,8 +543,10 @@ int run_daemon(int argc, char** argv) {
         PlaybackState resume = switching ? switching->resume
                                : seeking ? seeking->resume
                                          : audio->state();
-        if (song_stopped_itself && to == TrackSource::Catalog && resume == PlaybackState::Stopped) {
-            resume = PlaybackState::Playing; // the last song ended; this one should play
+        // A song that stopped by itself (it ended, or the page couldn't play
+        // it) wasn't stopped by anyone: whatever comes next plays.
+        if (song_stopped_itself && resume == PlaybackState::Stopped) {
+            resume = PlaybackState::Playing;
         }
         song_stopped_itself = false;
         // What the page said about the old source is old news now: an
