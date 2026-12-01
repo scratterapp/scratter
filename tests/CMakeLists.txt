@@ -53,6 +53,8 @@ set(AM_TESTS
     test_developer_token
     test_music_api
     test_catalog_search
+    test_page_events
+    test_page_policy
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
@@ -122,6 +124,10 @@ target_compile_definitions(test_catalog_search PRIVATE
 if(WIN32)
     target_link_libraries(test_catalog_search PRIVATE ws2_32)
 endif()
+
+# The player page's am: lines (am_page_events), and which sites the hidden
+# browser may load (a header).
+target_link_libraries(test_page_events PRIVATE am_page_events)
 
 # amapi run as a process (Linux only for now: it uses posix_spawn, like
 # test_daemon). It never gets as far as the keyring.
@@ -299,6 +305,19 @@ if(AM_BUILD_FUZZERS)
     add_test(NAME fuzz_catalog_parser
              COMMAND fuzz_catalog_parser -runs=100000 "${catalog_corpus}"
                      "${CMAKE_CURRENT_SOURCE_DIR}/data/catalog")
+
+    # The player page's am: lines and the browser's address list. The
+    # dictionary holds the contract's words, so the fuzzer gets past "am:"
+    # and into the JSON quickly.
+    add_executable(fuzz_page_events fuzz_page_events.cpp)
+    target_link_libraries(fuzz_page_events PRIVATE am_page_events)
+    target_compile_options(fuzz_page_events PRIVATE -fsanitize=fuzzer)
+    target_link_options(fuzz_page_events PRIVATE -fsanitize=fuzzer)
+    target_compile_options(am_page_events PRIVATE -fsanitize=fuzzer-no-link)
+    am_enable_warnings(fuzz_page_events)
+    add_test(NAME fuzz_page_events
+             COMMAND fuzz_page_events -runs=100000
+                     "-dict=${CMAKE_CURRENT_SOURCE_DIR}/data/page_events.dict")
 endif()
 
 # The library view drawn by Dear ImGui with no window (see the file), so it
