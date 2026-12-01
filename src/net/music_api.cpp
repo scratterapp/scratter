@@ -31,9 +31,10 @@ std::string query_escape(std::string_view text) {
 }
 
 HttpRequest catalog_search_request(std::string_view developer_token, std::string_view storefront,
-                                   std::string_view term, std::uint32_t limit) {
+                                   std::string_view term, std::uint32_t limit,
+                                   std::string_view origin) {
     const std::uint32_t clamped = std::clamp(limit, std::uint32_t{1}, kMaxSearchLimit);
-    std::string url(kMusicApiOrigin);
+    std::string url(origin);
     url += "/v1/catalog/";
     url += query_escape(storefront);
     url += "/search?types=songs,albums,playlists&limit=";

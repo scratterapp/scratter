@@ -52,6 +52,7 @@ set(AM_TESTS
     test_catalog_parser
     test_developer_token
     test_music_api
+    test_catalog_search
     test_page_events
     test_page_policy
     test_page_scripts
@@ -120,6 +121,14 @@ target_compile_definitions(test_catalog_parser PRIVATE
 # The developer token and the API requests, which are am_net's too.
 target_link_libraries(test_developer_token PRIVATE am_net)
 target_link_libraries(test_music_api PRIVATE am_net)
+
+# am-ui's catalog search, against the local HTTP server and the saved samples.
+target_link_libraries(test_catalog_search PRIVATE am_client_search)
+target_compile_definitions(test_catalog_search PRIVATE
+    AM_CATALOG_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/catalog")
+if(WIN32)
+    target_link_libraries(test_catalog_search PRIVATE ws2_32)
+endif()
 
 # The player page's am: lines (am_page_events), and which sites the hidden
 # browser may load (a header).
@@ -332,8 +341,15 @@ endif()
 # a program, not a library.
 add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/search_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
-target_link_libraries(test_library_view PRIVATE am_client_core am_imgui Catch2::Catch2WithMain)
+target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_imgui
+                                                Catch2::Catch2WithMain)
+target_compile_definitions(test_library_view PRIVATE
+    AM_CATALOG_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/catalog")
+if(WIN32)
+    target_link_libraries(test_library_view PRIVATE ws2_32)
+endif()
 am_enable_warnings(test_library_view)
 catch_discover_tests(test_library_view)
 

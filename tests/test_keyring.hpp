@@ -4,7 +4,7 @@
 // the Secret Service API's org.freedesktop.secrets, on a thread of its own.
 // It either answers every call with one D-Bus error, for the vault's error
 // paths (test_secret_vault.cpp), or holds one secret in memory, so a test
-// can hand the daemon a developer token without the real keyring
+// can hand the daemon a developer token or a sign-in without the real keyring
 // (test_daemon.cpp). It answers whatever item is asked for with that secret.
 //
 // Needs libsystemd's sd-bus, and dbus-daemon for the PrivateBus.
@@ -35,6 +35,9 @@ struct KeyringBehavior {
     // When set, only the item with this "name" attribute holds the secret
     // (pal::kDeveloperTokenSecret, say); a search for any other finds nothing.
     std::string only_name;
+    // When set, deleting the item (a sign-out) fails with this D-Bus error,
+    // like a keyring whose unlock prompt was dismissed; reads still work.
+    std::string delete_error;
 };
 
 // Plays a keyring on `bus`, on its own thread. Either answers every call with
@@ -65,6 +68,9 @@ class TestKeyring {
 
     // How many times a client has read the secret (GetSecrets).
     [[nodiscard]] int secret_reads() const { return secret_reads_.load(); }
+
+    // How many times a client has asked to delete the item, refused or not.
+    [[nodiscard]] int deletes() const { return deletes_.load(); }
 
   private:
     void start(const PrivateBus& bus) {
@@ -116,7 +122,7 @@ class TestKeyring {
 
     // Minimal Secret Service implementation in "plain" session mode: handles
     // OpenSession, CreateItem (either saving the secret or answering with a
-    // prompt that gets dismissed), Prompt, SearchItems and GetSecrets.
+    // prompt that gets dismissed), Prompt, SearchItems, GetSecrets and Delete.
     int simulate(sd_bus_message* m) {
         const std::string_view member = sd_bus_message_get_member(m);
         if (member == "OpenSession") {
@@ -181,6 +187,16 @@ class TestKeyring {
                 sd_bus_send(bus_, reply, nullptr);
                 sd_bus_message_unref(reply);
             }
+        } else if (member == "Delete") {
+            // Item.Delete: "/" for no prompt. After it, searches find nothing.
+            deletes_.fetch_add(1);
+            if (!behavior_.delete_error.empty()) {
+                sd_bus_reply_method_errorf(m, behavior_.delete_error.c_str(),
+                                           "the test's broken keyring");
+            } else {
+                behavior_.secret.reset();
+                sd_bus_reply_method_return(m, "o", "/");
+            }
         } else {
             sd_bus_reply_method_errorf(m, "org.freedesktop.DBus.Error.UnknownMethod",
                                        "not in the test's keyring");
@@ -198,6 +214,7 @@ class TestKeyring {
     std::thread thread_;
     std::atomic<bool> stop_{false};
     std::atomic<int> secret_reads_{0};
+    std::atomic<int> deletes_{0};
 };
 
 } // namespace am::test

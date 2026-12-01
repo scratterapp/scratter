@@ -704,55 +704,61 @@ int run_daemon(int argc, char** argv) {
     auto queue_view = [&] {
         return am::daemon::QueueView{.current_index = queue.index(), .items = queue.items()};
     };
-    server.emplace(std::move(*listener), *audio, publish,
-                   am::daemon::TrackHooks{.load = load_track,
-                                          .current = current_track,
-                                          .seek = seek,
-                                          .replace = replace_queue,
-                                          .append = append_to_queue,
-                                          .next = next_track,
-                                          .previous = previous_track,
-                                          .queue = queue_view},
-                   am::daemon::AuthHooks{.request =
-                                             [&](am::common::AuthAction action) {
-                                                 using am::common::AuthAction;
-                                                 using am::common::AuthState;
-                                                 using am::common::CommandStatus;
-                                                 switch (action) {
-                                                 case AuthAction::Query:
-                                                     // A keyring that wouldn't open last time may
-                                                     // now.
-                                                     (void)user_token.read_again_if_refused();
-                                                     return CommandStatus::Ok;
-                                                 case AuthAction::SignOut:
-                                                     return user_token.sign_out();
-                                                 case AuthAction::SignIn:
-                                                     break;
-                                                 }
-                                                 // Signing in needs Apple's sign-in page in a
-                                                 // window, and the player page to take the token
-                                                 // from it (#127, #4). Until then only the answers
-                                                 // that don't need it (the spec's table): signed in
-                                                 // already is Ok with nothing to do.
-                                                 switch (user_token.state()) {
-                                                 case AuthState::SignedIn:
-                                                 case AuthState::SigningIn:
-                                                     return CommandStatus::Ok;
-                                                 case AuthState::Checking:
-                                                 case AuthState::Unavailable:
-                                                     return CommandStatus::Failed;
-                                                 case AuthState::SignedOut:
-                                                     break;
-                                                 }
-                                                 return CommandStatus::NotSupported;
-                                             },
-                                         .current =
-                                             [&] {
-                                                 return am::common::AuthStatusBody{
-                                                     .state = user_token.state(),
-                                                     .problem = user_token.problem(),
-                                                     .reserved = {}};
-                                             }});
+    server.emplace(
+        std::move(*listener), *audio, publish,
+        am::daemon::TrackHooks{.load = load_track,
+                               .current = current_track,
+                               .seek = seek,
+                               .replace = replace_queue,
+                               .append = append_to_queue,
+                               .next = next_track,
+                               .previous = previous_track,
+                               .queue = queue_view},
+        am::daemon::AuthHooks{
+            .request =
+                [&](am::common::AuthAction action) {
+                    using am::common::AuthAction;
+                    using am::common::AuthState;
+                    using am::common::CommandStatus;
+                    using am::daemon::AuthAnswer;
+                    switch (action) {
+                    case AuthAction::Query:
+                        // A keyring that wouldn't open last time may now.
+                        (void)user_token.read_again_if_refused();
+                        return AuthAnswer{.status = CommandStatus::Ok, .answer_now = true};
+                    case AuthAction::SignOut: {
+                        // Nobody signed in: nothing to take out of the
+                        // keyring, so nothing starts (sign_out()).
+                        const bool nobody = user_token.state() == AuthState::SignedOut;
+                        return AuthAnswer{.status = user_token.sign_out(), .answer_now = nobody};
+                    }
+                    case AuthAction::SignIn:
+                        break;
+                    }
+                    // Signing in needs Apple's sign-in page in a window, and the
+                    // player page to take the token from it (#127, #4). Until
+                    // then only the answers that don't need it (the spec's
+                    // table): signed in already, or the window already open,
+                    // is Ok with nothing to do. Once SignedOut starts a
+                    // sign-in, it returns Ok without answer_now.
+                    switch (user_token.state()) {
+                    case AuthState::SignedIn:
+                    case AuthState::SigningIn:
+                        return AuthAnswer{.status = CommandStatus::Ok, .answer_now = true};
+                    case AuthState::Checking:
+                    case AuthState::Unavailable:
+                        return AuthAnswer{.status = CommandStatus::Failed, .answer_now = false};
+                    case AuthState::SignedOut:
+                        break;
+                    }
+                    return AuthAnswer{.status = CommandStatus::NotSupported, .answer_now = false};
+                },
+            .current =
+                [&] {
+                    return am::common::AuthStatusBody{.state = user_token.state(),
+                                                      .problem = user_token.problem(),
+                                                      .reserved = {}};
+                }});
 
     auto show_track = [&] {
         if (media) {

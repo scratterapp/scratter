@@ -83,16 +83,24 @@ else()
     message(STATUS "am-ui draws text with stb_truetype (FreeType not found)")
 endif()
 
+# The catalog search (catalog_search.hpp): the HTTP client, the parser and the
+# developer token behind am-ui's search box. A library of its own so the tests
+# can use it without a window.
+add_library(am_client_search STATIC catalog_search.cpp)
+target_link_libraries(am_client_search PUBLIC am_net am_pal am_common Threads::Threads)
+am_enable_warnings(am_client_search)
+
 add_executable(am-ui
     main_client.cpp
     theme.cpp
     views/drawing.cpp
     views/library_view.cpp
     views/now_playing.cpp
+    views/search_view.cpp
     views/spectrum.cpp
     views/waiting_view.cpp
 )
-target_link_libraries(am-ui PRIVATE am_client_core am_imgui am_net am_pal am_common)
+target_link_libraries(am-ui PRIVATE am_client_core am_client_search am_imgui am_net am_pal am_common)
 am_enable_warnings(am-ui)
 # Built next to the daemon (the top of the build folder), not in src/client/:
 # the daemon starts the am-ui that sits beside it when the desktop asks to see

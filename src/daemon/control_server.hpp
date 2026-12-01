@@ -107,11 +107,23 @@ struct TrackHooks {
     std::function<QueueView()> queue;
 };
 
+// main()'s answer to an AuthEscalationReq.
+struct AuthAnswer {
+    common::CommandStatus status = common::CommandStatus::Ok;
+    // With Ok: true when nothing was started (a Query, a SignIn while signed
+    // in already, a SignOut while nobody is), so the asker gets the state
+    // right after the ack. False when something has started and every client
+    // hears once it's done (broadcast_auth()). Only main() knows which, so
+    // the server doesn't guess from the action or the state.
+    bool answer_now = false;
+};
+
 // What the server asks main() about the Apple ID sign-in (user_token.hpp).
 struct AuthHooks {
-    // AuthEscalationReq. For SignIn and SignOut, Ok means it has started
-    // (or there was nothing to do); for Query it's always Ok.
-    std::function<common::CommandStatus(common::AuthAction)> request;
+    // AuthEscalationReq. For SignIn and SignOut, Ok means it has started or
+    // there was nothing to do (answer_now says which); for Query it's always
+    // Ok and answer_now.
+    std::function<AuthAnswer(common::AuthAction)> request;
     // Where sign-in stands, and the last problem, for each AuthStatusEvent.
     std::function<common::AuthStatusBody()> current;
 };

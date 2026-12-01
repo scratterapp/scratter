@@ -4,19 +4,30 @@
 // trips one of ImGui's own checks (an unbalanced push and pop, say) aborts the
 // test, and the clicks check the view moves where it should. The link points
 // at a daemon that isn't there, so the player bar's commands go nowhere.
+// The search pane searches a local HTTP server (http_test_server.hpp).
 
+#include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
 #include "client/sample_library.hpp"
 #include "client/ui_state.hpp"
 #include "client/views/library_view.hpp"
+#include "client/views/search_view.hpp"
+#include "net/music_api.hpp"
+
+#include "catalog_samples.hpp"
+#include "http_test_server.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <imgui.h>
 
+#include <chrono>
 #include <cstddef>
+#include <expected>
 #include <memory>
 #include <set>
+#include <string>
+#include <thread>
 
 using am::client::LibraryView;
 using am::client::Screen;
@@ -44,7 +55,8 @@ class Headless {
 // What the view needs around it: a link to no daemon, a telemetry reader
 // that never maps, and a daemon state as if one played the tone.
 struct Scene {
-    Scene() {
+    explicit Scene(am::client::SearchView* search = nullptr)
+        : view{am::client::sample::kPlaylists, search} {
         state.status = am::client::LinkStatus::Connected;
         state.has_playback = true;
         state.playback = am::common::PlaybackState::Playing;
@@ -81,8 +93,63 @@ struct Scene {
     am::client::DaemonState state;
     am::client::TelemetryReader telemetry{"no_daemon_lv"};
     std::unique_ptr<am::client::DaemonLink> link;
-    LibraryView view{am::client::sample::kPlaylists};
+    LibraryView view;
     Screen screen = Screen::Library;
+};
+
+// The search pane against a local server that knows one search.
+struct SearchScene {
+    SearchScene() {
+        REQUIRE(server.ok());
+        server.answer(am::net::catalog_search_request("token", "us", "hallway", 25, "").url,
+                      am::test::Answer{.body = am::test::read_sample("search.json")});
+    }
+
+    // Opens Search from the side bar: the item under Now playing.
+    void open_search() {
+        scene.frame();
+        for (float y = 0.0f; y < 300.0f && !scene.view.search_open(); y += 6.0f) {
+            scene.click({80.0f, y});
+            scene.screen = Screen::Library;
+        }
+        REQUIRE(scene.view.search_open());
+    }
+
+    // Types `words` into the search box (which has the keyboard once
+    // Search opens) and presses Enter.
+    void type_and_enter(const char* words) {
+        ImGuiIO& io = ImGui::GetIO();
+        scene.frame(); // the box takes the keyboard
+        scene.frame();
+        CHECK(io.WantTextInput);
+        io.AddInputCharactersUTF8(words);
+        scene.frame();
+        io.AddKeyEvent(ImGuiKey_Enter, true);
+        scene.frame();
+        io.AddKeyEvent(ImGuiKey_Enter, false);
+        scene.frame();
+    }
+
+    [[nodiscard]] bool wait_until_done() {
+        for (int i = 0; i < 500; ++i) {
+            const auto status = search.state().status;
+            if (status != am::client::SearchStatus::Idle &&
+                status != am::client::SearchStatus::Searching) {
+                scene.frame();
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    }
+
+    am::test::TestServer server;
+    am::client::CatalogSearch search{
+        {.storefront = "us", .limit = 25, .origin = server.url("")},
+        [] { return std::expected<std::string, std::string>{"token"}; },
+        {}};
+    am::client::SearchView search_view{search};
+    Scene scene{&search_view};
 };
 
 } // namespace
@@ -137,4 +204,62 @@ TEST_CASE("the player bar's title goes back to now playing") {
     // The bar's bottom-left corner, over the small cover and the title.
     scene.click({60.0f, 560.0f});
     CHECK(scene.screen == Screen::NowPlaying);
+}
+
+TEST_CASE("Search in the side bar opens the search pane, and a playlist closes it") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    s.open_search();
+    s.scene.frame();
+    CHECK(s.scene.view.search_open());
+    for (float y = 0.0f; y < 500.0f && s.scene.view.search_open(); y += 6.0f) {
+        s.scene.click({80.0f, y});
+        s.scene.screen = Screen::Library;
+    }
+    CHECK_FALSE(s.scene.view.search_open());
+}
+
+TEST_CASE("a search typed in the box shows its songs, and a click asks the daemon for one") {
+    for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{640.0f, 400.0f}}) {
+        const Headless imgui{size};
+        SearchScene s;
+        s.open_search();
+        s.type_and_enter("hallway");
+        CHECK(s.search.state().term == "hallway");
+        REQUIRE(s.wait_until_done());
+        const am::client::SearchState found = s.search.state();
+        REQUIRE(found.status == am::client::SearchStatus::Done);
+        REQUIRE(found.page);
+        REQUIRE(found.page->results.songs.size() == 1);
+
+        // The mouse over the whole pane, for the hovers and tooltips, then
+        // clicks down it until one lands on the song.
+        for (float y = 4.0f; y < size.y; y += 17.0f) {
+            for (float x = 220.0f; x < size.x; x += 53.0f) {
+                ImGui::GetIO().AddMousePosEvent(x, y);
+                s.scene.frame();
+            }
+        }
+        for (float y = 100.0f; y < size.y - 80.0f && !s.search_view.asked_for(); y += 8.0f) {
+            s.scene.click({size.x * 0.6f, y});
+        }
+        REQUIRE(s.search_view.asked_for());
+        CHECK(*s.search_view.asked_for() == found.page->results.songs[0].catalog_id);
+        CHECK(s.scene.screen == Screen::Library);
+        s.scene.frame(); // draws the daemon's answer line
+    }
+}
+
+TEST_CASE("the search pane words the daemon's answers to a song") {
+    using am::client::CommandOutcome;
+    using am::client::song_answer_line;
+    CHECK(song_answer_line(std::nullopt) == "Asking the daemon\xE2\x80\xA6");
+    CHECK(song_answer_line(CommandOutcome::NotSupported) ==
+          "The daemon can't play Apple Music songs yet");
+    CHECK(song_answer_line(CommandOutcome::NotConnected) == "The daemon isn't running");
+    for (const CommandOutcome outcome :
+         {CommandOutcome::Ok, CommandOutcome::Failed, CommandOutcome::BadRequest,
+          CommandOutcome::ConnectionLost, CommandOutcome::TimedOut}) {
+        CHECK_FALSE(song_answer_line(outcome).empty());
+    }
 }

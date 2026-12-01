@@ -14,44 +14,6 @@ namespace {
 
 using common::PlaybackState;
 
-// `text` at `pos` in the font pushed now, cut short with "…" to fit `width`.
-// Returns true when it had to be cut, so the caller can offer the whole of it
-// in a tooltip.
-bool draw_fitted(ImDrawList& draw, ImVec2 pos, std::string_view text, float width, ImU32 color) {
-    const std::string shown = elide(text, width, [](std::string_view t) {
-        return ImGui::CalcTextSize(t.data(), t.data() + t.size()).x;
-    });
-    draw.AddText(ImGui::GetFont(), ImGui::GetFontSize(), pos, color, shown.data(),
-                 shown.data() + shown.size());
-    return shown.size() != text.size();
-}
-
-// Stand-in artwork until real covers come with the catalog: a square in
-// warm gradients with a few record grooves, a different pair of colors for
-// each playlist so they're told apart at a glance.
-void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which) {
-    struct Colors {
-        ImVec4 light;
-        ImVec4 dark;
-    };
-    constexpr std::array kColors{
-        Colors{palette::kAccent, {0.12f, 0.05f, 0.04f, 1.0f}},
-        Colors{{0.85f, 0.62f, 0.32f, 1.0f}, {0.18f, 0.10f, 0.05f, 1.0f}},
-        Colors{{0.42f, 0.56f, 0.48f, 1.0f}, {0.06f, 0.10f, 0.08f, 1.0f}},
-        Colors{{0.28f, 0.42f, 0.56f, 1.0f}, {0.04f, 0.06f, 0.09f, 1.0f}},
-        Colors{{0.62f, 0.38f, 0.58f, 1.0f}, {0.09f, 0.05f, 0.09f, 1.0f}},
-    };
-    const Colors& c = kColors[which % kColors.size()];
-    const ImVec2 far{corner.x + side, corner.y + side};
-    draw.AddRectFilledMultiColor(corner, far, to_u32(c.light), to_u32(c.dark, 0.9f), to_u32(c.dark),
-                                 to_u32(c.light, 0.85f));
-    const ImVec2 center{corner.x + side * 0.68f, corner.y + side * 0.62f};
-    for (float r = side * 0.12f; r < side * 0.36f; r += std::max(2.0f, side * 0.025f)) {
-        draw.AddCircle(center, r, to_u32(palette::kText, 0.10f), 48, 1.0f);
-    }
-    draw.AddCircleFilled(center, side * 0.08f, to_u32(palette::kBackground, 0.8f), 32);
-}
-
 // One line in the side bar, lit with the accent edge when `open`. Returns
 // true when clicked.
 bool side_bar_item(std::string_view label, bool open) {
@@ -131,7 +93,11 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         scroll_to_top_ = false;
     }
     ImGui::BeginChild("##playlist", {0.0f, upper_height}, ImGuiChildFlags_AlwaysUseWindowPadding);
-    draw_playlist(fonts);
+    if (search_open_ && search_ != nullptr) {
+        search_->draw(fonts, state, link);
+    } else {
+        draw_playlist(fonts);
+    }
     ImGui::EndChild();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
@@ -154,6 +120,15 @@ void LibraryView::draw_side_bar(const Fonts& fonts, Screen& screen) {
         screen = Screen::NowPlaying;
     }
     ImGui::PopID();
+    if (search_ != nullptr) {
+        ImGui::PushID("search");
+        if (side_bar_item("Search", search_open_) && !search_open_) {
+            search_open_ = true;
+            search_->focus_box();
+            scroll_to_top_ = true;
+        }
+        ImGui::PopID();
+    }
 
     ImGui::Dummy({0.0f, em * 0.8f});
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + em * 0.6f);
@@ -161,9 +136,13 @@ void LibraryView::draw_side_bar(const Fonts& fonts, Screen& screen) {
     ImGui::Dummy({0.0f, em * 0.1f});
     for (std::size_t i = 0; i < playlists_.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
-        if (side_bar_item(playlists_[i].name, i == open_) && i != open_) {
+        const bool open = !search_open_ && i == open_;
+        if (side_bar_item(playlists_[i].name, open) && !open) {
+            if (i != open_) {
+                picked_.reset();
+            }
             open_ = i;
-            picked_.reset();
+            search_open_ = false;
             scroll_to_top_ = true;
         }
         ImGui::PopID();

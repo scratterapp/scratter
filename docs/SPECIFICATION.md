@@ -597,6 +597,7 @@ scratter/
 │       ├── theme.hpp / theme.cpp      # Colors, spacing and fonts
 │       ├── daemon_link.hpp/.cpp       # Connection thread: hello, commands, state events, reconnects (library am_client_core)
 │       ├── ui_state.hpp/.cpp          # DaemonState, plus the once-per-frame SeqLock telemetry reader (am_client_core)
+│       ├── catalog_search.hpp/.cpp    # The search pane's catalog search, off the window's thread: keyring token, HttpClient, parser (am_client_search, #128)
 │       ├── now_playing_text.hpp       # The now-playing view's words and numbers (clock, volume steps, errors)
 │       ├── library.hpp                # Song and Playlist as the library view draws them (catalog #105 field names), its words, "…" for long names
 │       ├── sample_library.hpp         # Made-up playlists the library view shows until the MusicKit key exists
@@ -605,9 +606,10 @@ scratter/
 │           ├── waiting_view.cpp       # Shown while the daemon isn't connected, with how to start it
 │           ├── now_playing.cpp        # What's playing, position, play/pause, stop, volume (#37)
 │           ├── spectrum.cpp           # The 64 spectrum bars along the bottom of the now-playing view (#40)
-│           ├── library_view.cpp       # Playlists down the side, the open one's songs, a player bar (sample data for now)
+│           ├── library_view.cpp       # Playlists and Search down the side, the open one in the middle, a player bar (sample playlists for now)
+│           ├── search_view.cpp        # The search box, and the songs and albums found; a song click sends LoadTrack with its catalog id (#128)
 │           ├── screen.hpp             # Which view fills the window: now playing or the library
-│           └── drawing.cpp            # What the views share: the record, the app label, round buttons, chips
+│           └── drawing.cpp            # What the views share: the record, the app label, round buttons, chips, covers, cut text
 ├── tools/                             # Small helper programs (the C++ ones link am_common + am_pal, and amapi am_net too)
 │   ├── amapi/
 │   │   └── main_amapi.cpp             # The Apple Music API by hand: saves the developer token in the keyring, searches the catalog
@@ -657,12 +659,14 @@ scratter/
     ├── test_ipc_framing.cpp           # FrameHeader layout, round-trip and rejection tests
     ├── test_ipc_messages.cpp          # Message bodies: round trips, wrong sizes and bad values
     ├── test_http_client.cpp           # HttpClient against a local test server; [network] checks real certificates by hand
+    ├── http_test_server.hpp           # That local HTTP/1.1 test server, shared with the search tests (the tests' only socket #ifdefs)
     ├── fuzz_ipc_framing.cpp           # libFuzzer target for the frame parser and body decoders (linux-fuzz preset)
     ├── test_catalog_parser.cpp        # The catalog parser: every sample, missing fields, wrong types, cut short, not UTF-8, a full arena, 500 tracks
     ├── fuzz_catalog_parser.cpp        # libFuzzer target for the catalog parser, seeded from data/catalog/ (linux-fuzz preset)
     ├── test_developer_token.cpp       # Reading a developer token: a good one, a .p8 key, every malformed shape, missing claims, expiry
     ├── test_amapi.cpp                 # amapi as a process: exit codes, a token passed as a file name, a .p8, junk, an expired token
     ├── test_music_api.cpp             # The search request: URL, escaping of the search words, the token header
+    ├── test_catalog_search.cpp        # am-ui's catalog search against the local server: results, no token, a 401, failures, a newer search winning
     ├── test_page_events.cpp           # The player page's am: lines: each event, every bad field, escapes, cut-off text
     ├── test_page_policy.cpp           # The browser's address lists: each page's sites in, the other page's, look-alikes and other schemes out; cover links
     ├── fuzz_page_events.cpp           # libFuzzer target for the am: lines and the address list, with data/page_events.dict (linux-fuzz preset)
@@ -686,7 +690,7 @@ scratter/
     ├── test_frame_pacer.cpp           # am-ui's render loop rules: when to draw, how long to sleep
     ├── test_now_playing_text.cpp      # The now-playing view's clock, volume steps and error lines
     ├── test_library.cpp               # The library view's playlist summary, "…" cuts and sample playlists
-    ├── test_library_view.cpp          # The library view drawn by ImGui with no window, clicked by hand
+    ├── test_library_view.cpp          # The library view and its search pane drawn by ImGui with no window, typed in and clicked by hand
     ├── test_track_metadata.cpp        # The test sources' and songs' metadata, the same for the media widget and TrackChangedEvent
     ├── test_play_queue.cpp            # The play queue's list and index: replace, append, next, previous, the limit
     ├── test_credential_vault.cpp      # CredentialVault contract (skips where there's no vault or no keyring running)
