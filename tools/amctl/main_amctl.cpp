@@ -482,10 +482,21 @@ bool ask_for_queue(Connection& c) {
 
 // The first events are the state, the track and the queue's revision at the
 // time of the hello; after that, one per change. The queue itself is asked
-// for each time its revision isn't the one last printed. Ends cleanly when
-// the daemon quits.
+// for when its revision isn't the one last printed, with one QueueGetReq in
+// flight at most (the spec's QueueChangedEvent row): changes that come while
+// a list is on its way are asked for once it's here. Ends cleanly when the
+// daemon quits.
 int watch(Connection& c, bool json) {
     std::optional<std::uint32_t> printed_revision;
+    std::optional<std::uint32_t> newest_revision; // from the last QueueChangedEvent
+    bool list_asked_for = false;
+    auto ask_if_behind = [&] {
+        if (list_asked_for || newest_revision == printed_revision) {
+            return true;
+        }
+        list_asked_for = true;
+        return ask_for_queue(c);
+    };
     for (;;) {
         auto frame = next_frame(c, std::nullopt);
         if (!frame) {
@@ -512,7 +523,8 @@ int watch(Connection& c, bool json) {
                 std::fprintf(stderr, "the daemon sent a queue change amctl can't read\n");
                 return kExitFailed;
             }
-            if (status->revision != printed_revision && !ask_for_queue(c)) {
+            newest_revision = status->revision;
+            if (!ask_if_behind()) {
                 return kExitFailed;
             }
             continue;
@@ -522,10 +534,14 @@ int watch(Connection& c, bool json) {
             if (!queue) {
                 return kExitFailed;
             }
-            // Two changes in a row can bring two lists of the same revision.
+            list_asked_for = false;
             if (queue->revision != printed_revision) {
                 print_queue(*queue, json);
                 printed_revision = queue->revision;
+            }
+            // The queue changed again while this list was on its way.
+            if (!ask_if_behind()) {
+                return kExitFailed;
             }
             continue;
         }
