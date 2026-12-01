@@ -673,13 +673,15 @@ int run_daemon(int argc, char** argv) {
     // (PlayQueue::previous_index()). A restart is a seek to 0 where what
     // plays has a length, and loading it again where it hasn't (the tone,
     // or a song before its am:track). During a switch the position belongs
-    // to the old item, so it counts as 0.
+    // to the old item, so it counts as 0. A stopped item loads again too:
+    // a seek would leave it paused, and one that stopped by itself plays.
     auto previous_track = [&] {
         const microseconds position =
             switching ? microseconds{0}
                       : microseconds{static_cast<std::int64_t>(audio->position_micros())};
         const std::size_t to = queue.previous_index(position);
-        if (to == queue.index() && !switching && length_of(source) > microseconds{0}) {
+        if (to == queue.index() && !switching && !song_stopped_itself &&
+            audio->state() != PlaybackState::Stopped && length_of(source) > microseconds{0}) {
             return seek(microseconds{0});
         }
         return play_item(to);
@@ -755,6 +757,8 @@ int run_daemon(int argc, char** argv) {
         }
         show_track();
         sync_outputs();
+        // The page first, as for a seek.
+        telemetry->write(make_snapshot(*audio, *spectrum, sink, length_of(source)));
         server->broadcast_state();
         server->broadcast_track();
     };

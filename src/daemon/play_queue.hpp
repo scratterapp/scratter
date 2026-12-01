@@ -13,7 +13,7 @@
 // switch has started, so a request the daemon can't do changes nothing.
 //
 // There's always at least one item, and never more than kMaxQueueItems, so
-// the whole queue fits in one QueueChangedEvent. The same song can be in it
+// the whole queue fits in one QueueListEvent. The same song can be in it
 // twice; the index is what says which one plays.
 
 #include "common/ipc_messages.hpp"

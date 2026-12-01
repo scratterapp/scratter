@@ -938,6 +938,45 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
+// Previous on a stopped item with a length loads it again rather than
+// seeking to 0: a seek would turn Stopped into Paused. The first item always
+// restarts in place, so this needs no position.
+TEST_CASE("Previous on a stopped item keeps it stopped", "[daemon][queue]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-previous-stopped";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    REQUIRE(client.wait_for(Opcode::TrackChangedEvent).has_value());
+
+    auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+
+    auto seq = client.send(Opcode::StopReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value()); // the stop
+
+    seq = client.send(Opcode::PreviousTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto state = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(state.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Stopped);
+    CHECK(decode_body<PlaybackStateBody>(*state)->position_micros == 0);
+    // The page is written before the event goes out.
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+    auto track = client.wait_for(Opcode::TrackChangedEvent);
+    REQUIRE(track.has_value());
+    CHECK(decode_body<TrackChangedBody>(*track)->queue_index == 0);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-amctl";

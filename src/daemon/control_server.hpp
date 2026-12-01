@@ -94,7 +94,8 @@ struct TrackHooks {
     // NextTrackReq and PreviousTrackReq.
     std::function<common::CommandStatus()> next;
     std::function<common::CommandStatus()> previous;
-    // The queue, for the QueueChangedEvent after each HelloAck and change.
+    // The queue, for the QueueChangedEvent after each HelloAck and change,
+    // and the QueueListEvent a QueueGetReq asks for.
     std::function<QueueView()> queue;
 };
 
