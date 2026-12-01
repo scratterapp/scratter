@@ -404,7 +404,12 @@ pages get `player.invalid`. The player page also gets anything under
 use (`cdn.jsdelivr.net`, `storage.googleapis.com` and
 `proxy.uat.widevine.com`). Anyone can publish on the first two of those, so
 they're never on the player page's list: a script there could otherwise hand
-the token over in an address. It's https only, on the usual port, plus
+the token over in an address. "On show" is what CEF's `OnLoadStart` last said
+for the main frame, not the frame's address, which the page could change with
+`history.pushState()`. Chromium can send the film page's first requests before
+`OnLoadStart` runs, so a request for a film host made while the daemon is
+switching to a film waits for it, and is dropped if another page comes instead.
+It's https only, on the usual port, plus
 `data:` and `blob:`, which never leave the browser. Popups (`window.open()`,
 `target="_blank"`) are refused outright. What the page logs goes through
 `loggable()`, and a refused address is logged as its origin only

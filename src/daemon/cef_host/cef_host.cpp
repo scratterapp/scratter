@@ -401,11 +401,22 @@ class PageClient final : public CefClient,
     }
 
     void OnBeforeClose(CefRefPtr<CefBrowser>) override {
+        set_film_on_show(false);
         browser_ = nullptr;
         mark_closed();
     }
 
     // --- CefLoadHandler ---------------------------------------------------
+
+    // UI thread, once a page has replaced the one before it in a frame (not
+    // for history.pushState(), which keeps the page). The film page's
+    // requests for the films' hosts may have come in before this, as CEF
+    // only updates the frame's address here: they waited, and go on now.
+    void OnLoadStart(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, TransitionType) override {
+        if (frame->IsMain()) {
+            set_film_on_show(sites_for(frame->GetURL().ToString()) == PageSites::Film);
+        }
+    }
 
     void OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, int) override {
         // Only the page we're on: the one we left can still finish loading
@@ -437,10 +448,10 @@ class PageClient final : public CefClient,
 
     // UI thread. A page to go to: our own, or a site page_policy.hpp allows.
     // Returning true cancels it.
-    bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame>,
-                        CefRefPtr<CefRequest> request, bool, bool) override {
+    bool OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest> request,
+                        bool, bool) override {
         const std::string url = request->GetURL().ToString();
-        if (is_allowed_url(url, sites_now(browser))) {
+        if (is_allowed_url(url, sites_now())) {
             return false;
         }
         std::fprintf(stderr, "the page tried to go to %s; refused\n", origin_for_log(url).c_str());
@@ -456,12 +467,26 @@ class PageClient final : public CefClient,
 
     // IO thread. Something the page asks for (a script, a song, a license):
     // refused unless page_policy.hpp allows it.
-    ReturnValue OnBeforeResourceLoad(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame>,
+    //
+    // The daemon has asked for a film but the film page hasn't replaced the
+    // player page yet: a request for one of the films' hosts waits for
+    // OnLoadStart to say which page it came from. Chromium can send the new
+    // page's first requests here before it tells the UI thread the page has
+    // changed, so refusing them would leave the film without Shaka Player.
+    ReturnValue OnBeforeResourceLoad(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
                                      CefRefPtr<CefRequest> request,
-                                     CefRefPtr<CefCallback>) override {
+                                     CefRefPtr<CefCallback> callback) override {
         const std::string url = request->GetURL().ToString();
-        if (is_allowed_url(url, sites_now(browser))) {
+        if (is_allowed_url(url, PageSites::Player)) {
             return RV_CONTINUE;
+        }
+        if (sites_.load() == PageSites::Film && is_allowed_url(url, PageSites::Film)) {
+            std::lock_guard lock(film_mutex_);
+            if (film_on_show_) {
+                return RV_CONTINUE;
+            }
+            waiting_for_film_.push_back(callback);
+            return RV_CONTINUE_ASYNC;
         }
         std::fprintf(stderr, "the page asked for something from %s; refused\n",
                      origin_for_log(url).c_str());
@@ -507,20 +532,37 @@ class PageClient final : public CefClient,
         return url.starts_with(kTestFilmUrl) ? PageSites::Film : PageSites::Player;
     }
 
-    // Any thread (OnBeforeResourceLoad runs on CEF's IO thread). The films'
-    // list only while the daemon has asked for a film AND the page on show
-    // is the film page. The first alone would give the player page the
-    // films' hosts while it's on its way out; the second alone could be
+    // UI thread (OnBeforeBrowse). The films' list only while the daemon has
+    // asked for a film AND the film page is on show (OnLoadStart). The first
+    // alone would give the player page the films' hosts while it's on its
+    // way out; the second alone, read from the frame's address, could be
     // faked by the page with history.pushState(), which can change the
     // address within player.invalid without leaving the page.
-    [[nodiscard]] PageSites sites_now(const CefRefPtr<CefBrowser>& browser) const {
-        if (sites_.load() != PageSites::Film || !browser) {
+    [[nodiscard]] PageSites sites_now() {
+        if (sites_.load() != PageSites::Film) {
             return PageSites::Player;
         }
-        const CefRefPtr<CefFrame> frame = browser->GetMainFrame();
-        return frame && sites_for(frame->GetURL().ToString()) == PageSites::Film
-                   ? PageSites::Film
-                   : PageSites::Player;
+        std::lock_guard lock(film_mutex_);
+        return film_on_show_ ? PageSites::Film : PageSites::Player;
+    }
+
+    // UI thread. Whether the film page is the one on show. Requests that
+    // were waiting for it go on if it is, and are dropped if another page
+    // came instead.
+    void set_film_on_show(bool on_show) {
+        std::vector<CefRefPtr<CefCallback>> waiting;
+        {
+            std::lock_guard lock(film_mutex_);
+            film_on_show_ = on_show;
+            waiting.swap(waiting_for_film_);
+        }
+        for (const CefRefPtr<CefCallback>& callback : waiting) {
+            if (on_show) {
+                callback->Continue();
+            } else {
+                callback->Cancel();
+            }
+        }
     }
 
     // UI thread. Goes to another of the built-in pages. Within player.invalid,
@@ -529,6 +571,7 @@ class PageClient final : public CefClient,
     void go_to(const std::string& url) {
         url_ = url;
         sites_.store(sites_for(url_));
+        set_film_on_show(false); // until OnLoadStart says it is
         loaded_ = false;
         if (browser_) {
             browser_->GetMainFrame()->LoadURL(url);
@@ -558,8 +601,14 @@ class PageClient final : public CefClient,
     const std::uint32_t sample_rate_hz_;
     std::atomic<int> channels_{2}; // written on the audio thread
     // The site list for the page the daemon asked for: written on the UI
-    // thread, read on the IO thread (sites_now()).
+    // thread, read on the IO thread (OnBeforeResourceLoad).
     std::atomic<PageSites> sites_{PageSites::Player};
+    // Whether the film page has replaced the page before it (OnLoadStart),
+    // and the films' requests that came before it had: set on the UI
+    // thread, read on the IO thread.
+    std::mutex film_mutex_;
+    bool film_on_show_ = false;
+    std::vector<CefRefPtr<CefCallback>> waiting_for_film_;
     const std::function<void()> on_page_event_;
 
     // UI thread only.
