@@ -470,7 +470,10 @@ int watch(Connection& c, bool json) {
 
 // ---- auth ------------------------------------------------------------------
 
-std::string_view auth_state_text(AuthState state) {
+std::string_view auth_state_text(AuthState state, AuthProblem problem) {
+    if (state == AuthState::Unavailable && problem == AuthProblem::VaultRefused) {
+        return "the keyring wouldn't hand over the sign-in (`amctl auth` asks it again)";
+    }
     switch (state) {
     case AuthState::Checking:
         return "the daemon is still reading the keyring";
@@ -507,8 +510,10 @@ std::string_view auth_problem_text(AuthProblem problem) {
 // The AuthStatusEvent after the ack is the answer: straight away for a
 // query, once the keyring is done for a sign-out, which can take a while if
 // the keyring asks for its password first. (The one that follows the
-// HelloAck came before the ack, so it's skipped.) A sign-out that ends
-// anything but signed out has failed, and says why.
+// HelloAck came before the ack, so it's skipped.) A query answered with
+// Checking (the daemon's first read, or a keyring that wouldn't open being
+// read again) waits for the read's result the same way. A sign-out that
+// ends anything but signed out has failed, and says why.
 int auth(Connection& c, const Arguments& args) {
     const std::string_view what = args.auth_action == AuthAction::SignIn    ? "auth sign-in"
                                   : args.auth_action == AuthAction::SignOut ? "auth sign-out"
@@ -545,6 +550,14 @@ int auth(Connection& c, const Arguments& args) {
         return kExitFailed;
     }
     auto status = decode_body<AuthStatusBody>(event->payload);
+    if (status && status->state == AuthState::Checking) {
+        std::fprintf(stderr, "waiting for the keyring (it may ask for its password)\n");
+        event = wait_for(c, Opcode::AuthStatusEvent, kKeyringTimeout);
+        if (!event) {
+            return kExitFailed;
+        }
+        status = decode_body<AuthStatusBody>(event->payload);
+    }
     if (!status) {
         std::fprintf(stderr, "the daemon sent a sign-in state amctl can't read\n");
         return kExitFailed;
@@ -554,11 +567,14 @@ int auth(Connection& c, const Arguments& args) {
         const std::string_view why = auth_problem_text(status->problem);
         std::printf("%s: didn't sign out: %s; still %s\n", what.data(),
                     why.empty() ? "the daemon's log says why" : why.data(),
-                    auth_state_text(status->state).data());
+                    auth_state_text(status->state, status->problem).data());
         return kExitFailed;
     }
-    std::printf("%s: %s\n", what.data(), auth_state_text(status->state).data());
-    if (const std::string_view why = auth_problem_text(status->problem); !why.empty()) {
+    std::printf("%s: %s\n", what.data(), auth_state_text(status->state, status->problem).data());
+    const bool said_already =
+        status->state == AuthState::Unavailable && status->problem == AuthProblem::VaultRefused;
+    if (const std::string_view why = auth_problem_text(status->problem);
+        !why.empty() && !said_already) {
         std::printf("last attempt: %s\n", why.data());
     }
     return kExitOk;
