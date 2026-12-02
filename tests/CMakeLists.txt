@@ -52,6 +52,7 @@ set(AM_TESTS
     test_catalog_parser
     test_developer_token
     test_music_api
+    test_player_page
     test_catalog_search
     test_page_events
     test_page_policy
