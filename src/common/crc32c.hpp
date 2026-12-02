@@ -95,7 +95,8 @@ static_assert(kCrc32cTable[255] == 0xAD7D5351);
     static const bool supported = [] {
         int regs[4]{}; // eax, ebx, ecx, edx
         __cpuid(regs, 1);
-        return (regs[2] & (1 << 20)) != 0; // CPUID leaf 1, ECX bit 20 = SSE4.2
+        // CPUID leaf 1, ECX bit 20 = SSE4.2
+        return (static_cast<unsigned>(regs[2]) & (1U << 20U)) != 0;
     }();
 #else
     static const bool supported = __builtin_cpu_supports("sse4.2");
