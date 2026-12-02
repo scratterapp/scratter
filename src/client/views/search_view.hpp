@@ -8,7 +8,9 @@
 // this only hands it the words and draws the newest state. Clicking a song
 // sends LoadTrack with TrackSource::Catalog and the song's catalog id, the
 // request `amctl load song ID` makes, and the daemon's answer shows under the
-// search box. Until the player page is in (#4) that answer is a no.
+// search box: Ok once it starts the song, NotSupported from a daemon built
+// without CEF, Failed when it couldn't start CEF. The page can still fail to
+// play the song after the Ok; that stops playback, not this answer.
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"

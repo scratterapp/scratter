@@ -17,9 +17,9 @@ std::string_view song_answer_line(std::optional<CommandOutcome> outcome) {
     case CommandOutcome::Ok:
         return "The daemon is starting it";
     case CommandOutcome::NotSupported:
-        return "The daemon can't play Apple Music songs yet";
+        return "This daemon was built without CEF, so it can't play Apple Music songs";
     case CommandOutcome::Failed:
-        return "The daemon tried, and the player page couldn't play it";
+        return "The daemon couldn't start its browser (CEF) to play it";
     case CommandOutcome::BadRequest:
         return "The daemon couldn't read the request";
     case CommandOutcome::NotConnected:
@@ -166,7 +166,8 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
                 draw_fitted(draw, {album_x, middle_y}, song.album, album_width, to_u32(kTextDim)) ||
                 cut;
         }
-        if (cut && hovered) {
+        // A song without a catalog id has its own tooltip (above): one a row.
+        if (cut && hovered && song.catalog_id != 0) {
             ImGui::SetTooltip("%.*s\n%.*s  \xC2\xB7  %.*s", static_cast<int>(song.title.size()),
                               song.title.data(), static_cast<int>(song.artist.size()),
                               song.artist.data(), static_cast<int>(song.album.size()),

@@ -255,11 +255,13 @@ TEST_CASE("the search pane words the daemon's answers to a song") {
     using am::client::song_answer_line;
     CHECK(song_answer_line(std::nullopt) == "Asking the daemon\xE2\x80\xA6");
     CHECK(song_answer_line(CommandOutcome::NotSupported) ==
-          "The daemon can't play Apple Music songs yet");
+          "This daemon was built without CEF, so it can't play Apple Music songs");
+    CHECK(song_answer_line(CommandOutcome::Failed) ==
+          "The daemon couldn't start its browser (CEF) to play it");
     CHECK(song_answer_line(CommandOutcome::NotConnected) == "The daemon isn't running");
     for (const CommandOutcome outcome :
-         {CommandOutcome::Ok, CommandOutcome::Failed, CommandOutcome::BadRequest,
-          CommandOutcome::ConnectionLost, CommandOutcome::TimedOut}) {
+         {CommandOutcome::Ok, CommandOutcome::BadRequest, CommandOutcome::ConnectionLost,
+          CommandOutcome::TimedOut}) {
         CHECK_FALSE(song_answer_line(outcome).empty());
     }
 }
