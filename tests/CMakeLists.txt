@@ -90,12 +90,24 @@ foreach(test ${AM_TESTS})
     add_executable(${test} ${test}.cpp)
     target_link_libraries(${test} PRIVATE am_pal am_common Catch2::Catch2WithMain)
     am_enable_warnings(${test})
+    # libsecret leaks a little memory of its own on the error paths
+    # test_secret_vault takes on purpose, and tests/lsan.supp matches those leaks
+    # by libsecret's frame in the allocation stack. ASan's default fast unwinder
+    # follows frame pointers, and a GLib built without them (CachyOS's, for one)
+    # ends the stack at g_malloc0, so the suppression can't see libsecret and the
+    # tests abort at exit (#169). Unwinding in full makes it match; it slows every
+    # allocation, so it's only on for this test.
+    set(extra_properties "")
+    if(AM_ENABLE_ASAN AND test STREQUAL "test_secret_vault")
+        set(extra_properties ENVIRONMENT_MODIFICATION
+                             "ASAN_OPTIONS=string_append::fast_unwind_on_malloc=0")
+    endif()
     # Registers each TEST_CASE as its own ctest test. PRE_TEST lists them when
     # ctest runs instead of at build time. A test that can't run here (say, it
     # needs root) prints AM_TEST_SKIPPED and returns instead of calling Catch2's
     # SKIP(), which aborts in a no-exceptions build; ctest reports it as Skipped.
     catch_discover_tests(${test} DISCOVERY_MODE PRE_TEST
-                         PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
+                         PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED" ${extra_properties})
 endforeach()
 
 if(LINUX)
@@ -243,37 +255,35 @@ if(LINUX)
     # The real run is hours long and by hand (see the script's own help).
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
+        # Each smoke test runs under with_runtime_dir.py, which gives it a
+        # private $XDG_RUNTIME_DIR, like test_daemon, so the daemon's socket
+        # can't clash with a real one. The folder is a new one in the temp
+        # folder, not under the build tree: the socket path has to fit in 107
+        # bytes, and a build tree in a git worktree is too deep for that.
+        set(with_runtime_dir Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/with_runtime_dir.py")
+
         set(soak_dir "${CMAKE_CURRENT_BINARY_DIR}/soak_smoke")
-        file(MAKE_DIRECTORY "${soak_dir}/runtime")
-        # 0700: the daemon refuses a runtime dir anyone else can open.
-        file(CHMOD "${soak_dir}/runtime" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
         add_test(NAME soak_smoke
-                 COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/soak/soak.py"
+                 COMMAND ${with_runtime_dir} "${Python3_EXECUTABLE}"
+                         "${PROJECT_SOURCE_DIR}/tools/soak/soak.py"
                          --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>" --hours 0.002
                          --interval 1 --name soak_smoke --out "${soak_dir}/results"
                          -- --no-audio)
-        # A private $XDG_RUNTIME_DIR, like test_daemon, so the daemon's socket
-        # can't clash with a real one.
-        set_tests_properties(soak_smoke PROPERTIES
-                             ENVIRONMENT "XDG_RUNTIME_DIR=${soak_dir}/runtime")
 
         # The window relaunch test (tools/relaunch/relaunch.py, the phase 5
         # gate) with 4 windows instead of 50, the tone with no sound card, and
         # the window drawn offscreen like am_ui_opens_and_closes below. The
         # start-up times are reported but not held to the gate's budgets:
         # sanitizer and debug builds are meant to be slow.
-        # Short folder and daemon names: the socket path has to fit in 107
-        # bytes, and CI's build folder is deep.
         set(relaunch_dir "${CMAKE_CURRENT_BINARY_DIR}/relaunch")
-        file(MAKE_DIRECTORY "${relaunch_dir}/runtime")
-        file(CHMOD "${relaunch_dir}/runtime" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
         add_test(NAME relaunch_smoke
-                 COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/relaunch/relaunch.py"
+                 COMMAND ${with_runtime_dir} "${Python3_EXECUTABLE}"
+                         "${PROJECT_SOURCE_DIR}/tools/relaunch/relaunch.py"
                          --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>" --times 4
                          --name relaunch --out "${relaunch_dir}/results" --no-time-limits
                          -- --no-audio)
         set_tests_properties(relaunch_smoke PROPERTIES
-                             ENVIRONMENT "XDG_RUNTIME_DIR=${relaunch_dir}/runtime;SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
+                             ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
     endif()
 endif()
 

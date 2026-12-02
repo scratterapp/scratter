@@ -9,3 +9,18 @@ called_from_lib:libglib-2.0.so
 called_from_lib:libgio-2.0.so
 called_from_lib:libgobject-2.0.so
 called_from_lib:libsecret-1.so
+
+# libdbus 1.16 takes its global "bus" lock and a connection's lock in both
+# orders: dbus_bus_get_private() holds the bus lock while it opens and
+# registers the connection (bus, then connection), and dbus_connection_close()
+# holds the connection's lock while it clears the bus's pointer to it through
+# notify_disconnected_unlocked() (connection, then bus). am-ui never calls
+# libdbus itself; SDL3 opens its D-Bus connections in SDL_Init and closes them
+# in SDL_Quit, on the main thread, so am_ui_opens_and_closes trips over this
+# lock-order report (#170). This matches lock-order reports with
+# dbus_connection_close() in a stack only. A stripped libdbus shows no name for
+# the internal function that takes the bus lock, so the only named frame is
+# dbus_connection_close() in the stack where it took the connection's lock,
+# which TSan prints only with second_deadlock_stack=1 (the linux-tsan preset
+# sets it). Without that option this line doesn't match.
+deadlock:dbus_connection_close

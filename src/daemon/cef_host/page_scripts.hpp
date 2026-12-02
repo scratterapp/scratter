@@ -9,6 +9,7 @@
 // from an unchecked string is how one gets made to run something else.
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -34,6 +35,48 @@ namespace am::daemon {
     std::string script;
     script.reserve(token.size() + 16);
     script += "amConfigure(\"";
+    script += token;
+    script += "\")";
+    return script;
+}
+
+// The longest Music-User-Token taken. Apple's are a few hundred characters.
+inline constexpr std::size_t kMaxUserTokenBytes = 4096;
+
+// Whether `token` looks like a Music-User-Token: base64 (either alphabet,
+// with its padding) and dots, nothing else, so it can't end the string it
+// sits in. MusicKit's own validateToken() is looser about what it takes, but
+// every token Apple hands out fits.
+[[nodiscard]] constexpr bool is_user_token_text(std::string_view token) noexcept {
+    if (token.empty() || token.size() > kMaxUserTokenBytes) {
+        return false;
+    }
+    for (const char c : token) {
+        const bool base64 = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                            (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=' ||
+                            c == '-' || c == '_' || c == '.';
+        if (!base64) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static_assert(is_user_token_text("AkUhd+0/ab=="));
+static_assert(!is_user_token_text(""));
+static_assert(!is_user_token_text("a\"b"));
+static_assert(!is_user_token_text("a b"));
+
+// amSetUserToken("<token>") hands the page the saved Music-User-Token, so
+// songs play in full; amSetUserToken("") forgets it (signed out), so they
+// play as previews. Nothing for something that isn't a token.
+[[nodiscard]] inline std::optional<std::string> user_token_script(std::string_view token) {
+    if (!token.empty() && !is_user_token_text(token)) {
+        return std::nullopt;
+    }
+    std::string script;
+    script.reserve(token.size() + 20);
+    script += "amSetUserToken(\"";
     script += token;
     script += "\")";
     return script;

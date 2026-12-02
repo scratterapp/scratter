@@ -71,7 +71,11 @@ class CefHost {
     // Starts CEF and opens options.page. The page's audio goes into
     // `audio` through write_planar(), so nothing else may write to `audio`'s
     // ring buffer while the host runs, and `audio` has to outlive the host.
-    // On failure the string says what went wrong, for the user.
+    // On failure the string says what went wrong, for the user. A start that
+    // got as far as CefInitialize() is the last one this process gets, worked
+    // or not: CEF can't initialize twice, so later calls fail at once (#138).
+    // One that fails before, say on a sandbox that can't run (#144), can be
+    // tried again.
     static std::expected<CefHost, std::string> start(const CefHostOptions& options,
                                                      audio::AudioPath& audio);
 
@@ -116,6 +120,25 @@ class CefHost {
     // developer token first. The play state carries over, as for a film.
     // The page answers with am:track, or am:error.
     void load_song(std::uint64_t catalog_id);
+
+    // The saved Music-User-Token (#127) the player page signs MusicKit in
+    // with (amSetUserToken), so songs play in full; empty when signed out,
+    // so they play as previews. Kept like the developer token and handed to
+    // the page each time it loads, wiped when replaced and at the end.
+    // `token` is moved from and left empty. False if it isn't a token
+    // (user_token_script() refused it); it's wiped either way.
+    [[nodiscard]] bool set_user_token(std::string&& token);
+
+    // Starts the Apple ID sign-in (#127): runs amSignIn() in the player page
+    // (show_player() first, and a developer token), which opens Apple's
+    // sign-in in a window of its own, the one window the daemon ever shows.
+    // It ends with an am:sign-in page event: the token, cancelled (the user
+    // closed the window) or failed. The host sends a failed one itself when
+    // the player page goes away first.
+    void sign_in();
+    // Closes the sign-in window, or keeps it from opening. Nothing more is
+    // reported for it.
+    void cancel_sign_in();
 
     // The player page's events since the last call, oldest first.
     [[nodiscard]] std::vector<PageEvent> take_page_events();

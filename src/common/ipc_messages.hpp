@@ -298,7 +298,7 @@ struct QueueStatusBody {
 // a client asks.
 enum class AuthAction : std::uint8_t {
     Query = 0,   // say where sign-in stands (and read a refusing vault again)
-    SignIn = 1,  // open Apple's sign-in window; NotSupported until the daemon can
+    SignIn = 1,  // open Apple's sign-in window; NotSupported without CEF
     SignOut = 2, // forget the saved Music-User-Token: previews only from then on
 };
 

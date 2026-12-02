@@ -99,7 +99,8 @@ TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_p
     using am::common::AuthState;
     CHECK(command_failure_text(
               {.id = 4, .command = Command::SignIn, .outcome = CommandOutcome::NotSupported}) ==
-          "Couldn't sign in: the daemon can't open Apple's sign-in page yet.");
+          "Couldn't sign in: this daemon was built without CEF, so it can't open Apple's "
+          "sign-in.");
     CHECK(command_failure_text(
               {.id = 5, .command = Command::SignOut, .outcome = CommandOutcome::Failed}) ==
           "Couldn't sign out: the daemon is still reading the keyring, or there's no keyring.");
