@@ -15,7 +15,8 @@ namespace {
 
 // Either page.
 bool allowed_anywhere(std::string_view url) {
-    return is_allowed_url(url, PageSites::Player) || is_allowed_url(url, PageSites::Film);
+    return is_allowed_url(url, PageSites::Player) || is_allowed_url(url, PageSites::Film) ||
+           is_allowed_url(url, PageSites::SignIn);
 }
 
 } // namespace
@@ -100,7 +101,24 @@ TEST_CASE("the test films may load our pages and the films' hosts, not Apple's",
     }
 }
 
-TEST_CASE("neither page may load anything else", "[page]") {
+TEST_CASE("the sign-in window may load Apple's sign-in sites, not the films'", "[page]") {
+    for (const char* url : {
+             "https://authorize.music.apple.com/woa",
+             "https://idmsa.apple.com/appleauth/auth/signin",
+             "https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js",
+             "https://is1-ssl.mzstatic.com/image/thumb/x/600x600bb.jpg",
+         }) {
+        INFO(url);
+        CHECK(is_allowed_url(url, PageSites::SignIn));
+    }
+    CHECK_FALSE(is_allowed_url("https://storage.googleapis.com/x", PageSites::SignIn));
+    CHECK_FALSE(is_allowed_url("https://cdn.jsdelivr.net/x", PageSites::SignIn));
+    CHECK_FALSE(is_allowed_url("https://evilcdn-apple.com/", PageSites::SignIn));
+    // The sign-in's script host isn't the player page's: it doesn't need it.
+    CHECK_FALSE(is_allowed_url("https://appleid.cdn-apple.com/x", PageSites::Player));
+}
+
+TEST_CASE("no page may load anything else", "[page]") {
     for (const char* url : {
              "",
              "https://example.com/",

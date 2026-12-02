@@ -15,6 +15,10 @@
 //   });
 //   user_token.sign_out();               // AuthEscalationReq / SignOut
 //
+//   user_token.begin_sign_in();          // AuthEscalationReq / SignIn: SigningIn
+//   user_token.save_sign_in(std::move(token)); // the page signed in: into the vault
+//   user_token.end_sign_in(AuthProblem::SignInCancelled); // or it didn't
+//
 // Vault calls can block (a locked keyring asks the user first; see
 // credential_vault.hpp), so, like the developer token (token_reader.hpp),
 // they run on a thread of their own and the reactor is woken when one is done.
@@ -28,9 +32,12 @@
 // SignedIn with VaultRefused, so amctl and the window can say it failed. The
 // problem stays until the next vault call starts.
 //
-// Signing in isn't here yet: it needs Apple's sign-in page in a CEF window
-// and the real player page (#4) to take the token. Until then the token is
-// read and kept, ready for the page, and wiped when the daemon quits.
+// Signing in happens in the player page (cef_host.hpp): MusicKit opens
+// Apple's sign-in window and hands the page the token. This only keeps track
+// of where it stands: begin_sign_in() when a client asks, then either
+// save_sign_in() with the token, which goes into the vault on the thread and
+// is SignedIn once it's there, or end_sign_in() with why it didn't work. The
+// token is kept for the page (token()) and wiped when the daemon quits.
 
 #include "common/ipc_messages.hpp"
 #include "credential_vault.hpp"
@@ -105,17 +112,33 @@ remove_saved_user_token(const std::string& service) {
     return {};
 }
 
+// Saves `token` under `service`, replacing what was there.
+[[nodiscard]] inline std::expected<void, std::string> save_user_token(const std::string& service,
+                                                                      const std::string& token) {
+    auto vault = pal::CredentialVault::open(service);
+    if (!vault) {
+        return std::unexpected("there's no keyring (" + vault.error().message() + ")");
+    }
+    if (auto stored = vault->store(pal::kMusicUserTokenSecret, token); !stored) {
+        return std::unexpected(stored.error().message());
+    }
+    return {};
+}
+
 class UserToken {
   public:
     // What runs on the thread. keyring() is the real one; the tests pass their own.
     struct Vault {
         std::function<SavedUserToken()> read;
         std::function<std::expected<void, std::string>()> remove;
+        std::function<std::expected<void, std::string>(const std::string&)> save;
     };
 
     [[nodiscard]] static Vault keyring(const std::string& service) {
         return {.read = [service] { return read_saved_user_token(service); },
-                .remove = [service] { return remove_saved_user_token(service); }};
+                .remove = [service] { return remove_saved_user_token(service); },
+                .save = [service](
+                            const std::string& token) { return save_user_token(service, token); }};
     }
 
     UserToken(pal::Reactor& reactor, Vault vault)
@@ -133,6 +156,7 @@ class UserToken {
         shared_->reactor = nullptr;
         if (shared_->finished) {
             net::wipe_secret(shared_->finished->read.token);
+            net::wipe_secret(shared_->finished->token);
         }
         shared_->finished.reset();
         net::wipe_secret(token_);
@@ -164,9 +188,24 @@ class UserToken {
     // then the state, which stays SignedOut). Failed while the vault is still
     // being read (Checking), or when there's no vault to sign out of
     // (Unavailable).
+    //
+    // During a sign-in (SigningIn) it's SignedOut at once, and the daemon
+    // closes the sign-in window; take_finished() is true next time, so every
+    // client hears. If the page had already signed in and the token is on its
+    // way into the vault, it's taken out again as soon as it's there.
     [[nodiscard]] common::CommandStatus sign_out() {
         if (job_ == Job::Remove) {
             return common::CommandStatus::Ok; // already going
+        }
+        if (job_ == Job::Save) {
+            sign_out_after_save_ = true;
+            return common::CommandStatus::Ok;
+        }
+        if (state_ == common::AuthState::SigningIn) {
+            state_ = common::AuthState::SignedOut;
+            problem_ = common::AuthProblem::None;
+            changed_ = true;
+            return common::CommandStatus::Ok;
         }
         if (job_ == Job::Read || state_ == common::AuthState::Checking ||
             state_ == common::AuthState::Unavailable) {
@@ -179,9 +218,56 @@ class UserToken {
         return common::CommandStatus::Ok;
     }
 
+    // AuthEscalationReq / SignIn, from SignedOut only: the state is SigningIn
+    // from here, and take_finished() is true next time so every client hears.
+    // The daemon opens the sign-in window. False, with nothing changed, in
+    // any other state; the spec's table says what the daemon answers then.
+    [[nodiscard]] bool begin_sign_in() {
+        if (job_ != Job::None || state_ != common::AuthState::SignedOut) {
+            return false;
+        }
+        state_ = common::AuthState::SigningIn;
+        problem_ = common::AuthProblem::None; // a new attempt
+        changed_ = true;
+        return true;
+    }
+
+    // The page signed in and handed over this Music-User-Token. It goes into
+    // the vault on the thread; still SigningIn until it's there, then
+    // SignedIn, or SignedOut with VaultRefused if the vault wouldn't keep it.
+    // Ignored (and the token wiped) unless a sign-in is open: one the client
+    // signed out of, or a page that says so unasked, doesn't count. `token` is
+    // moved from and left empty either way. True if it's being saved.
+    bool save_sign_in(std::string&& token) {
+        if (job_ != Job::None || state_ != common::AuthState::SigningIn || token.empty()) {
+            net::wipe_secret(token);
+            return false;
+        }
+        run(Job::Save, std::move(token));
+        net::wipe_secret(token);
+        return true;
+    }
+
+    // The sign-in ended without a token: `why` is SignInCancelled (the window
+    // was closed) or SignInFailed. SignedOut, with that problem. Ignored
+    // unless a sign-in is open and nothing is being saved yet.
+    void end_sign_in(common::AuthProblem why) {
+        if (job_ != Job::None || state_ != common::AuthState::SigningIn) {
+            return;
+        }
+        state_ = common::AuthState::SignedOut;
+        problem_ = why;
+        changed_ = true;
+        std::fprintf(stderr, "%s\n",
+                     why == common::AuthProblem::SignInCancelled
+                         ? "the Apple ID sign-in was closed before it finished"
+                         : "the Apple ID sign-in didn't work");
+    }
+
     // Call on the reactor's thread when it wakes. True when a vault call has
     // finished, whether or not state() changed: every client is told then,
-    // so the one that asked for a sign-out always hears back.
+    // so the one that asked for a sign-out always hears back. True as well
+    // when a sign-in has started or ended without a vault call.
     [[nodiscard]] bool take_finished() {
         std::optional<Finished> done;
         {
@@ -189,9 +275,14 @@ class UserToken {
             done = std::exchange(shared_->finished, std::nullopt);
         }
         if (!done) {
-            return false;
+            return std::exchange(changed_, false);
         }
+        changed_ = false; // whatever it was, this event says it too
         job_ = Job::None;
+        if (done->job == Job::Save) {
+            finish_save(*done);
+            return true;
+        }
         if (done->job == Job::Read) {
             state_ = done->read.state;
             problem_ =
@@ -210,7 +301,7 @@ class UserToken {
             }
             return true;
         }
-        if (done->removed) {
+        if (done->written) {
             net::wipe_secret(token_);
             state_ = common::AuthState::SignedOut;
             problem_ = common::AuthProblem::None;
@@ -218,12 +309,15 @@ class UserToken {
         } else {
             // Still saved, so still signed in, here and at the next start.
             problem_ = common::AuthProblem::VaultRefused;
-            std::fprintf(stderr, "couldn't sign out: %s\n", done->removed.error().c_str());
+            std::fprintf(stderr, "couldn't sign out: %s\n", done->written.error().c_str());
         }
         return true;
     }
 
     [[nodiscard]] common::AuthState state() const { return state_; }
+
+    // The Music-User-Token, for the player page: empty unless SignedIn.
+    [[nodiscard]] const std::string& token() const { return token_; }
 
     // Why the last vault call didn't do what was asked, or None.
     [[nodiscard]] common::AuthProblem problem() const { return problem_; }
@@ -234,13 +328,34 @@ class UserToken {
     }
 
   private:
-    enum class Job : std::uint8_t { None, Read, Remove };
+    enum class Job : std::uint8_t { None, Read, Remove, Save };
 
     struct Finished {
         Job job = Job::None;
         SavedUserToken read;                      // Job::Read
-        std::expected<void, std::string> removed; // Job::Remove
+        std::expected<void, std::string> written; // how Job::Remove or Job::Save went
+        std::string token;                        // Job::Save: the token, handed back
     };
+
+    void finish_save(Finished& done) {
+        if (!done.written) {
+            net::wipe_secret(done.token);
+            state_ = common::AuthState::SignedOut;
+            problem_ = common::AuthProblem::VaultRefused;
+            sign_out_after_save_ = false; // nothing was saved to take out
+            std::fprintf(stderr, "couldn't save the Apple ID sign-in in the keyring: %s\n",
+                         done.written.error().c_str());
+            return;
+        }
+        net::wipe_secret(token_);
+        token_ = std::move(done.token);
+        state_ = common::AuthState::SignedIn;
+        problem_ = common::AuthProblem::None;
+        std::fprintf(stderr, "signed in with an Apple ID: songs play in full\n");
+        if (std::exchange(sign_out_after_save_, false)) {
+            run(Job::Remove); // a sign-out came while it was being saved
+        }
+    }
 
     // What this and its thread share. The thread holds it too, so it
     // outlives this if it has to.
@@ -250,25 +365,29 @@ class UserToken {
         std::optional<Finished> finished;
     };
 
-    void run(Job job) {
+    void run(Job job, std::string token = {}) {
         job_ = job;
         problem_ = common::AuthProblem::None; // a new attempt
         running_.fetch_add(1, std::memory_order_relaxed);
-        std::thread([shared_in = shared_, vault_in = vault_, job]() mutable {
+        std::thread([shared_in = shared_, vault_in = vault_, job,
+                     token_in = std::move(token)]() mutable {
             // As in TokenReader: everything the thread holds, the token
             // included, is gone before the count says the call is over.
             {
                 const std::shared_ptr<Shared> shared = std::move(shared_in);
                 const Vault vault = std::move(vault_in);
-                Finished done{.job = job, .read = {}, .removed = {}};
+                Finished done{.job = job, .read = {}, .written = {}, .token = std::move(token_in)};
                 if (job == Job::Read) {
                     done.read = vault.read();
+                } else if (job == Job::Save) {
+                    done.written = vault.save(done.token);
                 } else {
-                    done.removed = vault.remove();
+                    done.written = vault.remove();
                 }
                 std::lock_guard lock(shared->mutex);
                 if (shared->reactor == nullptr) {
                     net::wipe_secret(done.read.token);
+                    net::wipe_secret(done.token);
                 } else {
                     shared->finished = std::move(done); // one job at a time: nothing to overwrite
                     shared->reactor->wake();
@@ -285,7 +404,9 @@ class UserToken {
     Job job_ = Job::None; // the vault call under way
     common::AuthState state_ = common::AuthState::Checking;
     common::AuthProblem problem_ = common::AuthProblem::None;
-    std::string token_; // for the player page, once it can take it (#127)
+    std::string token_;                // for the player page, while SignedIn
+    bool changed_ = false;             // a sign-in started or ended: tell every client
+    bool sign_out_after_save_ = false; // a sign-out came while the token was being saved
 
     static inline std::atomic<int> running_{0}; // threads at the vault
 };

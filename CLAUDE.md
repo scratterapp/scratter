@@ -69,8 +69,9 @@ At startup the daemon reads the Apple ID sign-in (the Music-User-Token, #127) fr
 keyring (`src/daemon/user_token.hpp`) and tells clients where it stands (AuthStatusEvent);
 `amctl auth` and the window's sign-in chip show it and can sign out; a sign-out the
 keyring refuses comes back as a problem (`AuthProblem`), and `amctl auth sign-out`
-exits 1. Signing in itself
-waits on Apple's sign-in page and the real player page (#4).
+exits 1. With CEF, `amctl auth sign-in` (or the chip) has the player page open Apple's
+sign-in in a window, the one the daemon ever shows, and saves the token it hands back
+in the keyring; the player page gets it on every load after that (#127).
 On Linux the daemon also shows up in the desktop's media widget over MPRIS, so the
 media keys and `playerctl play-pause` pause it too, and clicking the player there
 brings the window forward or starts it (#41). `cmake --install` puts in a launcher
@@ -97,8 +98,8 @@ Apple Music (#4) plays Apple's 30-second previews. `amctl load song ID` makes
 the daemon read the developer token from the keyring, take the browser to the player page
 (`src/daemon/cef_host/player_page.hpp`) and act on the `am:` lines it prints back
 (`page_events.hpp`), with the browser kept to Apple's sites (`page_policy.hpp`); see
-`docs/CEF.md`. The page plays songs through MusicKit JS v3; full songs wait on the Apple ID
-sign-in (#127). Still stubs: most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
+`docs/CEF.md`. The page plays songs through MusicKit JS v3, in full once someone has
+signed in with an Apple ID (#127). Still stubs: most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
 `SDL_Renderer`, so no platform code; issue #35), and its connection to the daemon is
 real: `am_client_core` (`src/client/daemon_link.hpp`, `ui_state.hpp`) connects on its own
 thread, sends commands, follows the state, reconnects, and reads the telemetry page. The
