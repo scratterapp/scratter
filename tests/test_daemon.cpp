@@ -983,6 +983,45 @@ TEST_CASE("Previous on a stopped item keeps it stopped", "[daemon][queue]") {
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
+// A stopped item's position counts as 0, so Previous goes to the item before
+// rather than starting this one again. The audio path only rewinds the
+// position once its fade-out is done, and with --no-audio never, so the
+// position it reports after a stop is still where the item was.
+TEST_CASE("Previous on a stopped item further in goes back one", "[daemon][queue]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-previous-stopped-in";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    REQUIRE(client.wait_for(Opcode::TrackChangedEvent).has_value());
+
+    const QueueItem tone{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}};
+    const std::vector two(2, tone);
+    auto seq = client.send_queue(Opcode::QueueReplaceReq, 1, two);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto track = client.wait_for(Opcode::TrackChangedEvent);
+    REQUIRE(track.has_value());
+    REQUIRE(decode_body<TrackChangedBody>(*track)->queue_index == 1);
+
+    seq = client.send(Opcode::SeekReq, SeekBody{.position_micros = 30'000'000});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    seq = client.send(Opcode::StopReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+
+    seq = client.send(Opcode::PreviousTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    track = client.wait_for(Opcode::TrackChangedEvent);
+    REQUIRE(track.has_value());
+    CHECK(decode_body<TrackChangedBody>(*track)->queue_index == 0);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-amctl";
