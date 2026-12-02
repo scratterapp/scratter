@@ -7,7 +7,7 @@
 //
 // docs/CEF.md, "The Apple Music player page", is the contract with the
 // daemon: the functions below (amConfigure, amLoad, amPlay, amPause, amStop,
-// amSeek, amSetUserToken, amSignIn) and the "am:" lines the page prints back
+// amSeek, amSetUserToken, amSignIn, amCancelSignIn) and the "am:" lines the page prints back
 // (am:ready, am:track, am:state, am:ended, am:error, am:sign-in). Any other
 // line the page prints is only logged. The page never prints the developer
 // token, and prints the Music-User-Token only in am:sign-in ok, which the
@@ -380,6 +380,13 @@ window.amSignIn = () => {
   } else {
     signInWanted = true; // amConfigure is still running, and signs in when it's done
   }
+};
+
+// amCancelSignIn() forgets an amSignIn that was waiting for amConfigure. A
+// sign-in window already open is closed by the daemon, and MusicKit then
+// answers am:sign-in cancelled, which the daemon drops.
+window.amCancelSignIn = () => {
+  signInWanted = false;
 };
 
 // amSeek(83.5) jumps to 1:23.5 from the start of the song.

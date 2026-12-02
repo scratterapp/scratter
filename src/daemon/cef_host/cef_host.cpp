@@ -268,6 +268,10 @@ class PageClient final : public CefClient,
             sites_.store(sites_for(url_));
         }
         first_url_ = url_;
+        if (sign_in_active_ && url_ != kPlayerUrl) {
+            cancel_sign_in(); // asked for before the context was up, on the wrong page
+            sign_in_ended("the player page isn't open");
+        }
         CefWindowInfo window;
         window.SetAsWindowless(kNullWindowHandle); // no window at all
         CefBrowserSettings settings;
@@ -354,12 +358,14 @@ class PageClient final : public CefClient,
 
     // Runs amSignIn() in the player page, once it has loaded, and lets the
     // page open one sign-in window for it. The daemon has gone to the player
-    // page first (show_player()).
+    // page first (show_player()). An empty url_ means CEF's context isn't up
+    // yet, and open() will start on the page the daemon picked.
     void sign_in() {
-        if (url_ != kPlayerUrl) {
+        if (!url_.empty() && url_ != kPlayerUrl) {
             sign_in_ended("the player page isn't open");
             return;
         }
+        sign_in_active_ = true;
         sign_in_wanted_ = true;
         if (browser_ && loaded_) {
             run_sign_in();
@@ -367,13 +373,18 @@ class PageClient final : public CefClient,
         // Otherwise OnLoadEnd runs it.
     }
 
-    // Closes the sign-in window, or stops one from opening. The daemon has
-    // already moved on, so nothing is reported.
+    // Closes the sign-in window, or stops one from opening (opened() closes
+    // one that was on its way). The daemon has already moved on, so nothing
+    // is reported, and an am:sign-in the page sends after this is dropped.
     void cancel_sign_in() {
+        sign_in_active_ = false;
         sign_in_wanted_ = false;
         popup_allowed_ = false;
         if (sign_in_browser_) {
             sign_in_browser_->GetHost()->CloseBrowser(true);
+        }
+        if (browser_ && loaded_ && url_ == kPlayerUrl && !close_requested_) {
+            browser_->GetMainFrame()->ExecuteJavaScript("amCancelSignIn()", "", 0);
         }
     }
 
@@ -492,6 +503,10 @@ class PageClient final : public CefClient,
             net::wipe_secret(line);
             if (!event || event->kind != PageEventKind::SignIn) {
                 std::fprintf(stderr, "the page sent a bad am:sign-in line (not shown)\n");
+                return true;
+            }
+            if (!sign_in_active_) { // cancelled, or the daemon is quitting
+                net::wipe_secret(event->user_token);
                 return true;
             }
             sign_in_ended(std::move(*event));
@@ -710,7 +725,7 @@ class PageClient final : public CefClient,
         }
         // MusicKit's sign-in went with the page, and can't hand the token
         // back to the page that comes after it.
-        if (sign_in_wanted_ || popup_allowed_ || sign_in_browser_ || sign_in_creating_) {
+        if (sign_in_active_) {
             cancel_sign_in();
             sign_in_ended("the player page's renderer ended");
         }
@@ -776,8 +791,7 @@ class PageClient final : public CefClient,
     // so Chromium can keep the same renderer (the switch Windows had trouble
     // with was to a new one; see load_film()).
     void go_to(const std::string& url) {
-        if (url != kPlayerUrl &&
-            (sign_in_wanted_ || popup_allowed_ || sign_in_browser_ || sign_in_creating_)) {
+        if (url != kPlayerUrl && sign_in_active_) {
             cancel_sign_in(); // the page that asked for it is going
             sign_in_ended("the player page closed");
         }
@@ -812,8 +826,8 @@ class PageClient final : public CefClient,
     void opened(const CefRefPtr<CefBrowser>& popup) {
         sign_in_creating_ = false;
         sign_in_browser_ = popup;
-        if (close_requested_) {
-            popup->GetHost()->CloseBrowser(true); // the daemon quit while it opened
+        if (close_requested_ || !sign_in_active_) {
+            popup->GetHost()->CloseBrowser(true); // quit or cancelled while it opened
         }
     }
 
@@ -829,6 +843,7 @@ class PageClient final : public CefClient,
 
     // UI thread. Hands an am:sign-in to the daemon, logged without its token.
     void sign_in_ended(PageEvent event) {
+        sign_in_active_ = false;
         popup_allowed_ = false;
         const char* how = event.sign_in == PageSignIn::SignedIn    ? "ok (token not shown)"
                           : event.sign_in == PageSignIn::Cancelled ? "cancelled"
@@ -896,6 +911,9 @@ class PageClient final : public CefClient,
     int deaths_in_a_row_ = 0; // renderer deaths, each soon after the page loaded
     // The sign-in (#127): amSignIn() waiting for the page to load, the one
     // window it may open, and that window once CEF is creating or has it.
+    // From sign_in() until the sign-in ends or is cancelled, whatever the
+    // window is doing: what decides whether an ending must still be reported.
+    bool sign_in_active_ = false;
     bool sign_in_wanted_ = false;
     bool popup_allowed_ = false;
     bool sign_in_creating_ = false;
