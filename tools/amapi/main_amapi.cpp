@@ -117,6 +117,7 @@ std::optional<std::string> read_all(std::istream& in, std::string_view path) {
     in.read(text.data(), static_cast<std::streamsize>(text.size()));
     const auto got = static_cast<std::size_t>(in.gcount());
     if (got > kMaxTokenFileBytes) {
+        am::net::wipe_secret(text);
         std::fprintf(stderr, "amapi: %.*s is too big to be a developer token\n",
                      static_cast<int>(path.size()), path.data());
         return std::nullopt;
@@ -185,36 +186,44 @@ std::optional<DeveloperToken> load_token(CredentialVault& vault) {
     return std::move(*token);
 }
 
-int token_import(std::string_view path) {
-    const auto text = read_file(path);
-    if (!text) {
-        return kExitFailed;
-    }
-    const auto token = am::net::read_developer_token(*text);
-    if (!token) {
-        const auto why = am::net::to_string(token.error());
-        std::fprintf(stderr, "amapi: %.*s\n", static_cast<int>(why.size()), why.data());
-        if (token.error() == am::net::TokenError::PrivateKey) {
-            std::fprintf(stderr, "Sign a developer token with the key first, and import that. "
-                                 "The key itself stays out of the keyring.\n");
-        }
-        return kExitFailed;
-    }
-    if (am::net::freshness(token->expires_at, now()) == Freshness::Expired) {
-        print_expiry(*token, "");
+// Saves a checked token, unless it has already expired.
+int save_token(const DeveloperToken& token) {
+    if (am::net::freshness(token.expires_at, now()) == Freshness::Expired) {
+        print_expiry(token, "");
         return kExitFailed;
     }
     auto vault = open_vault();
     if (!vault) {
         return kExitFailed;
     }
-    if (const auto stored = vault->store(am::pal::kDeveloperTokenSecret, token->text); !stored) {
+    if (const auto stored = vault->store(am::pal::kDeveloperTokenSecret, token.text); !stored) {
         std::fprintf(stderr, "amapi: can't save to the keyring: %s\n",
                      stored.error().message().c_str());
         return kExitFailed;
     }
-    print_expiry(*token, "Saved the developer token in the keyring.");
+    print_expiry(token, "Saved the developer token in the keyring.");
     return kExitOk;
+}
+
+int token_import(std::string_view path) {
+    auto text = read_file(path);
+    if (!text) {
+        return kExitFailed;
+    }
+    auto token = am::net::read_developer_token(*text);
+    am::net::wipe_secret(*text); // the token, or a private key by mistake
+    if (token) {
+        const int exit_code = save_token(*token);
+        am::net::wipe_secret(token->text);
+        return exit_code;
+    }
+    const auto why = am::net::to_string(token.error());
+    std::fprintf(stderr, "amapi: %.*s\n", static_cast<int>(why.size()), why.data());
+    if (token.error() == am::net::TokenError::PrivateKey) {
+        std::fprintf(stderr, "Sign a developer token with the key first, and import that. "
+                             "The key itself stays out of the keyring.\n");
+    }
+    return kExitFailed;
 }
 
 int token_status() {
@@ -222,10 +231,11 @@ int token_status() {
     if (!vault) {
         return kExitFailed;
     }
-    const auto token = load_token(*vault);
+    auto token = load_token(*vault);
     if (!token) {
         return kExitFailed;
     }
+    am::net::wipe_secret(token->text); // only its dates are wanted here
     print_expiry(*token, "A developer token is saved.");
     return am::net::freshness(token->expires_at, now()) == Freshness::Expired ? kExitFailed
                                                                               : kExitOk;
