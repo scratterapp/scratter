@@ -148,6 +148,31 @@ TEST_CASE("a 200 comes back with its body, padded, and the headers asked for", "
     CHECK(request.find("\r\nMusic-User-Token: user-token\r\n") != std::string::npos);
 }
 
+TEST_CASE("each request sends its own token, after the last one's were wiped", "[http]") {
+    // Token-sized values, far past any short-string buffer, one request after
+    // another on the same reused handle: wiping one request's headers must
+    // never touch what the next one sends.
+    TestServer server;
+    REQUIRE(server.ok());
+    Recorder seen;
+    auto http = HttpClient::create(seen.callback());
+    REQUIRE(http.has_value());
+
+    for (std::size_t i = 0; i < 3; ++i) {
+        const std::string token(300, static_cast<char>('a' + i));
+        const std::string user_token(200, static_cast<char>('x' + i));
+        (void)(*http)->get(
+            {.url = server.url("/token"),
+             .headers = {{"Authorization", "Bearer " + token}, {"Music-User-Token", user_token}}});
+        const auto done = seen.wait_for(i + 1);
+        REQUIRE(done.has_value());
+        CHECK(done->back().error == HttpError::None);
+        const std::string request = server.last_request();
+        CHECK(request.find("\r\nAuthorization: Bearer " + token + "\r\n") != std::string::npos);
+        CHECK(request.find("\r\nMusic-User-Token: " + user_token + "\r\n") != std::string::npos);
+    }
+}
+
 TEST_CASE("a 404 is an answer, not an error", "[http]") {
     TestServer server;
     REQUIRE(server.ok());

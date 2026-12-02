@@ -35,6 +35,10 @@
 //     downloading and ends with HttpError::TooLarge.
 //   - No redirects, and nothing logged: request headers carry the bearer
 //     token and the Music-User-Token, so none of them are ever printed.
+//   - The request's header values, and curl's copy of each header line, are
+//     wiped (wipe_secret) before their memory is freed, however the request
+//     ends. Move the request into get(): a copy left with the caller is the
+//     caller's to wipe.
 //
 // HTTP/2 is asked for and used where curl was built with it (the Linux system
 // libcurl). The Windows build has no nghttp2 yet, so there it's HTTP/1.1 with

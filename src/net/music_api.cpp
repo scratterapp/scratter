@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <array>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace am::net {
 
@@ -41,9 +44,19 @@ HttpRequest catalog_search_request(std::string_view developer_token, std::string
     url += std::to_string(clamped);
     url += "&term=";
     url += query_escape(term);
+    // The token goes straight into the one string that carries it, and that
+    // string is moved, not copied, into the request, so HttpClient's wipe
+    // (http_client.cpp) reaches the only copy. A brace list of headers would
+    // copy it out of an initializer_list nobody wipes.
+    std::string authorization;
+    authorization.reserve(7 + developer_token.size());
+    authorization += "Bearer ";
+    authorization += developer_token;
+    std::vector<HttpHeader> headers;
+    headers.push_back({.name = "Authorization", .value = std::move(authorization)});
     return HttpRequest{
         .url = std::move(url),
-        .headers = {{"Authorization", "Bearer " + std::string(developer_token)}},
+        .headers = std::move(headers),
     };
 }
 
