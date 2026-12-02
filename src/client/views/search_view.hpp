@@ -41,7 +41,8 @@ class SearchView {
     // view calls it when Search is opened.
     void focus_box() { focus_box_ = true; }
 
-    // The catalog id of the song clicked last, for the tests.
+    // The catalog id of the song clicked last, for the tests. Empty again
+    // when a newer command's answer came before the song's was seen.
     [[nodiscard]] std::optional<std::uint64_t> asked_for() const { return asked_song_; }
 
   private:
