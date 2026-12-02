@@ -75,11 +75,18 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     }
 
     // The daemon's answer to the song clicked last. Only the newest command's
-    // answer is in the state, so it's kept here once seen.
-    if (asked_song_) {
-        if (!asked_outcome_ && state.last_result && state.last_result->id == asked_request_) {
+    // answer is in the state, so it's kept here once seen. Request ids only go
+    // up and the daemon answers in order, so a newer answer means the song's
+    // went by unseen (another command finished before this pane drew again):
+    // then there's no answer to wait for, and the line goes.
+    if (asked_song_ && !asked_outcome_ && state.last_result) {
+        if (state.last_result->id == asked_request_) {
             asked_outcome_ = state.last_result->outcome;
+        } else if (state.last_result->id > asked_request_) {
+            asked_song_.reset();
         }
+    }
+    if (asked_song_) {
         ImGui::Dummy({0.0f, em * 0.2f});
         const std::string line = "\xE2\x80\x9C" + asked_title_ +
                                  "\xE2\x80\x9D: " + std::string{song_answer_line(asked_outcome_)};
