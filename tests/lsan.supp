@@ -1,9 +1,13 @@
 # LeakSanitizer suppressions, used by the linux-asan test preset.
 #
-# libsecret 0.21.4 (Ubuntu 24.04) leaks a few 8-byte blocks of its own when
-# secret_password_clear_sync() gets an error back from the keyring, or when
-# secret_password_store_sync() finishes after a dismissed prompt.
-# test_secret_vault.cpp makes both happen on purpose. These lines match leaks
-# allocated inside those two calls only; leaks in our code are still reported.
+# libsecret 0.21.4 (Ubuntu 24.04) and 0.21.8 (Arch) leak a few 8-byte blocks of
+# their own when secret_password_clear_sync() gets an error back from the
+# keyring, or when secret_password_store_sync() finishes after a dismissed
+# prompt. GIO allocates them while libsecret runs its private main loop inside
+# those calls. test_secret_vault.cpp makes both happen on purpose. These lines
+# match leaks allocated inside those two calls only; leaks in our code are
+# still reported. They only match when the allocation stack reaches libsecret,
+# which a GLib built without frame pointers hides from ASan's fast unwinder,
+# so tests/CMakeLists.txt turns that off for test_secret_vault (#169).
 leak:secret_password_clearv_sync
 leak:secret_password_storev_sync
