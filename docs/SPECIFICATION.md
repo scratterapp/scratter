@@ -688,6 +688,7 @@ scratter/
     ├── test_daemon.cpp                # Linux-only: starts the daemon binary, drives it directly and with amctl
     ├── test_daemon_link.cpp           # Linux-only: am-ui's DaemonLink against the real daemon (kill, restart) and a broken one
     ├── daemon_process.hpp             # Starting a daemon child with a private $XDG_RUNTIME_DIR, for both daemon tests
+    ├── with_runtime_dir.py            # Runs soak_smoke and relaunch_smoke with a private, short $XDG_RUNTIME_DIR in the temp folder
     ├── test_amctl_args.cpp            # amctl's argument parsing
     ├── test_frame_pacer.cpp           # am-ui's render loop rules: when to draw, how long to sleep
     ├── test_now_playing_text.cpp      # The now-playing view's clock, volume steps and error lines
