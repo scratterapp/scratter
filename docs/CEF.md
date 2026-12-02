@@ -303,6 +303,8 @@ reaches clients as a `TrackChangedEvent` or a `PlaybackStateEvent`.
 | `amLoad(catalogId)` | Loads the song and starts it in the play state last asked for. `catalogId` is a string (`"1440833098"`): ids can be bigger than a JavaScript number holds exactly. On a page whose `amConfigure()` failed, it answers with that same `am:error` again. |
 | `amPlay()`, `amPause()`, `amStop()` | As for the film page. |
 | `amSeek(seconds)` | Jumps to `seconds` from the start of the song. |
+| `amSetUserToken(token)` | Signs MusicKit in with the saved Music-User-Token, so songs play in full, or out with `""`, so they play as previews. Called after `amConfigure()` on every load, and again when the keyring's sign-in changes. The keyring decides, never MusicKit's own copy in the browser profile. |
+| `amSignIn()` | Opens Apple's sign-in through MusicKit's `authorize()`, in a window of its own (the one popup the host allows, kept to Apple's sign-in sites), and answers with one `am:sign-in`. Waits for `amConfigure()` if it's still running. |
 
 Volume isn't here: the daemon sets it in its own audio path, after the page.
 
@@ -322,10 +324,11 @@ after `am:` saying which. Any other line is only logged, as today.
 | `am:track {"id":"…","title":"…","artist":"…","album":"…","artwork_url":"…","duration_ms":N,"preview":B}` | A song has loaded. `id` is the catalog id passed to `amLoad`, even if Apple plays it under another. `artwork_url` has its `{w}` and `{h}` filled in. `preview` is `true` when only Apple's 30-second preview plays, because no one has signed in with an Apple ID yet. A preview's length can arrive late, often only once it plays, so its `am:track` can come twice: first with the whole song's `duration_ms`, then with the preview's. The daemon turns each into the `TrackChangedEvent`. |
 | `am:state playing`, `paused`, `stopped`, `buffering` | MusicKit's play state changed. |
 | `am:ended` | The song played to its end. |
+| `am:sign-in ok TOKEN`, `cancelled`, `failed text` | How `amSignIn()` ended: the Music-User-Token, the window closed or the user declined, or anything else (with MusicKit's message). The host never logs this line, and the daemon saves the token in the keyring and wipes its copies. The host also sends a `failed` itself when the player page goes away during a sign-in. |
 | `am:error KIND text` | Something failed. `KIND` is one word: `token` (Apple refused the developer token, or it ran out), `not-found` (no such song), `not-playable` (the song exists but can't play here, for example in this country), `network`, `license` (the Widevine license request failed, which is the VMP question in spec 3.1.1), or `other`. `text` is MusicKit's own message, for the log. |
 
 The JSON after `am:track` is a single line. The page never prints the
-developer token, or a Music-User-Token, in any line.
+developer token in any line, and the Music-User-Token only in `am:sign-in ok`.
 
 The daemon reads these lines with `parse_page_event()`
 (`src/daemon/cef_host/page_events.hpp`). It refuses a line that isn't exactly
