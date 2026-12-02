@@ -789,6 +789,15 @@ std::expected<CefHost, std::string> CefHost::start(const CefHostOptions& options
         return std::unexpected("CEF's helper program is missing: " + helper.string());
     }
 
+    // Chromium aborts the whole daemon when its sandbox can't start (#144),
+    // so check first and refuse instead. Nothing has called CefInitialize()
+    // yet, nor touched the profile, so the next load can try again once it's fixed.
+    if (options.sandbox) {
+        if (auto sandbox = pal::check_browser_sandbox(*exe_dir); !sandbox) {
+            return std::unexpected(sandbox.error());
+        }
+    }
+
     auto profile = pal::browser_profile_dir();
     if (!profile) {
         return std::unexpected("couldn't create the browser profile folder: " +
@@ -811,15 +820,6 @@ std::expected<CefHost, std::string> CefHost::start(const CefHostOptions& options
         return std::unexpected(pointed.error());
     }
     std::fprintf(stderr, "using the Widevine CDM in %s\n", cdm.string().c_str());
-
-    // Chromium aborts the whole daemon when its sandbox can't start (#144),
-    // so check first and refuse instead. Nothing has called CefInitialize()
-    // yet, so the next load can try again once it's fixed.
-    if (options.sandbox) {
-        if (auto sandbox = pal::check_browser_sandbox(*exe_dir); !sandbox) {
-            return std::unexpected(sandbox.error());
-        }
-    }
 
     CefSettings settings;
     // CEF runs its UI thread itself, so the daemon's reactor keeps the main

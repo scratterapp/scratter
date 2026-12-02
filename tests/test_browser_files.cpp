@@ -229,7 +229,7 @@ fs::path system_setuid_program() {
     for (const char* candidate : {"/usr/bin/passwd", "/usr/bin/su", "/usr/bin/chsh", "/bin/su"}) {
         struct stat st{};
         if (::stat(candidate, &st) == 0 && st.st_uid == 0 && (st.st_mode & S_ISUID) != 0 &&
-            (st.st_mode & S_IXOTH) != 0) {
+            (st.st_mode & S_IXOTH) != 0 && ::access(candidate, X_OK) == 0) {
             return candidate;
         }
     }
@@ -299,7 +299,13 @@ TEST_CASE("the chrome-sandbox next to the program comes before CHROME_DEVEL_SAND
 }
 
 TEST_CASE("without one next to the program, CHROME_DEVEL_SANDBOX names the chrome-sandbox") {
-    // Chromium only reads it for a program its user owns, as this test is.
+    // Chromium only reads it for a program its user owns, as this test
+    // usually is: not when someone else built it.
+    struct stat self{};
+    if (::stat("/proc/self/exe", &self) != 0 || self.st_uid != ::getuid()) {
+        std::puts("AM_TEST_SKIPPED: this test program belongs to another user");
+        return;
+    }
     const TempDir dir("devel");
     {
         const ScopedEnv devel("CHROME_DEVEL_SANDBOX", "/somewhere/else/chrome-sandbox");
@@ -323,5 +329,5 @@ TEST_CASE("the sandbox check follows this machine's user namespaces") {
     const ScopedEnv no_devel("CHROME_DEVEL_SANDBOX", std::nullopt);
     CHECK(am::pal::check_browser_sandbox(dir.path()).has_value() == namespaces);
     // Asking doesn't leave a child behind.
-    CHECK(::waitpid(-1, nullptr, WNOHANG) == -1);
+    CHECK(::waitpid(-1, nullptr, WNOHANG | __WALL) == -1);
 }

@@ -11,8 +11,8 @@
 
 #include "common/app_name.hpp"
 
+#include <array>
 #include <cerrno>
-#include <csignal>
 #include <cstdlib>
 #include <string_view>
 
@@ -30,16 +30,18 @@ namespace linux_sandbox {
 
 namespace {
 
-// Writes all of `text` to `path`, for the child below: only system calls, no
-// allocation, since the child of a threaded process may only do that much.
+// Writes all of `text` to `path`, for the child below. Raw system calls only:
+// the child of a threaded process mustn't allocate or take a lock, and libc's
+// wrappers can (a lazily bound symbol takes the dynamic linker's lock, and
+// ThreadSanitizer's wrappers take its own). syscall() itself is bound by then.
 bool write_file(const char* path, std::string_view text) {
-    const int fd = ::open(path, O_WRONLY | O_CLOEXEC);
+    const long fd = ::syscall(SYS_openat, AT_FDCWD, path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) {
         return false;
     }
-    const auto written = ::write(fd, text.data(), text.size());
-    ::close(fd);
-    return written == static_cast<ssize_t>(text.size());
+    const long written = ::syscall(SYS_write, fd, text.data(), text.size());
+    ::syscall(SYS_close, fd);
+    return written == static_cast<long>(text.size());
 }
 
 // What to tell the user about either way out.
@@ -51,16 +53,20 @@ std::string ways_out() {
 } // namespace
 
 bool user_namespaces_work() {
-    // Built before the child starts, which mustn't allocate.
+    // Built before the child starts, which mustn't allocate. The kernel only
+    // lets an unprivileged process map its effective ids.
     const std::string uid_map =
-        std::to_string(::getuid()) + " " + std::to_string(::getuid()) + " 1";
+        std::to_string(::geteuid()) + " " + std::to_string(::geteuid()) + " 1";
     const std::string gid_map =
-        std::to_string(::getgid()) + " " + std::to_string(::getgid()) + " 1";
+        std::to_string(::getegid()) + " " + std::to_string(::getegid()) + " 1";
 
     // A fork() whose child starts in a new user namespace. The raw system
-    // call, as glibc's clone() wants a stack and a function.
-    const long pid =
-        ::syscall(SYS_clone, CLONE_NEWUSER | SIGCHLD, nullptr, nullptr, nullptr, nullptr);
+    // call, as glibc's clone() wants a stack and a function; every argument
+    // after the flags is null, so their order, which differs between
+    // architectures, doesn't matter. No exit signal (0, not SIGCHLD): a
+    // SIGCHLD set to SIG_IGN, or a handler that reaps, can't take the child
+    // away before the waitpid() below, which finds it with __WCLONE.
+    const long pid = ::syscall(SYS_clone, CLONE_NEWUSER, nullptr, nullptr, nullptr, nullptr);
     if (pid < 0) {
         return false;
     }
@@ -73,15 +79,15 @@ bool user_namespaces_work() {
         // Drop every capability, so the next step is the unprivileged one
         // Chromium's sandbox needs (Debian's sysctl only blocks that).
         __user_cap_header_struct header{.version = _LINUX_CAPABILITY_VERSION_3, .pid = 0};
-        __user_cap_data_struct data[_LINUX_CAPABILITY_U32S_3] = {};
-        works = works && ::syscall(SYS_capset, &header, data) == 0;
-        works = works && ::unshare(CLONE_NEWUSER) == 0;
-        ::_exit(works ? 0 : 1);
+        std::array<__user_cap_data_struct, _LINUX_CAPABILITY_U32S_3> data{};
+        works = works && ::syscall(SYS_capset, &header, data.data()) == 0;
+        works = works && ::syscall(SYS_unshare, CLONE_NEWUSER) == 0;
+        ::syscall(SYS_exit_group, works ? 0 : 1);
     }
     int status = 0;
     pid_t waited = -1;
     do {
-        waited = ::waitpid(static_cast<pid_t>(pid), &status, 0);
+        waited = ::waitpid(static_cast<pid_t>(pid), &status, static_cast<int>(__WCLONE));
     } while (waited < 0 && errno == EINTR);
     return waited == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
