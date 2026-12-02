@@ -836,12 +836,15 @@ int run_daemon(int argc, char** argv) {
                         cef->show_player();
                         page_open = Page::Player;
                     }
-                    if (!cef->has_developer_token()) {
+                    // MusicKit needs the developer token first: once it's
+                    // read, on_token() hands it over, then signs in.
+                    if (cef->has_developer_token()) {
+                        cef->sign_in();
+                    } else {
                         std::fprintf(stderr, "reading the developer token from the keyring\n");
                         sign_in_wants_token = true;
                         token_reader.start(song_id);
                     }
-                    cef->sign_in();
                     return AuthAnswer{.status = CommandStatus::Ok, .answer_now = false};
                 },
             .current =
@@ -1171,10 +1174,15 @@ int run_daemon(int argc, char** argv) {
                                  user_token.state() == am::common::AuthState::SigningIn;
         const bool wanted =
             (for_this_song || for_next_song || for_sign_in) && !cef->has_developer_token();
-        // A sign-in can't go on without it.
-        auto end_sign_in = [&] {
-            if (wanted && for_sign_in) {
-                cef->cancel_sign_in();
+        // A sign-in goes on once the page has the developer token (this one,
+        // or one a song read meanwhile), and can't without it.
+        auto go_on_with_sign_in = [&] {
+            if (!for_sign_in) {
+                return;
+            }
+            if (cef->has_developer_token()) {
+                cef->sign_in();
+            } else {
                 user_token.end_sign_in(am::common::AuthProblem::SignInFailed);
             }
         };
@@ -1184,23 +1192,25 @@ int run_daemon(int argc, char** argv) {
             if (wanted && for_this_song) {
                 stop_song();
             }
-            end_sign_in();
+            go_on_with_sign_in();
             return;
         }
         if (!wanted) {
             am::net::wipe_secret(*read.token); // nobody wants a song any more, or the page has one
+            go_on_with_sign_in();
             return;
         }
         if (!cef->set_developer_token(std::move(*read.token))) { // wipes ours either way
             if (for_this_song) {
                 stop_song(); // the host said why; amLoad() without amConfigure() can't play
             }
-            end_sign_in();
+            go_on_with_sign_in();
             return;
         }
         if (for_this_song) {
             cef->load_song(song_id);
         }
+        go_on_with_sign_in();
     };
     // A song is over, or can't play: the next item plays in the same state,
     // or after the last one the daemon stops and keeps the queue.
@@ -1283,11 +1293,14 @@ int run_daemon(int argc, char** argv) {
                 on_page_event(event);
             }
         }
-        // After the page's events, so a sign-in they ended is heard in this pass.
+        // After the page's events, so a sign-in they ended is heard in this
+        // pass. The page is synced every pass (a no-op when it's up to date):
+        // a late am:sign-in ok after a sign-out signed MusicKit in with no
+        // change in user_token, and the page has to hear SignedOut again.
         if (user_token.take_finished()) {
-            sync_user_token();
             server->broadcast_auth();
         }
+        sync_user_token();
     };
 
     std::fprintf(stderr, "%s: %s the %s at %u Hz, listening as %s. Ctrl-C quits.\n",
