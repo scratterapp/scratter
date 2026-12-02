@@ -1436,18 +1436,19 @@ TEST_CASE("a song goes to the player page, and stops when the page can't play it
     CHECK(track->duration_micros == 0);
     CHECK(track_title(*track).empty());
 
-    // The daemon reads the token and hands it and the song to the page. The
-    // page can't play it with a made-up token and answers with am:error, and
-    // the song stops by itself.
+    // The daemon reads the token and hands it and the song to the page.
+    // MusicKit won't take a made-up token, so the page answers with
+    // am:error token, and the song stops by itself.
     REQUIRE(telemetry_shows(page, PlaybackState::Stopped, 30s));
     CHECK(keyring.secret_reads() == 1);
 
-    // Play asks the page for the song again, with the token the page
-    // already has: no second read of the keyring (a second password prompt
-    // on a locked one). The page says no again, and the song stops again.
+    // am:error token made the daemon forget the token, so Play reads the
+    // keyring again (a token imported since then is picked up) and hands it
+    // to the same page, which configures MusicKit a second time. It says no
+    // again, and the song stops again.
     CHECK(run_amctl({"--name", name, "play"}) == 0);
     CHECK(telemetry_shows(page, PlaybackState::Stopped, 10s));
-    CHECK(keyring.secret_reads() == 1);
+    CHECK(keyring.secret_reads() == 2);
 
     // A volume change or a pause in between doesn't make Play forget the
     // song is gone: it still asks the page again, and doesn't sit in
@@ -1457,7 +1458,7 @@ TEST_CASE("a song goes to the player page, and stops when the page can't play it
     CHECK(page.read().playback_state == PlaybackState::Paused);
     CHECK(run_amctl({"--name", name, "play"}) == 0);
     CHECK(telemetry_shows(page, PlaybackState::Stopped, 10s));
-    CHECK(keyring.secret_reads() == 1);
+    CHECK(keyring.secret_reads() == 3);
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);

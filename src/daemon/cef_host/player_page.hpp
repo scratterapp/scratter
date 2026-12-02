@@ -66,6 +66,7 @@ const say = (line) => console.log(`am:${line}`);
 let music = null;         // the MusicKit instance, once amConfigure has worked
 let listening = null;     // the instance the page's listeners are on
 let configures = 0;       // counts amConfigure calls, so a superseded one gives up
+let unconfigured = null;  // why the last amConfigure failed: { kind, error }
 let wanted = 'play';      // the play state the daemon last asked for
 let songId = null;        // the song the daemon last asked for
 let item = null;          // MusicKit's item for songId, once it has loaded
@@ -101,10 +102,10 @@ function sayError(kind, error) {
 // the song on an am:error, so each load prints at most one, and only while it's
 // still the current load: MusicKit can report one failure more than once, and
 // can report the previous song's after amLoad has moved on.
-function songError(load, error) {
+function songError(load, error, kind = errorKind(error)) {
   if (load !== loads || errorSent === load) return;
   errorSent = load;
-  sayError(errorKind(error), error);
+  sayError(kind, error);
 }
 
 function sayState(state) {
@@ -215,15 +216,32 @@ const musicKitLoaded = () => new Promise((resolve) => {
 // The daemon runs amConfigure again on a page that's already configured when a
 // new token arrives after am:error token. Until it's done the page is as if new:
 // no instance, and any load in progress gives up, to be redone at the end.
+// The kind of a MusicKit.configure() failure. A token it can't use comes back
+// without an errorCode, only the message "Invalid token.", and the daemon has
+// to hear that as token to forget the token and read a new one.
+function configureErrorKind(error) {
+  if (error?.errorCode) return errorKind(error);
+  return /token/i.test(String(error?.message ?? error ?? '')) ? 'token' : 'other';
+}
+
+// A failed amConfigure is printed once, and again for every amLoad after it
+// (window.amLoad), so a song asked for on an unconfigured page still gets its
+// am:error instead of silence.
+function configureFailed(mine, kind, error) {
+  if (mine !== configures) return;
+  unconfigured = { kind, error };
+  sayError(kind, error);
+}
+
 window.amConfigure = async (developerToken) => {
   const mine = ++configures;
   music = null;
+  unconfigured = null;
   ready = false;
   ++loads;
   if (!(await musicKitLoaded())) {
-    if (mine === configures) {
-      say('error network MusicKit JS did not load; is the internet reachable?');
-    }
+    configureFailed(mine, 'network',
+                    new Error('MusicKit JS did not load; is the internet reachable?'));
     return;
   }
   let configured = null;
@@ -233,7 +251,7 @@ window.amConfigure = async (developerToken) => {
       app: { name: kAppName, build: '1' },
     });
   } catch (e) {
-    if (mine === configures) sayError(e?.errorCode ? errorKind(e) : 'other', e);
+    configureFailed(mine, configureErrorKind(e), e);
     return;
   }
   if (mine !== configures) return;
@@ -264,7 +282,12 @@ window.amConfigure = async (developerToken) => {
 window.amLoad = (catalogId) => {
   songId = String(catalogId);
   seekTo = null;
-  if (music) load();
+  if (music) {
+    load();
+  } else if (unconfigured) {
+    songError(++loads, unconfigured.error, unconfigured.kind);
+  }
+  // Otherwise amConfigure is still running, and loads the song when it's done.
 };
 
 window.amPlay = () => {

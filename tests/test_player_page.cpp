@@ -72,7 +72,20 @@ TEST_CASE("a preview loaded while paused still gets an am:track", "[player_page]
 }
 
 TEST_CASE("MusicKit JS not loading is a network error", "[player_page]") {
-    CHECK(page_has("say('error network MusicKit JS did not load"));
+    CHECK(page_has("configureFailed(mine, 'network',"));
+    CHECK(page_has("new Error('MusicKit JS did not load; is the internet reachable?')"));
+}
+
+TEST_CASE("a token MusicKit won't take is a token error", "[player_page]") {
+    // MusicKit says "Invalid token." with no errorCode; the daemon forgets
+    // the token only on am:error token.
+    CHECK(page_has("configureFailed(mine, configureErrorKind(e), e);"));
+    CHECK(page_has("/token/i.test("));
+}
+
+TEST_CASE("a song asked for after a failed amConfigure gets an am:error", "[player_page]") {
+    // Not silence, which would leave the daemon playing nothing.
+    CHECK(page_has("songError(++loads, unconfigured.error, unconfigured.kind);"));
 }
 
 TEST_CASE("MusicKit is told the app's name from AM_APP_NAME", "[player_page]") {

@@ -299,8 +299,8 @@ reaches clients as a `TrackChangedEvent` or a `PlaybackStateEvent`.
 
 | Function | What it does |
 | --- | --- |
-| `amConfigure(developerToken)` | Sets up MusicKit with the developer token. Called once after each page load, before anything else. |
-| `amLoad(catalogId)` | Loads the song and starts it in the play state last asked for. `catalogId` is a string (`"1440833098"`): ids can be bigger than a JavaScript number holds exactly. |
+| `amConfigure(developerToken)` | Sets up MusicKit with the developer token. Called once after each page load, before anything else, and again on the same page when a new token arrives after `am:error token`. If it fails it prints one `am:error` (`token` when MusicKit won't take the token, `network` when MusicKit JS didn't load). |
+| `amLoad(catalogId)` | Loads the song and starts it in the play state last asked for. `catalogId` is a string (`"1440833098"`): ids can be bigger than a JavaScript number holds exactly. On a page whose `amConfigure()` failed, it answers with that same `am:error` again. |
 | `amPlay()`, `amPause()`, `amStop()` | As for the film page. |
 | `amSeek(seconds)` | Jumps to `seconds` from the start of the song. |
 
