@@ -35,6 +35,7 @@
 #include "include/cef_life_span_handler.h"
 #include "include/cef_load_handler.h"
 #include "include/cef_render_handler.h"
+#include "include/cef_request_context.h"
 #include "include/cef_request_handler.h"
 #include "include/cef_resource_request_handler.h"
 #include "include/cef_scheme.h"
@@ -845,6 +846,11 @@ class PageClient final : public CefClient,
     void sign_in_ended(PageEvent event) {
         sign_in_active_ = false;
         popup_allowed_ = false;
+        // Apple's page waits for its opener to close it once it has answered
+        // (Allow greys out and stays), so the sign-in window closes here.
+        if (sign_in_browser_) {
+            sign_in_browser_->GetHost()->CloseBrowser(true);
+        }
         const char* how = event.sign_in == PageSignIn::SignedIn    ? "ok (token not shown)"
                           : event.sign_in == PageSignIn::Cancelled ? "cancelled"
                                                                    : "failed";
@@ -989,6 +995,14 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
     // UI thread, once CEF is up: serve the built-in page and open it.
     void OnContextInitialized() override {
         CefRegisterSchemeHandlerFactory("https", "player.invalid", new PageSchemeHandlerFactory);
+        // MusicKit opens Apple's sign-in with window.open() from script the
+        // daemon ran, with no click behind it, which Chromium's popup blocker
+        // refuses before OnBeforePopup hears of it. Let the player page open
+        // popups; PageClient::OnBeforePopup still allows only the one
+        // sign-in window each amSignIn() asks for.
+        const std::string player(kPlayerUrl);
+        CefRequestContext::GetGlobalContext()->SetContentSetting(
+            player, player, CEF_CONTENT_SETTING_TYPE_POPUPS, CEF_CONTENT_SETTING_VALUE_ALLOW);
         client_->open(url_);
     }
 

@@ -234,8 +234,18 @@ async function applyUserToken() {
 async function signIn() {
   signInWanted = false;
   let token = null;
+  // MusicKit waits forever when window.open gives it no window (blocked, or
+  // refused by the host), so a missing window ends the sign-in here.
+  let noWindow = null;
+  const blocked = new Promise((_, reject) => { noWindow = reject; });
+  const open = window.open;
+  window.open = (...args) => {
+    const w = open.apply(window, args);
+    if (!w) noWindow(new Error('the sign-in window did not open'));
+    return w;
+  };
   try {
-    token = await music.authorize();
+    token = await Promise.race([music.authorize(), blocked]);
   } catch (e) {
     const code = String(e?.errorCode ?? e?.code ?? e?.name ?? '').toUpperCase();
     if (/AUTHORIZATION|UNAUTHORIZED|CANCEL/.test(code)) {
@@ -244,6 +254,8 @@ async function signIn() {
       say(`sign-in failed ${clean(e?.description || e?.message || e || '')}`);
     }
     return;
+  } finally {
+    window.open = open;
   }
   token = typeof token === 'string' && token ? token : music.musicUserToken;
   if (typeof token !== 'string' || !/^[A-Za-z0-9+/=._-]+$/.test(token)) {
