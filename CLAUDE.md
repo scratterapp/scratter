@@ -63,6 +63,8 @@ remote for it: `amctl pause`, `amctl volume 30`, `amctl load clear-film`, `amctl
 `amctl status --json`, `amctl queue song ID ID...`, `amctl next`.
 The daemon keeps a play queue (`src/daemon/play_queue.hpp`, #129): a song that ends
 plays the next one, and Next and Previous (from amctl or the media keys) move through it.
+What plays, the queue and the switches and seeks between items live in `Playback`
+(`src/daemon/playback.hpp`, #143), which `tests/test_playback.cpp` drives without a daemon.
 amctl can send every request the daemon handles, and `tests/test_daemon.cpp` fails if
 the daemon learns one amctl lacks (`coverage()` in `tools/amctl/amctl_args.hpp`).
 At startup the daemon reads the Apple ID sign-in (the Music-User-Token, #127) from the

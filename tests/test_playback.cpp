@@ -294,7 +294,7 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is lost today",
     // a StopReq or PauseReq then changes nothing the tick can see: the
     // control server doesn't even publish it. What plays next carries on in
     // the state from before. Kept as it is by #143, which only moved this
-    // code; see the issue about it.
+    // code; #174 is about changing it.
     Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
 
     SECTION("a stop during a switch") {
