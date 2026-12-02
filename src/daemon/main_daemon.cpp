@@ -429,6 +429,26 @@ int run_daemon(int argc, char** argv) {
     am::daemon::UserToken user_token(*reactor,
                                      am::daemon::UserToken::keyring(options->vault_service));
     user_token.start_reading();
+    // The player page signs MusicKit in with the keyring's Music-User-Token,
+    // or signs it out: the keyring decides, not what MusicKit kept in the
+    // browser profile. Handed over whenever where sign-in stands has settled
+    // on something new, and when CEF starts; not while it's still being
+    // checked or a sign-in is under way, which would sign the page out in
+    // the middle of it.
+    std::optional<am::common::AuthState> page_auth; // what the page was last given
+    auto sync_user_token = [&] {
+        using am::common::AuthState;
+        const AuthState now = user_token.state();
+        if (!cef || now == AuthState::Checking || now == AuthState::SigningIn || page_auth == now) {
+            return;
+        }
+        page_auth = now;
+        std::string token = now == AuthState::SignedIn ? user_token.token() : std::string{};
+        (void)cef->set_user_token(std::move(token)); // wipes the copy; the host says if it refused
+    };
+    // Whether a sign-in is waiting for the developer token, which the player
+    // page needs before MusicKit can sign in.
+    bool sign_in_wants_token = false;
     auto start_cef = [&](TrackSource to) {
         auto options_cef = options->cef;
         options_cef.sample_rate_hz = sample_rate;
@@ -441,6 +461,8 @@ int run_daemon(int argc, char** argv) {
         }
         cef.emplace(std::move(*started));
         page_open = options_cef.page;
+        page_auth.reset();
+        sync_user_token();
         // On Windows, CEF has just put Chromium's own Ctrl-C handler in front
         // of ours, and it would end the process without the cleanup below.
         if (auto reclaimed = shutdown->reclaim(); !reclaimed) {
@@ -556,6 +578,34 @@ int run_daemon(int argc, char** argv) {
                              "import it with `amapi token import`\n");
     };
 
+    // How the Apple ID sign-in ended, as the page said (am:sign-in), or the
+    // host when the page went away first. One that nobody is waiting for
+    // (signed out meanwhile, or a second answer) is dropped by user_token.
+    auto on_sign_in = [&](am::daemon::PageEvent& event) {
+        using am::common::AuthProblem;
+        using am::daemon::PageSignIn;
+        sign_in_wants_token = false;
+        switch (event.sign_in) {
+        case PageSignIn::SignedIn:
+            // MusicKit holds this token now; if the keyring won't keep it,
+            // the page has to hear SignedOut again to forget it.
+            page_auth.reset();
+            if (user_token.save_sign_in(std::move(event.user_token))) { // wipes it either way
+                std::fprintf(stderr, "saving the Apple ID sign-in in the keyring\n");
+            }
+            return;
+        case PageSignIn::Cancelled:
+            user_token.end_sign_in(AuthProblem::SignInCancelled);
+            return;
+        case PageSignIn::Failed:
+            if (!event.text.empty()) {
+                std::fprintf(stderr, "the sign-in failed: %s\n", event.text.c_str());
+            }
+            user_token.end_sign_in(AuthProblem::SignInFailed);
+            return;
+        }
+    };
+
     // Starts the switch to `item`, item `index` of the queue. The callers
     // below change the queue only once this says Ok.
     auto start_switch = [&](const am::common::QueueItem& item, std::size_t index) {
@@ -584,9 +634,14 @@ int run_daemon(int argc, char** argv) {
         // What the page said about the old source is old news now: an
         // am:ended or am:error still waiting must not stop the new one. A
         // refused token still counts, so the new song doesn't use it again.
+        // The sign-in isn't about the source, so it's still heard.
         if (cef) {
-            for (const auto& event : cef->take_page_events()) {
-                forget_refused_token(event);
+            for (auto& event : cef->take_page_events()) {
+                if (event.kind == am::daemon::PageEventKind::SignIn) {
+                    on_sign_in(event);
+                } else {
+                    forget_refused_token(event);
+                }
             }
         }
         seeking.reset();
@@ -728,19 +783,21 @@ int run_daemon(int argc, char** argv) {
                         return AuthAnswer{.status = CommandStatus::Ok, .answer_now = true};
                     case AuthAction::SignOut: {
                         // Nobody signed in: nothing to take out of the
-                        // keyring, so nothing starts (sign_out()).
+                        // keyring, so nothing starts (sign_out()). A sign-in
+                        // under way ends, and its window closes.
                         const bool nobody = user_token.state() == AuthState::SignedOut;
+                        if (user_token.state() == AuthState::SigningIn && cef) {
+                            cef->cancel_sign_in();
+                            sign_in_wants_token = false;
+                        }
                         return AuthAnswer{.status = user_token.sign_out(), .answer_now = nobody};
                     }
                     case AuthAction::SignIn:
                         break;
                     }
-                    // Signing in needs Apple's sign-in page in a window, and the
-                    // player page to take the token from it (#127, #4). Until
-                    // then only the answers that don't need it (the spec's
-                    // table): signed in already, or the window already open,
-                    // is Ok with nothing to do. Once SignedOut starts a
-                    // sign-in, it returns Ok without answer_now.
+                    // The spec's table: signed in already, or the window
+                    // already open, is Ok with nothing to do; still checking,
+                    // or a keyring that won't open, can't start one.
                     switch (user_token.state()) {
                     case AuthState::SignedIn:
                     case AuthState::SigningIn:
@@ -751,7 +808,41 @@ int run_daemon(int argc, char** argv) {
                     case AuthState::SignedOut:
                         break;
                     }
-                    return AuthAnswer{.status = CommandStatus::NotSupported, .answer_now = false};
+                    // Signing in opens Apple's sign-in from the player page
+                    // (CefHost::sign_in()), so it needs CEF, and the player
+                    // page in place of a film's. Clients hear SigningIn, then
+                    // how it ended, through take_from_other_threads().
+                    if (!am::daemon::CefHost::built_in()) {
+                        return AuthAnswer{.status = CommandStatus::NotSupported,
+                                          .answer_now = false};
+                    }
+                    if (is_film(switching ? switching->to : source)) {
+                        std::fprintf(stderr,
+                                     "can't sign in while the %s plays: the sign-in "
+                                     "needs the player page\n",
+                                     title_of(switching ? switching->to : source));
+                        return AuthAnswer{.status = CommandStatus::Failed, .answer_now = false};
+                    }
+                    if (!cef) {
+                        std::fprintf(stderr, "starting CEF for the Apple ID sign-in\n");
+                        if (!start_cef(TrackSource::Catalog)) {
+                            return AuthAnswer{.status = CommandStatus::Failed, .answer_now = false};
+                        }
+                    }
+                    if (!user_token.begin_sign_in()) {
+                        return AuthAnswer{.status = CommandStatus::Failed, .answer_now = false};
+                    }
+                    if (page_open != Page::Player) {
+                        cef->show_player();
+                        page_open = Page::Player;
+                    }
+                    if (!cef->has_developer_token()) {
+                        std::fprintf(stderr, "reading the developer token from the keyring\n");
+                        sign_in_wants_token = true;
+                        token_reader.start(song_id);
+                    }
+                    cef->sign_in();
+                    return AuthAnswer{.status = CommandStatus::Ok, .answer_now = false};
                 },
             .current =
                 [&] {
@@ -1075,12 +1166,25 @@ int run_daemon(int argc, char** argv) {
         const bool for_this_song =
             cef && source == TrackSource::Catalog && !switching && read.request == song_id;
         const bool for_next_song = cef && switching && switching->to == TrackSource::Catalog;
-        const bool wanted = (for_this_song || for_next_song) && !cef->has_developer_token();
+        // Or for a sign-in, whose page needs it as much as a song does.
+        const bool for_sign_in = cef && std::exchange(sign_in_wants_token, false) &&
+                                 user_token.state() == am::common::AuthState::SigningIn;
+        const bool wanted =
+            (for_this_song || for_next_song || for_sign_in) && !cef->has_developer_token();
+        // A sign-in can't go on without it.
+        auto end_sign_in = [&] {
+            if (wanted && for_sign_in) {
+                cef->cancel_sign_in();
+                user_token.end_sign_in(am::common::AuthProblem::SignInFailed);
+            }
+        };
         if (!read.token) {
-            std::fprintf(stderr, "can't play the song: %s\n", read.token.error().c_str());
+            std::fprintf(stderr, "can't %s: %s\n", for_sign_in ? "sign in" : "play the song",
+                         read.token.error().c_str());
             if (wanted && for_this_song) {
                 stop_song();
             }
+            end_sign_in();
             return;
         }
         if (!wanted) {
@@ -1091,6 +1195,7 @@ int run_daemon(int argc, char** argv) {
             if (for_this_song) {
                 stop_song(); // the host said why; amLoad() without amConfigure() can't play
             }
+            end_sign_in();
             return;
         }
         if (for_this_song) {
@@ -1106,6 +1211,10 @@ int run_daemon(int argc, char** argv) {
     };
     auto on_page_event = [&](am::daemon::PageEvent& event) {
         using Kind = am::daemon::PageEventKind;
+        if (event.kind == Kind::SignIn) {
+            on_sign_in(event); // whatever plays, and during a switch too
+            return;
+        }
         // During a switch the page still speaks for the source on its way
         // out; load_track() dropped what was waiting when it started. A
         // refused token is the exception: it's refused for every song.
@@ -1116,7 +1225,8 @@ int run_daemon(int argc, char** argv) {
         switch (event.kind) {
         case Kind::Ready:
         case Kind::State:
-            return; // logged by the host; the daemon's own state is what clients see
+        case Kind::SignIn: // handled above
+            return;        // logged by the host; the daemon's own state is what clients see
         case Kind::Track:
             // A late am:track for a song that's no longer playing is old news.
             if (source != TrackSource::Catalog || event.track.catalog_id != song_id) {
@@ -1168,13 +1278,15 @@ int run_daemon(int argc, char** argv) {
         if (auto read = token_reader.take()) {
             on_token(std::move(*read));
         }
-        if (user_token.take_finished()) {
-            server->broadcast_auth();
-        }
         if (cef) {
             for (auto& event : cef->take_page_events()) {
                 on_page_event(event);
             }
+        }
+        // After the page's events, so a sign-in they ended is heard in this pass.
+        if (user_token.take_finished()) {
+            sync_user_token();
+            server->broadcast_auth();
         }
     };
 

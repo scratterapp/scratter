@@ -37,9 +37,10 @@
 //                         CommandAck once it's started, and an AuthStatusEvent
 //                         to every client when it's done (main's
 //                         broadcast_auth()), with a problem if the keyring
-//                         refused. SignIn: CommandNak / NotSupported until
-//                         the daemon can open Apple's sign-in (#127). The
-//                         answers in each state are in ipc_messages.hpp.
+//                         refused. SignIn: the same once it has opened
+//                         Apple's sign-in, and CommandNak / NotSupported from
+//                         a daemon built without CEF (#127). The answers in
+//                         each state are in ipc_messages.hpp.
 //   a bad body            CommandNak with BadRequest
 //   any other request     CommandNak with NotSupported
 //   a broken frame        nothing; the client is disconnected
