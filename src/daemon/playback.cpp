@@ -368,8 +368,12 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
                                                           : PageVerdict::Ignore;
     case PageEventKind::Error:
         // Not held back until am:track like Ended: a song that can't load
-        // says so with am:error instead of am:track.
-        if (!song_plays) {
+        // says so with am:error instead of am:track. It names its song
+        // instead (#139): one for another song is the last one's, landing
+        // after the switch but before the page ran amLoad() for this one,
+        // and one about no song (0: amConfigure failed before any amLoad)
+        // is followed by the amLoad's own.
+        if (!song_plays || event.catalog_id != song_id_) {
             return PageVerdict::Ignore;
         }
         // A song that isn't there or can't play here is skipped, as Apple

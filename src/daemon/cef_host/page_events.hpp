@@ -9,7 +9,7 @@
 //             "artwork_url":"https://…","duration_ms":215347,"preview":true}
 //   am:state playing            (or paused, stopped, buffering)
 //   am:ended
-//   am:error not-playable This song isn't available in your country.
+//   am:error 1440833098 not-playable This song isn't available in your country.
 //   am:sign-in ok <Music-User-Token>   (or cancelled, or failed <text>)
 //
 // CEF hands the daemon each console line (PageClient::OnConsoleMessage); this
@@ -88,6 +88,9 @@ struct PageEvent {
     std::string text; // Error and SignIn: MusicKit's own message, for the log; may be empty
     PageSignIn sign_in = PageSignIn::Failed; // SignIn only
     std::string user_token; // SignIn / SignedIn only: a secret, wiped once handed on
+    // Error only: the song the error is about, or 0 for none ("-": amConfigure
+    // failed before any amLoad). The daemon ignores one for another song.
+    std::uint64_t catalog_id = 0;
 };
 
 // The longest line parse_page_event() reads. am:track is the long one: four

@@ -81,48 +81,70 @@ TEST_CASE("the page's simple events", "[page]") {
     CHECK_FALSE(parse_page_event("ready").has_value()); // not an am: line at all
 }
 
-TEST_CASE("am:error has a kind and MusicKit's text", "[page]") {
-    const auto error = parse_page_event("am:error not-playable This song isn't available.");
+TEST_CASE("am:error names its song, a kind and MusicKit's text", "[page]") {
+    const auto error =
+        parse_page_event("am:error 1440833098 not-playable This song isn't available.");
     REQUIRE(error.has_value());
     CHECK(error->kind == PageEventKind::Error);
+    CHECK(error->catalog_id == 1440833098);
     CHECK(error->error == PageError::NotPlayable);
     CHECK(error->text == "This song isn't available.");
 
     for (const PageError kind : {PageError::Token, PageError::NotFound, PageError::NotPlayable,
                                  PageError::Network, PageError::License, PageError::Other}) {
-        const std::string line = "am:error " + std::string(page_error_name(kind));
+        const std::string line = "am:error 7 " + std::string(page_error_name(kind));
         INFO(line);
         const auto parsed = parse_page_event(line);
         REQUIRE(parsed.has_value());
+        CHECK(parsed->catalog_id == 7);
         CHECK(parsed->error == kind);
         CHECK(parsed->text.empty());
     }
 
+    // "-" is an error about no song: amConfigure failed before any amLoad.
+    const auto no_song = parse_page_event("am:error - token Invalid token.");
+    REQUIRE(no_song.has_value());
+    CHECK(no_song->catalog_id == 0);
+    CHECK(no_song->error == PageError::Token);
+    CHECK(no_song->text == "Invalid token.");
+
     CHECK_FALSE(parse_page_event("am:error").has_value());
-    CHECK_FALSE(parse_page_event("am:error oops something").has_value());
-    CHECK_FALSE(parse_page_event("am:error Token").has_value());
+    CHECK_FALSE(parse_page_event("am:error 7").has_value());
+    CHECK_FALSE(parse_page_event("am:error 7 oops something").has_value());
+    CHECK_FALSE(parse_page_event("am:error 7 Token").has_value());
+    // The song is a catalog id or "-", always: the old line without one is
+    // refused rather than read as being about whatever plays.
+    CHECK_FALSE(parse_page_event("am:error token").has_value());
+    CHECK_FALSE(parse_page_event("am:error not-found No such song.").has_value());
+    CHECK_FALSE(parse_page_event("am:error 0 token").has_value());
+    CHECK_FALSE(parse_page_event("am:error -1 token").has_value());
+    CHECK_FALSE(parse_page_event("am:error +7 token").has_value());
+    CHECK_FALSE(parse_page_event("am:error 7x token").has_value());
+    CHECK_FALSE(parse_page_event("am:error -- token").has_value());
+    CHECK_FALSE(parse_page_event("am:error 99999999999999999999 token").has_value());
+    CHECK_FALSE(parse_page_event("am:error  7 token").has_value());
 
     // The text goes into the log, so it can't steer the terminal, and a long
     // one is cut.
-    const auto escape = parse_page_event("am:error other \x1b[31mred\x1b[0m\ttab");
+    const auto escape = parse_page_event("am:error 7 other \x1b[31mred\x1b[0m\ttab");
     REQUIRE(escape.has_value());
     CHECK(escape->text == "?[31mred?[0m?tab");
-    const auto long_text = parse_page_event("am:error other " + std::string(2000, 'x'));
+    const auto long_text = parse_page_event("am:error 7 other " + std::string(2000, 'x'));
     REQUIRE(long_text.has_value());
     CHECK(long_text->text == std::string(kMaxErrorTextBytes, 'x'));
 
     // C1 controls (CSI is C2 9B), bytes that aren't UTF-8, and a character
     // the cut would split.
-    CHECK(parsed("am:error other a\xC2\x9B"
+    CHECK(parsed("am:error 7 other a\xC2\x9B"
                  "31mb")
               .text == "a?31mb");
-    CHECK(parsed("am:error other a\xFF\xC3(b").text == "a?"
-                                                       "?(b");
-    CHECK(parsed("am:error other \xED\xA0\x80").text == "???"); // a surrogate
-    CHECK(parsed("am:error other \xC0\xAF").text == "??");      // an overlong '/'
-    CHECK(parsed("am:error other Sigur R\xC3\xB3s").text == "Sigur R\xC3\xB3s");
+    CHECK(parsed("am:error 7 other a\xFF\xC3(b").text == "a?"
+                                                         "?(b");
+    CHECK(parsed("am:error 7 other \xED\xA0\x80").text == "???"); // a surrogate
+    CHECK(parsed("am:error 7 other \xC0\xAF").text == "??");      // an overlong '/'
+    CHECK(parsed("am:error 7 other Sigur R\xC3\xB3s").text == "Sigur R\xC3\xB3s");
     const std::string split = std::string(kMaxErrorTextBytes - 1, 'x') + "\xC3\xA9";
-    CHECK(parsed("am:error other " + split).text == std::string(kMaxErrorTextBytes - 1, 'x'));
+    CHECK(parsed("am:error 7 other " + split).text == std::string(kMaxErrorTextBytes - 1, 'x'));
 }
 
 TEST_CASE("printable_text keeps valid UTF-8 and drops control characters", "[page]") {

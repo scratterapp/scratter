@@ -23,7 +23,8 @@
 //
 // The daemon stops or skips a song on am:error, so the page prints at most one
 // for each amLoad, and none for a song it has already moved on from
-// (songError below).
+// (songError below). Each names its song too, as the daemon's check on top of
+// that (sayError).
 //
 // Without an Apple ID sign-in MusicKit only plays Apple's 30-second preview,
 // so am:track says "preview":true until there is one, and its duration_ms is
@@ -102,10 +103,12 @@ function errorKind(error) {
   return 'other';
 }
 
+// Every am:error names the song it's about (the last one the daemon asked
+// for), or "-" before any, so the daemon can ignore one for a song it has left.
 function sayError(kind, error) {
   const code = error?.errorCode ?? error?.code ?? '';
   const text = error?.description || error?.message || String(error ?? '');
-  say(`error ${kind} ${clean(code ? `${code}: ${text}` : text)}`);
+  say(`error ${songId ?? '-'} ${kind} ${clean(code ? `${code}: ${text}` : text)}`);
 }
 
 // An error about a song, from whichever part of MusicKit noticed it: the load,

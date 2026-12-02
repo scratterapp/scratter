@@ -85,10 +85,12 @@ PageEvent event_of(PageEventKind kind) {
     return event;
 }
 
-PageEvent error_of(PageError error) {
+// An am:error about song `id`, or about none when it's 0.
+PageEvent error_of(PageError error, std::uint64_t id) {
     PageEvent event;
     event.kind = PageEventKind::Error;
     event.error = error;
+    event.catalog_id = id;
     return event;
 }
 
@@ -627,30 +629,44 @@ TEST_CASE("what the page says, and what playback does about it", "[playback][pag
         CHECK(f.playback->judge(event_of(PageEventKind::Ended)) == PageVerdict::PlayNext);
     }
     SECTION("a song that isn't there or can't play here is skipped") {
-        CHECK(f.playback->judge(error_of(PageError::NotFound)) == PageVerdict::Skip);
-        CHECK(f.playback->judge(error_of(PageError::NotPlayable)) == PageVerdict::Skip);
+        CHECK(f.playback->judge(error_of(PageError::NotFound, 1)) == PageVerdict::Skip);
+        CHECK(f.playback->judge(error_of(PageError::NotPlayable, 1)) == PageVerdict::Skip);
     }
     SECTION("the other errors stop") {
         for (const PageError error :
              {PageError::Token, PageError::Network, PageError::License, PageError::Other}) {
-            CHECK(f.playback->judge(error_of(error)) == PageVerdict::Stop);
+            CHECK(f.playback->judge(error_of(error, 1)) == PageVerdict::Stop);
         }
     }
     SECTION("an error arriving mid-switch is the old song's") {
-        // Where #139's filter (an error for a song other than the one that
-        // plays) will go too.
         REQUIRE(f.playback->next() == CommandStatus::Ok);
-        CHECK(f.playback->judge(error_of(PageError::NotPlayable)) == PageVerdict::Ignore);
-        CHECK(f.playback->judge(error_of(PageError::Token)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::NotPlayable, 1)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::Token, 1)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(event_of(PageEventKind::Ended)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(track_of(2)) == PageVerdict::Ignore);
         f.playback->tick();
         CHECK(f.playback->judge(track_of(2)) == PageVerdict::TakeTrack);
     }
+    SECTION("an error for another song, or for none, is ignored (#139)") {
+        // The old song's error landing after the switch, before the page ran
+        // amLoad() for the new one, mustn't skip or stop the new one.
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.playback->tick();
+        REQUIRE(f.playback->song_id() == 2);
+        CHECK(f.playback->judge(error_of(PageError::NotPlayable, 1)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::NotFound, 1)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::Token, 1)) == PageVerdict::Ignore);
+        // About no song: amConfigure failed before any amLoad.
+        CHECK(f.playback->judge(error_of(PageError::Token, 0)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::Other, 0)) == PageVerdict::Ignore);
+        // The new song's own error still counts.
+        CHECK(f.playback->judge(error_of(PageError::NotPlayable, 2)) == PageVerdict::Skip);
+        CHECK(f.playback->judge(error_of(PageError::Token, 2)) == PageVerdict::Stop);
+    }
     SECTION("a film's page never stops anything") {
         REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
         f.playback->tick();
-        CHECK(f.playback->judge(error_of(PageError::Other)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::Other, 1)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(event_of(PageEventKind::Ended)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(track_of(1)) == PageVerdict::Ignore);
     }
