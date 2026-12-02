@@ -1029,7 +1029,12 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
         CHECK(run_amctl({"--name", name, "load", "clear-film"}) == 1);
     }
     if (!AM_DAEMON_HAS_CEF) {
-        CHECK(run_amctl({"--name", name, "load", "song", "1440833098"}) == 1); // needs CEF
+        // A song needs CEF, and amctl says that's why.
+        const auto out = dir.path / "load-song.txt";
+        CHECK(wait_for_amctl(start_amctl({"--name", name, "load", "song", "1440833098"}, out)) ==
+              1);
+        CHECK(read_file(out) == "load song 1440833098: this daemon was built without CEF, so it "
+                                "can only play the tone\n");
     }
     CHECK(run_amctl({"--name", name, "load", "song", "0"}) == 2);
 

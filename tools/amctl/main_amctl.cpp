@@ -52,6 +52,7 @@ namespace {
 using namespace std::chrono_literals;
 using am::amctl::Arguments;
 using am::amctl::Command;
+using am::amctl::status_name;
 using namespace am::common;
 using am::pal::IoStatus;
 using am::pal::IpcChannel;
@@ -82,20 +83,6 @@ std::string_view state_name(PlaybackState state) {
         return "buffering";
     }
     return "unknown";
-}
-
-std::string_view status_name(CommandStatus status) {
-    switch (status) {
-    case CommandStatus::Ok:
-        return "ok";
-    case CommandStatus::BadRequest:
-        return "the daemon didn't understand the request";
-    case CommandStatus::NotSupported:
-        return "the daemon can't do that yet";
-    case CommandStatus::Failed:
-        return "the daemon tried and failed";
-    }
-    return "unknown answer";
 }
 
 bool is_no_daemon(std::error_code error) {
@@ -834,16 +821,7 @@ int send_request(Connection& c, const Arguments& args) {
     if (moves && answer->status == CommandStatus::Ok && !wait_for(c, Opcode::PlaybackStateEvent)) {
         return kExitFailed;
     }
-    // What a refusal means, where there's only one reason for it.
-    std::string_view result = status_name(answer->status);
-    if (command == Command::Seek && answer->status == CommandStatus::NotSupported) {
-        result = "what plays has no length to seek in (the tone)";
-    } else if (command == Command::Next && answer->status == CommandStatus::Failed) {
-        result = "nothing comes after this in the queue";
-    } else if (command == Command::AppendToQueue && answer->status == CommandStatus::Failed) {
-        result = "the queue would be too long";
-    }
-    std::printf("%s: %s\n", what.c_str(), result.data());
+    std::printf("%s: %s\n", what.c_str(), am::amctl::answer_text(command, answer->status).data());
     return answer->status == CommandStatus::Ok ? kExitOk : kExitFailed;
 }
 
