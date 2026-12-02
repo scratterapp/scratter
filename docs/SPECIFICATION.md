@@ -704,7 +704,7 @@ scratter/
     ├── test_launch_ui.cpp             # Linux-only: launch_ui() with a missing program, a folder, and reaping a closed window
     ├── launch_child.cpp               # Stand-in window for that test: reports the arguments and standard input it got
     ├── test_browser_files.cpp         # Linux-only: where the browser profile goes, and that it's private (0700)
-    ├── tsan.supp                      # TSan suppressions for GLib (libsecret's D-Bus thread), used by the linux-tsan preset
+    ├── tsan.supp                      # TSan suppressions for GLib (libsecret's D-Bus thread) and libdbus (SDL3's D-Bus), used by the linux-tsan preset
     ├── lsan.supp                      # LeakSanitizer suppressions for libsecret's own leaks on its error paths, used by linux-asan
     ├── manual/play_sine.cpp           # Not in ctest: plays 440 Hz through the sink, counts late buffers
     ├── manual/vault_demo.cpp          # Not in ctest: saves a dummy secret to look at in Seahorse, then deletes it
