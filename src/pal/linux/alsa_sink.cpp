@@ -231,18 +231,20 @@ void drain_eventfd(int fd) noexcept {
 // Converts a float sample in [-1.0, 1.0] to a signed integer of `bits` bits,
 // rounded to the nearest step. NaN becomes 0; out-of-range values clamp.
 // Uses double so 1.0 * (2^31 - 1) stays exact and cannot overflow INT32_MAX.
-[[nodiscard]] std::int32_t float_to_signed_int(float sample, int bits) noexcept {
+[[nodiscard]] std::int32_t float_to_signed_int(float sample, unsigned bits) noexcept {
     if (std::isnan(sample)) {
         return 0;
     }
     const double clamped = std::clamp(static_cast<double>(sample), -1.0, 1.0);
-    const double full_scale = static_cast<double>((std::int64_t{1} << (bits - 1)) - 1);
+    const double full_scale = static_cast<double>((std::uint64_t{1} << (bits - 1U)) - 1U);
     return static_cast<std::int32_t>(std::llround(clamped * full_scale));
 }
 
 void write_le16(std::byte* dst, std::uint16_t value) noexcept {
-    dst[0] = static_cast<std::byte>(value & 0xFFU);
-    dst[1] = static_cast<std::byte>((value >> 8U) & 0xFFU);
+    // Widened first: a uint16_t would be promoted to (signed) int for the shift.
+    const std::uint32_t wide = value;
+    dst[0] = static_cast<std::byte>(wide & 0xFFU);
+    dst[1] = static_cast<std::byte>((wide >> 8U) & 0xFFU);
 }
 
 void write_le24(std::byte* dst, std::uint32_t value) noexcept {
@@ -675,14 +677,12 @@ struct AlsaImpl final : linux_audio::Backend {
                     playing = true;
                 }
             }
-        } else if (req == Request::Stop) {
-            if (playing) {
-                playing = false;
-                device_lost = false;
-                if (const int dropped = snd_pcm_drop(pcm.get());
-                    dropped < 0 && dropped != -ENODEV && dropped != -EBADFD) {
-                    err = error_from_alsa(dropped);
-                }
+        } else if (req == Request::Stop && playing) {
+            playing = false;
+            device_lost = false;
+            if (const int dropped = snd_pcm_drop(pcm.get());
+                dropped < 0 && dropped != -ENODEV && dropped != -EBADFD) {
+                err = error_from_alsa(dropped);
             }
         }
 
@@ -891,7 +891,7 @@ void convert_float_to_pcm(std::span<const float> input, SampleFormat format,
         return;
     case SampleFormat::S32Le:
         for (std::size_t i = 0; i < count; ++i) {
-            const auto value = static_cast<std::uint32_t>(float_to_signed_int(input[i], 32));
+            const auto value = static_cast<std::uint32_t>(float_to_signed_int(input[i], 32U));
             write_le32(dst, value);
             dst += 4;
         }
@@ -901,14 +901,14 @@ void convert_float_to_pcm(std::span<const float> input, SampleFormat format,
         // low three bytes of a 32-bit little-endian word, with the high byte
         // carrying sign extension.
         for (std::size_t i = 0; i < count; ++i) {
-            const auto value = static_cast<std::uint32_t>(float_to_signed_int(input[i], 24));
+            const auto value = static_cast<std::uint32_t>(float_to_signed_int(input[i], 24U));
             write_le32(dst, value);
             dst += 4;
         }
         return;
     case SampleFormat::S24_3Le:
         for (std::size_t i = 0; i < count; ++i) {
-            const auto value = static_cast<std::uint32_t>(float_to_signed_int(input[i], 24));
+            const auto value = static_cast<std::uint32_t>(float_to_signed_int(input[i], 24U));
             write_le24(dst, value);
             dst += 3;
         }
@@ -916,7 +916,7 @@ void convert_float_to_pcm(std::span<const float> input, SampleFormat format,
     case SampleFormat::S16Le:
         for (std::size_t i = 0; i < count; ++i) {
             const auto value = static_cast<std::uint16_t>(
-                static_cast<std::int16_t>(float_to_signed_int(input[i], 16)));
+                static_cast<std::int16_t>(float_to_signed_int(input[i], 16U)));
             write_le16(dst, value);
             dst += 2;
         }

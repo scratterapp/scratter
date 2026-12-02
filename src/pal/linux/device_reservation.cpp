@@ -153,15 +153,16 @@ std::expected<DeviceReservation, std::error_code> DeviceReservation::acquire(int
     }
 
     // ALLOW_REPLACEMENT, as the protocol asks of every owner, so whoever
-    // comes after us can take the name once we agree.
-    if (sd_bus_request_name(bus.get(), name.c_str(), SD_BUS_NAME_ALLOW_REPLACEMENT) < 0) {
-        // Someone has the card. Ask them to let go, then take the name over
-        // (or simply take it, if they already dropped it).
-        if (!ask_owner_to_release(bus.get(), name, path) ||
-            sd_bus_request_name(bus.get(), name.c_str(),
-                                SD_BUS_NAME_ALLOW_REPLACEMENT | SD_BUS_NAME_REPLACE_EXISTING) < 0) {
-            return std::unexpected(busy);
-        }
+    // comes after us can take the name once we agree. If someone has the
+    // card, ask them to let go, then take the name over (or simply take it,
+    // if they already dropped it).
+    const bool named =
+        sd_bus_request_name(bus.get(), name.c_str(), SD_BUS_NAME_ALLOW_REPLACEMENT) >= 0 ||
+        (ask_owner_to_release(bus.get(), name, path) &&
+         sd_bus_request_name(bus.get(), name.c_str(),
+                             SD_BUS_NAME_ALLOW_REPLACEMENT | SD_BUS_NAME_REPLACE_EXISTING) >= 0);
+    if (!named) {
+        return std::unexpected(busy);
     }
 
     auto held = std::make_unique<Held>(std::move(bus));

@@ -71,10 +71,10 @@ IoEvent to_io_event(std::uint32_t events) {
 // old fd 7. Its generation won't match the new watch, so it's dropped instead
 // of being delivered to the wrong watcher.
 std::uint64_t make_tag(int fd, std::uint32_t generation) {
-    return (std::uint64_t{generation} << 32) | static_cast<std::uint32_t>(fd);
+    return (std::uint64_t{generation} << 32U) | static_cast<std::uint32_t>(fd);
 }
 int tag_fd(std::uint64_t tag) { return static_cast<int>(tag & 0xFFFF'FFFFu); }
-std::uint32_t tag_generation(std::uint64_t tag) { return static_cast<std::uint32_t>(tag >> 32); }
+std::uint32_t tag_generation(std::uint64_t tag) { return static_cast<std::uint32_t>(tag >> 32U); }
 
 void close_if_open(int fd) {
     if (fd >= 0) {
