@@ -2,6 +2,7 @@
 
 #include "common/ipc_messages.hpp"
 #include "daemon/cef_host/page_policy.hpp"
+#include "daemon/cef_host/page_scripts.hpp"
 
 #include <simdjson.h>
 
@@ -76,6 +77,36 @@ using Result = std::expected<PageEvent, std::string_view>;
         space == std::string_view::npos ? std::string_view{} : rest.substr(space + 1);
     event.text = printable_text(text, kMaxErrorTextBytes);
     return event;
+}
+
+// am:sign-in ok TOKEN, am:sign-in cancelled, am:sign-in failed [TEXT].
+[[nodiscard]] Result sign_in(std::string_view rest) {
+    const std::size_t space = rest.find(' ');
+    const std::string_view word = rest.substr(0, space);
+    const std::string_view after =
+        space == std::string_view::npos ? std::string_view{} : rest.substr(space + 1);
+    PageEvent event = event_of(PageEventKind::SignIn);
+    if (word == "ok") {
+        if (!is_user_token_text(after)) {
+            return bad("am:sign-in ok needs a token, and only a token");
+        }
+        event.sign_in = PageSignIn::SignedIn;
+        event.user_token = std::string(after);
+        return event;
+    }
+    if (word == "cancelled") {
+        if (space != std::string_view::npos) {
+            return bad("unexpected words after the event");
+        }
+        event.sign_in = PageSignIn::Cancelled;
+        return event;
+    }
+    if (word == "failed") {
+        event.sign_in = PageSignIn::Failed;
+        event.text = printable_text(after, kMaxErrorTextBytes);
+        return event;
+    }
+    return bad("am:sign-in needs ok, cancelled or failed");
 }
 
 // "1440833098" as a number. Apple sends catalog ids as strings of digits.
@@ -297,6 +328,9 @@ std::expected<PageEvent, std::string_view> parse_page_event(std::string_view lin
     }
     if (name == "track") {
         return track(rest);
+    }
+    if (name == "sign-in") {
+        return sign_in(rest);
     }
     return bad("unknown event");
 }

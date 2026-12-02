@@ -8,10 +8,13 @@
 //   any page          player.invalid           our own pages, served from
 //                                              memory (docs/CEF.md)
 //   the player page   *.apple.com              MusicKit JS, the Apple Music API,
-//                                              playback and its license server,
-//                                              and later the Apple ID sign-in
+//                                              playback and its license server
 //                     *.mzstatic.com           Apple's cover art and other
 //                                              static files
+//   the sign-in       *.apple.com              Apple's sign-in pages (#127)
+//     window          *.mzstatic.com           the same static files
+//                     *.cdn-apple.com          the sign-in pages' scripts and
+//                                              styles
 //   the test films    cdn.jsdelivr.net         Shaka Player
 //                     storage.googleapis.com   the films themselves
 //                     proxy.uat.widevine.com   the films' license server
@@ -40,6 +43,7 @@ namespace am::daemon {
 enum class PageSites : std::uint8_t {
     Player, // the Apple Music player page, with the developer token in reach
     Film,   // the Widevine or clear test film
+    SignIn, // Apple's sign-in window, which MusicKit opens from the player page
 };
 
 // Our own pages' host, allowed for every page.
@@ -48,6 +52,10 @@ inline constexpr std::string_view kOwnPagesHost = "player.invalid";
 // The player page's sites, with every name under them ("apple.com" lets in
 // "js-cdn.music.apple.com" and "apple.com" itself).
 inline constexpr std::array<std::string_view, 2> kPlayerDomains{"apple.com", "mzstatic.com"};
+
+// The sign-in window's sites, with every name under them.
+inline constexpr std::array<std::string_view, 3> kSignInDomains{"apple.com", "mzstatic.com",
+                                                                "cdn-apple.com"};
 
 // The test films' hosts, by their exact names only.
 inline constexpr std::array<std::string_view, 3> kFilmHosts{
@@ -156,6 +164,13 @@ namespace page_policy_detail {
     switch (sites) {
     case PageSites::Player:
         for (const std::string_view domain : kPlayerDomains) {
+            if (is_under(host, domain)) {
+                return true;
+            }
+        }
+        return false;
+    case PageSites::SignIn:
+        for (const std::string_view domain : kSignInDomains) {
             if (is_under(host, domain)) {
                 return true;
             }

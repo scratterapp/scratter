@@ -36,3 +36,13 @@ TEST_CASE("amSeek gets seconds without a decimal point", "[page]") {
     CHECK(seek_script(83'250'000us) == "amSeek(83 + 250 / 1000)");
     CHECK(seek_script(999us) == "amSeek(0 + 0 / 1000)"); // under a millisecond
 }
+
+TEST_CASE("amSetUserToken gets the token, or nothing to sign out", "[page]") {
+    CHECK(user_token_script("AkUhd+0/ab.c_d-e==") == "amSetUserToken(\"AkUhd+0/ab.c_d-e==\")");
+    CHECK(user_token_script("") == "amSetUserToken(\"\")");
+    for (const char* bad : {"a\"b", "a'b", "a\\b", "a b", "a\nb", "a);evil(", "a`b"}) {
+        INFO(bad);
+        CHECK_FALSE(user_token_script(bad).has_value());
+    }
+    CHECK_FALSE(user_token_script(std::string(kMaxUserTokenBytes + 1, 'a')).has_value());
+}

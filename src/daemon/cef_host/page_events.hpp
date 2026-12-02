@@ -10,6 +10,7 @@
 //   am:state playing            (or paused, stopped, buffering)
 //   am:ended
 //   am:error not-playable This song isn't available in your country.
+//   am:sign-in ok <Music-User-Token>   (or cancelled, or failed <text>)
 //
 // CEF hands the daemon each console line (PageClient::OnConsoleMessage); this
 // turns one into a PageEvent. No CEF types here, so the tests and fuzzer run
@@ -25,6 +26,11 @@
 // The page's lines come from JavaScript that loads code from Apple, so they
 // are treated as untrusted input: every field is checked, and a line that
 // isn't exactly right is refused whole rather than half used.
+//
+// am:sign-in ok is the one line that carries a secret: the Music-User-Token
+// MusicKit got from Apple's sign-in (#127). It's never logged
+// (is_secret_page_event()), and whoever takes the event wipes
+// PageEvent::user_token once it's handed on.
 
 #include "common/telemetry_shm.hpp"
 
@@ -38,11 +44,19 @@
 namespace am::daemon {
 
 enum class PageEventKind : std::uint8_t {
-    Ready, // MusicKit took the developer token
-    Track, // a song loaded; see PageEvent::track
-    State, // MusicKit's play state changed; see PageEvent::state
-    Ended, // the song played to its end
-    Error, // something failed; see PageEvent::error and PageEvent::text
+    Ready,  // MusicKit took the developer token
+    Track,  // a song loaded; see PageEvent::track
+    State,  // MusicKit's play state changed; see PageEvent::state
+    Ended,  // the song played to its end
+    Error,  // something failed; see PageEvent::error and PageEvent::text
+    SignIn, // the Apple ID sign-in ended; see PageEvent::sign_in
+};
+
+// How am:sign-in ended.
+enum class PageSignIn : std::uint8_t {
+    SignedIn,  // PageEvent::user_token holds the token
+    Cancelled, // the sign-in window was closed, or the user declined
+    Failed,    // MusicKit couldn't sign in; PageEvent::text may say why
 };
 
 // am:error's KIND word.
@@ -71,7 +85,9 @@ struct PageEvent {
     common::PlaybackState state = common::PlaybackState::Stopped; // State only
     PageError error = PageError::Other;                           // Error only
     PageTrack track;                                              // Track only
-    std::string text; // Error only: MusicKit's own message, for the log; may be empty
+    std::string text; // Error and SignIn: MusicKit's own message, for the log; may be empty
+    PageSignIn sign_in = PageSignIn::Failed; // SignIn only
+    std::string user_token; // SignIn / SignedIn only: a secret, wiped once handed on
 };
 
 // The longest line parse_page_event() reads. am:track is the long one: four
@@ -90,6 +106,13 @@ inline constexpr std::chrono::milliseconds kMaxSongDuration = std::chrono::hours
 // log line from the page.
 [[nodiscard]] constexpr bool is_page_event(std::string_view line) noexcept {
     return line.starts_with("am:");
+}
+
+// Whether `line` may carry a secret, so the host logs only that it came.
+// Any am:sign-in counts, whether or not it parses: a broken one may still
+// hold the token.
+[[nodiscard]] constexpr bool is_secret_page_event(std::string_view line) noexcept {
+    return line.starts_with("am:sign-in");
 }
 
 // Reads one "am:" line. On failure the string says what was wrong with it,
