@@ -61,6 +61,13 @@ inline constexpr std::array<std::uint32_t, 256> kCrc32cTable = [] {
     return table;
 }();
 
+// A few entries of the standard bit-reflected CRC32C table, pinned so a change
+// to the loop above that alters the table fails to compile.
+static_assert(kCrc32cTable[0] == 0);
+static_assert(kCrc32cTable[1] == 0xF26B8303);
+static_assert(kCrc32cTable[128] == kCrc32cPolynomial);
+static_assert(kCrc32cTable[255] == 0xAD7D5351);
+
 [[nodiscard]] inline std::uint32_t crc32c_portable(std::span<const std::byte> data) noexcept {
     std::uint32_t crc = 0xFFFFFFFF;
     for (const std::byte b : data) {
