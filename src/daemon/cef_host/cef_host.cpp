@@ -848,6 +848,8 @@ class PageClient final : public CefClient,
         popup_allowed_ = false;
         // Apple's page waits for its opener to close it once it has answered
         // (Allow greys out and stays), so the sign-in window closes here.
+        // Under Wayland this doesn't take the window down yet, and it has to
+        // be closed by hand (#165).
         if (sign_in_browser_) {
             sign_in_browser_->GetHost()->CloseBrowser(true);
         }
