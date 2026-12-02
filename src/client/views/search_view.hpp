@@ -8,7 +8,8 @@
 // this only hands it the words and draws the newest state. Clicking a song
 // sends LoadTrack with TrackSource::Catalog and the song's catalog id, the
 // request `amctl load song ID` makes, and the daemon's answer shows under the
-// search box. Until the player page is in (#4) that answer is a no.
+// search box (until a newer command's answer overtakes it). Until the player page is in (#4) that
+// answer is a no.
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
