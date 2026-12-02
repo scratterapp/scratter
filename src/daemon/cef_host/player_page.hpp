@@ -7,11 +7,19 @@
 //
 // docs/CEF.md, "The Apple Music player page", is the contract with the
 // daemon: the functions below (amConfigure, amLoad, amPlay, amPause, amStop,
-// amSeek) and the "am:" lines the page prints back (am:ready, am:track,
-// am:state, am:ended, am:error). Any other line the page prints is only
-// logged. The page never prints the developer token or a Music-User-Token:
-// every message from MusicKit goes through clean() first, which also cuts
-// out anything shaped like a token.
+// amSeek, amSetUserToken, amSignIn) and the "am:" lines the page prints back
+// (am:ready, am:track, am:state, am:ended, am:error, am:sign-in). Any other
+// line the page prints is only logged. The page never prints the developer
+// token, and prints the Music-User-Token only in am:sign-in ok, which the
+// daemon never logs: every message from MusicKit goes through clean() first,
+// which also cuts out anything shaped like a token.
+//
+// The Apple ID sign-in (#127): amSignIn() runs MusicKit's authorize(), which
+// opens Apple's sign-in in a window of its own (the host shows it) and
+// resolves with the Music-User-Token once the user has signed in. The daemon
+// keeps the token in the keyring and hands it back with amSetUserToken() each
+// time the page loads, so the keyring decides whether the page is signed in,
+// never MusicKit's own copy in the page's storage.
 //
 // The daemon stops or skips a song on am:error, so the page prints at most one
 // for each amLoad, and none for a song it has already moved on from
@@ -77,6 +85,8 @@ let lastState = null;     // the last am:state line, so each is printed once
 let trackSent = false;    // am:track has been printed for this load
 let trackDone = false;    // ...with the length that actually plays
 let errorSent = 0;        // the load an am:error was last printed for
+let userToken = '';       // the Music-User-Token amSetUserToken() gave; '' signed out
+let signInWanted = false; // amSignIn() came before amConfigure had finished
 
 // Sorts a MusicKit error into one of the contract's kinds by its code.
 function errorKind(error) {
@@ -204,6 +214,46 @@ async function play() {
   try { await music.play(); } catch (e) { songError(mine, e); }
 }
 
+// Gives MusicKit the daemon's Music-User-Token, or signs it out if there's
+// none, whatever MusicKit kept in the page's storage from before.
+async function applyUserToken() {
+  try {
+    if (userToken) {
+      music.musicUserToken = userToken;
+    } else if (music.isAuthorized) {
+      await music.unauthorize();
+    }
+  } catch (e) {
+    console.log(`user token: ${clean(e?.message ?? e)}`);
+  }
+}
+
+// Runs MusicKit's sign-in and prints how it ended. authorize() rejects with
+// AUTHORIZATION_ERROR when the sign-in window is closed or the user declines,
+// and that's the only way to tell those apart from other failures.
+async function signIn() {
+  signInWanted = false;
+  let token = null;
+  try {
+    token = await music.authorize();
+  } catch (e) {
+    const code = String(e?.errorCode ?? e?.code ?? e?.name ?? '').toUpperCase();
+    if (/AUTHORIZATION|UNAUTHORIZED|CANCEL/.test(code)) {
+      say('sign-in cancelled');
+    } else {
+      say(`sign-in failed ${clean(e?.description || e?.message || e || '')}`);
+    }
+    return;
+  }
+  token = typeof token === 'string' && token ? token : music.musicUserToken;
+  if (typeof token !== 'string' || !/^[A-Za-z0-9+/=._-]+$/.test(token)) {
+    say('sign-in failed MusicKit gave no token');
+    return;
+  }
+  userToken = token;
+  say(`sign-in ok ${token}`);
+}
+
 // --- What the daemon calls (docs/CEF.md) ---------------------------------
 
 // Resolves true once MusicKit JS has loaded, false if it hasn't in 15 seconds.
@@ -231,6 +281,10 @@ function configureFailed(mine, kind, error) {
   if (mine !== configures) return;
   unconfigured = { kind, error };
   sayError(kind, error);
+  if (signInWanted) {
+    signInWanted = false;
+    say('sign-in failed the player page could not set up MusicKit');
+  }
 }
 
 window.amConfigure = async (developerToken) => {
@@ -274,7 +328,10 @@ window.amConfigure = async (developerToken) => {
     });
   }
   music = configured;
+  await applyUserToken();
+  if (mine !== configures) return;
   say('ready');
+  if (signInWanted) signIn();  // an amSignIn that came before amConfigure
   if (songId !== null) load(); // an amLoad that came before amConfigure
 };
 
@@ -304,6 +361,25 @@ window.amStop = () => {
   wanted = 'stop';
   seekTo = null;
   if (music && ready) music.stop();
+};
+
+// amSetUserToken("<token>") signs MusicKit in with a saved Music-User-Token;
+// amSetUserToken("") signs it out. Songs loaded after it play in full or as
+// previews to match.
+window.amSetUserToken = (token) => {
+  userToken = String(token ?? '');
+  if (music) applyUserToken();
+};
+
+// amSignIn() opens Apple's sign-in and answers with am:sign-in.
+window.amSignIn = () => {
+  if (music) {
+    signIn();
+  } else if (unconfigured) {
+    say('sign-in failed the player page could not set up MusicKit');
+  } else {
+    signInWanted = true; // amConfigure is still running, and signs in when it's done
+  }
 };
 
 // amSeek(83.5) jumps to 1:23.5 from the start of the song.
