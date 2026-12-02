@@ -164,7 +164,7 @@ std::optional<CredentialVault> open_vault() {
 
 // The saved token, checked. Says why on stderr when there isn't a usable one.
 std::optional<DeveloperToken> load_token(CredentialVault& vault) {
-    const auto saved = vault.load(am::pal::kDeveloperTokenSecret);
+    auto saved = vault.load(am::pal::kDeveloperTokenSecret);
     if (!saved) {
         std::fprintf(stderr, "amapi: can't read the keyring: %s\n",
                      saved.error().message().c_str());
@@ -175,6 +175,7 @@ std::optional<DeveloperToken> load_token(CredentialVault& vault) {
         return std::nullopt;
     }
     auto token = am::net::read_developer_token(**saved);
+    am::net::wipe_secret(**saved); // the token has its own copy now
     if (!token) {
         const auto why = am::net::to_string(token.error());
         std::fprintf(stderr, "amapi: the saved developer token is broken (%.*s); import it again\n",
@@ -314,7 +315,7 @@ int search_catalog(std::string_view storefront, std::string_view term, std::uint
     if (!vault) {
         return kExitFailed;
     }
-    const auto token = load_token(*vault);
+    auto token = load_token(*vault);
     if (!token) {
         return kExitFailed;
     }
@@ -324,6 +325,7 @@ int search_catalog(std::string_view storefront, std::string_view term, std::uint
         print_expiry(*token, "Searching with the saved developer token.");
     }
     if (freshness == Freshness::Expired) {
+        am::net::wipe_secret(token->text);
         return kExitFailed;
     }
 
@@ -331,6 +333,7 @@ int search_catalog(std::string_view storefront, std::string_view term, std::uint
     auto arena = am::common::LinearArena::create(std::size_t{1} * 1024 * 1024);
     if (!parser || !arena) {
         std::fprintf(stderr, "amapi: out of memory\n");
+        am::net::wipe_secret(token->text);
         return kExitFailed;
     }
 
@@ -344,9 +347,12 @@ int search_catalog(std::string_view storefront, std::string_view term, std::uint
     });
     if (!http) {
         std::fprintf(stderr, "amapi: can't start HTTP: %s\n", http.error().message().c_str());
+        am::net::wipe_secret(token->text);
         return kExitFailed;
     }
+    // The request carries its own copy of the token, which HttpClient wipes.
     (*http)->get(am::net::catalog_search_request(token->text, storefront, term, limit));
+    am::net::wipe_secret(token->text);
 
     std::unique_lock lock(outcome.mutex);
     outcome.done_changed.wait(lock, [&] { return outcome.done; });
