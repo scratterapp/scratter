@@ -1534,6 +1534,58 @@ TEST_CASE("a song asked for while the keyring is read uses that one read", "[dae
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
+TEST_CASE("after CEF fails to start, later loads fail too and the daemon plays on",
+          "[daemon][cef]") {
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    // Chromium lets one browser use a profile at a time, so with a first
+    // daemon's CEF holding it, the second daemon's CefInitialize() fails
+    // (#138, where an old daemon still had it).
+    RuntimeDir dir;
+    const ScopedCache cache(dir);
+    const std::string holder_name = unique_name() + "-cef-holder";
+    Daemon holder(holder_name, {"--clear-film"});
+    const auto holder_shm = open_telemetry(holder_name); // only once its CEF is up
+    REQUIRE(holder_shm.has_value());
+
+    const std::string name = unique_name() + "-cef-failed";
+    Daemon daemon(name);
+    const auto shm = open_telemetry(name);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 10s));
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    const auto load_film = [&client] {
+        const auto seq = client.send(
+            Opcode::LoadTrackReq,
+            LoadTrackBody{.catalog_id = 0, .source = TrackSource::ClearFilm, .reserved = {}});
+        return client.wait_for_result(Opcode::CommandNak, seq);
+    };
+
+    const auto first = load_film();
+    REQUIRE(first.has_value());
+    CHECK(first->status == CommandStatus::Failed);
+    // The second load used to call CefInitialize() again and crash.
+    const auto second = load_film();
+    REQUIRE(second.has_value());
+    CHECK(second->status == CommandStatus::Failed);
+
+    // Still up, still playing the tone, and still answering.
+    CHECK(run_amctl({"--name", name, "status"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Playing);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+    REQUIRE(::kill(holder.pid, SIGTERM) == 0);
+    CHECK(holder.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][amctl]") {
     using am::amctl::Coverage;
     RuntimeDir dir;

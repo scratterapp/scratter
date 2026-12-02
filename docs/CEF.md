@@ -165,10 +165,23 @@ programs or make most system calls. Widevine expects to run sandboxed too
 
 On Linux the sandbox uses **user namespaces**, a kernel feature that lets a
 normal user give a process its own empty view of the system. Arch and CachyOS
-allow it. If a machine doesn't, Chromium falls back to `chrome-sandbox`, a
-helper that must be owned by root with the setuid bit, which we don't set up.
-If CEF fails to start its processes and the log mentions the sandbox,
-`--no-sandbox` turns it off to check whether that's the cause.
+allow it. If a machine doesn't (Ubuntu 23.10 and later restrict them with
+AppArmor), Chromium falls back to `chrome-sandbox`, a helper next to the
+daemon that must be owned by root with mode 4755, which we don't set up.
+
+With neither, Chromium doesn't fail politely: it aborts the whole process, and
+CEF runs inside the daemon (#144). So before starting CEF the daemon makes the
+same choice Chromium would (`check_browser_sandbox()` in
+`src/pal/interfaces/browser_files.hpp`), and if the sandbox can't start it
+refuses the film or song with `Failed` and says why in its log, while the
+tone or whatever was playing goes on. Fix it by allowing user namespaces, by
+giving `chrome-sandbox` to root with mode 4755, or by starting the daemon with
+`--no-sandbox`; the next load tries again.
+
+CEF can only start once in a process (#138). If it gets as far as starting and
+fails anyway (its log says why, for example another daemon using the same
+profile folder), every later film or song gets `Failed` until the daemon is
+restarted.
 
 ## Pointing CEF at Widevine without copying it
 

@@ -71,7 +71,11 @@ class CefHost {
     // Starts CEF and opens options.page. The page's audio goes into
     // `audio` through write_planar(), so nothing else may write to `audio`'s
     // ring buffer while the host runs, and `audio` has to outlive the host.
-    // On failure the string says what went wrong, for the user.
+    // On failure the string says what went wrong, for the user. A start that
+    // got as far as CefInitialize() is the last one this process gets, worked
+    // or not: CEF can't initialize twice, so later calls fail at once (#138).
+    // One that fails before, say on a sandbox that can't run (#144), can be
+    // tried again.
     static std::expected<CefHost, std::string> start(const CefHostOptions& options,
                                                      audio::AudioPath& audio);
 
