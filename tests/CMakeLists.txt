@@ -248,12 +248,12 @@ if(LINUX)
         # can't clash with a real one. The folder is a new one in the temp
         # folder, not under the build tree: the socket path has to fit in 107
         # bytes, and a build tree in a git worktree is too deep for that.
-        set(with_runtime_dir Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/with_runtime_dir.py"
-                             "${Python3_EXECUTABLE}")
+        set(with_runtime_dir Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/with_runtime_dir.py")
 
         set(soak_dir "${CMAKE_CURRENT_BINARY_DIR}/soak_smoke")
         add_test(NAME soak_smoke
-                 COMMAND ${with_runtime_dir} "${PROJECT_SOURCE_DIR}/tools/soak/soak.py"
+                 COMMAND ${with_runtime_dir} "${Python3_EXECUTABLE}"
+                         "${PROJECT_SOURCE_DIR}/tools/soak/soak.py"
                          --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>" --hours 0.002
                          --interval 1 --name soak_smoke --out "${soak_dir}/results"
                          -- --no-audio)
@@ -265,7 +265,8 @@ if(LINUX)
         # sanitizer and debug builds are meant to be slow.
         set(relaunch_dir "${CMAKE_CURRENT_BINARY_DIR}/relaunch")
         add_test(NAME relaunch_smoke
-                 COMMAND ${with_runtime_dir} "${PROJECT_SOURCE_DIR}/tools/relaunch/relaunch.py"
+                 COMMAND ${with_runtime_dir} "${Python3_EXECUTABLE}"
+                         "${PROJECT_SOURCE_DIR}/tools/relaunch/relaunch.py"
                          --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>" --times 4
                          --name relaunch --out "${relaunch_dir}/results" --no-time-limits
                          -- --no-audio)
