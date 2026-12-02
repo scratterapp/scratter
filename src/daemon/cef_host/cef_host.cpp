@@ -724,6 +724,16 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
         client_->open(url_);
     }
 
+    // UI thread: another daemon's CEF tried to start on our profile, failed
+    // and told us, as a second Chrome would. Chromium would open a browser
+    // window for it here, which our headless CEF has no use for and which
+    // then holds up our shutdown. True means we've handled it: do nothing.
+    bool OnAlreadyRunningAppRelaunch(CefRefPtr<CefCommandLine> /*command_line*/,
+                                     const CefString& /*current_directory*/) override {
+        std::fprintf(stderr, "another CEF tried to start on this daemon's browser profile\n");
+        return true;
+    }
+
   private:
     CefRefPtr<PageClient> client_;
     std::string url_;
@@ -745,6 +755,12 @@ std::string_view url_of(CefHostOptions::Page page) {
     return kTestFilmUrl;
 }
 
+// Whether this process has called CefInitialize() yet. CEF can't initialize
+// twice in one process, whether the first time worked or not: a second
+// CefInitialize() crashes it (#138). Only touched from the daemon's reactor
+// thread, like everything in CefHost.
+bool cef_initialize_called = false;
+
 } // namespace
 
 struct CefHost::Impl {
@@ -755,6 +771,12 @@ struct CefHost::Impl {
 
 std::expected<CefHost, std::string> CefHost::start(const CefHostOptions& options,
                                                    audio::AudioPath& audio) {
+    if (cef_initialize_called) {
+        return std::unexpected("CEF can only start once in a process, and it already tried in this "
+                               "one (see the error above). Restart " +
+                               std::string(common::kDaemonName) + " to try again");
+    }
+
     // CEF's resource files and our helper program sit next to the daemon.
     auto exe_dir = pal::executable_dir();
     if (!exe_dir) {
@@ -765,6 +787,15 @@ std::expected<CefHost, std::string> CefHost::start(const CefHostOptions& options
     std::error_code error;
     if (!std::filesystem::is_regular_file(helper, error)) {
         return std::unexpected("CEF's helper program is missing: " + helper.string());
+    }
+
+    // Chromium aborts the whole daemon when its sandbox can't start (#144),
+    // so check first and refuse instead. Nothing has called CefInitialize()
+    // yet, nor touched the profile, so the next load can try again once it's fixed.
+    if (options.sandbox) {
+        if (auto sandbox = pal::check_browser_sandbox(*exe_dir); !sandbox) {
+            return std::unexpected(sandbox.error());
+        }
     }
 
     auto profile = pal::browser_profile_dir();
@@ -818,6 +849,7 @@ std::expected<CefHost, std::string> CefHost::start(const CefHostOptions& options
     static char* argv[] = {program.data(), nullptr};
     const CefMainArgs main_args = pal::cef_main_args(1, argv);
 
+    cef_initialize_called = true;
     if (!CefInitialize(main_args, settings, new HostApp(impl->client, url_of(options.page), cdm),
                        nullptr)) {
         return std::unexpected("CEF didn't start (exit code " + std::to_string(CefGetExitCode()) +
