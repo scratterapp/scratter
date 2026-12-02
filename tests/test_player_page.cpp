@@ -41,7 +41,7 @@ TEST_CASE("the page offers every function the daemon calls", "[player_page]") {
 TEST_CASE("the page prints every kind of am: line the daemon reads", "[player_page]") {
     CHECK(page_has("console.log(`am:${line}`)"));
     constexpr std::array lines{"say('ready')", "say(`track ${JSON.stringify(", "say(`state ${",
-                               "say('ended')", "say(`error ${songId ?? '-'} ${kind}"};
+                               "say('ended')", "say(`error ${id} ${kind}"};
     for (const std::string_view line : lines) {
         INFO(line);
         CHECK(page_has(line));
@@ -98,10 +98,15 @@ TEST_CASE("a token MusicKit won't take is a token error", "[player_page]") {
 
 TEST_CASE("am:error names the song it's about", "[player_page]") {
     // The daemon ignores an am:error for a song it has moved on from (#139).
-    // The one place that prints am:error is sayError(), and it takes the song
-    // from songId, the catalog id the daemon last asked for, or "-" before any.
-    CHECK(page_has("say(`error ${songId ?? '-'} "));
+    // sayError() is the one place that prints am:error.
     CHECK(kPlayerPage.find("say(`error") == kPlayerPage.rfind("say(`error"));
+    // A song's error names the song the load is for.
+    CHECK(page_has("sayError(songId, kind, error);"));
+    // A failed amConfigure is about the song only when an amLoad waits for
+    // it, and then counts as that load's one am:error; otherwise it's about
+    // none, as songId may be left from a song before.
+    CHECK(page_has("songError(loads, error, kind);"));
+    CHECK(page_has("sayError('-', kind, error);"));
 }
 
 TEST_CASE("a song asked for after a failed amConfigure gets an am:error", "[player_page]") {
@@ -116,7 +121,7 @@ TEST_CASE("MusicKit is told the app's name from AM_APP_NAME", "[player_page]") {
 
 TEST_CASE("everything the page prints from MusicKit goes through clean()", "[player_page]") {
     // Error text is the only place MusicKit's own words reach a line.
-    CHECK(page_has("say(`error ${songId ?? '-'} ${kind} ${clean("));
+    CHECK(page_has("say(`error ${id} ${kind} ${clean("));
     // clean() cuts out a JWT, which is what a developer token is.
     CHECK(page_has(R"(.replace(/eyJ[\w-]*\.[\w-]*\.[\w-]*/g, '[token]'))"));
 }
