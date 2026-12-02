@@ -429,6 +429,8 @@ TEST_CASE("a fade lasts 10 ms", "[audio_path]") {
     CHECK(std::make_unique<AudioPath>(44100)->fade_frames() == 441);
 }
 
+namespace {
+
 // A page that sends a constant 0.5 on both channels. Without the fade, play
 // would jump from 0 to 0.5 and pause from 0.5 to 0 in one sample.
 struct ConstantPage {
@@ -454,6 +456,8 @@ struct ConstantPage {
         }
     }
 };
+
+} // namespace
 
 TEST_CASE("play fades in instead of jumping to full volume", "[audio_path]") {
     ConstantPage page;
@@ -502,6 +506,8 @@ TEST_CASE("stop fades out too", "[audio_path]") {
     CHECK(page.audio->position_frames() == 0);
 }
 
+namespace {
+
 // A page playing two tracks back to back in real time, the way CEF sends
 // audio: a 512-frame packet every 512 frames of time, while the sound card
 // asks for `sink_frames` at a time on its own schedule. Track one is a
@@ -517,7 +523,7 @@ struct TrackChange {
     float last_sample = 0.0f;
 };
 
-static TrackChange play_track_change(std::size_t sink_frames, std::size_t break_frames) {
+TrackChange play_track_change(std::size_t sink_frames, std::size_t break_frames) {
     auto audio = std::make_unique<AudioPath>(kRate);
     std::vector<float> packet(AudioPath::kPacketFrames);
     std::vector<float> out(sink_frames * AudioPath::kChannels);
@@ -548,6 +554,8 @@ static TrackChange play_track_change(std::size_t sink_frames, std::size_t break_
     result.last_sample = out[out.size() - AudioPath::kChannels];
     return result;
 }
+
+} // namespace
 
 TEST_CASE("a page that keeps sending plays into the next track without a gap", "[audio_path]") {
     for (std::size_t sink_frames : {256u, 1024u}) {

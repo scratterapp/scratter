@@ -341,7 +341,7 @@ TEST_CASE("closing during a keyring read doesn't wait for the keyring", "[search
         bool answered = false;
     };
     auto prompt = std::make_shared<Prompt>();
-    auto source = [prompt]() -> std::expected<std::string, std::string> {
+    auto source = [prompt] -> std::expected<std::string, std::string> {
         std::unique_lock lock(prompt->mutex);
         prompt->reading = true;
         prompt->cv.notify_all();

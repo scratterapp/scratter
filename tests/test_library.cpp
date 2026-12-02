@@ -93,7 +93,8 @@ TEST_CASE("elide never cuts a letter in half") {
     // Each Greek letter is two bytes. Any cut must land between letters, so
     // the result is whole letters plus the "…", never a stray byte.
     const std::string_view greek = "Νυχτερινό τρένο";
-    for (float width = 1.0f; width < letters(greek); width += 1.0f) {
+    for (int letter = 1; static_cast<float>(letter) < letters(greek); ++letter) {
+        const auto width = static_cast<float>(letter);
         const std::string cut = elide(greek, width, letters);
         INFO("width " << width << ": " << cut);
         CHECK(letters(cut) <= width);

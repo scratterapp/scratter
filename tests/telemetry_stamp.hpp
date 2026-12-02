@@ -22,7 +22,7 @@ inline common::TelemetrySnapshot stamped(std::uint64_t n) {
     s.ring_buffer_fill_pct = std::bit_cast<float>(n32);
     s.clock_drift_ppm = std::bit_cast<float>(n32);
     s.sample_rate_hz = n32;
-    s.playback_state = static_cast<common::PlaybackState>(n & 0xFF);
+    s.playback_state = static_cast<common::PlaybackState>(n & 0xFFU);
     s.exclusive_mode_active = static_cast<std::uint8_t>(n);
     s.volume_percent = static_cast<std::uint8_t>(n);
     s.reserved_pad = static_cast<std::uint8_t>(n);

@@ -12,6 +12,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -44,8 +45,21 @@ std::string base64url(std::string_view bytes) {
     return out;
 }
 
+// The pieces of a token joined with dots, the way a JWT is written.
+std::string dotted(std::initializer_list<std::string_view> pieces) {
+    std::string out;
+    for (bool first = true; const std::string_view piece : pieces) {
+        if (!first) {
+            out += '.';
+        }
+        out += piece;
+        first = false;
+    }
+    return out;
+}
+
 std::string make_token(std::string_view header, std::string_view payload) {
-    return base64url(header) + "." + base64url(payload) + ".sig";
+    return dotted({base64url(header), base64url(payload), "sig"});
 }
 
 constexpr std::string_view kHeader = R"({"alg":"ES256","kid":"ABC123DEFG"})";
@@ -104,15 +118,15 @@ TEST_CASE("a token needs exactly three non-empty base64url pieces", "[token]") {
     const std::string header = base64url(kHeader);
     const std::string payload = base64url(kPayload);
     CHECK(error_of(header) == TokenError::NotJwt);
-    CHECK(error_of(header + "." + payload) == TokenError::NotJwt);
-    CHECK(error_of(header + "." + payload + ".sig.more") == TokenError::NotJwt);
-    CHECK(error_of(header + ".." + "sig") == TokenError::NotJwt);
-    CHECK(error_of(header + "." + payload + ".") == TokenError::NotJwt);
-    CHECK(error_of("." + payload + ".sig") == TokenError::NotJwt);
+    CHECK(error_of(dotted({header, payload})) == TokenError::NotJwt);
+    CHECK(error_of(dotted({header, payload, "sig", "more"})) == TokenError::NotJwt);
+    CHECK(error_of(dotted({header, "", "sig"})) == TokenError::NotJwt);
+    CHECK(error_of(dotted({header, payload, ""})) == TokenError::NotJwt);
+    CHECK(error_of(dotted({"", payload, "sig"})) == TokenError::NotJwt);
     // Standard base64's + / = aren't base64url, and nor is a space inside.
-    CHECK(error_of(header + "." + payload + ".si+g") == TokenError::NotJwt);
-    CHECK(error_of(header + "." + payload + ".sig==") == TokenError::NotJwt);
-    CHECK(error_of(header + ". " + payload + ".sig") == TokenError::NotJwt);
+    CHECK(error_of(dotted({header, payload, "si+g"})) == TokenError::NotJwt);
+    CHECK(error_of(dotted({header, payload, "sig=="})) == TokenError::NotJwt);
+    CHECK(error_of(dotted({header, " " + payload, "sig"})) == TokenError::NotJwt);
 }
 
 TEST_CASE("the header and payload have to be JSON objects", "[token]") {

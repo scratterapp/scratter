@@ -32,13 +32,15 @@ using am::common::validate_frame;
 using am::common::validate_header;
 
 FrameHeader sample_header(Opcode opcode = Opcode::Ping, std::uint32_t payload_bytes = 0) {
-    FrameHeader header{};
-    header.payload_bytes = payload_bytes;
-    header.seq_id = 0x0102030405060708;
-    header.timestamp_ns = 0x1122334455667788;
-    header.opcode = opcode;
-    header.flags = am::common::kFlagAckRequired;
-    return header;
+    // encode_header() fills in magic, version and the checksum.
+    return FrameHeader{.magic = 0,
+                       .payload_bytes = payload_bytes,
+                       .seq_id = 0x0102030405060708,
+                       .timestamp_ns = 0x1122334455667788,
+                       .version = 0,
+                       .opcode = opcode,
+                       .flags = am::common::kFlagAckRequired,
+                       .header_crc32c = 0};
 }
 
 // A whole frame: the encoded header plus `payload_bytes` zero bytes.
@@ -204,9 +206,9 @@ TEST_CASE("any single flipped bit is rejected", "[ipc]") {
     REQUIRE(validate_header(clean).has_value());
 
     for (std::size_t i = 0; i < clean.size(); ++i) {
-        for (int bit = 0; bit < 8; ++bit) {
+        for (unsigned bit = 0; bit < 8; ++bit) {
             FrameHeaderBytes damaged = clean;
-            damaged[i] ^= static_cast<std::byte>(1 << bit);
+            damaged[i] ^= static_cast<std::byte>(1U << bit);
 
             INFO("byte " << i << " bit " << bit);
             const auto result = validate_header(damaged);
