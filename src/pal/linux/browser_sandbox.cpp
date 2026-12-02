@@ -82,7 +82,12 @@ bool user_namespaces_work() {
         std::array<__user_cap_data_struct, _LINUX_CAPABILITY_U32S_3> data{};
         works = works && ::syscall(SYS_capset, &header, data.data()) == 0;
         works = works && ::syscall(SYS_unshare, CLONE_NEWUSER) == 0;
-        ::syscall(SYS_exit_group, works ? 0 : 1);
+        // syscall() isn't [[noreturn]]: should a seccomp filter make exit
+        // fail, never fall through into the parent's path as a second daemon.
+        for (;;) {
+            ::syscall(SYS_exit_group, works ? 0 : 1);
+            ::syscall(SYS_exit, works ? 0 : 1);
+        }
     }
     int status = 0;
     pid_t waited = -1;
