@@ -528,7 +528,7 @@ scratter/
 │   │   │   ├── shutdown_signal.hpp    # Ctrl-C / SIGTERM as a reactor callback
 │   │   │   ├── credential_vault.hpp   # Keyring / DPAPI token storage interface
 │   │   │   ├── media_controls.hpp     # OS media transport (MPRIS / SMTC) interface
-│   │   │   ├── browser_files.hpp      # CEF's profile folder, the program's folder, the installed Widevine CDM
+│   │   │   ├── browser_files.hpp      # CEF's profile folder, the program's folder, the installed Widevine CDM, whether the sandbox can start
 │   │   │   ├── process_launch.hpp     # The daemon starts am-ui (MPRIS Raise with no window open)
 │   │   │   └── cef_main_args.hpp      # CefMainArgs per OS; its .cpp files build am_pal_cef (only with AM_WITH_CEF)
 │   │   ├── linux/                     # Owner: Linux developer
@@ -544,6 +544,8 @@ scratter/
 │   │   │   ├── signalfd_shutdown.cpp  # SIGINT/SIGTERM blocked and read through a signalfd
 │   │   │   ├── mpris_controls.cpp     # sd-bus MPRIS v2: org.mpris.MediaPlayer2.<name>, fd watched by the reactor
 │   │   │   ├── browser_files.cpp      # ~/.cache/<app>/browser, /proc/self/exe, known WidevineCdm folders
+│   │   │   ├── browser_sandbox.cpp    # user namespaces or a setuid chrome-sandbox, as Chromium picks (#144)
+│   │   │   ├── browser_sandbox_internal.hpp # its steps, exposed for test_browser_files
 │   │   │   ├── process_launch.cpp     # posix_spawn of am-ui, collected through a pidfd on the reactor
 │   │   │   └── cef_main_args.cpp      # CefMainArgs from argc and argv
 │   │   └── win32/                     # Owner: Windows developer
@@ -556,7 +558,7 @@ scratter/
 │   │       ├── dpapi_vault.cpp        # DPAPI + Credential Manager
 │   │       ├── console_shutdown.cpp   # SetConsoleCtrlHandler, onto the reactor thread through Reactor::wake()
 │   │       ├── smtc_controls.cpp      # SystemMediaTransportControls (WinRT ABI with WRL), hidden window on its own thread
-│   │       ├── browser_files.cpp      # CEF profile folder and installed Widevine on Windows
+│   │       ├── browser_files.cpp      # CEF profile folder, installed Widevine and the (always ready) sandbox on Windows
 │   │       ├── process_launch.cpp     # CreateProcessW of am-ui, passing only its standard handles
 │   │       └── cef_main_args.cpp      # CefMainArgs from GetModuleHandleW(nullptr)
 │   ├── net/                           # Target: am_net (Static Library - Async HTTP & JSON)
@@ -703,7 +705,7 @@ scratter/
     ├── test_process_launch.cpp        # Windows-only: launch_ui() quoting, standard handles, missing program, no leaked handles
     ├── test_launch_ui.cpp             # Linux-only: launch_ui() with a missing program, a folder, and reaping a closed window
     ├── launch_child.cpp               # Stand-in window for that test: reports the arguments and standard input it got
-    ├── test_browser_files.cpp         # Linux-only: where the browser profile goes, and that it's private (0700)
+    ├── test_browser_files.cpp         # Linux-only: where the browser profile goes, that it's private (0700), and the sandbox check
     ├── tsan.supp                      # TSan suppressions for GLib (libsecret's D-Bus thread), used by the linux-tsan preset
     ├── lsan.supp                      # LeakSanitizer suppressions for libsecret's own leaks on its error paths, used by linux-asan
     ├── manual/play_sine.cpp           # Not in ctest: plays 440 Hz through the sink, counts late buffers
