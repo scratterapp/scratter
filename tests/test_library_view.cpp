@@ -321,4 +321,15 @@ TEST_CASE("a song's answer line lets go when a newer command's answer overtakes 
         s.scene.frame();
         CHECK_FALSE(s.search_view.asked_for());
     }
+
+    SECTION("an older answer: still waiting on the song's") {
+        SearchScene s;
+        s.ask_for_the_song(size);
+        const std::optional<am::client::CommandResult> answer = s.song_answer();
+        REQUIRE(answer);
+        s.scene.state.last_result = am::client::CommandResult{
+            .id = answer->id - 1, .command = Command::Toggle, .outcome = CommandOutcome::Ok};
+        s.scene.frame();
+        CHECK(s.search_view.asked_for());
+    }
 }
