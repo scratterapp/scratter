@@ -90,12 +90,24 @@ foreach(test ${AM_TESTS})
     add_executable(${test} ${test}.cpp)
     target_link_libraries(${test} PRIVATE am_pal am_common Catch2::Catch2WithMain)
     am_enable_warnings(${test})
+    # libsecret leaks a little memory of its own on the error paths
+    # test_secret_vault takes on purpose, and tests/lsan.supp matches those leaks
+    # by libsecret's frame in the allocation stack. ASan's default fast unwinder
+    # follows frame pointers, and a GLib built without them (CachyOS's, for one)
+    # ends the stack at g_malloc0, so the suppression can't see libsecret and the
+    # tests abort at exit (#169). Unwinding in full makes it match; it slows every
+    # allocation, so it's only on for this test.
+    set(extra_properties "")
+    if(AM_ENABLE_ASAN AND test STREQUAL "test_secret_vault")
+        set(extra_properties ENVIRONMENT_MODIFICATION
+                             "ASAN_OPTIONS=string_append::fast_unwind_on_malloc=0")
+    endif()
     # Registers each TEST_CASE as its own ctest test. PRE_TEST lists them when
     # ctest runs instead of at build time. A test that can't run here (say, it
     # needs root) prints AM_TEST_SKIPPED and returns instead of calling Catch2's
     # SKIP(), which aborts in a no-exceptions build; ctest reports it as Skipped.
     catch_discover_tests(${test} DISCOVERY_MODE PRE_TEST
-                         PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
+                         PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED" ${extra_properties})
 endforeach()
 
 if(LINUX)
