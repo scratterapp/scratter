@@ -37,10 +37,15 @@ CommandOutcome outcome_of(CommandStatus status) {
 }
 
 FrameHeader make_header(Opcode opcode, std::uint64_t seq_id) {
-    FrameHeader header{};
-    header.opcode = opcode;
-    header.seq_id = seq_id;
-    return header;
+    // encode_header() fills in magic, version and the checksum.
+    return FrameHeader{.magic = 0,
+                       .payload_bytes = 0,
+                       .seq_id = seq_id,
+                       .timestamp_ns = 0,
+                       .version = 0,
+                       .opcode = opcode,
+                       .flags = 0,
+                       .header_crc32c = 0};
 }
 
 // A command the window asked for, waiting in the queue.

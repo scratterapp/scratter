@@ -5,9 +5,20 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <string>
 
 namespace am::client {
+
+namespace {
+
+// How many rings fit from radius `inner` out to (not including) `outer`,
+// `gap` apart.
+[[nodiscard]] int rings_between(float inner, float outer, float gap) {
+    return static_cast<int>(std::ceil((outer - inner) / gap));
+}
+
+} // namespace
 
 ImU32 to_u32(ImVec4 c, float alpha) {
     return ImGui::GetColorU32(ImVec4{c.x, c.y, c.z, c.w * alpha});
@@ -28,8 +39,10 @@ void draw_record(ImDrawList& draw, ImVec2 window_pos, ImVec2 window_size, float 
     // brighter stretch on top.
     constexpr float kPi = 3.14159265f;
     const float groove_gap = std::max(4.0f, radius / 60.0f);
-    int ring = 0;
-    for (float r = radius * 0.40f; r < radius * 0.97f; r += groove_gap, ++ring) {
+    const float inner = radius * 0.40f;
+    const int rings = rings_between(inner, radius * 0.97f, groove_gap);
+    for (int ring = 0; ring < rings; ++ring) {
+        const float r = inner + groove_gap * static_cast<float>(ring);
         const float alpha = (ring % 2 == 0) ? 0.035f : 0.06f;
         draw.AddCircle(center, r, to_u32(kText, alpha), 128, 1.0f);
         for (const float start : {-0.78f * kPi, 0.22f * kPi}) {
@@ -146,7 +159,11 @@ void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which) 
     draw.AddRectFilledMultiColor(corner, far, to_u32(c.light), to_u32(c.dark, 0.9f), to_u32(c.dark),
                                  to_u32(c.light, 0.85f));
     const ImVec2 center{corner.x + side * 0.68f, corner.y + side * 0.62f};
-    for (float r = side * 0.12f; r < side * 0.36f; r += std::max(2.0f, side * 0.025f)) {
+    const float inner = side * 0.12f;
+    const float gap = std::max(2.0f, side * 0.025f);
+    const int rings = rings_between(inner, side * 0.36f, gap);
+    for (int ring = 0; ring < rings; ++ring) {
+        const float r = inner + gap * static_cast<float>(ring);
         draw.AddCircle(center, r, to_u32(palette::kText, 0.10f), 48, 1.0f);
     }
     draw.AddCircleFilled(center, side * 0.08f, to_u32(palette::kBackground, 0.8f), 32);
