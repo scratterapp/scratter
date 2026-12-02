@@ -743,15 +743,21 @@ int run_daemon(int argc, char** argv) {
     // (PlayQueue::previous_index()). A restart is a seek to 0 where what
     // plays has a length, and loading it again where it hasn't (the tone,
     // or a song before its am:track). During a switch the position belongs
-    // to the old item, so it counts as 0. A stopped item loads again too:
-    // a seek would leave it paused, and one that stopped by itself plays.
+    // to the old item, so it counts as 0, and so does a stopped item's: the
+    // audio path only rewinds it once the fade-out is done (with no sound
+    // card, never). During a seek it's where the seek goes, and the state
+    // is the one the seek resumes in. A stopped item loads again too: a seek
+    // would leave it paused, and one that stopped by itself plays.
     auto previous_track = [&] {
+        const bool stopped = seeking ? seeking->resume == PlaybackState::Stopped
+                                     : audio->state() == PlaybackState::Stopped;
         const microseconds position =
-            switching ? microseconds{0}
+            switching || stopped ? microseconds{0}
+            : seeking ? seeking->to
                       : microseconds{static_cast<std::int64_t>(audio->position_micros())};
         const std::size_t to = queue.previous_index(position);
-        if (to == queue.index() && !switching && !song_stopped_itself &&
-            audio->state() != PlaybackState::Stopped && length_of(source) > microseconds{0}) {
+        if (to == queue.index() && !switching && !song_stopped_itself && !stopped &&
+            length_of(source) > microseconds{0}) {
             return seek(microseconds{0});
         }
         return play_item(to);

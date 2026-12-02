@@ -25,6 +25,7 @@
 #include <cstddef>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -141,6 +142,31 @@ struct SearchScene {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         return false;
+    }
+
+    // Searches for "hallway" and clicks down the pane until a click lands on
+    // its one song, which asks the daemon for it.
+    void ask_for_the_song(ImVec2 size) {
+        open_search();
+        type_and_enter("hallway");
+        REQUIRE(wait_until_done());
+        for (float y = 100.0f; y < size.y - 80.0f && !search_view.asked_for(); y += 8.0f) {
+            scene.click({size.x * 0.6f, y});
+        }
+        REQUIRE(search_view.asked_for());
+    }
+
+    // The link's answer to the song asked for: NotConnected, since there's
+    // no daemon.
+    [[nodiscard]] std::optional<am::client::CommandResult> song_answer() const {
+        for (int i = 0; i < 500; ++i) {
+            const auto result = scene.link->state().last_result;
+            if (result && result->command == am::client::Command::LoadTrack) {
+                return result;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return std::nullopt;
     }
 
     am::test::TestServer server;
@@ -261,5 +287,49 @@ TEST_CASE("the search pane words the daemon's answers to a song") {
          {CommandOutcome::Ok, CommandOutcome::Failed, CommandOutcome::BadRequest,
           CommandOutcome::ConnectionLost, CommandOutcome::TimedOut}) {
         CHECK_FALSE(song_answer_line(outcome).empty());
+    }
+}
+
+TEST_CASE("a song's answer line lets go when a newer command's answer overtakes it") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    using am::client::Command;
+    using am::client::CommandOutcome;
+
+    SECTION("the answer seen, then a newer one: the answer stays") {
+        SearchScene s;
+        s.ask_for_the_song(size);
+        const std::optional<am::client::CommandResult> answer = s.song_answer();
+        REQUIRE(answer);
+        s.scene.state.last_result = answer;
+        s.scene.frame();
+        s.scene.state.last_result = am::client::CommandResult{
+            .id = answer->id + 1, .command = Command::Toggle, .outcome = CommandOutcome::Ok};
+        s.scene.frame();
+        CHECK(s.search_view.asked_for());
+    }
+
+    SECTION("a newer answer before the song's was seen: no more waiting on it") {
+        SearchScene s;
+        s.ask_for_the_song(size);
+        const std::optional<am::client::CommandResult> answer = s.song_answer();
+        REQUIRE(answer);
+        // The window missed the song's answer: another command (Space in the
+        // player bar, say) finished before the next frame.
+        s.scene.state.last_result = am::client::CommandResult{
+            .id = answer->id + 1, .command = Command::Toggle, .outcome = CommandOutcome::Ok};
+        s.scene.frame();
+        CHECK_FALSE(s.search_view.asked_for());
+    }
+
+    SECTION("an older answer: still waiting on the song's") {
+        SearchScene s;
+        s.ask_for_the_song(size);
+        const std::optional<am::client::CommandResult> answer = s.song_answer();
+        REQUIRE(answer);
+        s.scene.state.last_result = am::client::CommandResult{
+            .id = answer->id - 1, .command = Command::Toggle, .outcome = CommandOutcome::Ok};
+        s.scene.frame();
+        CHECK(s.search_view.asked_for());
     }
 }

@@ -159,6 +159,48 @@ TEST_CASE("load song takes an Apple Music catalog id", "[amctl]") {
 
 static_assert(am::amctl::source_name(am::common::TrackSource::Catalog) == "song");
 
+TEST_CASE("the help says the films and songs need CEF", "[amctl]") {
+    CHECK(am::amctl::kUsage.find("(the films and songs need a daemon built with CEF)") !=
+          std::string_view::npos);
+}
+
+TEST_CASE("a refused load or queue says what CEF has to do with it", "[amctl]") {
+    using am::amctl::answer_text;
+    using am::common::CommandStatus;
+    // A load, or a queue that starts something new, is refused NotSupported
+    // by a daemon built without CEF, and Failed when CEF won't start.
+    for (const Command command : {Command::Load, Command::ReplaceQueue}) {
+        CHECK(answer_text(command, CommandStatus::NotSupported) ==
+              "this daemon was built without CEF, so it can only play the tone");
+        CHECK(answer_text(command, CommandStatus::Failed) ==
+              "the daemon couldn't start its browser (CEF)");
+        CHECK(answer_text(command, CommandStatus::Ok) == "ok");
+        CHECK(answer_text(command, CommandStatus::BadRequest) ==
+              "the daemon didn't understand the request");
+    }
+}
+
+TEST_CASE("other refusals keep their words", "[amctl]") {
+    using am::amctl::answer_text;
+    using am::common::CommandStatus;
+    CHECK(answer_text(Command::Seek, CommandStatus::NotSupported) ==
+          "what plays has no length to seek in (the tone)");
+    CHECK(answer_text(Command::Next, CommandStatus::Failed) ==
+          "nothing comes after this in the queue");
+    CHECK(answer_text(Command::AppendToQueue, CommandStatus::Failed) ==
+          "the queue would be too long");
+    CHECK(answer_text(Command::Pause, CommandStatus::NotSupported) ==
+          "the daemon can't do that yet");
+    CHECK(answer_text(Command::Volume, CommandStatus::Failed) == "the daemon tried and failed");
+    CHECK(answer_text(Command::AppendToQueue, CommandStatus::NotSupported) ==
+          "the daemon can't do that yet");
+}
+
+static_assert(am::amctl::answer_text(Command::Load, am::common::CommandStatus::Failed) ==
+              "the daemon couldn't start its browser (CEF)");
+static_assert(am::amctl::answer_text(Command::Play, am::common::CommandStatus::Failed) ==
+              am::amctl::status_name(am::common::CommandStatus::Failed));
+
 TEST_CASE("seek takes a time, or a jump forward or back", "[amctl]") {
     const auto to = parse({"seek", "1:23"});
     REQUIRE(to.has_value());

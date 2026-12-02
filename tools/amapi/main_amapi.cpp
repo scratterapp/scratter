@@ -117,6 +117,7 @@ std::optional<std::string> read_all(std::istream& in, std::string_view path) {
     in.read(text.data(), static_cast<std::streamsize>(text.size()));
     const auto got = static_cast<std::size_t>(in.gcount());
     if (got > kMaxTokenFileBytes) {
+        am::net::wipe_secret(text);
         std::fprintf(stderr, "amapi: %.*s is too big to be a developer token\n",
                      static_cast<int>(path.size()), path.data());
         return std::nullopt;
@@ -164,7 +165,7 @@ std::optional<CredentialVault> open_vault() {
 
 // The saved token, checked. Says why on stderr when there isn't a usable one.
 std::optional<DeveloperToken> load_token(CredentialVault& vault) {
-    const auto saved = vault.load(am::pal::kDeveloperTokenSecret);
+    auto saved = vault.load(am::pal::kDeveloperTokenSecret);
     if (!saved) {
         std::fprintf(stderr, "amapi: can't read the keyring: %s\n",
                      saved.error().message().c_str());
@@ -175,6 +176,7 @@ std::optional<DeveloperToken> load_token(CredentialVault& vault) {
         return std::nullopt;
     }
     auto token = am::net::read_developer_token(**saved);
+    am::net::wipe_secret(**saved); // the token has its own copy now
     if (!token) {
         const auto why = am::net::to_string(token.error());
         std::fprintf(stderr, "amapi: the saved developer token is broken (%.*s); import it again\n",
@@ -184,36 +186,44 @@ std::optional<DeveloperToken> load_token(CredentialVault& vault) {
     return std::move(*token);
 }
 
-int token_import(std::string_view path) {
-    const auto text = read_file(path);
-    if (!text) {
-        return kExitFailed;
-    }
-    const auto token = am::net::read_developer_token(*text);
-    if (!token) {
-        const auto why = am::net::to_string(token.error());
-        std::fprintf(stderr, "amapi: %.*s\n", static_cast<int>(why.size()), why.data());
-        if (token.error() == am::net::TokenError::PrivateKey) {
-            std::fprintf(stderr, "Sign a developer token with the key first, and import that. "
-                                 "The key itself stays out of the keyring.\n");
-        }
-        return kExitFailed;
-    }
-    if (am::net::freshness(token->expires_at, now()) == Freshness::Expired) {
-        print_expiry(*token, "");
+// Saves a checked token, unless it has already expired.
+int save_token(const DeveloperToken& token) {
+    if (am::net::freshness(token.expires_at, now()) == Freshness::Expired) {
+        print_expiry(token, "");
         return kExitFailed;
     }
     auto vault = open_vault();
     if (!vault) {
         return kExitFailed;
     }
-    if (const auto stored = vault->store(am::pal::kDeveloperTokenSecret, token->text); !stored) {
+    if (const auto stored = vault->store(am::pal::kDeveloperTokenSecret, token.text); !stored) {
         std::fprintf(stderr, "amapi: can't save to the keyring: %s\n",
                      stored.error().message().c_str());
         return kExitFailed;
     }
-    print_expiry(*token, "Saved the developer token in the keyring.");
+    print_expiry(token, "Saved the developer token in the keyring.");
     return kExitOk;
+}
+
+int token_import(std::string_view path) {
+    auto text = read_file(path);
+    if (!text) {
+        return kExitFailed;
+    }
+    auto token = am::net::read_developer_token(*text);
+    am::net::wipe_secret(*text); // the token, or a private key by mistake
+    if (token) {
+        const int exit_code = save_token(*token);
+        am::net::wipe_secret(token->text);
+        return exit_code;
+    }
+    const auto why = am::net::to_string(token.error());
+    std::fprintf(stderr, "amapi: %.*s\n", static_cast<int>(why.size()), why.data());
+    if (token.error() == am::net::TokenError::PrivateKey) {
+        std::fprintf(stderr, "Sign a developer token with the key first, and import that. "
+                             "The key itself stays out of the keyring.\n");
+    }
+    return kExitFailed;
 }
 
 int token_status() {
@@ -221,10 +231,11 @@ int token_status() {
     if (!vault) {
         return kExitFailed;
     }
-    const auto token = load_token(*vault);
+    auto token = load_token(*vault);
     if (!token) {
         return kExitFailed;
     }
+    am::net::wipe_secret(token->text); // only its dates are wanted here
     print_expiry(*token, "A developer token is saved.");
     return am::net::freshness(token->expires_at, now()) == Freshness::Expired ? kExitFailed
                                                                               : kExitOk;
@@ -314,7 +325,7 @@ int search_catalog(std::string_view storefront, std::string_view term, std::uint
     if (!vault) {
         return kExitFailed;
     }
-    const auto token = load_token(*vault);
+    auto token = load_token(*vault);
     if (!token) {
         return kExitFailed;
     }
@@ -324,6 +335,7 @@ int search_catalog(std::string_view storefront, std::string_view term, std::uint
         print_expiry(*token, "Searching with the saved developer token.");
     }
     if (freshness == Freshness::Expired) {
+        am::net::wipe_secret(token->text);
         return kExitFailed;
     }
 
@@ -331,6 +343,7 @@ int search_catalog(std::string_view storefront, std::string_view term, std::uint
     auto arena = am::common::LinearArena::create(std::size_t{1} * 1024 * 1024);
     if (!parser || !arena) {
         std::fprintf(stderr, "amapi: out of memory\n");
+        am::net::wipe_secret(token->text);
         return kExitFailed;
     }
 
@@ -344,9 +357,12 @@ int search_catalog(std::string_view storefront, std::string_view term, std::uint
     });
     if (!http) {
         std::fprintf(stderr, "amapi: can't start HTTP: %s\n", http.error().message().c_str());
+        am::net::wipe_secret(token->text);
         return kExitFailed;
     }
+    // The request carries its own copy of the token, which HttpClient wipes.
     (*http)->get(am::net::catalog_search_request(token->text, storefront, term, limit));
+    am::net::wipe_secret(token->text);
 
     std::unique_lock lock(outcome.mutex);
     outcome.done_changed.wait(lock, [&] { return outcome.done; });
