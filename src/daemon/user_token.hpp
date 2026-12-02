@@ -301,7 +301,7 @@ class UserToken {
             }
             return true;
         }
-        if (done->removed) {
+        if (done->written) {
             net::wipe_secret(token_);
             state_ = common::AuthState::SignedOut;
             problem_ = common::AuthProblem::None;
@@ -309,7 +309,7 @@ class UserToken {
         } else {
             // Still saved, so still signed in, here and at the next start.
             problem_ = common::AuthProblem::VaultRefused;
-            std::fprintf(stderr, "couldn't sign out: %s\n", done->removed.error().c_str());
+            std::fprintf(stderr, "couldn't sign out: %s\n", done->written.error().c_str());
         }
         return true;
     }
@@ -333,18 +333,18 @@ class UserToken {
     struct Finished {
         Job job = Job::None;
         SavedUserToken read;                      // Job::Read
-        std::expected<void, std::string> removed; // Job::Remove, and Job::Save's answer
+        std::expected<void, std::string> written; // how Job::Remove or Job::Save went
         std::string token;                        // Job::Save: the token, handed back
     };
 
     void finish_save(Finished& done) {
-        if (!done.removed) {
+        if (!done.written) {
             net::wipe_secret(done.token);
             state_ = common::AuthState::SignedOut;
             problem_ = common::AuthProblem::VaultRefused;
             sign_out_after_save_ = false; // nothing was saved to take out
             std::fprintf(stderr, "couldn't save the Apple ID sign-in in the keyring: %s\n",
-                         done.removed.error().c_str());
+                         done.written.error().c_str());
             return;
         }
         net::wipe_secret(token_);
@@ -376,13 +376,13 @@ class UserToken {
             {
                 const std::shared_ptr<Shared> shared = std::move(shared_in);
                 const Vault vault = std::move(vault_in);
-                Finished done{.job = job, .read = {}, .removed = {}, .token = std::move(token_in)};
+                Finished done{.job = job, .read = {}, .written = {}, .token = std::move(token_in)};
                 if (job == Job::Read) {
                     done.read = vault.read();
                 } else if (job == Job::Save) {
-                    done.removed = vault.save(done.token);
+                    done.written = vault.save(done.token);
                 } else {
-                    done.removed = vault.remove();
+                    done.written = vault.remove();
                 }
                 std::lock_guard lock(shared->mutex);
                 if (shared->reactor == nullptr) {
