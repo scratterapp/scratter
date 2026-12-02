@@ -84,7 +84,7 @@ inline constexpr std::string_view kUsage =
     "                   state or volume until the daemon quits (Ctrl-C stops)\n"
     "  auth             say whether an Apple ID is signed in (full songs) or not\n"
     "                   (30-second previews)\n"
-    "  auth sign-in     sign in with an Apple ID (not possible yet, #127)\n"
+    "  auth sign-in     sign in with an Apple ID, in Apple's sign-in window\n"
     "  auth sign-out    forget the Apple ID sign-in\n"
     "\n"
     "--name NAME talks to a daemon started with the same --name.\n"

@@ -111,15 +111,19 @@ inline std::string command_failure_text(const CommandResult& result) {
         // one seek is in something with no length.
         why = result.command == Command::LoadTrack
                   ? "this daemon was built without CEF, so it only has the tone"
-              : result.command == Command::Seek   ? "the tone has no length to seek in"
-              : result.command == Command::SignIn ? "the daemon can't open Apple's sign-in page yet"
-                                                  : "the daemon can't do that yet";
+              : result.command == Command::Seek ? "the tone has no length to seek in"
+              : result.command == Command::SignIn
+                  ? "this daemon was built without CEF, so it can't open Apple's sign-in"
+                  : "the daemon can't do that yet";
         break;
     case CommandOutcome::Failed:
         // A sign-out (or sign-in) is refused while the daemon is still
-        // reading the keyring, and when there's no keyring at all.
-        why = result.command == Command::SignOut || result.command == Command::SignIn ||
-                      result.command == Command::CheckSignIn
+        // reading the keyring, and when there's no keyring at all. A sign-in
+        // also while a test film plays, or when CEF won't start.
+        why = result.command == Command::SignIn
+                  ? "the daemon is still reading the keyring, there's no keyring, a test film "
+                    "is playing, or CEF didn't start"
+              : result.command == Command::SignOut || result.command == Command::CheckSignIn
                   ? "the daemon is still reading the keyring, or there's no keyring"
                   : "the daemon tried and it went wrong";
         break;

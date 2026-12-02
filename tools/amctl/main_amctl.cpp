@@ -653,7 +653,10 @@ int auth(Connection& c, const Arguments& args) {
         const bool sign_in = args.auth_action == AuthAction::SignIn;
         const std::string_view result =
             sign_in && answer->status == CommandStatus::NotSupported
-                ? "the daemon can't open Apple's sign-in yet (#127)"
+                ? "this daemon was built without CEF, so it can't open Apple's sign-in"
+            : sign_in && answer->status == CommandStatus::Failed
+                ? "the daemon is still reading the keyring, there's no keyring, a test film is "
+                  "playing, or CEF didn't start (the daemon's log says which)"
             : answer->status == CommandStatus::Failed
                 ? "the daemon is still reading the keyring, or there's no keyring (`amctl auth` "
                   "says which)"
