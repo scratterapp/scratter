@@ -132,7 +132,7 @@ class TokenReader {
         }
         shared_->reading = true;
         running_.fetch_add(1, std::memory_order_relaxed);
-        std::thread([shared_in = shared_, read_in = read_]() mutable {
+        std::thread([shared_in = shared_, read_in = read_] mutable {
             // Everything the thread holds, the token included, is gone by the
             // end of this block, before the count says the read is over: the
             // daemon may run exit() as soon as it does.

@@ -105,7 +105,7 @@ class alignas(64) TelemetryPage {
     // during the copy.
     [[nodiscard]] std::optional<TelemetrySnapshot> try_read() const noexcept {
         const std::uint64_t before = seq_.load(std::memory_order_acquire);
-        if ((before & 1) != 0) {
+        if ((before & 1U) != 0) {
             return std::nullopt;
         }
 
