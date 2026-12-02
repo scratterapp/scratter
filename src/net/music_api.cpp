@@ -48,9 +48,10 @@ HttpRequest catalog_search_request(std::string_view developer_token, std::string
     // string is moved, not copied, into the request, so HttpClient's wipe
     // (http_client.cpp) reaches the only copy. A brace list of headers would
     // copy it out of an initializer_list nobody wipes.
+    constexpr std::string_view kBearer = "Bearer ";
     std::string authorization;
-    authorization.reserve(7 + developer_token.size());
-    authorization += "Bearer ";
+    authorization.reserve(kBearer.size() + developer_token.size());
+    authorization += kBearer;
     authorization += developer_token;
     std::vector<HttpHeader> headers;
     headers.push_back({.name = "Authorization", .value = std::move(authorization)});

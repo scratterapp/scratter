@@ -12,10 +12,17 @@
 //       // window the way DaemonLink does.
 //   });
 //   if (!http) { log http.error().message(); }
-//   const RequestId id = (*http)->get({
-//       .url = "https://api.music.apple.com/v1/catalog/us/albums/1440857781",
-//       .headers = {{"Authorization", "Bearer " + developer_token}},
-//   });
+//   // The token goes into one string that's moved, not copied, into the
+//   // request, so the client's wipe reaches it (a brace list of headers
+//   // would leave a copy behind). music_api.hpp builds requests this way.
+//   constexpr std::string_view kBearer = "Bearer ";
+//   std::string authorization;
+//   authorization.reserve(kBearer.size() + developer_token.size());
+//   authorization += kBearer;
+//   authorization += developer_token;
+//   HttpRequest request{.url = "https://api.music.apple.com/v1/catalog/us/albums/1440857781"};
+//   request.headers.push_back({.name = "Authorization", .value = std::move(authorization)});
+//   const RequestId id = (*http)->get(std::move(request));
 //   (*http)->cancel(id); // changed our mind: the callback says Cancelled
 //
 // Why a thread and not the reactor: the spec's plan has curl's sockets
@@ -38,7 +45,9 @@
 //   - The request's header values, and curl's copy of each header line, are
 //     wiped (wipe_secret) before their memory is freed, however the request
 //     ends. Move the request into get(): a copy left with the caller is the
-//     caller's to wipe.
+//     caller's to wipe. libcurl's and nghttp2's own internal copies (the
+//     request text libcurl builds, nghttp2's HTTP/2 header table) are out of
+//     our reach and aren't wiped.
 //
 // HTTP/2 is asked for and used where curl was built with it (the Linux system
 // libcurl). The Windows build has no nghttp2 yet, so there it's HTTP/1.1 with

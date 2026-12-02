@@ -154,6 +154,7 @@ TEST_CASE("each request sends its own token, after the last one's were wiped", "
     // never touch what the next one sends.
     TestServer server;
     REQUIRE(server.ok());
+    server.answer("/token", {.body = "ok"});
     Recorder seen;
     auto http = HttpClient::create(seen.callback());
     REQUIRE(http.has_value());
@@ -167,6 +168,7 @@ TEST_CASE("each request sends its own token, after the last one's were wiped", "
         const auto done = seen.wait_for(i + 1);
         REQUIRE(done.has_value());
         CHECK(done->back().error == HttpError::None);
+        CHECK(done->back().status == 200);
         const std::string request = server.last_request();
         CHECK(request.find("\r\nAuthorization: Bearer " + token + "\r\n") != std::string::npos);
         CHECK(request.find("\r\nMusic-User-Token: " + user_token + "\r\n") != std::string::npos);
