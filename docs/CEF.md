@@ -200,7 +200,10 @@ the daemon passes that switch on every platform (Linux ignores it). On
 Windows the folder is usually the copy Chrome keeps next to its own program,
 `Program Files\Google\Chrome\Application\<version>\WidevineCdm`
 (`src/pal/win32/browser_files.cpp`). The patch doesn't touch the CDM or how
-it checks the program loading it, so VMP is still an open question.
+it checks the program loading it. On Linux, VMP turned out not to matter:
+on 2026-12-02 an unsigned CEF (`linux-cef`, Chromium's system CDM) got a
+license from Apple's server and played a whole signed-in song. On Windows
+it's still an open question (spec 3.1.1).
 
 The profile folder is `~/.cache/scratter/browser` (from the product
 name). It holds cookies, the browser cache, the hint file, and `cef.log`,
