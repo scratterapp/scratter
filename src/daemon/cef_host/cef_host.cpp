@@ -787,8 +787,8 @@ class PageClient final : public CefClient,
     // with was to a new one; see load_film()).
     void go_to(const std::string& url) {
         if (url != kPlayerUrl) {
-            apply(
-                sign_in_.give_up("the player page closed")); // the page that asked for it is going
+            // The page that asked for a sign-in is going.
+            apply(sign_in_.give_up("the player page closed"));
         }
         url_ = url;
         sites_.store(sites_for(url_));
