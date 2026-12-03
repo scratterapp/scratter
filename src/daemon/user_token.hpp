@@ -53,6 +53,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -321,9 +322,9 @@ class UserToken {
     [[nodiscard]] common::AuthState state() const { return state_; }
 
     // The Music-User-Token, for the player page: empty unless SignedIn.
-    [[nodiscard]] const std::string& token() const {
-        static const std::string none;
-        return state_ == common::AuthState::SignedIn ? token_ : none;
+    [[nodiscard]] std::string_view token() const {
+        return state_ == common::AuthState::SignedIn ? std::string_view{token_}
+                                                     : std::string_view{};
     }
 
     // Why the last vault call didn't do what was asked, or None.
