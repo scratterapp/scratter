@@ -369,16 +369,20 @@ int run_daemon(int argc, char** argv) {
     // browser profile. Handed over whenever where sign-in stands has settled
     // on something new, and when CEF starts; not while it's still being
     // checked or a sign-in is under way, which would sign the page out in
-    // the middle of it. True when it handed the page something new.
-    std::optional<am::common::AuthState> page_auth; // what the page was last given
+    // the middle of it. True when it handed the page something new. The page
+    // is only signed in or out: a locked keyring and one with no sign-in in
+    // it both hand it "".
+    std::optional<bool> page_signed_in; // what the page was last given
     auto sync_user_token = [&] {
         using am::common::AuthState;
         const AuthState now = user_token.state();
-        if (!cef || now == AuthState::Checking || now == AuthState::SigningIn || page_auth == now) {
+        const bool signed_in = now == AuthState::SignedIn;
+        if (!cef || now == AuthState::Checking || now == AuthState::SigningIn ||
+            page_signed_in == signed_in) {
             return false;
         }
-        page_auth = now;
-        std::string token = now == AuthState::SignedIn ? user_token.token() : std::string{};
+        page_signed_in = signed_in;
+        std::string token = signed_in ? user_token.token() : std::string{};
         return cef->set_user_token(std::move(token)); // wipes the copy; the host says if it refused
     };
     // Whether a sign-in is waiting for the developer token, which the player
@@ -396,7 +400,7 @@ int run_daemon(int argc, char** argv) {
         }
         cef.emplace(std::move(*started));
         page_open = options_cef.page;
-        page_auth.reset();
+        page_signed_in.reset();
         (void)sync_user_token(); // a new page: it has no song to load again
         // On Windows, CEF has just put Chromium's own Ctrl-C handler in front
         // of ours, and it would end the process without the cleanup below.
@@ -431,7 +435,7 @@ int run_daemon(int argc, char** argv) {
         case PageSignIn::SignedIn:
             // MusicKit holds this token now; if the keyring won't keep it,
             // the page has to hear SignedOut again to forget it.
-            page_auth.reset();
+            page_signed_in.reset();
             if (user_token.save_sign_in(std::move(event.user_token))) { // wipes it either way
                 std::fprintf(stderr, "saving the Apple ID sign-in in the keyring\n");
             }
@@ -1041,7 +1045,7 @@ int run_daemon(int argc, char** argv) {
         // A song the page loaded before the sign-in (or sign-out) plays as it
         // was loaded, a preview or in full, until it's loaded again (#163).
         if (sync_user_token()) {
-            const bool signed_in = user_token.state() == am::common::AuthState::SignedIn;
+            const bool signed_in = page_signed_in.value_or(false);
             const bool was_switching = playback->switching();
             if (playback->sign_in_changed(signed_in) != CommandStatus::Ok) {
                 std::fprintf(stderr,
