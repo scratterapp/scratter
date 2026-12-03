@@ -6,6 +6,7 @@ ones are put together from pieces so that no attribution line appears in this
 file or in the repo's history.
 """
 
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,6 +33,8 @@ class OsConditionals(unittest.TestCase):
             "#if TARGET_OS_IPHONE",
             "#elifdef __unix__",
             "#if defined(__x86_64__) || \\\n    defined(_WIN32)",
+            "#ifdef _WIN\\\n32",
+            "#if _WIN32_WINNT >= 0x0A00",
         ):
             with self.subTest(line=line):
                 self.assertEqual(len(check_rules.os_conditionals_in(line)), 1)
@@ -64,13 +67,25 @@ class OsConditionals(unittest.TestCase):
     def test_scans_only_the_shared_folders(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for folder in ("src/net", "src/pal/linux", "tests"):
+            for folder in (*check_rules.SHARED_DIRS, "src/pal/linux", "tests"):
                 (root / folder).mkdir(parents=True)
+            for folder in ("src/net", "src/pal/linux", "tests"):
                 (root / folder / "x.cpp").write_text("#ifdef _WIN32\n#endif\n")
             (root / "src/net/notes.md").write_text("#ifdef _WIN32\n")
+            (root / "tools/Y.HPP").write_text("#ifdef __linux__\n#endif\n")
+            problems = check_rules.check_os_conditionals(root)
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(problems[0].startswith("src/net/x.cpp:1:"))
+        self.assertTrue(problems[1].startswith("tools/Y.HPP:1:"))
+
+    def test_reports_a_missing_shared_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder in check_rules.SHARED_DIRS[1:]:
+                (root / folder).mkdir(parents=True)
             problems = check_rules.check_os_conditionals(root)
         self.assertEqual(len(problems), 1)
-        self.assertTrue(problems[0].startswith("src/net/x.cpp:1:"))
+        self.assertIn(check_rules.SHARED_DIRS[0], problems[0])
 
     def test_repo_is_clean(self):
         self.assertEqual(check_rules.check_os_conditionals(check_rules.REPO), [])
@@ -97,10 +112,33 @@ class CommitAttribution(unittest.TestCase):
             f"Merge pair work\n\n{TRAILER}: kero <kero@users.noreply.github.com>\n",
             "Update CLAUDE.md for the new preset",
             f"Fix the {GENERATED.lower()} catalog parser samples",
-            "Read the developer token like Apple's docs say (claude-free change)",
+            f"Update the table {GENERATED.lower()} by the script, per CLAUDE.md",
+            f"Note what {GENERATED.lower()} with care means; mention Claude later",
+            f"{TRAILER}: Claudette Devine <cd@example.com>",
         ):
             with self.subTest(message=message):
                 self.assertEqual(check_rules.attribution_in(message), [])
+
+    def test_checks_only_the_commits_in_the_range(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                     "-c", "commit.gpgsign=false", *args],
+                    check=True, capture_output=True, text=True).stdout.strip()
+
+            git("init", "-q")
+            bad = f"Old change\n\n{TRAILER}: Claude <noreply@anthropic.com>\n"
+            git("commit", "-q", "--allow-empty", "-m", bad)
+            base = git("rev-parse", "HEAD")
+            git("commit", "-q", "--allow-empty", "-m", "Add seek to amctl")
+            git("commit", "-q", "--allow-empty", "-m", f"Add a view\n\n{GENERATED} by Gemini\n")
+            head = git("rev-parse", "HEAD")
+            problems = check_rules.check_commits(base, head, repo)
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith(f"commit {head[:12]}:"))
 
     def test_own_sources_pass(self):
         # The patterns are built from pieces, so these files don't trip them.

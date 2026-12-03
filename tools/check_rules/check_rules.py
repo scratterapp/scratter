@@ -10,7 +10,9 @@ src/client, src/common, src/net and tools) and fails on any #if, #ifdef,
 #ifndef or #elif line that tests an OS macro such as _WIN32 or __linux__.
 Architecture and compiler checks (__x86_64__, _MSC_VER, __ARM_FEATURE_*)
 stay allowed, as in src/common/crc32c.hpp. tests/ and bench/ aren't in the
-rule, so they aren't checked.
+rule, so they aren't checked. It reads one directive at a time (joining
+backslash continuations) and drops comments on that line; a directive inside
+a multi-line /* */ comment still counts, so reword such a comment.
 
 commits: no AI attribution in the commit messages from BASE to HEAD (the
 commits in HEAD that BASE doesn't have): no co-author trailer naming an AI,
@@ -32,12 +34,13 @@ REPO = Path(__file__).resolve().parents[2]
 
 # The folders CLAUDE.md's rule names, relative to the repo root.
 SHARED_DIRS = ("src/daemon", "src/client", "src/common", "src/net", "tools")
-SOURCE_SUFFIXES = {".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".inl", ".ipp", ".mm"}
+SOURCE_SUFFIXES = {".h", ".hh", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx", ".inl", ".ipp", ".mm"}
 
 # Macros that name an operating system. Compiler macros (_MSC_VER, __GNUC__,
 # __clang__) and CPU ones (__x86_64__, _M_X64, __aarch64__) aren't here.
 OS_MACROS = (
-    "_WIN32", "_WIN64", "WIN32", "_WINDOWS", "__WINDOWS__", "__CYGWIN__",
+    "_WIN32", "_WIN64", "WIN32", "WIN64", "__WIN32__", "__WIN32", "__WIN64__",
+    "_WIN32_WINNT", "WINVER", "WINAPI_FAMILY", "_WINDOWS", "__WINDOWS__", "__CYGWIN__",
     "__MINGW32__", "__MINGW64__", "__linux__", "__linux", "__gnu_linux__",
     "__unix__", "__unix", "__APPLE__", "__MACH__", "__FreeBSD__", "__NetBSD__",
     "__OpenBSD__", "__DragonFly__", "__ANDROID__", "__sun", "__HAIKU__",
@@ -49,9 +52,12 @@ COMMENT = re.compile(r"//.*$|/\*.*?\*/")
 
 # The commit-message patterns are put together from pieces so that the text
 # they look for never appears in this file, its tests or the repo's history.
-AI_NAMES = r"(?:claude|anthropic|openai|chatgpt|gpt-\d|copilot|gemini|codex|devin)"
-COAUTHOR = re.compile(r"^\s*co-" + r"authored-by:.*" + AI_NAMES, re.IGNORECASE | re.MULTILINE)
-GENERATED = re.compile(r"\bgener" + r"ated (?:with|by)\b.*" + AI_NAMES, re.IGNORECASE)
+# CLAUDE.md is the repo's own file, not an AI, so it doesn't count.
+AI_NAMES = r"\b(?:claude(?!\.md)|anthropic|openai|chatgpt|gpt-\d|copilot|gemini|codex)\b"
+COAUTHOR = re.compile(r"^\s*co-" + r"authored-by:.*" + AI_NAMES, re.IGNORECASE)
+# Only a few marks between "with" or "by" and the name, as in "with [Name](link)",
+# so that a line that mentions a name later on doesn't count.
+GENERATED = re.compile(r"\bgener" + r"ated (?:with|by)\W{0,4}" + AI_NAMES, re.IGNORECASE)
 SESSION_LINK = re.compile(r"\bclaude" + r"\.ai/", re.IGNORECASE)
 
 
@@ -66,7 +72,7 @@ def os_conditionals_in(text: str) -> list[tuple[int, str]]:
         # A directive can go on over several lines with a backslash.
         while line.endswith("\\") and i + 1 < len(lines):
             i += 1
-            line = line[:-1] + " " + lines[i]
+            line = line[:-1] + lines[i]
         i += 1
         match = CONDITIONAL.match(line)
         if match and OS_MACRO.search(COMMENT.sub("", match.group(1))):
@@ -77,8 +83,12 @@ def os_conditionals_in(text: str) -> list[tuple[int, str]]:
 def check_os_conditionals(root: Path) -> list[str]:
     problems = []
     for folder in SHARED_DIRS:
+        if not (root / folder).is_dir():
+            # A renamed folder would otherwise drop out of the check unseen.
+            problems.append(f"{folder}: missing; update SHARED_DIRS and CLAUDE.md")
+            continue
         for path in sorted((root / folder).rglob("*")):
-            if path.suffix not in SOURCE_SUFFIXES or not path.is_file():
+            if path.suffix.lower() not in SOURCE_SUFFIXES or not path.is_file():
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
             for number, line in os_conditionals_in(text):
@@ -96,19 +106,19 @@ def attribution_in(message: str) -> list[str]:
     return found
 
 
-def commit_messages(base: str, head: str) -> list[tuple[str, str]]:
-    """Returns (hash, message) for each commit in base..head."""
+def commit_messages(base: str, head: str, repo: Path = REPO) -> list[tuple[str, str]]:
+    """Returns (hash, message) for each commit in base..head. git's errors go to stderr."""
     out = subprocess.run(
-        ["git", "-C", str(REPO), "log", "--format=%H%x00%B%x00", f"{base}..{head}"],
-        check=True, capture_output=True, text=True,
+        ["git", "-C", str(repo), "log", "--format=%H%x00%B%x00", f"{base}..{head}"],
+        check=True, stdout=subprocess.PIPE, encoding="utf-8", errors="replace",
     ).stdout
     parts = out.split("\0")
     return [(parts[i].strip(), parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
 
 
-def check_commits(base: str, head: str) -> list[str]:
+def check_commits(base: str, head: str, repo: Path = REPO) -> list[str]:
     problems = []
-    for sha, message in commit_messages(base, head):
+    for sha, message in commit_messages(base, head, repo):
         for line in attribution_in(message):
             problems.append(f"commit {sha[:12]}: AI attribution in the message: {line}")
     return problems
@@ -119,7 +129,11 @@ def main(argv: list[str]) -> int:
         problems = check_os_conditionals(REPO)
         what = "OS conditionals outside src/pal/"
     elif argv[:1] == ["commits"] and len(argv) == 3:
-        problems = check_commits(argv[1], argv[2])
+        try:
+            problems = check_commits(argv[1], argv[2])
+        except subprocess.CalledProcessError:
+            print("git log failed; see above", file=sys.stderr)
+            return 2
         what = f"AI attribution in commits {argv[1][:12]}..{argv[2][:12]}"
     else:
         print(__doc__, file=sys.stderr)

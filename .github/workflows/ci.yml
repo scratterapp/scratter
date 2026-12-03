@@ -54,12 +54,17 @@ jobs:
       - name: No AI attribution in the new commits
         env:
           # A pull request checks its own commits. A push to main checks what
-          # the push added; a push that started the branch or rewrote it has
-          # no usable before, so it checks just the new head.
+          # the push added; a push that rewrote main has no usable before, so
+          # it checks just the new head.
+          EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            if [ "$EVENT" = pull_request ]; then
+              echo "::error::the pull request's base $BASE isn't in the checkout"
+              exit 1
+            fi
             BASE="$HEAD^"
           fi
           python3 -I tools/check_rules/check_rules.py commits "$BASE" "$HEAD"
