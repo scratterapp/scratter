@@ -25,11 +25,15 @@ enum StreamFlags { kNone = 0, kAutoconnect = 1, kInactive = 2, kMapBuffers = 4, 
 
 } // namespace
 
-// The bits come through unchanged, a negative value's included.
+// The bits come through unchanged, a negative value's included, and a short
+// isn't sign-extended into bits it doesn't have.
 static_assert(flag_bits(POLLIN) == 1U);
 static_assert(flag_bits(kRtProcess) == 16U);
-static_assert(flag_bits(short{-1}) == UINT_MAX);
+static_assert(flag_bits(short{-1}) == 0xFFFFU);
+static_assert(flag_bits(short{SHRT_MIN}) == 0x8000U);
+static_assert(flag_bits(-1) == UINT_MAX);
 static_assert(flag_bits(INT_MIN) == 0x8000'0000U);
+static_assert(!has_any_flag(short{-1}, 0x1'0000));
 
 // poll(2)'s revents is a short, sd_bus_get_events() gives an int.
 static_assert(has_any_flag(short{POLLIN}, POLLIN));

@@ -16,10 +16,20 @@ template <typename T>
 concept FlagValue = (std::integral<T> || std::is_enum_v<T>) && !std::same_as<T, bool> &&
                     sizeof(T) <= sizeof(unsigned);
 
-// The bits of `value`. A negative one (a short revents with its top bit set,
-// say) gives the same bits it has as a signed number.
+// The unsigned type as wide as T (as wide as its underlying type, for an enum).
+template <FlagValue T> struct UnsignedOf {
+    using type = std::make_unsigned_t<T>;
+};
+template <FlagValue T>
+    requires std::is_enum_v<T>
+struct UnsignedOf<T> {
+    using type = std::make_unsigned_t<std::underlying_type_t<T>>;
+};
+
+// The bits of `value`, and only those: a short revents with its top bit set
+// gives 0x8000, not a sign-extended 0xFFFF'8000.
 template <FlagValue T> [[nodiscard]] constexpr unsigned flag_bits(T value) noexcept {
-    return static_cast<unsigned>(value);
+    return static_cast<UnsignedOf<T>::type>(value);
 }
 
 // Whether `value` has any of the bits in `flag`.
