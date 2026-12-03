@@ -297,6 +297,7 @@ clang-20 build), and builds `linux-cef` and `linux-cef-release`
 against Google's prebuilt CEF of the same version (it can't decode AAC, but it
 compiles and links the same). A separate `ipc-fuzz` job runs the IPC
 frame fuzzer for 10 million inputs, the last part of the spec's Phase 1 gate.
+A `rules` job (`tools/check_rules/`) fails on an OS conditional outside `src/pal/` and on AI attribution in the commits a PR or push adds.
 
 Tests use [Catch2 v3](https://github.com/catchorg/Catch2), which CMake downloads with
 `FetchContent` on first configure (so that first configure needs internet). Each

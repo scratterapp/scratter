@@ -34,6 +34,41 @@ jobs:
               - '**'
               - '!src/pal/linux/**'
 
+  # Two of CLAUDE.md's rules, checked by tools/check_rules/check_rules.py: no
+  # OS conditionals outside src/pal/, and no AI attribution in the commit
+  # messages this pull request or push adds. Runs on every change, whatever
+  # the path filter says, because the commits can be anywhere.
+  rules:
+    name: CLAUDE.md rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history, so both ends of the commit range are here.
+          fetch-depth: 0
+      - name: Test the script
+        run: python3 -I tools/check_rules/test_check_rules.py
+      - name: No OS conditionals outside src/pal/
+        run: python3 -I tools/check_rules/check_rules.py os-conditionals
+      - name: No AI attribution in the new commits
+        env:
+          # A pull request checks its own commits. A push to main checks what
+          # the push added; a push that rewrote main has no usable before, so
+          # it checks just the new head.
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            if [ "$EVENT" = pull_request ]; then
+              echo "::error::the pull request's base $BASE isn't in the checkout"
+              exit 1
+            fi
+            BASE="$HEAD^"
+          fi
+          python3 -I tools/check_rules/check_rules.py commits "$BASE" "$HEAD"
+
   linux-build:
     name: Linux build (${{ matrix.preset }})
     needs: changes

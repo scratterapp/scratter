@@ -619,6 +619,9 @@ scratter/
 ├── tools/                             # Small helper programs (the C++ ones link am_common + am_pal, and amapi am_net too)
 │   ├── amapi/
 │   │   └── main_amapi.cpp             # The Apple Music API by hand: saves the developer token in the keyring, searches the catalog
+│   ├── check_rules/
+│   │   ├── check_rules.py             # Python script, run by CI: no OS conditionals outside src/pal/, no AI attribution in new commits
+│   │   └── test_check_rules.py        # Its tests, on made-up snippets and commit messages (in ctest and in the CI job)
 │   ├── musickit_token/
 │   │   └── musickit_token.py          # Python script: signs a developer token from the MusicKit key (.p8), for whoever holds the key
 │   ├── amctl/                         # Command-line remote for the daemon, like mpc for mpd
