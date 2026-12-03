@@ -26,6 +26,7 @@
 #include "audio_sink.hpp"
 #include "pal/linux/alsa_sink_internal.hpp"
 #include "pal/linux/device_reservation.hpp"
+#include "pal/linux/flag_bits.hpp"
 
 #include <alsa/asoundlib.h>
 #include <poll.h>
@@ -614,7 +615,7 @@ struct AlsaImpl final : linux_audio::Backend {
                 device_lost = true;
                 continue;
             }
-            if ((poll_fds[0].revents & POLLIN) != 0) {
+            if (has_any_flag(poll_fds[0].revents, POLLIN)) {
                 continue;
             }
             if (polled == 0) {

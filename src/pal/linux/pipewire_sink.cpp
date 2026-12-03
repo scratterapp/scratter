@@ -19,6 +19,7 @@
 
 #include "audio_sink.hpp"
 #include "pal/linux/alsa_sink_internal.hpp"
+#include "pal/linux/flag_bits.hpp"
 
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
@@ -218,8 +219,8 @@ open_pipewire_backend(const AudioFormat& requested, AudioSink::RenderCallback& r
 
     // INACTIVE: connect now, but don't call on_process until start().
     const auto flags =
-        static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS |
-                                     PW_STREAM_FLAG_RT_PROCESS | PW_STREAM_FLAG_INACTIVE);
+        join_flags<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT, PW_STREAM_FLAG_MAP_BUFFERS,
+                                    PW_STREAM_FLAG_RT_PROCESS, PW_STREAM_FLAG_INACTIVE);
     if (auto connected = check(
             pw_stream_connect(impl->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY, flags, params, 1));
         !connected) {

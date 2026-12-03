@@ -29,6 +29,7 @@
 
 #include "media_controls.hpp"
 
+#include "pal/linux/flag_bits.hpp"
 #include "reactor.hpp"
 
 #include <algorithm>
@@ -134,7 +135,7 @@ struct Mpris {
             return;
         }
         const int events = sd_bus_get_events(bus);
-        const bool writable = events > 0 && (events & POLLOUT) != 0;
+        const bool writable = events > 0 && has_any_flag(events, POLLOUT);
         if (writable != want_writable) {
             want_writable = writable;
             (void)reactor.modify(NativeHandle{fd}, {.readable = true, .writable = writable});
