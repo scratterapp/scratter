@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Tests for check_rules.py: python3 tools/check_rules/test_check_rules.py
+
+The commit check is fed messages made up here, never real commits. The bad
+ones are put together from pieces so that no attribution line appears in this
+file or in the repo's history.
+"""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_rules  # noqa: E402
+
+TRAILER = "Co-" + "Authored-By"
+GENERATED = "Gener" + "ated"
+SESSION_HOST = "claude" + ".ai"
+
+
+class OsConditionals(unittest.TestCase):
+    def test_flags_os_checks(self):
+        for line in (
+            "#ifdef _WIN32",
+            "#ifndef __linux__",
+            "#if defined(__APPLE__) && defined(__MACH__)",
+            "#  if defined(_WIN64)",
+            "#elif defined(__FreeBSD__)",
+            "#if __ANDROID__",
+            "#if defined(WIN32)",
+            "#if TARGET_OS_IPHONE",
+            "#elifdef __unix__",
+            "#if defined(__x86_64__) || \\\n    defined(_WIN32)",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(len(check_rules.os_conditionals_in(line)), 1)
+
+    def test_allows_architecture_and_compiler_checks(self):
+        for line in (
+            "#if defined(__x86_64__) || defined(_M_X64)",
+            "#if defined(_MSC_VER)",
+            "#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)",
+            "#if defined(__GNUC__) || defined(__clang__)",
+            "#ifndef AM_COMMON_CRC32C_HPP",
+            "#if 0 // was _WIN32 only",
+            "#if defined(AM_WIN32_HELPER)",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(check_rules.os_conditionals_in(line), [])
+
+    def test_ignores_code_and_comments_outside_directives(self):
+        text = "// #ifdef _WIN32 used to be here\nconst char* k = \"_WIN32\";\n"
+        self.assertEqual(check_rules.os_conditionals_in(text), [])
+
+    def test_reports_the_line_number(self):
+        text = "#pragma once\n\n#ifdef __linux__\n#endif\n"
+        self.assertEqual(check_rules.os_conditionals_in(text), [(3, "#ifdef __linux__")])
+
+    def test_crc32c_passes(self):
+        text = (check_rules.REPO / "src/common/crc32c.hpp").read_text(encoding="utf-8")
+        self.assertEqual(check_rules.os_conditionals_in(text), [])
+
+    def test_scans_only_the_shared_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder in ("src/net", "src/pal/linux", "tests"):
+                (root / folder).mkdir(parents=True)
+                (root / folder / "x.cpp").write_text("#ifdef _WIN32\n#endif\n")
+            (root / "src/net/notes.md").write_text("#ifdef _WIN32\n")
+            problems = check_rules.check_os_conditionals(root)
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith("src/net/x.cpp:1:"))
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_os_conditionals(check_rules.REPO), [])
+
+
+class CommitAttribution(unittest.TestCase):
+    def test_flags_attribution(self):
+        for line in (
+            f"{TRAILER}: Claude <noreply@anthropic.com>",
+            f"{TRAILER.lower()}: Some Bot <bot@anthropic.com>",
+            f"  {TRAILER}: GitHub Copilot <copilot@users.noreply.github.com>",
+            f"{GENERATED} with [Claude Code](https://claude.com/claude-code)",
+            f"🤖 {GENERATED} by ChatGPT",
+            f"{GENERATED.lower()} with codex",
+            f"Session: https://{SESSION_HOST}/code/session_0123",
+        ):
+            with self.subTest(line=line):
+                message = f"Add seek to amctl\n\nSome body text.\n\n{line}\n"
+                self.assertEqual(check_rules.attribution_in(message), [line.strip()])
+
+    def test_allows_ordinary_messages(self):
+        for message in (
+            "Add seek to amctl",
+            f"Merge pair work\n\n{TRAILER}: kero <kero@users.noreply.github.com>\n",
+            "Update CLAUDE.md for the new preset",
+            f"Fix the {GENERATED.lower()} catalog parser samples",
+            "Read the developer token like Apple's docs say (claude-free change)",
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(check_rules.attribution_in(message), [])
+
+    def test_own_sources_pass(self):
+        # The patterns are built from pieces, so these files don't trip them.
+        here = Path(__file__).resolve().parent
+        for name in ("check_rules.py", "test_check_rules.py"):
+            with self.subTest(name=name):
+                text = (here / name).read_text(encoding="utf-8")
+                self.assertEqual(check_rules.attribution_in(text), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -404,3 +404,12 @@ catch_discover_tests(test_library_view)
 add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5)
 set_tests_properties(am_ui_opens_and_closes PROPERTIES
                      ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
+
+# The tests of tools/check_rules/check_rules.py, the CI job that checks two of
+# CLAUDE.md's rules. CI runs them in that job too; this is so a local ctest
+# run catches a broken script before a push.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+    add_test(NAME check_rules_tests
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/check_rules/test_check_rules.py")
+endif()
