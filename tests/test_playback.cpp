@@ -508,6 +508,30 @@ TEST_CASE("Stop during a seek, then Previous, stays stopped", "[playback][queue]
     CHECK(f.position() == 0us);
 }
 
+TEST_CASE("a song that stops by itself during a seek is paused until the seek is done",
+          "[playback][song][seek]") {
+    // Today's behaviour, which #175 is about changing: the daemon's
+    // stopped_itself hook publishes, which ticks, and the tick holds the
+    // audio path paused for the seek. Clients are told Paused, and Stopped
+    // only once the seek is done.
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
+    f.calls.clear();
+    f.playback->stop_song();
+    CHECK(f.calls == std::vector<std::string>{"stopped_itself"});
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+
+    f.playback->tick(); // what the daemon's stopped_itself hook runs
+    CHECK(f.playback->seeking());
+    CHECK(f.audio->state() == PlaybackState::Paused);
+
+    f.finish();
+    CHECK_FALSE(f.playback->seeking());
+    CHECK(f.state_when_done == PlaybackState::Stopped);
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    CHECK(f.position() == 20s);
+}
+
 TEST_CASE("append adds to the queue and leaves what plays", "[playback][queue]") {
     Fixture f;
     const std::vector<QueueItem> more{tone(), film()};
