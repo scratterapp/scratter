@@ -50,8 +50,9 @@ inline constexpr std::uint32_t kMaxPayloadBytes = 65536;
 inline constexpr std::size_t kMaxFrameBytes = kFrameHeaderBytes + kMaxPayloadBytes;
 
 // Bits in FrameHeader::flags. The other six bits are reserved and sent as zero.
-inline constexpr std::uint8_t kFlagAckRequired = 1 << 0;
-inline constexpr std::uint8_t kFlagError = 1 << 1;
+inline constexpr std::uint8_t kFlagAckRequired = 1U << 0U;
+inline constexpr std::uint8_t kFlagError = 1U << 1U;
+static_assert(kFlagAckRequired == 0x01 && kFlagError == 0x02);
 
 enum class Opcode : std::uint8_t {
     // Lifecycle and handshake (0x01 - 0x0F)

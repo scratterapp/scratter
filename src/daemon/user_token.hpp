@@ -370,7 +370,7 @@ class UserToken {
         problem_ = common::AuthProblem::None; // a new attempt
         running_.fetch_add(1, std::memory_order_relaxed);
         std::thread([shared_in = shared_, vault_in = vault_, job,
-                     token_in = std::move(token)]() mutable {
+                     token_in = std::move(token)] mutable {
             // As in TokenReader: everything the thread holds, the token
             // included, is gone before the count says the call is over.
             {
