@@ -572,6 +572,7 @@ scratter/
 │   │   ├── main_daemon.cpp            # Daemon entry point: startup order, tick timer, reactor loop, shutdown
 │   │   ├── control_server.hpp/.cpp    # IPC clients: Hello, Play/Pause/Stop, SetVolume, the queue, sign-in, state broadcasts
 │   │   ├── play_queue.hpp             # PlayQueue: the play queue's items and the index of the one that plays (#129)
+│   │   ├── playback.hpp/.cpp          # Playback: what plays, the queue, switches and seeks waiting for the fade-out (#143); no CEF or I/O
 │   │   ├── test_sources.hpp           # Title, artist, album and artwork of the tone and films
 │   │   ├── song_info.hpp              # The same for an Apple Music song, from the player page's am:track
 │   │   ├── token_reader.hpp           # Reads and checks the developer token from the keyring, on a thread of its own
@@ -705,6 +706,7 @@ scratter/
     ├── test_imgui_flags.cpp           # flags() joining ImGui's flags, bit 31 included
     ├── test_track_metadata.cpp        # The test sources' and songs' metadata, the same for the media widget and TrackChangedEvent
     ├── test_play_queue.cpp            # The play queue's list and index: replace, append, next, previous, the limit
+    ├── test_playback.cpp              # Playback on its own: switches, seeks, Next and Previous at the queue's ends, what the page's events mean
     ├── test_credential_vault.cpp      # CredentialVault contract (skips where there's no vault or no keyring running)
     ├── test_secret_vault.cpp          # Linux-only: the keyring vault against no bus, no keyring and a broken keyring on a private bus
     ├── test_media_controls.cpp        # MediaControls contract, daemon side (skips where there's no media control service)

@@ -1,0 +1,713 @@
+// Tests for what plays and the changes on their way (src/daemon/playback.hpp,
+// #143): switches, seeks, the queue's Next and Previous, a song that stops by
+// itself, and what the player page's events mean. The daemon around it, from
+// a client's side, is in test_daemon.cpp.
+//
+// Like the daemon, the tests set the audio path's play state themselves for a
+// Play, Pause or Stop, and then call after_state_change() and tick(), which is
+// what the daemon's publish() does.
+
+#include "daemon/playback.hpp"
+
+#include "daemon/audio_engine/audio_path.hpp"
+#include "daemon/audio_engine/sine_generator.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace std::chrono_literals;
+using am::audio::AudioPath;
+using am::audio::SineGenerator;
+using am::common::CommandStatus;
+using am::common::PlaybackState;
+using am::common::QueueItem;
+using am::common::QueueList;
+using am::common::TrackSource;
+using am::daemon::frames_in;
+using am::daemon::is_film;
+using am::daemon::PageError;
+using am::daemon::PageEvent;
+using am::daemon::PageEventKind;
+using am::daemon::PageTrack;
+using am::daemon::PageVerdict;
+using am::daemon::Playback;
+using am::daemon::PlaybackHooks;
+using am::daemon::PlaybackSetup;
+using am::daemon::uses_page;
+using std::chrono::microseconds;
+
+constexpr std::uint32_t kRate = 48000;
+
+static_assert(is_film(TrackSource::ClearFilm) && is_film(TrackSource::WidevineFilm));
+static_assert(!is_film(TrackSource::Tone) && !is_film(TrackSource::Catalog));
+static_assert(uses_page(TrackSource::Catalog) && uses_page(TrackSource::ClearFilm));
+static_assert(!uses_page(TrackSource::Tone));
+static_assert(frames_in(1s, kRate) == kRate);
+static_assert(frames_in(1500ms, kRate) == 72000);
+
+QueueItem tone() { return {.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}}; }
+QueueItem film() { return {.catalog_id = 0, .source = TrackSource::ClearFilm, .reserved = {}}; }
+QueueItem song(std::uint64_t id) {
+    return {.catalog_id = id, .source = TrackSource::Catalog, .reserved = {}};
+}
+
+QueueList list_of(std::vector<QueueItem> items, std::uint32_t current) {
+    return {.current_index = current, .revision = 0, .items = std::move(items)};
+}
+
+PageEvent track_of(std::uint64_t id, std::chrono::milliseconds duration = 200s) {
+    PageEvent event;
+    event.kind = PageEventKind::Track;
+    event.track = PageTrack{.catalog_id = id,
+                            .title = "Song " + std::to_string(id),
+                            .artist = "Artist",
+                            .album = "Album",
+                            .artwork_url = "",
+                            .duration = duration,
+                            .preview = false};
+    return event;
+}
+
+PageEvent event_of(PageEventKind kind) {
+    PageEvent event;
+    event.kind = kind;
+    return event;
+}
+
+PageEvent error_of(PageError error) {
+    PageEvent event;
+    event.kind = PageEventKind::Error;
+    event.error = error;
+    return event;
+}
+
+// One Playback over a real AudioPath, with hooks that write down what they
+// were asked. `has_output` true plays a sound card: a switch or a seek waits
+// until fade_out() has run render().
+struct Fixture {
+    std::unique_ptr<AudioPath> audio = std::make_unique<AudioPath>(kRate);
+    SineGenerator sine{kRate};
+    std::vector<float> out = std::vector<float>(480 * AudioPath::kChannels);
+
+    CommandStatus page_answer = CommandStatus::Ok; // what prepare_page() says
+    std::vector<std::string> calls;                // the hooks, in order
+    std::vector<std::pair<std::uint64_t, bool>> songs_requested;
+    std::vector<microseconds> page_seeks;
+    // What the audio path said when switched() or seeked() ran.
+    PlaybackState state_when_done = PlaybackState::Stopped;
+    std::optional<Playback> playback;
+
+    explicit Fixture(PlaybackSetup setup = {}) { playback.emplace(*audio, sine, setup, hooks()); }
+
+    PlaybackHooks hooks() {
+        return PlaybackHooks{
+            .prepare_page =
+                [this](TrackSource) {
+                    calls.emplace_back("prepare_page");
+                    return page_answer;
+                },
+            .drop_page_events = [this] { calls.emplace_back("drop_page_events"); },
+            .show_page = [this](TrackSource) { calls.emplace_back("show_page"); },
+            .request_song =
+                [this](std::uint64_t id, bool again) {
+                    calls.emplace_back("request_song");
+                    songs_requested.emplace_back(id, again);
+                },
+            .seek_page =
+                [this](microseconds to) {
+                    calls.emplace_back("seek_page");
+                    page_seeks.push_back(to);
+                },
+            .sync_outputs = [this] { calls.emplace_back("sync_outputs"); },
+            .tick_soon = [this] { calls.emplace_back("tick_soon"); },
+            .switched =
+                [this] {
+                    calls.emplace_back("switched");
+                    state_when_done = audio->state();
+                },
+            .seeked =
+                [this] {
+                    calls.emplace_back("seeked");
+                    state_when_done = audio->state();
+                },
+            .stopped_itself = [this] { calls.emplace_back("stopped_itself"); },
+        };
+    }
+
+    // render() long enough for any fade to be over, as the sound card would.
+    void fade_out() {
+        for (int i = 0; i < 10; ++i) {
+            audio->render(out);
+        }
+    }
+
+    // A Play, Pause or Stop from a client: the control server sets the state,
+    // then the daemon publishes it, which ticks.
+    void command(PlaybackState state) {
+        audio->set_state(state);
+        playback->after_state_change();
+        playback->tick();
+    }
+
+    // Lets a switch or a seek finish.
+    void finish() {
+        fade_out();
+        playback->tick();
+    }
+
+    [[nodiscard]] microseconds position() const {
+        return microseconds{static_cast<std::int64_t>(audio->position_micros())};
+    }
+    void move_to(microseconds at) const { audio->set_position_frames(frames_in(at, kRate)); }
+
+    [[nodiscard]] bool called(const std::string& hook) const {
+        return std::ranges::find(calls, hook) != calls.end();
+    }
+};
+
+// A queue of songs in place and playing, with no sound card to wait for.
+struct SongFixture : Fixture {
+    explicit SongFixture(std::vector<QueueItem> items, std::uint32_t current = 0)
+        : Fixture(
+              PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false}) {
+        const QueueList list = list_of(std::move(items), current);
+        REQUIRE(playback->replace(list) == CommandStatus::Ok);
+        playback->tick();
+        REQUIRE_FALSE(playback->switching());
+        calls.clear();
+        songs_requested.clear();
+    }
+};
+
+} // namespace
+
+TEST_CASE("playback starts with what the daemon was started with", "[playback]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    CHECK(f.playback->source() == TrackSource::Tone);
+    CHECK(f.playback->length() == 60s);
+    CHECK(f.audio->length_frames() == frames_in(60s, kRate));
+    // The tone is in the ring before the sink starts: the first buffer plays.
+    f.audio->render(f.out);
+    CHECK(std::ranges::any_of(f.out, [](float sample) { return sample != 0.0f; }));
+    CHECK(f.playback->queue().size() == 1);
+    CHECK(f.playback->current_track().queue_index == 0);
+    CHECK_FALSE(f.playback->switching());
+    CHECK_FALSE(f.playback->seeking());
+
+    Fixture films(PlaybackSetup{.first = TrackSource::ClearFilm});
+    CHECK(films.playback->length() > 0s);
+    films.audio->render(films.out); // the page fills the ring, not the tone
+    CHECK(std::ranges::all_of(films.out, [](float sample) { return sample == 0.0f; }));
+    CHECK(films.calls.empty());
+}
+
+TEST_CASE("a switch waits for the old source to fade out", "[playback][switch]") {
+    Fixture f;
+    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    CHECK(f.calls == std::vector<std::string>{"prepare_page", "drop_page_events", "sync_outputs",
+                                              "tick_soon"});
+    CHECK(f.playback->switching());
+    CHECK(f.playback->heading_to() == TrackSource::ClearFilm);
+    CHECK(f.playback->source() == TrackSource::Tone); // until the switch is done
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    // What still plays isn't an item of the new queue.
+    CHECK(f.playback->current_track().queue_index == am::common::kNoQueueIndex);
+
+    f.playback->tick(); // render() hasn't run: not quiet yet
+    CHECK(f.playback->switching());
+
+    f.calls.clear();
+    f.finish();
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.playback->source() == TrackSource::ClearFilm);
+    CHECK(f.calls == std::vector<std::string>{"show_page", "switched"});
+    // The state is in place before anyone is told.
+    CHECK(f.state_when_done == PlaybackState::Playing);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+    CHECK(f.position() == 0us);
+    CHECK(f.playback->current_track().queue_index == 0);
+    CHECK(f.playback->current_track().source == TrackSource::ClearFilm);
+}
+
+TEST_CASE("without a sound card a switch is done on the next tick", "[playback][switch]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false});
+    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.playback->source() == TrackSource::ClearFilm);
+}
+
+TEST_CASE("a source that can't play changes nothing", "[playback][switch]") {
+    Fixture f;
+    f.page_answer = CommandStatus::NotSupported; // a daemon built without CEF
+    CHECK(f.playback->load(film()) == CommandStatus::NotSupported);
+    f.page_answer = CommandStatus::Failed; // CEF wouldn't start
+    CHECK(f.playback->replace(list_of({tone(), song(1)}, 1)) == CommandStatus::Failed);
+    CHECK(f.calls == std::vector<std::string>{"prepare_page", "prepare_page"});
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.audio->state() == PlaybackState::Playing);
+    CHECK(f.playback->queue().size() == 1);
+    CHECK(f.playback->current_track().queue_index == 0);
+
+    // The tone needs no page.
+    f.calls.clear();
+    CHECK(f.playback->load(tone()) == CommandStatus::Ok);
+    CHECK_FALSE(f.called("prepare_page"));
+}
+
+TEST_CASE("a switch's hooks see the new queue in place", "[playback][switch]") {
+    const PlaybackSetup setup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false};
+    Fixture f(setup);
+    std::vector<std::size_t> sizes_seen;
+    PlaybackHooks hooks = f.hooks();
+    hooks.sync_outputs = [&] { sizes_seen.push_back(f.playback->queue().size()); };
+    // The tick straight away, inside the request, rather than after it.
+    hooks.tick_soon = [&] { f.playback->tick(); };
+    f.playback.emplace(*f.audio, f.sine, setup, hooks);
+
+    REQUIRE(f.playback->replace(list_of({tone(), film(), tone()}, 1)) == CommandStatus::Ok);
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.playback->source() == TrackSource::ClearFilm);
+    CHECK(f.playback->current_track().queue_index == 1);
+    CHECK(sizes_seen == std::vector<std::size_t>{3});
+
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    CHECK(f.playback->source() == TrackSource::Tone);
+    CHECK(f.playback->current_track().queue_index == 2);
+
+    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    CHECK(f.playback->current_track().queue_index == 0);
+    CHECK(sizes_seen == std::vector<std::size_t>{3, 3, 1});
+}
+
+TEST_CASE("a play or pause during a switch is what the new source starts in",
+          "[playback][switch]") {
+    Fixture f;
+    REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
+    f.command(PlaybackState::Paused);
+    CHECK(f.audio->state() == PlaybackState::Stopped); // the old source stays stopped
+    f.finish();
+    CHECK(f.audio->state() == PlaybackState::Paused);
+
+    REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
+    f.command(PlaybackState::Playing);
+    f.finish();
+    CHECK(f.audio->state() == PlaybackState::Playing);
+
+    REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
+    f.command(PlaybackState::Paused);
+    f.command(PlaybackState::Playing);
+    f.command(PlaybackState::Paused);
+    f.finish();
+    CHECK(f.audio->state() == PlaybackState::Paused);
+}
+
+TEST_CASE("a stop during a switch, or a pause during a seek, is lost today",
+          "[playback][switch][seek]") {
+    // The switch holds the audio path at Stopped, and the seek at Paused, so
+    // a StopReq or PauseReq then changes nothing the tick can see: the
+    // control server doesn't even publish it. What plays next carries on in
+    // the state from before. Kept as it is by #143, which only moved this
+    // code; #174 is about changing it.
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+
+    SECTION("a stop during a switch") {
+        REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
+        f.command(PlaybackState::Stopped);
+        f.finish();
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("a pause during a seek") {
+        REQUIRE(f.playback->seek(5s) == CommandStatus::Ok);
+        f.command(PlaybackState::Paused);
+        f.finish();
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+}
+
+TEST_CASE("a second load during a switch keeps the first one's play state", "[playback][switch]") {
+    Fixture f;
+    REQUIRE(f.playback->load(tone()) == CommandStatus::Ok); // from Playing
+    REQUIRE(f.playback->load(film()) == CommandStatus::Ok); // the audio says Stopped now
+    f.finish();
+    CHECK(f.playback->source() == TrackSource::ClearFilm);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+}
+
+TEST_CASE("a load during a seek drops the seek and plays on as before it",
+          "[playback][switch][seek]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
+    REQUIRE(f.audio->state() == PlaybackState::Paused);
+    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    CHECK_FALSE(f.playback->seeking());
+    f.finish();
+    CHECK_FALSE(f.called("seeked"));
+    CHECK(f.audio->state() == PlaybackState::Playing);
+    CHECK(f.position() == 0us);
+}
+
+TEST_CASE("a seek pauses, waits for the fade-out, then plays on from there", "[playback][seek]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
+    CHECK(f.calls == std::vector<std::string>{"sync_outputs", "tick_soon"}); // no page to move
+    CHECK(f.playback->seeking());
+    CHECK(f.audio->state() == PlaybackState::Paused);
+    f.playback->tick();
+    CHECK(f.playback->seeking());
+
+    f.calls.clear();
+    f.finish();
+    CHECK_FALSE(f.playback->seeking());
+    CHECK(f.calls == std::vector<std::string>{"seeked"});
+    CHECK(f.state_when_done == PlaybackState::Playing);
+    CHECK(f.position() == 20s);
+
+    SECTION("past the end is the end") {
+        REQUIRE(f.playback->seek(90s) == CommandStatus::Ok);
+        f.finish();
+        // The tone loops, so its end is its start again.
+        CHECK(f.audio->position_frames() == 0);
+    }
+    SECTION("a stopped player is paused at the new place") {
+        f.command(PlaybackState::Stopped);
+        f.fade_out();
+        REQUIRE(f.playback->seek(5s) == CommandStatus::Ok);
+        f.finish();
+        CHECK(f.audio->state() == PlaybackState::Paused);
+        CHECK(f.position() == 5s);
+    }
+    SECTION("a second seek keeps the first one's play state") {
+        REQUIRE(f.playback->seek(5s) == CommandStatus::Ok);
+        REQUIRE(f.playback->seek(7s) == CommandStatus::Ok);
+        f.finish();
+        CHECK(f.audio->state() == PlaybackState::Playing);
+        CHECK(f.position() == 7s);
+    }
+    SECTION("a play or stop during it is what it plays on in") {
+        f.command(PlaybackState::Paused);
+        REQUIRE(f.playback->seek(5s) == CommandStatus::Ok);
+        f.command(PlaybackState::Playing);
+        CHECK(f.audio->state() == PlaybackState::Paused); // until the seek is done
+        f.finish();
+        CHECK(f.audio->state() == PlaybackState::Playing);
+
+        REQUIRE(f.playback->seek(5s) == CommandStatus::Ok);
+        f.command(PlaybackState::Stopped);
+        CHECK(f.audio->state() == PlaybackState::Paused);
+        f.finish();
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
+}
+
+TEST_CASE("a seek is refused with no length, and during a switch", "[playback][seek]") {
+    Fixture f; // the tone without --tone-length
+    CHECK(f.playback->seek(5s) == CommandStatus::NotSupported);
+    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    CHECK(f.playback->seek(5s) == CommandStatus::NotSupported); // still the tone's length
+    f.finish();
+    f.calls.clear();
+    CHECK(f.playback->seek(5s) == CommandStatus::Ok);
+    CHECK(f.calls == std::vector<std::string>{"sync_outputs", "seek_page", "tick_soon"});
+    CHECK(f.page_seeks == std::vector<microseconds>{5s});
+    REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
+    CHECK(f.playback->seek(5s) == CommandStatus::Failed);
+}
+
+TEST_CASE("Next and Previous at the ends of the queue", "[playback][queue]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+
+    SECTION("Next on the last item changes nothing") {
+        CHECK(f.playback->next() == CommandStatus::Failed);
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.calls.empty());
+    }
+    SECTION("Previous on the first item, with a length, is a seek to 0") {
+        f.move_to(1s); // even before kRestartAfter: there's nothing before it
+        CHECK(f.playback->previous() == CommandStatus::Ok);
+        CHECK(f.playback->seeking());
+        CHECK_FALSE(f.playback->switching());
+        f.finish();
+        CHECK(f.position() == 0us);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("Previous on the first item, without a length, loads it again") {
+        Fixture endless;
+        CHECK(endless.playback->previous() == CommandStatus::Ok);
+        CHECK(endless.playback->switching());
+        endless.finish();
+        CHECK(endless.playback->current_track().queue_index == 0);
+        CHECK(endless.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("Previous early in a later item goes back one, later restarts it") {
+        REQUIRE(f.playback->replace(list_of({tone(), tone(), tone()}, 2)) == CommandStatus::Ok);
+        f.finish();
+        f.move_to(1s);
+        CHECK(f.playback->previous() == CommandStatus::Ok);
+        f.finish();
+        CHECK(f.playback->current_track().queue_index == 1);
+        f.move_to(10s);
+        CHECK(f.playback->previous() == CommandStatus::Ok);
+        CHECK(f.playback->seeking());
+        f.finish();
+        CHECK(f.playback->current_track().queue_index == 1);
+        CHECK(f.position() == 0us);
+    }
+    SECTION("Previous during a switch counts from the start of the item it goes to") {
+        REQUIRE(f.playback->replace(list_of({tone(), tone(), tone()}, 2)) == CommandStatus::Ok);
+        f.move_to(30s); // the old item's position, which doesn't count
+        CHECK(f.playback->previous() == CommandStatus::Ok);
+        f.finish();
+        CHECK(f.playback->current_track().queue_index == 1);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("a stopped item loads again and stays stopped") {
+        f.command(PlaybackState::Stopped);
+        f.fade_out();
+        CHECK(f.playback->previous() == CommandStatus::Ok);
+        CHECK(f.playback->switching());
+        f.finish();
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
+}
+
+TEST_CASE("Stop during a seek, then Previous, stays stopped", "[playback][queue][seek]") {
+    // The case #143 names: the Stop leaves the audio path Paused for the
+    // seek and the seek's resume Stopped; Previous then has to go by the
+    // resume, not by the position the seek is going to.
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    SECTION("on the first item, it loads again") {}
+    SECTION("further in, the item before loads") {
+        REQUIRE(f.playback->replace(list_of({tone(), tone()}, 1)) == CommandStatus::Ok);
+        f.finish();
+    }
+    REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
+    f.command(PlaybackState::Stopped);
+    REQUIRE(f.audio->state() == PlaybackState::Paused); // held for the seek
+    REQUIRE(f.playback->seeking());
+
+    CHECK(f.playback->previous() == CommandStatus::Ok);
+    // Not a seek to 0 (20 s is past kRestartAfter), which would leave it
+    // paused, or playing: the Stop counts, and so a load.
+    CHECK(f.playback->switching());
+    CHECK_FALSE(f.playback->seeking());
+    f.finish();
+    CHECK(f.playback->current_track().queue_index == 0); // a stopped item counts from 0
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    CHECK(f.position() == 0us);
+}
+
+TEST_CASE("a song that stops by itself during a seek is paused until the seek is done",
+          "[playback][song][seek]") {
+    // Today's behaviour, which #175 is about changing: the daemon's
+    // stopped_itself hook publishes, which ticks, and the tick holds the
+    // audio path paused for the seek. Clients are told Paused, and Stopped
+    // only once the seek is done.
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
+    f.calls.clear();
+    f.playback->stop_song();
+    CHECK(f.calls == std::vector<std::string>{"stopped_itself"});
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+
+    f.playback->tick(); // what the daemon's stopped_itself hook runs
+    CHECK(f.playback->seeking());
+    CHECK(f.audio->state() == PlaybackState::Paused);
+
+    f.finish();
+    CHECK_FALSE(f.playback->seeking());
+    CHECK(f.state_when_done == PlaybackState::Stopped);
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    CHECK(f.position() == 20s);
+}
+
+TEST_CASE("append adds to the queue and leaves what plays", "[playback][queue]") {
+    Fixture f;
+    const std::vector<QueueItem> more{tone(), film()};
+    CHECK(f.playback->append(more) == CommandStatus::Ok);
+    CHECK(f.playback->queue().size() == 3);
+    CHECK(f.playback->queue().has_next());
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.calls.empty());
+
+    const std::vector<QueueItem> too_many(am::common::kMaxQueueItems, tone());
+    CHECK(f.playback->append(too_many) == CommandStatus::Failed);
+    CHECK(f.playback->queue().size() == 3);
+}
+
+TEST_CASE("a song is asked for once its switch is done", "[playback][song]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false});
+    REQUIRE(f.playback->load(song(1440833098)) == CommandStatus::Ok);
+    CHECK(f.songs_requested.empty());
+    f.calls.clear();
+    f.playback->tick();
+    CHECK(f.calls == std::vector<std::string>{"show_page", "request_song", "switched"});
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{1440833098, false}});
+    CHECK(f.playback->song_id() == 1440833098);
+    CHECK(f.playback->length() == 0us); // until its am:track
+    CHECK(f.audio->length_frames() == 0);
+
+    REQUIRE(f.playback->judge(track_of(1440833098)) == PageVerdict::TakeTrack);
+    f.playback->take_song(track_of(1440833098).track);
+    CHECK(f.playback->length() == 200s);
+    CHECK(f.audio->length_frames() == frames_in(200s, kRate));
+    CHECK(f.playback->media_track().title == "Song 1440833098");
+    CHECK(f.playback->current_track().duration_micros == 200'000'000);
+}
+
+TEST_CASE("what the page says, and what playback does about it", "[playback][page]") {
+    SongFixture f({song(1), song(2)});
+
+    SECTION("an am:track for the song that plays is taken, any other isn't") {
+        CHECK(f.playback->judge(track_of(1)) == PageVerdict::TakeTrack);
+        CHECK(f.playback->judge(track_of(2)) == PageVerdict::Ignore);
+    }
+    SECTION("ready and state are the page's own business") {
+        CHECK(f.playback->judge(event_of(PageEventKind::Ready)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(event_of(PageEventKind::State)) == PageVerdict::Ignore);
+    }
+    SECTION("an am:ended before the song's am:track is the last song's") {
+        CHECK(f.playback->judge(event_of(PageEventKind::Ended)) == PageVerdict::Ignore);
+        f.playback->take_song(track_of(1).track);
+        CHECK(f.playback->judge(event_of(PageEventKind::Ended)) == PageVerdict::PlayNext);
+    }
+    SECTION("a song that isn't there or can't play here is skipped") {
+        CHECK(f.playback->judge(error_of(PageError::NotFound)) == PageVerdict::Skip);
+        CHECK(f.playback->judge(error_of(PageError::NotPlayable)) == PageVerdict::Skip);
+    }
+    SECTION("the other errors stop") {
+        for (const PageError error :
+             {PageError::Token, PageError::Network, PageError::License, PageError::Other}) {
+            CHECK(f.playback->judge(error_of(error)) == PageVerdict::Stop);
+        }
+    }
+    SECTION("an error arriving mid-switch is the old song's") {
+        // Where #139's filter (an error for a song other than the one that
+        // plays) will go too.
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        CHECK(f.playback->judge(error_of(PageError::NotPlayable)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::Token)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(event_of(PageEventKind::Ended)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(track_of(2)) == PageVerdict::Ignore);
+        f.playback->tick();
+        CHECK(f.playback->judge(track_of(2)) == PageVerdict::TakeTrack);
+    }
+    SECTION("a film's page never stops anything") {
+        REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.playback->judge(error_of(PageError::Other)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(event_of(PageEventKind::Ended)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(track_of(1)) == PageVerdict::Ignore);
+    }
+}
+
+TEST_CASE("a song that ends plays the next one, and the last one stops", "[playback][song]") {
+    SongFixture f({song(1), song(2)});
+    f.playback->next_or_stop();
+    CHECK(f.playback->switching());
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 2);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+
+    f.calls.clear();
+    f.playback->next_or_stop();
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    CHECK(f.calls == std::vector<std::string>{"stopped_itself"});
+    CHECK(f.playback->queue().index() == 1); // the queue stays
+
+    // Stopped already: nothing more to say.
+    f.calls.clear();
+    f.playback->stop_song();
+    CHECK(f.calls.empty());
+}
+
+TEST_CASE("a next song that can't start stops instead", "[playback][song]") {
+    SongFixture f({song(1), song(2)});
+    f.page_answer = CommandStatus::Failed;
+    f.playback->next_or_stop();
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    CHECK(f.called("stopped_itself"));
+    CHECK(f.playback->queue().index() == 0);
+}
+
+TEST_CASE("after a song stopped by itself, what comes next plays", "[playback][song]") {
+    SongFixture f({song(1), song(2), song(3)});
+    f.playback->stop_song();
+    REQUIRE(f.audio->state() == PlaybackState::Stopped);
+
+    SECTION("Next") {
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("Previous loads it again rather than seeking") {
+        f.playback->take_song(track_of(1).track); // it has a length
+        REQUIRE(f.playback->previous() == CommandStatus::Ok);
+        CHECK(f.playback->switching());
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("a pause during the switch is still a pause") {
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.command(PlaybackState::Paused); // the switch was going to play
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.audio->state() == PlaybackState::Paused);
+    }
+    SECTION("its am:ended landing during the switch doesn't skip the next one") {
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        CHECK(f.playback->judge(event_of(PageEventKind::Ended)) == PageVerdict::Ignore);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("a stop by hand isn't by itself") {
+        f.command(PlaybackState::Playing);
+        f.command(PlaybackState::Stopped);
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
+}
+
+TEST_CASE("Play after a song stopped by itself asks the page for it again", "[playback][song]") {
+    SongFixture f({song(7)});
+    f.playback->stop_song();
+    f.move_to(12s);
+
+    SECTION("at once") {
+        f.command(PlaybackState::Playing);
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+        CHECK(f.position() == 0us);
+        // Only once: it's playing again now.
+        f.command(PlaybackState::Paused);
+        f.command(PlaybackState::Playing);
+        CHECK(f.songs_requested.size() == 1);
+    }
+    SECTION("after a pause, which doesn't forget the song is gone") {
+        f.command(PlaybackState::Paused);
+        CHECK(f.songs_requested.empty());
+        f.command(PlaybackState::Playing);
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+    }
+    SECTION("a song stopped by hand just plays") {
+        f.command(PlaybackState::Playing);
+        f.songs_requested.clear();
+        f.command(PlaybackState::Stopped);
+        f.command(PlaybackState::Playing);
+        CHECK(f.songs_requested.empty());
+    }
+}

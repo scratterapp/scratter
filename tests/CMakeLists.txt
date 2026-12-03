@@ -60,6 +60,7 @@ set(AM_TESTS
     test_page_log
     test_token_reader
     test_play_queue
+    test_playback
     test_user_token
     test_imgui_flags
 )
@@ -160,6 +161,8 @@ target_link_libraries(test_token_reader PRIVATE am_net)
 # The Music-User-Token's vault calls (user_token.hpp).
 target_link_libraries(test_user_token PRIVATE am_net)
 target_link_libraries(test_track_metadata PRIVATE am_page_events)
+# What plays, and the switches and seeks on their way (playback.hpp).
+target_link_libraries(test_playback PRIVATE am_playback)
 
 # amapi run as a process (Linux only for now: it uses posix_spawn, like
 # test_daemon). It never gets as far as the keyring.
