@@ -14,15 +14,16 @@
 //   tick() ... (every tick) once the audio path is quiet(), finish it: the new
 //              source in place at 0, in the play state from before
 //
-// A play, pause or stop that arrives in between (the control server sets the
-// audio path's state itself) is what the new source starts in. A seek works
-// the same way with a pause.
+// A play, pause or stop that arrives in between (set_state()) is what the new
+// source starts in. A seek works the same way with a pause.
 //
 //   Playback playback(audio, sine, {.first = TrackSource::Tone}, hooks);
 //   playback.load(item);   // CommandStatus::Ok, or why it can't
 //   playback.tick();       // from the daemon's tick, finishes it once quiet
 //
-// The play state itself stays in AudioPath, which the sink's thread reads.
+// The play state itself stays in AudioPath, which the sink's thread reads,
+// but only Playback sets it: during a switch or a seek the audio path is held
+// at Stopped or Paused, and state() is the one it's heading for (#174).
 
 #include "common/ipc_messages.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
@@ -132,6 +133,10 @@ class Playback {
         return switching_ ? switching_->to : source_;
     }
     [[nodiscard]] const PlayQueue& queue() const noexcept { return queue_; }
+    // The play state what plays is in, or for a switch or a seek under way,
+    // the one it ends in. The audio path's own is held at Stopped for a
+    // switch and at Paused for a seek until it's done.
+    [[nodiscard]] PlaybackState state() const noexcept;
 
     // For the TrackChangedEvent, and for the media widget.
     [[nodiscard]] common::TrackChangedBody current_track() const;
@@ -147,6 +152,10 @@ class Playback {
     [[nodiscard]] CommandStatus previous();
     [[nodiscard]] CommandStatus seek(std::chrono::microseconds to);
 
+    // A play, pause or stop from a client or a media key: what plays is in
+    // `wanted` now, or a switch or a seek under way ends in it. True if that
+    // changed state(); the daemon then publishes it.
+    [[nodiscard]] bool set_state(PlaybackState wanted) noexcept;
     // After a play, pause, stop or volume change, before it's published.
     // Play after a song stopped by itself asks the page for it again.
     void after_state_change();
