@@ -107,21 +107,27 @@ inline std::string command_failure_text(const CommandResult& result) {
         why = "the daemon didn't understand the request";
         break;
     case CommandOutcome::NotSupported:
-        // The one switch a daemon refuses is to a film, without CEF, and the
-        // one seek is in something with no length.
+        // A daemon built without CEF refuses a switch to a film or a song
+        // alike, and the one seek it refuses is in something with no length.
         why = result.command == Command::LoadTrack
-                  ? "this daemon was built without CEF, so it only has the tone"
-              : result.command == Command::Seek   ? "the tone has no length to seek in"
-              : result.command == Command::SignIn ? "the daemon can't open Apple's sign-in page yet"
-                                                  : "the daemon can't do that yet";
+                  ? "this daemon was built without CEF, so it can only play the tone"
+              : result.command == Command::Seek ? "the tone has no length to seek in"
+              : result.command == Command::SignIn
+                  ? "this daemon was built without CEF, so it can't open Apple's sign-in"
+                  : "the daemon can't do that yet";
         break;
     case CommandOutcome::Failed:
         // A sign-out (or sign-in) is refused while the daemon is still
-        // reading the keyring, and when there's no keyring at all.
-        why = result.command == Command::SignOut || result.command == Command::SignIn ||
-                      result.command == Command::CheckSignIn
+        // reading the keyring, and when there's no keyring at all. A sign-in
+        // also while a test film plays, or when CEF won't start, and a switch
+        // to a film or a song fails only when the daemon can't start CEF.
+        why = result.command == Command::SignIn
+                  ? "the daemon is still reading the keyring, there's no keyring, a test film "
+                    "is playing, or CEF didn't start"
+              : result.command == Command::SignOut || result.command == Command::CheckSignIn
                   ? "the daemon is still reading the keyring, or there's no keyring"
-                  : "the daemon tried and it went wrong";
+              : result.command == Command::LoadTrack ? "the daemon couldn't start its browser (CEF)"
+                                                     : "the daemon tried and it went wrong";
         break;
     case CommandOutcome::NotConnected:
         why = "the daemon isn't running";

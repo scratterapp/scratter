@@ -129,7 +129,7 @@ Plaintext
     
 - **CEF build with AAC (built by us):** Apple Music streams AAC, and the prebuilt CEF downloads can't decode it (Chromium leaves patented codecs out unless asked). The #5 experiment confirmed this with CEF 150.0.22. So the daemon uses a CEF we build from source with `proprietary_codecs=true` and `ffmpeg_branding="Chrome"`, the same CEF branch as the prebuilt one otherwise. `docs/CEF.md` has the build command and settings (an official build, `is_official_build=true`); it takes several hours and about 100 GB of disk, so users never run it: releases would bundle the built `libcef` (how we ship is undecided until the AAC patent question below is settled). A Windows build is a separate run of the same steps. That build plays Widevine-protected AAC (confirmed on robbie's machine, 2026-10-16). Shipping a binary with an AAC decoder raises patent-licensing questions that must be settled before any public release.
     
-- **VMP (open question):** Verified Media Path signing applies on Windows and macOS. CEF builds, ours included, aren't VMP-signed, and the only public signing route found so far is castLabs (EVS for their Electron fork, commercial certification for custom Chromium builds). On Linux an unsigned CEF got a Widevine license and protected audio with the system CDM in the #5 experiment, but only from Google's test license server so far; whether Apple's license server accepts it is part 2 of that experiment. On Windows, Apple's license server may refuse an unsigned build. Never fake, strip or bypass a VMP signature.
+- **VMP (open question):** Verified Media Path signing applies on Windows and macOS. CEF builds, ours included, aren't VMP-signed, and the only public signing route found so far is castLabs (EVS for their Electron fork, commercial certification for custom Chromium builds). On Linux an unsigned CEF got a Widevine license and protected audio with the system CDM in the #5 experiment, and on 2026-12-02 Apple's license server accepted it too: a signed-in song played in full (#127). On Windows, Apple's license server may refuse an unsigned build. Never fake, strip or bypass a VMP signature.
     
 - **License negotiation:** During startup, `scratterd` serves its player page from memory at `https://player.invalid/` via a `CefSchemeHandlerFactory` registered for that https host (`src/daemon/cef_host/`). `.invalid` is a reserved name that can never be a real site, and https makes it a secure origin without any network request: Chromium refuses EME on `file://` and other opaque origins ("EME use is not allowed on unique origins"). This page loads MusicKit JS v3 and negotiates `com.widevine.alpha` EME sessions at Security Level L3, streaming **256 kbps AAC-LC** (44.1 kHz or 48 kHz stereo).
     
@@ -344,7 +344,7 @@ In the repo this lives in `src/common/ipc_protocol.hpp` under `am::common`, next
 | `RaiseWindowEvent` | none | 0 | Header-only. The daemon sends it to every connected window (a client whose `HelloReq` name is `kWindowPeerName`, "am-ui") when the desktop asks to raise the player (MPRIS `Raise`). The window brings itself to the front. With no window connected the daemon starts one instead (`src/pal/interfaces/process_launch.hpp`). |
 | `QueueReplaceReq`, `QueueAppendReq`, `QueueListEvent` | queue list | 16 + 16 × `count` | A `QueueListHead`: `count` (u32, 1 to `kMaxQueueItems` = 4095, what fits in one 64 KiB payload), `current_index` (u32, below `count`), `revision` (u32, `QueueListEvent` only; 0 in requests, ignored), 4 reserved zero bytes; then `count` `QueueItem`s, each a `LoadTrackBody` (16 bytes). The one payload whose length varies: `encode_queue_message()` and `decode_queue_list()` replace `encode_message()` and `decode_body<T>()`, and the decoder refuses a length that isn't exactly the head plus `count` items (WrongSize), and an empty list, an index past the end or an item `decode_body<LoadTrackBody>()` refuses (BadValue). Replace: the new queue, playing from item `current_index` in the play state it had, as for `LoadTrackReq`. Append: items added at the end, `current_index` sent as 0 and ignored, what plays unchanged; if the queue would pass `kMaxQueueItems`, nothing is added and the answer is `CommandNak` / `Failed`. List: the whole queue, the item playing (or the one a switch is on its way to) and the revision, only to the client that sent `QueueGetReq`. |
 | `QueueChangedEvent` | `QueueStatusBody` | 16 | `count` (u32, 1 to 4095), `revision` (u32, one more with every change, wrapping), 8 reserved zero bytes. To every client after each replace or append (so after a `LoadTrackReq` too), and to each client right after `HelloAck`, after its `TrackChangedEvent`. It doesn't carry the items: a whole queue is up to 64 KiB, and sending that to every client on every change can fill the socket or pipe of one that's slow to read, which the daemon treats as stuck and disconnects. A client that shows the queue sends `QueueGetReq` when the revision isn't the one it has, with at most one in flight: it waits for the `QueueListEvent` (two unread lists can fill a Windows pipe the same way) and asks again if that list's revision is already behind. A client that missed events, or was disconnected and came back, starts again from the `QueueChangedEvent` after `HelloAck`. |
-| `AuthEscalationReq` | `AuthEscalationBody` | 8 | `action` (u8: 0 Query, 1 SignIn, 2 SignOut), 7 reserved zero bytes. Query changes nothing; SignIn opens Apple's sign-in (3.3.3); SignOut forgets the saved Music-User-Token. Answered with `CommandAck` or `CommandNak`. After the Ack, a Query gets an `AuthStatusEvent` straight away; for SignIn and SignOut the Ack means they've started, and every client gets an `AuthStatusEvent` as they go and when they're done, whatever the outcome. In each state: Query is always Ack; from Unavailable with the problem VaultRefused (a keyring that wouldn't hand the token over) it also reads the vault again: the asker gets Checking, then every client gets the result. SignIn from SignedOut starts; from SigningIn or SignedIn it's Ack, then the state as it is to the asker, as for a Query; from Checking or Unavailable it's `CommandNak` / `Failed`; a daemon that can't open the sign-in yet answers `NotSupported`. SignOut from SignedIn starts; from SignedOut it's Ack, then the state, as for a Query; from SigningIn it closes the sign-in window and ends SignedOut; from Checking or Unavailable it's `Failed`. The daemon never opens the sign-in by itself. |
+| `AuthEscalationReq` | `AuthEscalationBody` | 8 | `action` (u8: 0 Query, 1 SignIn, 2 SignOut), 7 reserved zero bytes. Query changes nothing; SignIn opens Apple's sign-in (3.3.3); SignOut forgets the saved Music-User-Token. Answered with `CommandAck` or `CommandNak`. After the Ack, a Query gets an `AuthStatusEvent` straight away; for SignIn and SignOut the Ack means they've started, and every client gets an `AuthStatusEvent` as they go and when they're done, whatever the outcome. In each state: Query is always Ack; from Unavailable with the problem VaultRefused (a keyring that wouldn't hand the token over) it also reads the vault again: the asker gets Checking, then every client gets the result. SignIn from SignedOut starts; from SigningIn or SignedIn it's Ack, then the state as it is to the asker, as for a Query; from Checking or Unavailable it's `CommandNak` / `Failed`, and so it is while a test film plays (the sign-in needs the player page) or when CEF won't start; a daemon built without CEF answers `NotSupported`. SignOut from SignedIn starts; from SignedOut it's Ack, then the state, as for a Query; from SigningIn it closes the sign-in window and ends SignedOut (if the page had already signed in and the token is on its way into the vault, it's taken out again first, and the event comes once that's done: SignedOut, or SignedIn with VaultRefused if the vault won't let it go; never SignedIn on the way); from Checking or Unavailable it's `Failed`. The daemon never opens the sign-in by itself. |
 | `AuthStatusEvent` | `AuthStatusBody` | 8 | `state` (u8: 0 Checking, the vault is still being read; 1 SignedOut, songs play as previews; 2 SigningIn, Apple's sign-in is open; 3 SignedIn, a Music-User-Token is saved and songs play in full; 4 Unavailable, no vault to keep a token in, or with VaultRefused one that wouldn't be read), `problem` (u8: 0 None; 1 VaultRefused, the vault couldn't be read or written and the state is as before; 2 SignInCancelled; 3 SignInFailed; 4 TokenRefused, Apple stopped taking the saved token and it's forgotten), 6 reserved zero bytes. `problem` says why the last attempt didn't do what was asked, and stays on every event (after `HelloAck`, for a Query) until the next attempt starts; a value a client doesn't know means "it failed" and doesn't make the body invalid. Sent right after `HelloAck`, to every client when the vault check at startup is done, and as each `AuthEscalationReq` is answered or done. The token itself never goes over IPC; only the daemon and the player page see it. |
 
 **The play queue** (#129). The daemon keeps a list of items and the index of the one that plays. There's always at least one: the source the daemon started with, until a client replaces it. When a song ends the next item plays; after the last one the daemon stops and keeps the queue. An item can be a test source too, which the tests use; those loop, so only Next moves on from them. The same song can be in the queue twice, so clients follow the index, not the catalog id. Previous, on purpose: after the last song has ended (the position is back at 0) it goes to the item before rather than restarting the one that ended, and on the first item it restarts it, where MPRIS would have the player stop; restarting is what the media keys of most players do. Clients hear the queue changed through a small `QueueChangedEvent` and fetch the items with `QueueGetReq` (above).
@@ -437,9 +437,9 @@ To satisfy Apple’s SRP-6a password exchange, 2FA verification, and anti-bot JS
         
     - **Windows:** Encrypts tokens using Windows Data Protection API (`CryptProtectData` bound to `CRYPTPROTECT_UI_FORBIDDEN` under the current user SID) and stores the blob in Windows Credential Manager (`CredWriteW`).
         
-2. **Ephemeral Popup Escalation:** If the vault has no Music-User-Token, `scratterd` says `SignedOut` in its `AuthStatusEvent`, and songs play as Apple's previews. If `amp-api.music.apple.com` returns `HTTP 401/403` for a saved one, the daemon forgets it and says `SignedOut` with the problem `TokenRefused`. Either way it doesn't open anything by itself: a client's `AuthEscalationReq` SignIn spawns a temporary, non-windowless child `CefBrowser` window pointed at `authorize.music.apple.com`.
+2. **Ephemeral Popup Escalation:** If the vault has no Music-User-Token, `scratterd` says `SignedOut` in its `AuthStatusEvent`, and songs play as Apple's previews. If `amp-api.music.apple.com` returns `HTTP 401/403` for a saved one, the daemon forgets it and says `SignedOut` with the problem `TokenRefused`. Either way it doesn't open anything by itself: a client's `AuthEscalationReq` SignIn has the player page call MusicKit's `authorize()`, which opens Apple's sign-in (`authorize.music.apple.com`) with `window.open()`. The daemon lets that one popup through as an ordinary, non-windowless top-level `CefBrowser` window, kept to Apple's sign-in sites (`*.apple.com`, `*.mzstatic.com`, `*.cdn-apple.com`), with its console unlogged.
     
-3. **Token Interception & Teardown:** A `CefRequestHandler` and `CefCookieVisitor` monitor the authentication completion callback. The moment the `media-user-token` is captured, `scratterd` commits it to the OS vault, destroys the visible `CefBrowser` window, and reverts to 100% headless operation.
+3. **Token Hand-off & Teardown:** Once the user has signed in, Apple's page hands the Music-User-Token back to MusicKit, which closes the window, and the player page prints it once in `am:sign-in ok` (the one page line the daemon never logs; docs/CEF.md). `scratterd` commits it to the OS vault and says `SignedIn`, and from then on hands it to the player page (`amSetUserToken`) on every load, so the next start plays full songs with no window at all. Closing the window ends `SignedOut` with `SignInCancelled`; a vault that won't keep the token, `SignedOut` with `VaultRefused`.
     
 
 ### 3.4 Desktop Media Integration & Native Frontend (`am-ui`)
@@ -528,7 +528,7 @@ scratter/
 │   │   │   ├── shutdown_signal.hpp    # Ctrl-C / SIGTERM as a reactor callback
 │   │   │   ├── credential_vault.hpp   # Keyring / DPAPI token storage interface
 │   │   │   ├── media_controls.hpp     # OS media transport (MPRIS / SMTC) interface
-│   │   │   ├── browser_files.hpp      # CEF's profile folder, the program's folder, the installed Widevine CDM
+│   │   │   ├── browser_files.hpp      # CEF's profile folder, the program's folder, the installed Widevine CDM, whether the sandbox can start
 │   │   │   ├── process_launch.hpp     # The daemon starts am-ui (MPRIS Raise with no window open)
 │   │   │   └── cef_main_args.hpp      # CefMainArgs per OS; its .cpp files build am_pal_cef (only with AM_WITH_CEF)
 │   │   ├── linux/                     # Owner: Linux developer
@@ -543,7 +543,10 @@ scratter/
 │   │   │   ├── secret_vault.cpp       # libsecret (org.freedesktop.secrets), login keyring
 │   │   │   ├── signalfd_shutdown.cpp  # SIGINT/SIGTERM blocked and read through a signalfd
 │   │   │   ├── mpris_controls.cpp     # sd-bus MPRIS v2: org.mpris.MediaPlayer2.<name>, fd watched by the reactor
+│   │   │   ├── flag_bits.hpp          # POSIX, poll and PipeWire int flags tested and joined as unsigned
 │   │   │   ├── browser_files.cpp      # ~/.cache/<app>/browser, /proc/self/exe, known WidevineCdm folders
+│   │   │   ├── browser_sandbox.cpp    # user namespaces or a setuid chrome-sandbox, as Chromium picks (#144)
+│   │   │   ├── browser_sandbox_internal.hpp # its steps, exposed for test_browser_files
 │   │   │   ├── process_launch.cpp     # posix_spawn of am-ui, collected through a pidfd on the reactor
 │   │   │   └── cef_main_args.cpp      # CefMainArgs from argc and argv
 │   │   └── win32/                     # Owner: Windows developer
@@ -556,11 +559,12 @@ scratter/
 │   │       ├── dpapi_vault.cpp        # DPAPI + Credential Manager
 │   │       ├── console_shutdown.cpp   # SetConsoleCtrlHandler, onto the reactor thread through Reactor::wake()
 │   │       ├── smtc_controls.cpp      # SystemMediaTransportControls (WinRT ABI with WRL), hidden window on its own thread
-│   │       ├── browser_files.cpp      # CEF profile folder and installed Widevine on Windows
+│   │       ├── browser_files.cpp      # CEF profile folder, installed Widevine and the (always ready) sandbox on Windows
 │   │       ├── process_launch.cpp     # CreateProcessW of am-ui, passing only its standard handles
 │   │       └── cef_main_args.cpp      # CefMainArgs from GetModuleHandleW(nullptr)
 │   ├── net/                           # Target: am_net (Static Library - Async HTTP & JSON)
 │   │   ├── http_client.hpp/.cpp       # HttpClient: libcurl multi handle on its own thread (3.3.1)
+│   │   ├── curl_features.hpp          # has_curl_feature(): curl_version_info's int feature bits tested as unsigned
 │   │   ├── catalog_parser.hpp/.cpp    # CatalogParser: songs, albums, playlists, search into the arena (simdjson On-Demand, 3.3.2)
 │   │   ├── developer_token.hpp/.cpp   # Reads a signed developer token (JWT): key id, team, expiry; warns before it runs out
 │   │   └── music_api.hpp/.cpp         # Apple Music API requests for HttpClient: the catalog search so far
@@ -568,6 +572,7 @@ scratter/
 │   │   ├── main_daemon.cpp            # Daemon entry point: startup order, tick timer, reactor loop, shutdown
 │   │   ├── control_server.hpp/.cpp    # IPC clients: Hello, Play/Pause/Stop, SetVolume, the queue, sign-in, state broadcasts
 │   │   ├── play_queue.hpp             # PlayQueue: the play queue's items and the index of the one that plays (#129)
+│   │   ├── playback.hpp/.cpp          # Playback: what plays, the queue, switches and seeks waiting for the fade-out (#143); no CEF or I/O
 │   │   ├── test_sources.hpp           # Title, artist, album and artwork of the tone and films
 │   │   ├── song_info.hpp              # The same for an Apple Music song, from the player page's am:track
 │   │   ├── token_reader.hpp           # Reads and checks the developer token from the keyring, on a thread of its own
@@ -603,6 +608,7 @@ scratter/
 │       ├── sample_library.hpp         # Made-up playlists the library view shows until the MusicKit key exists
 │       ├── fonts/                     # Atkinson Hyperlegible + Instrument Serif, Noto behind them (all OFL), compiled into am-ui
 │       └── views/                     # ImGui views (Library, Search, Queue, Spectrum)
+│           ├── imgui_flags.hpp        # flags(): ImGui's int flags joined as unsigned
 │           ├── waiting_view.cpp       # Shown while the daemon isn't connected, with how to start it
 │           ├── now_playing.cpp        # What's playing, position, play/pause, stop, volume (#37)
 │           ├── spectrum.cpp           # The 64 spectrum bars along the bottom of the now-playing view (#40)
@@ -613,6 +619,9 @@ scratter/
 ├── tools/                             # Small helper programs (the C++ ones link am_common + am_pal, and amapi am_net too)
 │   ├── amapi/
 │   │   └── main_amapi.cpp             # The Apple Music API by hand: saves the developer token in the keyring, searches the catalog
+│   ├── check_rules/
+│   │   ├── check_rules.py             # Python script, run by CI: no OS conditionals outside src/pal/, no AI attribution in new commits
+│   │   └── test_check_rules.py        # Its tests, on made-up snippets and commit messages (in ctest and in the CI job)
 │   ├── musickit_token/
 │   │   └── musickit_token.py          # Python script: signs a developer token from the MusicKit key (.p8), for whoever holds the key
 │   ├── amctl/                         # Command-line remote for the daemon, like mpc for mpd
@@ -645,6 +654,11 @@ scratter/
     ├── test_shm_mapping.cpp           # ShmMapping create/open/move, plus the two-process SeqLock test
     ├── test_posix_shm.cpp             # Linux-only: the ways /dev/shm refuses a mapping (name, size, another user's object)
     ├── shm_reader_child.cpp           # Second process for that test: maps the page read-only and checks reads
+    ├── run_child.hpp                  # run_child(): starts a test's child process with no shell and returns its exit code
+    ├── run_child_linux.cpp            # run_child() on Linux: posix_spawn and waitpid
+    ├── run_child_win32.cpp            # run_child() on Windows: CreateProcessW and WaitForSingleObject
+    ├── test_run_child.cpp             # run_child(): exit codes, arguments with spaces, quotes and backslashes, a missing program
+    ├── run_child_probe.hpp/.cpp       # Child for that test: checks the arguments it got and exits with how many
     ├── test_win32_shm.cpp             # Windows-only: file-mapping owner/DACL, page-rounded size, name lifetime
     ├── telemetry_stamp.hpp            # Test helper: snapshots whose fields all derive from one number
     ├── test_reactor.cpp               # Reactor timer, wakeup and stop (both platforms)
@@ -686,13 +700,16 @@ scratter/
     ├── test_daemon.cpp                # Linux-only: starts the daemon binary, drives it directly and with amctl
     ├── test_daemon_link.cpp           # Linux-only: am-ui's DaemonLink against the real daemon (kill, restart) and a broken one
     ├── daemon_process.hpp             # Starting a daemon child with a private $XDG_RUNTIME_DIR, for both daemon tests
+    ├── with_runtime_dir.py            # Runs soak_smoke and relaunch_smoke with a private, short $XDG_RUNTIME_DIR in the temp folder
     ├── test_amctl_args.cpp            # amctl's argument parsing
     ├── test_frame_pacer.cpp           # am-ui's render loop rules: when to draw, how long to sleep
     ├── test_now_playing_text.cpp      # The now-playing view's clock, volume steps and error lines
     ├── test_library.cpp               # The library view's playlist summary, "…" cuts and sample playlists
     ├── test_library_view.cpp          # The library view and its search pane drawn by ImGui with no window, typed in and clicked by hand
+    ├── test_imgui_flags.cpp           # flags() joining ImGui's flags, bit 31 included
     ├── test_track_metadata.cpp        # The test sources' and songs' metadata, the same for the media widget and TrackChangedEvent
     ├── test_play_queue.cpp            # The play queue's list and index: replace, append, next, previous, the limit
+    ├── test_playback.cpp              # Playback on its own: switches, seeks, Next and Previous at the queue's ends, what the page's events mean
     ├── test_credential_vault.cpp      # CredentialVault contract (skips where there's no vault or no keyring running)
     ├── test_secret_vault.cpp          # Linux-only: the keyring vault against no bus, no keyring and a broken keyring on a private bus
     ├── test_media_controls.cpp        # MediaControls contract, daemon side (skips where there's no media control service)
@@ -702,9 +719,10 @@ scratter/
     ├── test_smtc_controls.cpp         # Windows-only: the desktop's side of SMTC through Windows' session manager (skips with no desktop session)
     ├── test_process_launch.cpp        # Windows-only: launch_ui() quoting, standard handles, missing program, no leaked handles
     ├── test_launch_ui.cpp             # Linux-only: launch_ui() with a missing program, a folder, and reaping a closed window
+    ├── test_flag_bits.cpp             # Linux-only: flag_bits.hpp against POSIX flags and a PipeWire-shaped enum
     ├── launch_child.cpp               # Stand-in window for that test: reports the arguments and standard input it got
-    ├── test_browser_files.cpp         # Linux-only: where the browser profile goes, and that it's private (0700)
-    ├── tsan.supp                      # TSan suppressions for GLib (libsecret's D-Bus thread), used by the linux-tsan preset
+    ├── test_browser_files.cpp         # Linux-only: where the browser profile goes, that it's private (0700), and the sandbox check
+    ├── tsan.supp                      # TSan suppressions for GLib (libsecret's D-Bus thread) and libdbus (SDL3's D-Bus), used by the linux-tsan preset
     ├── lsan.supp                      # LeakSanitizer suppressions for libsecret's own leaks on its error paths, used by linux-asan
     ├── manual/play_sine.cpp           # Not in ctest: plays 440 Hz through the sink, counts late buffers
     ├── manual/vault_demo.cpp          # Not in ctest: saves a dummy secret to look at in Seahorse, then deletes it

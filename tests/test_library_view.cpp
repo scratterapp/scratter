@@ -10,6 +10,7 @@
 #include "client/daemon_link.hpp"
 #include "client/sample_library.hpp"
 #include "client/ui_state.hpp"
+#include "client/views/imgui_flags.hpp"
 #include "client/views/library_view.hpp"
 #include "client/views/search_view.hpp"
 #include "net/music_api.hpp"
@@ -25,6 +26,7 @@
 #include <cstddef>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -44,7 +46,7 @@ class Headless {
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.DisplaySize = size;
-        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.BackendFlags = am::client::flags(io.BackendFlags, ImGuiBackendFlags_RendererHasTextures);
         io.Fonts->AddFontDefault();
     }
     Headless(const Headless&) = delete;
@@ -108,8 +110,8 @@ struct SearchScene {
     // Opens Search from the side bar: the item under Now playing.
     void open_search() {
         scene.frame();
-        for (float y = 0.0f; y < 300.0f && !scene.view.search_open(); y += 6.0f) {
-            scene.click({80.0f, y});
+        for (int y = 0; y < 300 && !scene.view.search_open(); y += 6) {
+            scene.click({80.0f, static_cast<float>(y)});
             scene.screen = Screen::Library;
         }
         REQUIRE(scene.view.search_open());
@@ -143,6 +145,32 @@ struct SearchScene {
         return false;
     }
 
+    // Searches for "hallway" and clicks down the pane until a click lands on
+    // its one song, which asks the daemon for it.
+    void ask_for_the_song(ImVec2 size) {
+        open_search();
+        type_and_enter("hallway");
+        REQUIRE(wait_until_done());
+        for (int y = 100; static_cast<float>(y) < size.y - 80.0f && !search_view.asked_for();
+             y += 8) {
+            scene.click({size.x * 0.6f, static_cast<float>(y)});
+        }
+        REQUIRE(search_view.asked_for());
+    }
+
+    // The link's answer to the song asked for: NotConnected, since there's
+    // no daemon.
+    [[nodiscard]] std::optional<am::client::CommandResult> song_answer() const {
+        for (int i = 0; i < 500; ++i) {
+            const auto result = scene.link->state().last_result;
+            if (result && result->command == am::client::Command::LoadTrack) {
+                return result;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return std::nullopt;
+    }
+
     am::test::TestServer server;
     am::client::CatalogSearch search{
         {.storefront = "us", .limit = 25, .origin = server.url("")},
@@ -160,12 +188,12 @@ TEST_CASE("the library view draws every sample playlist at the usual and smalles
         Scene scene;
         // The mouse over every part of the window, so hovers and tooltips
         // are drawn too, on each playlist in turn (picked from the side bar).
-        for (float y = 4.0f; y < size.y; y += 23.0f) {
-            for (float x = 4.0f; x < size.x; x += 61.0f) {
-                ImGui::GetIO().AddMousePosEvent(x, y);
+        for (int y = 4; static_cast<float>(y) < size.y; y += 23) {
+            for (int x = 4; static_cast<float>(x) < size.x; x += 61) {
+                ImGui::GetIO().AddMousePosEvent(static_cast<float>(x), static_cast<float>(y));
                 scene.frame();
             }
-            scene.click({40.0f, y});
+            scene.click({40.0f, static_cast<float>(y)});
         }
         CHECK(scene.screen != Screen::Library); // "Now playing" was clicked on the way
     }
@@ -177,8 +205,8 @@ TEST_CASE("the side bar opens each playlist, and Now playing goes back") {
     scene.frame();
     std::set<std::size_t> opened;
     bool went_back = false;
-    for (float y = 0.0f; y < 500.0f; y += 6.0f) {
-        scene.click({80.0f, y});
+    for (int y = 0; y < 500; y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
         opened.insert(scene.view.open_playlist());
         if (scene.screen == Screen::NowPlaying) {
             went_back = true;
@@ -212,8 +240,8 @@ TEST_CASE("Search in the side bar opens the search pane, and a playlist closes i
     s.open_search();
     s.scene.frame();
     CHECK(s.scene.view.search_open());
-    for (float y = 0.0f; y < 500.0f && s.scene.view.search_open(); y += 6.0f) {
-        s.scene.click({80.0f, y});
+    for (int y = 0; y < 500 && s.scene.view.search_open(); y += 6) {
+        s.scene.click({80.0f, static_cast<float>(y)});
         s.scene.screen = Screen::Library;
     }
     CHECK_FALSE(s.scene.view.search_open());
@@ -234,14 +262,15 @@ TEST_CASE("a search typed in the box shows its songs, and a click asks the daemo
 
         // The mouse over the whole pane, for the hovers and tooltips, then
         // clicks down it until one lands on the song.
-        for (float y = 4.0f; y < size.y; y += 17.0f) {
-            for (float x = 220.0f; x < size.x; x += 53.0f) {
-                ImGui::GetIO().AddMousePosEvent(x, y);
+        for (int y = 4; static_cast<float>(y) < size.y; y += 17) {
+            for (int x = 220; static_cast<float>(x) < size.x; x += 53) {
+                ImGui::GetIO().AddMousePosEvent(static_cast<float>(x), static_cast<float>(y));
                 s.scene.frame();
             }
         }
-        for (float y = 100.0f; y < size.y - 80.0f && !s.search_view.asked_for(); y += 8.0f) {
-            s.scene.click({size.x * 0.6f, y});
+        for (int y = 100; static_cast<float>(y) < size.y - 80.0f && !s.search_view.asked_for();
+             y += 8) {
+            s.scene.click({size.x * 0.6f, static_cast<float>(y)});
         }
         REQUIRE(s.search_view.asked_for());
         CHECK(*s.search_view.asked_for() == found.page->results.songs[0].catalog_id);
@@ -263,5 +292,49 @@ TEST_CASE("the search pane words the daemon's answers to a song") {
          {CommandOutcome::Ok, CommandOutcome::BadRequest, CommandOutcome::ConnectionLost,
           CommandOutcome::TimedOut}) {
         CHECK_FALSE(song_answer_line(outcome).empty());
+    }
+}
+
+TEST_CASE("a song's answer line lets go when a newer command's answer overtakes it") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    using am::client::Command;
+    using am::client::CommandOutcome;
+
+    SECTION("the answer seen, then a newer one: the answer stays") {
+        SearchScene s;
+        s.ask_for_the_song(size);
+        const std::optional<am::client::CommandResult> answer = s.song_answer();
+        REQUIRE(answer);
+        s.scene.state.last_result = answer;
+        s.scene.frame();
+        s.scene.state.last_result = am::client::CommandResult{
+            .id = answer->id + 1, .command = Command::Toggle, .outcome = CommandOutcome::Ok};
+        s.scene.frame();
+        CHECK(s.search_view.asked_for());
+    }
+
+    SECTION("a newer answer before the song's was seen: no more waiting on it") {
+        SearchScene s;
+        s.ask_for_the_song(size);
+        const std::optional<am::client::CommandResult> answer = s.song_answer();
+        REQUIRE(answer);
+        // The window missed the song's answer: another command (Space in the
+        // player bar, say) finished before the next frame.
+        s.scene.state.last_result = am::client::CommandResult{
+            .id = answer->id + 1, .command = Command::Toggle, .outcome = CommandOutcome::Ok};
+        s.scene.frame();
+        CHECK_FALSE(s.search_view.asked_for());
+    }
+
+    SECTION("an older answer: still waiting on the song's") {
+        SearchScene s;
+        s.ask_for_the_song(size);
+        const std::optional<am::client::CommandResult> answer = s.song_answer();
+        REQUIRE(answer);
+        s.scene.state.last_result = am::client::CommandResult{
+            .id = answer->id - 1, .command = Command::Toggle, .outcome = CommandOutcome::Ok};
+        s.scene.frame();
+        CHECK(s.search_view.asked_for());
     }
 }

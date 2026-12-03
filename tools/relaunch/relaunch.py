@@ -59,7 +59,7 @@ SDL_VIDEO_DRIVER=offscreen works without one. On Windows a clean close needs a
 real window to send WM_CLOSE to, so offscreen windows can't be closed cleanly
 there. On Windows the default build folder is build/windows-msvc-release, which
 has no CEF: point --build at a CEF build (build/windows-cef) for the films, or
-pass -- to play the tone. Python 3 and nothing else (on Windows, `py` runs it).
+pass -- --tone to play the tone. Python 3 and nothing else (on Windows, `py` runs it).
 The daemon must not already be running under the same name; use --name to run
 next to one you use.
 

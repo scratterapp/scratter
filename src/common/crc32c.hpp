@@ -54,18 +54,25 @@ inline constexpr std::array<std::uint32_t, 256> kCrc32cTable = [] {
     for (std::uint32_t byte = 0; byte < 256; ++byte) {
         std::uint32_t crc = byte;
         for (int bit = 0; bit < 8; ++bit) {
-            crc = (crc & 1) ? (crc >> 1) ^ kCrc32cPolynomial : crc >> 1;
+            crc = (crc & 1U) != 0 ? (crc >> 1U) ^ kCrc32cPolynomial : crc >> 1U;
         }
         table[byte] = crc;
     }
     return table;
 }();
 
+// A few entries of the standard bit-reflected CRC32C table, pinned so a change
+// to the loop above that alters the table fails to compile.
+static_assert(kCrc32cTable[0] == 0);
+static_assert(kCrc32cTable[1] == 0xF26B8303);
+static_assert(kCrc32cTable[128] == kCrc32cPolynomial);
+static_assert(kCrc32cTable[255] == 0xAD7D5351);
+
 [[nodiscard]] inline std::uint32_t crc32c_portable(std::span<const std::byte> data) noexcept {
     std::uint32_t crc = 0xFFFFFFFF;
     for (const std::byte b : data) {
-        const auto index = (crc ^ static_cast<std::uint32_t>(b)) & 0xFF;
-        crc = kCrc32cTable[index] ^ (crc >> 8);
+        const auto index = (crc ^ static_cast<std::uint32_t>(b)) & 0xFFU;
+        crc = kCrc32cTable[index] ^ (crc >> 8U);
     }
     return crc ^ 0xFFFFFFFF;
 }
@@ -88,7 +95,8 @@ inline constexpr std::array<std::uint32_t, 256> kCrc32cTable = [] {
     static const bool supported = [] {
         int regs[4]{}; // eax, ebx, ecx, edx
         __cpuid(regs, 1);
-        return (regs[2] & (1 << 20)) != 0; // CPUID leaf 1, ECX bit 20 = SSE4.2
+        // CPUID leaf 1, ECX bit 20 = SSE4.2
+        return (static_cast<unsigned>(regs[2]) & (1U << 20U)) != 0;
     }();
 #else
     static const bool supported = __builtin_cpu_supports("sse4.2");

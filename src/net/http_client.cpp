@@ -1,17 +1,22 @@
 #include "net/http_client.hpp"
 
 #include "common/app_name.hpp"
+#include "net/curl_features.hpp"
+#include "net/developer_token.hpp"
 
 #include <curl/curl.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace am::net {
 
@@ -31,7 +36,7 @@ bool curl_ready() {
 // Whether this libcurl was built with HTTP/2 (HttpClient::speaks_http2).
 bool curl_has_http2() {
     static const bool has =
-        (curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_HTTP2) != 0;
+        has_curl_feature(curl_version_info(CURLVERSION_NOW)->features, CURL_VERSION_HTTP2);
     return has;
 }
 
@@ -106,13 +111,51 @@ bool header_line(const HttpHeader& header, std::string& line) {
         return false;
     }
     // "Name;" is curl's way of sending a header with an empty value ("Name:"
-    // would remove it instead).
-    line = header.value.empty() ? header.name + ";" : header.name + ": " + header.value;
+    // would remove it instead). Built straight into `line`, with room for all
+    // of it up front, so no other string ever holds the value (it can be a
+    // token).
+    line.clear();
+    line.reserve(header.name.size() + 2 + header.value.size());
+    line += header.name;
+    line += header.value.empty() ? ";" : ": ";
+    line += header.value;
     return true;
 }
 
+// Request headers carry the bearer token and the Music-User-Token, so every
+// copy of their values is wiped (wipe_secret) before its memory goes back.
+void wipe_headers(std::vector<HttpHeader>& headers) noexcept {
+    for (HttpHeader& header : headers) {
+        wipe_secret(header.value);
+    }
+}
+
+// Wipes a request's header values when start() returns, whichever way it
+// returns.
+class WipeHeadersOnExit {
+  public:
+    explicit WipeHeadersOnExit(std::vector<HttpHeader>& headers) noexcept : headers_(headers) {}
+    ~WipeHeadersOnExit() { wipe_headers(headers_); }
+    WipeHeadersOnExit(const WipeHeadersOnExit&) = delete;
+    WipeHeadersOnExit& operator=(const WipeHeadersOnExit&) = delete;
+    WipeHeadersOnExit(WipeHeadersOnExit&&) = delete;
+    WipeHeadersOnExit& operator=(WipeHeadersOnExit&&) = delete;
+
+  private:
+    std::vector<HttpHeader>& headers_;
+};
+
+// curl_slist_append() keeps its own copy of each line, and
+// curl_slist_free_all() frees them as they are, so each is wiped first.
 struct SlistDeleter {
-    void operator()(curl_slist* list) const noexcept { curl_slist_free_all(list); }
+    void operator()(curl_slist* list) const noexcept {
+        for (curl_slist* node = list; node != nullptr; node = node->next) {
+            if (node->data != nullptr) {
+                wipe_bytes(std::span<char>(node->data, std::strlen(node->data)));
+            }
+        }
+        curl_slist_free_all(list);
+    }
 };
 using HeaderList = std::unique_ptr<curl_slist, SlistDeleter>;
 
@@ -161,6 +204,9 @@ struct HttpClient::Impl {
         : on_done(std::move(done)), options(opts), multi(m), share(s) {}
 
     ~Impl() {
+        for (auto& [id, request] : queued) { // never started: the thread stopped first
+            wipe_headers(request.headers);
+        }
         for (auto& [id, transfer] : active) {
             curl_multi_remove_handle(multi, transfer->easy);
             curl_easy_cleanup(transfer->easy);
@@ -198,6 +244,9 @@ struct HttpClient::Impl {
     }
 
     void start(RequestId id, HttpRequest request) {
+        // curl's header list keeps its own copy; the request's go when this
+        // returns.
+        const WipeHeadersOnExit wipe_request(request.headers);
         UrlHandle url = parse_allowed(request.url);
         if (!url) {
             refuse(id);
@@ -211,6 +260,7 @@ struct HttpClient::Impl {
                 return;
             }
             curl_slist* longer = curl_slist_append(headers.get(), line.c_str());
+            wipe_secret(line);
             if (longer == nullptr) {
                 refuse(id); // out of memory; rare enough not to have its own error
                 return;

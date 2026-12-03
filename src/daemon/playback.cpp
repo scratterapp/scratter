@@ -1,0 +1,389 @@
+#include "daemon/playback.hpp"
+
+#include "daemon/cef_host/test_film_page.hpp"
+#include "daemon/song_info.hpp"
+#include "daemon/test_sources.hpp"
+
+#include <algorithm>
+#include <functional>
+#include <utility>
+
+namespace am::daemon {
+
+using std::chrono::microseconds;
+
+namespace {
+
+// Calls a hook, if the daemon (or the test) gave one.
+template <typename... Params, typename... Args>
+void call(const std::function<void(Params...)>& hook, Args&&... args) {
+    if (hook) {
+        hook(std::forward<Args>(args)...);
+    }
+}
+
+} // namespace
+
+Playback::Playback(audio::AudioPath& audio, audio::SineGenerator& sine, const PlaybackSetup& setup,
+                   PlaybackHooks hooks)
+    : audio_(audio), sine_(sine), tone_length_(setup.tone_length), has_output_(setup.has_output),
+      hooks_(std::move(hooks)), source_(setup.first),
+      queue_(common::QueueItem{.catalog_id = 0, .source = setup.first, .reserved = {}}),
+      started_quiet_(setup.state == PlaybackState::Stopped) {
+    set_audio_length();
+    audio_.set_state(setup.state);
+    if (!uses_page(source_)) {
+        audio_.top_up(sine_); // full before the first callback asks for anything
+    }
+}
+
+// How long a source is. The films loop, and so does a tone with a length. A
+// song's length is 0, "not known", until the page says, and a preview's is
+// no more than 30 seconds (song_length()).
+microseconds Playback::length_of(TrackSource of) const noexcept {
+    if (of == TrackSource::Catalog) {
+        return song_.catalog_id == song_id_ ? song_length(song_) : microseconds{0};
+    }
+    return is_film(of) ? kTestFilmLength : tone_length_;
+}
+
+microseconds Playback::length() const noexcept { return length_of(source_); }
+
+// The position bar's length for what plays now. A song doesn't loop: its
+// position stays at the end until the page says it's over.
+void Playback::set_audio_length() noexcept {
+    audio_.set_length_frames(frames_in(length(), audio_.sample_rate_hz()),
+                             source_ == TrackSource::Catalog ? audio::AtTheEnd::Hold
+                                                             : audio::AtTheEnd::Loop);
+}
+
+common::TrackChangedBody Playback::current_track() const {
+    auto track = source_ == TrackSource::Catalog ? song_changed(song_id_, song_)
+                                                 : track_changed(source_, length());
+    track.queue_index =
+        playing_index_ ? static_cast<std::uint32_t>(*playing_index_) : common::kNoQueueIndex;
+    return track;
+}
+
+pal::TrackInfo Playback::media_track() const {
+    return source_ == TrackSource::Catalog ? song_info(song_id_, song_)
+                                           : track_info(source_, length());
+}
+
+// Switching sources. The old source fades out and the audio path throws its
+// audio away, as for a Stop. Then the ring buffer changes producer, and the
+// new source starts in the play state the old one had. The fade-out takes a
+// tick or two, so tick() finishes the switch once the audio path is quiet().
+//
+// A switch can only fail at the start, if the page can't get ready
+// (ready_for()). The callers ask that first, then change the queue, then
+// start the switch, so every hook it calls sees the new queue in place.
+CommandStatus Playback::ready_for(TrackSource to) const {
+    if (uses_page(to) && hooks_.prepare_page) {
+        return hooks_.prepare_page(to);
+    }
+    return CommandStatus::Ok;
+}
+
+void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
+    const TrackSource to = item.source;
+    // A second load during a switch keeps the first one's play state, and a
+    // load during a seek the state from before the seek. The seek is
+    // dropped: the new source starts at 0.
+    PlaybackState resume = switching_ ? switching_->resume
+                           : seeking_ ? seeking_->resume
+                                      : audio_.state();
+    // A song that stopped by itself (it ended, or the page couldn't play it)
+    // wasn't stopped by anyone, and neither was a daemon that started
+    // quiet: whatever comes next plays.
+    if ((song_stopped_itself_ || started_quiet_) && resume == PlaybackState::Stopped) {
+        resume = PlaybackState::Playing;
+    }
+    song_stopped_itself_ = false;
+    started_quiet_ = false;
+    // What the page said about the old source is old news now: an am:ended
+    // or am:error still waiting must not stop the new one.
+    call(hooks_.drop_page_events);
+    seeking_.reset();
+    switching_ =
+        Switch{.to = to, .catalog_id = item.catalog_id, .queue_index = index, .resume = resume};
+    audio_.let_page_write(false); // from here the page can't touch the ring
+    audio_.set_state(PlaybackState::Stopped);
+    audio_.discard();          // also empties what the tone left in the ring while stopped
+    call(hooks_.sync_outputs); // the page stops too
+    // The tick takes it from here, right after the request is answered, so
+    // its ack always goes out before the TrackChangedEvent.
+    call(hooks_.tick_soon);
+}
+
+// LoadTrackReq: the queue becomes this one item.
+CommandStatus Playback::load(const common::LoadTrackBody& item) {
+    if (const CommandStatus ready = ready_for(item.source); ready != CommandStatus::Ok) {
+        return ready;
+    }
+    queue_.replace(std::span(&item, 1), 0);
+    playing_index_.reset(); // until the switch is done
+    start_switch(item, 0);
+    return CommandStatus::Ok;
+}
+
+CommandStatus Playback::replace(const common::QueueList& list) {
+    const common::QueueItem& item = list.items[list.current_index];
+    if (const CommandStatus ready = ready_for(item.source); ready != CommandStatus::Ok) {
+        return ready;
+    }
+    queue_.replace(list.items, list.current_index);
+    playing_index_.reset(); // until the switch is done
+    start_switch(item, list.current_index);
+    return CommandStatus::Ok;
+}
+
+// What plays doesn't change.
+CommandStatus Playback::append(std::span<const common::QueueItem> items) {
+    return queue_.append(items) ? CommandStatus::Ok : CommandStatus::Failed;
+}
+
+// Next, Previous, and the queue moving on by itself.
+CommandStatus Playback::play_item(std::size_t index) {
+    const common::QueueItem& item = queue_.at(index);
+    if (const CommandStatus ready = ready_for(item.source); ready != CommandStatus::Ok) {
+        return ready;
+    }
+    queue_.move_to(index);
+    start_switch(item, index);
+    return CommandStatus::Ok;
+}
+
+CommandStatus Playback::next() {
+    if (!queue_.has_next()) {
+        return CommandStatus::Failed;
+    }
+    return play_item(queue_.index() + 1);
+}
+
+// The item before, or this one again from the start
+// (PlayQueue::previous_index()). A restart is a seek to 0 where what plays
+// has a length, and loading it again where it hasn't (the tone, or a song
+// before its am:track). During a switch the position belongs to the old
+// item, so it counts as 0, and so does a stopped item's: the audio path only
+// rewinds it once the fade-out is done (with no sound card, never). During a
+// seek it's where the seek goes, and the state is the one the seek resumes
+// in. A stopped item loads again too: a seek would leave it paused, and one
+// that stopped by itself plays.
+CommandStatus Playback::previous() {
+    const bool stopped = seeking_ ? seeking_->resume == PlaybackState::Stopped
+                                  : audio_.state() == PlaybackState::Stopped;
+    const microseconds position =
+        switching_ || stopped ? microseconds{0}
+        : seeking_            ? seeking_->to
+                              : microseconds{static_cast<std::int64_t>(audio_.position_micros())};
+    const std::size_t to = queue_.previous_index(position);
+    if (to == queue_.index() && !switching_ && !song_stopped_itself_ && !stopped &&
+        length() > microseconds{0}) {
+        return seek(microseconds{0});
+    }
+    return play_item(to);
+}
+
+// Seeking. Like a switch without the change of source: pause, wait for the
+// audio path to fade out and throw away the old audio, then move the
+// position and play on in the state from before. Without that wait, the ring
+// buffer's 85 ms of audio from before the jump would play first. The page is
+// paused first and jumps at once, so it has new audio ready when it plays
+// again.
+CommandStatus Playback::seek(microseconds to) {
+    const microseconds whole = length();
+    if (whole == microseconds::zero()) {
+        return CommandStatus::NotSupported; // the tone has no length
+    }
+    if (switching_) {
+        // The position belongs to a source that's on its way out.
+        return CommandStatus::Failed;
+    }
+    // Past the end is the end. The test sources loop, so for them the end is
+    // the start again.
+    to = std::clamp(to, microseconds::zero(), whole);
+    // A stopped player that's seeked stays paused at that point instead of
+    // starting over from 0 on play. A second seek before the first is done
+    // keeps the first one's play state.
+    PlaybackState resume = seeking_ ? seeking_->resume : audio_.state();
+    if (resume == PlaybackState::Stopped) {
+        resume = PlaybackState::Paused;
+    }
+    seeking_ = Seek{.to = to, .resume = resume};
+    audio_.set_state(PlaybackState::Paused);
+    audio_.discard();          // throw away the ring's audio even if already paused
+    call(hooks_.sync_outputs); // pauses the page...
+    if (uses_page(source_)) {
+        call(hooks_.seek_page, to); // ...then moves it
+    }
+    // As for a switch: the ack goes out first, then the tick takes over.
+    call(hooks_.tick_soon);
+    return CommandStatus::Ok;
+}
+
+// Play after a song stopped by itself (it ended, the token was missing or
+// refused, it couldn't play) asks the page for it again, and reads the
+// keyring again if the token was the trouble. Play alone would only tell the
+// page to play a song it no longer has, and clients would see Playing with
+// nothing to hear.
+//
+// The flag only goes once the player plays: a volume change, a pause or a
+// seek while stopped mustn't make the next Play forget the song is gone. The
+// song starts again from 0, so the position does too, wherever a seek since
+// the stop left it. The ring needs no discard(): render() emptied it once
+// the stop had faded out, and the page wrote nothing while stopped.
+void Playback::after_state_change() {
+    const bool playing = audio_.state() == PlaybackState::Playing;
+    const bool replay =
+        song_stopped_itself_ && source_ == TrackSource::Catalog && !switching_ && playing;
+    if (audio_.state() != PlaybackState::Stopped) {
+        started_quiet_ = false; // played or paused: a Stop from here on was asked for
+    }
+    if (playing) {
+        song_stopped_itself_ = false;
+    }
+    if (replay) {
+        audio_.set_position_frames(0);
+        call(hooks_.request_song, song_id_, true);
+    }
+}
+
+void Playback::tick() {
+    if (switching_) {
+        if (audio_.state() != PlaybackState::Stopped) {
+            // A play or pause arrived during the switch: carry on in that
+            // state once it's done, and keep the old source stopped.
+            switching_->resume = audio_.state();
+            audio_.set_state(PlaybackState::Stopped);
+        }
+        // Without a sound card nothing runs render(), so there's nothing to
+        // wait for.
+        if (!has_output_ || audio_.quiet()) {
+            finish_switch();
+        }
+    }
+    if (seeking_) {
+        if (audio_.state() != PlaybackState::Paused) {
+            // Play, pause or stop during the seek: that's the state to carry
+            // on in. The audio stays paused until the seek is done.
+            seeking_->resume = audio_.state();
+            audio_.set_state(PlaybackState::Paused);
+        }
+        if (!has_output_ || audio_.quiet()) {
+            finish_seek();
+        }
+    }
+}
+
+// Once the old source has faded out and render() has emptied the ring.
+void Playback::finish_switch() {
+    const Switch done = *switching_;
+    switching_.reset();
+    source_ = done.to;
+    playing_index_ = done.queue_index;
+    if (done.to == TrackSource::Catalog) {
+        song_id_ = done.catalog_id;
+        song_ = {}; // until the page says what it is
+        // Off the film page now, before the play state is sent below:
+        // otherwise the film would play on while the keyring is read.
+        call(hooks_.show_page, done.to);
+        call(hooks_.request_song, song_id_, false);
+        audio_.let_page_write(true);
+    } else if (is_film(done.to)) {
+        call(hooks_.show_page, done.to);
+        audio_.let_page_write(true);
+    } else {
+        audio_.top_up(sine_); // full before render() asks, like at startup
+    }
+    // render() rewound when it saw the stop; without a sound card nothing
+    // did. Either way the new source starts at 0.
+    audio_.set_position_frames(0);
+    set_audio_length();
+    audio_.set_state(done.resume);
+    call(hooks_.switched);
+}
+
+// Once a seek's fade-out is over.
+void Playback::finish_seek() {
+    const Seek done = *seeking_;
+    seeking_.reset();
+    audio_.set_position_frames(frames_in(done.to, audio_.sample_rate_hz()));
+    if (!uses_page(source_)) {
+        audio_.top_up(sine_);
+    }
+    audio_.set_state(done.resume);
+    call(hooks_.seeked);
+}
+
+void Playback::stop_song() {
+    if (audio_.state() == PlaybackState::Stopped) {
+        return;
+    }
+    audio_.set_state(PlaybackState::Stopped);
+    song_stopped_itself_ = true;
+    call(hooks_.stopped_itself);
+}
+
+void Playback::next_or_stop() {
+    if (!queue_.has_next() || next() != CommandStatus::Ok) {
+        stop_song();
+    }
+}
+
+CommandStatus Playback::sign_in_changed(bool signed_in) {
+    // During a switch, the song it's on its way to is asked for at its end,
+    // after the page has the new sign-in.
+    if (source_ != TrackSource::Catalog || switching_ || song_stopped_itself_) {
+        return CommandStatus::Ok;
+    }
+    const bool known = song_.catalog_id == song_id_;
+    if (known && song_.preview != signed_in) {
+        return CommandStatus::Ok; // it plays as it should
+    }
+    return play_item(queue_.index());
+}
+
+PageVerdict Playback::judge(const PageEvent& event) const noexcept {
+    // During a switch the page still speaks for the source on its way out;
+    // start_switch() dropped what was waiting when it started.
+    if (switching_) {
+        return PageVerdict::Ignore;
+    }
+    const bool song_plays = source_ == TrackSource::Catalog;
+    switch (event.kind) {
+    case PageEventKind::Ready:
+    case PageEventKind::State:
+    case PageEventKind::SignIn:
+        return PageVerdict::Ignore; // the daemon's own state is what clients see
+    case PageEventKind::Track:
+        // A late am:track for a song that's no longer playing is old news.
+        return song_plays && event.track.catalog_id == song_id_ ? PageVerdict::TakeTrack
+                                                                : PageVerdict::Ignore;
+    case PageEventKind::Ended:
+        // A song can't end before its am:track, so one ended before that is
+        // the last song's, landing after the switch but before the page ran
+        // amLoad() for this one.
+        return song_plays && song_.catalog_id == song_id_ ? PageVerdict::PlayNext
+                                                          : PageVerdict::Ignore;
+    case PageEventKind::Error:
+        // Not held back until am:track like Ended: a song that can't load
+        // says so with am:error instead of am:track.
+        if (!song_plays) {
+            return PageVerdict::Ignore;
+        }
+        // A song that isn't there or can't play here is skipped, as Apple
+        // Music does. The other errors would stop every song after it too.
+        return event.error == PageError::NotFound || event.error == PageError::NotPlayable
+                   ? PageVerdict::Skip
+                   : PageVerdict::Stop;
+    }
+    return PageVerdict::Ignore;
+}
+
+void Playback::take_song(PageTrack song) {
+    song_ = std::move(song);
+    set_audio_length();
+}
+
+} // namespace am::daemon

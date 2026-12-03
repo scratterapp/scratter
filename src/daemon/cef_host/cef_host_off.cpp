@@ -30,6 +30,12 @@ void CefHost::forget_developer_token() {}
 
 void CefHost::show_player() {}
 
+bool CefHost::set_user_token(std::string&&) { return false; }
+
+void CefHost::sign_in() {}
+
+void CefHost::cancel_sign_in() {}
+
 void CefHost::load_song(std::uint64_t) {}
 
 std::vector<PageEvent> CefHost::take_page_events() { return {}; }

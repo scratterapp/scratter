@@ -53,6 +53,7 @@
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -68,6 +69,7 @@ using am::pal::Reactor;
 using am::pal::ShmMapping;
 using am::test::Daemon;
 using am::test::RuntimeDir;
+using am::test::Start;
 using am::test::unique_name;
 
 // The client side: one connection to the daemon, plus helpers to send a
@@ -93,20 +95,30 @@ struct Client {
         return false;
     }
 
+    // The header for the next frame: every field spelled out, since a
+    // value-initialized Opcode would be 0, which isn't one. The encoders fill
+    // in magic, version and the CRC (and payload_bytes, for a body).
+    FrameHeader next_header(Opcode opcode) {
+        return FrameHeader{.magic = 0,
+                           .payload_bytes = 0,
+                           .seq_id = next_seq_id++,
+                           .timestamp_ns = 0,
+                           .version = 0,
+                           .opcode = opcode,
+                           .flags = 0,
+                           .header_crc32c = 0};
+    }
+
     // Sends a frame with no body (Play, Pause, Stop) or with one. Returns the
     // seq_id used.
     std::uint64_t send(Opcode opcode) {
-        FrameHeader h{};
-        h.opcode = opcode;
-        h.seq_id = next_seq_id++;
+        const FrameHeader h = next_header(opcode);
         const auto frame = encode_header(h);
         REQUIRE(channel->send(frame) == IoStatus::Done);
         return h.seq_id;
     }
     template <WireBody Body> std::uint64_t send(Opcode opcode, const Body& body) {
-        FrameHeader h{};
-        h.opcode = opcode;
-        h.seq_id = next_seq_id++;
+        const FrameHeader h = next_header(opcode);
         const auto frame = encode_message(h, body);
         REQUIRE(channel->send(frame) == IoStatus::Done);
         return h.seq_id;
@@ -116,9 +128,7 @@ struct Client {
     // break the encoded frame first, to try bodies the encoder won't make.
     std::uint64_t send_queue(Opcode opcode, std::size_t current, std::span<const QueueItem> items,
                              const std::function<void(std::vector<std::byte>&)>& patch = {}) {
-        FrameHeader h{};
-        h.opcode = opcode;
-        h.seq_id = next_seq_id++;
+        const FrameHeader h = next_header(opcode);
         auto frame = encode_queue_message(h, current, items);
         REQUIRE(frame.has_value());
         if (patch) {
@@ -130,8 +140,10 @@ struct Client {
 
     // Reads messages until one with `opcode` arrives, skipping others (the
     // PlaybackStateEvents that come with every change, for example). Returns
-    // its payload, or nothing on timeout or hang-up.
-    std::optional<std::vector<std::byte>> wait_for(Opcode opcode) {
+    // its payload, or nothing on timeout or hang-up. The opcodes it skipped
+    // go in `skipped`, if given.
+    std::optional<std::vector<std::byte>> wait_for(Opcode opcode,
+                                                   std::vector<Opcode>* skipped = nullptr) {
         const auto deadline = std::chrono::steady_clock::now() + 5s;
         while (std::chrono::steady_clock::now() < deadline) {
             auto r = channel->receive(buffer);
@@ -149,6 +161,9 @@ struct Client {
             if (header->opcode == opcode) {
                 auto payload = frame.subspan(kFrameHeaderBytes);
                 return std::vector<std::byte>(payload.begin(), payload.end());
+            }
+            if (skipped != nullptr) {
+                skipped->push_back(header->opcode);
             }
         }
         return std::nullopt;
@@ -615,10 +630,10 @@ static int zombie_children_of(pid_t pid) {
         if (close == std::string::npos) {
             continue;
         }
+        std::istringstream fields(stat.substr(close + 1));
         char state = 0;
         long parent = 0;
-        if (std::sscanf(stat.c_str() + close + 1, " %c %ld", &state, &parent) == 2 &&
-            state == 'Z' && parent == pid) {
+        if ((fields >> state >> parent) && state == 'Z' && parent == pid) {
             ++zombies;
         }
     }
@@ -983,6 +998,213 @@ TEST_CASE("Previous on a stopped item keeps it stopped", "[daemon][queue]") {
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
+// A stopped item's position counts as 0, so Previous goes to the item before
+// rather than starting this one again. The audio path only rewinds the
+// position once its fade-out is done, and with --no-audio never, so the
+// position it reports after a stop is still where the item was.
+TEST_CASE("Previous on a stopped item further in goes back one", "[daemon][queue]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-previous-stopped-in";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    REQUIRE(client.wait_for(Opcode::TrackChangedEvent).has_value());
+
+    const QueueItem tone{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}};
+    const std::vector two(2, tone);
+    auto seq = client.send_queue(Opcode::QueueReplaceReq, 1, two);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto track = client.wait_for(Opcode::TrackChangedEvent);
+    REQUIRE(track.has_value());
+    REQUIRE(decode_body<TrackChangedBody>(*track)->queue_index == 1);
+
+    seq = client.send(Opcode::SeekReq, SeekBody{.position_micros = 30'000'000});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    seq = client.send(Opcode::StopReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+
+    seq = client.send(Opcode::PreviousTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    track = client.wait_for(Opcode::TrackChangedEvent);
+    REQUIRE(track.has_value());
+    CHECK(decode_body<TrackChangedBody>(*track)->queue_index == 0);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+// Previous on the first item always starts it again, wherever it is. With a
+// length that's a seek to 0, which says the new position and keeps the play
+// state; without one (the tone with no --tone-length) it loads the item
+// again, which says what plays.
+TEST_CASE("Previous on the first item starts it again", "[daemon][queue]") {
+    RuntimeDir dir;
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+
+    SECTION("with a length, a seek to 0") {
+        const std::string name = unique_name() + "-previous-first";
+        Daemon daemon(name, {"--tone-length", "60"});
+        Client client(std::move(*reactor));
+        REQUIRE(client.connect(name));
+        client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+        REQUIRE(client.wait_for(Opcode::QueueChangedEvent).has_value()); // after its state, track
+
+        auto seq = client.send(Opcode::PauseReq);
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+        REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value()); // the pause
+        seq = client.send(Opcode::PreviousTrackReq);
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+        const auto state = client.wait_for(Opcode::PlaybackStateEvent);
+        REQUIRE(state.has_value());
+        CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Paused);
+        CHECK(decode_body<PlaybackStateBody>(*state)->position_micros == 0);
+
+        REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+        CHECK(daemon.wait_for_exit(10s) == 0);
+    }
+
+    SECTION("without one, a load") {
+        const std::string name = unique_name() + "-previous-tone";
+        Daemon daemon(name);
+        Client client(std::move(*reactor));
+        REQUIRE(client.connect(name));
+        client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+        REQUIRE(client.wait_for(Opcode::QueueChangedEvent).has_value());
+
+        const auto seq = client.send(Opcode::PreviousTrackReq);
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+        const auto state = client.wait_for(Opcode::PlaybackStateEvent);
+        REQUIRE(state.has_value());
+        CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Playing);
+        const auto track = client.wait_for(Opcode::TrackChangedEvent);
+        REQUIRE(track.has_value());
+        CHECK(decode_body<TrackChangedBody>(*track)->queue_index == 0);
+        CHECK(decode_body<TrackChangedBody>(*track)->source == TrackSource::Tone);
+
+        REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+        CHECK(daemon.wait_for_exit(10s) == 0);
+    }
+}
+
+// A stop someone asked for lasts: Next to another item, or a load, keeps it
+// stopped, and Next on the last item is refused without a sound. The media
+// keys' Next on the last item asks a player to stop, and a stopped one has
+// nothing to change.
+TEST_CASE("a stopped queue stays stopped as it moves", "[daemon][queue]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-stopped-queue";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    REQUIRE(client.wait_for(Opcode::QueueChangedEvent).has_value());
+
+    auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+
+    const QueueItem tone{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}};
+    const std::vector two(2, tone);
+    auto seq = client.send_queue(Opcode::QueueReplaceReq, 0, two);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto track = client.wait_for(Opcode::TrackChangedEvent);
+    REQUIRE(track.has_value());
+    REQUIRE(decode_body<TrackChangedBody>(*track)->queue_index == 0);
+
+    seq = client.send(Opcode::StopReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value()); // the stop
+
+    // Next: the switch says where it is before what plays, both Stopped.
+    seq = client.send(Opcode::NextTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto state = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(state.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Stopped);
+    track = client.wait_for(Opcode::TrackChangedEvent);
+    REQUIRE(track.has_value());
+    CHECK(decode_body<TrackChangedBody>(*track)->queue_index == 1);
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+
+    // Next on the last item: refused, and still stopped.
+    seq = client.send(Opcode::NextTrackReq);
+    const auto nak = client.wait_for_result(Opcode::CommandNak, seq);
+    REQUIRE(nak.has_value());
+    CHECK(nak->status == CommandStatus::Failed);
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+
+    // The media keys' Next on the last item, while stopped: nothing to say.
+    sd_bus* bus = nullptr;
+    if (sd_bus_open_user(&bus) < 0) {
+        WARN("no D-Bus session bus here, skipping the MPRIS part");
+    } else {
+        const std::string bus_name = "org.mpris.MediaPlayer2." + name;
+        CHECK(sd_bus_call_method(bus, bus_name.c_str(), "/org/mpris/MediaPlayer2",
+                                 "org.mpris.MediaPlayer2.Player", "Next", nullptr, nullptr,
+                                 "") >= 0);
+        sd_bus_flush_close_unref(bus);
+        // The call returns once the daemon has handled the key, so an event
+        // it caused would come before the Pong of a Ping sent now.
+        client.send(Opcode::Ping);
+        std::vector<Opcode> skipped;
+        REQUIRE(client.wait_for(Opcode::Pong, &skipped).has_value());
+        CHECK(std::ranges::find(skipped, Opcode::PlaybackStateEvent) == skipped.end());
+        CHECK(page.read().playback_state == PlaybackState::Stopped);
+    }
+
+    // A load keeps it stopped too.
+    seq = client.send(Opcode::LoadTrackReq, tone);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    state = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(state.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Stopped);
+    track = client.wait_for(Opcode::TrackChangedEvent);
+    REQUIRE(track.has_value());
+    CHECK(decode_body<TrackChangedBody>(*track)->queue_index == 0);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+// With no options the daemon starts quiet: stopped, with the tone waiting to
+// play (#166). --tone (which the other tests pass) plays it from the start.
+TEST_CASE("the daemon starts stopped unless asked to play the tone", "[daemon]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-quiet";
+    Daemon daemon(name, {}, Start::Quiet);
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (run_amctl({"--name", name, "status"}) != 0) {
+        REQUIRE(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(20ms);
+    }
+    auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+
+    // Loading something plays it: nobody asked for a Stop.
+    CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
+    CHECK(telemetry_shows(page, PlaybackState::Playing));
+    // A Stop someone asked for carries over to the next load, as before #166.
+    CHECK(run_amctl({"--name", name, "stop"}) == 0);
+    CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
+    CHECK(run_amctl({"--name", name, "status"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+    CHECK(run_amctl({"--name", name, "play"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Playing);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-amctl";
@@ -1029,7 +1251,12 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
         CHECK(run_amctl({"--name", name, "load", "clear-film"}) == 1);
     }
     if (!AM_DAEMON_HAS_CEF) {
-        CHECK(run_amctl({"--name", name, "load", "song", "1440833098"}) == 1); // needs CEF
+        // A song needs CEF, and amctl says that's why.
+        const auto out = dir.path / "load-song.txt";
+        CHECK(wait_for_amctl(start_amctl({"--name", name, "load", "song", "1440833098"}, out)) ==
+              1);
+        CHECK(read_file(out) == "load song 1440833098: this daemon was built without CEF, so it "
+                                "can only play the tone\n");
     }
     CHECK(run_amctl({"--name", name, "load", "song", "0"}) == 2);
 
@@ -1119,14 +1346,18 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     CHECK(next_auth_state(client) == settled);
 
-    // Signing in needs Apple's page in a window, which the daemon can't open
-    // yet; with no keyring there'd be nowhere to keep it anyway.
-    seq = client.send(Opcode::AuthEscalationReq,
-                      AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}});
-    auto nak = client.wait_for_result(Opcode::CommandNak, seq);
-    REQUIRE(nak.has_value());
-    CHECK(nak->status ==
-          (settled == AuthState::SignedOut ? CommandStatus::NotSupported : CommandStatus::Failed));
+    // Signing in needs Apple's page in a window, which a daemon without CEF
+    // can't open; with no keyring there'd be nowhere to keep it anyway. A
+    // daemon with CEF would open the window for real, so it isn't asked.
+    std::optional<CommandResultBody> nak;
+    if (!AM_DAEMON_HAS_CEF || settled != AuthState::SignedOut) {
+        seq = client.send(Opcode::AuthEscalationReq,
+                          AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}});
+        nak = client.wait_for_result(Opcode::CommandNak, seq);
+        REQUIRE(nak.has_value());
+        CHECK(nak->status == (settled == AuthState::SignedOut ? CommandStatus::NotSupported
+                                                              : CommandStatus::Failed));
+    }
 
     // Signing out with nobody signed in still works and still says so; with
     // no keyring there's nothing to sign out of.
@@ -1370,6 +1601,28 @@ TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
     REQUIRE(run_amctl({"--name", name, "load", "song", "1440833098"}) == 0);
     REQUIRE(telemetry_shows(page, PlaybackState::Stopped, 30s));
 
+    // Previous on it loads it again rather than seeking, and plays: the
+    // switch says Playing, then the song stops by itself once more.
+    {
+        auto reactor = Reactor::create();
+        REQUIRE(reactor.has_value());
+        Client client(std::move(*reactor));
+        REQUIRE(client.connect(name));
+        client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+        REQUIRE(client.wait_for(Opcode::QueueChangedEvent).has_value()); // after its state, track
+        const auto seq = client.send(Opcode::PreviousTrackReq);
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+        auto state = client.wait_for(Opcode::PlaybackStateEvent);
+        REQUIRE(state.has_value());
+        CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Playing);
+        const auto track = client.wait_for(Opcode::TrackChangedEvent);
+        REQUIRE(track.has_value());
+        CHECK(decode_body<TrackChangedBody>(*track)->catalog_id == 1440833098);
+        state = client.wait_for(Opcode::PlaybackStateEvent);
+        REQUIRE(state.has_value());
+        CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Stopped);
+    }
+
     // Nobody stopped it, so the film plays, though a load otherwise keeps
     // the play state.
     CHECK(run_amctl({"--name", name, "load", "clear-film"}) == 0);
@@ -1532,6 +1785,58 @@ TEST_CASE("a song asked for while the keyring is read uses that one read", "[dae
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+TEST_CASE("after CEF fails to start, later loads fail too and the daemon plays on",
+          "[daemon][cef]") {
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    // Chromium lets one browser use a profile at a time, so with a first
+    // daemon's CEF holding it, the second daemon's CefInitialize() fails
+    // (#138, where an old daemon still had it).
+    RuntimeDir dir;
+    const ScopedCache cache(dir);
+    const std::string holder_name = unique_name() + "-cef-holder";
+    Daemon holder(holder_name, {"--clear-film"});
+    const auto holder_shm = open_telemetry(holder_name); // only once its CEF is up
+    REQUIRE(holder_shm.has_value());
+
+    const std::string name = unique_name() + "-cef-failed";
+    Daemon daemon(name);
+    const auto shm = open_telemetry(name);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 10s));
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    const auto load_film = [&client] {
+        const auto seq = client.send(
+            Opcode::LoadTrackReq,
+            LoadTrackBody{.catalog_id = 0, .source = TrackSource::ClearFilm, .reserved = {}});
+        return client.wait_for_result(Opcode::CommandNak, seq);
+    };
+
+    const auto first = load_film();
+    REQUIRE(first.has_value());
+    CHECK(first->status == CommandStatus::Failed);
+    // The second load used to call CefInitialize() again and crash.
+    const auto second = load_film();
+    REQUIRE(second.has_value());
+    CHECK(second->status == CommandStatus::Failed);
+
+    // Still up, still playing the tone, and still answering.
+    CHECK(run_amctl({"--name", name, "status"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Playing);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+    REQUIRE(::kill(holder.pid, SIGTERM) == 0);
+    CHECK(holder.wait_for_exit(10s) == 0);
 }
 
 TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][amctl]") {

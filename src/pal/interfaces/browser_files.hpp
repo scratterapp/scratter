@@ -12,6 +12,9 @@
 //   find_widevine_cdm()    Linux: the WidevineCdm folder Chromium or Google
 //                          Chrome installed (see browser_files.cpp for the list)
 //                          Windows: not written yet
+//   check_browser_sandbox() Linux: user namespaces, or else a root-owned
+//                          setuid chrome-sandbox (browser_sandbox.cpp)
+//                          Windows: nothing to check, always fine
 //
 // The Widevine CDM is Google's DRM library. We never ship, download or copy
 // it (spec 3.1.1, LEGAL.md); the daemon only points CEF at the copy a browser
@@ -19,6 +22,7 @@
 
 #include <expected>
 #include <filesystem>
+#include <string>
 #include <system_error>
 
 namespace am::pal {
@@ -35,5 +39,13 @@ std::expected<std::filesystem::path, std::error_code> browser_profile_dir();
 // list of the places browsers install it. Fails with no_such_file_or_directory
 // when none has it.
 std::expected<std::filesystem::path, std::error_code> find_widevine_cdm();
+
+// Whether Chromium's sandbox can start on this machine, for a browser whose
+// program is in `exe_dir`. Chromium doesn't fail when it can't: it aborts the
+// whole process, and CEF runs inside the daemon (#144). So the daemon asks
+// this first, the same way Chromium would decide, and refuses to start CEF
+// instead. On failure the string says why, and what to do, for the user.
+[[nodiscard]] std::expected<void, std::string>
+check_browser_sandbox(const std::filesystem::path& exe_dir);
 
 } // namespace am::pal

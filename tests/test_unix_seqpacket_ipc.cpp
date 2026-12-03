@@ -407,7 +407,7 @@ TEST_CASE("the socket file is private and removed by the listener", "[ipc]") {
         struct stat info{};
         REQUIRE(::stat(dir.socket_file().c_str(), &info) == 0);
         CHECK(S_ISSOCK(info.st_mode));
-        CHECK((info.st_mode & 0777) == 0600);
+        CHECK((info.st_mode & 0777U) == 0600U);
     }
 
     CHECK(::access(dir.socket_file().c_str(), F_OK) != 0);

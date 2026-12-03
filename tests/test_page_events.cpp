@@ -2,6 +2,7 @@
 // docs/CEF.md lists them.
 
 #include "daemon/cef_host/page_events.hpp"
+#include "daemon/cef_host/page_scripts.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -215,7 +216,8 @@ TEST_CASE("am:track only keeps a cover art link to Apple's covers", "[page]") {
     CHECK(parsed(with("artwork_url", R"("https://a.mzstatic.com/x.jpg")")).track.artwork_url ==
           "https://a.mzstatic.com/x.jpg");
     for (const char* bad : {
-             R"js("javascript:alert(1)")js", R"("file:///etc/passwd")",
+             R"js("javascript:alert(1)")js",
+             R"("file:///etc/passwd")",
              R"("http://a.mzstatic.com/x.jpg")",
              R"("https://")",                                    // no host at all
              R"("https://evil.example/x.jpg")",                  // another site
@@ -229,4 +231,36 @@ TEST_CASE("am:track only keeps a cover art link to Apple's covers", "[page]") {
         INFO(bad);
         CHECK(parsed(with("artwork_url", bad)).track.artwork_url.empty());
     }
+}
+
+static_assert(is_secret_page_event("am:sign-in ok abc"));
+static_assert(is_secret_page_event("am:sign-in"));
+static_assert(!is_secret_page_event("am:error token"));
+
+TEST_CASE("am:sign-in says how the sign-in ended, with the token when it worked", "[page]") {
+    const PageEvent ok = parsed("am:sign-in ok AkUhd+0/ab.c_d-e==");
+    CHECK(ok.kind == PageEventKind::SignIn);
+    CHECK(ok.sign_in == PageSignIn::SignedIn);
+    CHECK(ok.user_token == "AkUhd+0/ab.c_d-e==");
+
+    const PageEvent cancelled = parsed("am:sign-in cancelled");
+    CHECK(cancelled.sign_in == PageSignIn::Cancelled);
+    CHECK(cancelled.user_token.empty());
+
+    const PageEvent failed = parsed("am:sign-in failed Unauthorized \x1b[0m");
+    CHECK(failed.sign_in == PageSignIn::Failed);
+    CHECK(failed.text == "Unauthorized ?[0m");
+    CHECK(parsed("am:sign-in failed").text.empty());
+
+    // A token that could be anything else is refused whole.
+    for (const char* bad : {"am:sign-in ok", "am:sign-in ok ", "am:sign-in ok a b",
+                            "am:sign-in ok a\"b", "am:sign-in ok a\nb", "am:sign-in cancelled now",
+                            "am:sign-in", "am:sign-in OK abc", "am:sign-in yes"}) {
+        INFO(bad);
+        CHECK_FALSE(parse_page_event(bad).has_value());
+    }
+    CHECK_FALSE(
+        parse_page_event("am:sign-in ok " + std::string(kMaxUserTokenBytes + 1, 'a')).has_value());
+    CHECK(parsed("am:sign-in ok " + std::string(kMaxUserTokenBytes, 'a')).user_token.size() ==
+          kMaxUserTokenBytes);
 }

@@ -3,6 +3,7 @@
 // path the way a test told it to: a status, a body, a delay, extra headers.
 
 #include "net/http_client.hpp"
+#include "net/curl_features.hpp"
 #include "http_test_server.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -146,6 +147,33 @@ TEST_CASE("a 200 comes back with its body, padded, and the headers asked for", "
     CHECK(request.starts_with("GET /album HTTP/1.1\r\n"));
     CHECK(request.find("\r\nAuthorization: Bearer test-token\r\n") != std::string::npos);
     CHECK(request.find("\r\nMusic-User-Token: user-token\r\n") != std::string::npos);
+}
+
+TEST_CASE("each request sends its own token, after the last one's were wiped", "[http]") {
+    // Token-sized values, far past any short-string buffer, one request after
+    // another on the same reused handle: wiping one request's headers must
+    // never touch what the next one sends.
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/token", {.body = "ok"});
+    Recorder seen;
+    auto http = HttpClient::create(seen.callback());
+    REQUIRE(http.has_value());
+
+    for (std::size_t i = 0; i < 3; ++i) {
+        const std::string token(300, static_cast<char>('a' + i));
+        const std::string user_token(200, static_cast<char>('x' + i));
+        (void)(*http)->get(
+            {.url = server.url("/token"),
+             .headers = {{"Authorization", "Bearer " + token}, {"Music-User-Token", user_token}}});
+        const auto done = seen.wait_for(i + 1);
+        REQUIRE(done.has_value());
+        CHECK(done->back().error == HttpError::None);
+        CHECK(done->back().status == 200);
+        const std::string request = server.last_request();
+        CHECK(request.find("\r\nAuthorization: Bearer " + token + "\r\n") != std::string::npos);
+        CHECK(request.find("\r\nMusic-User-Token: " + user_token + "\r\n") != std::string::npos);
+    }
 }
 
 TEST_CASE("a 404 is an answer, not an error", "[http]") {
@@ -349,6 +377,16 @@ TEST_CASE("nobody listening is a network error", "[http]") {
 // and the Windows build adds nghttp2 for it (#113), so this fails if either
 // loses it.
 TEST_CASE("this libcurl speaks HTTP/2", "[http]") { CHECK(HttpClient::speaks_http2()); }
+
+// curl's feature bits (curl_version_info()->features, CURL_VERSION_HTTP2 is
+// 1 << 16), read the way speaks_http2() reads them.
+static_assert(am::net::has_curl_feature(0x10000, 0x10000));
+static_assert(am::net::has_curl_feature(0x10000 + 0x4, 0x10000));
+static_assert(!am::net::has_curl_feature(0x4, 0x10000));
+static_assert(!am::net::has_curl_feature(0, 0x10000));
+// Bit 31 makes the int negative; it's still just a bit.
+static_assert(am::net::has_curl_feature(-1, 0x10000));
+static_assert(!am::net::has_curl_feature(0x7FFF'FFFF - 0x10000, 0x10000));
 
 // Real TLS, so it needs the internet: hidden from ctest ([.]), run it by hand
 // with `test_http_client [network]`. badssl.com serves broken certificates on

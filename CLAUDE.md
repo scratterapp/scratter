@@ -55,7 +55,8 @@ that moves a number.
 ## Current state
 
 Phase 1, Linux phase 2 and the daemon skeleton are done. `scratterd` (built as
-`<AM_APP_NAME>d`, see `src/daemon/main_daemon.cpp`) runs: it plays a 440 Hz tone
+`<AM_APP_NAME>d`, see `src/daemon/main_daemon.cpp`) runs: it starts stopped, and
+plays a 440 Hz tone (from the start with `scratterd --tone`, #166, or on `amctl play`)
 through ring buffer, drift controller and PipeWire, answers Hello, Ping, Play, Pause,
 Stop, SetVolume, LoadTrack, Seek, Next, Previous, the queue requests and AuthEscalation over the IPC socket, publishes telemetry in shared memory, and
 quits cleanly on Ctrl-C or SIGTERM. `amctl` (`tools/amctl/`) is a command-line
@@ -63,25 +64,28 @@ remote for it: `amctl pause`, `amctl volume 30`, `amctl load clear-film`, `amctl
 `amctl status --json`, `amctl queue song ID ID...`, `amctl next`.
 The daemon keeps a play queue (`src/daemon/play_queue.hpp`, #129): a song that ends
 plays the next one, and Next and Previous (from amctl or the media keys) move through it.
+What plays, the queue and the switches and seeks between items live in `Playback`
+(`src/daemon/playback.hpp`, #143), which `tests/test_playback.cpp` drives without a daemon.
 amctl can send every request the daemon handles, and `tests/test_daemon.cpp` fails if
 the daemon learns one amctl lacks (`coverage()` in `tools/amctl/amctl_args.hpp`).
 At startup the daemon reads the Apple ID sign-in (the Music-User-Token, #127) from the
 keyring (`src/daemon/user_token.hpp`) and tells clients where it stands (AuthStatusEvent);
 `amctl auth` and the window's sign-in chip show it and can sign out; a sign-out the
 keyring refuses comes back as a problem (`AuthProblem`), and `amctl auth sign-out`
-exits 1. Signing in itself
-waits on Apple's sign-in page and the real player page (#4).
+exits 1. With CEF, `amctl auth sign-in` (or the chip) has the player page open Apple's
+sign-in in a window, the one the daemon ever shows, and saves the token it hands back
+in the keyring; the player page gets it on every load after that (#127).
 On Linux the daemon also shows up in the desktop's media widget over MPRIS, so the
 media keys and `playerctl play-pause` pause it too, and clicking the player there
 brings the window forward or starts it (#41). `cmake --install` puts in a launcher
 entry and icon (`packaging/linux/`), or on Windows a Start Menu shortcut (`packaging/windows/`, #97). Built with CEF (the `linux-cef`
 preset, off by default because CEF only exists where someone built it),
 `scratterd --test-film` plays Google's Widevine test film through a headless
-CEF instead of the tone (`src/daemon/cef_host/`, issue #76), and `amctl load` switches
+CEF from the start (`src/daemon/cef_host/`, issue #76), and `amctl load` switches
 between the tone and the two films while it runs, starting CEF the first time (#38). The films
 can be seeked in from amctl, the window's position bar and MPRIS (#39); the tone has no
 length, except with `--tone-length`, which the tests use. `tests/test_daemon.cpp` starts the daemon
-and drives it, directly, through amctl and over MPRIS. `tools/relaunch/relaunch.py` is the
+(with `--tone`, except where it checks the quiet start) and drives it, directly, through amctl and over MPRIS. `tools/relaunch/relaunch.py` is the
 phase 5 gate: it opens and closes `am-ui` 50 times while the daemon plays and fails
 if the sound skipped (#43), or if the window's own start-up or its connect to the
 daemon went over budget (#89).
@@ -97,8 +101,8 @@ Apple Music (#4) plays Apple's 30-second previews. `amctl load song ID` makes
 the daemon read the developer token from the keyring, take the browser to the player page
 (`src/daemon/cef_host/player_page.hpp`) and act on the `am:` lines it prints back
 (`page_events.hpp`), with the browser kept to Apple's sites (`page_policy.hpp`); see
-`docs/CEF.md`. The page plays songs through MusicKit JS v3; full songs wait on the Apple ID
-sign-in (#127). Still stubs: most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
+`docs/CEF.md`. The page plays songs through MusicKit JS v3, in full once someone has
+signed in with an Apple ID (#127), and a sign-in or sign-out loads the current song again to match (#163). Still stubs: most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
 `SDL_Renderer`, so no platform code; issue #35), and its connection to the daemon is
 real: `am_client_core` (`src/client/daemon_link.hpp`, `ui_state.hpp`) connects on its own
 thread, sends commands, follows the state, reconnects, and reads the telemetry page. The
@@ -288,10 +292,12 @@ ctest --preset windows-msvc-debug
 CI (`.github/workflows/ci.yml`) path-filters: changes only under `src/pal/linux/`
 skip the Windows job, changes only under `src/pal/win32/` skip the Linux job, and
 everything else runs both. Linux CI runs on Ubuntu, not Arch, and builds and tests
-`linux-debug`, `linux-asan` and `linux-tsan`, runs clang-tidy, and builds `linux-cef` and `linux-cef-release`
+`linux-debug`, `linux-asan` and `linux-tsan`, runs clang-tidy 23 (from apt.llvm.org, over a
+clang-20 build), and builds `linux-cef` and `linux-cef-release`
 against Google's prebuilt CEF of the same version (it can't decode AAC, but it
 compiles and links the same). A separate `ipc-fuzz` job runs the IPC
 frame fuzzer for 10 million inputs, the last part of the spec's Phase 1 gate.
+A `rules` job (`tools/check_rules/`) fails on an OS conditional outside `src/pal/` and on AI attribution in the commits a PR or push adds.
 
 Tests use [Catch2 v3](https://github.com/catchorg/Catch2), which CMake downloads with
 `FetchContent` on first configure (so that first configure needs internet). Each

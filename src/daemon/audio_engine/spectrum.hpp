@@ -46,7 +46,7 @@ namespace am::audio {
 [[nodiscard]] constexpr std::size_t bit_reverse(std::size_t value, unsigned bits) noexcept {
     std::size_t reversed = 0;
     for (unsigned i = 0; i < bits; ++i) {
-        reversed = (reversed << 1) | ((value >> i) & 1);
+        reversed = (reversed << 1U) | ((value >> i) & 1U);
     }
     return reversed;
 }

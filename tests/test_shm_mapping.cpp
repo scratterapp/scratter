@@ -5,16 +5,18 @@
 // process (shm_reader_child) maps the page read-only and checks every read.
 
 #include "common/telemetry_shm.hpp"
+#include "run_child.hpp"
 #include "shm_mapping.hpp"
 #include "telemetry_stamp.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <system_error>
@@ -155,8 +157,8 @@ TEST_CASE("another process reads the SeqLock page tear-free", "[shm][stress]") {
 
     // The child exits 0 once it has read a thousand different snapshots and
     // none of them was torn. See shm_reader_child.cpp for the other codes.
-    const std::string command = std::string("\"") + AM_SHM_READER_CHILD + "\" " + name;
-    const int status = std::system(command.c_str());
+    const std::array<std::string, 1> args{name};
+    const std::optional<int> status = am::test::run_child(AM_SHM_READER_CHILD, args);
 
     stop.store(true, std::memory_order_relaxed);
     writer.join();

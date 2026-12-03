@@ -54,7 +54,7 @@ std::expected<std::string, std::string> developer_token_from_keyring() {
     if (!vault) {
         return std::unexpected("Can't open the keyring: " + vault.error().message());
     }
-    const auto saved = vault->load(pal::kDeveloperTokenSecret);
+    auto saved = vault->load(pal::kDeveloperTokenSecret);
     if (!saved) {
         return std::unexpected("Can't read the keyring: " + saved.error().message());
     }
@@ -63,6 +63,7 @@ std::expected<std::string, std::string> developer_token_from_keyring() {
                                std::string{kImportHint});
     }
     auto token = net::read_developer_token(**saved);
+    net::wipe_secret(**saved);
     if (!token) {
         return std::unexpected("The saved developer token is broken (" +
                                std::string{net::to_string(token.error())} +
@@ -70,6 +71,7 @@ std::expected<std::string, std::string> developer_token_from_keyring() {
     }
     const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
     if (net::freshness(token->expires_at, now) == net::Freshness::Expired) {
+        net::wipe_secret(token->text);
         return std::unexpected("The developer token expired on " + date_of(token->expires_at) +
                                ". Sign a new one and save it with " + std::string{kImportHint});
     }
@@ -98,7 +100,7 @@ std::string search_status_line(const SearchState& state) {
 struct CatalogSearch::Impl {
     Impl(CatalogSearchOptions o, TokenSource t, WakeCallback w)
         : options(std::move(o)), token_source(std::move(t)), on_change(std::move(w)) {}
-    ~Impl() = default;
+    ~Impl() { net::wipe_secret(token); }
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
     Impl(Impl&&) = delete;
@@ -181,6 +183,9 @@ struct CatalogSearch::Impl {
                     // wants the token, and nothing may be called back. The
                     // thread's lambda counts this read done once it has let
                     // go of everything.
+                    if (read) {
+                        net::wipe_secret(*read);
+                    }
                     return true;
                 }
                 token_reads.fetch_sub(1, std::memory_order_release);
@@ -272,7 +277,7 @@ struct CatalogSearch::Impl {
                 state.page = std::move(*outcome);
             } else {
                 if (response.status == 401) {
-                    token.clear(); // read the keyring again next time
+                    net::wipe_secret(token); // read the keyring again next time
                 }
                 state.status = outcome.error().status;
                 state.message = std::move(outcome.error().message);
@@ -376,7 +381,7 @@ void CatalogSearch::search(std::string_view term) {
         if (!impl_->thread.joinable()) {
             // The thread holds the Impl too, so a thread let go while it
             // waits on the keyring (~CatalogSearch) still has it.
-            impl_->thread = std::thread([self = impl_]() mutable {
+            impl_->thread = std::thread([self = impl_] mutable {
                 const bool mid_read = self->run();
                 self.reset(); // maybe the last owner: the Impl goes here
                 if (mid_read) {

@@ -93,8 +93,8 @@ class ScopedEnv {
 };
 
 std::int16_t read_le16(const std::byte* src) noexcept {
-    const auto bits = static_cast<std::uint16_t>(std::to_integer<std::uint16_t>(src[0]) |
-                                                 (std::to_integer<std::uint16_t>(src[1]) << 8U));
+    const auto bits = static_cast<std::uint16_t>(std::to_integer<std::uint32_t>(src[0]) |
+                                                 (std::to_integer<std::uint32_t>(src[1]) << 8U));
     return static_cast<std::int16_t>(bits);
 }
 

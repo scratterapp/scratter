@@ -114,10 +114,10 @@ TEST_CASE("flipping any single bit changes the checksum", "[crc32c]") {
     const std::uint32_t original = crc32c(data);
 
     for (auto& b : data) {
-        for (int bit = 0; bit < 8; ++bit) {
-            b ^= static_cast<std::byte>(1 << bit);
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            b ^= static_cast<std::byte>(1U << bit);
             CHECK(crc32c(data) != original);
-            b ^= static_cast<std::byte>(1 << bit);
+            b ^= static_cast<std::byte>(1U << bit);
         }
     }
     CHECK(crc32c(data) == original);

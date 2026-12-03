@@ -9,6 +9,7 @@
 // As with audio_render, compare a debug build with an optimized one; the
 // numbers are in docs/BENCHMARKS.md.
 
+#include "bench_args.hpp"
 #include "daemon/audio_engine/spectrum.hpp"
 #include "daemon/audio_engine/sine_generator.hpp"
 
@@ -16,8 +17,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace {
@@ -31,11 +32,12 @@ constexpr std::size_t kNewSamples = kSampleRate * SpectrumAnalyzer::kUpdateMilli
 } // namespace
 
 int main(int argc, char** argv) {
-    const long updates = argc > 1 ? std::atol(argv[1]) : 20000;
-    if (updates <= 0) {
+    const std::optional<long> arg = am::bench::positive_arg_or(argc, argv, 20000L);
+    if (!arg) {
         std::fprintf(stderr, "usage: %s [updates]\n", argv[0]);
         return 2;
     }
+    const long updates = *arg;
 
     // The tone, in mono, so the FFT has something other than zeros to chew on.
     am::audio::SineGenerator sine(kSampleRate);

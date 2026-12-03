@@ -25,7 +25,7 @@ using am::test::make_playlist_json;
 using am::test::PaddedBody;
 using am::test::read_sample;
 
-constexpr std::size_t kArenaBytes = std::size_t{1} << 20;
+constexpr std::size_t kArenaBytes = std::size_t{1} << 20U;
 
 // One parser and one arena, as a view would have.
 struct Fixture {

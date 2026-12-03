@@ -64,9 +64,9 @@ inline constexpr std::string_view kUsage =
     "  stop             stop playback\n"
     "  toggle           pause if playing, otherwise play\n"
     "  volume PERCENT   set the volume, 0 to 100\n"
-    "  load SOURCE      switch to tone, clear-film or widevine-film (the films\n"
-    "                   need a daemon built with CEF)\n"
+    "  load SOURCE      switch to tone, clear-film or widevine-film\n"
     "  load song ID     play the Apple Music song with catalog id ID\n"
+    "                   (the films and songs need a daemon built with CEF)\n"
     "  seek TIME        jump to TIME (1:23, 1:02:03 or 83 seconds), or that far\n"
     "                   forward or back with +TIME or -TIME (seek +10)\n"
     "  next             play the next item in the play queue\n"
@@ -84,7 +84,7 @@ inline constexpr std::string_view kUsage =
     "                   state or volume until the daemon quits (Ctrl-C stops)\n"
     "  auth             say whether an Apple ID is signed in (full songs) or not\n"
     "                   (30-second previews)\n"
-    "  auth sign-in     sign in with an Apple ID (not possible yet, #127)\n"
+    "  auth sign-in     sign in with an Apple ID, in Apple's sign-in window\n"
     "  auth sign-out    forget the Apple ID sign-in\n"
     "\n"
     "--name NAME talks to a daemon started with the same --name.\n"
@@ -337,6 +337,52 @@ parse_arguments(std::span<const std::string_view> args) {
         return std::unexpected("too many arguments after " + std::string(command));
     }
     return parsed;
+}
+
+// ---- What the daemon's answer means ------------------------------------------
+
+// The daemon's answer to a request, in words: "ok", or why it said no.
+[[nodiscard]] constexpr std::string_view status_name(am::common::CommandStatus status) noexcept {
+    using am::common::CommandStatus;
+    switch (status) {
+    case CommandStatus::Ok:
+        return "ok";
+    case CommandStatus::BadRequest:
+        return "the daemon didn't understand the request";
+    case CommandStatus::NotSupported:
+        return "the daemon can't do that yet";
+    case CommandStatus::Failed:
+        return "the daemon tried and failed";
+    }
+    return "unknown answer";
+}
+
+// status_name(), or what a refusal of `command` means where there's only one
+// reason for it. A load, or a queue that starts something new, needs CEF for
+// the films and songs: NotSupported is a daemon built without it, Failed one
+// that couldn't start it (start_switch() in main_daemon.cpp). The window's
+// player bar says the same (command_failure_text() in
+// client/now_playing_text.hpp).
+[[nodiscard]] constexpr std::string_view answer_text(Command command,
+                                                     am::common::CommandStatus status) noexcept {
+    using am::common::CommandStatus;
+    const bool loads = command == Command::Load || command == Command::ReplaceQueue;
+    if (loads && status == CommandStatus::NotSupported) {
+        return "this daemon was built without CEF, so it can only play the tone";
+    }
+    if (loads && status == CommandStatus::Failed) {
+        return "the daemon couldn't start its browser (CEF)";
+    }
+    if (command == Command::Seek && status == CommandStatus::NotSupported) {
+        return "what plays has no length to seek in (the tone)";
+    }
+    if (command == Command::Next && status == CommandStatus::Failed) {
+        return "nothing comes after this in the queue";
+    }
+    if (command == Command::AppendToQueue && status == CommandStatus::Failed) {
+        return "the queue would be too long";
+    }
+    return status_name(status);
 }
 
 // ---- Which command sends which request -------------------------------------

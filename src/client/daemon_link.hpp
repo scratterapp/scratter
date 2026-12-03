@@ -103,8 +103,8 @@ class DaemonLink {
     // length (the tone). Past the end, the daemon stops at the end.
     RequestId seek(std::uint64_t position_micros);
     // The Apple ID sign-in (#127). Ok once it has started; DaemonState::auth
-    // changes when it's done. Signing in gets NotSupported until the daemon
-    // can open Apple's sign-in page.
+    // changes when it's done. A daemon built without CEF answers
+    // NotSupported: it can't open Apple's sign-in.
     RequestId sign_in();
     RequestId sign_out();
     // Asks where sign-in stands. When the keyring wouldn't hand the sign-in

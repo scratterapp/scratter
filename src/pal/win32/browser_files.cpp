@@ -160,4 +160,8 @@ std::expected<std::filesystem::path, std::error_code> find_widevine_cdm() {
     return std::unexpected(std::make_error_code(std::errc::no_such_file_or_directory));
 }
 
+// Chromium's sandbox on Windows needs nothing set up beforehand: it uses
+// restricted tokens and job objects every Windows version we run on has.
+std::expected<void, std::string> check_browser_sandbox(const std::filesystem::path&) { return {}; }
+
 } // namespace am::pal

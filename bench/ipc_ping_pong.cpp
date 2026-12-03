@@ -16,6 +16,7 @@
 // sanitizer builds are several times slower. Exits with status 1 if the median
 // is over 25 µs.
 
+#include "bench_args.hpp"
 #include "ipc_channel.hpp"
 #include "reactor.hpp"
 
@@ -51,11 +52,15 @@ std::uint64_t now_ns() {
 }
 
 common::FrameHeaderBytes make_frame(common::Opcode opcode, std::uint64_t seq_id) {
-    common::FrameHeader header{};
-    header.opcode = opcode;
-    header.seq_id = seq_id;
-    header.timestamp_ns = now_ns();
-    return common::encode_header(header);
+    // encode_header() fills in magic, version and the checksum.
+    return common::encode_header(common::FrameHeader{.magic = 0,
+                                                     .payload_bytes = 0,
+                                                     .seq_id = seq_id,
+                                                     .timestamp_ns = now_ns(),
+                                                     .version = 0,
+                                                     .opcode = opcode,
+                                                     .flags = 0,
+                                                     .header_crc32c = 0});
 }
 
 [[noreturn]] void die(const char* what) {
@@ -114,10 +119,11 @@ void run_server(std::atomic<bool>& listening) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const int round_trips = argc > 1 ? std::atoi(argv[1]) : 100000;
-    if (round_trips <= 0) {
+    const std::optional<int> arg = am::bench::positive_arg_or(argc, argv, 100000);
+    if (!arg) {
         die("round_trips must be a positive number");
     }
+    const int round_trips = *arg;
 
     std::atomic<bool> listening{false};
     std::thread server(run_server, std::ref(listening));
