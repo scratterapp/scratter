@@ -87,6 +87,10 @@ struct QueueView {
 // (#129), and what plays now. Every hook that returns a CommandStatus changes
 // nothing unless it returns Ok.
 struct TrackHooks {
+    // PlayReq, PauseReq and StopReq: the play state what plays should be in,
+    // or a switch or a seek under way should end in (Playback::set_state()).
+    // True if that's a change, which the server then publishes.
+    std::function<bool(common::PlaybackState)> set_state;
     // LoadTrackReq: the source, and for a song its catalog id. Ok means the
     // switch has started; NotSupported or Failed means nothing changed.
     std::function<common::CommandStatus(const common::LoadTrackBody&)> load;

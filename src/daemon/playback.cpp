@@ -90,9 +90,7 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
     // A second load during a switch keeps the first one's play state, and a
     // load during a seek the state from before the seek. The seek is
     // dropped: the new source starts at 0.
-    PlaybackState resume = switching_ ? switching_->resume
-                           : seeking_ ? seeking_->resume
-                                      : audio_.state();
+    PlaybackState resume = state();
     // A song that stopped by itself (it ended, or the page couldn't play it)
     // wasn't stopped by anyone, and neither was a daemon that started
     // quiet: whatever comes next plays.
@@ -171,8 +169,7 @@ CommandStatus Playback::next() {
 // in. A stopped item loads again too: a seek would leave it paused, and one
 // that stopped by itself plays.
 CommandStatus Playback::previous() {
-    const bool stopped = seeking_ ? seeking_->resume == PlaybackState::Stopped
-                                  : audio_.state() == PlaybackState::Stopped;
+    const bool stopped = state() == PlaybackState::Stopped;
     const microseconds position =
         switching_ || stopped ? microseconds{0}
         : seeking_            ? seeking_->to
@@ -206,7 +203,7 @@ CommandStatus Playback::seek(microseconds to) {
     // A stopped player that's seeked stays paused at that point instead of
     // starting over from 0 on play. A second seek before the first is done
     // keeps the first one's play state.
-    PlaybackState resume = seeking_ ? seeking_->resume : audio_.state();
+    PlaybackState resume = state();
     if (resume == PlaybackState::Stopped) {
         resume = PlaybackState::Paused;
     }
@@ -234,10 +231,10 @@ CommandStatus Playback::seek(microseconds to) {
 // the stop left it. The ring needs no discard(): render() emptied it once
 // the stop had faded out, and the page wrote nothing while stopped.
 void Playback::after_state_change() {
-    const bool playing = audio_.state() == PlaybackState::Playing;
+    const bool playing = state() == PlaybackState::Playing;
     const bool replay =
         song_stopped_itself_ && source_ == TrackSource::Catalog && !switching_ && playing;
-    if (audio_.state() != PlaybackState::Stopped) {
+    if (state() != PlaybackState::Stopped) {
         started_quiet_ = false; // played or paused: a Stop from here on was asked for
     }
     if (playing) {
@@ -249,30 +246,35 @@ void Playback::after_state_change() {
     }
 }
 
-void Playback::tick() {
-    if (switching_) {
-        if (audio_.state() != PlaybackState::Stopped) {
-            // A play or pause arrived during the switch: carry on in that
-            // state once it's done, and keep the old source stopped.
-            switching_->resume = audio_.state();
-            audio_.set_state(PlaybackState::Stopped);
-        }
-        // Without a sound card nothing runs render(), so there's nothing to
-        // wait for.
-        if (!has_output_ || audio_.quiet()) {
-            finish_switch();
-        }
+PlaybackState Playback::state() const noexcept {
+    return switching_ ? switching_->resume : seeking_ ? seeking_->resume : audio_.state();
+}
+
+// A play, pause or stop during a switch or a seek is the state it ends in.
+// The audio path stays held until then: the old source stopped, or the seek
+// paused.
+bool Playback::set_state(PlaybackState wanted) noexcept {
+    if (state() == wanted) {
+        return false;
     }
-    if (seeking_) {
-        if (audio_.state() != PlaybackState::Paused) {
-            // Play, pause or stop during the seek: that's the state to carry
-            // on in. The audio stays paused until the seek is done.
-            seeking_->resume = audio_.state();
-            audio_.set_state(PlaybackState::Paused);
-        }
-        if (!has_output_ || audio_.quiet()) {
-            finish_seek();
-        }
+    if (switching_) {
+        switching_->resume = wanted;
+    } else if (seeking_) {
+        seeking_->resume = wanted;
+    } else {
+        audio_.set_state(wanted);
+    }
+    return true;
+}
+
+void Playback::tick() {
+    // Without a sound card nothing runs render(), so there's nothing to wait
+    // for.
+    const bool faded = !has_output_ || audio_.quiet();
+    if (switching_ && faded) {
+        finish_switch();
+    } else if (seeking_ && faded) {
+        finish_seek();
     }
 }
 
@@ -317,9 +319,15 @@ void Playback::finish_seek() {
 }
 
 void Playback::stop_song() {
-    if (audio_.state() == PlaybackState::Stopped) {
+    // During a switch the song is on its way out already, and a stop asked
+    // for during a seek is what the seek ends in.
+    if (switching_ || state() == PlaybackState::Stopped) {
         return;
     }
+    // The stop wins at once: a seek under way is dropped, as a switch would
+    // drop it, so clients hear Stopped once rather than Paused until the
+    // seek is done (#175).
+    seeking_.reset();
     audio_.set_state(PlaybackState::Stopped);
     song_stopped_itself_ = true;
     call(hooks_.stopped_itself);

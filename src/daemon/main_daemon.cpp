@@ -644,6 +644,7 @@ int run_daemon(int argc, char** argv) {
     server.emplace(
         std::move(*listener), *audio, publish,
         am::daemon::TrackHooks{
+            .set_state = [&](PlaybackState wanted) { return playback->set_state(wanted); },
             .load = [&](const am::common::LoadTrackBody& item) { return playback->load(item); },
             .current = [&] { return playback->current_track(); },
             .seek = [&](microseconds to) { return playback->seek(to); },
@@ -785,7 +786,9 @@ int run_daemon(int argc, char** argv) {
     // the audio, publish, and tell every connected client.
     auto on_media_key = [&](const am::pal::MediaRequest& request) {
         using Kind = am::pal::MediaRequest::Kind;
-        PlaybackState state = audio->state();
+        // What a switch or a seek under way ends in, not the audio path's
+        // state, which it holds (Playback::state()).
+        PlaybackState state = playback->state();
         std::uint8_t volume = audio->volume();
         switch (request.kind) {
         case Kind::Play:
@@ -821,10 +824,10 @@ int run_daemon(int argc, char** argv) {
             raise_window();
             return;
         }
-        if (state == audio->state() && volume == audio->volume()) {
+        const bool state_changed = playback->set_state(state);
+        if (!state_changed && volume == audio->volume()) {
             return;
         }
-        audio->set_state(state);
         audio->set_volume(volume);
         publish();
         announce_state();

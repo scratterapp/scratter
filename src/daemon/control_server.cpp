@@ -123,8 +123,9 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         const PlaybackState wanted = header.opcode == Opcode::PlayReq    ? PlaybackState::Playing
                                      : header.opcode == Opcode::PauseReq ? PlaybackState::Paused
                                                                          : PlaybackState::Stopped;
-        const bool changed = audio_.state() != wanted;
-        audio_.set_state(wanted);
+        // Not the audio path's state: a switch or a seek holds that at
+        // Stopped or Paused until it's done, and this is what it ends in.
+        const bool changed = tracks_.set_state(wanted);
         if (changed) {
             on_change_(); // before the ack, so the telemetry page is current when it arrives
         }
