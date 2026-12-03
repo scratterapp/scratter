@@ -58,6 +58,7 @@ set(AM_TESTS
     test_page_policy
     test_page_scripts
     test_page_log
+    test_sign_in_window
     test_token_reader
     test_play_queue
     test_playback
