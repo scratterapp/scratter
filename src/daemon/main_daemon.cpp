@@ -393,7 +393,7 @@ int run_daemon(int argc, char** argv) {
             return false;
         }
         page_signed_in = signed_in;
-        std::string token = signed_in ? user_token.token() : std::string{};
+        std::string token{user_token.token()};        // empty unless signed_in
         return cef->set_user_token(std::move(token)); // wipes the copy; the host says if it refused
     };
     // Whether a sign-in is waiting for the developer token, which the player
