@@ -271,7 +271,7 @@ if(LINUX)
                          "${PROJECT_SOURCE_DIR}/tools/soak/soak.py"
                          --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>" --hours 0.002
                          --interval 1 --name soak_smoke --out "${soak_dir}/results"
-                         -- --no-audio)
+                         -- --no-audio --tone)
 
         # The window relaunch test (tools/relaunch/relaunch.py, the phase 5
         # gate) with 4 windows instead of 50, the tone with no sound card, and
@@ -284,7 +284,7 @@ if(LINUX)
                          "${PROJECT_SOURCE_DIR}/tools/relaunch/relaunch.py"
                          --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>" --times 4
                          --name relaunch --out "${relaunch_dir}/results" --no-time-limits
-                         -- --no-audio)
+                         -- --no-audio --tone)
         set_tests_properties(relaunch_smoke PROPERTIES
                              ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
     endif()

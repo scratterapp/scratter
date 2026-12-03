@@ -3,7 +3,7 @@
 
     tools/soak/soak.py                      4 hours of the test film
     tools/soak/soak.py --hours 0.5          a shorter run
-    tools/soak/soak.py -- --no-audio        anything after -- goes to the daemon
+    tools/soak/soak.py -- --tone --no-audio anything after -- goes to the daemon
 
 It starts the daemon (by default build/linux-cef/scratterd --test-film), and
 once a minute writes one line to memory.csv:

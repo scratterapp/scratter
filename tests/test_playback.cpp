@@ -212,6 +212,29 @@ TEST_CASE("playback starts with what the daemon was started with", "[playback]")
     CHECK(films.calls.empty());
 }
 
+TEST_CASE("playback can start stopped with the tone ready to play", "[playback]") {
+    // The daemon with no --tone (#166): nothing plays until someone asks.
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone,
+                            .tone_length = 0s,
+                            .has_output = true,
+                            .state = PlaybackState::Stopped});
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    f.audio->render(f.out);
+    CHECK(std::ranges::all_of(f.out, [](float sample) { return sample == 0.0f; }));
+    CHECK(f.audio->quiet()); // so the daemon's tick stops the sink at once
+    CHECK(f.playback->source() == TrackSource::Tone);
+    CHECK(f.playback->current_track().queue_index == 0);
+    CHECK(f.calls.empty());
+
+    // Play plays the tone, which the daemon's tick keeps topped up.
+    f.command(PlaybackState::Playing);
+    for (int i = 0; i < 10; ++i) { // fill up, then fade in
+        f.audio->top_up(f.sine);
+        f.audio->render(f.out);
+    }
+    CHECK(std::ranges::any_of(f.out, [](float sample) { return sample != 0.0f; }));
+}
+
 TEST_CASE("a switch waits for the old source to fade out", "[playback][switch]") {
     Fixture f;
     REQUIRE(f.playback->load(film()) == CommandStatus::Ok);

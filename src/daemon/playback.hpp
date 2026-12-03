@@ -105,12 +105,16 @@ struct PlaybackSetup {
     // Whether a sink runs render(). Without one nothing fades out, so a
     // switch or a seek is done on the next tick.
     bool has_output = true;
+    // What `first` starts in. The daemon starts Stopped unless it was asked
+    // to play something (--tone, --test-film, --clear-film; #166).
+    PlaybackState state = PlaybackState::Playing;
 };
 
 class Playback {
   public:
-    // Sets the audio path's length for `setup.first`, and fills the ring
-    // with the tone if that's what plays, before the sink starts.
+    // Sets the audio path's length and play state for `setup.first`, and
+    // fills the ring with the tone if that's what plays, before the sink
+    // starts.
     Playback(audio::AudioPath& audio, audio::SineGenerator& sine, const PlaybackSetup& setup,
              PlaybackHooks hooks);
 

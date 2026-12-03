@@ -55,7 +55,8 @@ that moves a number.
 ## Current state
 
 Phase 1, Linux phase 2 and the daemon skeleton are done. `scratterd` (built as
-`<AM_APP_NAME>d`, see `src/daemon/main_daemon.cpp`) runs: it plays a 440 Hz tone
+`<AM_APP_NAME>d`, see `src/daemon/main_daemon.cpp`) runs: it starts stopped, and
+plays a 440 Hz tone (from the start with `scratterd --tone`, #166, or on `amctl play`)
 through ring buffer, drift controller and PipeWire, answers Hello, Ping, Play, Pause,
 Stop, SetVolume, LoadTrack, Seek, Next, Previous, the queue requests and AuthEscalation over the IPC socket, publishes telemetry in shared memory, and
 quits cleanly on Ctrl-C or SIGTERM. `amctl` (`tools/amctl/`) is a command-line
@@ -80,11 +81,11 @@ brings the window forward or starts it (#41). `cmake --install` puts in a launch
 entry and icon (`packaging/linux/`), or on Windows a Start Menu shortcut (`packaging/windows/`, #97). Built with CEF (the `linux-cef`
 preset, off by default because CEF only exists where someone built it),
 `scratterd --test-film` plays Google's Widevine test film through a headless
-CEF instead of the tone (`src/daemon/cef_host/`, issue #76), and `amctl load` switches
+CEF from the start (`src/daemon/cef_host/`, issue #76), and `amctl load` switches
 between the tone and the two films while it runs, starting CEF the first time (#38). The films
 can be seeked in from amctl, the window's position bar and MPRIS (#39); the tone has no
 length, except with `--tone-length`, which the tests use. `tests/test_daemon.cpp` starts the daemon
-and drives it, directly, through amctl and over MPRIS. `tools/relaunch/relaunch.py` is the
+(with `--tone`, except where it checks the quiet start) and drives it, directly, through amctl and over MPRIS. `tools/relaunch/relaunch.py` is the
 phase 5 gate: it opens and closes `am-ui` 50 times while the daemon plays and fails
 if the sound skipped (#43), or if the window's own start-up or its connect to the
 daemon went over budget (#89).

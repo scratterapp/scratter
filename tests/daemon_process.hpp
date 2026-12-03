@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
@@ -61,17 +62,26 @@ extern "C" inline void kill_daemon_on_abort(int) {
     ::raise(SIGABRT);
 }
 
+// How a test's daemon starts: playing the tone (--tone), which most tests
+// listen to, or quiet, as it does with no options (#166).
+enum class Start : std::uint8_t { Tone, Quiet };
+
 // A daemon child process. The destructor kills it if the test didn't stop it.
 struct Daemon {
     pid_t pid = -1;
 
     // `extra` goes on the daemon's command line after the usual arguments,
-    // such as {"--tone-length", "60"}. The Apple ID sign-in is looked for
-    // under a keyring service of the daemon's own, so a test never reads or
-    // signs out the real one.
-    explicit Daemon(const std::string& name, const std::vector<std::string>& extra = {}) {
+    // such as {"--tone-length", "60"}, so a --clear-film there plays the film
+    // instead of the tone. The Apple ID sign-in is looked for under a keyring
+    // service of the daemon's own, so a test never reads or signs out the
+    // real one.
+    explicit Daemon(const std::string& name, const std::vector<std::string>& extra = {},
+                    Start start = Start::Tone) {
         std::vector<std::string> args = {AM_DAEMON_PATH, "--name",  name,
                                          "--no-audio",   "--vault", name + "-vault"};
+        if (start == Start::Tone) {
+            args.emplace_back("--tone");
+        }
         args.insert(args.end(), extra.begin(), extra.end());
         std::vector<char*> argv;
         argv.reserve(args.size() + 1);

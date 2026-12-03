@@ -30,6 +30,7 @@ Playback::Playback(audio::AudioPath& audio, audio::SineGenerator& sine, const Pl
       hooks_(std::move(hooks)), source_(setup.first),
       queue_(common::QueueItem{.catalog_id = 0, .source = setup.first, .reserved = {}}) {
     set_audio_length();
+    audio_.set_state(setup.state);
     if (!uses_page(source_)) {
         audio_.top_up(sine_); // full before the first callback asks for anything
     }
