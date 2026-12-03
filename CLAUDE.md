@@ -101,7 +101,7 @@ the daemon read the developer token from the keyring, take the browser to the pl
 (`src/daemon/cef_host/player_page.hpp`) and act on the `am:` lines it prints back
 (`page_events.hpp`), with the browser kept to Apple's sites (`page_policy.hpp`); see
 `docs/CEF.md`. The page plays songs through MusicKit JS v3, in full once someone has
-signed in with an Apple ID (#127). Still stubs: most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
+signed in with an Apple ID (#127), and a sign-in or sign-out loads the current song again to match (#163). Still stubs: most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
 `SDL_Renderer`, so no platform code; issue #35), and its connection to the daemon is
 real: `am_client_core` (`src/client/daemon_link.hpp`, `ui_state.hpp`) connects on its own
 thread, sends commands, follows the state, reconnects, and reads the telemetry page. The
