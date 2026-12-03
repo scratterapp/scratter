@@ -104,7 +104,8 @@ struct Fixture {
     std::vector<std::string> calls;                // the hooks, in order
     std::vector<std::pair<std::uint64_t, bool>> songs_requested;
     std::vector<microseconds> page_seeks;
-    // What the audio path said when switched() or seeked() ran.
+    // What the audio path said when switched(), seeked() or stopped_itself()
+    // ran: what the daemon tells everyone.
     PlaybackState state_when_done = PlaybackState::Stopped;
     std::optional<Playback> playback;
 
@@ -141,7 +142,11 @@ struct Fixture {
                     calls.emplace_back("seeked");
                     state_when_done = audio->state();
                 },
-            .stopped_itself = [this] { calls.emplace_back("stopped_itself"); },
+            .stopped_itself =
+                [this] {
+                    calls.emplace_back("stopped_itself");
+                    state_when_done = audio->state();
+                },
         };
     }
 
@@ -582,28 +587,38 @@ TEST_CASE("Stop during a seek, then Previous, stays stopped", "[playback][queue]
     CHECK(f.position() == 0us);
 }
 
-TEST_CASE("a song that stops by itself during a seek is paused until the seek is done",
-          "[playback][song][seek]") {
-    // Today's behaviour, which #175 is about changing: the stop is what the
-    // seek ends in, as for a StopReq, and the audio path stays paused for
-    // the seek. Clients are told Paused, and Stopped only once the seek is
-    // done.
+TEST_CASE("a song that stops by itself during a seek stops at once", "[playback][song][seek]") {
+    // #175: the stop wins, and the seek is dropped, as a switch would drop
+    // it. Clients are told Stopped once, not Paused until the seek is done.
     Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
     REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
     f.calls.clear();
     f.playback->stop_song();
     CHECK(f.calls == std::vector<std::string>{"stopped_itself"});
-    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.state_when_done == PlaybackState::Stopped);
+    CHECK_FALSE(f.playback->seeking());
 
     f.playback->tick(); // what the daemon's stopped_itself hook runs
-    CHECK(f.playback->seeking());
-    CHECK(f.audio->state() == PlaybackState::Paused);
+    CHECK(f.audio->state() == PlaybackState::Stopped);
 
     f.finish();
-    CHECK_FALSE(f.playback->seeking());
-    CHECK(f.state_when_done == PlaybackState::Stopped);
+    CHECK_FALSE(f.called("seeked"));
     CHECK(f.audio->state() == PlaybackState::Stopped);
-    CHECK(f.position() == 20s);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+}
+
+TEST_CASE("a song that stops by itself after a stop during a seek changes nothing",
+          "[playback][song][seek]") {
+    // A stop asked for during the seek is what the seek ends in already.
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
+    f.command(PlaybackState::Stopped);
+    f.calls.clear();
+    f.playback->stop_song();
+    CHECK(f.calls.empty());
+    CHECK(f.playback->seeking());
+    f.finish();
+    CHECK(f.state_when_done == PlaybackState::Stopped);
 }
 
 TEST_CASE("append adds to the queue and leaves what plays", "[playback][queue]") {

@@ -320,11 +320,16 @@ void Playback::finish_seek() {
 }
 
 void Playback::stop_song() {
-    // During a switch the song is on its way out already. During a seek the
-    // stop is what the seek ends in, as for a StopReq.
-    if (switching_ || !set_state(PlaybackState::Stopped)) {
+    // During a switch the song is on its way out already, and a stop asked
+    // for during a seek is what the seek ends in.
+    if (switching_ || state() == PlaybackState::Stopped) {
         return;
     }
+    // The stop wins at once: a seek under way is dropped, as a switch would
+    // drop it, so clients hear Stopped once rather than Paused until the
+    // seek is done (#175).
+    seeking_.reset();
+    audio_.set_state(PlaybackState::Stopped);
     song_stopped_itself_ = true;
     call(hooks_.stopped_itself);
 }

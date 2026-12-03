@@ -163,7 +163,7 @@ class Playback {
     void tick();
 
     // The song can't play on (the token is missing or refused, or the page
-    // can't play it): stop, as if by itself.
+    // can't play it): stop, as if by itself. A seek under way is dropped.
     void stop_song();
     // The song is over, or can't play: the next item plays in the same
     // state, or after the last one the daemon stops and keeps the queue.
