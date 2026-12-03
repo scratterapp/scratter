@@ -269,7 +269,8 @@ TEST_CASE("am:sign-in ok with something that isn't a token is a failed sign-in",
          {std::string{"am:sign-in ok"}, std::string{"am:sign-in ok "},
           std::string{"am:sign-in ok a b"}, std::string{"am:sign-in ok a\"b"},
           std::string{"am:sign-in ok a\nb"}, std::string{"am:sign-in ok undefined!"},
-          "am:sign-in ok " + std::string(kMaxUserTokenBytes + 1, 'a')}) {
+          "am:sign-in ok " + std::string(kMaxUserTokenBytes + 1, 'a'),
+          "am:sign-in ok " + std::string(kMaxPageEventBytes, 'a')}) {
         INFO(bad.size());
         const PageEvent event = parsed(bad);
         CHECK(event.kind == PageEventKind::SignIn);

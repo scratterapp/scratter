@@ -79,6 +79,14 @@ using Result = std::expected<PageEvent, std::string_view>;
     return event;
 }
 
+// An am:sign-in ok whose token isn't one, which ends the sign-in all the same.
+[[nodiscard]] PageEvent not_a_token() {
+    PageEvent event = event_of(PageEventKind::SignIn);
+    event.sign_in = PageSignIn::Failed;
+    event.text = "MusicKit gave something that isn't a Music-User-Token";
+    return event;
+}
+
 // am:sign-in ok TOKEN, am:sign-in cancelled, am:sign-in failed [TEXT].
 // The page hands back whatever MusicKit gave, and this decides whether it's
 // a token (#153). One that isn't ends the sign-in as Failed rather than
@@ -91,9 +99,7 @@ using Result = std::expected<PageEvent, std::string_view>;
     PageEvent event = event_of(PageEventKind::SignIn);
     if (word == "ok") {
         if (!is_user_token_text(after)) {
-            event.sign_in = PageSignIn::Failed;
-            event.text = "MusicKit gave something that isn't a Music-User-Token";
-            return event;
+            return not_a_token();
         }
         event.sign_in = PageSignIn::SignedIn;
         event.user_token = std::string(after);
@@ -310,6 +316,9 @@ std::expected<PageEvent, std::string_view> parse_page_event(std::string_view lin
         return bad("not an am: line");
     }
     if (line.size() > kMaxPageEventBytes) {
+        if (line.starts_with("am:sign-in ok ")) {
+            return not_a_token(); // far longer than any token
+        }
         return bad("the line is too long");
     }
     line.remove_prefix(3); // "am:"
