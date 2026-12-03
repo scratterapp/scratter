@@ -39,12 +39,19 @@ target_include_directories(am_page_events PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/sr
 target_link_libraries(am_page_events PUBLIC am_common PRIVATE simdjson::simdjson)
 am_enable_warnings(am_page_events)
 
+# What plays, and the switches and seeks on their way (#143,
+# src/daemon/playback.hpp), apart from the daemon so the tests can drive it.
+# No CEF and no platform code; am_pal only for media_controls.hpp's TrackInfo.
+add_library(am_playback STATIC src/daemon/playback.cpp)
+target_link_libraries(am_playback PUBLIC am_page_events am_pal am_common)
+am_enable_warnings(am_playback)
+
 set(AM_DAEMON_TARGET "${AM_APP_NAME}d")
 add_executable(${AM_DAEMON_TARGET}
     src/daemon/main_daemon.cpp
     src/daemon/control_server.cpp
 )
-target_link_libraries(${AM_DAEMON_TARGET} PRIVATE am_page_events am_net am_pal am_common)
+target_link_libraries(${AM_DAEMON_TARGET} PRIVATE am_playback am_page_events am_net am_pal am_common)
 am_enable_warnings(${AM_DAEMON_TARGET})
 # The window the daemon starts when the desktop asks to see the player (MPRIS
 # Raise, issue #41): its file name, with .exe on Windows. It sits next to the

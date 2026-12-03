@@ -1,0 +1,213 @@
+#pragma once
+
+// What plays, and the changes on their way (#143): the source and the play
+// queue, a switch to another item or a seek under way, and whether the song
+// stopped by itself. run_daemon() (main_daemon.cpp) owns one and wires it to
+// the event loop, the control server, CEF and the telemetry page through
+// PlaybackHooks; this file has no CEF, no platform code and no I/O, so the
+// tests drive it directly (tests/test_playback.cpp).
+//
+// A switch (LoadTrackReq, the queue's requests, Next, Previous) and a seek
+// both wait for the old audio to fade out before they're done:
+//
+//   load() ... start a switch: stop the audio path, throw its audio away
+//   tick() ... (every tick) once the audio path is quiet(), finish it: the new
+//              source in place at 0, in the play state from before
+//
+// A play, pause or stop that arrives in between (the control server sets the
+// audio path's state itself) is what the new source starts in. A seek works
+// the same way with a pause.
+//
+//   Playback playback(audio, sine, {.first = TrackSource::Tone}, hooks);
+//   playback.load(item);   // CommandStatus::Ok, or why it can't
+//   playback.tick();       // from the daemon's tick, finishes it once quiet
+//
+// The play state itself stays in AudioPath, which the sink's thread reads.
+
+#include "common/ipc_messages.hpp"
+#include "daemon/audio_engine/audio_path.hpp"
+#include "daemon/audio_engine/sine_generator.hpp"
+#include "daemon/cef_host/page_events.hpp"
+#include "daemon/play_queue.hpp"
+#include "media_controls.hpp"
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <span>
+
+namespace am::daemon {
+
+using common::CommandStatus;
+using common::PlaybackState;
+using common::TrackSource;
+
+[[nodiscard]] constexpr bool is_film(TrackSource source) noexcept {
+    return source == TrackSource::ClearFilm || source == TrackSource::WidevineFilm;
+}
+
+// Whether CEF's page plays `source` (a film or a song), rather than the
+// daemon's tick (the tone).
+[[nodiscard]] constexpr bool uses_page(TrackSource source) noexcept {
+    return source != TrackSource::Tone;
+}
+
+[[nodiscard]] constexpr std::uint64_t frames_in(std::chrono::microseconds time,
+                                                std::uint32_t sample_rate) noexcept {
+    return static_cast<std::uint64_t>(time.count()) * sample_rate / 1'000'000;
+}
+
+// What the daemon does with something the player page said (judge()). A
+// sign-in isn't about what plays, so it's never asked about one.
+enum class PageVerdict : std::uint8_t {
+    Ignore,    // old news, or nothing for playback to do
+    TakeTrack, // the song's details: take_song(), then tell everyone
+    PlayNext,  // the song is over: next_or_stop()
+    Skip,      // the song can't play here: next_or_stop(), as Apple Music does
+    Stop,      // nothing after it could play either: stop_song()
+};
+
+// What Playback asks of the daemon. Each is called on the reactor thread,
+// from inside one of Playback's own calls; any of them may be left empty in
+// a test that doesn't need it.
+struct PlaybackHooks {
+    // Gets CEF ready to play `to`, a film or a song: Ok, NotSupported in a
+    // daemon built without CEF, or Failed if CEF wouldn't start.
+    std::function<CommandStatus(TrackSource to)> prepare_page;
+    // At the start of a switch: what the page said about the old source and
+    // the daemon hasn't read yet is old news.
+    std::function<void()> drop_page_events;
+    // At the end of a switch to a film or a song: the browser goes to that
+    // page (the player page, or the film's), if it isn't there.
+    std::function<void(TrackSource to)> show_page;
+    // Asks the player page for a song. `again` when it's the same song once
+    // more, after it stopped by itself (after_state_change()).
+    std::function<void(std::uint64_t catalog_id, bool again)> request_song;
+    // A seek in a film or a song: the page jumps there.
+    std::function<void(std::chrono::microseconds to)> seek_page;
+    // The page and the media widget follow the audio path's state.
+    std::function<void()> sync_outputs;
+    // Runs the daemon's tick as soon as the request being answered is done,
+    // so its ack goes out before what the switch or seek announces.
+    std::function<void()> tick_soon;
+    // A switch or a seek is done: tell everyone.
+    std::function<void()> switched;
+    std::function<void()> seeked;
+    // The song stopped by itself (stop_song()): tell everyone.
+    std::function<void()> stopped_itself;
+};
+
+struct PlaybackSetup {
+    TrackSource first = TrackSource::Tone;    // what plays when the daemon starts
+    std::chrono::microseconds tone_length{0}; // 0: the tone has no end (--tone-length)
+    // Whether a sink runs render(). Without one nothing fades out, so a
+    // switch or a seek is done on the next tick.
+    bool has_output = true;
+};
+
+class Playback {
+  public:
+    // Sets the audio path's length for `setup.first`, and fills the ring
+    // with the tone if that's what plays, before the sink starts.
+    Playback(audio::AudioPath& audio, audio::SineGenerator& sine, const PlaybackSetup& setup,
+             PlaybackHooks hooks);
+
+    // What plays now. During a switch it's still the old source.
+    [[nodiscard]] TrackSource source() const noexcept { return source_; }
+    // The song, when source() is Catalog.
+    [[nodiscard]] std::uint64_t song_id() const noexcept { return song_id_; }
+    // How long what plays is; 0 for the tone without a length and for a song
+    // before the page has said (a preview's is no more than 30 seconds).
+    [[nodiscard]] std::chrono::microseconds length() const noexcept;
+    [[nodiscard]] bool switching() const noexcept { return switching_.has_value(); }
+    [[nodiscard]] bool seeking() const noexcept { return seeking_.has_value(); }
+    // What a switch under way is going to, or else what plays.
+    [[nodiscard]] TrackSource heading_to() const noexcept {
+        return switching_ ? switching_->to : source_;
+    }
+    [[nodiscard]] const PlayQueue& queue() const noexcept { return queue_; }
+
+    // For the TrackChangedEvent, and for the media widget.
+    [[nodiscard]] common::TrackChangedBody current_track() const;
+    [[nodiscard]] pal::TrackInfo media_track() const;
+
+    // The control server's requests. Each changes nothing unless it says Ok.
+    // replace() needs a valid queue list (common::is_valid_queue_list()), as
+    // PlayQueue::replace() does; the control server checks it.
+    [[nodiscard]] CommandStatus load(const common::LoadTrackBody& item); // queue of one
+    [[nodiscard]] CommandStatus replace(const common::QueueList& list);
+    [[nodiscard]] CommandStatus append(std::span<const common::QueueItem> items);
+    [[nodiscard]] CommandStatus next();
+    [[nodiscard]] CommandStatus previous();
+    [[nodiscard]] CommandStatus seek(std::chrono::microseconds to);
+
+    // After a play, pause, stop or volume change, before it's published.
+    // Play after a song stopped by itself asks the page for it again.
+    void after_state_change();
+    // From every tick: finishes a switch or a seek once the audio is quiet.
+    void tick();
+
+    // The song can't play on (the token is missing or refused, or the page
+    // can't play it): stop, as if by itself.
+    void stop_song();
+    // The song is over, or can't play: the next item plays in the same
+    // state, or after the last one the daemon stops and keeps the queue.
+    void next_or_stop();
+
+    // What the page's event means for what plays. The daemon reads it and
+    // acts (main_daemon.cpp, on_page_event).
+    [[nodiscard]] PageVerdict judge(const PageEvent& event) const noexcept;
+    // An am:track judge() said TakeTrack to.
+    void take_song(PageTrack song);
+
+  private:
+    struct Switch {
+        TrackSource to;
+        std::uint64_t catalog_id; // for a song
+        std::size_t queue_index;  // which item of the queue it is
+        PlaybackState resume;
+    };
+    struct Seek {
+        std::chrono::microseconds to;
+        PlaybackState resume;
+    };
+
+    [[nodiscard]] std::chrono::microseconds length_of(TrackSource of) const noexcept;
+    void set_audio_length() noexcept;
+    [[nodiscard]] CommandStatus ready_for(TrackSource to) const;
+    void start_switch(const common::QueueItem& item, std::size_t index);
+    [[nodiscard]] CommandStatus play_item(std::size_t index);
+    void finish_switch();
+    void finish_seek();
+
+    audio::AudioPath& audio_;
+    audio::SineGenerator& sine_;
+    std::chrono::microseconds tone_length_;
+    bool has_output_;
+    PlaybackHooks hooks_;
+
+    TrackSource source_;
+    // The play queue (#129). queue_.index() is the item that plays, or that a
+    // switch under way is going to; `playing_index_` is the one in place now,
+    // for the TrackChangedEvent. It's empty from a replace (or a load) until
+    // its switch is done: what still plays then isn't an item of the new
+    // queue, and its old index could point past the new queue's end.
+    PlayQueue queue_;
+    std::optional<std::size_t> playing_index_ = 0;
+    // The song, when source_ is Catalog: its catalog id, and what the player
+    // page said about it (am:track), once it has. Until then `song_` is for
+    // another id, or empty (song_info.hpp).
+    std::uint64_t song_id_ = 0;
+    PageTrack song_;
+    // Set when a song stopped by itself (it ended, or couldn't play) rather
+    // than because someone asked. Loading the next song then plays it instead
+    // of carrying over that Stopped. Playing clears it
+    // (after_state_change()), as does loading something else.
+    bool song_stopped_itself_ = false;
+    std::optional<Switch> switching_;
+    std::optional<Seek> seeking_;
+};
+
+} // namespace am::daemon
