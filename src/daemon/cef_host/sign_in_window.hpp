@@ -70,6 +70,7 @@ class SignInWindow {
         }
         active_ = true;
         wanted_ = true;
+        popup_allowed_ = false; // until amSignIn() runs
         if (page == SignInPage::Player && loaded) {
             return run();
         }
@@ -90,42 +91,55 @@ class SignInWindow {
         }
         popup_allowed_ = false;
         creating_ = true;
+        ours_ = true;
         return ++attempt_;
     }
 
-    // The window exists. Closed again at once if the sign-in was cancelled
-    // or ended while CEF created it.
+    // The window exists. Closed again at once if its sign-in was cancelled
+    // or ended while CEF created it, even if another has started since.
     [[nodiscard]] SignInSteps window_created() {
         creating_ = false;
         window_ = true;
         SignInSteps steps;
-        steps.close_window = !active_;
+        steps.close_window = !ours_;
         return steps;
     }
 
     // OnBeforePopupAborted: CEF gave up on a window before creating it.
     // True if it was the sign-in's, on its way. MusicKit notices and the
     // page answers.
-    [[nodiscard]] bool window_aborted() { return std::exchange(creating_, false); }
+    [[nodiscard]] bool window_aborted() {
+        ours_ = false;
+        return std::exchange(creating_, false);
+    }
 
     // The window has closed. MusicKit notices and the page answers.
     void window_closed() {
         creating_ = false;
         window_ = false;
+        ours_ = false;
     }
 
     // The player page has closed. CEF cancels a window still on its way
     // without a word once its opener has gone (#155), so it's forgotten here.
-    void opener_closed() { creating_ = false; }
+    void opener_closed() {
+        creating_ = false;
+        ours_ = false;
+    }
 
     // kSignInWindowDeadline after open_window() gave `attempt`. If that
     // window is still on its way, CEF failed to create it and never will
-    // (#188), and MusicKit waits forever for it, so the sign-in ends here.
+    // (#188), and MusicKit waits forever for it, so its sign-in ends here.
+    // One that was cancelled or ended already is only forgotten, so the
+    // next sign-in can open a window.
     [[nodiscard]] SignInSteps window_overdue(std::uint32_t attempt) {
         if (!creating_ || attempt != attempt_) {
             return {};
         }
         creating_ = false;
+        if (!std::exchange(ours_, false)) {
+            return {};
+        }
         return give_up("Apple's sign-in window couldn't be opened");
     }
 
@@ -150,8 +164,9 @@ class SignInWindow {
         active_ = false;
         wanted_ = false;
         popup_allowed_ = false;
+        ours_ = false;
         SignInSteps steps;
-        steps.close_window = true;
+        steps.close_window = window_;
         steps.cancel_in_page = true;
         return steps;
     }
@@ -184,8 +199,9 @@ class SignInWindow {
         active_ = false;
         wanted_ = false;
         popup_allowed_ = false;
+        ours_ = false;
         SignInSteps steps;
-        steps.close_window = true;
+        steps.close_window = window_;
         steps.ended = std::move(event);
         return steps;
     }
@@ -203,6 +219,7 @@ class SignInWindow {
     bool popup_allowed_ = false; // amSignIn() has run and its window hasn't been asked for
     bool creating_ = false;      // CEF is creating the window
     bool window_ = false;        // the window exists
+    bool ours_ = false;          // the window on its way or open is the active sign-in's
     std::uint32_t attempt_ = 0;  // the last window open_window() allowed
 };
 

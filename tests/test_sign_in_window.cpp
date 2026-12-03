@@ -278,6 +278,40 @@ TEST_CASE("An earlier sign-in's deadline doesn't end the next one") {
     CHECK(fails(sign_in.window_overdue(second), "Apple's sign-in window couldn't be opened"));
 }
 
+TEST_CASE("A cancelled sign-in's window doesn't count as the next sign-in's") {
+    SignInWindow sign_in;
+    const std::uint32_t first = opening(sign_in);
+    CHECK_FALSE(sign_in.cancel().ended);
+    // Signed in again before CEF has said what became of the first window.
+    CHECK(sign_in.start(SignInPage::Player, true).run_sign_in);
+    CHECK_FALSE(sign_in.open_window()); // one window at a time
+
+    SECTION("the first window's deadline doesn't fail the new sign-in") {
+        CHECK(does_nothing(sign_in.window_overdue(first)));
+        CHECK(sign_in.active());
+        // And the new sign-in may now open a window of its own.
+        CHECK(sign_in.open_window());
+    }
+    SECTION("the first window turning up late is closed") {
+        const SignInSteps late = sign_in.window_created();
+        CHECK(late.close_window);
+        CHECK_FALSE(late.ended);
+        CHECK(sign_in.active());
+        sign_in.window_closed();
+        CHECK(sign_in.open_window());
+    }
+}
+
+TEST_CASE("Ending a sign-in closes its window only if there is one") {
+    SignInWindow sign_in;
+    CHECK_FALSE(sign_in.start(SignInPage::Player, true).close_window);
+    CHECK_FALSE(sign_in.cancel().close_window); // no window was asked for
+    CHECK_FALSE(sign_in.start(SignInPage::Other, true).close_window);
+
+    const std::uint32_t attempt = opening(sign_in);
+    CHECK_FALSE(sign_in.window_overdue(attempt).close_window); // it never came
+}
+
 TEST_CASE("A cancelled sign-in's window that never opens reports nothing") {
     SignInWindow sign_in;
     const std::uint32_t attempt = opening(sign_in);
