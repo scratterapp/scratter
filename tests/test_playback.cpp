@@ -378,6 +378,9 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
         CHECK(f.playback->state() == PlaybackState::Stopped);
         CHECK(f.audio->state() == PlaybackState::Stopped);
         CHECK_FALSE(f.playback->set_state(PlaybackState::Stopped)); // nothing new
+        f.playback->tick(); // not faded out yet: still held, still heading for it
+        REQUIRE(f.playback->switching());
+        CHECK(f.playback->state() == PlaybackState::Stopped);
         f.finish();
         CHECK(f.state_when_done == PlaybackState::Stopped);
         CHECK(f.audio->state() == PlaybackState::Stopped);
@@ -389,6 +392,9 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
         CHECK(f.playback->state() == PlaybackState::Paused);
         CHECK(f.audio->state() == PlaybackState::Paused);
         CHECK_FALSE(f.playback->set_state(PlaybackState::Paused));
+        f.playback->tick();
+        REQUIRE(f.playback->seeking());
+        CHECK(f.playback->state() == PlaybackState::Paused);
         f.finish();
         CHECK(f.state_when_done == PlaybackState::Paused);
         CHECK(f.audio->state() == PlaybackState::Paused);
@@ -605,6 +611,19 @@ TEST_CASE("a song that stops by itself during a seek stops at once", "[playback]
     CHECK_FALSE(f.called("seeked"));
     CHECK(f.audio->state() == PlaybackState::Stopped);
     CHECK(f.playback->state() == PlaybackState::Stopped);
+}
+
+TEST_CASE("a song that stops by itself during a switch changes nothing", "[playback][song]") {
+    // The song is on its way out, and the switch ends in its own state.
+    SongFixture f({song(1), song(2)});
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    f.calls.clear();
+    f.playback->stop_song();
+    CHECK(f.calls.empty());
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 2);
+    CHECK(f.audio->state() == PlaybackState::Playing);
 }
 
 TEST_CASE("a song that stops by itself after a stop during a seek changes nothing",

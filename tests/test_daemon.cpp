@@ -1223,6 +1223,7 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
         bool acked = false;
         bool finished = false;
         bool pinged = false;
+        bool ponged = false;
         const auto deadline = std::chrono::steady_clock::now() + 5s;
         while (auto message = client.next_message(deadline)) {
             if (message->opcode == Opcode::PlaybackStateEvent) {
@@ -1237,6 +1238,7 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
             }
             finished = finished || done(*message);
             if (message->opcode == Opcode::Pong) {
+                ponged = true;
                 break;
             }
             if (acked && finished && !pinged) {
@@ -1244,7 +1246,7 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
                 pinged = true;
             }
         }
-        CHECK(pinged);
+        CHECK(ponged);
         return last;
     };
 

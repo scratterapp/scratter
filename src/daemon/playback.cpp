@@ -273,8 +273,7 @@ void Playback::tick() {
     const bool faded = !has_output_ || audio_.quiet();
     if (switching_ && faded) {
         finish_switch();
-    }
-    if (seeking_ && faded) {
+    } else if (seeking_ && faded) {
         finish_seek();
     }
 }
