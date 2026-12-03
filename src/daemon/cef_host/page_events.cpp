@@ -80,6 +80,9 @@ using Result = std::expected<PageEvent, std::string_view>;
 }
 
 // am:sign-in ok TOKEN, am:sign-in cancelled, am:sign-in failed [TEXT].
+// The page hands back whatever MusicKit gave, and this decides whether it's
+// a token (#153). One that isn't ends the sign-in as Failed rather than
+// being refused, which would leave the sign-in waiting for good.
 [[nodiscard]] Result sign_in(std::string_view rest) {
     const std::size_t space = rest.find(' ');
     const std::string_view word = rest.substr(0, space);
@@ -88,7 +91,9 @@ using Result = std::expected<PageEvent, std::string_view>;
     PageEvent event = event_of(PageEventKind::SignIn);
     if (word == "ok") {
         if (!is_user_token_text(after)) {
-            return bad("am:sign-in ok needs a token, and only a token");
+            event.sign_in = PageSignIn::Failed;
+            event.text = "MusicKit gave something that isn't a Music-User-Token";
+            return event;
         }
         event.sign_in = PageSignIn::SignedIn;
         event.user_token = std::string(after);
