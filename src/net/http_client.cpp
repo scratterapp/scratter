@@ -1,6 +1,7 @@
 #include "net/http_client.hpp"
 
 #include "common/app_name.hpp"
+#include "net/curl_features.hpp"
 #include "net/developer_token.hpp"
 
 #include <curl/curl.h>
@@ -35,7 +36,7 @@ bool curl_ready() {
 // Whether this libcurl was built with HTTP/2 (HttpClient::speaks_http2).
 bool curl_has_http2() {
     static const bool has =
-        (curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_HTTP2) != 0;
+        has_curl_feature(curl_version_info(CURLVERSION_NOW)->features, CURL_VERSION_HTTP2);
     return has;
 }
 
