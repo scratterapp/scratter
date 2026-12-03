@@ -56,6 +56,35 @@ class OsConditionals(unittest.TestCase):
         text = "// #ifdef _WIN32 used to be here\nconst char* k = \"_WIN32\";\n"
         self.assertEqual(check_rules.os_conditionals_in(text), [])
 
+    def test_ignores_directives_inside_comments_and_strings(self):
+        for text in (
+            "/* an old note:\n#ifdef _WIN32\n*/\n",
+            "/*\n * #if defined(__linux__)\n */\n",
+            'const char* page = R"js(\n#ifdef _WIN32\n)js";\n',
+            'auto s = u8R"x(a)" \n#if __APPLE__\n)x";\n',
+            "// a note \\\n#ifdef _WIN32\n",
+            "#if 1 /* was _WIN32\n only */\n#endif\n",
+            "const char* mime = \"audio/*\";\nint n = 1'000'000;\n#if 0\n#endif\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(check_rules.os_conditionals_in(text), [])
+
+    def test_follows_a_directive_across_a_block_comment(self):
+        text = "#if defined(AM_X) /* why:\n   it's needed */ || defined(_WIN32)\n#endif\n"
+        self.assertEqual(check_rules.os_conditionals_in(text),
+                         [(1, "#if defined(AM_X) /* why:")])
+
+    def test_finds_directives_after_literals_and_comments(self):
+        text = ('const char* p = R"(\n")";\nchar q = \'"\';\n'
+                "int big = 0xFF'FF;\n/* a */ \n#ifdef __linux__\n#endif\n")
+        self.assertEqual(check_rules.os_conditionals_in(text), [(6, "#ifdef __linux__")])
+
+    def test_blanking_keeps_the_lines(self):
+        text = 'a /* x\ny */ b // c\n"d\\"e" R"(f\ng)" \'h\'\n'
+        blanked = check_rules.blank_comments_and_literals(text)
+        self.assertEqual(len(blanked.splitlines()), len(text.splitlines()))
+        self.assertNotRegex(blanked, "[c-hxy]")
+
     def test_reports_the_line_number(self):
         text = "#pragma once\n\n#ifdef __linux__\n#endif\n"
         self.assertEqual(check_rules.os_conditionals_in(text), [(3, "#ifdef __linux__")])
