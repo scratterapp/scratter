@@ -724,9 +724,9 @@ class PageClient final : public CefClient,
         // MusicKit's sign-in went with the page, and can't hand the token
         // back to the page that comes after it.
         apply(sign_in_.give_up("the player page's renderer ended"));
-        deaths_in_a_row_ = Clock::now() - loaded_at_ < kStableAfter ? deaths_in_a_row_ + 1 : 1;
-        const auto delay =
-            std::min(kFirstReloadDelay * (1 << std::min(deaths_in_a_row_ - 1, 6)), kMaxReloadDelay);
+        deaths_in_a_row_ = Clock::now() - loaded_at_ < kStableAfter ? deaths_in_a_row_ + 1 : 1U;
+        const auto delay = std::min(kFirstReloadDelay * (1U << std::min(deaths_in_a_row_ - 1, 6U)),
+                                    kMaxReloadDelay);
         const std::string why = error_string.ToString();
         std::fprintf(stderr,
                      "the page's renderer %s (code %d%s%s); loading the page again in %lld s\n",
@@ -907,7 +907,7 @@ class PageClient final : public CefClient,
     std::string user_token_script_; // amSetUserToken(token), run on each load: a secret
     std::string seek_script_;       // an amSeek() waiting for the page to load
     Clock::time_point loaded_at_{};
-    int deaths_in_a_row_ = 0; // renderer deaths, each soon after the page loaded
+    unsigned deaths_in_a_row_ = 0; // renderer deaths, each soon after the page loaded
     // The sign-in (#127): its bookkeeping (sign_in_window.hpp), and its
     // window once it exists.
     SignInWindow sign_in_;
