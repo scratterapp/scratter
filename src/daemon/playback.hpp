@@ -156,6 +156,17 @@ class Playback {
     // state, or after the last one the daemon stops and keeps the queue.
     void next_or_stop();
 
+    // The player page has just been handed a new Apple ID sign-in, or a
+    // sign-out (#163). MusicKit keeps playing a song as it was loaded, a
+    // preview or in full, so a song loaded as the other kind, or whose
+    // am:track hasn't said which yet, loads again: a switch to the same item,
+    // in the same play state, from 0. A preview is a clip from somewhere in
+    // the song, so its position means nothing in the whole song, nor the
+    // whole song's in the preview. A song that stopped by itself is left
+    // alone: Play asks for it again anyway (after_state_change()). Ok, or
+    // why the page couldn't get ready, as for Next; then nothing changes.
+    [[nodiscard]] CommandStatus sign_in_changed(bool signed_in);
+
     // What the page's event means for what plays. The daemon reads it and
     // acts (main_daemon.cpp, on_page_event).
     [[nodiscard]] PageVerdict judge(const PageEvent& event) const noexcept;

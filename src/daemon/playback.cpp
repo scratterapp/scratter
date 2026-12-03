@@ -324,6 +324,19 @@ void Playback::next_or_stop() {
     }
 }
 
+CommandStatus Playback::sign_in_changed(bool signed_in) {
+    // During a switch, the song it's on its way to is asked for at its end,
+    // after the page has the new sign-in.
+    if (source_ != TrackSource::Catalog || switching_ || song_stopped_itself_) {
+        return CommandStatus::Ok;
+    }
+    const bool known = song_.catalog_id == song_id_;
+    if (known && song_.preview != signed_in) {
+        return CommandStatus::Ok; // it plays as it should
+    }
+    return play_item(queue_.index());
+}
+
 PageVerdict Playback::judge(const PageEvent& event) const noexcept {
     // During a switch the page still speaks for the source on its way out;
     // start_switch() dropped what was waiting when it started.
