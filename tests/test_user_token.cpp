@@ -19,6 +19,7 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -37,6 +38,25 @@ bool wait_for_finish(am::pal::Reactor& reactor, UserToken& user_token) {
             return false;
         }
         if (user_token.take_finished()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Like wait_for_finish, but keeps the state after every pass of the reactor,
+// so a test can check what the daemon could have read on the way, told to
+// clients or not.
+bool wait_for_finish(am::pal::Reactor& reactor, UserToken& user_token,
+                     std::vector<AuthState>& states) {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (!reactor.run_once(50ms)) {
+            return false;
+        }
+        const bool finished = user_token.take_finished();
+        states.push_back(user_token.state());
+        if (finished) {
             return true;
         }
     }
@@ -421,15 +441,76 @@ TEST_CASE("a sign-out while the token is being saved takes it out again", "[user
     user_token.start_reading();
     REQUIRE(wait_for_finish(*reactor, user_token));
     REQUIRE(user_token.begin_sign_in());
+    (void)user_token.take_finished();
     REQUIRE(user_token.save_sign_in("music-user-token"));
 
     CHECK(user_token.sign_out() == CommandStatus::Ok);
     gate->release();
-    REQUIRE(wait_for_finish(*reactor, user_token)); // the save
-    REQUIRE(wait_for_finish(*reactor, user_token)); // and the remove after it
+    // The save is never told on its own: clients hear the sign-out's result
+    // only, and SignedIn is never there to be read (#155). The daemon would
+    // otherwise hand the page the token, and the client that asked for the
+    // sign-out would hear SignedIn first and say it failed.
+    std::vector<AuthState> states;
+    REQUIRE(wait_for_finish(*reactor, user_token, states));
+    for (const AuthState state : states) {
+        CHECK(state != AuthState::SignedIn);
+    }
     CHECK(user_token.state() == AuthState::SignedOut);
+    CHECK(user_token.problem() == AuthProblem::None);
     CHECK(user_token.token().empty());
     CHECK(*removes == 1);
+    CHECK_FALSE(wait_for_finish(*reactor, user_token)); // nothing more to tell
+}
+
+TEST_CASE("a sign-out during the save that the vault refuses stays signed in", "[user-token]") {
+    auto reactor = am::pal::Reactor::create();
+    REQUIRE(reactor.has_value());
+    auto saves = std::make_shared<Saves>();
+    auto gate = std::make_shared<Gate>();
+    UserToken::Vault vault = saving_vault(saves, {}, gate);
+    vault.remove = [] -> std::expected<void, std::string> {
+        return std::unexpected("the keyring is locked");
+    };
+    UserToken user_token(*reactor, std::move(vault));
+    user_token.start_reading();
+    REQUIRE(wait_for_finish(*reactor, user_token));
+    REQUIRE(user_token.begin_sign_in());
+    (void)user_token.take_finished();
+    REQUIRE(user_token.save_sign_in("music-user-token"));
+
+    CHECK(user_token.sign_out() == CommandStatus::Ok);
+    gate->release();
+    // One answer, the sign-out's: the token is still in the vault, so still
+    // signed in, here and at the next start, with the token for the page.
+    REQUIRE(wait_for_finish(*reactor, user_token));
+    CHECK(user_token.state() == AuthState::SignedIn);
+    CHECK(user_token.problem() == AuthProblem::VaultRefused);
+    CHECK(user_token.token() == "music-user-token");
+    CHECK_FALSE(wait_for_finish(*reactor, user_token));
+}
+
+TEST_CASE("a sign-out during a save the vault refuses has nothing to take out", "[user-token]") {
+    auto reactor = am::pal::Reactor::create();
+    REQUIRE(reactor.has_value());
+    auto saves = std::make_shared<Saves>();
+    saves->refuse = true;
+    auto removes = std::make_shared<std::atomic<int>>(0);
+    auto gate = std::make_shared<Gate>();
+    UserToken user_token(*reactor, saving_vault(saves, removes, gate));
+    user_token.start_reading();
+    REQUIRE(wait_for_finish(*reactor, user_token));
+    REQUIRE(user_token.begin_sign_in());
+    (void)user_token.take_finished();
+    REQUIRE(user_token.save_sign_in("music-user-token"));
+
+    CHECK(user_token.sign_out() == CommandStatus::Ok);
+    gate->release();
+    REQUIRE(wait_for_finish(*reactor, user_token));
+    CHECK(user_token.state() == AuthState::SignedOut);
+    CHECK(user_token.problem() == AuthProblem::VaultRefused); // the save's
+    CHECK(user_token.token().empty());
+    CHECK_FALSE(wait_for_finish(*reactor, user_token));
+    CHECK(*removes == 0);
 }
 
 TEST_CASE("a UserToken that goes away first never touches the reactor", "[user-token]") {

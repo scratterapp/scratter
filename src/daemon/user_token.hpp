@@ -192,7 +192,9 @@ class UserToken {
     // During a sign-in (SigningIn) it's SignedOut at once, and the daemon
     // closes the sign-in window; take_finished() is true next time, so every
     // client hears. If the page had already signed in and the token is on its
-    // way into the vault, it's taken out again as soon as it's there.
+    // way into the vault, it's taken out again as soon as it's there, and
+    // clients hear only how that went: still SigningIn until then, never
+    // SignedIn on the way (#155).
     [[nodiscard]] common::CommandStatus sign_out() {
         if (job_ == Job::Remove) {
             return common::CommandStatus::Ok; // already going
@@ -267,7 +269,8 @@ class UserToken {
     // Call on the reactor's thread when it wakes. True when a vault call has
     // finished, whether or not state() changed: every client is told then,
     // so the one that asked for a sign-out always hears back. True as well
-    // when a sign-in has started or ended without a vault call.
+    // when a sign-in has started or ended without a vault call. Not for a
+    // save a sign-out came during: the Remove it starts is what's told.
     [[nodiscard]] bool take_finished() {
         std::optional<Finished> done;
         {
@@ -277,11 +280,10 @@ class UserToken {
         if (!done) {
             return std::exchange(changed_, false);
         }
-        changed_ = false; // whatever it was, this event says it too
+        const bool changed = std::exchange(changed_, false); // this event says it too
         job_ = Job::None;
         if (done->job == Job::Save) {
-            finish_save(*done);
-            return true;
+            return finish_save(*done) || changed;
         }
         if (done->job == Job::Read) {
             state_ = done->read.state;
@@ -308,6 +310,8 @@ class UserToken {
             std::fprintf(stderr, "signed out of the Apple ID: songs play as 30-second previews\n");
         } else {
             // Still saved, so still signed in, here and at the next start.
+            // (A sign-out that came during the save gets here from SigningIn.)
+            state_ = common::AuthState::SignedIn;
             problem_ = common::AuthProblem::VaultRefused;
             std::fprintf(stderr, "couldn't sign out: %s\n", done->written.error().c_str());
         }
@@ -316,7 +320,8 @@ class UserToken {
 
     [[nodiscard]] common::AuthState state() const { return state_; }
 
-    // The Music-User-Token, for the player page: empty unless SignedIn.
+    // The Music-User-Token, for the player page: empty unless SignedIn, or
+    // SigningIn while a sign-out takes a just-saved one out of the vault.
     [[nodiscard]] const std::string& token() const { return token_; }
 
     // Why the last vault call didn't do what was asked, or None.
@@ -337,7 +342,9 @@ class UserToken {
         std::string token;                        // Job::Save: the token, handed back
     };
 
-    void finish_save(Finished& done) {
+    // True when clients should hear: not when a sign-out came during the
+    // save, as they hear how the Remove that it starts goes instead.
+    [[nodiscard]] bool finish_save(Finished& done) {
         if (!done.written) {
             net::wipe_secret(done.token);
             state_ = common::AuthState::SignedOut;
@@ -345,16 +352,18 @@ class UserToken {
             sign_out_after_save_ = false; // nothing was saved to take out
             std::fprintf(stderr, "couldn't save the Apple ID sign-in in the keyring: %s\n",
                          done.written.error().c_str());
-            return;
+            return true;
         }
         net::wipe_secret(token_);
-        token_ = std::move(done.token);
+        token_ = std::move(done.token); // kept in case the vault won't let it go again
+        if (std::exchange(sign_out_after_save_, false)) {
+            run(Job::Remove); // a sign-out came while it was being saved: still SigningIn
+            return false;
+        }
         state_ = common::AuthState::SignedIn;
         problem_ = common::AuthProblem::None;
         std::fprintf(stderr, "signed in with an Apple ID: songs play in full\n");
-        if (std::exchange(sign_out_after_save_, false)) {
-            run(Job::Remove); // a sign-out came while it was being saved
-        }
+        return true;
     }
 
     // What this and its thread share. The thread holds it too, so it
