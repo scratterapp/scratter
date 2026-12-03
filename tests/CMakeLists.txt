@@ -175,6 +175,28 @@ endif()
 # amctl's argument parser lives with amctl, in tools/.
 target_include_directories(test_amctl_args PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 
+# run_child() starts a test's child process without a shell: posix_spawn on
+# Linux, CreateProcessW on Windows. test_run_child checks it with
+# run_child_probe as the child.
+if(WIN32)
+    add_library(am_test_run_child STATIC run_child_win32.cpp)
+    target_link_libraries(am_test_run_child PRIVATE am_win32_headers)
+else()
+    add_library(am_test_run_child STATIC run_child_linux.cpp)
+endif()
+am_enable_warnings(am_test_run_child)
+
+add_executable(run_child_probe run_child_probe.cpp)
+am_enable_warnings(run_child_probe)
+
+add_executable(test_run_child test_run_child.cpp)
+target_link_libraries(test_run_child PRIVATE am_test_run_child Catch2::Catch2WithMain)
+target_compile_definitions(test_run_child PRIVATE
+    AM_RUN_CHILD_PROBE="$<TARGET_FILE:run_child_probe>")
+add_dependencies(test_run_child run_child_probe)
+am_enable_warnings(test_run_child)
+catch_discover_tests(test_run_child DISCOVERY_MODE PRE_TEST)
+
 # ShmMapping has a Linux (posix_shm.cpp) and a Windows (win32_shm.cpp)
 # implementation, so its two-process test runs on both platforms.
 
@@ -184,7 +206,8 @@ target_link_libraries(shm_reader_child PRIVATE am_pal am_common)
 am_enable_warnings(shm_reader_child)
 
 add_executable(test_shm_mapping test_shm_mapping.cpp)
-target_link_libraries(test_shm_mapping PRIVATE am_pal am_common Catch2::Catch2WithMain)
+target_link_libraries(test_shm_mapping PRIVATE am_pal am_common am_test_run_child
+                                               Catch2::Catch2WithMain)
 target_compile_definitions(test_shm_mapping PRIVATE
     AM_SHM_READER_CHILD="$<TARGET_FILE:shm_reader_child>")
 add_dependencies(test_shm_mapping shm_reader_child)
