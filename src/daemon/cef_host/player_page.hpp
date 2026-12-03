@@ -87,6 +87,7 @@ let trackDone = false;    // ...with the length that actually plays
 let errorSent = 0;        // the load an am:error was last printed for
 let userToken = '';       // the Music-User-Token amSetUserToken() gave; '' signed out
 let signInWanted = false; // amSignIn() came before amConfigure had finished
+let tokenApplied = Promise.resolve(); // the sign-in changes queued so far; a load waits for them
 
 // Sorts a MusicKit error into one of the contract's kinds by its code.
 function errorKind(error) {
@@ -184,6 +185,9 @@ async function load() {
   trackSent = false;
   trackDone = false;
   lastState = null;
+  // A sign-out finishes first, so the song doesn't load still signed in.
+  await tokenApplied;
+  if (mine !== loads) return;
   let queue = null;
   try {
     queue = await music.setQueue({ song: songId });
@@ -217,6 +221,7 @@ async function play() {
 // Gives MusicKit the daemon's Music-User-Token, or signs it out if there's
 // none, whatever MusicKit kept in the page's storage from before.
 async function applyUserToken() {
+  if (!music) return; // amConfigure is starting over, and applies it when it's done
   try {
     if (userToken) {
       music.musicUserToken = userToken;
@@ -226,6 +231,14 @@ async function applyUserToken() {
   } catch (e) {
     console.log(`user token: ${clean(e?.message ?? e)}`);
   }
+}
+
+// Queues applyUserToken() behind the changes before it, so a sign-in can't
+// land before an earlier sign-out's unauthorize() has finished and be undone
+// by it. Each one applies the token amSetUserToken() gave last.
+function queueUserToken() {
+  tokenApplied = tokenApplied.then(applyUserToken);
+  return tokenApplied;
 }
 
 // Runs MusicKit's sign-in and prints how it ended. authorize() rejects with
@@ -340,7 +353,7 @@ window.amConfigure = async (developerToken) => {
     });
   }
   music = configured;
-  await applyUserToken();
+  await queueUserToken();
   if (mine !== configures) return;
   say('ready');
   if (signInWanted) signIn();  // an amSignIn that came before amConfigure
@@ -377,10 +390,11 @@ window.amStop = () => {
 
 // amSetUserToken("<token>") signs MusicKit in with a saved Music-User-Token;
 // amSetUserToken("") signs it out. Songs loaded after it play in full or as
-// previews to match.
+// previews to match; MusicKit leaves the song it has loaded as it is, so the
+// daemon loads that one again (#163).
 window.amSetUserToken = (token) => {
   userToken = String(token ?? '');
-  if (music) applyUserToken();
+  if (music) queueUserToken();
 };
 
 // amSignIn() opens Apple's sign-in and answers with am:sign-in.

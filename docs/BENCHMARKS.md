@@ -168,7 +168,7 @@ On Windows, from a Developer PowerShell:
 ```powershell
 cmake --preset windows-msvc-release
 cmake --build --preset windows-msvc-release
-py tools/relaunch/relaunch.py -- --tone-length 600
+py tools/relaunch/relaunch.py -- --tone --tone-length 600
 ```
 
 A clean close there is `WM_CLOSE`, what the window's close button sends, and

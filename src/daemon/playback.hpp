@@ -100,17 +100,21 @@ struct PlaybackHooks {
 };
 
 struct PlaybackSetup {
-    TrackSource first = TrackSource::Tone;    // what plays when the daemon starts
+    TrackSource first = TrackSource::Tone;    // what's loaded when the daemon starts
     std::chrono::microseconds tone_length{0}; // 0: the tone has no end (--tone-length)
     // Whether a sink runs render(). Without one nothing fades out, so a
     // switch or a seek is done on the next tick.
     bool has_output = true;
+    // What `first` starts in. The daemon starts Stopped unless it was asked
+    // to play something (--tone, --test-film, --clear-film; #166).
+    PlaybackState state = PlaybackState::Playing;
 };
 
 class Playback {
   public:
-    // Sets the audio path's length for `setup.first`, and fills the ring
-    // with the tone if that's what plays, before the sink starts.
+    // Sets the audio path's length and play state for `setup.first`, and
+    // fills the ring with the tone if that's what plays, before the sink
+    // starts.
     Playback(audio::AudioPath& audio, audio::SineGenerator& sine, const PlaybackSetup& setup,
              PlaybackHooks hooks);
 
@@ -155,6 +159,17 @@ class Playback {
     // The song is over, or can't play: the next item plays in the same
     // state, or after the last one the daemon stops and keeps the queue.
     void next_or_stop();
+
+    // The player page has just been handed a new Apple ID sign-in, or a
+    // sign-out (#163). MusicKit keeps playing a song as it was loaded, a
+    // preview or in full, so a song loaded as the other kind, or whose
+    // am:track hasn't said which yet, loads again: a switch to the same item,
+    // in the same play state, from 0. A preview is a clip from somewhere in
+    // the song, so its position means nothing in the whole song, nor the
+    // whole song's in the preview. A song that stopped by itself is left
+    // alone: Play asks for it again anyway (after_state_change()). Ok, or
+    // why the page couldn't get ready, as for Next; then nothing changes.
+    [[nodiscard]] CommandStatus sign_in_changed(bool signed_in);
 
     // What the page's event means for what plays. The daemon reads it and
     // acts (main_daemon.cpp, on_page_event).
@@ -206,6 +221,9 @@ class Playback {
     // of carrying over that Stopped. Playing clears it
     // (after_state_change()), as does loading something else.
     bool song_stopped_itself_ = false;
+    // Set when the daemon started stopped (#166) and nothing has played
+    // since: nobody asked for that Stop either, so the first load plays.
+    bool started_quiet_ = false;
     std::optional<Switch> switching_;
     std::optional<Seek> seeking_;
 };

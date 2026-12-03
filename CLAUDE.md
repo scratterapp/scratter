@@ -55,7 +55,8 @@ that moves a number.
 ## Current state
 
 Phase 1, Linux phase 2 and the daemon skeleton are done. `scratterd` (built as
-`<AM_APP_NAME>d`, see `src/daemon/main_daemon.cpp`) runs: it plays a 440 Hz tone
+`<AM_APP_NAME>d`, see `src/daemon/main_daemon.cpp`) runs: it starts stopped, and
+plays a 440 Hz tone (from the start with `scratterd --tone`, #166, or on `amctl play`)
 through ring buffer, drift controller and PipeWire, answers Hello, Ping, Play, Pause,
 Stop, SetVolume, LoadTrack, Seek, Next, Previous, the queue requests and AuthEscalation over the IPC socket, publishes telemetry in shared memory, and
 quits cleanly on Ctrl-C or SIGTERM. `amctl` (`tools/amctl/`) is a command-line
@@ -80,11 +81,11 @@ brings the window forward or starts it (#41). `cmake --install` puts in a launch
 entry and icon (`packaging/linux/`), or on Windows a Start Menu shortcut (`packaging/windows/`, #97). Built with CEF (the `linux-cef`
 preset, off by default because CEF only exists where someone built it),
 `scratterd --test-film` plays Google's Widevine test film through a headless
-CEF instead of the tone (`src/daemon/cef_host/`, issue #76), and `amctl load` switches
+CEF from the start (`src/daemon/cef_host/`, issue #76), and `amctl load` switches
 between the tone and the two films while it runs, starting CEF the first time (#38). The films
 can be seeked in from amctl, the window's position bar and MPRIS (#39); the tone has no
 length, except with `--tone-length`, which the tests use. `tests/test_daemon.cpp` starts the daemon
-and drives it, directly, through amctl and over MPRIS. `tools/relaunch/relaunch.py` is the
+(with `--tone`, except where it checks the quiet start) and drives it, directly, through amctl and over MPRIS. `tools/relaunch/relaunch.py` is the
 phase 5 gate: it opens and closes `am-ui` 50 times while the daemon plays and fails
 if the sound skipped (#43), or if the window's own start-up or its connect to the
 daemon went over budget (#89).
@@ -101,7 +102,7 @@ the daemon read the developer token from the keyring, take the browser to the pl
 (`src/daemon/cef_host/player_page.hpp`) and act on the `am:` lines it prints back
 (`page_events.hpp`), with the browser kept to Apple's sites (`page_policy.hpp`); see
 `docs/CEF.md`. The page plays songs through MusicKit JS v3, in full once someone has
-signed in with an Apple ID (#127). Still stubs: most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
+signed in with an Apple ID (#127), and a sign-in or sign-out loads the current song again to match (#163). Still stubs: most of `am-ui`. It opens its window (SDL3 + Dear ImGui, drawn through
 `SDL_Renderer`, so no platform code; issue #35), and its connection to the daemon is
 real: `am_client_core` (`src/client/daemon_link.hpp`, `ui_state.hpp`) connects on its own
 thread, sends commands, follows the state, reconnects, and reads the telemetry page. The

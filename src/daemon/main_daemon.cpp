@@ -1,8 +1,8 @@
 // The daemon: plays audio and answers commands until it's told to quit.
 //
 //   scratterd [--name NAME] [--no-audio | --exclusive] [--tone-length SECONDS]
-//             [--test-film | --clear-film] [--widevine-dir DIR] [--no-sandbox]
-//             [--ui PROGRAM] [--vault SERVICE]
+//             [--tone | --test-film | --clear-film] [--widevine-dir DIR]
+//             [--no-sandbox] [--ui PROGRAM] [--vault SERVICE]
 //
 //   --name NAME   listen on endpoint NAME and publish telemetry as
 //                 NAME_telemetry_v2 (default: the daemon's own name, which is
@@ -26,11 +26,16 @@
 //                 round to 0 at the end like the films. The tests use it to
 //                 check seeking without CEF. Without it the tone has no end,
 //                 and a seek on it is refused.
-//   --test-film   play Google's Widevine test film through CEF instead of the
-//                 tone (cef_host/test_film_page.hpp). Needs a daemon built with
+//   --tone        play the 440 Hz test tone from the start. Without this (or
+//                 one of the films) the daemon starts stopped, with the tone
+//                 waiting for a Play (#166).
+//   --test-film   play Google's Widevine test film through CEF from the start
+//                 (cef_host/test_film_page.hpp). Needs a daemon built with
 //                 CEF (the linux-cef preset) and an installed Widevine CDM.
 //   --clear-film  the same film without encryption: CEF and the audio path as
 //                 with --test-film, but no Widevine license needed.
+//                 Of --tone, --test-film and --clear-film, the last one given
+//                 is what plays.
 //   --widevine-dir DIR
 //                 the installed Widevine CDM folder, if it isn't in one of the
 //                 usual places (src/pal/linux/browser_files.cpp lists them).
@@ -48,9 +53,9 @@
 // Exit codes: 0 after a clean shutdown (Ctrl-C or SIGTERM), 1 if setting
 // something up failed, 2 for bad arguments, 3 if a daemon is already running.
 //
-// Until Apple Music arrives (issue #4) the "music" is a 440 Hz tone, or with
-// --test-film a test film played by CEF, and it starts playing as soon as the
-// daemon does. amctl, the media keys and the desktop's media widget (MPRIS on
+// The daemon starts stopped, with the 440 Hz test tone waiting to play, unless
+// it's asked to play from the start: --tone for the tone, or --test-film for
+// a test film played by CEF (#166). amctl, the media keys and the desktop's media widget (MPRIS on
 // Linux) can pause it and change its volume, and a client can switch between
 // the tone and the two films while it runs (LoadTrackReq, `amctl load`). A
 // daemon built with CEF starts CEF the first time a film is asked for. The
@@ -156,10 +161,11 @@ struct Options {
     std::string name{am::common::kDaemonName};
     std::string media_name{am::common::kAppName};
     bool audio = true;
-    bool exclusive = false;                            // --exclusive
-    TrackSource source = TrackSource::Tone;            // what plays first
-    microseconds tone_length{0};                       // 0: the tone has no end
-    std::string ui_program;                            // --ui; empty: am-ui next to the daemon
+    bool exclusive = false;                 // --exclusive
+    TrackSource source = TrackSource::Tone; // what's there first
+    bool play = false;           // --tone, --test-film, --clear-film: `source` plays at once
+    microseconds tone_length{0}; // 0: the tone has no end
+    std::string ui_program;      // --ui; empty: am-ui next to the daemon
     std::string vault_service{am::pal::kVaultService}; // --vault
     am::daemon::CefHostOptions cef;
 };
@@ -184,10 +190,15 @@ std::optional<Options> parse_arguments(std::span<char*> args) {
                 return std::nullopt;
             }
             options.tone_length = std::chrono::seconds{seconds};
+        } else if (arg == "--tone") {
+            options.source = TrackSource::Tone;
+            options.play = true;
         } else if (arg == "--test-film") {
             options.source = TrackSource::WidevineFilm;
+            options.play = true;
         } else if (arg == "--clear-film") {
             options.source = TrackSource::ClearFilm;
+            options.play = true;
         } else if (arg == "--widevine-dir" && i + 1 < args.size()) {
             options.cef.widevine_dir = args[++i];
         } else if (arg == "--no-sandbox") {
@@ -266,7 +277,7 @@ int run_daemon(int argc, char** argv) {
     if (!options) {
         std::fprintf(stderr,
                      "usage: %s [--name NAME] [--no-audio | --exclusive] [--tone-length SECONDS] "
-                     "[--test-film | --clear-film] [--widevine-dir DIR] [--no-sandbox] "
+                     "[--tone | --test-film | --clear-film] [--widevine-dir DIR] [--no-sandbox] "
                      "[--ui PROGRAM]\n",
                      argv[0]);
         return kExitBadArguments;
@@ -369,17 +380,21 @@ int run_daemon(int argc, char** argv) {
     // browser profile. Handed over whenever where sign-in stands has settled
     // on something new, and when CEF starts; not while it's still being
     // checked or a sign-in is under way, which would sign the page out in
-    // the middle of it.
-    std::optional<am::common::AuthState> page_auth; // what the page was last given
+    // the middle of it. True when it handed the page something new. The page
+    // is only signed in or out: a locked keyring and one with no sign-in in
+    // it both hand it "".
+    std::optional<bool> page_signed_in; // what the page was last given
     auto sync_user_token = [&] {
         using am::common::AuthState;
         const AuthState now = user_token.state();
-        if (!cef || now == AuthState::Checking || now == AuthState::SigningIn || page_auth == now) {
-            return;
+        const bool signed_in = now == AuthState::SignedIn;
+        if (!cef || now == AuthState::Checking || now == AuthState::SigningIn ||
+            page_signed_in == signed_in) {
+            return false;
         }
-        page_auth = now;
-        std::string token = now == AuthState::SignedIn ? user_token.token() : std::string{};
-        (void)cef->set_user_token(std::move(token)); // wipes the copy; the host says if it refused
+        page_signed_in = signed_in;
+        std::string token = signed_in ? user_token.token() : std::string{};
+        return cef->set_user_token(std::move(token)); // wipes the copy; the host says if it refused
     };
     // Whether a sign-in is waiting for the developer token, which the player
     // page needs before MusicKit can sign in.
@@ -396,8 +411,8 @@ int run_daemon(int argc, char** argv) {
         }
         cef.emplace(std::move(*started));
         page_open = options_cef.page;
-        page_auth.reset();
-        sync_user_token();
+        page_signed_in.reset();
+        (void)sync_user_token(); // a new page: it has no song to load again
         // On Windows, CEF has just put Chromium's own Ctrl-C handler in front
         // of ours, and it would end the process without the cleanup below.
         if (auto reclaimed = shutdown->reclaim(); !reclaimed) {
@@ -431,7 +446,7 @@ int run_daemon(int argc, char** argv) {
         case PageSignIn::SignedIn:
             // MusicKit holds this token now; if the keyring won't keep it,
             // the page has to hear SignedOut again to forget it.
-            page_auth.reset();
+            page_signed_in.reset();
             if (user_token.save_sign_in(std::move(event.user_token))) { // wipes it either way
                 std::fprintf(stderr, "saving the Apple ID sign-in in the keyring\n");
             }
@@ -509,7 +524,9 @@ int run_daemon(int argc, char** argv) {
         *audio, sine,
         am::daemon::PlaybackSetup{.first = options->source,
                                   .tone_length = options->tone_length,
-                                  .has_output = sink.has_value()},
+                                  .has_output = sink.has_value(),
+                                  .state = options->play ? PlaybackState::Playing
+                                                         : PlaybackState::Stopped},
         am::daemon::PlaybackHooks{
             .prepare_page =
                 [&](TrackSource to) {
@@ -1038,13 +1055,30 @@ int run_daemon(int argc, char** argv) {
         if (user_token.take_finished()) {
             server->broadcast_auth();
         }
-        sync_user_token();
+        // A song the page loaded before the sign-in (or sign-out) plays as it
+        // was loaded, a preview or in full, until it's loaded again (#163).
+        if (sync_user_token()) {
+            const bool signed_in = page_signed_in.value_or(false);
+            const bool was_switching = playback->switching();
+            if (playback->sign_in_changed(signed_in) != CommandStatus::Ok) {
+                std::fprintf(stderr,
+                             "couldn't load Apple Music song %llu again after the sign-in "
+                             "changed\n",
+                             static_cast<unsigned long long>(playback->song_id()));
+            } else if (!was_switching && playback->switching()) {
+                std::fprintf(stderr, "loading Apple Music song %llu again to play it %s\n",
+                             static_cast<unsigned long long>(playback->song_id()),
+                             signed_in ? "in full" : "as a preview");
+            }
+        }
     };
 
+    const char* doing = !options->play ? "stopped, with"
+                        : sink         ? "playing"
+                                       : "pretending to play (--no-audio)";
     std::fprintf(stderr, "%s: %s the %s at %u Hz, listening as %s. Ctrl-C quits.\n",
-                 am::common::kDaemonName.data(),
-                 sink ? "playing" : "pretending to play (--no-audio)", title_of(playback->source()),
-                 sample_rate, name);
+                 am::common::kDaemonName.data(), doing, title_of(playback->source()), sample_rate,
+                 name);
 
     // run() with a look at the other threads after each pass. The timeout
     // only bounds a pass: wake(), the tick's timer and Ctrl-C all end one.

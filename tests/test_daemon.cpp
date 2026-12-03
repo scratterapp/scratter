@@ -69,6 +69,7 @@ using am::pal::Reactor;
 using am::pal::ShmMapping;
 using am::test::Daemon;
 using am::test::RuntimeDir;
+using am::test::Start;
 using am::test::unique_name;
 
 // The client side: one connection to the daemon, plus helpers to send a
@@ -1168,6 +1169,37 @@ TEST_CASE("a stopped queue stays stopped as it moves", "[daemon][queue]") {
     track = client.wait_for(Opcode::TrackChangedEvent);
     REQUIRE(track.has_value());
     CHECK(decode_body<TrackChangedBody>(*track)->queue_index == 0);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+// With no options the daemon starts quiet: stopped, with the tone waiting to
+// play (#166). --tone (which the other tests pass) plays it from the start.
+TEST_CASE("the daemon starts stopped unless asked to play the tone", "[daemon]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-quiet";
+    Daemon daemon(name, {}, Start::Quiet);
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (run_amctl({"--name", name, "status"}) != 0) {
+        REQUIRE(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(20ms);
+    }
+    auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+
+    // Loading something plays it: nobody asked for a Stop.
+    CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
+    CHECK(telemetry_shows(page, PlaybackState::Playing));
+    // A Stop someone asked for carries over to the next load, as before #166.
+    CHECK(run_amctl({"--name", name, "stop"}) == 0);
+    CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
+    CHECK(run_amctl({"--name", name, "status"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+    CHECK(run_amctl({"--name", name, "play"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Playing);
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
