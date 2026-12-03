@@ -252,15 +252,31 @@ TEST_CASE("am:sign-in says how the sign-in ended, with the token when it worked"
     CHECK(failed.text == "Unauthorized ?[0m");
     CHECK(parsed("am:sign-in failed").text.empty());
 
-    // A token that could be anything else is refused whole.
-    for (const char* bad : {"am:sign-in ok", "am:sign-in ok ", "am:sign-in ok a b",
-                            "am:sign-in ok a\"b", "am:sign-in ok a\nb", "am:sign-in cancelled now",
-                            "am:sign-in", "am:sign-in OK abc", "am:sign-in yes"}) {
+    // A line that isn't a sign-in's end is refused whole.
+    for (const char* bad :
+         {"am:sign-in cancelled now", "am:sign-in", "am:sign-in OK abc", "am:sign-in yes"}) {
         INFO(bad);
         CHECK_FALSE(parse_page_event(bad).has_value());
     }
-    CHECK_FALSE(
-        parse_page_event("am:sign-in ok " + std::string(kMaxUserTokenBytes + 1, 'a')).has_value());
     CHECK(parsed("am:sign-in ok " + std::string(kMaxUserTokenBytes, 'a')).user_token.size() ==
           kMaxUserTokenBytes);
+}
+
+TEST_CASE("am:sign-in ok with something that isn't a token is a failed sign-in", "[page]") {
+    // The page doesn't check the token (#153): the daemon does, and a sign-in
+    // it refused still has to end, or it would wait in SigningIn for good.
+    for (const std::string& bad :
+         {std::string{"am:sign-in ok"}, std::string{"am:sign-in ok "},
+          std::string{"am:sign-in ok a b"}, std::string{"am:sign-in ok a\"b"},
+          std::string{"am:sign-in ok a\nb"}, std::string{"am:sign-in ok undefined!"},
+          "am:sign-in ok " + std::string(kMaxUserTokenBytes + 1, 'a'),
+          "am:sign-in ok " + std::string(kMaxPageEventBytes, 'a')}) {
+        INFO(bad.size());
+        const PageEvent event = parsed(bad);
+        CHECK(event.kind == PageEventKind::SignIn);
+        CHECK(event.sign_in == PageSignIn::Failed);
+        CHECK(event.user_token.empty());
+        // The text is logged, so none of what the page sent is in it.
+        CHECK(event.text == "MusicKit gave something that isn't a Music-User-Token");
+    }
 }

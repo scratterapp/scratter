@@ -270,12 +270,13 @@ async function signIn() {
   } finally {
     window.open = open;
   }
+  // The daemon decides whether it's a token (is_user_token_text), and hands
+  // it back with amSetUserToken once the keyring has it.
   token = typeof token === 'string' && token ? token : music.musicUserToken;
-  if (typeof token !== 'string' || !/^[A-Za-z0-9+/=._-]+$/.test(token)) {
+  if (typeof token !== 'string' || !token) {
     say('sign-in failed MusicKit gave no token');
     return;
   }
-  userToken = token;
   say(`sign-in ok ${token}`);
 }
 
