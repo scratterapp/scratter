@@ -285,6 +285,7 @@ class PageClient final : public CefClient,
         creating_ = CefBrowserHost::CreateBrowser(window, this, url_, settings, nullptr, nullptr);
         if (!creating_) {
             std::fprintf(stderr, "CEF couldn't create the browser\n");
+            apply(sign_in_.give_up("CEF couldn't create the browser"));
             mark_closed();
         }
     }
