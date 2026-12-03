@@ -25,6 +25,7 @@
 #include "client/sample_library.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
+#include "client/views/imgui_flags.hpp"
 #include "client/views/library_view.hpp"
 #include "client/views/now_playing.hpp"
 #include "client/views/screen.hpp"
@@ -315,7 +316,7 @@ int run_window(int argc, char** argv) {
     // ImGui would otherwise write imgui.ini into whatever folder am-ui was
     // started from. Where settings live is decided later.
     io.IniFilename = nullptr;
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
     // A blinking caret in the search box would need a frame every half
     // second; a steady one needs none while nothing happens.
     io.ConfigInputTextCursorBlink = false;

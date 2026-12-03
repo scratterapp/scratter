@@ -2,6 +2,7 @@
 
 #include "client/now_playing_text.hpp"
 #include "client/views/drawing.hpp"
+#include "client/views/imgui_flags.hpp"
 #include "client/views/spectrum.hpp"
 #include "common/app_name.hpp"
 
@@ -83,9 +84,9 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
     ImGui::SetNextWindowSize(viewport->WorkSize);
-    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                        ImGuiWindowFlags_NoSavedSettings |
-                                        ImGuiWindowFlags_NoBringToFrontOnFocus;
+    constexpr ImGuiWindowFlags kFlags =
+        flags(ImGuiWindowFlags_NoDecoration, ImGuiWindowFlags_NoMove,
+              ImGuiWindowFlags_NoSavedSettings, ImGuiWindowFlags_NoBringToFrontOnFocus);
     ImGui::Begin("now playing", nullptr, kFlags);
 
     const ImVec2 size = ImGui::GetWindowSize();
