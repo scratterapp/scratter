@@ -53,6 +53,7 @@
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -93,20 +94,30 @@ struct Client {
         return false;
     }
 
+    // The header for the next frame: every field spelled out, since a
+    // value-initialized Opcode would be 0, which isn't one. The encoders fill
+    // in magic, version and the CRC (and payload_bytes, for a body).
+    FrameHeader next_header(Opcode opcode) {
+        return FrameHeader{.magic = 0,
+                           .payload_bytes = 0,
+                           .seq_id = next_seq_id++,
+                           .timestamp_ns = 0,
+                           .version = 0,
+                           .opcode = opcode,
+                           .flags = 0,
+                           .header_crc32c = 0};
+    }
+
     // Sends a frame with no body (Play, Pause, Stop) or with one. Returns the
     // seq_id used.
     std::uint64_t send(Opcode opcode) {
-        FrameHeader h{};
-        h.opcode = opcode;
-        h.seq_id = next_seq_id++;
+        const FrameHeader h = next_header(opcode);
         const auto frame = encode_header(h);
         REQUIRE(channel->send(frame) == IoStatus::Done);
         return h.seq_id;
     }
     template <WireBody Body> std::uint64_t send(Opcode opcode, const Body& body) {
-        FrameHeader h{};
-        h.opcode = opcode;
-        h.seq_id = next_seq_id++;
+        const FrameHeader h = next_header(opcode);
         const auto frame = encode_message(h, body);
         REQUIRE(channel->send(frame) == IoStatus::Done);
         return h.seq_id;
@@ -116,9 +127,7 @@ struct Client {
     // break the encoded frame first, to try bodies the encoder won't make.
     std::uint64_t send_queue(Opcode opcode, std::size_t current, std::span<const QueueItem> items,
                              const std::function<void(std::vector<std::byte>&)>& patch = {}) {
-        FrameHeader h{};
-        h.opcode = opcode;
-        h.seq_id = next_seq_id++;
+        const FrameHeader h = next_header(opcode);
         auto frame = encode_queue_message(h, current, items);
         REQUIRE(frame.has_value());
         if (patch) {
@@ -620,10 +629,10 @@ static int zombie_children_of(pid_t pid) {
         if (close == std::string::npos) {
             continue;
         }
+        std::istringstream fields(stat.substr(close + 1));
         char state = 0;
         long parent = 0;
-        if (std::sscanf(stat.c_str() + close + 1, " %c %ld", &state, &parent) == 2 &&
-            state == 'Z' && parent == pid) {
+        if ((fields >> state >> parent) && state == 'Z' && parent == pid) {
             ++zombies;
         }
     }
