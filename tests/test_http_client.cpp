@@ -3,6 +3,7 @@
 // path the way a test told it to: a status, a body, a delay, extra headers.
 
 #include "net/http_client.hpp"
+#include "net/curl_features.hpp"
 #include "http_test_server.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -376,6 +377,16 @@ TEST_CASE("nobody listening is a network error", "[http]") {
 // and the Windows build adds nghttp2 for it (#113), so this fails if either
 // loses it.
 TEST_CASE("this libcurl speaks HTTP/2", "[http]") { CHECK(HttpClient::speaks_http2()); }
+
+// curl's feature bits (curl_version_info()->features, CURL_VERSION_HTTP2 is
+// 1 << 16), read the way speaks_http2() reads them.
+static_assert(am::net::has_curl_feature(0x10000, 0x10000));
+static_assert(am::net::has_curl_feature(0x10000 + 0x4, 0x10000));
+static_assert(!am::net::has_curl_feature(0x4, 0x10000));
+static_assert(!am::net::has_curl_feature(0, 0x10000));
+// Bit 31 makes the int negative; it's still just a bit.
+static_assert(am::net::has_curl_feature(-1, 0x10000));
+static_assert(!am::net::has_curl_feature(0x7FFF'FFFF - 0x10000, 0x10000));
 
 // Real TLS, so it needs the internet: hidden from ctest ([.]), run it by hand
 // with `test_http_client [network]`. badssl.com serves broken certificates on

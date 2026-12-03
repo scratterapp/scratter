@@ -1,6 +1,7 @@
 #include "client/views/waiting_view.hpp"
 
 #include "client/views/drawing.hpp"
+#include "client/views/imgui_flags.hpp"
 #include "common/app_name.hpp"
 
 #include <string>
@@ -47,9 +48,9 @@ void draw_waiting_view(const Fonts& fonts, const DaemonState& state) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
     ImGui::SetNextWindowSize(viewport->WorkSize);
-    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                        ImGuiWindowFlags_NoSavedSettings |
-                                        ImGuiWindowFlags_NoBringToFrontOnFocus;
+    constexpr ImGuiWindowFlags kFlags =
+        flags(ImGuiWindowFlags_NoDecoration, ImGuiWindowFlags_NoMove,
+              ImGuiWindowFlags_NoSavedSettings, ImGuiWindowFlags_NoBringToFrontOnFocus);
     ImGui::Begin("waiting", nullptr, kFlags);
 
     const ImVec2 pos = ImGui::GetWindowPos();

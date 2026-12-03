@@ -26,6 +26,7 @@
 //                            nearly all the time and we don't ask epoll about it.
 
 #include "ipc_channel.hpp"
+#include "pal/linux/flag_bits.hpp"
 #include "reactor.hpp"
 
 #include "common/ipc_protocol.hpp"
@@ -100,7 +101,7 @@ bool is_valid_endpoint(std::string_view endpoint) {
 // stat() follows a symlink, so a link to a private directory is fine: what
 // matters is the directory the socket ends up in.
 std::error_code check_runtime_dir(const char* dir) {
-    struct stat info {};
+    struct stat info{};
     if (::stat(dir, &info) < 0) {
         return errno_code();
     }
@@ -108,7 +109,7 @@ std::error_code check_runtime_dir(const char* dir) {
         return std::make_error_code(std::errc::not_a_directory);
     }
     const bool ours = info.st_uid == ::geteuid();
-    const bool private_to_us = (info.st_mode & (S_IRWXG | S_IRWXO)) == 0;
+    const bool private_to_us = !has_any_flag(info.st_mode, join_flags<mode_t>(S_IRWXG, S_IRWXO));
     if (!ours || !private_to_us) {
         return std::make_error_code(std::errc::permission_denied);
     }
@@ -361,7 +362,7 @@ std::expected<ReceiveResult, std::error_code> IpcChannel::receive(std::span<std:
         // refuses those on both sides.)
         return ReceiveResult{impl_->mark_peer_closed(), 0};
     }
-    if ((header.msg_flags & MSG_TRUNC) != 0) {
+    if (has_any_flag(header.msg_flags, MSG_TRUNC)) {
         // The kernel already dropped the rest of the message; the next
         // receive() gets the next message.
         return fail(std::errc::message_size);

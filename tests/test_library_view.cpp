@@ -10,6 +10,7 @@
 #include "client/daemon_link.hpp"
 #include "client/sample_library.hpp"
 #include "client/ui_state.hpp"
+#include "client/views/imgui_flags.hpp"
 #include "client/views/library_view.hpp"
 #include "client/views/search_view.hpp"
 #include "net/music_api.hpp"
@@ -45,7 +46,7 @@ class Headless {
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.DisplaySize = size;
-        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.BackendFlags = am::client::flags(io.BackendFlags, ImGuiBackendFlags_RendererHasTextures);
         io.Fonts->AddFontDefault();
     }
     Headless(const Headless&) = delete;
