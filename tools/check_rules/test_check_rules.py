@@ -100,6 +100,7 @@ class CommitAttribution(unittest.TestCase):
             f"{GENERATED} with [Claude Code](https://claude.com/claude-code)",
             f"🤖 {GENERATED} by ChatGPT",
             f"{GENERATED.lower()} with codex",
+            f"{GENERATED} with GitHub Copilot",
             f"Session: https://{SESSION_HOST}/code/session_0123",
         ):
             with self.subTest(line=line):

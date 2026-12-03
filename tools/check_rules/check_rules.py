@@ -55,9 +55,11 @@ COMMENT = re.compile(r"//.*$|/\*.*?\*/")
 # CLAUDE.md is the repo's own file, not an AI, so it doesn't count.
 AI_NAMES = r"\b(?:claude(?!\.md)|anthropic|openai|chatgpt|gpt-\d|copilot|gemini|codex)\b"
 COAUTHOR = re.compile(r"^\s*co-" + r"authored-by:.*" + AI_NAMES, re.IGNORECASE)
-# Only a few marks between "with" or "by" and the name, as in "with [Name](link)",
-# so that a line that mentions a name later on doesn't count.
-GENERATED = re.compile(r"\bgener" + r"ated (?:with|by)\W{0,4}" + AI_NAMES, re.IGNORECASE)
+# Only a few marks and at most one word between "with" or "by" and the name, as
+# in "with [Name](link)" or "by GitHub Name", so that a line that mentions a
+# name later on doesn't count.
+GENERATED = re.compile(r"\bgener" + r"ated (?:with|by)\W{0,4}(?:\w+\W{1,3})?" + AI_NAMES,
+                       re.IGNORECASE)
 SESSION_LINK = re.compile(r"\bclaude" + r"\.ai/", re.IGNORECASE)
 
 
