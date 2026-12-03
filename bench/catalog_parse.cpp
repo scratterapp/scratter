@@ -15,6 +15,7 @@
 // several times slower and prints a FAIL that means nothing. It exits with 1
 // if the median is over budget or anything allocated.
 
+#include "bench_args.hpp"
 #include "net/catalog_parser.hpp"
 
 #include "catalog_samples.hpp"
@@ -26,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <new>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -74,16 +76,17 @@ void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
 int main(int argc, char** argv) {
-    const long parses = argc > 1 ? std::atol(argv[1]) : 2000;
-    if (parses <= 0) {
+    const std::optional<long> arg = am::bench::positive_arg_or(argc, argv, 2000L);
+    if (!arg) {
         std::fprintf(stderr, "usage: %s [parses]\n", argv[0]);
         return 2;
     }
+    const long parses = *arg;
 
     const std::string json = am::test::make_playlist_json(kTracks);
     const am::test::PaddedBody body(json);
     auto parser = am::net::CatalogParser::create();
-    auto arena = am::common::LinearArena::create(std::size_t{1} << 20);
+    auto arena = am::common::LinearArena::create(std::size_t{1} << 20U);
     if (!parser || !arena) {
         std::fprintf(stderr, "couldn't make the parser or the arena\n");
         return 1;

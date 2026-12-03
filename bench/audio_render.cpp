@@ -14,6 +14,7 @@
 // (linux-release, linux-cef-release): the code is the same, only the compiler
 // settings differ. docs/BENCHMARKS.md has the numbers.
 
+#include "bench_args.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/audio_engine/sine_generator.hpp"
 
@@ -22,8 +23,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace {
@@ -37,11 +38,12 @@ constexpr std::size_t kCallbackFrames = 1024; // PipeWire's usual quantum at 48 
 } // namespace
 
 int main(int argc, char** argv) {
-    const double seconds = argc > 1 ? std::atof(argv[1]) : 60.0;
-    if (seconds <= 0.0) {
+    const std::optional<double> arg = am::bench::positive_arg_or(argc, argv, 60.0);
+    if (!arg) {
         std::fprintf(stderr, "usage: %s [seconds_of_audio]\n", argv[0]);
         return 2;
     }
+    const double seconds = *arg;
 
     // One packet of the tone, split into two channels the way CEF delivers it.
     am::audio::SineGenerator sine(kSampleRate);

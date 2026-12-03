@@ -109,8 +109,8 @@ struct SearchScene {
     // Opens Search from the side bar: the item under Now playing.
     void open_search() {
         scene.frame();
-        for (float y = 0.0f; y < 300.0f && !scene.view.search_open(); y += 6.0f) {
-            scene.click({80.0f, y});
+        for (int y = 0; y < 300 && !scene.view.search_open(); y += 6) {
+            scene.click({80.0f, static_cast<float>(y)});
             scene.screen = Screen::Library;
         }
         REQUIRE(scene.view.search_open());
@@ -150,8 +150,9 @@ struct SearchScene {
         open_search();
         type_and_enter("hallway");
         REQUIRE(wait_until_done());
-        for (float y = 100.0f; y < size.y - 80.0f && !search_view.asked_for(); y += 8.0f) {
-            scene.click({size.x * 0.6f, y});
+        for (int y = 100; static_cast<float>(y) < size.y - 80.0f && !search_view.asked_for();
+             y += 8) {
+            scene.click({size.x * 0.6f, static_cast<float>(y)});
         }
         REQUIRE(search_view.asked_for());
     }
@@ -186,12 +187,12 @@ TEST_CASE("the library view draws every sample playlist at the usual and smalles
         Scene scene;
         // The mouse over every part of the window, so hovers and tooltips
         // are drawn too, on each playlist in turn (picked from the side bar).
-        for (float y = 4.0f; y < size.y; y += 23.0f) {
-            for (float x = 4.0f; x < size.x; x += 61.0f) {
-                ImGui::GetIO().AddMousePosEvent(x, y);
+        for (int y = 4; static_cast<float>(y) < size.y; y += 23) {
+            for (int x = 4; static_cast<float>(x) < size.x; x += 61) {
+                ImGui::GetIO().AddMousePosEvent(static_cast<float>(x), static_cast<float>(y));
                 scene.frame();
             }
-            scene.click({40.0f, y});
+            scene.click({40.0f, static_cast<float>(y)});
         }
         CHECK(scene.screen != Screen::Library); // "Now playing" was clicked on the way
     }
@@ -203,8 +204,8 @@ TEST_CASE("the side bar opens each playlist, and Now playing goes back") {
     scene.frame();
     std::set<std::size_t> opened;
     bool went_back = false;
-    for (float y = 0.0f; y < 500.0f; y += 6.0f) {
-        scene.click({80.0f, y});
+    for (int y = 0; y < 500; y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
         opened.insert(scene.view.open_playlist());
         if (scene.screen == Screen::NowPlaying) {
             went_back = true;
@@ -238,8 +239,8 @@ TEST_CASE("Search in the side bar opens the search pane, and a playlist closes i
     s.open_search();
     s.scene.frame();
     CHECK(s.scene.view.search_open());
-    for (float y = 0.0f; y < 500.0f && s.scene.view.search_open(); y += 6.0f) {
-        s.scene.click({80.0f, y});
+    for (int y = 0; y < 500 && s.scene.view.search_open(); y += 6) {
+        s.scene.click({80.0f, static_cast<float>(y)});
         s.scene.screen = Screen::Library;
     }
     CHECK_FALSE(s.scene.view.search_open());
@@ -260,14 +261,15 @@ TEST_CASE("a search typed in the box shows its songs, and a click asks the daemo
 
         // The mouse over the whole pane, for the hovers and tooltips, then
         // clicks down it until one lands on the song.
-        for (float y = 4.0f; y < size.y; y += 17.0f) {
-            for (float x = 220.0f; x < size.x; x += 53.0f) {
-                ImGui::GetIO().AddMousePosEvent(x, y);
+        for (int y = 4; static_cast<float>(y) < size.y; y += 17) {
+            for (int x = 220; static_cast<float>(x) < size.x; x += 53) {
+                ImGui::GetIO().AddMousePosEvent(static_cast<float>(x), static_cast<float>(y));
                 s.scene.frame();
             }
         }
-        for (float y = 100.0f; y < size.y - 80.0f && !s.search_view.asked_for(); y += 8.0f) {
-            s.scene.click({size.x * 0.6f, y});
+        for (int y = 100; static_cast<float>(y) < size.y - 80.0f && !s.search_view.asked_for();
+             y += 8) {
+            s.scene.click({size.x * 0.6f, static_cast<float>(y)});
         }
         REQUIRE(s.search_view.asked_for());
         CHECK(*s.search_view.asked_for() == found.page->results.songs[0].catalog_id);

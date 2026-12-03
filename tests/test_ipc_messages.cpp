@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -23,10 +24,15 @@ namespace {
 using namespace am::common;
 
 FrameHeader header_for(Opcode opcode) {
-    FrameHeader header{};
-    header.opcode = opcode;
-    header.seq_id = 42;
-    return header;
+    // encode_header() fills in magic, version and the checksum.
+    return FrameHeader{.magic = 0,
+                       .payload_bytes = 0,
+                       .seq_id = 42,
+                       .timestamp_ns = 0,
+                       .version = 0,
+                       .opcode = opcode,
+                       .flags = 0,
+                       .header_crc32c = 0};
 }
 
 // Encodes `body` into a frame, validates the frame like a receiver would, and
@@ -382,7 +388,7 @@ TEST_CASE("AuthStatusBody takes a problem and reserved bytes from a later daemon
 
 TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages]") {
     const std::vector<std::byte> bytes(sizeof(TrackChangedBody) + 1); // the biggest body plus one
-    const auto check_sizes = [&]<WireBody Body>(Body) {
+    const auto check_sizes = [&]<WireBody Body>(std::type_identity<Body>) {
         INFO("body size " << sizeof(Body));
         CHECK(decode_body<Body>(std::span(bytes).first(sizeof(Body))).has_value());
         CHECK(decode_body<Body>(std::span(bytes).first(sizeof(Body) - 1)).error() ==
@@ -391,15 +397,15 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
               BodyError::WrongSize);
         CHECK(decode_body<Body>({}).error() == BodyError::WrongSize);
     };
-    check_sizes(HelloBody{});
-    check_sizes(SetVolumeBody{});
-    check_sizes(SeekBody{});
-    check_sizes(CommandResultBody{});
-    check_sizes(PlaybackStateBody{});
-    check_sizes(LoadTrackBody{});
-    check_sizes(TrackChangedBody{});
-    check_sizes(AuthEscalationBody{});
-    check_sizes(AuthStatusBody{});
+    check_sizes(std::type_identity<HelloBody>{});
+    check_sizes(std::type_identity<SetVolumeBody>{});
+    check_sizes(std::type_identity<SeekBody>{});
+    check_sizes(std::type_identity<CommandResultBody>{});
+    check_sizes(std::type_identity<PlaybackStateBody>{});
+    check_sizes(std::type_identity<LoadTrackBody>{});
+    check_sizes(std::type_identity<TrackChangedBody>{});
+    check_sizes(std::type_identity<AuthEscalationBody>{});
+    check_sizes(std::type_identity<AuthStatusBody>{});
 }
 
 TEST_CASE("Play, Pause, Stop, Next, Previous and QueueGet are header-only frames",
@@ -441,7 +447,8 @@ std::vector<std::byte> queue_payload(Opcode opcode, std::size_t current_index,
 
 TEST_CASE("a queue list round-trips for all three queue list opcodes", "[ipc][messages][queue]") {
     const std::array items{
-        song(1440833098), QueueItem{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}},
+        song(1440833098),
+        QueueItem{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}},
         song(1440833098), // the same song twice is fine
     };
     for (const Opcode opcode :

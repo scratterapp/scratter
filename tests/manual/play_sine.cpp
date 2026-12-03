@@ -21,14 +21,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <cstdlib>
 #include <memory>
 #include <numbers>
 #include <span>
+#include <string_view>
+#include <system_error>
 #include <thread>
 
 namespace {
@@ -80,7 +82,15 @@ std::size_t top_up(RingBuffer& ring, SineGenerator& sine) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const int seconds = argc > 1 ? std::atoi(argv[1]) : 10;
+    int seconds = 10;
+    if (argc > 1) {
+        const std::string_view arg = argv[1];
+        const auto [end, error] = std::from_chars(arg.data(), arg.data() + arg.size(), seconds);
+        if (error != std::errc{} || end != arg.data() + arg.size() || seconds < 1) {
+            std::fprintf(stderr, "usage: %s [seconds]\n", argv[0]);
+            return 2;
+        }
+    }
 
     auto ring = std::make_unique<RingBuffer>();
     const std::span<const std::byte> ring_bytes(reinterpret_cast<const std::byte*>(ring.get()),

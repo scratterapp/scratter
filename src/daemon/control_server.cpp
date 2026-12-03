@@ -367,14 +367,17 @@ void ControlServer::remove_closed_clients() {
 }
 
 FrameHeader ControlServer::next_header(Opcode opcode) {
-    FrameHeader header{};
-    header.opcode = opcode;
-    header.seq_id = next_seq_id_++;
-    header.timestamp_ns =
-        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                       std::chrono::steady_clock::now().time_since_epoch())
-                                       .count());
-    return header;
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    // encode_header() fills in magic, version and the checksum.
+    return FrameHeader{.magic = 0,
+                       .payload_bytes = 0,
+                       .seq_id = next_seq_id_++,
+                       .timestamp_ns = static_cast<std::uint64_t>(
+                           std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()),
+                       .version = 0,
+                       .opcode = opcode,
+                       .flags = 0,
+                       .header_crc32c = 0};
 }
 
 } // namespace am::daemon

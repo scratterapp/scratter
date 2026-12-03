@@ -35,7 +35,7 @@ std::string posix_name(const std::string& name) {
 
 // More than a 64-bit Linux process can map: user space is 128 TiB (47 bits),
 // or 64 PiB with 5-level page tables, which is still less than this.
-constexpr std::size_t kTooBigToMap = std::size_t{1} << 57;
+constexpr std::size_t kTooBigToMap = std::size_t{1} << 57U;
 
 } // namespace
 

@@ -381,7 +381,7 @@ void CatalogSearch::search(std::string_view term) {
         if (!impl_->thread.joinable()) {
             // The thread holds the Impl too, so a thread let go while it
             // waits on the keyring (~CatalogSearch) still has it.
-            impl_->thread = std::thread([self = impl_]() mutable {
+            impl_->thread = std::thread([self = impl_] mutable {
                 const bool mid_read = self->run();
                 self.reset(); // maybe the last owner: the Impl goes here
                 if (mid_read) {

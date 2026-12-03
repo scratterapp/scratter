@@ -62,8 +62,17 @@ void check_queue_list(std::span<const std::byte> payload) {
         list->current_index >= list->items.size()) {
         std::abort();
     }
+    // Only the payload is compared, so the header just needs to be a valid one.
+    const FrameHeader header{.magic = 0,
+                             .payload_bytes = 0,
+                             .seq_id = 0,
+                             .timestamp_ns = 0,
+                             .version = 0,
+                             .opcode = Opcode::QueueListEvent,
+                             .flags = 0,
+                             .header_crc32c = 0};
     const auto again =
-        encode_queue_message(FrameHeader{}, list->current_index, list->items, list->revision);
+        encode_queue_message(header, list->current_index, list->items, list->revision);
     if (!again || again->size() != kFrameHeaderBytes + payload.size() ||
         std::memcmp(again->data() + kFrameHeaderBytes, payload.data(),
                     offsetof(QueueListHead, reserved)) != 0 ||
