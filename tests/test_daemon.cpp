@@ -1190,7 +1190,14 @@ TEST_CASE("the daemon starts stopped unless asked to play the tone", "[daemon]")
     const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
     CHECK(page.read().playback_state == PlaybackState::Stopped);
 
-    // Play plays the tone.
+    // Loading something plays it: nobody asked for a Stop.
+    CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
+    CHECK(telemetry_shows(page, PlaybackState::Playing));
+    // A Stop someone asked for carries over to the next load, as before #166.
+    CHECK(run_amctl({"--name", name, "stop"}) == 0);
+    CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
+    CHECK(run_amctl({"--name", name, "status"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
     CHECK(run_amctl({"--name", name, "play"}) == 0);
     CHECK(page.read().playback_state == PlaybackState::Playing);
 

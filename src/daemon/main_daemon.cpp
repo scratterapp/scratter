@@ -1054,10 +1054,12 @@ int run_daemon(int argc, char** argv) {
         sync_user_token();
     };
 
+    const char* doing = !options->play ? "stopped, with"
+                        : sink         ? "playing"
+                                       : "pretending to play (--no-audio)";
     std::fprintf(stderr, "%s: %s the %s at %u Hz, listening as %s. Ctrl-C quits.\n",
-                 am::common::kDaemonName.data(),
-                 sink ? "playing" : "pretending to play (--no-audio)", title_of(playback->source()),
-                 sample_rate, name);
+                 am::common::kDaemonName.data(), doing, title_of(playback->source()), sample_rate,
+                 name);
 
     // run() with a look at the other threads after each pass. The timeout
     // only bounds a pass: wake(), the tick's timer and Ctrl-C all end one.

@@ -28,7 +28,8 @@ Playback::Playback(audio::AudioPath& audio, audio::SineGenerator& sine, const Pl
                    PlaybackHooks hooks)
     : audio_(audio), sine_(sine), tone_length_(setup.tone_length), has_output_(setup.has_output),
       hooks_(std::move(hooks)), source_(setup.first),
-      queue_(common::QueueItem{.catalog_id = 0, .source = setup.first, .reserved = {}}) {
+      queue_(common::QueueItem{.catalog_id = 0, .source = setup.first, .reserved = {}}),
+      started_quiet_(setup.state == PlaybackState::Stopped) {
     set_audio_length();
     audio_.set_state(setup.state);
     if (!uses_page(source_)) {
@@ -93,11 +94,13 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
                            : seeking_ ? seeking_->resume
                                       : audio_.state();
     // A song that stopped by itself (it ended, or the page couldn't play it)
-    // wasn't stopped by anyone: whatever comes next plays.
-    if (song_stopped_itself_ && resume == PlaybackState::Stopped) {
+    // wasn't stopped by anyone, and neither was a daemon that started
+    // quiet: whatever comes next plays.
+    if ((song_stopped_itself_ || started_quiet_) && resume == PlaybackState::Stopped) {
         resume = PlaybackState::Playing;
     }
     song_stopped_itself_ = false;
+    started_quiet_ = false;
     // What the page said about the old source is old news now: an am:ended
     // or am:error still waiting must not stop the new one.
     call(hooks_.drop_page_events);
@@ -234,6 +237,9 @@ void Playback::after_state_change() {
     const bool playing = audio_.state() == PlaybackState::Playing;
     const bool replay =
         song_stopped_itself_ && source_ == TrackSource::Catalog && !switching_ && playing;
+    if (audio_.state() != PlaybackState::Stopped) {
+        started_quiet_ = false; // played or paused: a Stop from here on was asked for
+    }
     if (playing) {
         song_stopped_itself_ = false;
     }

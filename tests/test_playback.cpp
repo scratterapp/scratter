@@ -235,6 +235,27 @@ TEST_CASE("playback can start stopped with the tone ready to play", "[playback]"
     CHECK(std::ranges::any_of(f.out, [](float sample) { return sample != 0.0f; }));
 }
 
+TEST_CASE("what's loaded first after a quiet start plays", "[playback][switch]") {
+    // Nobody asked for a Stop, so a load plays, as a song clicked in the
+    // window should. A Stop someone asked for carries over, as before.
+    const PlaybackSetup quiet{.first = TrackSource::Tone,
+                              .tone_length = 0s,
+                              .has_output = false,
+                              .state = PlaybackState::Stopped};
+    Fixture f(quiet);
+    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.playback->source() == TrackSource::ClearFilm);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+
+    Fixture played(quiet); // played and stopped again: that Stop counts
+    played.command(PlaybackState::Playing);
+    played.command(PlaybackState::Stopped);
+    REQUIRE(played.playback->load(film()) == CommandStatus::Ok);
+    played.playback->tick();
+    CHECK(played.audio->state() == PlaybackState::Stopped);
+}
+
 TEST_CASE("a switch waits for the old source to fade out", "[playback][switch]") {
     Fixture f;
     REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
