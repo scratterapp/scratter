@@ -755,3 +755,125 @@ TEST_CASE("Play after a song stopped by itself asks the page for it again", "[pl
         CHECK(f.songs_requested.empty());
     }
 }
+
+// #163: a song loaded before a sign-in (or a sign-out) plays what it was
+// loaded as until something loads it again: MusicKit doesn't swap a preview
+// for the whole song by itself. A preview is a clip from somewhere inside the
+// song, so its position means nothing in the whole song, and the other way
+// round: the song starts again from 0.
+TEST_CASE("a sign-in loads a preview again in full, from the start", "[playback][song][sign-in]") {
+    SongFixture f({song(7), song(8)});
+    PageEvent preview = track_of(7);
+    preview.track.preview = true;
+    f.playback->take_song(preview.track);
+    REQUIRE(f.playback->length() == 30s);
+
+    SECTION("playing") {
+        f.move_to(12s);
+        CHECK(f.playback->sign_in_changed(true) == CommandStatus::Ok);
+        CHECK(f.playback->switching());
+        CHECK(f.calls == std::vector<std::string>{"prepare_page", "drop_page_events",
+                                                  "sync_outputs", "tick_soon"});
+        f.calls.clear();
+        f.playback->tick();
+        CHECK(f.calls == std::vector<std::string>{"show_page", "request_song", "switched"});
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, false}});
+        CHECK(f.playback->song_id() == 7);
+        CHECK(f.playback->queue().index() == 0);
+        CHECK(f.playback->current_track().queue_index == 0);
+        CHECK(f.position() == 0us);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+        // Its length is the whole song's once the page says so.
+        CHECK(f.playback->length() == 0us);
+        REQUIRE(f.playback->judge(track_of(7)) == PageVerdict::TakeTrack);
+        f.playback->take_song(track_of(7).track);
+        CHECK(f.playback->length() == 200s);
+    }
+    SECTION("paused stays paused") {
+        f.command(PlaybackState::Paused);
+        CHECK(f.playback->sign_in_changed(true) == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, false}});
+        CHECK(f.audio->state() == PlaybackState::Paused);
+    }
+    SECTION("stopped by hand stays stopped") {
+        f.command(PlaybackState::Stopped);
+        CHECK(f.playback->sign_in_changed(true) == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, false}});
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
+    SECTION("a sign-out leaves a preview alone") {
+        CHECK(f.playback->sign_in_changed(false) == CommandStatus::Ok);
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.calls.empty());
+    }
+    SECTION("during a seek the seek is dropped") {
+        REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
+        CHECK(f.playback->sign_in_changed(true) == CommandStatus::Ok);
+        CHECK_FALSE(f.playback->seeking());
+        f.playback->tick();
+        CHECK(f.position() == 0us);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+}
+
+TEST_CASE("a sign-out loads a whole song again as a preview", "[playback][song][sign-in]") {
+    SongFixture f({song(7)});
+    f.playback->take_song(track_of(7).track); // preview = false: in full
+    CHECK(f.playback->sign_in_changed(true) ==
+          CommandStatus::Ok); // signed in already: nothing to do
+    CHECK(f.calls.empty());
+
+    f.move_to(95s);
+    CHECK(f.playback->sign_in_changed(false) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, false}});
+    CHECK(f.position() == 0us);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+}
+
+TEST_CASE("a song not yet known loads again after a sign-in", "[playback][song][sign-in]") {
+    // The page may have been setting up its queue as the sign-in landed, so
+    // what it loaded could be either.
+    SongFixture f({song(7)});
+    CHECK(f.playback->sign_in_changed(true) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, false}});
+}
+
+TEST_CASE("a sign-in leaves alone what it can't change", "[playback][song][sign-in]") {
+    SECTION("the tone and the films") {
+        Fixture f(
+            PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false});
+        CHECK(f.playback->sign_in_changed(true) == CommandStatus::Ok);
+        REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+        f.playback->tick();
+        f.calls.clear();
+        CHECK(f.playback->sign_in_changed(true) == CommandStatus::Ok);
+        CHECK(f.calls.empty());
+        CHECK_FALSE(f.playback->switching());
+    }
+    SECTION("a switch on its way to a song asks for it after the sign-in anyway") {
+        SongFixture f({song(7), song(8)});
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.calls.clear();
+        CHECK(f.playback->sign_in_changed(true) == CommandStatus::Ok);
+        CHECK(f.calls.empty());
+        f.playback->tick();
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{8, false}});
+    }
+    SECTION("a song that stopped by itself is asked for again on Play anyway") {
+        SongFixture f({song(7)});
+        PageEvent preview = track_of(7);
+        preview.track.preview = true;
+        f.playback->take_song(preview.track);
+        f.playback->stop_song();
+        f.calls.clear();
+        CHECK(f.playback->sign_in_changed(true) == CommandStatus::Ok);
+        CHECK(f.calls.empty());
+        CHECK(f.audio->state() == PlaybackState::Stopped); // it doesn't start by itself
+        f.command(PlaybackState::Playing);
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+    }
+}
