@@ -30,18 +30,32 @@ std::optional<std::wstring> widen(std::string_view text) {
     return wide;
 }
 
-// Appends `arg` in quotes, so the child's C runtime splits it back out as one
-// argument, spaces and all. Inside quotes a backslash is only special right
-// before a quote, so an argument with no quote that doesn't end in a
-// backslash needs nothing more. Any other is refused: false.
-bool append_quoted(std::wstring& line, std::wstring_view arg) {
-    if (arg.find(L'"') != std::wstring_view::npos || arg.ends_with(L'\\')) {
-        return false;
+// Appends `arg` in quotes so the child's C runtime (CommandLineToArgvW's
+// rules) splits it back out unchanged, spaces, quotes and all. In quotes,
+// backslashes are only special right before a quote: 2n backslashes and a
+// quote are n backslashes and the end of the quoted part, 2n+1 and a quote
+// are n backslashes and a literal quote. So each quote in the argument gets
+// its backslashes doubled plus one more, and the backslashes before the
+// closing quote get doubled. src/pal/win32/process_launch.cpp quotes the
+// same way for the window it starts.
+void append_quoted(std::wstring& line, std::wstring_view arg) {
+    line += L'"';
+    std::size_t backslashes = 0;
+    for (const wchar_t c : arg) {
+        if (c == L'\\') {
+            ++backslashes;
+            continue;
+        }
+        if (c == L'"') {
+            line.append(backslashes * 2 + 1, L'\\');
+        } else {
+            line.append(backslashes, L'\\');
+        }
+        backslashes = 0;
+        line += c;
     }
+    line.append(backslashes * 2, L'\\');
     line += L'"';
-    line += arg;
-    line += L'"';
-    return true;
 }
 
 } // namespace
@@ -53,18 +67,14 @@ std::optional<int> run_child(const std::string& program, std::span<const std::st
     }
     // The program goes first on the command line too, as argv[0].
     std::wstring line;
-    if (!append_quoted(line, *wide_program)) {
-        return std::nullopt;
-    }
+    append_quoted(line, *wide_program);
     for (const std::string& arg : args) {
         const std::optional<std::wstring> wide = widen(arg);
         if (!wide) {
             return std::nullopt;
         }
         line += L' ';
-        if (!append_quoted(line, *wide)) {
-            return std::nullopt;
-        }
+        append_quoted(line, *wide);
     }
 
     // lpApplicationName is the full path, so Windows doesn't search for the

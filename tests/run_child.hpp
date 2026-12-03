@@ -16,10 +16,11 @@ namespace am::test {
 // couldn't be started or a signal ended it. The child gets this process's
 // environment and standard input, output and error.
 //
-// Windows passes a program one command line, not a list, so each argument
-// goes in quotes there. One that holds a quote or ends in a backslash would
-// need escaping on top, and gives nothing instead. A crash on Windows comes
-// back as its exception code (0xC0000005 and so on) rather than nothing.
+// An argument can hold anything but a NUL: spaces, quotes, backslashes, or
+// nothing at all. Windows passes a program one command line, not a list, so
+// there each one is quoted the way the child's C runtime splits it back out.
+// A crash on Windows comes back as its exception code (0xC0000005 and so on)
+// rather than nothing.
 [[nodiscard]] std::optional<int> run_child(const std::string& program,
                                            std::span<const std::string> args);
 

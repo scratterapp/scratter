@@ -1,17 +1,24 @@
 // Child process for test_run_child.cpp.
 //
-//   run_child_probe ["arg 1" ["arg 2" ...]]
+//   run_child_probe [arg...]
 //
-// Exits with how many arguments it got, as long as argument i is exactly
-// "arg i", the space included. Exits with 100 if one isn't, so a test can
-// tell an argument that was split, joined or changed on the way.
+// Exits with how many arguments it got, as long as they are the first ones
+// of kProbeArgs (run_child_probe.hpp), byte for byte. Exits with
+// kProbeWrongArg if one isn't, or if there are more than kProbeArgs holds,
+// so a test can tell an argument that was split, joined or changed on the way.
 
-#include <string>
+#include "run_child_probe.hpp"
+
+#include <cstddef>
 
 int main(int argc, char** argv) {
-    for (int i = 1; i < argc; ++i) {
-        if (argv[i] != "arg " + std::to_string(i)) {
-            return 100;
+    const auto count = static_cast<std::size_t>(argc - 1);
+    if (count > am::test::kProbeArgs.size()) {
+        return am::test::kProbeWrongArg;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        if (argv[i + 1] != am::test::kProbeArgs[i]) {
+            return am::test::kProbeWrongArg;
         }
     }
     return argc - 1;
