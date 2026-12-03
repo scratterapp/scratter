@@ -589,7 +589,14 @@ class PageClient final : public CefClient,
     void OnBeforeClose(CefRefPtr<CefBrowser>) override {
         set_film_on_show(false);
         browser_ = nullptr;
-        if (!sign_in_browser_ && !sign_in_creating_) {
+        // A sign-in window still being created is never heard of again (#155).
+        // CEF looks its opener up to call OnBeforePopupAborted(), and the
+        // opener is this page, gone now; nor can it be created any more, as
+        // CEF cancels a popup whose opener has gone, without OnAfterCreated().
+        // CEF's own advice (CefLifeSpanHandler::OnBeforePopupAborted) is to
+        // forget a pending popup here, in the opener's OnBeforeClose.
+        sign_in_creating_ = false;
+        if (!sign_in_browser_) {
             mark_closed();
         }
         // Otherwise sign_in_closed() does once the sign-in window has gone.
