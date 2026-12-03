@@ -23,6 +23,7 @@
 #include "daemon/cef_host/page_policy.hpp"
 #include "daemon/cef_host/page_scripts.hpp"
 #include "daemon/cef_host/player_page.hpp"
+#include "daemon/cef_host/sign_in_window.hpp"
 #include "daemon/cef_host/test_film_page.hpp"
 #include "net/developer_token.hpp"
 
@@ -47,9 +48,11 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -269,9 +272,9 @@ class PageClient final : public CefClient,
             sites_.store(sites_for(url_));
         }
         first_url_ = url_;
-        if (sign_in_active_ && url_ != kPlayerUrl) {
-            cancel_sign_in(); // asked for before the context was up, on the wrong page
-            sign_in_ended("the player page isn't open");
+        if (url_ != kPlayerUrl) {
+            // A sign-in asked for before the context was up, on the wrong page.
+            apply(sign_in_.give_up("the player page isn't open"));
         }
         CefWindowInfo window;
         window.SetAsWindowless(kNullWindowHandle); // no window at all
@@ -362,32 +365,16 @@ class PageClient final : public CefClient,
     // page first (show_player()). An empty url_ means CEF's context isn't up
     // yet, and open() will start on the page the daemon picked.
     void sign_in() {
-        if (!url_.empty() && url_ != kPlayerUrl) {
-            sign_in_ended("the player page isn't open");
-            return;
-        }
-        sign_in_active_ = true;
-        sign_in_wanted_ = true;
-        if (browser_ && loaded_) {
-            run_sign_in();
-        }
-        // Otherwise OnLoadEnd runs it.
+        const SignInPage page = url_.empty()         ? SignInPage::NotOpenYet
+                                : url_ == kPlayerUrl ? SignInPage::Player
+                                                     : SignInPage::Other;
+        apply(sign_in_.start(page, browser_ && loaded_)); // or OnLoadEnd runs it
     }
 
     // Closes the sign-in window, or stops one from opening (opened() closes
     // one that was on its way). The daemon has already moved on, so nothing
     // is reported, and an am:sign-in the page sends after this is dropped.
-    void cancel_sign_in() {
-        sign_in_active_ = false;
-        sign_in_wanted_ = false;
-        popup_allowed_ = false;
-        if (sign_in_browser_) {
-            sign_in_browser_->GetHost()->CloseBrowser(true);
-        }
-        if (browser_ && loaded_ && url_ == kPlayerUrl && !close_requested_) {
-            browser_->GetMainFrame()->ExecuteJavaScript("amCancelSignIn()", "", 0);
-        }
-    }
+    void cancel_sign_in() { apply(sign_in_.cancel()); }
 
     // Runs amLoad("<id>") in the player page, going there first if the film
     // page is open. Run again on every load of the page, so a song whose
@@ -506,11 +493,9 @@ class PageClient final : public CefClient,
                 std::fprintf(stderr, "the page sent a bad am:sign-in line (not shown)\n");
                 return true;
             }
-            if (!sign_in_active_) { // cancelled, or the daemon is quitting
-                net::wipe_secret(event->user_token);
-                return true;
-            }
-            sign_in_ended(std::move(*event));
+            // Dropped, its token wiped, if the sign-in was cancelled or the
+            // daemon is quitting.
+            apply(sign_in_.answered(*event));
             return true;
         }
         // Printed here, so CEF needn't log it too, and through loggable():
@@ -555,14 +540,14 @@ class PageClient final : public CefClient,
                        const CefPopupFeatures&, CefWindowInfo& window, CefRefPtr<CefClient>& client,
                        CefBrowserSettings&, CefRefPtr<CefDictionaryValue>&, bool*) override {
         const std::string target = target_url.ToString();
-        if (!popup_allowed_ || sign_in_browser_ || sign_in_creating_ || close_requested_ ||
-            !SignInClient::allows(target)) {
+        const std::optional<std::uint32_t> attempt =
+            close_requested_ || !SignInClient::allows(target) ? std::nullopt
+                                                              : sign_in_.open_window();
+        if (!attempt) {
             std::fprintf(stderr, "the page tried to open a window on %s; refused\n",
                          origin_for_log(target).c_str());
             return true;
         }
-        popup_allowed_ = false;
-        sign_in_creating_ = true;
         window.windowless_rendering_enabled = false;
         window.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
         window.parent_window = kNullWindowHandle;
@@ -575,12 +560,18 @@ class PageClient final : public CefClient,
             new SignInClient([self](const CefRefPtr<CefBrowser>& popup) { self->opened(popup); },
                              [self] { self->sign_in_closed(); });
         std::fprintf(stderr, "opening Apple's sign-in window\n");
+        // A window CEF fails to create is never heard of again (#188).
+        CefPostDelayedTask(
+            TID_UI,
+            base::BindOnce(&PageClient::sign_in_window_overdue, CefRefPtr<PageClient>(this),
+                           *attempt),
+            std::chrono::duration_cast<std::chrono::milliseconds>(kSignInWindowDeadline).count());
         return false;
     }
 
     // UI thread. The sign-in window couldn't be created after all.
     void OnBeforePopupAborted(CefRefPtr<CefBrowser>, int) override {
-        if (sign_in_creating_) {
+        if (sign_in_.window_aborted()) {
             std::fprintf(stderr, "Apple's sign-in window couldn't be opened\n");
             sign_in_closed();
         }
@@ -596,7 +587,7 @@ class PageClient final : public CefClient,
         // own advice (CefLifeSpanHandler::OnBeforePopupAborted) is to forget
         // a pending popup here, in the opener's OnBeforeClose; an
         // OnBeforePopupAborted() that does come after this changes nothing.
-        sign_in_creating_ = false;
+        sign_in_.opener_closed();
         if (!sign_in_browser_) {
             mark_closed();
         }
@@ -630,9 +621,7 @@ class PageClient final : public CefClient,
             if (!user_token_script_.empty()) {
                 browser->GetMainFrame()->ExecuteJavaScript(user_token_script_, "", 0);
             }
-            if (sign_in_wanted_) {
-                run_sign_in();
-            }
+            apply(sign_in_.page_loaded());
             if (!song_script_.empty()) {
                 browser->GetMainFrame()->ExecuteJavaScript(song_script_, "", 0);
             }
@@ -734,10 +723,7 @@ class PageClient final : public CefClient,
         }
         // MusicKit's sign-in went with the page, and can't hand the token
         // back to the page that comes after it.
-        if (sign_in_active_) {
-            cancel_sign_in();
-            sign_in_ended("the player page's renderer ended");
-        }
+        apply(sign_in_.give_up("the player page's renderer ended"));
         deaths_in_a_row_ = Clock::now() - loaded_at_ < kStableAfter ? deaths_in_a_row_ + 1 : 1;
         const auto delay =
             std::min(kFirstReloadDelay * (1 << std::min(deaths_in_a_row_ - 1, 6)), kMaxReloadDelay);
@@ -800,9 +786,9 @@ class PageClient final : public CefClient,
     // so Chromium can keep the same renderer (the switch Windows had trouble
     // with was to a new one; see load_film()).
     void go_to(const std::string& url) {
-        if (url != kPlayerUrl && sign_in_active_) {
-            cancel_sign_in(); // the page that asked for it is going
-            sign_in_ended("the player page closed");
+        if (url != kPlayerUrl) {
+            apply(
+                sign_in_.give_up("the player page closed")); // the page that asked for it is going
         }
         url_ = url;
         sites_.store(sites_for(url_));
@@ -824,58 +810,55 @@ class PageClient final : public CefClient,
         }
     }
 
-    // UI thread, from OnLoadEnd or sign_in().
-    void run_sign_in() {
-        sign_in_wanted_ = false;
-        popup_allowed_ = true;
-        browser_->GetMainFrame()->ExecuteJavaScript("amSignIn()", "", 0);
-    }
-
-    // UI thread (SignInClient). The sign-in window exists.
+    // UI thread (SignInClient). The sign-in window exists. Closed again if
+    // the sign-in was cancelled, or the daemon quit, while it opened.
     void opened(const CefRefPtr<CefBrowser>& popup) {
-        sign_in_creating_ = false;
         sign_in_browser_ = popup;
-        if (close_requested_ || !sign_in_active_) {
-            popup->GetHost()->CloseBrowser(true); // quit or cancelled while it opened
-        }
+        apply(sign_in_.window_created());
     }
 
     // UI thread (SignInClient). The sign-in window has closed, or never
     // opened. MusicKit notices and the page says how it ended.
     void sign_in_closed() {
-        sign_in_creating_ = false;
+        sign_in_.window_closed();
         sign_in_browser_ = nullptr;
         if (close_requested_ && !browser_ && !creating_) {
             mark_closed();
         }
     }
 
-    // UI thread. Hands an am:sign-in to the daemon, logged without its token.
-    void sign_in_ended(PageEvent event) {
-        sign_in_active_ = false;
-        popup_allowed_ = false;
+    // UI thread, kSignInWindowDeadline after OnBeforePopup let the sign-in
+    // window open: ends the sign-in if CEF never created it (#188).
+    void sign_in_window_overdue(std::uint32_t attempt) { apply(sign_in_.window_overdue(attempt)); }
+
+    // UI thread. Does what sign_in_ says: runs amSignIn() or
+    // amCancelSignIn() in the player page, closes the sign-in window, and
+    // hands an am:sign-in to the daemon, logged without its token.
+    void apply(SignInSteps steps) {
         // Apple's page waits for its opener to close it once it has answered
-        // (Allow greys out and stays), so the sign-in window closes here.
-        // Under Wayland this doesn't take the window down yet, and it has to
-        // be closed by hand (#165).
-        if (sign_in_browser_) {
+        // (Allow greys out and stays), so the sign-in window closes when the
+        // sign-in ends. Under Wayland this doesn't take the window down yet,
+        // and it has to be closed by hand (#165).
+        if (steps.close_window && sign_in_browser_) {
             sign_in_browser_->GetHost()->CloseBrowser(true);
         }
+        if (steps.cancel_in_page && browser_ && loaded_ && url_ == kPlayerUrl &&
+            !close_requested_) {
+            browser_->GetMainFrame()->ExecuteJavaScript("amCancelSignIn()", "", 0);
+        }
+        if (steps.run_sign_in && browser_) {
+            browser_->GetMainFrame()->ExecuteJavaScript("amSignIn()", "", 0);
+        }
+        if (!steps.ended) {
+            return;
+        }
+        PageEvent& event = *steps.ended;
         const char* how = event.sign_in == PageSignIn::SignedIn    ? "ok (token not shown)"
                           : event.sign_in == PageSignIn::Cancelled ? "cancelled"
                                                                    : "failed";
         std::fprintf(stderr, "page: am:sign-in %s%s%s\n", how, event.text.empty() ? "" : " ",
                      event.text.c_str());
         push_event(std::move(event));
-    }
-
-    // UI thread. A sign-in that ended here, not in the page.
-    void sign_in_ended(std::string_view why) {
-        PageEvent event;
-        event.kind = PageEventKind::SignIn;
-        event.sign_in = PageSignIn::Failed;
-        event.text = std::string(why);
-        sign_in_ended(std::move(event));
     }
 
     void push_event(PageEvent event) {
@@ -925,14 +908,9 @@ class PageClient final : public CefClient,
     std::string seek_script_;       // an amSeek() waiting for the page to load
     Clock::time_point loaded_at_{};
     int deaths_in_a_row_ = 0; // renderer deaths, each soon after the page loaded
-    // The sign-in (#127): amSignIn() waiting for the page to load, the one
-    // window it may open, and that window once CEF is creating or has it.
-    // From sign_in() until the sign-in ends or is cancelled, whatever the
-    // window is doing: what decides whether an ending must still be reported.
-    bool sign_in_active_ = false;
-    bool sign_in_wanted_ = false;
-    bool popup_allowed_ = false;
-    bool sign_in_creating_ = false;
+    // The sign-in (#127): its bookkeeping (sign_in_window.hpp), and its
+    // window once it exists.
+    SignInWindow sign_in_;
     CefRefPtr<CefBrowser> sign_in_browser_;
 
     // The player page's events: added on the UI thread, taken on the

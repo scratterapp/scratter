@@ -586,6 +586,7 @@ scratter/
 │   │   │   ├── page_policy.hpp        # Which addresses the hidden browser may load: Apple for the player page, the films' hosts for the films
 │   │   │   ├── page_log.hpp           # What the browser says, made safe for the log: no control characters, origins only
 │   │   │   ├── page_scripts.hpp       # The JavaScript calls the daemon runs in the pages: amConfigure, amLoad, amSeek
+│   │   │   ├── sign_in_window.hpp     # The Apple ID sign-in's bookkeeping: when amSignIn() runs, its one window, how it ends (#154); no CEF
 │   │   │   ├── player_page.hpp        # Built-in page at https://player.invalid/player.html: Apple Music through MusicKit JS v3 (#4)
 │   │   │   └── test_film_page.hpp     # Built-in page at https://player.invalid/: Widevine test film
 │   │   └── audio_engine/              # PI clock-drift controller, SIMD resampler, FFT tap
