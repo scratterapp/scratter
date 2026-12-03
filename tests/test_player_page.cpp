@@ -75,9 +75,13 @@ TEST_CASE("a song loads after the sign-in or sign-out before it", "[player_page]
     // MusicKit's unauthorize() takes a while, and the daemon loads the
     // current song again right after amSetUserToken (#163): a sign-out has
     // to finish first, or the song loads in full again.
-    CHECK(page_has("if (music) tokenApplied = applyUserToken();"));
-    CHECK(page_has("tokenApplied = applyUserToken();\n  await tokenApplied;"));
     CHECK(page_has("await tokenApplied;\n  if (mine !== loads) return;\n  let queue = null;"));
+    // Sign-in changes go one after another: a sign-in that came while a
+    // sign-out was still finishing would otherwise be undone by it.
+    CHECK(page_has("tokenApplied = tokenApplied.then(applyUserToken);"));
+    CHECK(page_has("if (music) queueUserToken();"));
+    CHECK(page_has("await queueUserToken();"));
+    CHECK_FALSE(page_has("tokenApplied = applyUserToken();"));
 }
 
 TEST_CASE("MusicKit JS not loading is a network error", "[player_page]") {
