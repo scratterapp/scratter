@@ -251,11 +251,13 @@ cmake --build --preset linux-debug
 ctest --preset linux-debug
 ```
 
-Start the daemon in one terminal. It plays a 440 Hz test tone, so turn your volume
-down first. Then open the window or use the remote from a second terminal:
+Start the daemon in one terminal. With `--tone` it plays a 440 Hz test tone, so
+turn your volume down first; without it the daemon starts stopped, and
+`amctl play` plays the tone. Then open the window or use the remote from a
+second terminal:
 
 ```sh
-./build/linux-debug/scratterd
+./build/linux-debug/scratterd --tone
 ./build/linux-debug/src/client/am-ui
 ./build/linux-debug/amctl pause
 ./build/linux-debug/amctl volume 30
