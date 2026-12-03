@@ -506,7 +506,7 @@ scratter/
 │   ├── EmbedFile.cmake                # am_embed_file(): compiles a file (am-ui's fonts) into a program as a byte array
 │   ├── Hardening.cmake                # Stack protector, FORTIFY_SOURCE, bounds-checked std containers, PIE, full RELRO (MSVC: /guard:cf, /CETCOMPAT)
 │   └── Sanitizers.cmake               # ASan+UBSan / TSan flags applied to every target
-├── docs/                              # OVERVIEW, ARCHITECTURE, SPECIFICATION, RATIONALE, COLLABORATION, SETUP, BENCHMARKS, release-checklist, CEF; assets/ (logo, banner), windows/START_HERE.md
+├── docs/                              # OVERVIEW, ARCHITECTURE, SPECIFICATION, RATIONALE, COLLABORATION, SETUP, STATUS, BENCHMARKS, release-checklist, CEF; assets/ (logo, banner), windows/START_HERE.md
 ├── .agents/                           # environment.json: cloud-VM dependency install script for Ubuntu containers
 ├── .github/                           # CODEOWNERS, PR template, CI (path-filtered per platform, actions pinned by commit), Dependabot
 ├── src/
