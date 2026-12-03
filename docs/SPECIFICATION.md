@@ -543,6 +543,7 @@ scratter/
 │   │   │   ├── secret_vault.cpp       # libsecret (org.freedesktop.secrets), login keyring
 │   │   │   ├── signalfd_shutdown.cpp  # SIGINT/SIGTERM blocked and read through a signalfd
 │   │   │   ├── mpris_controls.cpp     # sd-bus MPRIS v2: org.mpris.MediaPlayer2.<name>, fd watched by the reactor
+│   │   │   ├── flag_bits.hpp          # POSIX, poll and PipeWire int flags tested and joined as unsigned
 │   │   │   ├── browser_files.cpp      # ~/.cache/<app>/browser, /proc/self/exe, known WidevineCdm folders
 │   │   │   ├── browser_sandbox.cpp    # user namespaces or a setuid chrome-sandbox, as Chromium picks (#144)
 │   │   │   ├── browser_sandbox_internal.hpp # its steps, exposed for test_browser_files
@@ -563,6 +564,7 @@ scratter/
 │   │       └── cef_main_args.cpp      # CefMainArgs from GetModuleHandleW(nullptr)
 │   ├── net/                           # Target: am_net (Static Library - Async HTTP & JSON)
 │   │   ├── http_client.hpp/.cpp       # HttpClient: libcurl multi handle on its own thread (3.3.1)
+│   │   ├── curl_features.hpp          # has_curl_feature(): curl_version_info's int feature bits tested as unsigned
 │   │   ├── catalog_parser.hpp/.cpp    # CatalogParser: songs, albums, playlists, search into the arena (simdjson On-Demand, 3.3.2)
 │   │   ├── developer_token.hpp/.cpp   # Reads a signed developer token (JWT): key id, team, expiry; warns before it runs out
 │   │   └── music_api.hpp/.cpp         # Apple Music API requests for HttpClient: the catalog search so far
@@ -605,6 +607,7 @@ scratter/
 │       ├── sample_library.hpp         # Made-up playlists the library view shows until the MusicKit key exists
 │       ├── fonts/                     # Atkinson Hyperlegible + Instrument Serif, Noto behind them (all OFL), compiled into am-ui
 │       └── views/                     # ImGui views (Library, Search, Queue, Spectrum)
+│           ├── imgui_flags.hpp        # flags(): ImGui's int flags joined as unsigned
 │           ├── waiting_view.cpp       # Shown while the daemon isn't connected, with how to start it
 │           ├── now_playing.cpp        # What's playing, position, play/pause, stop, volume (#37)
 │           ├── spectrum.cpp           # The 64 spectrum bars along the bottom of the now-playing view (#40)
@@ -647,6 +650,11 @@ scratter/
     ├── test_shm_mapping.cpp           # ShmMapping create/open/move, plus the two-process SeqLock test
     ├── test_posix_shm.cpp             # Linux-only: the ways /dev/shm refuses a mapping (name, size, another user's object)
     ├── shm_reader_child.cpp           # Second process for that test: maps the page read-only and checks reads
+    ├── run_child.hpp                  # run_child(): starts a test's child process with no shell and returns its exit code
+    ├── run_child_linux.cpp            # run_child() on Linux: posix_spawn and waitpid
+    ├── run_child_win32.cpp            # run_child() on Windows: CreateProcessW and WaitForSingleObject
+    ├── test_run_child.cpp             # run_child(): exit codes, arguments with spaces, quotes and backslashes, a missing program
+    ├── run_child_probe.hpp/.cpp       # Child for that test: checks the arguments it got and exits with how many
     ├── test_win32_shm.cpp             # Windows-only: file-mapping owner/DACL, page-rounded size, name lifetime
     ├── telemetry_stamp.hpp            # Test helper: snapshots whose fields all derive from one number
     ├── test_reactor.cpp               # Reactor timer, wakeup and stop (both platforms)
@@ -694,6 +702,7 @@ scratter/
     ├── test_now_playing_text.cpp      # The now-playing view's clock, volume steps and error lines
     ├── test_library.cpp               # The library view's playlist summary, "…" cuts and sample playlists
     ├── test_library_view.cpp          # The library view and its search pane drawn by ImGui with no window, typed in and clicked by hand
+    ├── test_imgui_flags.cpp           # flags() joining ImGui's flags, bit 31 included
     ├── test_track_metadata.cpp        # The test sources' and songs' metadata, the same for the media widget and TrackChangedEvent
     ├── test_play_queue.cpp            # The play queue's list and index: replace, append, next, previous, the limit
     ├── test_credential_vault.cpp      # CredentialVault contract (skips where there's no vault or no keyring running)
@@ -705,6 +714,7 @@ scratter/
     ├── test_smtc_controls.cpp         # Windows-only: the desktop's side of SMTC through Windows' session manager (skips with no desktop session)
     ├── test_process_launch.cpp        # Windows-only: launch_ui() quoting, standard handles, missing program, no leaked handles
     ├── test_launch_ui.cpp             # Linux-only: launch_ui() with a missing program, a folder, and reaping a closed window
+    ├── test_flag_bits.cpp             # Linux-only: flag_bits.hpp against POSIX flags and a PipeWire-shaped enum
     ├── launch_child.cpp               # Stand-in window for that test: reports the arguments and standard input it got
     ├── test_browser_files.cpp         # Linux-only: where the browser profile goes, that it's private (0700), and the sandbox check
     ├── tsan.supp                      # TSan suppressions for GLib (libsecret's D-Bus thread) and libdbus (SDL3's D-Bus), used by the linux-tsan preset
