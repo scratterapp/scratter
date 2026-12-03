@@ -1067,6 +1067,9 @@ int run_daemon(int argc, char** argv) {
         (void)am::pal::unlock_memory(audio->ring_bytes());
     }
     telemetry->write(TelemetrySnapshot{}); // anyone still mapped sees Stopped
+    // Their hooks point at lambdas declared after them, which go first.
+    server.reset();
+    playback.reset();
 
     if (!ran) {
         std::fprintf(stderr, "the event loop failed: %s\n", ran.error().message().c_str());

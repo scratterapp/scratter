@@ -266,6 +266,31 @@ TEST_CASE("a source that can't play changes nothing", "[playback][switch]") {
     CHECK_FALSE(f.called("prepare_page"));
 }
 
+TEST_CASE("a switch's hooks see the new queue in place", "[playback][switch]") {
+    const PlaybackSetup setup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false};
+    Fixture f(setup);
+    std::vector<std::size_t> sizes_seen;
+    PlaybackHooks hooks = f.hooks();
+    hooks.sync_outputs = [&] { sizes_seen.push_back(f.playback->queue().size()); };
+    // The tick straight away, inside the request, rather than after it.
+    hooks.tick_soon = [&] { f.playback->tick(); };
+    f.playback.emplace(*f.audio, f.sine, setup, hooks);
+
+    REQUIRE(f.playback->replace(list_of({tone(), film(), tone()}, 1)) == CommandStatus::Ok);
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.playback->source() == TrackSource::ClearFilm);
+    CHECK(f.playback->current_track().queue_index == 1);
+    CHECK(sizes_seen == std::vector<std::size_t>{3});
+
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    CHECK(f.playback->source() == TrackSource::Tone);
+    CHECK(f.playback->current_track().queue_index == 2);
+
+    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    CHECK(f.playback->current_track().queue_index == 0);
+    CHECK(sizes_seen == std::vector<std::size_t>{3, 3, 1});
+}
+
 TEST_CASE("a play or pause during a switch is what the new source starts in",
           "[playback][switch]") {
     Fixture f;

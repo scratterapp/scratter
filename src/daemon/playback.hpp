@@ -134,6 +134,8 @@ class Playback {
     [[nodiscard]] pal::TrackInfo media_track() const;
 
     // The control server's requests. Each changes nothing unless it says Ok.
+    // replace() needs a valid queue list (common::is_valid_queue_list()), as
+    // PlayQueue::replace() does; the control server checks it.
     [[nodiscard]] CommandStatus load(const common::LoadTrackBody& item); // queue of one
     [[nodiscard]] CommandStatus replace(const common::QueueList& list);
     [[nodiscard]] CommandStatus append(std::span<const common::QueueItem> items);
@@ -174,7 +176,8 @@ class Playback {
 
     [[nodiscard]] std::chrono::microseconds length_of(TrackSource of) const noexcept;
     void set_audio_length() noexcept;
-    [[nodiscard]] CommandStatus start_switch(const common::QueueItem& item, std::size_t index);
+    [[nodiscard]] CommandStatus ready_for(TrackSource to) const;
+    void start_switch(const common::QueueItem& item, std::size_t index);
     [[nodiscard]] CommandStatus play_item(std::size_t index);
     void finish_switch();
     void finish_seek();

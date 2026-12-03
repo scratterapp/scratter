@@ -72,14 +72,19 @@ pal::TrackInfo Playback::media_track() const {
 // audio away, as for a Stop. Then the ring buffer changes producer, and the
 // new source starts in the play state the old one had. The fade-out takes a
 // tick or two, so tick() finishes the switch once the audio path is quiet().
-// The callers change the queue only once this says Ok.
-CommandStatus Playback::start_switch(const common::QueueItem& item, std::size_t index) {
-    const TrackSource to = item.source;
+//
+// A switch can only fail at the start, if the page can't get ready
+// (ready_for()). The callers ask that first, then change the queue, then
+// start the switch, so every hook it calls sees the new queue in place.
+CommandStatus Playback::ready_for(TrackSource to) const {
     if (uses_page(to) && hooks_.prepare_page) {
-        if (const CommandStatus ready = hooks_.prepare_page(to); ready != CommandStatus::Ok) {
-            return ready;
-        }
+        return hooks_.prepare_page(to);
     }
+    return CommandStatus::Ok;
+}
+
+void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
+    const TrackSource to = item.source;
     // A second load during a switch keeps the first one's play state, and a
     // load during a seek the state from before the seek. The seek is
     // dropped: the new source starts at 0.
@@ -105,26 +110,28 @@ CommandStatus Playback::start_switch(const common::QueueItem& item, std::size_t 
     // The tick takes it from here, right after the request is answered, so
     // its ack always goes out before the TrackChangedEvent.
     call(hooks_.tick_soon);
-    return CommandStatus::Ok;
 }
 
 // LoadTrackReq: the queue becomes this one item.
 CommandStatus Playback::load(const common::LoadTrackBody& item) {
-    const auto status = start_switch(item, 0);
-    if (status == CommandStatus::Ok) {
-        queue_.replace(std::span(&item, 1), 0);
-        playing_index_.reset(); // until the switch is done
+    if (const CommandStatus ready = ready_for(item.source); ready != CommandStatus::Ok) {
+        return ready;
     }
-    return status;
+    queue_.replace(std::span(&item, 1), 0);
+    playing_index_.reset(); // until the switch is done
+    start_switch(item, 0);
+    return CommandStatus::Ok;
 }
 
 CommandStatus Playback::replace(const common::QueueList& list) {
-    const auto status = start_switch(list.items[list.current_index], list.current_index);
-    if (status == CommandStatus::Ok) {
-        queue_.replace(list.items, list.current_index);
-        playing_index_.reset(); // until the switch is done
+    const common::QueueItem& item = list.items[list.current_index];
+    if (const CommandStatus ready = ready_for(item.source); ready != CommandStatus::Ok) {
+        return ready;
     }
-    return status;
+    queue_.replace(list.items, list.current_index);
+    playing_index_.reset(); // until the switch is done
+    start_switch(item, list.current_index);
+    return CommandStatus::Ok;
 }
 
 // What plays doesn't change.
@@ -134,11 +141,13 @@ CommandStatus Playback::append(std::span<const common::QueueItem> items) {
 
 // Next, Previous, and the queue moving on by itself.
 CommandStatus Playback::play_item(std::size_t index) {
-    const auto status = start_switch(queue_.at(index), index);
-    if (status == CommandStatus::Ok) {
-        queue_.move_to(index);
+    const common::QueueItem& item = queue_.at(index);
+    if (const CommandStatus ready = ready_for(item.source); ready != CommandStatus::Ok) {
+        return ready;
     }
-    return status;
+    queue_.move_to(index);
+    start_switch(item, index);
+    return CommandStatus::Ok;
 }
 
 CommandStatus Playback::next() {
