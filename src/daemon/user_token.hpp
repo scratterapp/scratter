@@ -280,10 +280,10 @@ class UserToken {
         if (!done) {
             return std::exchange(changed_, false);
         }
-        const bool changed = std::exchange(changed_, false); // this event says it too
+        changed_ = false; // whatever it was, this event (or the Remove's) says it too
         job_ = Job::None;
         if (done->job == Job::Save) {
-            return finish_save(*done) || changed;
+            return finish_save(*done);
         }
         if (done->job == Job::Read) {
             state_ = done->read.state;
@@ -320,9 +320,11 @@ class UserToken {
 
     [[nodiscard]] common::AuthState state() const { return state_; }
 
-    // The Music-User-Token, for the player page: empty unless SignedIn, or
-    // SigningIn while a sign-out takes a just-saved one out of the vault.
-    [[nodiscard]] const std::string& token() const { return token_; }
+    // The Music-User-Token, for the player page: empty unless SignedIn.
+    [[nodiscard]] const std::string& token() const {
+        static const std::string none;
+        return state_ == common::AuthState::SignedIn ? token_ : none;
+    }
 
     // Why the last vault call didn't do what was asked, or None.
     [[nodiscard]] common::AuthProblem problem() const { return problem_; }
@@ -413,7 +415,7 @@ class UserToken {
     Job job_ = Job::None; // the vault call under way
     common::AuthState state_ = common::AuthState::Checking;
     common::AuthProblem problem_ = common::AuthProblem::None;
-    std::string token_;                // for the player page, while SignedIn
+    std::string token_;                // for the player page, while SignedIn (token())
     bool changed_ = false;             // a sign-in started or ended: tell every client
     bool sign_out_after_save_ = false; // a sign-out came while the token was being saved
 

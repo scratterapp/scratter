@@ -31,22 +31,8 @@ using am::daemon::SavedUserToken;
 using am::daemon::UserToken;
 
 // Runs the reactor until `user_token` has finished a vault call, or 5 s.
-bool wait_for_finish(am::pal::Reactor& reactor, UserToken& user_token) {
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (!reactor.run_once(50ms)) {
-            return false;
-        }
-        if (user_token.take_finished()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Like wait_for_finish, but keeps the state after every pass of the reactor,
-// so a test can check what the daemon could have read on the way, told to
-// clients or not.
+// `states` gets the state after every pass of the reactor, so a test can
+// check what the daemon could have read on the way, told to clients or not.
 bool wait_for_finish(am::pal::Reactor& reactor, UserToken& user_token,
                      std::vector<AuthState>& states) {
     const auto deadline = std::chrono::steady_clock::now() + 5s;
@@ -61,6 +47,11 @@ bool wait_for_finish(am::pal::Reactor& reactor, UserToken& user_token,
         }
     }
     return false;
+}
+
+bool wait_for_finish(am::pal::Reactor& reactor, UserToken& user_token) {
+    std::vector<AuthState> states;
+    return wait_for_finish(reactor, user_token, states);
 }
 
 // A vault call that waits until the test lets it go.
@@ -459,7 +450,8 @@ TEST_CASE("a sign-out while the token is being saved takes it out again", "[user
     CHECK(user_token.problem() == AuthProblem::None);
     CHECK(user_token.token().empty());
     CHECK(*removes == 1);
-    CHECK_FALSE(wait_for_finish(*reactor, user_token)); // nothing more to tell
+    CHECK_FALSE(user_token.take_finished()); // told once
+    CHECK(user_token.begin_sign_in());       // and no vault call is left under way
 }
 
 TEST_CASE("a sign-out during the save that the vault refuses stays signed in", "[user-token]") {
@@ -486,7 +478,7 @@ TEST_CASE("a sign-out during the save that the vault refuses stays signed in", "
     CHECK(user_token.state() == AuthState::SignedIn);
     CHECK(user_token.problem() == AuthProblem::VaultRefused);
     CHECK(user_token.token() == "music-user-token");
-    CHECK_FALSE(wait_for_finish(*reactor, user_token));
+    CHECK_FALSE(user_token.take_finished()); // told once
 }
 
 TEST_CASE("a sign-out during a save the vault refuses has nothing to take out", "[user-token]") {
@@ -509,7 +501,8 @@ TEST_CASE("a sign-out during a save the vault refuses has nothing to take out", 
     CHECK(user_token.state() == AuthState::SignedOut);
     CHECK(user_token.problem() == AuthProblem::VaultRefused); // the save's
     CHECK(user_token.token().empty());
-    CHECK_FALSE(wait_for_finish(*reactor, user_token));
+    CHECK_FALSE(user_token.take_finished()); // told once
+    CHECK(user_token.begin_sign_in());       // and no Remove was started
     CHECK(*removes == 0);
 }
 
