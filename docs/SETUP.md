@@ -29,6 +29,12 @@ is `libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev
 libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev
 libgl-dev libdecor-0-dev libfreetype-dev`.
 
+Optional: `nodejs` (18 or newer; the same package name on Ubuntu, and from
+nodejs.org on Windows) lets ctest run the Apple Music player page's script with
+a fake MusicKit (`player_page_js`, `tests/player_page.test.js`). Without it, or
+with an older Node, configure says so and leaves that one test out. GitHub's CI
+runners have it.
+
 `pipewire` ships the headers and the `libpipewire-0.3` pkg-config file the audio sink
 builds against, `alsa-lib` provides the ALSA fallback and direct `hw:` exclusive sink,
 `libsecret` does the same for the login-keyring vault, and

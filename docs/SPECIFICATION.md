@@ -687,6 +687,8 @@ scratter/
     ├── fuzz_page_events.cpp           # libFuzzer target for the am: lines and the address list, with data/page_events.dict (linux-fuzz preset)
     ├── test_page_log.cpp              # Page lines and refused addresses in the log: escapes replaced, only the origin
     ├── test_page_scripts.cpp          # The scripts run in the pages: only a JWT reaches amConfigure, ids as strings, seek seconds
+    ├── player_page.test.js            # The player page's script run under Node with a fake MusicKit: the am: lines it prints, in every order (needs Node)
+    ├── dump_player_page.cpp           # Prints the player page as the daemon serves it, for that test
     ├── test_token_reader.cpp          # The token read on its own thread: the answer, a failure, a second ask, the reader gone first
     ├── test_user_token.cpp            # The sign-in's keyring calls on their own thread: each state, sign-out, a refused one, gone first
     ├── catalog_samples.hpp            # Reads data/catalog/, pads a body the way HttpResponse does, makes an n-track playlist
