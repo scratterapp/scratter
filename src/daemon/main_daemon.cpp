@@ -454,6 +454,11 @@ int run_daemon(int argc, char** argv) {
         case PageSignIn::Cancelled:
             user_token.end_sign_in(AuthProblem::SignInCancelled);
             return;
+        case PageSignIn::Refused:
+            // MusicKit signed in with what the daemon refused: the page has
+            // to hear SignedOut again, as after a sign-out (#195).
+            page_signed_in.reset();
+            [[fallthrough]];
         case PageSignIn::Failed:
             if (!event.text.empty()) {
                 std::fprintf(stderr, "the sign-in failed: %s\n", event.text.c_str());

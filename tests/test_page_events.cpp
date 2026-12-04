@@ -262,9 +262,11 @@ TEST_CASE("am:sign-in says how the sign-in ended, with the token when it worked"
           kMaxUserTokenBytes);
 }
 
-TEST_CASE("am:sign-in ok with something that isn't a token is a failed sign-in", "[page]") {
+TEST_CASE("am:sign-in ok with something that isn't a token is a refused sign-in", "[page]") {
     // The page doesn't check the token (#153): the daemon does, and a sign-in
     // it refused still has to end, or it would wait in SigningIn for good.
+    // Refused, not Failed: MusicKit signed in with it, so the daemon has to
+    // sign the page out again (#195).
     for (const std::string& bad :
          {std::string{"am:sign-in ok"}, std::string{"am:sign-in ok "},
           std::string{"am:sign-in ok a b"}, std::string{"am:sign-in ok a\"b"},
@@ -274,7 +276,7 @@ TEST_CASE("am:sign-in ok with something that isn't a token is a failed sign-in",
         INFO(bad.size());
         const PageEvent event = parsed(bad);
         CHECK(event.kind == PageEventKind::SignIn);
-        CHECK(event.sign_in == PageSignIn::Failed);
+        CHECK(event.sign_in == PageSignIn::Refused);
         CHECK(event.user_token.empty());
         // The text is logged, so none of what the page sent is in it.
         CHECK(event.text == "MusicKit gave something that isn't a Music-User-Token");
