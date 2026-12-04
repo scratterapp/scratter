@@ -303,8 +303,9 @@ Apple Music songs play through a second built-in page, `player_page.hpp`,
 served on `player.invalid` like the test film. It loads MusicKit JS v3 and
 plays one song at a time by catalog id. The daemon drives it the same way as
 the film page: it runs functions in the page with `ExecuteJavaScript`, and the
-page answers with `console.log` lines. This section is the contract between
-the two, so the page and the daemon side can be written apart.
+page answers with `console.log` lines. In WebView2 (#200) it posts the same
+lines with `window.chrome.webview.postMessage` instead. This section is the
+contract between the two, so the page and the daemon side can be written apart.
 
 `tests/player_page.test.js` holds the page to it without a browser: ctest runs
 the page's script under Node with a fake MusicKit, in the orders the daemon's

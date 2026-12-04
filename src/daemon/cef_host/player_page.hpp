@@ -71,7 +71,16 @@ const clean = (text) => String(text)
   .replace(/[\w+/=-]{100,}/g, '[token]')
   .replace(/\s+/g, ' ').trim().slice(0, 300);
 
-const say = (line) => console.log(`am:${line}`);
+// Sends an am: line to the daemon: as a WebView2 message where the page runs
+// in WebView2 (#200), as a console line otherwise (CEF reads those, and so do
+// the Node tests).
+const say = (line) => {
+  if (window.chrome?.webview?.postMessage) {
+    window.chrome.webview.postMessage(`am:${line}`);
+  } else {
+    console.log(`am:${line}`);
+  }
+};
 
 let music = null;         // the MusicKit instance, once amConfigure has worked
 let listening = null;     // the instance the page's listeners are on
