@@ -118,9 +118,10 @@ jobs:
 
   # Phase 1 gate (spec section 6): the IPC frame parser survives 10 million
   # fuzzed inputs under ASan and UBSan. The TSan and ASan test runs in the job
-  # above cover the rest of the gate.
+  # above cover the rest of the gate. The catalog and page-event parsers are
+  # fuzzed here too.
   ipc-fuzz:
-    name: Fuzz IPC frame parser
+    name: Fuzz parsers
     needs: changes
     if: needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-latest
@@ -140,7 +141,7 @@ jobs:
       - name: Configure
         run: cmake --preset linux-fuzz -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
       - name: Build
-        run: cmake --build --preset linux-fuzz --target fuzz_ipc_framing fuzz_catalog_parser
+        run: cmake --build --preset linux-fuzz --target fuzz_ipc_framing fuzz_catalog_parser fuzz_page_events
       - name: Fuzz
         # On a crash libFuzzer writes the input that caused it to crash-<hash>
         # in the working directory; the next step uploads it. -max_len is a
@@ -156,6 +157,12 @@ jobs:
         run: |
           mkdir -p catalog-corpus
           ./tests/fuzz_catalog_parser -runs=1000000 -print_final_stats=1 catalog-corpus ../../tests/data/catalog
+      - name: Fuzz the page-event parser
+        # The am: lines and addresses come from a web page (#221). A million
+        # inputs takes about a minute and a half, starting from the contract's
+        # words in the dictionary.
+        working-directory: build/linux-fuzz
+        run: ./tests/fuzz_page_events -runs=1000000 -print_final_stats=1 -dict=../../tests/data/page_events.dict
       - name: Upload crashing input
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
