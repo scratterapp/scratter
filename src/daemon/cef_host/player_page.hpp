@@ -108,10 +108,10 @@ function errorKind(error) {
 
 // Every am:error names the amLoad it's about, or "-" when it's about none, so
 // the daemon can ignore one for a load it has left.
-function sayError(load, kind, error) {
+function sayError(number, kind, error) {
   const code = error?.errorCode ?? error?.code ?? '';
   const text = error?.description || error?.message || String(error ?? '');
-  say(`error ${load} ${kind} ${clean(code ? `${code}: ${text}` : text)}`);
+  say(`error ${number} ${kind} ${clean(code ? `${code}: ${text}` : text)}`);
 }
 
 // An error about a song, from whichever part of MusicKit noticed it: the load,
@@ -119,9 +119,9 @@ function sayError(load, kind, error) {
 // the song on an am:error, so each load prints at most one, and only while it's
 // still the current load: MusicKit can report one failure more than once, and
 // can report the previous song's after amLoad has moved on.
-function songError(load, error, kind = errorKind(error)) {
-  if (load !== loads || errorSent === load) return;
-  errorSent = load;
+function songError(mine, error, kind = errorKind(error)) {
+  if (mine !== loads || errorSent === mine) return;
+  errorSent = mine;
   sayError(songLoad, kind, error);
 }
 
@@ -383,11 +383,12 @@ window.amConfigure = async (developerToken) => {
   if (songId !== null) load(); // an amLoad that came before amConfigure
 };
 
-// catalogId and load are strings: they can be bigger than a JavaScript number
-// holds. load is the daemon's number for this amLoad, never reused.
-window.amLoad = (catalogId, load) => {
+// catalogId and number are strings: they can be bigger than a JavaScript
+// number holds. number is the daemon's for this amLoad, never reused. (Not
+// called load: that name is the function below, which this calls.)
+window.amLoad = (catalogId, number) => {
   songId = String(catalogId);
-  songLoad = String(load);
+  songLoad = String(number);
   seekTo = null;
   waiting = false;
   if (music) {

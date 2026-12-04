@@ -86,6 +86,9 @@ TEST_CASE("the page's simple events", "[page]") {
     CHECK_FALSE(parse_page_event("am:ended 3x").has_value());
     CHECK_FALSE(parse_page_event("am:ended +3").has_value());
     CHECK_FALSE(parse_page_event("am:ended 18446744073709551616").has_value());
+    // Exactly one space before the number, and nothing after it.
+    CHECK_FALSE(parse_page_event("am:ended  3").has_value());
+    CHECK_FALSE(parse_page_event("am:ended 3 ").has_value());
     CHECK_FALSE(parse_page_event("am:state").has_value());
     CHECK_FALSE(parse_page_event("am:state Playing").has_value());
     CHECK_FALSE(parse_page_event("am:state playing loudly").has_value());
@@ -136,6 +139,14 @@ TEST_CASE("am:error names its amLoad, a kind and MusicKit's text", "[page]") {
     CHECK_FALSE(parse_page_event("am:error -- token").has_value());
     CHECK_FALSE(parse_page_event("am:error 18446744073709551616 token").has_value());
     CHECK_FALSE(parse_page_event("am:error  7 token").has_value());
+    CHECK_FALSE(parse_page_event("am:error 7 ").has_value());
+    CHECK_FALSE(parse_page_event("am:error 7  token").has_value());
+    // A kind with a space and no text is fine: MusicKit's text may be empty.
+    const auto empty_text = parse_page_event("am:error - token ");
+    REQUIRE(empty_text.has_value());
+    CHECK(empty_text->error == PageError::Token);
+    CHECK(empty_text->load == 0);
+    CHECK(empty_text->text.empty());
 
     // The text goes into the log, so it can't steer the terminal, and a long
     // one is cut.

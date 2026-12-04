@@ -380,7 +380,7 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
         // but before the page ran this amLoad(). An error about none (0:
         // amConfigure failed with no amLoad waiting) is followed by the
         // amLoad's own.
-        if (!song_plays || event.load != song_load_) {
+        if (!song_plays || event.load == 0 || event.load != song_load_) {
             return PageVerdict::Ignore;
         }
         if (event.kind == PageEventKind::Ended) {

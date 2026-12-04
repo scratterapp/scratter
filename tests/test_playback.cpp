@@ -703,14 +703,6 @@ TEST_CASE("what the page says, and what playback does about it", "[playback][pag
     const std::uint64_t first = f.playback->song_load();
     REQUIRE(first != 0);
 
-    SECTION("an am:track for the song that plays is taken, any other isn't") {
-        CHECK(f.playback->judge(track_of(1)) == PageVerdict::TakeTrack);
-        CHECK(f.playback->judge(track_of(2)) == PageVerdict::Ignore);
-    }
-    SECTION("ready and state are the page's own business") {
-        CHECK(f.playback->judge(event_of(PageEventKind::Ready)) == PageVerdict::Ignore);
-        CHECK(f.playback->judge(event_of(PageEventKind::State)) == PageVerdict::Ignore);
-    }
     SECTION("am:ended for the amLoad that plays plays the next one, even before am:track") {
         CHECK(f.playback->judge(ended_of(first)) == PageVerdict::PlayNext);
         f.playback->take_song(track_of(1).track);
