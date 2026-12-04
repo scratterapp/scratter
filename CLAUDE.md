@@ -33,7 +33,9 @@ silence it.
   owns `src/pal/win32/`. `src/common/`, `src/pal/interfaces/`, the root
   `CMakeLists.txt` and `cmake/` are shared contracts: change them in their own PR that
   both review, before either platform builds on them. If the platform you're working on
-  isn't clear, ask.
+  isn't clear, ask. Windows work starts at `docs/windows/START_HERE.md` (presets
+  `windows-msvc-*`, from a Developer PowerShell); Windows-only code can't build in a
+  Linux container, so the Windows CI job builds it.
 - **The audio callback** (and the ALSA sink's playback loop around it) must not
   allocate, lock or make syscalls of ours after stream setup.
 - **Keep it a player.** No recording, saving or exporting decrypted audio, no DRM

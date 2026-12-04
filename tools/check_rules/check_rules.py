@@ -118,15 +118,18 @@ def check_os_conditionals(root: Path) -> list[str]:
 
 
 # Headers that tie code to one OS or audio stack. Shared code reaches these only
-# through src/pal/interfaces/.
+# through src/pal/interfaces/. Case-insensitive: Windows code usually spells them
+# <Windows.h>, <WinSock2.h>, and MSVC accepts any case.
 PLATFORM_HEADER = re.compile(
     r"^\s*#\s*include\s*[<\"]("
     r"windows\.h|winsock2?\.h|ws2tcpip\.h|unistd\.h|fcntl\.h|poll\.h|pthread\.h|signal\.h|"
     r"dlfcn\.h|spawn\.h|sys/[\w/]+\.h|netinet/[\w/]+\.h|arpa/[\w/]+\.h|"
     r"pipewire/[\w/.]+|spa/[\w/.]+|alsa/[\w/.]+|systemd/[\w/.]+|libsecret/[\w/.]+|dbus/[\w/.]+|"
     r"winrt/[\w/.]+|wrl[\w/.]*|mmdeviceapi\.h|audioclient\.h|avrt\.h|wincred\.h|dpapi\.h|"
-    r"shlobj\.h|combaseapi\.h|objbase\.h|wincrypt\.h"
-    r")[>\"]")
+    r"shlobj\.h|combaseapi\.h|objbase\.h|wincrypt\.h|shellapi\.h|shlwapi\.h|knownfolders\.h|"
+    r"winerror\.h|winbase\.h|winuser\.h|winnt\.h|handleapi\.h|synchapi\.h|processthreadsapi\.h|"
+    r"webview2\.h|webview2environmentoptions\.h|wil/[\w/.]+"
+    r")[>\"]", re.IGNORECASE)
 PLATFORM_HEADER_DIRS = (*SHARED_DIRS, "src/pal/interfaces")
 # am-ui links am_common, am_net and its own code; CEF stays in the daemon.
 CEF_HEADER = re.compile(r"^\s*#\s*include\s*[<\"](include/(cef_|wrapper/|base/cef_)|cef_)")

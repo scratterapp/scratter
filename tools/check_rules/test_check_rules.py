@@ -151,7 +151,7 @@ class CommitAttribution(unittest.TestCase):
 
 class Includes(unittest.TestCase):
     def make_tree(self, root: Path):
-        for folder in (*check_rules.PLATFORM_HEADER_DIRS, *check_rules.CEF_FREE_DIRS, "src/pal/linux"):
+        for folder in (*check_rules.PLATFORM_HEADER_DIRS, *check_rules.CEF_FREE_DIRS, "src/pal/linux", "src/pal/win32"):
             (root / folder).mkdir(parents=True, exist_ok=True)
 
     def test_flags_platform_headers_in_shared_code(self):
@@ -162,9 +162,13 @@ class Includes(unittest.TestCase):
             (root / "src/pal/interfaces/b.hpp").write_text('#  include "windows.h"\n')
             (root / "src/daemon/c.cpp").write_text("#include <pipewire/pipewire.h>\n")
             (root / "tools/d.cpp").write_text("#include <sys/socket.h>\n")
+            (root / "src/daemon/e.cpp").write_text(
+                "#include <Windows.h>\n#include <WinSock2.h>\n#include <WebView2.h>\n"
+                "#include <wil/resource.h>\n#include <ShellAPI.h>\n")
             (root / "src/pal/linux/ok.cpp").write_text("#include <unistd.h>\n")
+            (root / "src/pal/win32/ok.cpp").write_text("#include <Windows.h>\n#include <WebView2.h>\n")
             problems = check_rules.check_includes(root)
-        self.assertEqual(len(problems), 4, problems)
+        self.assertEqual(len(problems), 9, problems)
         self.assertTrue(problems[0].startswith("src/daemon/c.cpp:1:"))
 
     def test_flags_cef_headers_in_code_am_ui_links(self):
