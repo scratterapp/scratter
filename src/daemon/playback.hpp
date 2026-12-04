@@ -162,7 +162,11 @@ class Playback {
     // changed state(); the daemon then publishes it.
     [[nodiscard]] bool set_state(PlaybackState wanted) noexcept;
     // After a play, pause, stop or volume change, before it's published.
-    // Play after a song stopped by itself asks the page for it again.
+    // Play after a song stopped by itself asks the page for it again, from
+    // 0, and drops a seek under way (#192). The daemon's publish then runs
+    // one tick() before the request's ack; a switch or a seek under way
+    // doesn't finish on that one, but on the tick after (tick_soon), so the
+    // ack goes out before what it announces (#191).
     void after_state_change();
     // From every tick: finishes a switch or a seek once the audio is quiet.
     void tick();
@@ -240,6 +244,10 @@ class Playback {
     // Set when the daemon started stopped (#166) and nothing has played
     // since: nobody asked for that Stop either, so the first load plays.
     bool started_quiet_ = false;
+    // Set by after_state_change() while a switch or a seek is under way: the
+    // next tick() is the one inside the request, before its ack, and leaves
+    // the switch or the seek for the tick after.
+    bool answering_ = false;
     std::optional<Switch> switching_;
     std::optional<Seek> seeking_;
 };

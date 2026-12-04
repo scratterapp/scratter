@@ -422,6 +422,87 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
     }
 }
 
+// #191: the control server answers a Play, Pause or Stop by publishing it,
+// which ticks, and then sending the ack. A switch or a seek under way whose
+// old audio has already faded out (or, as with --no-audio, had nothing to
+// fade) mustn't finish on that tick: what it announces would go out before
+// the ack, and the state again after it. It finishes on the tick after.
+TEST_CASE("a request during a switch or a seek is answered before it's done",
+          "[playback][switch][seek]") {
+    // The daemon's answer to a PlayReq, PauseReq or StopReq.
+    const auto request = [](Fixture& f, PlaybackState state) {
+        f.command(state);
+        f.calls.emplace_back("ack");
+    };
+
+    SECTION("a pause during a switch, without a sound card") {
+        Fixture f(
+            PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false});
+        REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
+        f.calls.clear();
+        request(f, PlaybackState::Paused);
+        f.playback->tick(); // the one tick_soon() asked for
+        CHECK(f.calls == std::vector<std::string>{"tick_soon", "ack", "switched"});
+        CHECK(f.state_when_done == PlaybackState::Paused);
+    }
+    SECTION("a stop during a seek, without a sound card") {
+        Fixture f(
+            PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = false});
+        REQUIRE(f.playback->seek(5s) == CommandStatus::Ok);
+        f.calls.clear();
+        request(f, PlaybackState::Stopped);
+        f.playback->tick();
+        CHECK(f.calls == std::vector<std::string>{"tick_soon", "ack", "seeked"});
+        CHECK(f.state_when_done == PlaybackState::Stopped);
+        CHECK(f.position() == 5s);
+    }
+    SECTION("a play during a seek that has already faded out") {
+        Fixture f(
+            PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+        f.command(PlaybackState::Paused);
+        REQUIRE(f.playback->seek(5s) == CommandStatus::Ok);
+        f.fade_out();
+        f.calls.clear();
+        request(f, PlaybackState::Playing);
+        f.playback->tick();
+        CHECK(f.calls == std::vector<std::string>{"tick_soon", "ack", "seeked"});
+        CHECK(f.state_when_done == PlaybackState::Playing);
+    }
+    SECTION("two requests in a row, both before the tick") {
+        Fixture f(
+            PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false});
+        REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
+        f.calls.clear();
+        request(f, PlaybackState::Paused);
+        request(f, PlaybackState::Playing);
+        f.playback->tick();
+        CHECK(f.calls ==
+              std::vector<std::string>{"tick_soon", "ack", "tick_soon", "ack", "switched"});
+        CHECK(f.state_when_done == PlaybackState::Playing);
+    }
+    SECTION("a volume change during a seek") {
+        // SetVolumeReq publishes too: after_state_change(), then the tick.
+        Fixture f(
+            PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = false});
+        REQUIRE(f.playback->seek(5s) == CommandStatus::Ok);
+        f.calls.clear();
+        f.playback->after_state_change();
+        f.playback->tick();
+        f.calls.emplace_back("ack");
+        f.playback->tick();
+        CHECK(f.calls == std::vector<std::string>{"tick_soon", "ack", "seeked"});
+    }
+    SECTION("with nothing under way, nothing waits") {
+        Fixture f(
+            PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false});
+        request(f, PlaybackState::Paused);
+        CHECK(f.calls == std::vector<std::string>{"ack"});
+        REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
+        f.playback->tick(); // a switch started after the request finishes on the next tick
+        CHECK_FALSE(f.playback->switching());
+    }
+}
+
 TEST_CASE("set_state() plays, pauses and stops what plays", "[playback]") {
     Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
     CHECK(f.playback->state() == PlaybackState::Playing);
@@ -863,6 +944,8 @@ TEST_CASE("after a song stopped by itself, what comes next plays", "[playback][s
     SECTION("a pause during the switch is still a pause") {
         REQUIRE(f.playback->next() == CommandStatus::Ok);
         f.command(PlaybackState::Paused); // the switch was going to play
+        CHECK(f.playback->state() == PlaybackState::Paused);
+        f.playback->tick(); // not on the request's own tick (#191)
         CHECK_FALSE(f.playback->switching());
         CHECK(f.audio->state() == PlaybackState::Paused);
     }
@@ -908,6 +991,42 @@ TEST_CASE("Play after a song stopped by itself asks the page for it again", "[pl
         f.command(PlaybackState::Stopped);
         f.command(PlaybackState::Playing);
         CHECK(f.songs_requested.empty());
+    }
+}
+
+// #192: a seek after a song stopped by itself leaves it paused there, but
+// Play asks the page for the song again, which starts it from 0, wherever a
+// seek left it. A Play that lands before the seek is done drops the seek, so
+// the position the daemon reports is where the page really starts.
+TEST_CASE("Play during a seek after a song stopped by itself starts it from 0",
+          "[playback][song][seek]") {
+    SongFixture f({song(7)});
+    f.playback->take_song(track_of(7).track);
+    f.move_to(12s);
+    f.playback->stop_song();
+    REQUIRE(f.playback->seek(60s) == CommandStatus::Ok);
+    f.calls.clear();
+
+    SECTION("Play") {
+        f.command(PlaybackState::Playing);
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+        CHECK_FALSE(f.playback->seeking());
+        CHECK(f.audio->state() == PlaybackState::Playing);
+        f.playback->tick(); // where the seek would have been done
+        CHECK_FALSE(f.called("seeked"));
+        CHECK(f.position() == 0us);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+        CHECK(f.playback->state() == PlaybackState::Playing);
+    }
+    SECTION("a pause leaves the seek alone, and Play after it still starts from 0") {
+        f.command(PlaybackState::Paused);
+        CHECK(f.playback->seeking());
+        f.playback->tick();
+        CHECK(f.called("seeked"));
+        CHECK(f.position() == 60s);
+        f.command(PlaybackState::Playing);
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+        CHECK(f.position() == 0us);
     }
 }
 
