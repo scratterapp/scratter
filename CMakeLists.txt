@@ -3,6 +3,10 @@ cmake_minimum_required(VERSION 3.25)
 # The project's name. It can't contain "Apple" or "Apple Music". The daemon
 # binary and the runtime names in src/common/app_name.hpp follow it.
 set(AM_APP_NAME "scratter")
+string(TOLOWER "${AM_APP_NAME}" am_app_name_lower)
+if(am_app_name_lower MATCHES "apple")
+    message(FATAL_ERROR "AM_APP_NAME (${AM_APP_NAME}) can't contain \"Apple\": Scratter isn't an Apple product")
+endif()
 
 project(${AM_APP_NAME} VERSION 0.1.0 LANGUAGES CXX)
 

@@ -78,7 +78,7 @@ struct Client {
             return "(error)";
         }
         std::string result = value;
-        free(value); // NOLINT: sd-bus hands back malloc'd memory
+        free(value); // sd-bus hands back malloc'd memory
         return result;
     }
 
@@ -232,7 +232,7 @@ TEST_CASE("MPRIS Raise reaches the callback, and the desktop knows our .desktop 
         if (sd_bus_get_property_string(c.bus, bus, kPath, kRoot, "DesktopEntry", nullptr, &entry) >=
             0) {
             desktop_entry = entry;
-            free(entry); // NOLINT: sd-bus hands back malloc'd memory
+            free(entry); // sd-bus hands back malloc'd memory
         }
     }));
     CHECK(answered);
@@ -469,7 +469,7 @@ TEST_CASE("Quit, OpenUri and the fixed properties answer the way MPRIS says", "[
         char* text = nullptr;
         if (sd_bus_get_property_string(c.bus, bus, kPath, kRoot, "Identity", nullptr, &text) >= 0) {
             identity = text;
-            free(text); // NOLINT: sd-bus hands back malloc'd memory
+            free(text); // sd-bus hands back malloc'd memory
         }
         rate = c.get<double>("Rate", 'd');
         // GetAll reads every property of an interface, so every getter runs.

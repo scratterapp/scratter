@@ -149,5 +149,118 @@ class CommitAttribution(unittest.TestCase):
                 self.assertEqual(check_rules.attribution_in(text), [])
 
 
+class Includes(unittest.TestCase):
+    def make_tree(self, root: Path):
+        for folder in (*check_rules.PLATFORM_HEADER_DIRS, *check_rules.CEF_FREE_DIRS, "src/pal/linux"):
+            (root / folder).mkdir(parents=True, exist_ok=True)
+
+    def test_flags_platform_headers_in_shared_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_tree(root)
+            (root / "src/common/a.hpp").write_text("#include <unistd.h>\n#include <cstdint>\n")
+            (root / "src/pal/interfaces/b.hpp").write_text('#  include "windows.h"\n')
+            (root / "src/daemon/c.cpp").write_text("#include <pipewire/pipewire.h>\n")
+            (root / "tools/d.cpp").write_text("#include <sys/socket.h>\n")
+            (root / "src/pal/linux/ok.cpp").write_text("#include <unistd.h>\n")
+            problems = check_rules.check_includes(root)
+        self.assertEqual(len(problems), 4, problems)
+        self.assertTrue(problems[0].startswith("src/daemon/c.cpp:1:"))
+
+    def test_flags_cef_headers_in_code_am_ui_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_tree(root)
+            (root / "src/client/a.cpp").write_text('#include "include/cef_app.h"\n')
+            (root / "src/net/b.cpp").write_text('#include "include/wrapper/cef_helpers.h"\n')
+            (root / "src/daemon/ok.cpp").write_text('#include "include/cef_app.h"\n')
+            problems = check_rules.check_includes(root)
+        self.assertEqual(len(problems), 2, problems)
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_includes(check_rules.REPO), [])
+
+
+class Nolint(unittest.TestCase):
+    def test_flags_bare_and_unexplained_nolints(self):
+        text = (
+            "int a; // NOLINT\n"                                 # no check names
+            "int b; // NOLINT: it's fine\n"                      # still no check names
+            "\n"
+            "int c; // NOLINT(bugprone-foo)\n"                   # no reason
+            "    // NOLINTNEXTLINE(bugprone-foo)\n"              # no reason (blank line above)
+            "int d;\n"
+        )
+        self.assertEqual([n for n, _ in check_rules.nolint_problems_in(text)], [1, 2, 4, 5])
+
+    def test_allows_named_nolints_with_a_reason(self):
+        text = (
+            "int a; // NOLINT(bugprone-foo): the reason\n"
+            "// A copy on purpose: the callback may drop it.\n"
+            "// NOLINTNEXTLINE(performance-unnecessary-copy-initialization)\n"
+            "int b;\n"
+            "// Using it after the move is the point.\n"
+            "// NOLINTBEGIN(bugprone-use-after-move)\n"
+            "// NOLINTEND(bugprone-use-after-move)\n"
+            'const char* k = "NOLINT";\n'
+        )
+        self.assertEqual(check_rules.nolint_problems_in(text), [])
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_nolint(check_rules.REPO), [])
+
+
+class TestsRegistered(unittest.TestCase):
+    def test_flags_a_test_file_cmake_doesnt_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            (root / "tests/CMakeLists.txt").write_text("set(AM_TESTS\n    test_a\n)\n")
+            for name in ("test_a.cpp", "test_ab.cpp", "helper.cpp"):
+                (root / "tests" / name).write_text("")
+            problems = check_rules.check_tests_registered(root)
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith("tests/test_ab.cpp:"))
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_tests_registered(check_rules.REPO), [])
+
+
+class Tracked(unittest.TestCase):
+    def test_flags_secrets_and_blobs(self):
+        bad = ["libwidevinecdm.so", ".env", "config/.env.local", "dev.token", "AuthKey_X.key",
+               "third_party/cef/linux64/libcef.so", "build/x.pak", "a/credentials.json"]
+        good = ["third_party/cef-patches/widevine-cdm-dir.patch", "third_party/cef-patches/README.md",
+                "src/net/developer_token.hpp", "tests/data/catalog/song.json", "docs/keys.md"]
+        problems = check_rules.tracked_problems_in(bad + good)
+        self.assertEqual([p.split(":")[0] for p in problems], bad)
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_tracked(check_rules.REPO), [])
+
+
+class DocPaths(unittest.TestCase):
+    def test_finds_backticked_paths_and_relative_links(self):
+        text = ("See `src/common/crc32c.hpp`, `tests/test_*.cpp`, `src/pal/<os>/`, "
+                "`build/x`, [spec](docs/SPECIFICATION.md#5), [web](https://x.org/a) "
+                "and `docs/STATUS.md`.")
+        self.assertEqual(check_rules.doc_paths_in(text),
+                         ["src/common/crc32c.hpp", "docs/STATUS.md", "docs/SPECIFICATION.md"])
+
+    def test_flags_missing_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            (root / "src").mkdir()
+            (root / "src/a.hpp").write_text("")
+            (root / "README.md").write_text("`src/a.hpp` and `src/gone.hpp`, [b](src/a.hpp)\n")
+            subprocess.run(["git", "-C", tmp, "add", "."], check=True)
+            problems = check_rules.check_doc_paths(root)
+        self.assertEqual(problems, ["README.md: names src/gone.hpp, which doesn't exist"])
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_doc_paths(check_rules.REPO), [])
+
+
 if __name__ == "__main__":
     unittest.main()

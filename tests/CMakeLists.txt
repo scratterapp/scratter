@@ -406,13 +406,16 @@ add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5)
 set_tests_properties(am_ui_opens_and_closes PROPERTIES
                      ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
 
-# The tests of tools/check_rules/check_rules.py, the CI job that checks two of
-# CLAUDE.md's rules. CI runs them in that job too; this is so a local ctest
-# run catches a broken script before a push.
+# tools/check_rules/check_rules.py checks the repo rules a compiler can't (no
+# OS checks or platform headers outside src/pal/, NOLINTs that say why, test
+# files registered here, no secrets tracked, doc paths that exist). CI's rules
+# job runs the same; this is so a local ctest run catches a break before a push.
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
     add_test(NAME check_rules_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/check_rules/test_check_rules.py")
+    add_test(NAME check_rules
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/check_rules/check_rules.py" all)
 endif()
 
 # Runs the player page's script under Node with a fake MusicKit and checks the

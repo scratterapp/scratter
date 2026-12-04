@@ -1,8 +1,28 @@
 #!/usr/bin/env python3
-"""Checks two CLAUDE.md rules that otherwise rest on people and agents remembering them.
+"""Checks the repo rules that would otherwise rest on people and agents remembering them.
 
-    tools/check_rules/check_rules.py os-conditionals
+    tools/check_rules/check_rules.py all
+    tools/check_rules/check_rules.py os-conditionals | includes | nolint | tests | tracked | doc-paths
     tools/check_rules/check_rules.py commits BASE HEAD
+
+all runs every check except commits; ctest runs it too (the check_rules test),
+so a local test run catches what CI's rules job would.
+
+includes: shared code (the folders below, plus src/pal/interfaces) includes no
+OS or audio-stack header, and am-ui's code (src/client, src/common, src/net)
+includes no CEF header, so am-ui never links CEF.
+
+nolint: every NOLINT names the checks it turns off, and says why: text after
+it on the same line, or a comment on the line above.
+
+tests: every tests/test_*.cpp is named in tests/CMakeLists.txt, so it builds
+and runs.
+
+tracked: git tracks no credentials, tokens, keys, CEF binaries or Widevine
+files (the CEF patches in third_party/cef-patches/ are allowed).
+
+doc-paths: every repo path a Markdown file names in backticks or a relative
+link exists, so docs can't point at moved or deleted files.
 
 os-conditionals: no OS checks in preprocessor conditionals outside src/pal/.
 It reads the C and C++ files under the folders CLAUDE.md names (src/daemon,
@@ -97,6 +117,160 @@ def check_os_conditionals(root: Path) -> list[str]:
     return problems
 
 
+# Headers that tie code to one OS or audio stack. Shared code reaches these only
+# through src/pal/interfaces/.
+PLATFORM_HEADER = re.compile(
+    r"^\s*#\s*include\s*[<\"]("
+    r"windows\.h|winsock2?\.h|ws2tcpip\.h|unistd\.h|fcntl\.h|poll\.h|pthread\.h|signal\.h|"
+    r"dlfcn\.h|spawn\.h|sys/[\w/]+\.h|netinet/[\w/]+\.h|arpa/[\w/]+\.h|"
+    r"pipewire/[\w/.]+|spa/[\w/.]+|alsa/[\w/.]+|systemd/[\w/.]+|libsecret/[\w/.]+|dbus/[\w/.]+|"
+    r"winrt/[\w/.]+|wrl[\w/.]*|mmdeviceapi\.h|audioclient\.h|avrt\.h|wincred\.h|dpapi\.h|"
+    r"shlobj\.h|combaseapi\.h|objbase\.h|wincrypt\.h"
+    r")[>\"]")
+PLATFORM_HEADER_DIRS = (*SHARED_DIRS, "src/pal/interfaces")
+# am-ui links am_common, am_net and its own code; CEF stays in the daemon.
+CEF_HEADER = re.compile(r"^\s*#\s*include\s*[<\"](include/(cef_|wrapper/|base/cef_)|cef_)")
+CEF_FREE_DIRS = ("src/client", "src/common", "src/net")
+
+
+def source_files(root: Path, folder: str):
+    for path in sorted((root / folder).rglob("*")):
+        if path.suffix.lower() in SOURCE_SUFFIXES and path.is_file():
+            yield path
+
+
+def check_includes(root: Path) -> list[str]:
+    problems = []
+    for folders, pattern, what in (
+        (PLATFORM_HEADER_DIRS, PLATFORM_HEADER, "platform header outside src/pal/linux|win32"),
+        (CEF_FREE_DIRS, CEF_HEADER, "CEF header in code am-ui links"),
+    ):
+        for folder in folders:
+            if not (root / folder).is_dir():
+                problems.append(f"{folder}: missing; update check_rules.py")
+                continue
+            for path in source_files(root, folder):
+                text = path.read_text(encoding="utf-8", errors="replace")
+                for number, line in enumerate(text.splitlines(), 1):
+                    if pattern.match(line):
+                        where = path.relative_to(root).as_posix()
+                        problems.append(f"{where}:{number}: {what}: {line.strip()}")
+    return problems
+
+
+NOLINT = re.compile(r"NOLINT(?:NEXTLINE|BEGIN|END)?\b(\([^)]*\))?(.*)$")
+
+
+def nolint_problems_in(text: str) -> list[tuple[int, str]]:
+    """Returns (line number, problem) for each NOLINT without check names or a reason."""
+    found = []
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        match = NOLINT.search(line)
+        if not match or "//" not in line[: match.start()]:
+            continue
+        checks, after = match.group(1), match.group(2)
+        if not checks or not checks.strip("() "):
+            found.append((i + 1, "NOLINT without check names turns off every check"))
+            continue
+        if line[match.start():].startswith("NOLINTEND"):
+            continue
+        reason_after = re.sub(r"^[\s:;,.\-]*", "", after) != ""
+        above = lines[i - 1].strip() if i > 0 else ""
+        reason_above = above.startswith("//") and "NOLINT" not in above
+        if not (reason_after or reason_above):
+            found.append((i + 1, "NOLINT without a reason (after it, or a comment above)"))
+    return found
+
+
+def check_nolint(root: Path) -> list[str]:
+    problems = []
+    for folder in ("src", "tests", "tools", "bench"):
+        for path in source_files(root, folder):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for number, problem in nolint_problems_in(text):
+                problems.append(f"{path.relative_to(root).as_posix()}:{number}: {problem}")
+    return problems
+
+
+def check_tests_registered(root: Path) -> list[str]:
+    cmake = (root / "tests/CMakeLists.txt").read_text(encoding="utf-8")
+    problems = []
+    for path in sorted((root / "tests").glob("test_*.cpp")):
+        if not re.search(rf"\b{re.escape(path.stem)}\b", cmake):
+            problems.append(f"tests/{path.name}: not in tests/CMakeLists.txt, so it never builds or runs")
+    return problems
+
+
+FORBIDDEN_FILE = re.compile(
+    r"(widevine|\.token$|\.key$|\.pem$|\.p12$|(^|/)\.env|^third_party/cef/|"
+    r"\.(so|dll|dylib|pak|dat|bin)$|credentials?\.json$)", re.IGNORECASE)
+ALLOWED_FILE = re.compile(r"^third_party/cef-patches/[\w.-]+\.(patch|md)$")
+
+
+def tracked_problems_in(paths: list[str]) -> list[str]:
+    return [f"{p}: tracked by git, but credentials, keys, CEF and Widevine files must never be committed"
+            for p in paths if FORBIDDEN_FILE.search(p) and not ALLOWED_FILE.match(p)]
+
+
+def check_tracked(root: Path) -> list[str]:
+    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], check=True,
+                         stdout=subprocess.PIPE, encoding="utf-8").stdout
+    return tracked_problems_in([p for p in out.split("\0") if p])
+
+
+TOP_DIRS = ("src", "tests", "tools", "bench", "cmake", "docs", "packaging", "third_party", ".github")
+BACKTICK_PATH = re.compile(r"`((?:" + "|".join(map(re.escape, TOP_DIRS)) + r")/[^`\s]*)`")
+LINK_PATH = re.compile(r"\]\(([^)#\s]+)(?:#[^)]*)?\)")
+
+
+def doc_paths_in(text: str) -> list[str]:
+    """Returns the repo paths a Markdown text names: `src/...` in backticks, and relative links."""
+    found = []
+    for match in BACKTICK_PATH.finditer(text):
+        path = match.group(1).rstrip(".,:;")
+        # Placeholders and patterns, not paths: <name>, *.cpp, {a,b}, ...
+        if not re.search(r"[<>*{}…$|]|\.\.\.", path):
+            found.append(path)
+    for match in LINK_PATH.finditer(text):
+        target = match.group(1)
+        if not re.match(r"^[a-z]+:", target) and not target.startswith("/"):
+            found.append(target)
+    return found
+
+
+def ignored_by_git(root: Path, path: str) -> bool:
+    return subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--no-index", path],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def check_doc_paths(root: Path) -> list[str]:
+    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "*.md"], check=True,
+                         stdout=subprocess.PIPE, encoding="utf-8").stdout
+    problems = []
+    for name in sorted(p for p in out.split("\0") if p):
+        doc = root / name
+        if not doc.is_file():
+            continue
+        for path in doc_paths_in(doc.read_text(encoding="utf-8", errors="replace")):
+            # A link is relative to the file; a backticked path to the repo root.
+            # Paths git ignores (third_party/cef/, build/) exist only once made.
+            if not ((doc.parent / path).exists() or (root / path).exists()
+                    or ignored_by_git(root, path)):
+                problems.append(f"{name}: names {path}, which doesn't exist")
+    return problems
+
+
+LOCAL_CHECKS = {
+    "os-conditionals": (check_os_conditionals, "OS conditionals outside src/pal/"),
+    "includes": (check_includes, "platform or CEF headers where they don't belong"),
+    "nolint": (check_nolint, "NOLINTs without check names or a reason"),
+    "tests": (check_tests_registered, "test files missing from tests/CMakeLists.txt"),
+    "tracked": (check_tracked, "files that must never be committed"),
+    "doc-paths": (check_doc_paths, "Markdown paths that don't exist"),
+}
+
+
 def attribution_in(message: str) -> list[str]:
     """Returns the lines of a commit message that attribute it to an AI."""
     found = []
@@ -125,9 +299,18 @@ def check_commits(base: str, head: str, repo: Path = REPO) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    if argv[:1] == ["os-conditionals"] and len(argv) == 1:
-        problems = check_os_conditionals(REPO)
-        what = "OS conditionals outside src/pal/"
+    if argv == ["all"]:
+        failed = 0
+        for check, what in LOCAL_CHECKS.values():
+            problems = check(REPO)
+            for problem in problems:
+                print(problem)
+            print(f"{what}: {len(problems)} found")
+            failed |= bool(problems)
+        return 1 if failed else 0
+    if len(argv) == 1 and argv[0] in LOCAL_CHECKS:
+        check, what = LOCAL_CHECKS[argv[0]]
+        problems = check(REPO)
     elif argv[:1] == ["commits"] and len(argv) == 3:
         try:
             problems = check_commits(argv[1], argv[2])
