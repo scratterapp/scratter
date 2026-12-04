@@ -91,9 +91,11 @@ class DaemonLink {
     // without CEF answers the films with NotSupported.
     RequestId load_track(common::TrackSource source);
     // The same for an Apple Music song (TrackSource::Catalog), by its catalog
-    // id: the request `amctl load song ID` makes. Until the player page is in
-    // (#4) the daemon answers NotSupported or Failed; catalog id 0 isn't a
-    // song, and gets BadRequest.
+    // id: the request `amctl load song ID` makes. A daemon built without CEF
+    // answers NotSupported; one built with it answers Failed if CEF won't
+    // start, and Ok otherwise. A song the player page can't play shows up
+    // after the Ok, and stops playback. Catalog id 0 isn't a song, and gets
+    // BadRequest.
     RequestId load_song(std::uint64_t catalog_id);
     // Jumps to `position_micros` from the start of what plays. Ok once the
     // seek has started; the new position arrives in DaemonState (and the
