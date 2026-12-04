@@ -134,7 +134,8 @@ class CefHost {
     // sign-in in a window of its own, the one window the daemon ever shows.
     // It ends with an am:sign-in page event: the token, cancelled (the user
     // closed the window) or failed. The host sends a failed one itself when
-    // the player page goes away first.
+    // the player page goes away first or never opens, or when CEF never
+    // opens the window (kSignInWindowDeadline in sign_in_window.hpp, #188).
     void sign_in();
     // Closes the sign-in window, or keeps it from opening. Nothing more is
     // reported for it.
