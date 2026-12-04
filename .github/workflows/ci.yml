@@ -119,9 +119,10 @@ jobs:
   # Phase 1 gate (spec section 6): the IPC frame parser survives 10 million
   # fuzzed inputs under ASan and UBSan. The TSan and ASan test runs in the job
   # above cover the rest of the gate. The catalog and page-event parsers are
-  # fuzzed here too.
+  # fuzzed here too; the job keeps its old name because the main-branch
+  # ruleset requires a check called "Fuzz IPC frame parser".
   ipc-fuzz:
-    name: Fuzz parsers
+    name: Fuzz IPC frame parser
     needs: changes
     if: needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-latest
