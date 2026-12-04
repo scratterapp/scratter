@@ -61,7 +61,7 @@ optimizations on, which takes about 4% of a CPU core less
 ## Building CEF with AAC
 
 Google's prebuilt CEF can't decode AAC, so we build our own with CEF's build
-tool, `automate-git.py` (from the CEF repository's `tools/automate/`). It
+tool, `automate-git.py` (in the CEF repository's tools/automate folder). It
 takes about 100 GB of disk and most of a night. The settings go in the
 `GN_DEFINES` environment variable (fish syntax here):
 
