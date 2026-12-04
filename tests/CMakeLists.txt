@@ -417,16 +417,36 @@ endif()
 
 # Runs the player page's script under Node with a fake MusicKit and checks the
 # am: lines it prints (player_page.test.js). dump_player_page prints the page
-# as the daemon serves it. Without Node (18 or newer) the test isn't added;
-# CI's runners have it.
+# as the daemon serves it. Without Node 18 or newer (node:test) the test isn't
+# added; CI's runners have it. The path is resolved through symlinks so a
+# version manager's per-shell link (fnm) doesn't go stale in the cache, and a
+# cached path that no longer exists is looked up again.
 add_executable(dump_player_page dump_player_page.cpp)
 target_link_libraries(dump_player_page PRIVATE am_common)
 am_enable_warnings(dump_player_page)
+if(AM_NODE_EXECUTABLE AND NOT EXISTS "${AM_NODE_EXECUTABLE}")
+    unset(AM_NODE_EXECUTABLE CACHE)
+endif()
 find_program(AM_NODE_EXECUTABLE node)
+set(am_node_version "")
 if(AM_NODE_EXECUTABLE)
-    add_test(NAME player_page_js
-             COMMAND "${AM_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/player_page.test.js"
-                     "$<TARGET_FILE:dump_player_page>")
-else()
+    file(REAL_PATH "${AM_NODE_EXECUTABLE}" am_node_path)
+    execute_process(COMMAND "${am_node_path}" --version
+                    OUTPUT_VARIABLE am_node_version
+                    RESULT_VARIABLE am_node_result
+                    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(NOT am_node_result EQUAL 0)
+        set(am_node_version "")
+    endif()
+    string(REGEX REPLACE "^v" "" am_node_version "${am_node_version}")
+endif()
+if(NOT AM_NODE_EXECUTABLE)
     message(STATUS "Node.js not found: the player page script test (player_page_js) is left out")
+elseif(NOT am_node_version MATCHES "^[0-9]+\\." OR am_node_version VERSION_LESS 18)
+    message(STATUS "Node.js at ${am_node_path} is version '${am_node_version}', older than 18 "
+                   "or unreadable: the player page script test (player_page_js) is left out")
+else()
+    add_test(NAME player_page_js
+             COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/player_page.test.js"
+                     "$<TARGET_FILE:dump_player_page>")
 endif()
