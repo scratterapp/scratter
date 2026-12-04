@@ -2,11 +2,10 @@
 // Edge runtime that ships with Windows (#200).
 //
 // TODO(kero, #200): not written yet, so create() fails with
-// function_not_supported. The real one runs WebView2 on a thread of its own (a COM STA with a message
-// loop) in a top-level window that's never shown, serves page_origin from
-// memory through AddWebResourceRequestedFilter, checks allows() in
-// NavigationStarting and WebResourceRequested, and opens the popup from
-// NewWindowRequested.
+// function_not_supported. The real one runs WebView2 on a thread of its own (a COM STA with a
+// message loop) in a top-level window that's never shown, serves page_origin from memory through
+// AddWebResourceRequestedFilter, checks allows() in NavigationStarting and WebResourceRequested,
+// and opens the popup from NewWindowRequested.
 
 #include "web_view.hpp"
 

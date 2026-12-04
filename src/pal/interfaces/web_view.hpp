@@ -49,12 +49,19 @@
 // the exception: it waits until the browser exists or has failed, which can
 // take a second or so the first time.
 //
-// Every callback runs on the web view's own thread, except on_audio(), which
-// runs on the web view's audio thread (one thread, the same for every block;
-// it may be the web view's own thread). None of them may block: they hand
-// what they got to the reactor (Reactor::wake() is safe from any thread) and
-// return. No callback runs after the destructor has returned, and the
-// destructor mustn't be called from inside one.
+// The callbacks run on the web view's own thread, with two exceptions:
+//
+//   - on_audio() runs on the web view's audio thread: one thread, the same
+//     for every block, which may be the web view's own thread.
+//   - page() and allows() may run on any of the web view's threads, at the
+//     same time as each other and as the other callbacks. CEF, for one, asks
+//     about fetches on its IO thread. So what they read has to be safe to
+//     read from another thread.
+//
+// None of them may block. page(), allows() and allow_popup() answer on the
+// spot; the rest hand what they got to the reactor (Reactor::wake() is safe
+// from any thread) and return. No callback runs after the destructor has
+// returned, and the destructor mustn't be called from inside one.
 //
 // Errors are std::error_code, like the other interfaces. OS failures carry
 // their own code (an HRESULT in system_category on Windows). Compare against
@@ -170,8 +177,9 @@ class WebView {
         // --- Callbacks (see Threading above) --------------------------
 
         // A line the page sent: each string it posts with
-        // window.chrome.webview.postMessage(), the way player_page.hpp's
-        // say() does on Windows. Only the page's own lines, never the
+        // window.chrome.webview.postMessage(). (player_page.hpp's say()
+        // still uses console.log, which is how CEF reads it; the WebView2
+        // PR makes it post on Windows.) Only the page's own lines, never the
         // popup's. A line can hold the Music-User-Token (am:sign-in), so the
         // web view never logs or keeps it, and wipes its own copy once this
         // returns. Required.
@@ -188,7 +196,9 @@ class WebView {
         // A new page has started replacing the one before it in the window
         // (not for history.pushState(), which keeps the page). `url` is its
         // address. The browser host tracks which page is on show with it,
-        // as CEF's OnLoadStart does today. Optional.
+        // as CEF's OnLoadStart does today. Only for the window's own page,
+        // never for a frame in it or for the popup; the same for
+        // on_load_end(). Optional.
         std::move_only_function<void(std::string_view url)> on_load_start;
 
         // The page at `url` has finished loading, so scripts can run in it.
@@ -234,7 +244,9 @@ class WebView {
     // Runs `script` in the page on show, as CEF's ExecuteJavaScript does:
     // nothing comes back, and a script sent while a page is still loading
     // can be lost with it, so the browser host sends its setup scripts
-    // from on_load_end(). Never runs in the popup.
+    // from on_load_end(). Never runs in the popup. A script can hold a
+    // token (amConfigure(), amSetUserToken()), so the web view never logs
+    // it, and wipes its own copy once it has handed it to the browser.
     //
     // There's no post_message(): the browser host only ever calls the
     // page's functions (amPlay(), amSeek(...)), which this does. Anything
