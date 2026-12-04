@@ -228,8 +228,16 @@ CommandStatus Playback::seek(microseconds to) {
 // The flag only goes once the player plays: a volume change, a pause or a
 // seek while stopped mustn't make the next Play forget the song is gone. The
 // song starts again from 0, so the position does too, wherever a seek since
-// the stop left it. The ring needs no discard(): render() emptied it once
-// the stop had faded out, and the page wrote nothing while stopped.
+// the stop left it, and a seek still on its way there is dropped (#192): the
+// page starts the song from 0, so finishing the seek would report a position
+// the page isn't at. The ring needs no discard(): render() emptied it once
+// the stop had faded out, the seek's discard() drops anything since, and the
+// page wrote nothing while stopped.
+//
+// A switch or a seek still under way waits for the tick after the one the
+// daemon's publish runs, so the request's ack goes out before what the
+// switch or the seek announces (#191). While one is under way the daemon
+// ticks every few milliseconds, so the next tick isn't far off.
 void Playback::after_state_change() {
     const bool playing = state() == PlaybackState::Playing;
     const bool replay =
@@ -241,9 +249,14 @@ void Playback::after_state_change() {
         song_stopped_itself_ = false;
     }
     if (replay) {
-        audio_.set_position_frames(0);
+        audio_.set_position_frames(0); // before the seek's Paused is let go
+        if (seeking_) {
+            seeking_.reset();
+            audio_.set_state(PlaybackState::Playing);
+        }
         request_song(true);
     }
+    answering_ = switching_.has_value() || seeking_.has_value();
 }
 
 PlaybackState Playback::state() const noexcept {
@@ -268,6 +281,12 @@ bool Playback::set_state(PlaybackState wanted) noexcept {
 }
 
 void Playback::tick() {
+    // This is the tick inside a request that changed a switch or a seek
+    // under way (after_state_change()): its ack isn't out yet.
+    if (answering_) {
+        answering_ = false;
+        return;
+    }
     // Without a sound card nothing runs render(), so there's nothing to wait
     // for.
     const bool faded = !has_output_ || audio_.quiet();
