@@ -17,7 +17,7 @@ player page, click the page once (browsers only play sound after a click),
 then call what the daemon would, in the browser's console:
 
     amConfigure('<developer token>')    wait for am:ready
-    amLoad('1440833098')                then amPause(), amSeek(10), amPlay(), amStop()
+    amLoad('1440833098', '1')           then amPause(), amSeek(10), amPlay(), amStop()
 
 Ctrl-C stops it.
 """

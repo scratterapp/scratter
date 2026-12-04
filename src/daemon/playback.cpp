@@ -242,7 +242,7 @@ void Playback::after_state_change() {
     }
     if (replay) {
         audio_.set_position_frames(0);
-        call(hooks_.request_song, song_id_, true);
+        request_song(true);
     }
 }
 
@@ -290,7 +290,7 @@ void Playback::finish_switch() {
         // Off the film page now, before the play state is sent below:
         // otherwise the film would play on while the keyring is read.
         call(hooks_.show_page, done.to);
-        call(hooks_.request_song, song_id_, false);
+        request_song(false);
         audio_.let_page_write(true);
     } else if (is_film(done.to)) {
         call(hooks_.show_page, done.to);
@@ -316,6 +316,11 @@ void Playback::finish_seek() {
     }
     audio_.set_state(done.resume);
     call(hooks_.seeked);
+}
+
+void Playback::request_song(bool again) {
+    ++song_load_;
+    call(hooks_.request_song, song_id_, song_load_, again);
 }
 
 void Playback::stop_song() {
@@ -369,16 +374,17 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
         return song_plays && event.track.catalog_id == song_id_ ? PageVerdict::TakeTrack
                                                                 : PageVerdict::Ignore;
     case PageEventKind::Ended:
-        // A song can't end before its am:track, so one ended before that is
-        // the last song's, landing after the switch but before the page ran
-        // amLoad() for this one.
-        return song_plays && song_.catalog_id == song_id_ ? PageVerdict::PlayNext
-                                                          : PageVerdict::Ignore;
     case PageEventKind::Error:
-        // Not held back until am:track like Ended: a song that can't load
-        // says so with am:error instead of am:track.
-        if (!song_plays) {
+        // Each names the amLoad() it's about (#139). One for an earlier load,
+        // even of the same song, is old news that landed after the switch
+        // but before the page ran this amLoad(). An error about none (0:
+        // amConfigure failed with no amLoad waiting) is followed by the
+        // amLoad's own.
+        if (!song_plays || event.load == 0 || event.load != song_load_) {
             return PageVerdict::Ignore;
+        }
+        if (event.kind == PageEventKind::Ended) {
+            return PageVerdict::PlayNext;
         }
         // A song that isn't there or can't play here is skipped, as Apple
         // Music does. The other errors would stop every song after it too.

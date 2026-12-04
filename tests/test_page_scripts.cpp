@@ -24,11 +24,12 @@ TEST_CASE("amConfigure gets the token, and only a token", "[page]") {
     }
 }
 
-TEST_CASE("amLoad gets the catalog id as a string", "[page]") {
-    CHECK(load_song_script(617154366) == "amLoad(\"617154366\")");
-    // Past 2^53, where a JavaScript number would round it.
-    CHECK(load_song_script(std::numeric_limits<std::uint64_t>::max()) ==
-          "amLoad(\"18446744073709551615\")");
+TEST_CASE("amLoad gets the catalog id and the load's number as strings", "[page]") {
+    CHECK(load_song_script(617154366, 1) == "amLoad(\"617154366\", \"1\")");
+    // Past 2^53, where a JavaScript number would round them.
+    constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+    CHECK(load_song_script(kMax, kMax) ==
+          "amLoad(\"18446744073709551615\", \"18446744073709551615\")");
 }
 
 TEST_CASE("amSeek gets seconds without a decimal point", "[page]") {

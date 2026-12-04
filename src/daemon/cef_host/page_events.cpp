@@ -30,8 +30,8 @@ using Result = std::expected<PageEvent, std::string_view>;
     return event;
 }
 
-// am:ready and am:ended are the word alone: anything after it, even one
-// space, means the page meant something else.
+// am:ready is the word alone: anything after it, even one space, means the
+// page meant something else.
 [[nodiscard]] Result simple(PageEventKind kind, bool more) {
     if (more) {
         return bad("unexpected words after the event");
@@ -56,10 +56,57 @@ using Result = std::expected<PageEvent, std::string_view>;
     return bad("am:state needs playing, paused, stopped or buffering");
 }
 
+// "1440833098" as a number. Apple sends catalog ids as strings of digits.
+[[nodiscard]] std::optional<std::uint64_t> catalog_id(std::string_view text) {
+    std::uint64_t value = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (text.empty() || ec != std::errc{} || end != text.data() + text.size() ||
+        !common::is_valid_catalog_id(common::TrackSource::Catalog, value)) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+// "12": the number the daemon gave an amLoad(), from 1.
+[[nodiscard]] std::optional<std::uint64_t> load_number(std::string_view text) {
+    std::uint64_t value = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (text.empty() || ec != std::errc{} || end != text.data() + text.size() || value == 0) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+// am:ended LOAD: the song amLoad() number LOAD loaded is over.
+[[nodiscard]] Result ended(std::string_view rest) {
+    const auto load = load_number(rest);
+    if (!load) {
+        return bad("am:ended needs the amLoad's number");
+    }
+    PageEvent event = event_of(PageEventKind::Ended);
+    event.load = *load;
+    return event;
+}
+
+// am:error LOAD KIND text. LOAD is the amLoad() the error is about, or "-"
+// for none.
 [[nodiscard]] Result error(std::string_view rest) {
+    const std::size_t load_end = rest.find(' ');
+    if (load_end == std::string_view::npos) {
+        return bad("am:error needs an amLoad's number and a KIND word");
+    }
+    const std::string_view load = rest.substr(0, load_end);
+    PageEvent event = event_of(PageEventKind::Error);
+    if (load != "-") {
+        const auto number = load_number(load);
+        if (!number) {
+            return bad("am:error's amLoad isn't a number from 1 or -");
+        }
+        event.load = *number;
+    }
+    rest.remove_prefix(load_end + 1);
     const std::size_t space = rest.find(' ');
     const std::string_view word = rest.substr(0, space);
-    PageEvent event = event_of(PageEventKind::Error);
     bool known = false;
     for (const PageError kind : {PageError::Token, PageError::NotFound, PageError::NotPlayable,
                                  PageError::Network, PageError::License, PageError::Other}) {
@@ -118,17 +165,6 @@ using Result = std::expected<PageEvent, std::string_view>;
         return event;
     }
     return bad("am:sign-in needs ok, cancelled or failed");
-}
-
-// "1440833098" as a number. Apple sends catalog ids as strings of digits.
-[[nodiscard]] std::optional<std::uint64_t> catalog_id(std::string_view text) {
-    std::uint64_t value = 0;
-    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (text.empty() || ec != std::errc{} || end != text.data() + text.size() ||
-        !common::is_valid_catalog_id(common::TrackSource::Catalog, value)) {
-        return std::nullopt;
-    }
-    return value;
 }
 
 [[nodiscard]] Result track(std::string_view json) {
@@ -332,7 +368,7 @@ std::expected<PageEvent, std::string_view> parse_page_event(std::string_view lin
         return simple(PageEventKind::Ready, more);
     }
     if (name == "ended") {
-        return simple(PageEventKind::Ended, more);
+        return ended(rest);
     }
     if (name == "state") {
         return state(rest);

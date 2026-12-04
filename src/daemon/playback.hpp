@@ -83,9 +83,10 @@ struct PlaybackHooks {
     // At the end of a switch to a film or a song: the browser goes to that
     // page (the player page, or the film's), if it isn't there.
     std::function<void(TrackSource to)> show_page;
-    // Asks the player page for a song. `again` when it's the same song once
-    // more, after it stopped by itself (after_state_change()).
-    std::function<void(std::uint64_t catalog_id, bool again)> request_song;
+    // Asks the player page for a song, as amLoad() number `load` (song_load()).
+    // `again` when it's the same song once more, after it stopped by itself
+    // (after_state_change()).
+    std::function<void(std::uint64_t catalog_id, std::uint64_t load, bool again)> request_song;
     // A seek in a film or a song: the page jumps there.
     std::function<void(std::chrono::microseconds to)> seek_page;
     // The page and the media widget follow the audio path's state.
@@ -123,6 +124,10 @@ class Playback {
     [[nodiscard]] TrackSource source() const noexcept { return source_; }
     // The song, when source() is Catalog.
     [[nodiscard]] std::uint64_t song_id() const noexcept { return song_id_; }
+    // The number of the last amLoad() asked for (request_song), from 1; 0
+    // before the first. Every request gets a new one, the same song's too, so
+    // what the page says about an earlier load can't touch this one (#139).
+    [[nodiscard]] std::uint64_t song_load() const noexcept { return song_load_; }
     // How long what plays is; 0 for the tone without a length and for a song
     // before the page has said (a preview's is no more than 30 seconds).
     [[nodiscard]] std::chrono::microseconds length() const noexcept;
@@ -205,6 +210,7 @@ class Playback {
     [[nodiscard]] CommandStatus play_item(std::size_t index);
     void finish_switch();
     void finish_seek();
+    void request_song(bool again);
 
     audio::AudioPath& audio_;
     audio::SineGenerator& sine_;
@@ -224,6 +230,7 @@ class Playback {
     // page said about it (am:track), once it has. Until then `song_` is for
     // another id, or empty (song_info.hpp).
     std::uint64_t song_id_ = 0;
+    std::uint64_t song_load_ = 0;
     PageTrack song_;
     // Set when a song stopped by itself (it ended, or couldn't play) rather
     // than because someone asked. Loading the next song then plays it instead

@@ -7,7 +7,7 @@
 // answer within 2 s). So:
 //
 //   TokenReader reader(*reactor);       // after the reactor, so it goes first
-//   reader.start(song_id);              // the reactor wakes when it's read
+//   reader.start(load);                 // the reactor wakes when it's read
 //   while (...) {
 //       (void)reactor->run_once(timeout);
 //       if (auto result = reader.take()) { ... result->token ... }
@@ -121,7 +121,8 @@ class TokenReader {
         shared_->result.reset();
     }
 
-    // Reads the token for `request` (the daemon passes the song's id). If a
+    // Reads the token for `request` (the daemon passes the song's load number,
+    // Playback::song_load(), so a read for an earlier load is told apart). If a
     // read is already under way it isn't started twice: its result answers
     // this request instead.
     void start(std::uint64_t request) {

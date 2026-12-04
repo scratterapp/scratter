@@ -507,17 +507,17 @@ int run_daemon(int argc, char** argv) {
     };
     // Asks the player page for a song, once it has the developer token. The
     // first song reads the token from the keyring; the page keeps it.
-    auto request_song = [&](std::uint64_t catalog_id, bool again) {
+    auto request_song = [&](std::uint64_t catalog_id, std::uint64_t load, bool again) {
         if (again) {
             std::fprintf(stderr, "playing Apple Music song %llu again\n",
                          static_cast<unsigned long long>(catalog_id));
         }
         if (cef->has_developer_token()) {
-            cef->load_song(catalog_id);
+            cef->load_song(catalog_id, load);
             return;
         }
         std::fprintf(stderr, "reading the developer token from the keyring\n");
-        token_reader.start(catalog_id);
+        token_reader.start(load); // on_token() loads the song if this is still its load
     };
 
     playback.emplace(
@@ -734,7 +734,7 @@ int run_daemon(int argc, char** argv) {
                     } else {
                         std::fprintf(stderr, "reading the developer token from the keyring\n");
                         sign_in_wants_token = true;
-                        token_reader.start(playback->song_id());
+                        token_reader.start(playback->song_load()); // and for a song waiting on it
                     }
                     return AuthAnswer{.status = CommandStatus::Ok, .answer_now = false};
                 },
@@ -955,7 +955,8 @@ int run_daemon(int argc, char** argv) {
         // the end of the switch then finds it rather than reading the keyring (and
         // maybe asking for its password) a second time.
         const bool for_this_song = cef && playback->source() == TrackSource::Catalog &&
-                                   !playback->switching() && read.request == playback->song_id();
+                                   !playback->switching() && read.request != 0 &&
+                                   read.request == playback->song_load();
         const bool for_next_song =
             cef && playback->switching() && playback->heading_to() == TrackSource::Catalog;
         // Or for a sign-in, whose page needs it as much as a song does.
@@ -998,7 +999,7 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         if (for_this_song) {
-            cef->load_song(playback->song_id());
+            cef->load_song(playback->song_id(), playback->song_load());
         }
         go_on_with_sign_in();
     };
