@@ -23,7 +23,9 @@
 //
 // The daemon stops or skips a song on am:error, so the page prints at most one
 // for each amLoad, and none for a song it has already moved on from
-// (songError below).
+// (songError below). The daemon numbers each amLoad, and am:error and am:ended
+// name the one they're about, so it can ignore what's left of an earlier load,
+// even of the same song (#139; sayError, configureFailed, onPlaybackState).
 //
 // Without an Apple ID sign-in MusicKit only plays Apple's 30-second preview,
 // so am:track says "preview":true until there is one, and its duration_ms is
@@ -77,6 +79,8 @@ let configures = 0;       // counts amConfigure calls, so a superseded one gives
 let unconfigured = null;  // why the last amConfigure failed: { kind, error }
 let wanted = 'play';      // the play state the daemon last asked for
 let songId = null;        // the song the daemon last asked for
+let songLoad = '-';       // the daemon's number for that amLoad, which am:ended and am:error name
+let waiting = false;      // an amLoad is waiting for amConfigure to finish
 let item = null;          // MusicKit's item for songId, once it has loaded
 let seekTo = null;        // an amSeek() from before the song had loaded
 let ready = false;        // the song has loaded and can play, pause and seek
@@ -102,10 +106,12 @@ function errorKind(error) {
   return 'other';
 }
 
-function sayError(kind, error) {
+// Every am:error names the amLoad it's about, or "-" when it's about none, so
+// the daemon can ignore one for a load it has left.
+function sayError(number, kind, error) {
   const code = error?.errorCode ?? error?.code ?? '';
   const text = error?.description || error?.message || String(error ?? '');
-  say(`error ${kind} ${clean(code ? `${code}: ${text}` : text)}`);
+  say(`error ${number} ${kind} ${clean(code ? `${code}: ${text}` : text)}`);
 }
 
 // An error about a song, from whichever part of MusicKit noticed it: the load,
@@ -113,10 +119,10 @@ function sayError(kind, error) {
 // the song on an am:error, so each load prints at most one, and only while it's
 // still the current load: MusicKit can report one failure more than once, and
 // can report the previous song's after amLoad has moved on.
-function songError(load, error, kind = errorKind(error)) {
-  if (load !== loads || errorSent === load) return;
-  errorSent = load;
-  sayError(kind, error);
+function songError(mine, error, kind = errorKind(error)) {
+  if (mine !== loads || errorSent === mine) return;
+  errorSent = mine;
+  sayError(songLoad, kind, error);
 }
 
 function sayState(state) {
@@ -170,7 +176,11 @@ function onPlaybackState(state) {
   } else if (state === S.stopped || state === S.none) {
     sayState('stopped');
   } else if (state === S.ended || state === S.completed) {
-    if (lastState !== 'ended') { lastState = 'ended'; say('ended'); }
+    // Until the current load's setQueue() has finished, MusicKit is still on
+    // the previous song, and an end now is that one's.
+    if (!ready || lastState === 'ended') return;
+    lastState = 'ended';
+    say(`ended ${songLoad}`);
   } else if (state === S.loading || state === S.waiting || state === S.stalled ||
              state === S.seeking) {
     sayState('buffering');
@@ -302,11 +312,22 @@ function configureErrorKind(error) {
 
 // A failed amConfigure is printed once, and again for every amLoad after it
 // (window.amLoad), so a song asked for on an unconfigured page still gets its
-// am:error instead of silence.
+// am:error instead of silence. It's about a load only if an amLoad was waiting
+// for it; songLoad alone may be a load from before, on a page that's being
+// configured again. That load's one am:error is this one. The daemon only
+// configures a live page again right before an amLoad (a new developer token,
+// then load_song), so that amLoad waits and a failure names it. One with no
+// amLoad after it would print "-", which the daemon ignores: it would show
+// Playing over a page with no MusicKit.
 function configureFailed(mine, kind, error) {
   if (mine !== configures) return;
   unconfigured = { kind, error };
-  sayError(kind, error);
+  if (waiting) {
+    waiting = false;
+    songError(loads, error, kind);
+  } else {
+    sayError('-', kind, error);
+  }
   if (signInWanted) {
     signInWanted = false;
     say('sign-in failed the player page could not set up MusicKit');
@@ -356,21 +377,27 @@ window.amConfigure = async (developerToken) => {
   music = configured;
   await queueUserToken();
   if (mine !== configures) return;
+  waiting = false;
   say('ready');
   if (signInWanted) signIn();  // an amSignIn that came before amConfigure
   if (songId !== null) load(); // an amLoad that came before amConfigure
 };
 
-// catalogId is a string: ids can be bigger than a JavaScript number holds.
-window.amLoad = (catalogId) => {
+// catalogId and number are strings: they can be bigger than a JavaScript
+// number holds. number is the daemon's for this amLoad, never reused. (Not
+// called load: that name is the function below, which this calls.)
+window.amLoad = (catalogId, number) => {
   songId = String(catalogId);
+  songLoad = String(number);
   seekTo = null;
+  waiting = false;
   if (music) {
     load();
   } else if (unconfigured) {
     songError(++loads, unconfigured.error, unconfigured.kind);
+  } else {
+    waiting = true; // amConfigure is still running, and loads the song when it's done
   }
-  // Otherwise amConfigure is still running, and loads the song when it's done.
 };
 
 window.amPlay = () => {
