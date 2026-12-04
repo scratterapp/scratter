@@ -231,12 +231,13 @@ CommandStatus Playback::seek(microseconds to) {
 // the stop left it, and a seek still on its way there is dropped (#192): the
 // page starts the song from 0, so finishing the seek would report a position
 // the page isn't at. The ring needs no discard(): render() emptied it once
-// the stop had faded out, the seek threw away anything since, and the page
-// wrote nothing while stopped.
+// the stop had faded out, the seek's discard() drops anything since, and the
+// page wrote nothing while stopped.
 //
 // A switch or a seek still under way waits for the tick after the one the
 // daemon's publish runs, so the request's ack goes out before what the
-// switch or the seek announces (#191).
+// switch or the seek announces (#191). While one is under way the daemon
+// ticks every few milliseconds, so the next tick isn't far off.
 void Playback::after_state_change() {
     const bool playing = state() == PlaybackState::Playing;
     const bool replay =
@@ -248,17 +249,14 @@ void Playback::after_state_change() {
         song_stopped_itself_ = false;
     }
     if (replay) {
+        audio_.set_position_frames(0); // before the seek's Paused is let go
         if (seeking_) {
             seeking_.reset();
-            audio_.set_state(PlaybackState::Playing); // the seek held it at Paused
+            audio_.set_state(PlaybackState::Playing);
         }
-        audio_.set_position_frames(0);
         request_song(true);
     }
-    if (switching_ || seeking_) {
-        answering_ = true;
-        call(hooks_.tick_soon);
-    }
+    answering_ = switching_.has_value() || seeking_.has_value();
 }
 
 PlaybackState Playback::state() const noexcept {

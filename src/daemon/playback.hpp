@@ -165,8 +165,8 @@ class Playback {
     // Play after a song stopped by itself asks the page for it again, from
     // 0, and drops a seek under way (#192). The daemon's publish then runs
     // one tick() before the request's ack; a switch or a seek under way
-    // doesn't finish on that one, but on the tick after (tick_soon), so the
-    // ack goes out before what it announces (#191).
+    // doesn't finish on that one, but on the tick after, so the ack goes out
+    // before what it announces (#191).
     void after_state_change();
     // From every tick: finishes a switch or a seek once the audio is quiet.
     void tick();

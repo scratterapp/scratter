@@ -441,8 +441,8 @@ TEST_CASE("a request during a switch or a seek is answered before it's done",
         REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
         f.calls.clear();
         request(f, PlaybackState::Paused);
-        f.playback->tick(); // the one tick_soon() asked for
-        CHECK(f.calls == std::vector<std::string>{"tick_soon", "ack", "switched"});
+        f.playback->tick(); // the next one
+        CHECK(f.calls == std::vector<std::string>{"ack", "switched"});
         CHECK(f.state_when_done == PlaybackState::Paused);
     }
     SECTION("a stop during a seek, without a sound card") {
@@ -452,7 +452,7 @@ TEST_CASE("a request during a switch or a seek is answered before it's done",
         f.calls.clear();
         request(f, PlaybackState::Stopped);
         f.playback->tick();
-        CHECK(f.calls == std::vector<std::string>{"tick_soon", "ack", "seeked"});
+        CHECK(f.calls == std::vector<std::string>{"ack", "seeked"});
         CHECK(f.state_when_done == PlaybackState::Stopped);
         CHECK(f.position() == 5s);
     }
@@ -465,7 +465,7 @@ TEST_CASE("a request during a switch or a seek is answered before it's done",
         f.calls.clear();
         request(f, PlaybackState::Playing);
         f.playback->tick();
-        CHECK(f.calls == std::vector<std::string>{"tick_soon", "ack", "seeked"});
+        CHECK(f.calls == std::vector<std::string>{"ack", "seeked"});
         CHECK(f.state_when_done == PlaybackState::Playing);
     }
     SECTION("two requests in a row, both before the tick") {
@@ -476,8 +476,7 @@ TEST_CASE("a request during a switch or a seek is answered before it's done",
         request(f, PlaybackState::Paused);
         request(f, PlaybackState::Playing);
         f.playback->tick();
-        CHECK(f.calls ==
-              std::vector<std::string>{"tick_soon", "ack", "tick_soon", "ack", "switched"});
+        CHECK(f.calls == std::vector<std::string>{"ack", "ack", "switched"});
         CHECK(f.state_when_done == PlaybackState::Playing);
     }
     SECTION("a volume change during a seek") {
@@ -490,7 +489,7 @@ TEST_CASE("a request during a switch or a seek is answered before it's done",
         f.playback->tick();
         f.calls.emplace_back("ack");
         f.playback->tick();
-        CHECK(f.calls == std::vector<std::string>{"tick_soon", "ack", "seeked"});
+        CHECK(f.calls == std::vector<std::string>{"ack", "seeked"});
     }
     SECTION("with nothing under way, nothing waits") {
         Fixture f(
