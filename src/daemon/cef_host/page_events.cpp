@@ -127,17 +127,18 @@ using Result = std::expected<PageEvent, std::string_view>;
 }
 
 // An am:sign-in ok whose token isn't one, which ends the sign-in all the same.
+// MusicKit holds it, though, so the daemon signs the page out again.
 [[nodiscard]] PageEvent not_a_token() {
     PageEvent event = event_of(PageEventKind::SignIn);
-    event.sign_in = PageSignIn::Failed;
+    event.sign_in = PageSignIn::Refused;
     event.text = "MusicKit gave something that isn't a Music-User-Token";
     return event;
 }
 
 // am:sign-in ok TOKEN, am:sign-in cancelled, am:sign-in failed [TEXT].
 // The page hands back whatever MusicKit gave, and this decides whether it's
-// a token (#153). One that isn't ends the sign-in as Failed rather than
-// being refused, which would leave the sign-in waiting for good.
+// a token (#153). One that isn't ends the sign-in as Refused, rather than
+// the line being dropped, which would leave the sign-in waiting for good.
 [[nodiscard]] Result sign_in(std::string_view rest) {
     const std::size_t space = rest.find(' ');
     const std::string_view word = rest.substr(0, space);

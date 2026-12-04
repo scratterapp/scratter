@@ -27,7 +27,7 @@
 // are treated as untrusted input: every field is checked, and a line that
 // isn't exactly right is refused whole rather than half used. The one
 // exception: an am:sign-in ok whose token isn't one (is_user_token_text())
-// is a Failed sign-in, so the sign-in still ends.
+// is a Refused sign-in, so the sign-in still ends.
 //
 // am:sign-in ok is the one line that carries a secret: the Music-User-Token
 // MusicKit got from Apple's sign-in (#127). It's never logged
@@ -59,6 +59,7 @@ enum class PageSignIn : std::uint8_t {
     SignedIn,  // PageEvent::user_token holds the token
     Cancelled, // the sign-in window was closed, or the user declined
     Failed,    // MusicKit couldn't sign in; PageEvent::text may say why
+    Refused,   // MusicKit signed in, but the daemon refused its token (#195)
 };
 
 // am:error's KIND word.
