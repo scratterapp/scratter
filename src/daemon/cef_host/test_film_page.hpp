@@ -110,7 +110,7 @@ window.amStop = () => {
   seekTo = null;
   if (ready) { film.pause(); film.currentTime = 0; }
 };
-// amSeek(83.5) jumps to 1:23.5 (CefHost::seek). The daemon pauses the page
+// amSeek(83.5) jumps to 1:23.5 (BrowserHost::seek). The daemon pauses the page
 // before and plays it again after, so the jump is never heard.
 window.amSeek = (seconds) => {
   if (ready) { film.currentTime = seconds; } else { seekTo = seconds; }
@@ -120,7 +120,7 @@ const applySeek = () => {
   if (seekTo !== null) { film.currentTime = seekTo; seekTo = null; }
 };
 // amLoad(true) switches to the unencrypted film, amLoad(false) to the
-// Widevine one, from the start (CefHost::load_film). Same page, same player:
+// Widevine one, from the start (BrowserHost::load_film). Same page, same player:
 // no navigation.
 window.amLoad = (clearFilm) => {
   clear = clearFilm;

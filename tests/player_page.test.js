@@ -75,9 +75,12 @@ const queueOf = () => ({
     }],
 });
 
-// A fresh page in a context of its own, as CEF loads it.
-function openPage({ musicKitLoads = true } = {}) {
+// A fresh page in a context of its own, as CEF loads it, or as WebView2 does
+// with `webView`: then the page's WebView2 messages are kept apart from its
+// console lines.
+function openPage({ musicKitLoads = true, webView = false } = {}) {
     const lines = [];
+    const messages = [];
     const timers = [];
     const configures = []; // each MusicKit.configure(): { options, resolve, reject }
     const context = {
@@ -86,6 +89,9 @@ function openPage({ musicKitLoads = true } = {}) {
         setTimeout: (run, ms) => { timers.push({ run, ms }); return timers.length; },
     };
     context.window = context;
+    if (webView) {
+        context.chrome = { webview: { postMessage: (message) => messages.push(message) } };
+    }
     if (musicKitLoads) {
         context.MusicKit = {
             PlaybackStates: S,
@@ -101,6 +107,7 @@ function openPage({ musicKitLoads = true } = {}) {
     return {
         page: context,
         configures,
+        messages,
         // Every am: line so far, and the same without am:track.
         am: () => lines.filter((line) => line.startsWith('am:')),
         events: () => lines.filter((line) => line.startsWith('am:') &&
@@ -351,4 +358,17 @@ test('a token in MusicKit\'s message never reaches a line', async () => {
     music.queues[0].reject({ errorCode: 'UNAUTHORIZED', description: `Bad ${jwt} token` });
     await settle();
     assert.deepEqual(p.events(), ['am:ready', 'am:error 1 token UNAUTHORIZED: Bad [token] token']);
+});
+
+test('in WebView2 the am: lines go out as messages, not console lines (#200)', async () => {
+    const p = openPage({ webView: true });
+    const music = await configure(p);
+    music.isAuthorized = true; // so am:track comes at once
+    p.page.amLoad('1', '1');
+    await load(music);
+    music.state(S.playing);
+    assert.deepEqual(p.am(), []);
+    assert.equal(p.messages.length, 3);
+    assert.deepEqual([p.messages[0], p.messages[2]], ['am:ready', 'am:state playing']);
+    assert.ok(p.messages[1].startsWith('am:track '));
 });

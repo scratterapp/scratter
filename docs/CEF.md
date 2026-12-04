@@ -19,8 +19,8 @@ Files:
 
 | File | What it is |
 | --- | --- |
-| `src/daemon/cef_host/cef_host.hpp` | The `CefHost` class `main_daemon.cpp` uses. No CEF types in it. |
-| `src/daemon/cef_host/cef_host.cpp` | The real host: settings, the page, the audio handler. Built only with CEF on. |
+| `src/daemon/browser_host.hpp` | The `BrowserHost` class `main_daemon.cpp` uses: the hidden browser, CEF today (WebView2 on Windows to come, #200). No CEF types in it. |
+| `src/daemon/cef_host/cef_host.cpp` | The CEF host: settings, the page, the audio handler. Built only with CEF on. |
 | `src/daemon/cef_host/cef_host_off.cpp` | Stands in when CEF is off; `start()` says how to turn it on. |
 | `src/daemon/cef_host/cef_helper_main.cpp` | The helper program CEF runs for its subprocesses. |
 | `src/daemon/cef_host/test_film_page.hpp` | The built-in page, as a string. |
@@ -293,7 +293,7 @@ doesn't click.
 ## Play, pause, stop
 
 amctl and the media keys change `AudioPath`'s state as before. With a page
-playing, the daemon also calls `CefHost::set_state()`, which runs `amPlay()`,
+playing, the daemon also calls `BrowserHost::set_state()`, which runs `amPlay()`,
 `amPause()` or `amStop()` in the page, so the film stops producing audio
 instead of overflowing the ring buffer.
 
@@ -303,8 +303,9 @@ Apple Music songs play through a second built-in page, `player_page.hpp`,
 served on `player.invalid` like the test film. It loads MusicKit JS v3 and
 plays one song at a time by catalog id. The daemon drives it the same way as
 the film page: it runs functions in the page with `ExecuteJavaScript`, and the
-page answers with `console.log` lines. This section is the contract between
-the two, so the page and the daemon side can be written apart.
+page answers with `console.log` lines. In WebView2 (#200) it posts the same
+lines with `window.chrome.webview.postMessage` instead. This section is the
+contract between the two, so the page and the daemon side can be written apart.
 
 `tests/player_page.test.js` holds the page to it without a browser: ctest runs
 the page's script under Node with a fake MusicKit, in the orders the daemon's
@@ -378,7 +379,7 @@ and a cut never splits a character.
   a thread of its own (`src/daemon/token_reader.hpp`), since a locked keyring
   asks for a password first and the daemon has audio and clients to keep
   going meanwhile. It's checked (an expired one is a log line, not a request
-  to Apple), handed to `CefHost::set_developer_token()`, and the daemon's copy
+  to Apple), handed to `BrowserHost::set_developer_token()`, and the daemon's copy
   wiped (`net::wipe_secret()`). The host keeps one copy, to run
   `amConfigure()` again whenever the page loads (after a renderer crash, or
   coming back from a film), and wipes it on shutdown, or after
@@ -389,7 +390,7 @@ and a cut never splits a character.
   ready picks the page the browser is created on, so it isn't lost behind the
   film the daemon started with.
 - **Events.** `PageClient::OnConsoleMessage` parses each `am:` line and wakes
-  the daemon's reactor. The daemon takes them with `CefHost::take_page_events()`
+  the daemon's reactor. The daemon takes them with `BrowserHost::take_page_events()`
   after every pass of its event loop, not in the reactor's wake callback,
   which `ShutdownSignal` owns on Windows:
   - `am:track` for the song now playing becomes its title, artist, album, cover
@@ -483,7 +484,7 @@ and `amctl status --json`'s `ring_buffer_fill`.
 
 ## Shutting down
 
-`~CefHost()` asks CEF's UI thread to close the browser, waits up to 5 seconds
+`~BrowserHost()` asks CEF's UI thread to close the browser, waits up to 5 seconds
 for `OnBeforeClose()`, then calls `CefShutdown()` from the reactor thread (CEF
 must be shut down from the thread that started it). The daemon does this right
 after the media keys go away and before the audio sink stops, so nothing

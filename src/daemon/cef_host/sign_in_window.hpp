@@ -6,7 +6,7 @@
 // here and does the steps that come back, so the tests can play every order
 // of events without CEF or a real window.
 //
-//   CefHost::sign_in()       start()          amSignIn() now, or once the
+//   BrowserHost::sign_in()   start()          amSignIn() now, or once the
 //   player page's OnLoadEnd  page_loaded()    page has loaded
 //   OnBeforePopup            open_window()    the one window it may open
 //   the window's OnAfterCreated  window_created()
@@ -15,7 +15,7 @@
 //   the page's OnBeforeClose opener_closed()  forget a window on its way (#155)
 //   kSignInWindowDeadline    window_overdue() CEF failed to create it (#188)
 //   am:sign-in from the page answered()       the page says how it ended
-//   CefHost::cancel_sign_in(), close()        cancel()
+//   BrowserHost::cancel_sign_in(), close()    cancel()
 //   the page goes elsewhere or its renderer dies   give_up()
 //
 // From start() until the sign-in ends or is cancelled it's active(),
@@ -62,7 +62,7 @@ enum class SignInPage : std::uint8_t {
 
 class SignInWindow {
   public:
-    // A sign-in asked for (CefHost::sign_in()). `loaded`: the player page
+    // A sign-in asked for (BrowserHost::sign_in()). `loaded`: the player page
     // has loaded, so amSignIn() can run now. Fails at once on another page.
     [[nodiscard]] SignInSteps start(SignInPage page, bool loaded) {
         if (page == SignInPage::Other) {

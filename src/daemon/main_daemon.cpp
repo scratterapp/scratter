@@ -94,7 +94,7 @@
 #include "daemon/audio_engine/sine_generator.hpp"
 #include "daemon/audio_engine/spectrum.hpp"
 #include "daemon/audio_engine/tone_pacer.hpp"
-#include "daemon/cef_host/cef_host.hpp"
+#include "daemon/browser_host.hpp"
 #include "daemon/control_server.hpp"
 #include "daemon/playback.hpp"
 #include "daemon/token_reader.hpp"
@@ -167,7 +167,7 @@ struct Options {
     microseconds tone_length{0}; // 0: the tone has no end
     std::string ui_program;      // --ui; empty: am-ui next to the daemon
     std::string vault_service{am::pal::kVaultService}; // --vault
-    am::daemon::CefHostOptions cef;
+    am::daemon::BrowserHostOptions cef;
 };
 
 std::optional<Options> parse_arguments(std::span<char*> args) {
@@ -357,8 +357,8 @@ int run_daemon(int argc, char** argv) {
     // and then stays up until the daemon quits (CEF can't start twice in one
     // process). Declared after `audio` and the sink so it's destroyed before
     // them.
-    using Page = am::daemon::CefHostOptions::Page;
-    std::optional<am::daemon::CefHost> cef;
+    using Page = am::daemon::BrowserHostOptions::Page;
+    std::optional<am::daemon::BrowserHost> cef;
     Page page_open = Page::WidevineFilm; // which page the browser has, or is going to
     auto page_for = [](TrackSource of) {
         return of == TrackSource::Catalog     ? Page::Player
@@ -404,7 +404,7 @@ int run_daemon(int argc, char** argv) {
         options_cef.sample_rate_hz = sample_rate;
         options_cef.page = page_for(to);
         options_cef.on_page_event = [&reactor] { reactor->wake(); };
-        auto started = am::daemon::CefHost::start(options_cef, *audio);
+        auto started = am::daemon::BrowserHost::start(options_cef, *audio);
         if (!started) {
             std::fprintf(stderr, "couldn't start CEF: %s\n", started.error().c_str());
             return false;
@@ -535,7 +535,7 @@ int run_daemon(int argc, char** argv) {
         am::daemon::PlaybackHooks{
             .prepare_page =
                 [&](TrackSource to) {
-                    if (!am::daemon::CefHost::built_in()) {
+                    if (!am::daemon::BrowserHost::built_in()) {
                         return CommandStatus::NotSupported;
                     }
                     if (!cef) {
@@ -705,10 +705,10 @@ int run_daemon(int argc, char** argv) {
                         break;
                     }
                     // Signing in opens Apple's sign-in from the player page
-                    // (CefHost::sign_in()), so it needs CEF, and the player
+                    // (BrowserHost::sign_in()), so it needs CEF, and the player
                     // page in place of a film's. Clients hear SigningIn, then
                     // how it ended, through take_from_other_threads().
-                    if (!am::daemon::CefHost::built_in()) {
+                    if (!am::daemon::BrowserHost::built_in()) {
                         return AuthAnswer{.status = CommandStatus::NotSupported,
                                           .answer_now = false};
                     }
@@ -953,7 +953,7 @@ int run_daemon(int argc, char** argv) {
 
     // 8. What arrives from other threads: the developer token (token_reader),
     // the Apple ID sign-in (user_token) and the player page's events
-    // (CefHost). All of them wake the reactor, and this runs on its thread.
+    // (BrowserHost). All of them wake the reactor, and this runs on its thread.
     auto on_token = [&](am::daemon::TokenReader::Result read) {
         // For the song playing now, or for one a switch is on its way to: a
         // token that lands while a song-to-song switch fades out is kept, and
