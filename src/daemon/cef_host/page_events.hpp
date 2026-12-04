@@ -25,7 +25,9 @@
 //
 // The page's lines come from JavaScript that loads code from Apple, so they
 // are treated as untrusted input: every field is checked, and a line that
-// isn't exactly right is refused whole rather than half used.
+// isn't exactly right is refused whole rather than half used. The one
+// exception: an am:sign-in ok whose token isn't one (is_user_token_text())
+// is a Failed sign-in, so the sign-in still ends.
 //
 // am:sign-in ok is the one line that carries a secret: the Music-User-Token
 // MusicKit got from Apple's sign-in (#127). It's never logged

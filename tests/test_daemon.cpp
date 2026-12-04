@@ -138,13 +138,14 @@ struct Client {
         return h.seq_id;
     }
 
-    // Reads messages until one with `opcode` arrives, skipping others (the
-    // PlaybackStateEvents that come with every change, for example). Returns
-    // its payload, or nothing on timeout or hang-up. The opcodes it skipped
-    // go in `skipped`, if given.
-    std::optional<std::vector<std::byte>> wait_for(Opcode opcode,
-                                                   std::vector<Opcode>* skipped = nullptr) {
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+    struct Message {
+        Opcode opcode;
+        std::vector<std::byte> payload;
+    };
+
+    // The next message, whatever it is, or nothing if none arrives before
+    // `deadline` or the daemon hangs up.
+    std::optional<Message> next_message(std::chrono::steady_clock::time_point deadline) {
         while (std::chrono::steady_clock::now() < deadline) {
             auto r = channel->receive(buffer);
             REQUIRE(r.has_value());
@@ -158,12 +159,26 @@ struct Client {
             const std::span<const std::byte> frame(buffer.data(), r->bytes);
             auto header = validate_frame(frame);
             REQUIRE(header.has_value());
-            if (header->opcode == opcode) {
-                auto payload = frame.subspan(kFrameHeaderBytes);
-                return std::vector<std::byte>(payload.begin(), payload.end());
+            const auto payload = frame.subspan(kFrameHeaderBytes);
+            return Message{.opcode = header->opcode,
+                           .payload = std::vector<std::byte>(payload.begin(), payload.end())};
+        }
+        return std::nullopt;
+    }
+
+    // Reads messages until one with `opcode` arrives, skipping others (the
+    // PlaybackStateEvents that come with every change, for example). Returns
+    // its payload, or nothing on timeout or hang-up. The opcodes it skipped
+    // go in `skipped`, if given.
+    std::optional<std::vector<std::byte>> wait_for(Opcode opcode,
+                                                   std::vector<Opcode>* skipped = nullptr) {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (auto message = next_message(deadline)) {
+            if (message->opcode == opcode) {
+                return std::move(message->payload);
             }
             if (skipped != nullptr) {
-                skipped->push_back(header->opcode);
+                skipped->push_back(message->opcode);
             }
         }
         return std::nullopt;
@@ -1169,6 +1184,103 @@ TEST_CASE("a stopped queue stays stopped as it moves", "[daemon][queue]") {
     track = client.wait_for(Opcode::TrackChangedEvent);
     REQUIRE(track.has_value());
     CHECK(decode_body<TrackChangedBody>(*track)->queue_index == 0);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+// #174: a switch holds the audio path at Stopped until the old source has
+// faded out, and a seek holds it at Paused. A Stop or a Pause that arrives
+// meanwhile still counts: it's what the switch or the seek ends in. Each pair
+// of requests goes out back to back, so the second one usually lands while
+// the first is under way (with --no-audio, before the next tick); landing
+// after it has to end the same way.
+TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in",
+          "[daemon][queue][seek]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-held-state";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    REQUIRE(client.wait_for(Opcode::QueueChangedEvent).has_value());
+
+    auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(page.read().playback_state == PlaybackState::Playing);
+
+    // Reads until the second request's ack is in and `done` has seen the
+    // first one finish, then until the Pong of a Ping sent after that, so
+    // nothing either of them caused is still on its way. Returns the last
+    // PlaybackStateEvent.
+    auto settle = [&](std::uint64_t second,
+                      const std::function<bool(const Client::Message&)>& done) {
+        std::optional<PlaybackStateBody> last;
+        bool acked = false;
+        bool finished = false;
+        bool pinged = false;
+        bool ponged = false;
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (auto message = client.next_message(deadline)) {
+            if (message->opcode == Opcode::PlaybackStateEvent) {
+                const auto state = decode_body<PlaybackStateBody>(message->payload);
+                REQUIRE(state.has_value());
+                last = *state;
+            }
+            if (message->opcode == Opcode::CommandAck) {
+                const auto result = decode_body<CommandResultBody>(message->payload);
+                REQUIRE(result.has_value());
+                acked = acked || result->request_seq_id == second;
+            }
+            finished = finished || done(*message);
+            if (message->opcode == Opcode::Pong) {
+                ponged = true;
+                break;
+            }
+            if (acked && finished && !pinged) {
+                client.send(Opcode::Ping);
+                pinged = true;
+            }
+        }
+        CHECK(ponged);
+        return last;
+    };
+
+    SECTION("a stop during a switch") {
+        const QueueItem tone{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}};
+        const auto load = client.send(Opcode::LoadTrackReq, tone);
+        const auto stop = client.send(Opcode::StopReq);
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, load).has_value());
+        const auto last = settle(stop, [](const Client::Message& message) {
+            return message.opcode == Opcode::TrackChangedEvent;
+        });
+        REQUIRE(last.has_value());
+        CHECK(last->state == PlaybackState::Stopped);
+        CHECK(page.read().playback_state == PlaybackState::Stopped);
+    }
+    SECTION("a pause during a seek") {
+        constexpr std::uint64_t kTo = 30'000'000;
+        const auto seek = client.send(Opcode::SeekReq, SeekBody{.position_micros = kTo});
+        const auto pause = client.send(Opcode::PauseReq);
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seek).has_value());
+        // The seek is done once a state says it's there; until then the
+        // position is the old one, a moment after the start.
+        const auto last = settle(pause, [](const Client::Message& message) {
+            if (message.opcode != Opcode::PlaybackStateEvent) {
+                return false;
+            }
+            const auto state = decode_body<PlaybackStateBody>(message.payload);
+            return state.has_value() && state->position_micros >= kTo;
+        });
+        REQUIRE(last.has_value());
+        CHECK(last->state == PlaybackState::Paused);
+        CHECK(last->position_micros >= kTo);
+        CHECK(page.read().playback_state == PlaybackState::Paused);
+    }
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);

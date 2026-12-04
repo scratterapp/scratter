@@ -14,6 +14,7 @@
 
 #include "daemon/cef_host/page_events.hpp"
 #include "daemon/cef_host/page_policy.hpp"
+#include "daemon/cef_host/page_scripts.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -30,6 +31,13 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         if (event->kind == am::daemon::PageEventKind::Track &&
             (song.catalog_id == 0 || song.duration > am::daemon::kMaxSongDuration ||
              (!song.artwork_url.empty() && !am::daemon::is_cover_art_url(song.artwork_url)))) {
+            std::abort();
+        }
+        // Only a sign-in that worked carries a token, and only one that is one.
+        if (event->kind == am::daemon::PageEventKind::SignIn &&
+            (event->sign_in == am::daemon::PageSignIn::SignedIn
+                 ? !am::daemon::is_user_token_text(event->user_token)
+                 : !event->user_token.empty())) {
             std::abort();
         }
         if (event->text.size() > am::daemon::kMaxErrorTextBytes) {

@@ -3,8 +3,8 @@
 // itself, and what the player page's events mean. The daemon around it, from
 // a client's side, is in test_daemon.cpp.
 //
-// Like the daemon, the tests set the audio path's play state themselves for a
-// Play, Pause or Stop, and then call after_state_change() and tick(), which is
+// Like the daemon, the tests hand a Play, Pause or Stop to set_state(), and
+// when that changed something call after_state_change() and tick(), which is
 // what the daemon's publish() does.
 
 #include "daemon/playback.hpp"
@@ -106,7 +106,8 @@ struct Fixture {
     std::vector<std::string> calls;                // the hooks, in order
     std::vector<std::pair<std::uint64_t, bool>> songs_requested;
     std::vector<microseconds> page_seeks;
-    // What the audio path said when switched() or seeked() ran.
+    // What the audio path said when switched(), seeked() or stopped_itself()
+    // ran: what the daemon tells everyone.
     PlaybackState state_when_done = PlaybackState::Stopped;
     std::optional<Playback> playback;
 
@@ -143,7 +144,11 @@ struct Fixture {
                     calls.emplace_back("seeked");
                     state_when_done = audio->state();
                 },
-            .stopped_itself = [this] { calls.emplace_back("stopped_itself"); },
+            .stopped_itself =
+                [this] {
+                    calls.emplace_back("stopped_itself");
+                    state_when_done = audio->state();
+                },
         };
     }
 
@@ -154,12 +159,13 @@ struct Fixture {
         }
     }
 
-    // A Play, Pause or Stop from a client: the control server sets the state,
-    // then the daemon publishes it, which ticks.
+    // A Play, Pause or Stop from a client: Playback takes it, then the
+    // daemon publishes it if it changed anything, which ticks.
     void command(PlaybackState state) {
-        audio->set_state(state);
-        playback->after_state_change();
-        playback->tick();
+        if (playback->set_state(state)) {
+            playback->after_state_change();
+            playback->tick();
+        }
     }
 
     // Lets a switch or a seek finish.
@@ -359,27 +365,62 @@ TEST_CASE("a play or pause during a switch is what the new source starts in",
     CHECK(f.audio->state() == PlaybackState::Paused);
 }
 
-TEST_CASE("a stop during a switch, or a pause during a seek, is lost today",
+TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in",
           "[playback][switch][seek]") {
-    // The switch holds the audio path at Stopped, and the seek at Paused, so
-    // a StopReq or PauseReq then changes nothing the tick can see: the
-    // control server doesn't even publish it. What plays next carries on in
-    // the state from before. Kept as it is by #143, which only moved this
-    // code; #174 is about changing it.
+    // #174: the switch holds the audio path at Stopped, and the seek at
+    // Paused, so the request is a change to what it's heading for, not to
+    // the audio path. It still counts, and set_state() says so, so the
+    // daemon publishes it.
     Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
 
     SECTION("a stop during a switch") {
         REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
-        f.command(PlaybackState::Stopped);
+        CHECK(f.playback->state() == PlaybackState::Playing);
+        CHECK(f.playback->set_state(PlaybackState::Stopped));
+        CHECK(f.playback->state() == PlaybackState::Stopped);
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+        CHECK_FALSE(f.playback->set_state(PlaybackState::Stopped)); // nothing new
+        f.playback->tick(); // not faded out yet: still held, still heading for it
+        REQUIRE(f.playback->switching());
+        CHECK(f.playback->state() == PlaybackState::Stopped);
         f.finish();
-        CHECK(f.audio->state() == PlaybackState::Playing);
+        CHECK(f.state_when_done == PlaybackState::Stopped);
+        CHECK(f.audio->state() == PlaybackState::Stopped);
     }
     SECTION("a pause during a seek") {
         REQUIRE(f.playback->seek(5s) == CommandStatus::Ok);
-        f.command(PlaybackState::Paused);
+        CHECK(f.playback->state() == PlaybackState::Playing);
+        CHECK(f.playback->set_state(PlaybackState::Paused));
+        CHECK(f.playback->state() == PlaybackState::Paused);
+        CHECK(f.audio->state() == PlaybackState::Paused);
+        CHECK_FALSE(f.playback->set_state(PlaybackState::Paused));
+        f.playback->tick();
+        REQUIRE(f.playback->seeking());
+        CHECK(f.playback->state() == PlaybackState::Paused);
         f.finish();
-        CHECK(f.audio->state() == PlaybackState::Playing);
+        CHECK(f.state_when_done == PlaybackState::Paused);
+        CHECK(f.audio->state() == PlaybackState::Paused);
+        CHECK(f.position() == 5s);
     }
+    SECTION("and back again before it's done") {
+        REQUIRE(f.playback->seek(5s) == CommandStatus::Ok);
+        f.command(PlaybackState::Paused);
+        f.command(PlaybackState::Playing);
+        f.finish();
+        CHECK(f.state_when_done == PlaybackState::Playing);
+    }
+}
+
+TEST_CASE("set_state() plays, pauses and stops what plays", "[playback]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    CHECK_FALSE(f.playback->set_state(PlaybackState::Playing));
+    CHECK(f.playback->set_state(PlaybackState::Paused));
+    CHECK(f.audio->state() == PlaybackState::Paused);
+    CHECK(f.playback->set_state(PlaybackState::Stopped));
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.calls.empty()); // what to tell, and when, is the daemon's
 }
 
 TEST_CASE("a second load during a switch keeps the first one's play state", "[playback][switch]") {
@@ -554,28 +595,51 @@ TEST_CASE("Stop during a seek, then Previous, stays stopped", "[playback][queue]
     CHECK(f.position() == 0us);
 }
 
-TEST_CASE("a song that stops by itself during a seek is paused until the seek is done",
-          "[playback][song][seek]") {
-    // Today's behaviour, which #175 is about changing: the daemon's
-    // stopped_itself hook publishes, which ticks, and the tick holds the
-    // audio path paused for the seek. Clients are told Paused, and Stopped
-    // only once the seek is done.
+TEST_CASE("a song that stops by itself during a seek stops at once", "[playback][song][seek]") {
+    // #175: the stop wins, and the seek is dropped, as a switch would drop
+    // it. Clients are told Stopped once, not Paused until the seek is done.
     Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
     REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
     f.calls.clear();
     f.playback->stop_song();
     CHECK(f.calls == std::vector<std::string>{"stopped_itself"});
-    CHECK(f.audio->state() == PlaybackState::Stopped);
+    CHECK(f.state_when_done == PlaybackState::Stopped);
+    CHECK_FALSE(f.playback->seeking());
 
     f.playback->tick(); // what the daemon's stopped_itself hook runs
-    CHECK(f.playback->seeking());
-    CHECK(f.audio->state() == PlaybackState::Paused);
+    CHECK(f.audio->state() == PlaybackState::Stopped);
 
     f.finish();
-    CHECK_FALSE(f.playback->seeking());
-    CHECK(f.state_when_done == PlaybackState::Stopped);
+    CHECK_FALSE(f.called("seeked"));
     CHECK(f.audio->state() == PlaybackState::Stopped);
-    CHECK(f.position() == 20s);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+}
+
+TEST_CASE("a song that stops by itself during a switch changes nothing", "[playback][song]") {
+    // The song is on its way out, and the switch ends in its own state.
+    SongFixture f({song(1), song(2)});
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    f.calls.clear();
+    f.playback->stop_song();
+    CHECK(f.calls.empty());
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 2);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+}
+
+TEST_CASE("a song that stops by itself after a stop during a seek changes nothing",
+          "[playback][song][seek]") {
+    // A stop asked for during the seek is what the seek ends in already.
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
+    f.command(PlaybackState::Stopped);
+    f.calls.clear();
+    f.playback->stop_song();
+    CHECK(f.calls.empty());
+    CHECK(f.playback->seeking());
+    f.finish();
+    CHECK(f.state_when_done == PlaybackState::Stopped);
 }
 
 TEST_CASE("append adds to the queue and leaves what plays", "[playback][queue]") {

@@ -292,10 +292,12 @@ ctest --preset windows-msvc-debug
 CI (`.github/workflows/ci.yml`) path-filters: changes only under `src/pal/linux/`
 skip the Windows job, changes only under `src/pal/win32/` skip the Linux job, and
 everything else runs both. Linux CI runs on Ubuntu, not Arch, and builds and tests
-`linux-debug`, `linux-asan` and `linux-tsan`, runs clang-tidy, and builds `linux-cef` and `linux-cef-release`
+`linux-debug`, `linux-asan` and `linux-tsan`, runs clang-tidy 23 (from apt.llvm.org, over a
+clang-20 build), and builds `linux-cef` and `linux-cef-release`
 against Google's prebuilt CEF of the same version (it can't decode AAC, but it
 compiles and links the same). A separate `ipc-fuzz` job runs the IPC
 frame fuzzer for 10 million inputs, the last part of the spec's Phase 1 gate.
+A `rules` job (`tools/check_rules/`) fails on an OS conditional outside `src/pal/` and on AI attribution in the commits a PR or push adds.
 
 Tests use [Catch2 v3](https://github.com/catchorg/Catch2), which CMake downloads with
 `FetchContent` on first configure (so that first configure needs internet). Each

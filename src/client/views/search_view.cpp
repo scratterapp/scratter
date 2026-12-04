@@ -17,9 +17,9 @@ std::string_view song_answer_line(std::optional<CommandOutcome> outcome) {
     case CommandOutcome::Ok:
         return "The daemon is starting it";
     case CommandOutcome::NotSupported:
-        return "The daemon can't play Apple Music songs yet";
+        return "This daemon was built without CEF, so it can't play Apple Music songs";
     case CommandOutcome::Failed:
-        return "The daemon tried, and the player page couldn't play it";
+        return "The daemon couldn't start its browser (CEF) to play it";
     case CommandOutcome::BadRequest:
         return "The daemon couldn't read the request";
     case CommandOutcome::NotConnected:
@@ -147,9 +147,8 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
             asked_outcome_.reset();
         }
         const bool hovered = ImGui::IsItemHovered();
-        if (song.catalog_id == 0) {
-            ImGui::SetItemTooltip("This song has no catalog id, so it can't be asked for");
-        }
+        // What SetItemTooltip() waits for: the hover held a moment.
+        const bool held = ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip);
         ImGui::PopID();
         const bool picked = asked_search_ == page.search && asked_row_ == index;
         if (picked || hovered) {
@@ -173,11 +172,18 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
                 draw_fitted(draw, {album_x, middle_y}, song.album, album_width, to_u32(kTextDim)) ||
                 cut;
         }
+        // One tooltip a row: the words cut short, at once, and why a song
+        // without a catalog id can't be clicked (on its own, after the usual
+        // tooltip wait).
+        constexpr const char* kNoId = "This song has no catalog id, so it can't be asked for";
         if (cut && hovered) {
-            ImGui::SetTooltip("%.*s\n%.*s  \xC2\xB7  %.*s", static_cast<int>(song.title.size()),
+            ImGui::SetTooltip("%.*s\n%.*s  \xC2\xB7  %.*s%s%s", static_cast<int>(song.title.size()),
                               song.title.data(), static_cast<int>(song.artist.size()),
                               song.artist.data(), static_cast<int>(song.album.size()),
-                              song.album.data());
+                              song.album.data(), song.catalog_id == 0 ? "\n" : "",
+                              song.catalog_id == 0 ? kNoId : "");
+        } else if (song.catalog_id == 0 && held) {
+            ImGui::SetTooltip("%s", kNoId);
         }
         const std::string length = format_clock(song.duration_micros);
         const float length_width = ImGui::CalcTextSize(length.c_str()).x;
