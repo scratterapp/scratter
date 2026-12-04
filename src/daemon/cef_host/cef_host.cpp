@@ -854,9 +854,20 @@ class PageClient final : public CefClient,
             return;
         }
         PageEvent& event = *steps.ended;
-        const char* how = event.sign_in == PageSignIn::SignedIn    ? "ok (token not shown)"
-                          : event.sign_in == PageSignIn::Cancelled ? "cancelled"
-                                                                   : "failed";
+        const char* how = "failed";
+        switch (event.sign_in) {
+        case PageSignIn::SignedIn:
+            how = "ok (token not shown)";
+            break;
+        case PageSignIn::Cancelled:
+            how = "cancelled";
+            break;
+        case PageSignIn::Refused:
+            how = "ok, refused:"; // the text says why; what the page sent isn't logged
+            break;
+        case PageSignIn::Failed:
+            break;
+        }
         std::fprintf(stderr, "page: am:sign-in %s%s%s\n", how, event.text.empty() ? "" : " ",
                      event.text.c_str());
         push_event(std::move(event));
