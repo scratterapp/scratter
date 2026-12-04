@@ -64,6 +64,7 @@ set(AM_TESTS
     test_playback
     test_user_token
     test_imgui_flags
+    test_web_view
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
