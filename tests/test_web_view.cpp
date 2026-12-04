@@ -1,9 +1,10 @@
 // Tests for WebView (src/pal/interfaces/web_view.hpp).
 //
 // No platform has a web view yet: Linux keeps CEF, and the Windows WebView2
-// version is still to come (#200). So create() fails with not_supported on
-// every build, without calling any of the callbacks it was given. The
-// Windows PR for #200 replaces that case with ones for the real thing.
+// version is still to come (#200). So create() fails with
+// function_not_supported on every build, without calling any of the callbacks
+// it was given. The Windows PR for #200 replaces that case with ones for the
+// real thing.
 
 #include "web_view.hpp"
 
@@ -79,12 +80,12 @@ TEST_CASE("WebView create() isn't supported on this build yet") {
 
     auto view = WebView::create(std::move(options));
     REQUIRE(!view);
-    CHECK(view.error() == std::errc::not_supported);
+    CHECK(view.error() == std::errc::function_not_supported);
     CHECK(calls == 0);
 }
 
 TEST_CASE("WebView create() isn't supported even with no options") {
     auto view = WebView::create({});
     REQUIRE(!view);
-    CHECK(view.error() == std::errc::not_supported);
+    CHECK(view.error() == std::errc::function_not_supported);
 }

@@ -4,11 +4,11 @@
 // daemon drives and whose decoded audio comes back to us (#200).
 //
 //   Linux:    not used. Linux keeps the CEF host (src/daemon/cef_host/), and
-//             create() fails with not_supported.
+//             create() fails with function_not_supported.
 //   Windows:  WebView2, the Edge runtime that ships with Windows. Its Widevine
 //             passes the license server's VMP check, which our own CEF build
 //             can't (#127). Not written yet: create() fails with
-//             not_supported until the Windows PR for #200 lands.
+//             function_not_supported until the Windows PR for #200 lands.
 //
 // This is the platform half only. The shared browser host in src/daemon/
 // (BrowserHost) owns what the page means: it turns page lines into
@@ -60,12 +60,13 @@
 // their own code (an HRESULT in system_category on Windows). Compare against
 // std::errc to branch:
 //
-//   std::errc::not_supported              no web view on this platform (Linux),
+//   std::errc::function_not_supported     no web view on this platform (Linux),
 //                                         or this platform's version isn't
 //                                         written yet
 //   std::errc::no_such_file_or_directory  the browser runtime isn't installed
-//   std::errc::invalid_argument           an empty page_origin, a callback
-//                                         missing, or a sample rate of 0
+//   std::errc::invalid_argument           an empty page_origin, a required
+//                                         callback missing, or a sample rate
+//                                         of 0
 //
 // There is one class and one set of member functions. src/pal/linux/web_view_none.cpp
 // defines them on Linux and src/pal/win32/webview2_view.cpp on Windows, and CMake
