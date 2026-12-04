@@ -530,6 +530,7 @@ scratter/
 │   │   │   ├── media_controls.hpp     # OS media transport (MPRIS / SMTC) interface
 │   │   │   ├── browser_files.hpp      # CEF's profile folder, the program's folder, the installed Widevine CDM, whether the sandbox can start
 │   │   │   ├── process_launch.hpp     # The daemon starts am-ui (MPRIS Raise with no window open)
+│   │   │   ├── web_view.hpp           # A hidden web view for the shared browser host: pages from memory, page lines, decoded audio, one popup (#200)
 │   │   │   └── cef_main_args.hpp      # CefMainArgs per OS; its .cpp files build am_pal_cef (only with AM_WITH_CEF)
 │   │   ├── linux/                     # Owner: Linux developer
 │   │   │   ├── epoll_reactor.cpp      # epoll + eventfd + timerfd
@@ -548,6 +549,7 @@ scratter/
 │   │   │   ├── browser_sandbox.cpp    # user namespaces or a setuid chrome-sandbox, as Chromium picks (#144)
 │   │   │   ├── browser_sandbox_internal.hpp # its steps, exposed for test_browser_files
 │   │   │   ├── process_launch.cpp     # posix_spawn of am-ui, collected through a pidfd on the reactor
+│   │   │   ├── web_view_none.cpp      # No web view on Linux (CEF plays pages there): create() is not_supported
 │   │   │   └── cef_main_args.cpp      # CefMainArgs from argc and argv
 │   │   └── win32/                     # Owner: Windows developer
 │   │       ├── iocp_reactor.cpp       # IOCP + PostQueuedCompletionStatus + timer in the wait timeout
@@ -561,6 +563,7 @@ scratter/
 │   │       ├── smtc_controls.cpp      # SystemMediaTransportControls (WinRT ABI with WRL), hidden window on its own thread
 │   │       ├── browser_files.cpp      # CEF profile folder, installed Widevine and the (always ready) sandbox on Windows
 │   │       ├── process_launch.cpp     # CreateProcessW of am-ui, passing only its standard handles
+│   │       ├── webview2_view.cpp      # WebView2 web view (#200); a stub for now, create() is not_supported
 │   │       └── cef_main_args.cpp      # CefMainArgs from GetModuleHandleW(nullptr)
 │   ├── net/                           # Target: am_net (Static Library - Async HTTP & JSON)
 │   │   ├── http_client.hpp/.cpp       # HttpClient: libcurl multi handle on its own thread (3.3.1)
@@ -716,6 +719,7 @@ scratter/
     ├── test_credential_vault.cpp      # CredentialVault contract (skips where there's no vault or no keyring running)
     ├── test_secret_vault.cpp          # Linux-only: the keyring vault against no bus, no keyring and a broken keyring on a private bus
     ├── test_media_controls.cpp        # MediaControls contract, daemon side (skips where there's no media control service)
+    ├── test_web_view.cpp              # WebView: move-only, and create() not_supported until the WebView2 version (#200)
     ├── test_mpris_controls.cpp        # Linux-only: plays the desktop's side of MPRIS over D-Bus (skips with no session bus)
     ├── private_bus.hpp                # A private dbus-daemon for one test, used by test_secret_vault, test_mpris_controls and test_daemon
     ├── test_keyring.hpp               # A Secret Service keyring played on that bus: broken, or holding one secret (test_secret_vault, test_daemon)
