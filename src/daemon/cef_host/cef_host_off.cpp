@@ -36,7 +36,7 @@ void CefHost::sign_in() {}
 
 void CefHost::cancel_sign_in() {}
 
-void CefHost::load_song(std::uint64_t) {}
+void CefHost::load_song(std::uint64_t, std::uint64_t) {}
 
 std::vector<PageEvent> CefHost::take_page_events() { return {}; }
 

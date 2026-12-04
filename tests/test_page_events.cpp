@@ -59,7 +59,13 @@ PageEvent parsed(const std::string& line) {
 
 TEST_CASE("the page's simple events", "[page]") {
     CHECK(parsed("am:ready").kind == PageEventKind::Ready);
-    CHECK(parsed("am:ended").kind == PageEventKind::Ended);
+    const auto ended = parse_page_event("am:ended 3");
+    REQUIRE(ended.has_value());
+    CHECK(ended->kind == PageEventKind::Ended);
+    CHECK(ended->load == 3);
+    CHECK(parsed("am:ended 18446744073709551615").load == 18446744073709551615u);
+    CHECK(parsed("am:ready").load == 0); // 0 for every kind but Ended and Error
+    CHECK(parsed("am:state playing").load == 0);
 
     const auto playing = parse_page_event("am:state playing");
     REQUIRE(playing.has_value());
@@ -71,7 +77,15 @@ TEST_CASE("the page's simple events", "[page]") {
 
     CHECK_FALSE(parse_page_event("am:ready now").has_value());
     CHECK_FALSE(parse_page_event("am:ready ").has_value()); // not even a space after it
+    // am:ended names its amLoad(), always: an end is never about none.
+    CHECK_FALSE(parse_page_event("am:ended").has_value());
     CHECK_FALSE(parse_page_event("am:ended ").has_value());
+    CHECK_FALSE(parse_page_event("am:ended -").has_value());
+    CHECK_FALSE(parse_page_event("am:ended 0").has_value());
+    CHECK_FALSE(parse_page_event("am:ended 3 4").has_value());
+    CHECK_FALSE(parse_page_event("am:ended 3x").has_value());
+    CHECK_FALSE(parse_page_event("am:ended +3").has_value());
+    CHECK_FALSE(parse_page_event("am:ended 18446744073709551616").has_value());
     CHECK_FALSE(parse_page_event("am:state").has_value());
     CHECK_FALSE(parse_page_event("am:state Playing").has_value());
     CHECK_FALSE(parse_page_event("am:state playing loudly").has_value());
@@ -81,12 +95,11 @@ TEST_CASE("the page's simple events", "[page]") {
     CHECK_FALSE(parse_page_event("ready").has_value()); // not an am: line at all
 }
 
-TEST_CASE("am:error names its song, a kind and MusicKit's text", "[page]") {
-    const auto error =
-        parse_page_event("am:error 1440833098 not-playable This song isn't available.");
+TEST_CASE("am:error names its amLoad, a kind and MusicKit's text", "[page]") {
+    const auto error = parse_page_event("am:error 12 not-playable This song isn't available.");
     REQUIRE(error.has_value());
     CHECK(error->kind == PageEventKind::Error);
-    CHECK(error->catalog_id == 1440833098);
+    CHECK(error->load == 12);
     CHECK(error->error == PageError::NotPlayable);
     CHECK(error->text == "This song isn't available.");
 
@@ -96,15 +109,15 @@ TEST_CASE("am:error names its song, a kind and MusicKit's text", "[page]") {
         INFO(line);
         const auto parsed = parse_page_event(line);
         REQUIRE(parsed.has_value());
-        CHECK(parsed->catalog_id == 7);
+        CHECK(parsed->load == 7);
         CHECK(parsed->error == kind);
         CHECK(parsed->text.empty());
     }
 
-    // "-" is an error about no song: amConfigure failed before any amLoad.
+    // "-" is an error about no amLoad: amConfigure failed with none waiting.
     const auto no_song = parse_page_event("am:error - token Invalid token.");
     REQUIRE(no_song.has_value());
-    CHECK(no_song->catalog_id == 0);
+    CHECK(no_song->load == 0);
     CHECK(no_song->error == PageError::Token);
     CHECK(no_song->text == "Invalid token.");
 
@@ -112,7 +125,7 @@ TEST_CASE("am:error names its song, a kind and MusicKit's text", "[page]") {
     CHECK_FALSE(parse_page_event("am:error 7").has_value());
     CHECK_FALSE(parse_page_event("am:error 7 oops something").has_value());
     CHECK_FALSE(parse_page_event("am:error 7 Token").has_value());
-    // The song is a catalog id or "-", always: the old line without one is
+    // The load is a number from 1 or "-", always: a line without one is
     // refused rather than read as being about whatever plays.
     CHECK_FALSE(parse_page_event("am:error token").has_value());
     CHECK_FALSE(parse_page_event("am:error not-found No such song.").has_value());
@@ -121,7 +134,7 @@ TEST_CASE("am:error names its song, a kind and MusicKit's text", "[page]") {
     CHECK_FALSE(parse_page_event("am:error +7 token").has_value());
     CHECK_FALSE(parse_page_event("am:error 7x token").has_value());
     CHECK_FALSE(parse_page_event("am:error -- token").has_value());
-    CHECK_FALSE(parse_page_event("am:error 99999999999999999999 token").has_value());
+    CHECK_FALSE(parse_page_event("am:error 18446744073709551616 token").has_value());
     CHECK_FALSE(parse_page_event("am:error  7 token").has_value());
 
     // The text goes into the log, so it can't steer the terminal, and a long

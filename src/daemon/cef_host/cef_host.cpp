@@ -377,10 +377,11 @@ class PageClient final : public CefClient,
     // is reported, and an am:sign-in the page sends after this is dropped.
     void cancel_sign_in() { apply(sign_in_.cancel()); }
 
-    // Runs amLoad("<id>") in the player page, going there first if the film
-    // page is open. Run again on every load of the page, so a song whose
-    // renderer died starts again (from the beginning: unlike the film page,
-    // the player page doesn't remember where it was).
+    // Runs amLoad("<id>", "<load>") in the player page, going there first if
+    // the film page is open. Run again on every load of the page, so a song
+    // whose renderer died starts again (from the beginning: unlike the film
+    // page, the player page doesn't remember where it was), under the same
+    // number: it's still the load the daemon is waiting on.
     void load_song(const std::string& script) {
         song_script_ = script;
         film_script_.clear();
@@ -903,7 +904,7 @@ class PageClient final : public CefClient,
     std::string first_url_;         // the page the browser was created with
     std::string last_script_;       // the last play/pause/stop asked for
     std::string film_script_;       // an amLoad() waiting for the film page to load
-    std::string song_script_;       // the player page's amLoad("<id>"), run on each load
+    std::string song_script_;       // the player page's amLoad("<id>", "<load>"), run on each load
     std::string setup_script_;      // amConfigure(token), run on each load: a secret
     std::string user_token_script_; // amSetUserToken(token), run on each load: a secret
     std::string seek_script_;       // an amSeek() waiting for the page to load
@@ -1212,9 +1213,9 @@ void CefHost::cancel_sign_in() {
     CefPostTask(TID_UI, base::BindOnce(&PageClient::cancel_sign_in, impl_->client));
 }
 
-void CefHost::load_song(std::uint64_t catalog_id) {
+void CefHost::load_song(std::uint64_t catalog_id, std::uint64_t load) {
     CefPostTask(TID_UI, base::BindOnce(&PageClient::load_song, impl_->client,
-                                       load_song_script(catalog_id)));
+                                       load_song_script(catalog_id, load)));
 }
 
 std::vector<PageEvent> CefHost::take_page_events() { return impl_->client->take_events(); }

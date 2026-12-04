@@ -85,12 +85,20 @@ PageEvent event_of(PageEventKind kind) {
     return event;
 }
 
-// An am:error about song `id`, or about none when it's 0.
-PageEvent error_of(PageError error, std::uint64_t id) {
+// An am:error about amLoad() number `load`, or about none when it's 0.
+PageEvent error_of(PageError error, std::uint64_t load) {
     PageEvent event;
     event.kind = PageEventKind::Error;
     event.error = error;
-    event.catalog_id = id;
+    event.load = load;
+    return event;
+}
+
+// The song amLoad() number `load` loaded is over.
+PageEvent ended_of(std::uint64_t load) {
+    PageEvent event;
+    event.kind = PageEventKind::Ended;
+    event.load = load;
     return event;
 }
 
@@ -105,6 +113,7 @@ struct Fixture {
     CommandStatus page_answer = CommandStatus::Ok; // what prepare_page() says
     std::vector<std::string> calls;                // the hooks, in order
     std::vector<std::pair<std::uint64_t, bool>> songs_requested;
+    std::vector<std::uint64_t> loads_requested; // the number each request_song() gave its amLoad
     std::vector<microseconds> page_seeks;
     // What the audio path said when switched(), seeked() or stopped_itself()
     // ran: what the daemon tells everyone.
@@ -123,9 +132,10 @@ struct Fixture {
             .drop_page_events = [this] { calls.emplace_back("drop_page_events"); },
             .show_page = [this](TrackSource) { calls.emplace_back("show_page"); },
             .request_song =
-                [this](std::uint64_t id, bool again) {
+                [this](std::uint64_t id, std::uint64_t load, bool again) {
                     calls.emplace_back("request_song");
                     songs_requested.emplace_back(id, again);
+                    loads_requested.push_back(load);
                 },
             .seek_page =
                 [this](microseconds to) {
@@ -195,6 +205,7 @@ struct SongFixture : Fixture {
         REQUIRE_FALSE(playback->switching());
         calls.clear();
         songs_requested.clear();
+        loads_requested.clear();
     }
 };
 
@@ -664,7 +675,9 @@ TEST_CASE("a song is asked for once its switch is done", "[playback][song]") {
     f.playback->tick();
     CHECK(f.calls == std::vector<std::string>{"show_page", "request_song", "switched"});
     CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{1440833098, false}});
+    CHECK(f.loads_requested == std::vector<std::uint64_t>{1}); // numbered from 1; 0 is none
     CHECK(f.playback->song_id() == 1440833098);
+    CHECK(f.playback->song_load() == 1);
     CHECK(f.playback->length() == 0us); // until its am:track
     CHECK(f.audio->length_frames() == 0);
 
@@ -687,52 +700,122 @@ TEST_CASE("what the page says, and what playback does about it", "[playback][pag
         CHECK(f.playback->judge(event_of(PageEventKind::Ready)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(event_of(PageEventKind::State)) == PageVerdict::Ignore);
     }
-    SECTION("an am:ended before the song's am:track is the last song's") {
-        CHECK(f.playback->judge(event_of(PageEventKind::Ended)) == PageVerdict::Ignore);
+    const std::uint64_t first = f.playback->song_load();
+    REQUIRE(first != 0);
+
+    SECTION("an am:track for the song that plays is taken, any other isn't") {
+        CHECK(f.playback->judge(track_of(1)) == PageVerdict::TakeTrack);
+        CHECK(f.playback->judge(track_of(2)) == PageVerdict::Ignore);
+    }
+    SECTION("ready and state are the page's own business") {
+        CHECK(f.playback->judge(event_of(PageEventKind::Ready)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(event_of(PageEventKind::State)) == PageVerdict::Ignore);
+    }
+    SECTION("am:ended for the amLoad that plays plays the next one, even before am:track") {
+        CHECK(f.playback->judge(ended_of(first)) == PageVerdict::PlayNext);
         f.playback->take_song(track_of(1).track);
-        CHECK(f.playback->judge(event_of(PageEventKind::Ended)) == PageVerdict::PlayNext);
+        CHECK(f.playback->judge(ended_of(first)) == PageVerdict::PlayNext);
+        CHECK(f.playback->judge(ended_of(0)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(ended_of(first + 1)) == PageVerdict::Ignore);
     }
     SECTION("a song that isn't there or can't play here is skipped") {
-        CHECK(f.playback->judge(error_of(PageError::NotFound, 1)) == PageVerdict::Skip);
-        CHECK(f.playback->judge(error_of(PageError::NotPlayable, 1)) == PageVerdict::Skip);
+        CHECK(f.playback->judge(error_of(PageError::NotFound, first)) == PageVerdict::Skip);
+        CHECK(f.playback->judge(error_of(PageError::NotPlayable, first)) == PageVerdict::Skip);
     }
     SECTION("the other errors stop") {
         for (const PageError error :
              {PageError::Token, PageError::Network, PageError::License, PageError::Other}) {
-            CHECK(f.playback->judge(error_of(error, 1)) == PageVerdict::Stop);
+            CHECK(f.playback->judge(error_of(error, first)) == PageVerdict::Stop);
         }
     }
     SECTION("an error arriving mid-switch is the old song's") {
         REQUIRE(f.playback->next() == CommandStatus::Ok);
-        CHECK(f.playback->judge(error_of(PageError::NotPlayable, 1)) == PageVerdict::Ignore);
-        CHECK(f.playback->judge(error_of(PageError::Token, 1)) == PageVerdict::Ignore);
-        CHECK(f.playback->judge(event_of(PageEventKind::Ended)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::NotPlayable, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::Token, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(track_of(2)) == PageVerdict::Ignore);
         f.playback->tick();
         CHECK(f.playback->judge(track_of(2)) == PageVerdict::TakeTrack);
     }
-    SECTION("an error for another song, or for none, is ignored (#139)") {
+    SECTION("an error or an end for another amLoad, or for none, is ignored (#139)") {
         // The old song's error landing after the switch, before the page ran
         // amLoad() for the new one, mustn't skip or stop the new one.
         REQUIRE(f.playback->next() == CommandStatus::Ok);
         f.playback->tick();
         REQUIRE(f.playback->song_id() == 2);
-        CHECK(f.playback->judge(error_of(PageError::NotPlayable, 1)) == PageVerdict::Ignore);
-        CHECK(f.playback->judge(error_of(PageError::NotFound, 1)) == PageVerdict::Ignore);
-        CHECK(f.playback->judge(error_of(PageError::Token, 1)) == PageVerdict::Ignore);
-        // About no song: amConfigure failed before any amLoad.
+        const std::uint64_t second = f.playback->song_load();
+        CHECK(second != first);
+        CHECK(f.loads_requested == std::vector<std::uint64_t>{second});
+        CHECK(f.playback->judge(error_of(PageError::NotPlayable, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::NotFound, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::Token, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
+        // About no amLoad: amConfigure failed with none waiting for it.
         CHECK(f.playback->judge(error_of(PageError::Token, 0)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(error_of(PageError::Other, 0)) == PageVerdict::Ignore);
-        // The new song's own error still counts.
-        CHECK(f.playback->judge(error_of(PageError::NotPlayable, 2)) == PageVerdict::Skip);
-        CHECK(f.playback->judge(error_of(PageError::Token, 2)) == PageVerdict::Stop);
+        // The new song's own still count.
+        CHECK(f.playback->judge(error_of(PageError::NotPlayable, second)) == PageVerdict::Skip);
+        CHECK(f.playback->judge(error_of(PageError::Token, second)) == PageVerdict::Stop);
+        CHECK(f.playback->judge(ended_of(second)) == PageVerdict::PlayNext);
     }
     SECTION("a film's page never stops anything") {
         REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
         f.playback->tick();
-        CHECK(f.playback->judge(error_of(PageError::Other, 1)) == PageVerdict::Ignore);
-        CHECK(f.playback->judge(event_of(PageEventKind::Ended)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::Other, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(track_of(1)) == PageVerdict::Ignore);
+    }
+}
+
+// #139: a catalog id can't tell two amLoad()s of one song apart, so the page
+// names the amLoad. Whatever the earlier one says late is old news.
+TEST_CASE("the page's late word on an earlier load of the same song is ignored",
+          "[playback][page]") {
+    SECTION("the same song twice in a row in the queue") {
+        SongFixture f({song(5), song(5)});
+        const std::uint64_t first = f.playback->song_load();
+        f.playback->take_song(track_of(5).track);
+        REQUIRE(f.playback->judge(ended_of(first)) == PageVerdict::PlayNext);
+        f.playback->next_or_stop();
+        f.playback->tick();
+        REQUIRE(f.playback->song_id() == 5);
+        REQUIRE(f.playback->queue().index() == 1);
+        const std::uint64_t second = f.playback->song_load();
+        CHECK(second != first);
+        // The first one's am:ended again, or a late error of its.
+        CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::Token, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::NotPlayable, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::NotPlayable, second)) == PageVerdict::Skip);
+        CHECK(f.playback->judge(ended_of(second)) == PageVerdict::PlayNext);
+    }
+    SECTION("Play after a song stopped by itself") {
+        SongFixture f({song(7)});
+        const std::uint64_t first = f.playback->song_load();
+        f.playback->stop_song();
+        f.command(PlaybackState::Playing);
+        REQUIRE(f.loads_requested.size() == 1);
+        const std::uint64_t again = f.loads_requested.back();
+        CHECK(again != first);
+        CHECK(f.playback->song_load() == again);
+        CHECK(f.playback->judge(error_of(PageError::Network, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::Network, again)) == PageVerdict::Stop);
+    }
+    SECTION("a sign-in that loads the song again in full") {
+        SongFixture f({song(7)});
+        const std::uint64_t first = f.playback->song_load();
+        PageEvent preview = track_of(7);
+        preview.track.preview = true;
+        f.playback->take_song(preview.track);
+        REQUIRE(f.playback->sign_in_changed(true) == CommandStatus::Ok);
+        f.playback->tick();
+        const std::uint64_t full = f.playback->song_load();
+        CHECK(f.loads_requested == std::vector<std::uint64_t>{full});
+        CHECK(full != first);
+        CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::License, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(error_of(PageError::License, full)) == PageVerdict::Stop);
     }
 }
 
@@ -793,7 +876,7 @@ TEST_CASE("after a song stopped by itself, what comes next plays", "[playback][s
     }
     SECTION("its am:ended landing during the switch doesn't skip the next one") {
         REQUIRE(f.playback->next() == CommandStatus::Ok);
-        CHECK(f.playback->judge(event_of(PageEventKind::Ended)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(ended_of(f.playback->song_load())) == PageVerdict::Ignore);
         f.playback->tick();
         CHECK(f.playback->song_id() == 2);
         CHECK(f.audio->state() == PlaybackState::Playing);

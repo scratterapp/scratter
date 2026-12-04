@@ -507,13 +507,13 @@ int run_daemon(int argc, char** argv) {
     };
     // Asks the player page for a song, once it has the developer token. The
     // first song reads the token from the keyring; the page keeps it.
-    auto request_song = [&](std::uint64_t catalog_id, bool again) {
+    auto request_song = [&](std::uint64_t catalog_id, std::uint64_t load, bool again) {
         if (again) {
             std::fprintf(stderr, "playing Apple Music song %llu again\n",
                          static_cast<unsigned long long>(catalog_id));
         }
         if (cef->has_developer_token()) {
-            cef->load_song(catalog_id);
+            cef->load_song(catalog_id, load);
             return;
         }
         std::fprintf(stderr, "reading the developer token from the keyring\n");
@@ -998,7 +998,7 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         if (for_this_song) {
-            cef->load_song(playback->song_id());
+            cef->load_song(playback->song_id(), playback->song_load());
         }
         go_on_with_sign_in();
     };
