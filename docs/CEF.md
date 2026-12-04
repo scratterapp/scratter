@@ -306,6 +306,12 @@ the film page: it runs functions in the page with `ExecuteJavaScript`, and the
 page answers with `console.log` lines. This section is the contract between
 the two, so the page and the daemon side can be written apart.
 
+`tests/player_page.test.js` holds the page to it without a browser: ctest runs
+the page's script under Node with a fake MusicKit, in the orders the daemon's
+calls and MusicKit's answers can come in, and checks the `am:` lines it prints.
+It's left out of the build where CMake finds no Node (18 or newer). What
+MusicKit itself does is still for the hand test below.
+
 `amctl load song ID` and the window send a `LoadTrackReq` with
 `source = TrackSource::Catalog` and the catalog id. The daemon acks it at once
 (within the 2 s every request gets), then starts the page; what happens next

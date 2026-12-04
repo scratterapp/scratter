@@ -1,7 +1,8 @@
 // The Apple Music player page (src/daemon/cef_host/player_page.hpp) against
 // its contract with the daemon in docs/CEF.md: every function the daemon
-// calls and every kind of line it reads back. What the page does with
-// MusicKit is checked by hand in a browser (tools/test_page/serve.py).
+// calls and every kind of line it reads back. player_page.test.js runs the
+// page's script with a fake MusicKit and checks what it prints; what MusicKit
+// itself does is checked by hand in a browser (tools/test_page/serve.py).
 
 #include "common/app_name.hpp"
 #include "daemon/cef_host/player_page.hpp"

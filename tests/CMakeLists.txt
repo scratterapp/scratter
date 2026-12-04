@@ -414,3 +414,19 @@ if(Python3_FOUND)
     add_test(NAME check_rules_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/check_rules/test_check_rules.py")
 endif()
+
+# Runs the player page's script under Node with a fake MusicKit and checks the
+# am: lines it prints (player_page.test.js). dump_player_page prints the page
+# as the daemon serves it. Without Node (18 or newer) the test isn't added;
+# CI's runners have it.
+add_executable(dump_player_page dump_player_page.cpp)
+target_link_libraries(dump_player_page PRIVATE am_common)
+am_enable_warnings(dump_player_page)
+find_program(AM_NODE_EXECUTABLE node)
+if(AM_NODE_EXECUTABLE)
+    add_test(NAME player_page_js
+             COMMAND "${AM_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/player_page.test.js"
+                     "$<TARGET_FILE:dump_player_page>")
+else()
+    message(STATUS "Node.js not found: the player page script test (player_page_js) is left out")
+endif()
