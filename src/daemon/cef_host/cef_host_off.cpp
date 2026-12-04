@@ -1,47 +1,48 @@
-// CefHost for daemons built without CEF (the AM_WITH_CEF CMake option off,
+// BrowserHost for daemons built without CEF (the AM_WITH_CEF CMake option off,
 // the default). start() always fails and says how to turn CEF on; the rest
 // is never reached. The real one is cef_host.cpp.
 
-#include "daemon/cef_host/cef_host.hpp"
+#include "daemon/browser_host.hpp"
 
 namespace am::daemon {
 
-struct CefHost::Impl {};
+struct BrowserHost::Impl {};
 
-std::expected<CefHost, std::string> CefHost::start(const CefHostOptions&, audio::AudioPath&) {
+std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOptions&,
+                                                           audio::AudioPath&) {
     return std::unexpected("this daemon was built without CEF. Build it with the linux-cef "
                            "preset (or -DAM_WITH_CEF=ON), see docs/CEF.md");
 }
 
-CefHost::CefHost(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
-CefHost::CefHost(CefHost&&) noexcept = default;
-CefHost& CefHost::operator=(CefHost&&) noexcept = default;
-CefHost::~CefHost() = default;
+BrowserHost::BrowserHost(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
+BrowserHost::BrowserHost(BrowserHost&&) noexcept = default;
+BrowserHost& BrowserHost::operator=(BrowserHost&&) noexcept = default;
+BrowserHost::~BrowserHost() = default;
 
-void CefHost::set_state(common::PlaybackState) {}
+void BrowserHost::set_state(common::PlaybackState) {}
 
-void CefHost::load_film(bool) {}
+void BrowserHost::load_film(bool) {}
 
-bool CefHost::set_developer_token(std::string&&) { return false; }
+bool BrowserHost::set_developer_token(std::string&&) { return false; }
 
-bool CefHost::has_developer_token() const noexcept { return false; }
+bool BrowserHost::has_developer_token() const noexcept { return false; }
 
-void CefHost::forget_developer_token() {}
+void BrowserHost::forget_developer_token() {}
 
-void CefHost::show_player() {}
+void BrowserHost::show_player() {}
 
-bool CefHost::set_user_token(std::string&&) { return false; }
+bool BrowserHost::set_user_token(std::string&&) { return false; }
 
-void CefHost::sign_in() {}
+void BrowserHost::sign_in() {}
 
-void CefHost::cancel_sign_in() {}
+void BrowserHost::cancel_sign_in() {}
 
-void CefHost::load_song(std::uint64_t, std::uint64_t) {}
+void BrowserHost::load_song(std::uint64_t, std::uint64_t) {}
 
-std::vector<PageEvent> CefHost::take_page_events() { return {}; }
+std::vector<PageEvent> BrowserHost::take_page_events() { return {}; }
 
-void CefHost::seek(std::chrono::microseconds) {}
+void BrowserHost::seek(std::chrono::microseconds) {}
 
-bool CefHost::built_in() noexcept { return false; }
+bool BrowserHost::built_in() noexcept { return false; }
 
 } // namespace am::daemon

@@ -577,8 +577,8 @@ scratter/
 │   │   ├── song_info.hpp              # The same for an Apple Music song, from the player page's am:track
 │   │   ├── token_reader.hpp           # Reads and checks the developer token from the keyring, on a thread of its own
 │   │   ├── user_token.hpp             # The Apple ID sign-in (Music-User-Token): read from the keyring at startup and signed out of, on a thread of its own
+│   │   ├── browser_host.hpp           # BrowserHost: the hidden browser (CEF; WebView2 on Windows to come, #200): start it, play/pause/stop the page; no browser types
 │   │   ├── cef_host/                  # Headless CEF (built only with AM_WITH_CEF; VMP check still to come)
-│   │   │   ├── cef_host.hpp           # CefHost: start CEF, play/pause/stop the page; no CEF types
 │   │   │   ├── cef_host.cpp           # CefApp, CefClient, CefAudioHandler -> AudioPath::write_planar
 │   │   │   ├── cef_host_off.cpp       # Stand-in when CEF is off: start() says how to turn it on
 │   │   │   ├── cef_helper_main.cpp    # <daemon>-cef-helper: CEF's subprocesses (NO_STACK_PROTECTOR main)

@@ -1,18 +1,20 @@
 #pragma once
 
-// The daemon's embedded browser: a headless CEF that plays a web page and
-// hands us the page's decoded audio (spec 3.1.1 and 3.1.2).
+// The daemon's embedded browser: a hidden browser that plays a web page and
+// hands us the page's decoded audio (spec 3.1.1 and 3.1.2). Today that's a
+// headless CEF (cef_host/cef_host.cpp, docs/CEF.md); on Windows it's to become
+// WebView2 (#200).
 //
-//   CefHost::start()          CEF's own UI thread        CEF's audio thread
-//   ----------------          -------------------        ------------------
-//   writes the Widevine   ->  creates an invisible   ->  OnAudioStreamPacket
-//   hint file, starts CEF     browser on the page        -> AudioPath::write_planar
-//                             runs play/pause/stop       -> ring buffer -> PipeWire
+//   BrowserHost::start()      the browser's threads          its audio
+//   --------------------      ---------------------          ---------
+//   starts the browser   ->   opens the page, runs      ->   AudioPath::write_planar
+//                             play/pause/stop                -> ring buffer -> sink
 //
-// This header has no CEF types in it, so main_daemon.cpp builds the same with
-// or without CEF. With the AM_WITH_CEF CMake option off (the default, and what
-// CI builds), cef_host_off.cpp stands in and start() fails with a message
-// saying how to turn it on. With it on, cef_host.cpp is the real thing.
+// This header has no browser types in it, so main_daemon.cpp builds the same
+// with or without a browser. With the AM_WITH_CEF CMake option off (the
+// default, and what CI builds), cef_host/cef_host_off.cpp stands in and
+// start() fails with a message saying how to turn it on. With it on,
+// cef_host/cef_host.cpp is the real thing.
 //
 // There are two built-in pages: one plays Google's public Widevine test
 // films (test_film_page.hpp), the other Apple Music songs through MusicKit JS
@@ -21,12 +23,11 @@
 // addresses page_policy.hpp allows.
 //
 // The player page answers with am: lines (page_events.hpp). The host collects
-// them on CEF's thread, calls CefHostOptions::on_page_event, and the daemon
-// takes them on its own thread with take_page_events().
+// them on the browser's thread, calls BrowserHostOptions::on_page_event, and
+// the daemon takes them on its own thread with take_page_events().
 //
-// Call everything here from one thread, the daemon's reactor thread. CEF runs
-// on threads of its own (CefSettings::multi_threaded_message_loop), so the
-// reactor keeps running as before.
+// Call everything here from one thread, the daemon's reactor thread. The
+// browser runs on threads of its own, so the reactor keeps running as before.
 
 #include "common/telemetry_shm.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
@@ -43,9 +44,10 @@
 
 namespace am::daemon {
 
-struct CefHostOptions {
-    // The sample rate the sink plays at. CEF resamples the page's audio to it,
-    // so the ring buffer only ever holds audio at the sink's rate.
+struct BrowserHostOptions {
+    // The sample rate the sink plays at. The browser resamples the page's
+    // audio to it, so the ring buffer only ever holds audio at the sink's
+    // rate.
     std::uint32_t sample_rate_hz = 48000;
     // Chromium's sandbox for the page and the Widevine CDM. On by default
     // (spec 3.1.1); --no-sandbox turns it off for machines that can't run it.
@@ -60,33 +62,34 @@ struct CefHostOptions {
         Player,    // the Apple Music player page
     };
     Page page = Page::WidevineFilm;
-    // Called on CEF's UI thread when the player page has sent an event, so
-    // the daemon can wake its reactor (Reactor::wake() is safe from any
+    // Called on the browser's thread when the player page has sent an event,
+    // so the daemon can wake its reactor (Reactor::wake() is safe from any
     // thread) and call take_page_events(). Must not block.
     std::function<void()> on_page_event;
 };
 
-class CefHost {
+class BrowserHost {
   public:
-    // Starts CEF and opens options.page. The page's audio goes into
+    // Starts the browser and opens options.page. The page's audio goes into
     // `audio` through write_planar(), so nothing else may write to `audio`'s
     // ring buffer while the host runs, and `audio` has to outlive the host.
-    // On failure the string says what went wrong, for the user. A start that
-    // got as far as CefInitialize() is the last one this process gets, worked
-    // or not: CEF can't initialize twice, so later calls fail at once (#138).
-    // One that fails before, say on a sandbox that can't run (#144), can be
-    // tried again.
-    static std::expected<CefHost, std::string> start(const CefHostOptions& options,
-                                                     audio::AudioPath& audio);
+    // On failure the string says what went wrong, for the user. With CEF, a
+    // start that got as far as CefInitialize() is the last one this process
+    // gets, worked or not: CEF can't initialize twice, so later calls fail at
+    // once (#138). One that fails before, say on a sandbox that can't run
+    // (#144), can be tried again.
+    static std::expected<BrowserHost, std::string> start(const BrowserHostOptions& options,
+                                                         audio::AudioPath& audio);
 
-    CefHost(CefHost&&) noexcept;
-    CefHost& operator=(CefHost&&) noexcept;
-    CefHost(const CefHost&) = delete;
-    CefHost& operator=(const CefHost&) = delete;
+    BrowserHost(BrowserHost&&) noexcept;
+    BrowserHost& operator=(BrowserHost&&) noexcept;
+    BrowserHost(const BrowserHost&) = delete;
+    BrowserHost& operator=(const BrowserHost&) = delete;
 
-    // Closes the page and shuts CEF down. Blocks until the browser has closed
-    // (a few hundred milliseconds), and must run before `audio` goes away.
-    ~CefHost();
+    // Closes the page and shuts the browser down. Blocks until the browser
+    // has closed (a few hundred milliseconds), and must run before `audio`
+    // goes away.
+    ~BrowserHost();
 
     // Plays, pauses or stops the page, to match amctl and the media keys.
     // Cheap to call with the state it already has.
@@ -135,8 +138,9 @@ class CefHost {
     // sign-in in a window of its own, the one window the daemon ever shows.
     // It ends with an am:sign-in page event: the token, cancelled (the user
     // closed the window) or failed. The host sends a failed one itself when
-    // the player page goes away first or never opens, or when CEF never
-    // opens the window (kSignInWindowDeadline in sign_in_window.hpp, #188).
+    // the player page goes away first or never opens, or when the browser
+    // never opens the window (kSignInWindowDeadline in sign_in_window.hpp,
+    // #188).
     void sign_in();
     // Closes the sign-in window, or keeps it from opening. Nothing more is
     // reported for it.
@@ -151,13 +155,13 @@ class CefHost {
     // loaded happens once it has.
     void seek(std::chrono::microseconds position);
 
-    // Whether this daemon was built with CEF. Without it start() always
-    // fails, so the daemon refuses the films up front.
+    // Whether this daemon was built with a browser (CEF). Without one start()
+    // always fails, so the daemon refuses the films up front.
     [[nodiscard]] static bool built_in() noexcept;
 
   private:
     struct Impl;
-    explicit CefHost(std::unique_ptr<Impl> impl) noexcept;
+    explicit BrowserHost(std::unique_ptr<Impl> impl) noexcept;
     std::unique_ptr<Impl> impl_;
 };
 

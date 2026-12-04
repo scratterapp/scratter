@@ -1,11 +1,21 @@
-// The real CefHost, built when the AM_WITH_CEF CMake option is on. See
-// cef_host.hpp for what it does and docs/CEF.md for how CEF's
-// pieces fit together.
+// The CEF BrowserHost, built when the AM_WITH_CEF CMake option is on: a
+// headless CEF that plays the page. See browser_host.hpp for what it does and
+// docs/CEF.md for how CEF's pieces fit together.
+//
+//   BrowserHost::start()      CEF's own UI thread        CEF's audio thread
+//   --------------------      -------------------        ------------------
+//   writes the Widevine   ->  creates an invisible   ->  OnAudioStreamPacket
+//   hint file, starts CEF     browser on the page        -> AudioPath::write_planar
+//                             runs play/pause/stop       -> ring buffer -> PipeWire
+//
+// The player page's am: lines arrive as console messages (OnConsoleMessage).
+// CEF runs on threads of its own (CefSettings::multi_threaded_message_loop),
+// so the daemon's reactor keeps running as before.
 //
 // Which thread runs what:
 //
 //   reactor thread   start(), set_state(), load_film(), load_song(), seek(), the tokens,
-//                    sign_in(), take_page_events(), ~CefHost(). Posts work to CEF's UI
+//                    sign_in(), take_page_events(), ~BrowserHost(). Posts work to CEF's UI
 //                    thread and, on shutdown, waits for it.
 //   CEF UI thread    everything in PageClient, SignInClient and HostApp except the
 //                    audio callbacks below. It's CEF's own thread because the
@@ -14,7 +24,7 @@
 //                    into the ring buffer. No allocations, locks or
 //                    syscalls there, the same rule as the sink's callback.
 
-#include "daemon/cef_host/cef_host.hpp"
+#include "daemon/browser_host.hpp"
 
 #include "browser_files.hpp"
 #include "cef_main_args.hpp"
@@ -65,7 +75,7 @@ namespace {
 using namespace std::chrono_literals;
 using common::PlaybackState;
 
-// How long ~CefHost waits for the page to close before shutting CEF down
+// How long ~BrowserHost waits for the page to close before shutting CEF down
 // anyway. Closing normally takes well under a second.
 constexpr auto kCloseTimeout = 5s;
 
@@ -261,7 +271,7 @@ class PageClient final : public CefClient,
     CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
     CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
 
-    // --- Called on CEF's UI thread by HostApp and CefHost ---------------
+    // --- Called on CEF's UI thread by HostApp and BrowserHost -----------
 
     void open(const std::string& url) {
         // A song or film asked for before CEF's context was up has already
@@ -1026,13 +1036,13 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
 };
 
 // The first page's address.
-std::string_view url_of(CefHostOptions::Page page) {
+std::string_view url_of(BrowserHostOptions::Page page) {
     switch (page) {
-    case CefHostOptions::Page::WidevineFilm:
+    case BrowserHostOptions::Page::WidevineFilm:
         return kTestFilmUrl;
-    case CefHostOptions::Page::ClearFilm:
+    case BrowserHostOptions::Page::ClearFilm:
         return kClearFilmUrl;
-    case CefHostOptions::Page::Player:
+    case BrowserHostOptions::Page::Player:
         return kPlayerUrl;
     }
     return kTestFilmUrl;
@@ -1041,19 +1051,19 @@ std::string_view url_of(CefHostOptions::Page page) {
 // Whether this process has called CefInitialize() yet. CEF can't initialize
 // twice in one process, whether the first time worked or not: a second
 // CefInitialize() crashes it (#138). Only touched from the daemon's reactor
-// thread, like everything in CefHost.
+// thread, like everything in BrowserHost.
 bool cef_initialize_called = false;
 
 } // namespace
 
-struct CefHost::Impl {
+struct BrowserHost::Impl {
     CefRefPtr<PageClient> client;
     PlaybackState state = PlaybackState::Playing; // the page starts playing by itself
     bool has_token = false;
 };
 
-std::expected<CefHost, std::string> CefHost::start(const CefHostOptions& options,
-                                                   audio::AudioPath& audio) {
+std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOptions& options,
+                                                           audio::AudioPath& audio) {
     if (cef_initialize_called) {
         return std::unexpected("CEF can only start once in a process, and it already tried in this "
                                "one (see the error above). Restart " +
@@ -1140,14 +1150,14 @@ std::expected<CefHost, std::string> CefHost::start(const CefHostOptions& options
     }
     std::fprintf(stderr, "CEF %s started (sandbox %s)\n", CEF_VERSION,
                  options.sandbox ? "on" : "off");
-    return CefHost(std::move(impl));
+    return BrowserHost(std::move(impl));
 }
 
-CefHost::CefHost(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
-CefHost::CefHost(CefHost&&) noexcept = default;
-CefHost& CefHost::operator=(CefHost&&) noexcept = default;
+BrowserHost::BrowserHost(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
+BrowserHost::BrowserHost(BrowserHost&&) noexcept = default;
+BrowserHost& BrowserHost::operator=(BrowserHost&&) noexcept = default;
 
-CefHost::~CefHost() {
+BrowserHost::~BrowserHost() {
     if (!impl_) {
         return; // moved from
     }
@@ -1161,7 +1171,7 @@ CefHost::~CefHost() {
     CefShutdown();
 }
 
-void CefHost::set_state(PlaybackState state) {
+void BrowserHost::set_state(PlaybackState state) {
     if (state == impl_->state) {
         return;
     }
@@ -1173,13 +1183,13 @@ void CefHost::set_state(PlaybackState state) {
                 base::BindOnce(&PageClient::run_script, impl_->client, std::string(script)));
 }
 
-void CefHost::load_film(bool clear_film) {
+void BrowserHost::load_film(bool clear_film) {
     std::string script = clear_film ? "amLoad(true)" : "amLoad(false)";
     CefPostTask(TID_UI, base::BindOnce(&PageClient::load_film, impl_->client, std::move(script),
                                        clear_film));
 }
 
-bool CefHost::set_developer_token(std::string&& token) {
+bool BrowserHost::set_developer_token(std::string&& token) {
     auto script = configure_script(token);
     net::wipe_secret(token);
     if (!script) {
@@ -1192,18 +1202,18 @@ bool CefHost::set_developer_token(std::string&& token) {
     return true;
 }
 
-bool CefHost::has_developer_token() const noexcept { return impl_->has_token; }
+bool BrowserHost::has_developer_token() const noexcept { return impl_->has_token; }
 
-void CefHost::forget_developer_token() {
+void BrowserHost::forget_developer_token() {
     impl_->has_token = false;
     CefPostTask(TID_UI, base::BindOnce(&PageClient::forget_setup, impl_->client));
 }
 
-void CefHost::show_player() {
+void BrowserHost::show_player() {
     CefPostTask(TID_UI, base::BindOnce(&PageClient::show_player, impl_->client));
 }
 
-bool CefHost::set_user_token(std::string&& token) {
+bool BrowserHost::set_user_token(std::string&& token) {
     auto script = user_token_script(token);
     net::wipe_secret(token);
     if (!script) {
@@ -1216,26 +1226,26 @@ bool CefHost::set_user_token(std::string&& token) {
     return true;
 }
 
-void CefHost::sign_in() {
+void BrowserHost::sign_in() {
     CefPostTask(TID_UI, base::BindOnce(&PageClient::sign_in, impl_->client));
 }
 
-void CefHost::cancel_sign_in() {
+void BrowserHost::cancel_sign_in() {
     CefPostTask(TID_UI, base::BindOnce(&PageClient::cancel_sign_in, impl_->client));
 }
 
-void CefHost::load_song(std::uint64_t catalog_id, std::uint64_t load) {
+void BrowserHost::load_song(std::uint64_t catalog_id, std::uint64_t load) {
     CefPostTask(TID_UI, base::BindOnce(&PageClient::load_song, impl_->client,
                                        load_song_script(catalog_id, load)));
 }
 
-std::vector<PageEvent> CefHost::take_page_events() { return impl_->client->take_events(); }
+std::vector<PageEvent> BrowserHost::take_page_events() { return impl_->client->take_events(); }
 
-void CefHost::seek(std::chrono::microseconds position) {
+void BrowserHost::seek(std::chrono::microseconds position) {
     // Seconds, the unit video.currentTime and MusicKit take.
     CefPostTask(TID_UI, base::BindOnce(&PageClient::seek, impl_->client, seek_script(position)));
 }
 
-bool CefHost::built_in() noexcept { return true; }
+bool BrowserHost::built_in() noexcept { return true; }
 
 } // namespace am::daemon

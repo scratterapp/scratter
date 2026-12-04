@@ -32,7 +32,7 @@
 // SignedIn with VaultRefused, so amctl and the window can say it failed. The
 // problem stays until the next vault call starts.
 //
-// Signing in happens in the player page (cef_host.hpp): MusicKit opens
+// Signing in happens in the player page (browser_host.hpp): MusicKit opens
 // Apple's sign-in window and hands the page the token. This only keeps track
 // of where it stands: begin_sign_in() when a client asks, then either
 // save_sign_in() with the token, which goes into the vault on the thread and
