@@ -106,6 +106,16 @@ TEST_CASE("MusicKit is told the app's name from AM_APP_NAME", "[player_page]") {
     CHECK(page_has("app: { name: kAppName"));
 }
 
+TEST_CASE("a signed-in page plays from the account's own storefront", "[player_page]") {
+    // MusicKit starts on the US store, where a subscription from any other
+    // country gets its license refused. Apple says which store the account
+    // is in; nothing in the page names a country.
+    CHECK(page_has("music.api.music('/v1/me/storefront')"));
+    CHECK(page_has("music.storefrontId = storefront;"));
+    CHECK(page_has("await useAccountStorefront();"));
+    CHECK_FALSE(page_has("storefrontId = '"));
+}
+
 TEST_CASE("everything the page prints from MusicKit goes through clean()", "[player_page]") {
     // Error text is the only place MusicKit's own words reach a line.
     CHECK(page_has("say(`error ${kind} ${clean("));

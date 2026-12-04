@@ -225,11 +225,24 @@ async function applyUserToken() {
   try {
     if (userToken) {
       music.musicUserToken = userToken;
+      await useAccountStorefront();
     } else if (music.isAuthorized) {
       await music.unauthorize();
     }
   } catch (e) {
     console.log(`user token: ${clean(e?.message ?? e)}`);
+  }
+}
+
+// A subscription only plays in full in its own country's store. MusicKit
+// starts on the US one, where a Canadian account, say, gets its license
+// refused, so once signed in the page switches to the account's store.
+async function useAccountStorefront() {
+  const answer = await music.api.music('/v1/me/storefront');
+  const storefront = answer?.data?.data?.[0]?.id;
+  if (typeof storefront === 'string' && /^[a-z]{2}$/.test(storefront)) {
+    music.storefrontId = storefront;
+    console.log(`storefront ${storefront}`);
   }
 }
 
