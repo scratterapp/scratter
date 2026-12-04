@@ -53,7 +53,7 @@ std::string posix_name(std::string_view name) {
 // Fails unless the object behind `fd` belongs to this user. Also hands back
 // its size, which open_read_only() needs.
 std::expected<std::size_t, std::error_code> check_owner(int fd) noexcept {
-    struct stat st {};
+    struct stat st{};
     if (::fstat(fd, &st) != 0) {
         return std::unexpected(os_error(errno));
     }
