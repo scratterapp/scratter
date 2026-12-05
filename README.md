@@ -301,12 +301,10 @@ Two people build Scratter in parallel: robbie ([@cocoa55](https://github.com/coc
 owns the Linux side and kero ([@kerelosgayed](https://github.com/kerelosgayed)) owns the
 Windows side. Shared code is reviewed by both.
 
-**New here, or an AI agent?** Read [CLAUDE.md](CLAUDE.md) first. It's for everyone,
-not just Claude, and covers who owns what, the rules (no exceptions, warnings are errors, no
-platform `#ifdef`s outside `src/pal/`, no allocation in the audio callback), how to
-build and test, and where to start. Then
-[docs/COLLABORATION.md](docs/COLLABORATION.md) covers how to pick up an issue and
-work it.
+**New here?** [docs/COLLABORATION.md](docs/COLLABORATION.md) covers how to pick up an
+issue and work it. [CLAUDE.md](CLAUDE.md) holds the commands to build, test and lint
+and the few rules no check enforces (who owns what, the audio callback, scope); it's
+for everyone, not just Claude.
 
 ### Where to go next
 

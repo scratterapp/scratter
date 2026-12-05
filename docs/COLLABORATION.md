@@ -4,16 +4,6 @@
 and client consume platform-neutral interfaces and never contain platform
 conditionals.
 
-## Rules
-
-- Do not add `#ifdef _WIN32` or `#ifdef __linux__` (or any OS check) outside `src/pal/`.
-- Shared contracts live in `src/common/` and `src/pal/interfaces/`; changes require
-  review from both developers.
-- Put Linux implementations in `src/pal/linux/` and Windows implementations in
-  `src/pal/win32/`.
-- Keep platform dependencies out of shared headers unless the interface explicitly
-  requires an opaque handle.
-
 ## Platform mapping
 
 | Linux | Windows |
@@ -48,14 +38,10 @@ top-level CMake, or `cmake/` intentionally run both platform builds.
    Shared items (`src/common/`, `src/pal/interfaces/`) come before the platform items
    that build on them.
 2. Branch from `main` with a plain name: `feature/crc32c`, `fix/ipc-frame`.
-3. Write the test first when you can. Every `tests/test_*.cpp` is its own executable;
-   add its name to `AM_TESTS` in `tests/CMakeLists.txt` once it has a `TEST_CASE`.
+3. Write the test first when you can. Every `tests/test_*.cpp` is its own executable
+   listed in `AM_TESTS` in `tests/CMakeLists.txt`; `ctest` fails if one is missing.
 4. Build and test with `linux-debug` (or `windows-msvc-debug`), then run the sanitizer
    that matters for the change: `linux-tsan` for anything with threads, `linux-asan`
    for anything that parses bytes or does pointer math.
 5. Open a PR. CODEOWNERS asks kero to review only when it touches Windows-only files;
    for a shared-contract change, tag both robbie and kero yourself.
-
-`CLAUDE.md` has the longer checklist (asking first, tests that pin down current
-behavior, the checks to run before calling a PR done), written so an AI agent can
-follow it step by step.

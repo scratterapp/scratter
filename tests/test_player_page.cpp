@@ -40,7 +40,10 @@ TEST_CASE("the page offers every function the daemon calls", "[player_page]") {
 }
 
 TEST_CASE("the page prints every kind of am: line the daemon reads", "[player_page]") {
-    CHECK(page_has("console.log(`am:${line}`)"));
+    // To WebView2 as a message where it can (#200), to CEF as a console line.
+    CHECK(page_has("if (window.chrome?.webview?.postMessage) {"));
+    CHECK(page_has("window.chrome.webview.postMessage(`am:${line}`);"));
+    CHECK(page_has("console.log(`am:${line}`);"));
     constexpr std::array lines{"say('ready')", "say(`track ${JSON.stringify(", "say(`state ${",
                                "say(`ended ${songLoad}`)", "say(`error ${number} ${kind}"};
     for (const std::string_view line : lines) {

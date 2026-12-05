@@ -216,7 +216,7 @@ on kero's laptop. robbie's PC hasn't been measured with the split yet.
 
 The phase 4 gate ([SPECIFICATION.md](SPECIFICATION.md), section 6): a
 500-track playlist parses in under 1.5 ms with no heap allocation outside the
-arena. `bench/catalog_parse` makes the playlist in code
+arena. `bench/catalog_parse.cpp` makes the playlist in code
 (`tests/catalog_samples.hpp`: every track has the attributes a real catalog
 response has, most of which the parser skips) and replaces the global
 `operator new` to count allocations while it parses.
@@ -242,7 +242,7 @@ Guesses, not measurements, roughly cheapest first:
 - **A smaller JavaScript heap** for the page, which runs in the renderer
   (167 MB).
 - **A faster resampler.** Optimized, our audio code takes about 0.3% of a
-  core (`bench/audio_render`). SIMD (working on 4 or 8 samples per
+  core (`bench/audio_render.cpp`). SIMD (working on 4 or 8 samples per
   instruction) could cut that further, but it's a small share now.
 - **Chromium's network service in the daemon**
   (`--enable-features=NetworkServiceInProcess2`), up to about 50 MB, at the
