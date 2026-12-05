@@ -76,6 +76,7 @@
 //
 // Construct it on the heap (std::make_unique): the ring buffer alone is 128 KiB.
 
+#include "common/realtime.hpp"
 #include "common/spsc_ring_buffer.hpp"
 #include "common/telemetry_shm.hpp"
 #include "daemon/audio_engine/drift_controller.hpp"
@@ -356,7 +357,7 @@ class AudioPath {
 
     // Fills `out` (interleaved stereo) with the next stretch of audio. This
     // is the AudioSink's render callback.
-    void render(std::span<float> out) noexcept {
+    void render(std::span<float> out) noexcept AM_NONBLOCKING {
         // The count first: whatever count this reads, the state read after it
         // is at least as new (set_state() writes them the other way round).
         const std::uint64_t changes = state_changes_.load(std::memory_order_acquire);
