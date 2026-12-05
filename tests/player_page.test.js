@@ -756,3 +756,181 @@ test('in WebView2 am:sign-in goes out as a message too', async () => {
     assert.deepEqual(p.am(), []);
     assert.deepEqual(p.messages, ['am:ready', 'am:sign-in ok user-token']);
 });
+
+// --- Sign-in edge cases (#238) ---------------------------------------------
+
+test('amConfigure again during a sign-in, then no token: one am:sign-in failed', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amSignIn();
+    await settle();
+    p.page.amConfigure('developer-token'); // the page has no instance until it's done
+    await settle();
+    music.authorizes[0].resolve(undefined);
+    await settle();
+    assert.deepEqual(p.am(), ['am:ready', 'am:sign-in failed MusicKit gave no token']);
+    assert.equal(p.page.open, p.windowOpen);
+});
+
+test('an amSignIn while one runs answers am:sign-in failed, and window.open is put back', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amSignIn();
+    await settle();
+    p.page.amSignIn();
+    await settle();
+    assert.deepEqual(music.calls, ['authorize']);
+    assert.deepEqual(p.am(), ['am:ready', 'am:sign-in failed a sign-in is already running']);
+    music.authorizes[0].resolve('user-token');
+    await settle();
+    assert.deepEqual(p.am(), [
+        'am:ready', 'am:sign-in failed a sign-in is already running', 'am:sign-in ok user-token',
+    ]);
+    assert.equal(p.page.open, p.windowOpen);
+    p.page.amSignIn(); // the next one runs
+    await settle();
+    assert.deepEqual(music.calls, ['authorize', 'authorize']);
+});
+
+test('an amSignIn during a sign-out waits for unauthorize(), so isn\'t undone by it (#195)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('token-1');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken(''); // the daemon took the last sign-in's token as failed
+    await settle();
+    p.page.amSignIn();
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize']);
+    music.unauthorizes[0].resolve();
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize', 'authorize']);
+    music.isAuthorized = true;
+    music.musicUserToken = 'user-token';
+    music.authorizes[0].resolve('user-token');
+    await settle();
+    assert.deepEqual(p.am(), ['am:ready', 'am:sign-in ok user-token']);
+    assert.equal(music.isAuthorized, true);
+});
+
+test('amCancelSignIn forgets an amSignIn waiting for a sign-out', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('token-1');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    p.page.amSignIn();
+    await settle();
+    p.page.amCancelSignIn();
+    music.unauthorizes[0].resolve();
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize']);
+    assert.deepEqual(p.am(), ['am:ready']);
+    p.page.amSignIn(); // and a new one runs
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize', 'authorize']);
+});
+
+test('amConfigure again while an amSignIn waits for a sign-out: it signs in after am:ready', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('token-1');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    p.page.amSignIn();
+    await settle();
+    p.page.amConfigure('developer-token');
+    music.unauthorizes[0].resolve();
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize']);
+    const again = new FakeMusic();
+    p.configures[1].resolve(again);
+    await settle();
+    assert.deepEqual(again.calls, ['authorize']);
+    again.authorizes[0].resolve('user-token');
+    await settle();
+    assert.deepEqual(p.am(), ['am:ready', 'am:ready', 'am:sign-in ok user-token']);
+});
+
+test('a sign-in again right after amCancelSignIn runs, and the first\'s late answer adds nothing', async () => {
+    // The daemon has closed the first window, and MusicKit hasn't noticed yet.
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amSignIn();
+    await settle();
+    p.page.amCancelSignIn();
+    await settle();
+    assert.equal(p.page.open, p.windowOpen);
+    p.page.amSignIn();
+    await settle();
+    assert.deepEqual(music.calls, ['authorize', 'authorize']);
+    music.authorizes[0].reject({ errorCode: 'AUTHORIZATION_ERROR' }); // the first, late
+    await settle();
+    assert.notEqual(p.page.open, p.windowOpen); // the second's window.open is still its own
+    music.authorizes[1].resolve('user-token');
+    await settle();
+    assert.deepEqual(p.am(), ['am:ready', 'am:sign-in cancelled', 'am:sign-in ok user-token']);
+    assert.equal(p.page.open, p.windowOpen);
+});
+
+test('a sign-in whose authorize() never answers can be cancelled and run again (#188)', async () => {
+    // CEF never created the window, so MusicKit waits forever.
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amSignIn();
+    await settle();
+    p.page.amCancelSignIn();
+    p.page.amSignIn();
+    await settle();
+    p.page.amCancelSignIn();
+    p.page.amSignIn();
+    await settle();
+    assert.deepEqual(music.calls, ['authorize', 'authorize', 'authorize']);
+    assert.deepEqual(p.am(), ['am:ready', 'am:sign-in cancelled', 'am:sign-in cancelled']);
+});
+
+test('an amSignIn waits for every sign-out queued while it waits, a new instance\'s too', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('token-1');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    p.page.amSignIn();
+    await settle();
+    p.page.amConfigure('developer-token');
+    await settle();
+    const again = new FakeMusic();
+    again.isAuthorized = true; // kept from before, which amConfigure signs out
+    p.configures[1].resolve(again);
+    await settle();
+    music.unauthorizes[0].resolve();
+    await settle();
+    assert.deepEqual(again.calls, ['unauthorize']);
+    again.unauthorizes[0].resolve();
+    await settle();
+    assert.deepEqual(again.calls, ['unauthorize', 'authorize']);
+    again.authorizes[0].resolve('user-token');
+    await settle();
+    assert.deepEqual(p.am(), ['am:ready', 'am:ready', 'am:sign-in ok user-token']);
+});
+
+test('amConfigure failing while an amSignIn waits for a sign-out: one am:sign-in failed', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('token-1');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    p.page.amSignIn();
+    await settle();
+    p.page.amConfigure('developer-token');
+    await settle();
+    p.configures[1].reject(new Error('Invalid token.'));
+    await settle();
+    music.unauthorizes[0].resolve();
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize']);
+    assert.deepEqual(p.am(), [
+        'am:ready', 'am:error - token Invalid token.',
+        'am:sign-in failed the player page could not set up MusicKit',
+    ]);
+});
