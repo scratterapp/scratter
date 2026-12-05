@@ -18,6 +18,7 @@
 // can just report what was asked for.
 
 #include "audio_sink.hpp"
+#include "common/nonblocking.hpp"
 #include "pal/linux/alsa_sink_internal.hpp"
 #include "pal/linux/flag_bits.hpp"
 
@@ -128,7 +129,7 @@ struct PipeWireBackend final : linux_audio::Backend {
 
     // Runs on PipeWire's real-time data thread. No allocation, locks or
     // syscalls from here on, in this function or in render().
-    static void on_process(void* data) {
+    static void on_process(void* data) noexcept AM_NONBLOCKING {
         auto* self = static_cast<PipeWireBackend*>(data);
 
         pw_buffer* buffer = pw_stream_dequeue_buffer(self->stream);

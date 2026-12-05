@@ -26,8 +26,9 @@ exist, no app name in a string literal (use `am::common::kAppName`), nothing fro
 on an ignored `std::expected`. Also build with Clang (`-DCMAKE_CXX_COMPILER=clang++`,
 as CI does): it warns on sign conversions GCC doesn't.
 Use `linux-asan` for code that parses bytes or does pointer math, `linux-tsan` for
-threads. If a check blocks you and the fix isn't clear, stop and say so; don't
-silence it.
+threads, `linux-rtsan` for audio-thread code (mark it `AM_NONBLOCKING`, from
+`src/common/nonblocking.hpp`). If a check blocks you and the fix isn't clear, stop
+and say so; don't silence it.
 
 ## What no check catches
 
@@ -39,7 +40,8 @@ silence it.
   `windows-msvc-*`, from a Developer PowerShell); Windows-only code can't build in a
   Linux container, so the Windows CI job builds it.
 - **The audio callback** (and the ALSA sink's playback loop around it) must not
-  allocate, lock or make syscalls of ours after stream setup.
+  allocate, lock or make syscalls of ours after stream setup. `linux-rtsan` catches
+  this only in the functions marked `AM_NONBLOCKING` and only on the paths tests run.
 - **Keep it a player.** No recording, saving or exporting decrypted audio, no DRM
   bypass, never ship the Widevine CDM.
 - **Code:** RAII for every resource; errors as `std::expected` or an error code, marked

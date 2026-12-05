@@ -24,6 +24,7 @@
 // running once stop() or ~AudioSink() returns.
 
 #include "audio_sink.hpp"
+#include "common/nonblocking.hpp"
 #include "pal/linux/alsa_sink_internal.hpp"
 #include "pal/linux/device_reservation.hpp"
 #include "pal/linux/flag_bits.hpp"
@@ -693,20 +694,41 @@ struct AlsaImpl final : linux_audio::Backend {
         return false;
     }
 
+    // The ALSA calls render_and_write() can't do without, left out of
+    // RealtimeSanitizer's checks. alsa-lib takes a mutex of its own on the PCM
+    // in each call; only this thread uses the PCM once it's open, so nothing
+    // ever waits on that lock. writei and recovery are how audio reaches the
+    // device and how an underrun is undone.
+    [[nodiscard]] snd_pcm_sframes_t alsa_avail() const noexcept {
+        const am::common::AllowBlocking exempt{"alsa-lib's own PCM lock, never contended"};
+        return snd_pcm_avail_update(pcm.get());
+    }
+
+    [[nodiscard]] snd_pcm_sframes_t alsa_write(const std::byte* frames,
+                                               snd_pcm_uframes_t count) const noexcept {
+        const am::common::AllowBlocking exempt{"writei is how audio reaches the device"};
+        return snd_pcm_writei(pcm.get(), frames, count);
+    }
+
+    [[nodiscard]] int alsa_recover(int err) const noexcept {
+        const am::common::AllowBlocking exempt{"undoing an underrun or a suspend"};
+        return recover_pcm(pcm.get(), err, wake_fd.get());
+    }
+
     // Renders up to one period of floats, converts into the pre-allocated PCM
     // buffer, and writes to ALSA. Zero allocations, zero locks. Returns whether
     // any frames reached the device, so run() can sleep instead of spinning.
-    [[nodiscard]] bool render_and_write() noexcept {
-        snd_pcm_sframes_t avail = snd_pcm_avail_update(pcm.get());
+    [[nodiscard]] bool render_and_write() noexcept AM_NONBLOCKING {
+        snd_pcm_sframes_t avail = alsa_avail();
         if (avail < 0) {
-            const int rec = recover_pcm(pcm.get(), static_cast<int>(avail), wake_fd.get());
+            const int rec = alsa_recover(static_cast<int>(avail));
             if (rec < 0) {
                 if (rec != -EINTR) {
                     device_lost = true;
                 }
                 return false;
             }
-            avail = snd_pcm_avail_update(pcm.get());
+            avail = alsa_avail();
             if (avail <= 0) {
                 return false;
             }
@@ -732,7 +754,7 @@ struct AlsaImpl final : linux_audio::Backend {
         snd_pcm_uframes_t remaining = frames;
         bool wrote_any = false;
         while (remaining > 0) {
-            const snd_pcm_sframes_t written = snd_pcm_writei(pcm.get(), cursor, remaining);
+            const snd_pcm_sframes_t written = alsa_write(cursor, remaining);
             if (written > 0) {
                 const auto wrote = static_cast<snd_pcm_uframes_t>(written);
                 cursor += wrote * frame_bytes;
@@ -743,7 +765,7 @@ struct AlsaImpl final : linux_audio::Backend {
             if (written == -EAGAIN || written == 0) {
                 return wrote_any;
             }
-            const int rec = recover_pcm(pcm.get(), static_cast<int>(written), wake_fd.get());
+            const int rec = alsa_recover(static_cast<int>(written));
             if (rec < 0) {
                 if (rec != -EINTR) {
                     device_lost = true;
