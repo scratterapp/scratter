@@ -1,10 +1,10 @@
 # Who GitHub asks to review a PR. The last matching line wins.
 #
-# A path with both of us is a shared contract or Windows code. With "Require
-# review from Code Owners" on in the main ruleset, such a PR needs a code
-# owner's approval, and since nobody can approve their own PR, that means the
-# other one of us.
-* @cocoa55
+# Every path here is a shared contract or Windows code, owned by both of us.
+# With "Require review from Code Owners" on in the main ruleset, a PR that
+# touches one needs a code owner's approval, and since nobody can approve their
+# own PR, that means the other one of us. Paths not listed have no code owner,
+# so the setting doesn't hold them up; ask for a review there by hand.
 
 /src/common/ @cocoa55 @kerelosgayed
 /src/pal/interfaces/ @cocoa55 @kerelosgayed
