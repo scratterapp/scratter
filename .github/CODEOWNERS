@@ -1,10 +1,17 @@
 # Who GitHub asks to review a PR. The last matching line wins.
 #
-# kero is only asked when a PR touches Windows-only files. Shared code
-# (src/common/, src/pal/interfaces/, CMake) still needs his eyes before
-# Windows builds on it, but that's handled by tagging him by hand, not by
-# requesting him on every PR.
-* @cocoa55
+# Every path here is a shared contract or Windows code, owned by both of us.
+# With "Require review from Code Owners" on in the main ruleset, a PR that
+# touches one needs a code owner's approval, and since nobody can approve their
+# own PR, that means the other one of us. Paths not listed have no code owner,
+# so the setting doesn't hold them up; ask for a review there by hand.
+
+/src/common/ @cocoa55 @kerelosgayed
+/src/pal/interfaces/ @cocoa55 @kerelosgayed
+/CMakeLists.txt @cocoa55 @kerelosgayed
+/CMakePresets.json @cocoa55 @kerelosgayed
+/cmake/ @cocoa55 @kerelosgayed
+/.github/CODEOWNERS @cocoa55 @kerelosgayed
 
 /src/pal/win32/ @cocoa55 @kerelosgayed
 /docs/windows/ @cocoa55 @kerelosgayed
