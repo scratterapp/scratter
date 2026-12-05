@@ -36,6 +36,14 @@
             }
         },
         {
+            "name": "linux-rtsan",
+            "inherits": "linux-debug",
+            "binaryDir": "${sourceDir}/build/linux-rtsan",
+            "cacheVariables": {
+                "AM_ENABLE_RTSAN": "ON"
+            }
+        },
+        {
             "name": "linux-coverage",
             "inherits": "linux-debug",
             "binaryDir": "${sourceDir}/build/linux-coverage",
@@ -113,6 +121,10 @@
             "configurePreset": "linux-tsan"
         },
         {
+            "name": "linux-rtsan",
+            "configurePreset": "linux-rtsan"
+        },
+        {
             "name": "linux-coverage",
             "configurePreset": "linux-coverage"
         },
@@ -169,6 +181,16 @@
             },
             "environment": {
                 "TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1:suppressions=${sourceDir}/tests/tsan.supp"
+            }
+        },
+        {
+            "name": "linux-rtsan",
+            "configurePreset": "linux-rtsan",
+            "output": {
+                "outputOnFailure": true
+            },
+            "environment": {
+                "RTSAN_OPTIONS": "halt_on_error=1"
             }
         },
         {
