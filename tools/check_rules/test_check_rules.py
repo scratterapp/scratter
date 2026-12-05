@@ -185,6 +185,56 @@ class Includes(unittest.TestCase):
         self.assertEqual(check_rules.check_includes(check_rules.REPO), [])
 
 
+class Layers(unittest.TestCase):
+    def make(self, root, files):
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+
+    def test_flags_an_include_across_layers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make(root, {
+                "src/common/a.hpp": "",
+                "src/daemon/d.hpp": "",
+                "src/net/n.hpp": '#include "common/a.hpp"\n',
+                "src/client/c.cpp": '#include "common/a.hpp"\n#include "daemon/d.hpp"\n',
+                "src/common/b.cpp": '#include "a.hpp"\n\n#include "net/n.hpp"\n',
+            })
+            problems = check_rules.check_layers(root)
+        self.assertEqual([p.split(" may")[0] for p in problems],
+                         ["src/client/c.cpp:2: src/client", "src/common/b.cpp:3: src/common"])
+
+    def test_finds_includes_the_way_the_compiler_does(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make(root, {
+                # Next to the file wins over an include root.
+                "src/daemon/x.hpp": "",
+                "tests/x.hpp": "",
+                "src/daemon/a.cpp": '#include "x.hpp"\n#include "include/cef_app.h"\n',
+                # Found under src/pal/interfaces/, which the client may use.
+                "src/pal/interfaces/p.hpp": "",
+                "src/client/b.cpp": '#include "p.hpp"\n',
+                "src/pal/linux/l.hpp": "",
+                "tools/amctl/c.cpp": '#include "pal/linux/l.hpp"\n',
+            })
+            problems = check_rules.check_layers(root)
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith("tools/amctl/c.cpp:1: tools/amctl may not include "
+                                               "from src/pal/linux"))
+
+    def test_a_folder_needs_a_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make(root, {"src/newthing/a.cpp": ""})
+            problems = check_rules.check_layers(root)
+        self.assertEqual(problems, ["src/newthing/a.cpp: src/newthing has no line in LAYERS in check_rules.py"])
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_layers(check_rules.REPO), [])
+
+
 class Nolint(unittest.TestCase):
     def test_flags_bare_and_unexplained_nolints(self):
         text = (
