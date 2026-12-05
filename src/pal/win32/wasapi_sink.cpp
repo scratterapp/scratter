@@ -809,11 +809,12 @@ struct AudioSink::Impl {
         return FAILED(hr) ? hr_error(hr) : std::error_code{};
     }
 
-    // The WASAPI calls fill() can't do without, left out of RealtimeSanitizer's
-    // checks. They're Windows' side of the cycle, like PipeWire's on Linux:
-    // audioses.dll may take a lock of its own or call into the kernel in them.
+    // The WASAPI calls fill() can't do without, which a RealtimeSanitizer
+    // build would leave unchecked. They're Windows' side of the cycle, like
+    // PipeWire's on Linux: audioses.dll may take a lock of its own or call
+    // into the kernel in them.
     [[nodiscard]] HRESULT wasapi_padding(UINT32& queued) const noexcept {
-        const am::common::AllowBlocking exempt{"asks how much of the buffer is still queued"};
+        const am::common::AllowBlocking exempt{"shared mode needs it to know how much to fill"};
         return client->GetCurrentPadding(&queued);
     }
 
@@ -829,7 +830,9 @@ struct AudioSink::Impl {
 
     // Fills the part of the buffer that has been played. Runs once per period.
     // Returns false if the stream is lost. Zero allocations, zero locks of our
-    // own: render() and the conversion are checked, the WASAPI calls aren't.
+    // own. MSVC ignores AM_NONBLOCKING and RealtimeSanitizer doesn't run on
+    // Windows, so today the marking states the rule; a Clang build with it
+    // would check render() and the conversion, not the WASAPI calls.
     [[nodiscard]] bool fill(bool silence) noexcept AM_NONBLOCKING {
         // Shared: whatever has been played since the last event. Exclusive and
         // event-driven: always the whole buffer, which is one period; WASAPI
