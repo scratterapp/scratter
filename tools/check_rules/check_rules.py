@@ -2,7 +2,7 @@
 """Checks the repo rules that would otherwise rest on people and agents remembering them.
 
     tools/check_rules/check_rules.py all
-    tools/check_rules/check_rules.py os-conditionals | includes | nolint | tests | tracked | doc-paths
+    tools/check_rules/check_rules.py os-conditionals | includes | nolint | tests | tracked | doc-paths | app-name
     tools/check_rules/check_rules.py commits BASE HEAD
 
 all runs every check except commits; ctest runs it too (the check_rules test),
@@ -23,6 +23,13 @@ files (the CEF patches in third_party/cef-patches/ are allowed).
 
 doc-paths: every repo path a Markdown file names in backticks or a relative
 link exists, so docs can't point at moved or deleted files.
+
+app-name: no C or C++ string literal under src/, tests/, tools/ or bench/
+spells the app's name ("scratter", any case); runtime names come from
+am::common::kAppName in src/common/app_name.hpp, which takes it from
+AM_APP_NAME in the root CMakeLists.txt. Comments may name it: they're prose,
+and renaming the app doesn't break them. APP_NAME_ALLOWED lists the few
+literals that keep it, each with its reason.
 
 os-conditionals: no OS checks in preprocessor conditionals outside src/pal/.
 It reads the C and C++ files under the folders CLAUDE.md names (src/daemon,
@@ -46,6 +53,7 @@ and git, nothing else. Run the tests with
 """
 
 import re
+import string
 import subprocess
 import sys
 from pathlib import Path
@@ -264,6 +272,89 @@ def check_doc_paths(root: Path) -> list[str]:
     return problems
 
 
+def code_pieces(text: str):
+    """Splits C or C++ source into (kind, line number, text) pieces, kind being
+    "code", "comment", "string" (a string literal's contents, raw strings too)
+    or "char". A rough lexer: enough for literals and comments, not a parser."""
+    i, line, n = 0, 1, len(text)
+    start, start_line = 0, 1
+
+    def flush(end):
+        if end > start:
+            yield ("code", start_line, text[start:end])
+
+    while i < n:
+        c = text[i]
+        two = text[i:i + 2]
+        kind = None
+        if two == "//":
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            kind, body, body_end = "comment", text[i + 2:end], end
+        elif two == "/*":
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end
+            kind, body, body_end = "comment", text[i + 2:end], min(n, end + 2)
+        elif two == 'R"' and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")
+                              or text[i - 1] in "uUL8"):
+            open_paren = text.find("(", i + 2)
+            delim = text[i + 2:open_paren]
+            close = text.find(")" + delim + '"', open_paren)
+            close = n if close < 0 else close
+            kind, body, body_end = "string", text[open_paren + 1:close], min(n, close + len(delim) + 2)
+        elif c == '"' or (c == "'" and not (i and text[i - 1] in string.hexdigits)):
+            # A ' after a digit is a digit separator (1'000, 0xFF'FF), not a char literal.
+            j = i + 1
+            while j < n and text[j] != c and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            kind = "string" if c == '"' else "char"
+            body, body_end = text[i + 1:j], min(n, j + 1)
+        if kind is None:
+            if c == "\n":
+                line += 1
+            i += 1
+            continue
+        yield from flush(i)
+        yield (kind, line, body)
+        line += text.count("\n", i, body_end)
+        i = start = body_end
+        start_line = line
+    yield from flush(n)
+
+
+APP_NAME = re.compile(r"\w*scratter\w*", re.IGNORECASE)
+APP_NAME_DIRS = ("src", "tests", "tools", "bench")
+# (file, word in a literal) -> why it may spell the name.
+APP_NAME_ALLOWED = {
+    ("src/pal/linux/alsa_sink.cpp", "SCRATTER_ALSA_DEVICE"):
+        "an environment variable people set by hand; its name stays put if the app is renamed",
+    ("tests/test_alsa_sink.cpp", "SCRATTER_ALSA_DEVICE"): "sets the variable alsa_sink.cpp reads",
+    ("tests/test_pipewire_sink.cpp", "SCRATTER_ALSA_DEVICE"): "sets the variable alsa_sink.cpp reads",
+    ("tests/test_smtc_controls.cpp", "scratter_test_smtc"): "a made-up id for one test's session",
+}
+
+
+def app_names_in(text: str) -> list[tuple[int, str]]:
+    """Returns (line number, word) for each word in a string or char literal that
+    spells the app's name, such as "scratterd" or "SCRATTER_ALSA_DEVICE"."""
+    return [(line, word) for kind, line, body in code_pieces(text)
+            if kind in ("string", "char") for word in APP_NAME.findall(body)]
+
+
+def check_app_name(root: Path) -> list[str]:
+    problems = []
+    for folder in APP_NAME_DIRS:
+        for path in source_files(root, folder):
+            where = path.relative_to(root).as_posix()
+            if where == "src/common/app_name.hpp":
+                continue
+            for number, word in app_names_in(path.read_text(encoding="utf-8", errors="replace")):
+                if (where, word) not in APP_NAME_ALLOWED:
+                    problems.append(f'{where}:{number}: hard-coded app name "{word}" in a literal; '
+                                    "build it from am::common::kAppName")
+    return problems
+
+
 LOCAL_CHECKS = {
     "os-conditionals": (check_os_conditionals, "OS conditionals outside src/pal/"),
     "includes": (check_includes, "platform or CEF headers where they don't belong"),
@@ -271,6 +362,7 @@ LOCAL_CHECKS = {
     "tests": (check_tests_registered, "test files missing from tests/CMakeLists.txt"),
     "tracked": (check_tracked, "files that must never be committed"),
     "doc-paths": (check_doc_paths, "Markdown paths that don't exist"),
+    "app-name": (check_app_name, "hard-coded app names"),
 }
 
 
