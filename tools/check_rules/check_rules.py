@@ -443,7 +443,7 @@ BANNED = (
     ("rand", r"(?<![\w:.>])(?<!\w::)(?:std::|::)?s?rand\s*\(", EVERYWHERE,
      "poor numbers from hidden global state; use <random>"),
     ("unsafe C string", r"(?<![\w:.>])(?<!\w::)(?:std::|::)?(?:sprintf|vsprintf|strcpy|strcat|gets"
-     r"|strtok|atoi|atol|atof|wcscpy|wcscat|wcstok|_wtoi|lstrcpy[AW]?|lstrcat[AW]?)\s*\(",
+     r"|strtok|atoi|atol|atof|wcscpy|wcscat|wcstok|_wtoi(?:64)?|_wtol|_wtof|lstrcpy[AW]?|lstrcat[AW]?)\s*\(",
      EVERYWHERE, "no bounds or no error reporting; use std::format_to_n, std::from_chars"),
     ("std::async", r"\bstd::async\b", EVERYWHERE,
      "may run on any thread or none until waited on; start a thread on purpose"),

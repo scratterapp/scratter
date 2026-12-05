@@ -420,12 +420,14 @@ class Banned(unittest.TestCase):
         text = ("#include <regex>\n#include <iostream>\n#include <sstream>\n"
                 "std::cout << 1 << std::endl;\nint r = std::rand();\nsrand(1);\n"
                 "sprintf(buf, \"x\");\nauto f = std::async([] {});\nint n = atoi(s);\n"
-                "int m = ::atoi(s) + ::rand();\nwcscpy(d, s);\nint w = _wtoi(s);\nlstrcatW(d, s);\n")
+                "int m = ::atoi(s) + ::rand();\nwcscpy(d, s);\nint w = _wtoi(s);\nlstrcatW(d, s);\n"
+                "_wtol(s);\n_wtof(s);\n_wtoi64(s);\n")
         self.assertEqual(self.names(text), [
             (1, "<regex>"), (2, "<iostream>"), (3, "<sstream>"), (4, "std::endl"), (5, "rand"),
             (6, "rand"), (7, "unsafe C string"), (8, "std::async"), (9, "unsafe C string"),
             (10, "rand"), (10, "unsafe C string"), (11, "unsafe C string"), (12, "unsafe C string"),
-            (13, "unsafe C string")])
+            (13, "unsafe C string"), (14, "unsafe C string"), (15, "unsafe C string"),
+            (16, "unsafe C string")])
 
     def test_ignores_comments_literals_and_lookalikes(self):
         text = ("// std::regex is slow\n/* #include <iostream> */\nauto s = \"std::endl\";\n"
