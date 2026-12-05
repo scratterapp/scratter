@@ -245,8 +245,9 @@ async function play() {
 
 // Gives MusicKit the daemon's Music-User-Token, or signs it out if there's
 // none, whatever MusicKit kept in the page's storage from before. A sign-out
-// whose unauthorize() fails drops MusicKit's token instead, so the page plays
-// previews as the keyring says, not songs in full (#242).
+// whose unauthorize() fails or takes over 5 seconds drops MusicKit's token
+// instead, so the page plays previews as the keyring says, not songs in full
+// (#242, #243).
 async function applyUserToken() {
   if (!music) return; // amConfigure is starting over, and applies it when it's done
   const instance = music;
@@ -254,9 +255,23 @@ async function applyUserToken() {
     if (userToken) {
       instance.musicUserToken = userToken;
     } else if (instance.isAuthorized) {
-      await instance.unauthorize().catch((e) => {
+      // MusicKit can take forever (a network stall), and am:ready, loads and
+      // sign-ins wait for this, so it gets 5 seconds (#243).
+      let late = false;
+      const unauthorizing = instance.unauthorize();
+      const timeout = new Promise((_, reject) => setTimeout(() => {
+        late = true;
+        reject(new Error('unauthorize() did not finish in 5 seconds'));
+      }, 5000));
+      await Promise.race([unauthorizing, timeout]).catch((e) => {
         console.log(`user token: ${clean(e?.message ?? e)}`);
       });
+      if (late) {
+        // When it does finish it drops any token given since, so that one is
+        // applied again.
+        const again = () => { if (music === instance) queueUserToken(); };
+        unauthorizing.then(again, again);
+      }
       if (instance.isAuthorized) instance.musicUserToken = '';
       if (instance.isAuthorized) console.log('user token: MusicKit is still signed in');
     }

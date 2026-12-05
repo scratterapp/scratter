@@ -661,6 +661,72 @@ test('a sign-in after a failed sign-out still applies its token (#242)', async (
     assert.equal(music.musicUserToken, 'token-2');
 });
 
+test('an unauthorize() that never settles gives up after 5 s, and am:ready comes (#243)', async () => {
+    const p = openPage();
+    p.page.amConfigure('developer-token');
+    await settle();
+    const music = new FakeMusic();
+    music.isAuthorized = true; // from the page's storage
+    music.musicUserToken = 'kept-token';
+    p.configures[0].resolve(music);
+    await settle();
+    assert.deepEqual(p.am(), []);
+    p.runTimers(5000);
+    await settle();
+    assert.deepEqual(p.am(), ['am:ready']);
+    assert.deepEqual(p.logs(), ['user token: unauthorize() did not finish in 5 seconds']);
+    assert.equal(music.isAuthorized, false); // signed out all the same (#242)
+});
+
+test('an amLoad behind a sign-out that never settles loads as a preview after 5 s (#243)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('user-token');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    p.page.amLoad('1', '1');
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize']);
+    p.runTimers(5000);
+    await load(music);
+    assert.deepEqual(music.calls, ['unauthorize', 'setQueue']);
+    assert.equal(music.queues[0].token, '');
+    p.runTimers(2000);
+    assert.deepEqual(p.tracks().map((t) => t.preview), [true]);
+});
+
+test('an amSignIn behind a sign-out that never settles runs after 5 s (#243)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('token-1');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    p.page.amSignIn();
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize']);
+    p.runTimers(5000);
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize', 'authorize']);
+});
+
+test('an unauthorize() that settles after the 5 s doesn\'t undo a token given since (#243)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('token-1');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    await settle();
+    p.runTimers(5000);
+    await settle();
+    p.page.amSetUserToken('token-2');
+    await settle();
+    assert.equal(music.musicUserToken, 'token-2');
+    music.unauthorizes[0].resolve(); // late: MusicKit drops token-2 with it
+    await settle();
+    assert.equal(music.musicUserToken, 'token-2');
+    assert.deepEqual(music.calls, ['unauthorize']);
+});
+
 // --- amSignIn and amCancelSignIn ------------------------------------------
 
 test('amSignIn answers am:sign-in ok with the token authorize() gives', async () => {
