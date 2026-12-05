@@ -30,7 +30,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
-#include <iostream>
+#include <iostream> // check_rules: allow(<iostream>) std::cin for the token on stdin; a dev tool
 #include <mutex>
 #include <optional>
 #include <span>
