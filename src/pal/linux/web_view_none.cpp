@@ -22,7 +22,7 @@ WebView& WebView::operator=(WebView&&) noexcept = default;
 
 // create() never makes one, so these are never called.
 void WebView::navigate(std::string_view) {}
-void WebView::run_script(std::string_view) {}
+void WebView::run_script(WebViewLoad, std::string_view) {}
 void WebView::close_popup() {}
 
 } // namespace am::pal

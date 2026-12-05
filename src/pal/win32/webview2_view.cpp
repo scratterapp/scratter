@@ -5,7 +5,8 @@
 // function_not_supported. The real one runs WebView2 on a thread of its own (a COM STA with a
 // message loop) in a top-level window that's never shown, serves page_origin from memory through
 // AddWebResourceRequestedFilter, checks allows() in NavigationStarting and WebResourceRequested,
-// and opens the popup from NewWindowRequested.
+// opens the popup from NewWindowRequested, and checks on its own thread that a script's load is
+// still on show before ExecuteScript.
 
 #include "web_view.hpp"
 
@@ -26,7 +27,7 @@ WebView& WebView::operator=(WebView&&) noexcept = default;
 
 // create() never makes one yet, so these are never called.
 void WebView::navigate(std::string_view) {}
-void WebView::run_script(std::string_view) {}
+void WebView::run_script(WebViewLoad, std::string_view) {}
 void WebView::close_popup() {}
 
 } // namespace am::pal

@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -23,6 +24,7 @@ using am::pal::UrlRequest;
 using am::pal::WebPage;
 using am::pal::WebView;
 using am::pal::WebViewGone;
+using am::pal::WebViewLoad;
 
 // Move-only, like the other interfaces: one web view owns one browser.
 static_assert(!std::is_copy_constructible_v<WebView>);
@@ -34,6 +36,24 @@ static_assert(!std::is_default_constructible_v<WebView>);
 // Options hold move-only callbacks, so they're moved into create().
 static_assert(!std::is_copy_constructible_v<WebView::Options>);
 static_assert(std::is_move_constructible_v<WebView::Options>);
+
+// A load number is its own type: a plain number, or a song's load, can't be
+// passed for one by mistake.
+static_assert(std::is_enum_v<WebViewLoad>);
+static_assert(!std::is_convertible_v<std::uint64_t, WebViewLoad>);
+static_assert(!std::is_convertible_v<WebViewLoad, std::uint64_t>);
+
+// Every script names the load it's for; there's no form without one.
+static_assert(
+    std::is_invocable_v<decltype(&WebView::run_script), WebView&, WebViewLoad, std::string_view>);
+static_assert(!std::is_invocable_v<decltype(&WebView::run_script), WebView&, std::uint64_t,
+                                   std::string_view>);
+
+// on_load_start() and on_load_end() hand over the load with the address.
+static_assert(
+    std::is_invocable_v<decltype(WebView::Options::on_load_start)&, WebViewLoad, std::string_view>);
+static_assert(
+    std::is_invocable_v<decltype(WebView::Options::on_load_end)&, WebViewLoad, std::string_view>);
 
 TEST_CASE("WebView options start with the sink's usual rate and no callbacks") {
     const WebView::Options options;
@@ -69,8 +89,8 @@ TEST_CASE("WebView create() isn't supported on this build yet") {
     options.popup_title = "test";
     options.on_page_line = [&calls](std::string_view) { ++calls; };
     options.on_audio = [&calls](std::span<const float* const>, std::size_t) { ++calls; };
-    options.on_load_start = [&calls](std::string_view) { ++calls; };
-    options.on_load_end = [&calls](std::string_view) { ++calls; };
+    options.on_load_start = [&calls](WebViewLoad, std::string_view) { ++calls; };
+    options.on_load_end = [&calls](WebViewLoad, std::string_view) { ++calls; };
     options.on_process_gone = [&calls](WebViewGone, std::string_view) { ++calls; };
     options.allow_popup = [&calls](std::string_view) {
         ++calls;

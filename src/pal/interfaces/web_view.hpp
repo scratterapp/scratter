@@ -25,12 +25,15 @@
 //   options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) {
 //       audio.write_planar(channels, frames);
 //   };
-//   options.on_load_end = [](std::string_view url) { run the setup scripts };
+//   options.on_load_end = [](WebViewLoad load, std::string_view url) {
+//       hand both to the reactor, which runs the setup scripts with run_script(load, ...)
+//   };
 //   ...
 //   auto view = WebView::create(std::move(options));
 //   if (!view) { log view.error().message(); no full songs on this machine }
 //   view->navigate("https://player.invalid/player.html");
-//   view->run_script("amPlay()");
+//   ... later, on the reactor, with the load on_load_end gave:
+//   view->run_script(load, "amPlay()");
 //
 // Audio (route 2, agreed on #200)
 // -------------------------------
@@ -100,6 +103,14 @@ struct WebPage {
     std::string mime_type = "text/html";
 };
 
+// Which load of a page a callback or a script is about. The web view gives
+// each page that starts loading in the window a new number (on_load_start),
+// and the same number to everything about that page: its on_load_end, and
+// the run_script() calls meant for it. Numbers are never reused while the web
+// view lives. Its own type, so it can't be mixed up with the song loads in
+// amLoad().
+enum class WebViewLoad : std::uint64_t {};
+
 // Which window an address is for: the page, or the one popup it may open.
 enum class WebViewWindow : std::uint8_t {
     Page,
@@ -129,8 +140,9 @@ enum class PopupState : std::uint8_t {
 // Which process went away (on_process_gone).
 enum class WebViewGone : std::uint8_t {
     // The page's renderer: it crashed, ran out of memory or was killed. The
-    // page is blank and its audio has stopped. navigate() to the same address
-    // starts a new one (#60).
+    // page is blank and its audio has stopped, and no load is on show, so
+    // run_script() drops every script until the next page starts.
+    // navigate() to the same address starts a new one (#60).
     Renderer,
     // The browser itself. The web view can't do anything more: every call
     // after this does nothing. Destroy it and create() a new one.
@@ -194,17 +206,19 @@ class WebView {
             on_audio;
 
         // A new page has started replacing the one before it in the window
-        // (not for history.pushState(), which keeps the page). `url` is its
-        // address. The browser host tracks which page is on show with it,
-        // as CEF's OnLoadStart does today. Only for the window's own page,
-        // never for a frame in it or for the popup; the same for
-        // on_load_end(). Optional.
-        std::move_only_function<void(std::string_view url)> on_load_start;
+        // (not for history.pushState(), which keeps the page). `load` is its
+        // new number and `url` its address; from now on it's the load on
+        // show (see run_script()). The browser host tracks which page is on
+        // show with it, as CEF's OnLoadStart does today. Only for the
+        // window's own page, never for a frame in it or for the popup; the
+        // same for on_load_end(). Optional.
+        std::move_only_function<void(WebViewLoad load, std::string_view url)> on_load_start;
 
-        // The page at `url` has finished loading, so scripts can run in it.
-        // The browser host runs its setup scripts here, on every load, as it
-        // does in CEF's OnLoadEnd. Optional.
-        std::move_only_function<void(std::string_view url)> on_load_end;
+        // The page that started as `load`, at `url`, has finished loading,
+        // so scripts can run in it. The browser host runs its setup scripts
+        // for it from the reactor, with run_script(load, ...), on every
+        // load, as it does in CEF's OnLoadEnd. Optional.
+        std::move_only_function<void(WebViewLoad load, std::string_view url)> on_load_end;
 
         // A process went away; `why` says how, for the log. Optional.
         std::move_only_function<void(WebViewGone gone, std::string_view why)> on_process_gone;
@@ -239,19 +253,40 @@ class WebView {
     // Loads `url` in the window, through allows() like any other address.
     // Loading the address on show again reloads it, which is also how a
     // page comes back after its renderer went away.
+    //
+    // It doesn't return the load: the navigation starts later, on the web
+    // view's thread, and allows() may refuse it or another may replace it.
+    // Its number comes with on_load_start(), and the browser host checks
+    // the address there and in on_load_end(), as CEF's host does today.
     void navigate(std::string_view url);
 
-    // Runs `script` in the page on show, as CEF's ExecuteJavaScript does:
-    // nothing comes back, and a script sent while a page is still loading
-    // can be lost with it, so the browser host sends its setup scripts
-    // from on_load_end(). Never runs in the popup. A script can hold a
-    // token (amConfigure(), amSetUserToken()), so the web view never logs
-    // it, and wipes its own copy once it has handed it to the browser.
+    // Runs `script` in the page that started as `load`, as CEF's
+    // ExecuteJavaScript does: nothing comes back. Never runs in the popup.
+    //
+    // The script runs only if `load` is still the load on show, the one the
+    // latest on_load_start() gave, and its renderer hasn't gone. Otherwise
+    // it is dropped without running: the page it was meant for has gone,
+    // or is going. on_load_end() reaches the reactor some time after the
+    // page loaded, so a navigation can come in between; this keeps the
+    // setup scripts that answer it (amConfigure(), amSetUserToken(), the
+    // song, a waiting seek) out of whatever page came next. A script sent
+    // before its page has finished loading can still be lost with it, so
+    // the browser host sends its setup scripts after on_load_end(), and
+    // whatever it still wants run again on the next load.
+    //
+    // Every script is for a page, so there's no form without a load: the
+    // browser host only runs scripts in a page it has heard of, and it
+    // hears of each one with its load. A play state that arrives before any
+    // page has loaded waits in the browser host for the next on_load_end().
+    //
+    // A script can hold a token (amConfigure(), amSetUserToken()), so the
+    // web view never logs it, and wipes its own copy once it has handed it
+    // to the browser or dropped it.
     //
     // There's no post_message(): the browser host only ever calls the
     // page's functions (amPlay(), amSeek(...)), which this does. Anything
     // the Windows audio bridge passes to the page is its own business.
-    void run_script(std::string_view script);
+    void run_script(WebViewLoad load, std::string_view script);
 
     // Closes the popup, if one is open. One on its way isn't touched: close
     // it once on_popup() says it has opened.
