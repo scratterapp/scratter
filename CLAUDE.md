@@ -18,11 +18,12 @@ clang-format -i <files you changed>
 ```
 
 `ctest` includes `check_rules` (`tools/check_rules/check_rules.py`): no OS checks or
-platform headers outside `src/pal/`, no CEF headers in what `am-ui` links, NOLINTs
-name their checks and say why, every `tests/test_*.cpp` is registered, no secrets or
-CEF/Widevine files tracked, doc paths exist, no app name in a string literal (use
-`am::common::kAppName`). Warnings are errors, exceptions and RTTI are off, and
-clang-tidy fails on an ignored `std::expected`. Also build with Clang
+platform headers outside `src/pal/`, no CEF headers in what `am-ui` links, includes
+follow its `LAYERS` table, NOLINTs name their checks and say why, every
+`tests/test_*.cpp` is registered, no secrets or CEF/Widevine files tracked, doc paths
+exist, no app name in a string literal (use `am::common::kAppName`). Warnings are
+errors, exceptions and RTTI are off, and clang-tidy fails on an ignored
+`std::expected`. Also build with Clang
 (`-DCMAKE_CXX_COMPILER=clang++`, as CI does): it warns on sign conversions GCC doesn't.
 Use `linux-asan` for code that parses bytes or does pointer math, `linux-tsan` for
 threads. If a check blocks you and the fix isn't clear, stop and say so; don't
