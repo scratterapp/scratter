@@ -632,7 +632,23 @@ test('an unauthorize() that fails at amConfigure still signs out before am:ready
     assert.deepEqual(p.am(), ['am:ready']);
 });
 
+test('a MusicKit still signed in after a failed sign-out is logged (#242)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('user-token');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    // A MusicKit that keeps its sign-in when its token is dropped.
+    Object.defineProperty(music, 'musicUserToken', { get: () => 'user-token', set: () => {} });
+    p.page.amSetUserToken('');
+    await settle();
+    music.unauthorizes[0].reject(new Error('Sign-out failed.'));
+    await settle();
+    assert.deepEqual(p.logs(),
+                     ['user token: Sign-out failed.', 'user token: MusicKit is still signed in']);
+});
+
 test('a sign-in after a failed sign-out still applies its token (#242)', async () => {
+    // The failed sign-out's fallback runs before the sign-in, so can't undo it.
     const p = openPage();
     p.page.amSetUserToken('token-1');
     const music = await configure(p);

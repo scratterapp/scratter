@@ -258,6 +258,7 @@ async function applyUserToken() {
         console.log(`user token: ${clean(e?.message ?? e)}`);
       });
       if (instance.isAuthorized) instance.musicUserToken = '';
+      if (instance.isAuthorized) console.log('user token: MusicKit is still signed in');
     }
   } catch (e) {
     console.log(`user token: ${clean(e?.message ?? e)}`);
