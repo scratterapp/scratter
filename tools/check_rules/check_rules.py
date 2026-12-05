@@ -2,7 +2,7 @@
 """Checks the repo rules that would otherwise rest on people and agents remembering them.
 
     tools/check_rules/check_rules.py all
-    tools/check_rules/check_rules.py os-conditionals | includes | nolint | tests | tracked | doc-paths | app-name
+    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | doc-paths | app-name
     tools/check_rules/check_rules.py commits BASE HEAD
 
 all runs every check except commits; ctest runs it too (the check_rules test),
@@ -11,6 +11,13 @@ so a local test run catches what CI's rules job would.
 includes: shared code (the folders below, plus src/pal/interfaces) includes no
 OS or audio-stack header, and am-ui's code (src/client, src/common, src/net)
 includes no CEF header, so am-ui never links CEF.
+
+layers: every #include "..." in src/, tools/ and bench/ reaches only the
+folders LAYERS allows for the including file's folder. An include is found
+the way the compiler finds it: next to the file first, then under the
+include roots CMake sets (src/, src/pal/interfaces/, tools/, tests/). One
+found nowhere in the repo (a CEF header, say) isn't ours, so it's skipped.
+A new folder fails until it has a LAYERS line.
 
 nolint: every NOLINT names the checks it turns off, and says why: text after
 it on the same line, or a comment on the line above.
@@ -166,6 +173,59 @@ def check_includes(root: Path) -> list[str]:
                     if pattern.match(line):
                         where = path.relative_to(root).as_posix()
                         problems.append(f"{where}:{number}: {what}: {line.strip()}")
+    return problems
+
+
+# Which folders the code in each folder may include from, besides its own.
+# Lower layers first: common is the base, then net and the PAL interfaces,
+# then their users. Nothing includes a platform folder but tests.
+LAYERS = {
+    "src/common": (),
+    "src/net": ("src/common",),
+    "src/pal/interfaces": ("src/common",),
+    "src/pal/linux": ("src/common", "src/pal/interfaces"),
+    "src/pal/win32": ("src/common", "src/pal/interfaces"),
+    "src/daemon/audio_engine": ("src/common",),
+    # The CEF host implements daemon/browser_host.hpp, so it reaches up to it.
+    "src/daemon/cef_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon"),
+    "src/daemon": ("src/common", "src/net", "src/pal/interfaces", "src/daemon/audio_engine",
+                   "src/daemon/cef_host"),
+    "src/client/fonts": (),
+    "src/client/views": ("src/common", "src/client"),
+    "src/client": ("src/common", "src/net", "src/pal/interfaces", "src/client/views",
+                   "src/client/fonts"),
+    "tools/amctl": ("src/common", "src/pal/interfaces"),
+    "tools/amapi": ("src/common", "src/net", "src/pal/interfaces"),
+    "bench": ("src/common", "src/net", "src/pal/interfaces", "src/daemon/audio_engine", "tests"),
+}
+LAYER_DIRS = ("src", "tools", "bench")
+INCLUDE_ROOTS = ("src", "src/pal/interfaces", "tools", "tests")
+QUOTED_INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"')
+
+
+def check_layers(root: Path) -> list[str]:
+    problems = []
+    for top in LAYER_DIRS:
+        for path in source_files(root, top):
+            folder = path.parent.relative_to(root).as_posix()
+            where = path.relative_to(root).as_posix()
+            if folder not in LAYERS:
+                problems.append(f"{where}: {folder} has no line in LAYERS in check_rules.py")
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for number, line in enumerate(text.splitlines(), 1):
+                match = QUOTED_INCLUDE.match(line)
+                if not match:
+                    continue
+                name = match.group(1)
+                found = next((c for c in (path.parent / name, *(root / r / name for r in INCLUDE_ROOTS))
+                              if c.is_file()), None)
+                if found is None:
+                    continue
+                target = found.resolve().parent.relative_to(root.resolve()).as_posix()
+                if target != folder and target not in LAYERS[folder]:
+                    problems.append(f"{where}:{number}: {folder} may not include from {target}: "
+                                    f"{line.strip()}")
     return problems
 
 
@@ -358,6 +418,7 @@ def check_app_name(root: Path) -> list[str]:
 LOCAL_CHECKS = {
     "os-conditionals": (check_os_conditionals, "OS conditionals outside src/pal/"),
     "includes": (check_includes, "platform or CEF headers where they don't belong"),
+    "layers": (check_layers, "includes that cross a layer"),
     "nolint": (check_nolint, "NOLINTs without check names or a reason"),
     "tests": (check_tests_registered, "test files missing from tests/CMakeLists.txt"),
     "tracked": (check_tracked, "files that must never be committed"),
