@@ -64,6 +64,7 @@ set(AM_TESTS
     test_playback
     test_user_token
     test_imgui_flags
+    test_hot_path_allocations
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
@@ -89,6 +90,12 @@ if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown)
 endif()
 
+
+# ThreadSanitizer's runtime defines operator new itself, so the allocation
+# counter can't replace it there.
+if(AM_ENABLE_TSAN)
+    list(REMOVE_ITEM AM_TESTS test_hot_path_allocations)
+endif()
 
 foreach(test ${AM_TESTS})
     add_executable(${test} ${test}.cpp)
@@ -155,6 +162,13 @@ endif()
 # browser may load (a header).
 target_link_libraries(test_page_events PRIVATE am_page_events)
 target_link_libraries(test_page_log PRIVATE am_page_events)
+
+# Zero allocations on the hot paths: allocation_counter.cpp replaces operator
+# new and delete for this one program, and counts.
+if(TARGET test_hot_path_allocations)
+    target_sources(test_hot_path_allocations PRIVATE allocation_counter.cpp)
+    target_link_libraries(test_hot_path_allocations PRIVATE am_page_events)
+endif()
 
 # Reading the developer token on its own thread (token_reader.hpp), and what
 # the daemon says about a song (song_info.hpp, in test_track_metadata).
