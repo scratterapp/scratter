@@ -61,8 +61,9 @@ are ours: the reactor (named `scratterd`) and PipeWire's audio thread
 
 The numbers above come from robbie's PC and take a person to run. CI's
 "Performance budgets" job runs [`tools/perf/check_budgets.py`](../tools/perf/check_budgets.py)
-on every change instead. It runs the four benchmarks and the tone-only daemon
-(no CEF) from a release build and holds each number against its baseline in
+instead, on every change outside `src/pal/win32/`. It runs the four
+benchmarks and the tone-only daemon (no CEF) from a release build and holds
+each number against its baseline in
 [`tools/perf/budgets.json`](../tools/perf/budgets.json). The job fails when:
 
 - memory is more than 10% over its baseline;
