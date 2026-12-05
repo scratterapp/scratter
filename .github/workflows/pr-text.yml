@@ -1,0 +1,30 @@
+name: PR text
+
+# The pull request's branch name and description, checked by
+# tools/check_rules/check_rules.py pr. A separate workflow from ci.yml so that
+# editing the description or its labels runs just this again, not the builds.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-text:
+    name: PR branch and description
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Branch name, Closes #N, no AI attribution
+        # The text goes through env, never into the script itself, so nothing
+        # in a description or branch name can run as shell.
+        env:
+          BRANCH: ${{ github.head_ref }}
+          DESCRIPTION: ${{ github.event.pull_request.body }}
+          NO_ISSUE: ${{ contains(github.event.pull_request.labels.*.name, 'no-issue') }}
+        run: |
+          flag=""
+          if [ "$NO_ISSUE" = true ]; then flag=--no-issue; fi
+          printf '%s' "$DESCRIPTION" | python3 -I tools/check_rules/check_rules.py pr "$BRANCH" $flag

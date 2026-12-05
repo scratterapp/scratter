@@ -317,5 +317,44 @@ class AppName(unittest.TestCase):
         self.assertEqual(check_rules.check_app_name(check_rules.REPO), [])
 
 
+class PullRequest(unittest.TestCase):
+    def test_a_good_pr_passes(self):
+        for branch, text in (
+            ("feature/12-x", "Does a thing.\n\nCloses #12"),
+            ("fix/y", "fixes #3 and resolves scratterapp/scratter#4"),
+            ("docs/z", "Resolved: #9"),
+            ("test/a", "closed #1"),
+            ("refactor/b", "Fix #2"),
+            ("dependabot/github_actions/actions-abc", "Bumps the actions group."),
+        ):
+            with self.subTest(branch=branch):
+                self.assertEqual(check_rules.check_pr(branch, text, no_issue=False), [])
+
+    def test_flags_the_branch_name(self):
+        for branch in ("main", "my-change", "features/x", "Feature/x"):
+            with self.subTest(branch=branch):
+                self.assertEqual(len(check_rules.check_pr(branch, "Closes #1", no_issue=False)), 1)
+
+    def test_flags_attribution(self):
+        text = f"Closes #1\n\n{GENERATED} with [Claude Code](https://x)\n"
+        problems = check_rules.check_pr("fix/x", text, no_issue=False)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("AI attribution", problems[0])
+
+    def test_needs_an_issue_unless_labelled(self):
+        for text in ("No issue here.", "See #12", "Closes issue 12", "Part of #4"):
+            with self.subTest(text=text):
+                self.assertEqual(len(check_rules.check_pr("fix/x", text, no_issue=False)), 1)
+                self.assertEqual(check_rules.check_pr("fix/x", text, no_issue=True), [])
+
+    def test_command_line(self):
+        script = str(Path(check_rules.__file__))
+        good = subprocess.run([sys.executable, "-I", script, "pr", "fix/x"], input="Closes #1",
+                              capture_output=True, text=True)
+        bad = subprocess.run([sys.executable, "-I", script, "pr", "x", "--no-issue"], input="",
+                             capture_output=True, text=True)
+        self.assertEqual((good.returncode, bad.returncode), (0, 1))
+
+
 if __name__ == "__main__":
     unittest.main()
