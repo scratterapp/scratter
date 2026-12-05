@@ -175,7 +175,7 @@ void LibraryView::draw_playlist(const Fonts& fonts) {
     ImGui::SameLine(0.0f, em * 0.8f);
     ImGui::SetCursorScreenPos({ImGui::GetCursorScreenPos().x, caps_top});
     small_caps(fonts, "SAMPLE DATA", kAccent);
-    ImGui::SetItemTooltip("Made-up songs, until Scratter can fetch your real library");
+    ImGui::SetItemTooltip("Made-up songs, until the app can fetch your real library");
 
     const std::string name{playlist.name};
     const float name_right = right;

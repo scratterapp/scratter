@@ -266,5 +266,56 @@ class DocPaths(unittest.TestCase):
         self.assertEqual(check_rules.check_doc_paths(check_rules.REPO), [])
 
 
+class CodePieces(unittest.TestCase):
+    def kinds(self, text):
+        return [(kind, body) for kind, _, body in check_rules.code_pieces(text) if kind != "code"]
+
+    def test_splits_comments_and_literals(self):
+        text = 'int a = 1\'000; // one "x"\nauto s = "a\\"b" + \'c\'; /* y\n z */ R"d(r)"q)d";\n'
+        self.assertEqual(self.kinds(text), [
+            ("comment", ' one "x"'), ("string", 'a\\"b'), ("char", "c"),
+            ("comment", " y\n z "), ("string", 'r)"q')])
+
+    def test_counts_lines(self):
+        text = '/* a\nb */\n"one"\nR"(x\ny)"\n"two"\n'
+        lines = [(kind, line) for kind, line, _ in check_rules.code_pieces(text) if kind == "string"]
+        self.assertEqual(lines, [("string", 3), ("string", 4), ("string", 6)])
+
+    def test_prefixed_literals(self):
+        self.assertEqual(self.kinds("u8R\"(a)\" L'b' LR\"x(c)x\""),
+                         [("string", "a"), ("char", "b"), ("string", "c")])
+
+
+class AppName(unittest.TestCase):
+    def test_flags_the_name_in_literals(self):
+        text = ('auto a = "scratterd";\n'
+                'auto b = std::format("{}/Scratter.sock", dir);\n'
+                'auto c = R"(SCRATTER)";\n')
+        self.assertEqual(check_rules.app_names_in(text),
+                         [(1, "scratterd"), (2, "Scratter"), (3, "SCRATTER")])
+
+    def test_allows_the_name_in_comments_and_identifiers(self):
+        text = ('// scratterd reads this\n/* "scratter" */\n'
+                "const auto name = std::string(am::common::kDaemonName); // \"scratterd\"\n"
+                "int scratter_count = 0;\n")
+        self.assertEqual(check_rules.app_names_in(text), [])
+
+    def test_skips_app_name_hpp_and_honours_the_allowlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder in ("src/common", "src/pal/linux", "tests"):
+                (root / folder).mkdir(parents=True)
+            (root / "src/common/app_name.hpp").write_text('#define X "scratter"\n')
+            (root / "src/pal/linux/alsa_sink.cpp").write_text(
+                'getenv("SCRATTER_ALSA_DEVICE");\nputs("scratterd");\n')
+            (root / "tests/test_x.cpp").write_text('auto s = "SCRATTER_ALSA_DEVICE";\n')
+            problems = check_rules.check_app_name(root)
+        self.assertEqual([p.split(" hard")[0] for p in problems],
+                         ["src/pal/linux/alsa_sink.cpp:2:", "tests/test_x.cpp:1:"])
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_app_name(check_rules.REPO), [])
+
+
 if __name__ == "__main__":
     unittest.main()

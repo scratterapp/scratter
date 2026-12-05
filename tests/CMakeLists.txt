@@ -65,6 +65,7 @@ set(AM_TESTS
     test_user_token
     test_imgui_flags
     test_web_view
+    test_hot_path_allocations
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
@@ -90,6 +91,12 @@ if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown)
 endif()
 
+
+# ThreadSanitizer's runtime defines operator new itself, so the allocation
+# counter can't replace it there.
+if(AM_ENABLE_TSAN)
+    list(REMOVE_ITEM AM_TESTS test_hot_path_allocations)
+endif()
 
 foreach(test ${AM_TESTS})
     add_executable(${test} ${test}.cpp)
@@ -156,6 +163,13 @@ endif()
 # browser may load (a header).
 target_link_libraries(test_page_events PRIVATE am_page_events)
 target_link_libraries(test_page_log PRIVATE am_page_events)
+
+# Zero allocations on the hot paths: allocation_counter.cpp replaces operator
+# new and delete for this one program, and counts.
+if(TARGET test_hot_path_allocations)
+    target_sources(test_hot_path_allocations PRIVATE allocation_counter.cpp)
+    target_link_libraries(test_hot_path_allocations PRIVATE am_page_events)
+endif()
 
 # Reading the developer token on its own thread (token_reader.hpp), and what
 # the daemon says about a song (song_info.hpp, in test_track_metadata).
@@ -304,6 +318,14 @@ if(LINUX)
                          --interval 1 --name soak_smoke --out "${soak_dir}/results"
                          -- --no-audio --tone)
 
+        # The daemon end to end (tools/smoke/smoke.py): every amctl command
+        # against the tone with no sound card, then a clean stop. The script
+        # makes its own private $XDG_RUNTIME_DIR.
+        add_test(NAME smoke
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/smoke/smoke.py"
+                         --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>")
+        set_tests_properties(smoke PROPERTIES LABELS smoke TIMEOUT 120)
+
         # The window relaunch test (tools/relaunch/relaunch.py, the phase 5
         # gate) with 4 windows instead of 50, the tone with no sound card, and
         # the window drawn offscreen like am_ui_opens_and_closes below. The
@@ -417,6 +439,9 @@ if(Python3_FOUND)
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/check_rules/test_check_rules.py")
     add_test(NAME check_rules
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/check_rules/check_rules.py" all)
+    # The parsing in the CI coverage check (tools/coverage/check_coverage.py).
+    add_test(NAME check_coverage_tests
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/coverage/test_check_coverage.py")
 endif()
 
 # Runs the player page's script under Node with a fake MusicKit and checks the
