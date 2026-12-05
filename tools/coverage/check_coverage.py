@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Fails if too few of the C++ lines a change adds under src/ ran in the tests.
+
+    tools/coverage/check_coverage.py --base origin/main
+        [--build build/linux-coverage] [--gcov "llvm-cov gcov"] [--min 80]
+
+Build with the linux-coverage preset and run ctest first. This then:
+
+  1. lists the lines `git diff BASE...HEAD` adds or changes in C++ files
+     under src/;
+  2. runs gcov on every .gcno file in the build (a translation unit no test
+     ran counts as never run) and merges the counts, so a line in a header
+     counts as run if any translation unit ran it;
+  3. prints, file by file, which changed lines no test ran, and fails when
+     fewer than --min percent of the changed lines that compile to code ran.
+
+Only changed lines count, so old untested code doesn't block new work. Lines
+that are comments, declarations or #if'd out aren't code and don't count.
+
+A changed .cpp file this build doesn't compile at all has no counts. It must
+match an entry in NOT_BUILT_HERE, with the reason, or the check fails: that's
+how Windows-only and CEF-only code is left out.
+
+The --gcov tool must match the compiler: `llvm-cov gcov` (or llvm-cov-20 gcov)
+for Clang, `gcov` for GCC. Linux only. Needs Python 3, git and gcov. Exits 0
+when the changed lines are covered enough, 1 when not.
+"""
+
+import argparse
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+CPP_SUFFIXES = (".cpp", ".hpp", ".h", ".cc")
+
+# Folders and files under src/ the linux-coverage build doesn't compile, and why.
+NOT_BUILT_HERE = {
+    "src/pal/win32/": "Windows-only; the Windows CI job builds and tests it",
+    "src/daemon/cef_host/": "needs CEF, which the coverage build doesn't download",
+    "src/pal/linux/cef_main_args.cpp": "needs CEF, which the coverage build doesn't download",
+}
+
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+GCOV_LINE = re.compile(r"^\s*([^:]+):\s*(\d+):")
+
+
+def changed_lines(base: str) -> dict[str, set[int]]:
+    """Repo-relative path -> the line numbers the diff adds or changes."""
+    diff = subprocess.run(
+        ["git", "diff", "-U0", "--no-color", "--no-ext-diff", f"{base}...HEAD", "--", "src"],
+        cwd=REPO, capture_output=True, text=True, check=True).stdout
+    lines: dict[str, set[int]] = {}
+    path = None
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            name = line[4:]
+            path = name[2:] if name.startswith("b/") and name.endswith(CPP_SUFFIXES) else None
+        elif path and (hunk := HUNK.match(line)):
+            start, count = int(hunk.group(1)), int(hunk.group(2) or "1")
+            lines.setdefault(path, set()).update(range(start, start + count))
+    return {path: numbers for path, numbers in lines.items() if numbers}
+
+
+def parse_gcov(text: str, counts: dict[str, dict[int, bool]]) -> None:
+    """Adds gcov's text output to counts: path -> line -> whether it ran."""
+    current = None
+    for line in text.splitlines():
+        match = GCOV_LINE.match(line)
+        if not match:
+            continue
+        count, number = match.group(1).strip(), int(match.group(2))
+        if number == 0:
+            if line.split(":", 3)[2] == "Source":
+                current = counts.setdefault(str(Path(line.split(":", 3)[3]).resolve()), {})
+            continue
+        if current is None or count == "-":
+            continue
+        ran = count.rstrip("*").isdigit() and int(count.rstrip("*")) > 0
+        current[number] = current.get(number, False) or ran
+
+
+def line_counts(build: Path, gcov: list[str]) -> dict[str, dict[int, bool]]:
+    notes = sorted(str(path) for path in build.rglob("*.gcno"))
+    if not notes:
+        sys.exit(f"no .gcno files under {build}; build with the linux-coverage preset first")
+    counts: dict[str, dict[int, bool]] = {}
+    # A few hundred at a time keeps the command line short.
+    for start in range(0, len(notes), 200):
+        result = subprocess.run([*gcov, "-t", *notes[start:start + 200]],
+                                cwd=build, capture_output=True, text=True)
+        if result.returncode != 0 and not result.stdout:
+            sys.exit(f"{' '.join(gcov)} failed:\n{result.stderr}")
+        parse_gcov(result.stdout, counts)
+    return counts
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--base", required=True, help="what the change is compared with, e.g. origin/main")
+    parser.add_argument("--build", type=Path, default=REPO / "build/linux-coverage",
+                        help="the linux-coverage build, after ctest (default build/linux-coverage)")
+    parser.add_argument("--gcov", default="llvm-cov gcov",
+                        help='the gcov that matches the compiler (default "llvm-cov gcov")')
+    parser.add_argument("--min", type=float, default=80.0,
+                        help="the lowest share of changed lines that must have run, in percent")
+    args = parser.parse_args()
+
+    changed = changed_lines(args.base)
+    counts = line_counts(args.build, shlex.split(args.gcov))
+
+    total = ran_total = 0
+    problems = 0
+    for path, numbers in sorted(changed.items()):
+        lines = counts.get(str((REPO / path).resolve()))
+        if lines is None:
+            reason = next((why for folder, why in NOT_BUILT_HERE.items() if path.startswith(folder)), None)
+            if reason:
+                print(f"{path}: not counted ({reason})")
+            elif path.endswith((".cpp", ".cc")) and (REPO / path).exists():
+                print(f"{path}: this build doesn't compile it; add its folder to NOT_BUILT_HERE "
+                      f"in tools/coverage/check_coverage.py with the reason")
+                problems += 1
+            continue
+        code = sorted(number for number in numbers if number in lines)
+        missed = [number for number in code if not lines[number]]
+        total += len(code)
+        ran_total += len(code) - len(missed)
+        if code:
+            print(f"{path}: {len(code) - len(missed)} of {len(code)} changed lines ran"
+                  + (f"; never ran: {', '.join(map(str, missed))}" if missed else ""))
+
+    if total == 0:
+        print("no changed line compiles to code this build runs")
+        share = 100.0
+    else:
+        share = 100.0 * ran_total / total
+        print(f"{ran_total} of {total} changed lines ran in the tests: {share:.1f}% "
+              f"(at least {args.min:.0f}% needed)")
+    ok = share >= args.min and problems == 0
+    print("PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

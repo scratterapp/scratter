@@ -116,6 +116,37 @@ jobs:
         # the media keys (MPRIS) tests have one to talk over.
         run: dbus-run-session -- ctest --preset ${{ matrix.preset }} --timeout 300
 
+  # Of the C++ lines a pull request adds or changes under src/, at least 80%
+  # must run in the tests (#223), by tools/coverage/check_coverage.py on the
+  # linux-coverage build. Only changed lines count, so old untested code
+  # doesn't block new work. Pull requests only: a push has nothing to compare.
+  coverage:
+    name: Coverage of changed lines
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The base branch too, for the diff.
+          fetch-depth: 0
+      - name: Install build tools
+        # llvm-20 for llvm-cov-20, which reads what clang-20 writes.
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang-20 llvm-20 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev dbus
+          sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev
+      - name: Configure
+        run: cmake --preset linux-coverage -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
+      - name: Build
+        run: cmake --build --preset linux-coverage
+      - name: Test
+        # A failing test fails the Linux build jobs; here only the counts matter.
+        run: dbus-run-session -- ctest --preset linux-coverage --timeout 300 || true
+      - name: Check the changed lines ran
+        run: python3 -I tools/coverage/check_coverage.py --base "origin/${{ github.base_ref }}" --gcov "llvm-cov-20 gcov"
+
   # Phase 1 gate (spec section 6): the IPC frame parser survives 10 million
   # fuzzed inputs under ASan and UBSan. The TSan and ASan test runs in the job
   # above cover the rest of the gate. The catalog and page-event parsers are

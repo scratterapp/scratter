@@ -416,6 +416,9 @@ if(Python3_FOUND)
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/check_rules/test_check_rules.py")
     add_test(NAME check_rules
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/check_rules/check_rules.py" all)
+    # The parsing in the CI coverage check (tools/coverage/check_coverage.py).
+    add_test(NAME check_coverage_tests
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/coverage/test_check_coverage.py")
 endif()
 
 # Runs the player page's script under Node with a fake MusicKit and checks the
