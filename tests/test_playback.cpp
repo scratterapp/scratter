@@ -66,15 +66,18 @@ QueueList list_of(std::vector<QueueItem> items, std::uint32_t current) {
     return {.current_index = current, .revision = 0, .items = std::move(items)};
 }
 
-PageEvent track_of(std::uint64_t id, std::chrono::milliseconds duration = 200s) {
+// The am:track amLoad() number `load` gave for song `id`. take_song() reads
+// only the track, so a test that skips judge() can leave `load` at 0.
+PageEvent track_of(std::uint64_t id, std::uint64_t load = 0) {
     PageEvent event;
     event.kind = PageEventKind::Track;
+    event.load = load;
     event.track = PageTrack{.catalog_id = id,
                             .title = "Song " + std::to_string(id),
                             .artist = "Artist",
                             .album = "Album",
                             .artwork_url = "",
-                            .duration = duration,
+                            .duration = 200s,
                             .preview = false};
     return event;
 }
@@ -761,7 +764,8 @@ TEST_CASE("a song is asked for once its switch is done", "[playback][song]") {
     CHECK(f.playback->length() == 0us); // until its am:track
     CHECK(f.audio->length_frames() == 0);
 
-    REQUIRE(f.playback->judge(track_of(1440833098)) == PageVerdict::TakeTrack);
+    REQUIRE(f.playback->judge(track_of(1440833098, f.playback->song_load())) ==
+            PageVerdict::TakeTrack);
     f.playback->take_song(track_of(1440833098).track);
     CHECK(f.playback->length() == 200s);
     CHECK(f.audio->length_frames() == frames_in(200s, kRate));
@@ -772,16 +776,19 @@ TEST_CASE("a song is asked for once its switch is done", "[playback][song]") {
 TEST_CASE("what the page says, and what playback does about it", "[playback][page]") {
     SongFixture f({song(1), song(2)});
 
-    SECTION("an am:track for the song that plays is taken, any other isn't") {
-        CHECK(f.playback->judge(track_of(1)) == PageVerdict::TakeTrack);
-        CHECK(f.playback->judge(track_of(2)) == PageVerdict::Ignore);
+    const std::uint64_t first = f.playback->song_load();
+    REQUIRE(first != 0);
+
+    SECTION("an am:track for the amLoad that plays is taken, any other isn't") {
+        CHECK(f.playback->judge(track_of(1, first)) == PageVerdict::TakeTrack);
+        CHECK(f.playback->judge(track_of(2, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(track_of(1, first + 1)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(track_of(1, 0)) == PageVerdict::Ignore);
     }
     SECTION("ready and state are the page's own business") {
         CHECK(f.playback->judge(event_of(PageEventKind::Ready)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(event_of(PageEventKind::State)) == PageVerdict::Ignore);
     }
-    const std::uint64_t first = f.playback->song_load();
-    REQUIRE(first != 0);
 
     SECTION("am:ended for the amLoad that plays plays the next one, even before am:track") {
         CHECK(f.playback->judge(ended_of(first)) == PageVerdict::PlayNext);
@@ -805,9 +812,11 @@ TEST_CASE("what the page says, and what playback does about it", "[playback][pag
         CHECK(f.playback->judge(error_of(PageError::NotPlayable, first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(error_of(PageError::Token, first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
-        CHECK(f.playback->judge(track_of(2)) == PageVerdict::Ignore);
+        // Even the old song's own am:track, for the load that still plays.
+        CHECK(f.playback->judge(track_of(1, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(track_of(2, first + 1)) == PageVerdict::Ignore);
         f.playback->tick();
-        CHECK(f.playback->judge(track_of(2)) == PageVerdict::TakeTrack);
+        CHECK(f.playback->judge(track_of(2, first + 1)) == PageVerdict::TakeTrack);
     }
     SECTION("an error or an end for another amLoad, or for none, is ignored (#139)") {
         // The old song's error landing after the switch, before the page ran
@@ -835,7 +844,7 @@ TEST_CASE("what the page says, and what playback does about it", "[playback][pag
         f.playback->tick();
         CHECK(f.playback->judge(error_of(PageError::Other, first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
-        CHECK(f.playback->judge(track_of(1)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(track_of(1, first)) == PageVerdict::Ignore);
     }
 }
 
@@ -860,6 +869,10 @@ TEST_CASE("the page's late word on an earlier load of the same song is ignored",
         CHECK(f.playback->judge(error_of(PageError::NotPlayable, first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(error_of(PageError::NotPlayable, second)) == PageVerdict::Skip);
         CHECK(f.playback->judge(ended_of(second)) == PageVerdict::PlayNext);
+        // Its am:track too (#204): a preview's can come twice, the second
+        // late, and the first load's mustn't set the second one's length.
+        CHECK(f.playback->judge(track_of(5, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(track_of(5, second)) == PageVerdict::TakeTrack);
     }
     SECTION("Play after a song stopped by itself") {
         SongFixture f({song(7)});
@@ -873,6 +886,8 @@ TEST_CASE("the page's late word on an earlier load of the same song is ignored",
         CHECK(f.playback->judge(error_of(PageError::Network, first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(error_of(PageError::Network, again)) == PageVerdict::Stop);
+        CHECK(f.playback->judge(track_of(7, first)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(track_of(7, again)) == PageVerdict::TakeTrack);
     }
     SECTION("a sign-in that loads the song again in full") {
         SongFixture f({song(7)});
@@ -888,6 +903,13 @@ TEST_CASE("the page's late word on an earlier load of the same song is ignored",
         CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(error_of(PageError::License, first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(error_of(PageError::License, full)) == PageVerdict::Stop);
+        // The preview's second am:track, with its 30 seconds, arriving late:
+        // it mustn't make the song that now plays in full a preview again.
+        PageEvent late = track_of(7, first);
+        late.track.preview = true;
+        late.track.duration = 30s;
+        CHECK(f.playback->judge(late) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(track_of(7, full)) == PageVerdict::TakeTrack);
     }
 }
 
@@ -1058,7 +1080,7 @@ TEST_CASE("a sign-in loads a preview again in full, from the start", "[playback]
         CHECK(f.audio->state() == PlaybackState::Playing);
         // Its length is the whole song's once the page says so.
         CHECK(f.playback->length() == 0us);
-        REQUIRE(f.playback->judge(track_of(7)) == PageVerdict::TakeTrack);
+        REQUIRE(f.playback->judge(track_of(7, f.playback->song_load())) == PageVerdict::TakeTrack);
         f.playback->take_song(track_of(7).track);
         CHECK(f.playback->length() == 200s);
     }

@@ -389,9 +389,14 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
     case PageEventKind::SignIn:
         return PageVerdict::Ignore; // the daemon's own state is what clients see
     case PageEventKind::Track:
-        // A late am:track for a song that's no longer playing is old news.
-        return song_plays && event.track.catalog_id == song_id_ ? PageVerdict::TakeTrack
-                                                                : PageVerdict::Ignore;
+        // A late am:track for a song that's no longer playing is old news,
+        // and so is one for an earlier load of the same song (#204): a
+        // preview's second am:track, with its length, can land after the
+        // song was loaded again in full.
+        return song_plays && event.load != 0 && event.load == song_load_ &&
+                       event.track.catalog_id == song_id_
+                   ? PageVerdict::TakeTrack
+                   : PageVerdict::Ignore;
     case PageEventKind::Ended:
     case PageEventKind::Error:
         // Each names the amLoad() it's about (#139). One for an earlier load,

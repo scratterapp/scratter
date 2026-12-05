@@ -5,8 +5,8 @@
 // docs/CEF.md, "The Apple Music player page"):
 //
 //   am:ready
-//   am:track {"id":"1440833098","title":"…","artist":"…","album":"…",
-//             "artwork_url":"https://…","duration_ms":215347,"preview":true}
+//   am:track 12 {"id":"1440833098","title":"…","artist":"…","album":"…",
+//                "artwork_url":"https://…","duration_ms":215347,"preview":true}
 //   am:state playing            (or paused, stopped, buffering)
 //   am:ended 12                 (the number the daemon gave the amLoad)
 //   am:error 12 not-playable This song isn't available in your country.
@@ -91,7 +91,7 @@ struct PageEvent {
     std::string text; // Error and SignIn: MusicKit's own message, for the log; may be empty
     PageSignIn sign_in = PageSignIn::Failed; // SignIn only
     std::string user_token; // SignIn / SignedIn only: a secret, wiped once handed on
-    // Ended and Error: the number the daemon gave the amLoad() it's about.
+    // Track, Ended and Error: the number the daemon gave the amLoad() it's about.
     // 0 for every other kind, and for an Error about none ("-": amConfigure
     // failed with no amLoad waiting). The daemon ignores one for another load.
     std::uint64_t load = 0;

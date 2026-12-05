@@ -14,12 +14,13 @@ namespace {
 using namespace am::daemon;
 using am::common::PlaybackState;
 
-// A good am:track line, with `fields` in place of the usual ones when given.
+// A good am:track line, for amLoad number 12, with `fields` in place of the
+// usual ones when given.
 std::string track_line(std::string_view fields = {}) {
     if (!fields.empty()) {
-        return "am:track {" + std::string(fields) + "}";
+        return "am:track 12 {" + std::string(fields) + "}";
     }
-    return R"(am:track {"id":"1440833098","title":"Get Lucky","artist":"Daft Punk",)"
+    return R"(am:track 12 {"id":"1440833098","title":"Get Lucky","artist":"Daft Punk",)"
            R"("album":"Random Access Memories",)"
            R"("artwork_url":"https://is1-ssl.mzstatic.com/image/thumb/a/600x600bb.jpg",)"
            R"("duration_ms":369629,"preview":true})";
@@ -185,6 +186,7 @@ TEST_CASE("am:track reads the song's details", "[page]") {
     const auto event = parse_page_event(track_line());
     REQUIRE(event.has_value());
     CHECK(event->kind == PageEventKind::Track);
+    CHECK(event->load == 12);
     const PageTrack& song = event->track;
     CHECK(song.catalog_id == 1440833098);
     CHECK(song.title == "Get Lucky");
@@ -243,15 +245,31 @@ TEST_CASE("am:track refuses a line that isn't exactly right", "[page]") {
                                             R"("preview":false)"))
                     .has_value());
     CHECK_FALSE(parse_page_event("am:track").has_value());
-    CHECK_FALSE(parse_page_event("am:track []").has_value());
-    CHECK_FALSE(parse_page_event("am:track {").has_value());
+    CHECK_FALSE(parse_page_event("am:track 12 []").has_value());
+    CHECK_FALSE(parse_page_event("am:track 12 {").has_value());
+
+    // The amLoad's number, from 1, always: a line without one is refused
+    // rather than read as being about whatever plays (#204). Unlike
+    // am:error's, it's never "-": an am:track is always about a load.
+    const std::string json = track_line().substr(track_line().find('{'));
+    CHECK(parsed("am:track 1 " + json).load == 1);
+    CHECK(parsed("am:track 18446744073709551615 " + json).load == 18446744073709551615U);
+    for (const char* load : {"", "0", "-", "-1", "+7", "7x", "--", "18446744073709551616", " 7"}) {
+        const std::string line = "am:track " + std::string(load) + " " + json;
+        INFO(line);
+        CHECK_FALSE(parse_page_event(line).has_value());
+    }
+    CHECK_FALSE(parse_page_event("am:track " + json).has_value());
+    CHECK_FALSE(parse_page_event("am:track 7").has_value());
+    CHECK_FALSE(parse_page_event("am:track 7 ").has_value());
+    CHECK_FALSE(parse_page_event("am:track 7  " + json).has_value());
     CHECK_FALSE(parse_page_event(track_line() + " {}").has_value()); // something after it
     CHECK_FALSE(parse_page_event(track_line() + "x").has_value());
 
     // A field the parser doesn't know still has to be valid JSON.
-    CHECK(parse_page_event(track_line().insert(10, R"("genre":[1,2,true],)")).has_value());
-    CHECK_FALSE(parse_page_event(track_line().insert(10, R"("genre":[1 2 tru],)")).has_value());
-    CHECK_FALSE(parse_page_event(track_line().insert(10, R"("genre":{"a" 1},)")).has_value());
+    CHECK(parse_page_event(track_line().insert(13, R"("genre":[1,2,true],)")).has_value());
+    CHECK_FALSE(parse_page_event(track_line().insert(13, R"("genre":[1 2 tru],)")).has_value());
+    CHECK_FALSE(parse_page_event(track_line().insert(13, R"("genre":{"a" 1},)")).has_value());
 
     // Too long to be real.
     CHECK_FALSE(parse_page_event(with("title", "\"" + std::string(kMaxPageEventBytes, 'x') + "\""))
