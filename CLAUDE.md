@@ -52,7 +52,7 @@ silence it.
 - **Scope.** One issue per branch, from `main`, the smallest change that closes it,
   unrelated finds as new issues. Check open PRs first; the other developer may be on
   it. If an approach fails twice, stop and write up the alternatives. PRs say which
-  checks ran (CI checks the branch name and `Closes #N`).
+  checks ran (CI checks the branch name and `Closes #N` or `Part of #N`).
 - **No AI attribution** in review comments or replies either. CI checks commits and
   PR descriptions; nothing checks comments.
 - **Open decisions** (new third-party dependencies, how CEF with AAC gets built for

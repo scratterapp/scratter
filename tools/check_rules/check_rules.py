@@ -51,8 +51,9 @@ after it.
 pr: a pull request's branch and description, the description on stdin. The
 branch starts feature/, fix/, docs/, test/ or refactor/ (Dependabot's
 dependabot/ too); the description has no AI attribution line (the commit
-patterns) and closes an issue ("Closes #N", or another of GitHub's closing
-words), unless --no-issue says the PR has the no-issue label. Dependabot's
+patterns) and links an issue: "Closes #N" (or another of GitHub's closing
+words) for an issue it finishes, "Part of #N" for one it doesn't, unless
+--no-issue says the PR has the no-issue label. Dependabot's
 PRs close no issue. CI runs it again when the description or labels change.
 
 Exits 0 when clean and 1 with one line per problem otherwise. Needs Python 3
@@ -403,8 +404,10 @@ def check_commits(base: str, head: str, repo: Path = REPO) -> list[str]:
 
 BRANCH_PREFIXES = ("feature/", "fix/", "docs/", "test/", "refactor/")
 BOT_BRANCH_PREFIX = "dependabot/"
-CLOSES_ISSUE = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:[\w.-]+/[\w.-]+)?#\d+\b", re.IGNORECASE)
+# GitHub's closing words, or "Part of" for an issue the PR doesn't finish.
+LINKS_ISSUE = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part\s+of):?\s+(?:[\w.-]+/[\w.-]+)?#\d+\b",
+    re.IGNORECASE)
 
 
 def check_pr(branch: str, description: str, no_issue: bool) -> list[str]:
@@ -414,9 +417,9 @@ def check_pr(branch: str, description: str, no_issue: bool) -> list[str]:
         problems.append(f"branch {branch}: should start with " + ", ".join(BRANCH_PREFIXES))
     for line in attribution_in(description):
         problems.append(f"PR description: AI attribution: {line}")
-    if not (bot or no_issue or CLOSES_ISSUE.search(description)):
-        problems.append("PR description: no \"Closes #N\"; add one, or the no-issue label "
-                        "if the PR has no issue")
+    if not (bot or no_issue or LINKS_ISSUE.search(description)):
+        problems.append("PR description: no \"Closes #N\" or \"Part of #N\"; add one, or the "
+                        "no-issue label if the PR has no issue")
     return problems
 
 

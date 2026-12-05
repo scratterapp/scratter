@@ -325,6 +325,8 @@ class PullRequest(unittest.TestCase):
             ("docs/z", "Resolved: #9"),
             ("test/a", "closed #1"),
             ("refactor/b", "Fix #2"),
+            ("feature/c", "First step.\n\nPart of #4"),
+            ("feature/d", "part of scratterapp/scratter#5"),
             ("dependabot/github_actions/actions-abc", "Bumps the actions group."),
         ):
             with self.subTest(branch=branch):
@@ -342,7 +344,7 @@ class PullRequest(unittest.TestCase):
         self.assertIn("AI attribution", problems[0])
 
     def test_needs_an_issue_unless_labelled(self):
-        for text in ("No issue here.", "See #12", "Closes issue 12", "Part of #4"):
+        for text in ("No issue here.", "See #12", "Closes issue 12", "Part of issue 4", "part #4"):
             with self.subTest(text=text):
                 self.assertEqual(len(check_rules.check_pr("fix/x", text, no_issue=False)), 1)
                 self.assertEqual(check_rules.check_pr("fix/x", text, no_issue=True), [])
