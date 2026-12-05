@@ -57,6 +57,23 @@ second, from `/proc/PID/task/*/status`. In the daemon's thread list, two threads
 are ours: the reactor (named `scratterd`) and PipeWire's audio thread
 (`pw-data-loop` or `data-loop.0`); the rest are Chromium's.
 
+## Budgets in CI
+
+The numbers above come from robbie's PC and take a person to run. CI's
+"Performance budgets" job runs [`tools/perf/check_budgets.py`](../tools/perf/check_budgets.py)
+on every change instead. It runs the four benchmarks and the tone-only daemon
+(no CEF) from a release build and holds each number against its baseline in
+[`tools/perf/budgets.json`](../tools/perf/budgets.json). The job fails when:
+
+- a time is more than twice its baseline (runners are noisy);
+- memory is more than 10% over its baseline;
+- a count that must stay 0 (heap allocations in the catalog parser, late
+  buffers) isn't 0.
+
+The baselines were measured on the CI runner, not on robbie's PC, so they
+don't compare with the tables here. A change that makes a number worse on
+purpose raises its baseline in `budgets.json`, so reviewers see it.
+
 ## Baseline: 2026-10-19
 
 `main` at 5928323, before any performance work.
