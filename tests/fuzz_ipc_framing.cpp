@@ -79,9 +79,10 @@ void check_queue_list(Opcode opcode, std::span<const std::byte> payload) {
     if (!again || again->size() != kFrameHeaderBytes + payload.size() ||
         std::memcmp(again->data() + kFrameHeaderBytes, payload.data(),
                     offsetof(QueueListHead, reserved)) != 0 ||
-        std::memcmp(again->data() + kFrameHeaderBytes + sizeof(QueueListHead),
-                    payload.data() + sizeof(QueueListHead),
-                    payload.size() - sizeof(QueueListHead)) != 0) {
+        (payload.size() > sizeof(QueueListHead) &&
+         std::memcmp(again->data() + kFrameHeaderBytes + sizeof(QueueListHead),
+                     payload.data() + sizeof(QueueListHead),
+                     payload.size() - sizeof(QueueListHead)) != 0)) {
         std::abort();
     }
 }

@@ -590,6 +590,10 @@ TEST_CASE("encode_queue_message refuses a list the receiver would", "[ipc][messa
     const std::array none_item{
         QueueItem{.catalog_id = 0, .source = TrackSource::None, .reserved = {}}};
     CHECK(encode_queue_message(header, 0, none_item).error() == BodyError::BadValue);
+    CHECK(encode_queue_message(header_for(Opcode::QueueGetReq), 0, items).error() ==
+          BodyError::BadValue);
+    CHECK(encode_queue_message(header_for(static_cast<Opcode>(0xFF)), 0, items).error() ==
+          BodyError::BadValue);
 }
 
 TEST_CASE("decode_queue_list refuses a broken list", "[ipc][messages][queue]") {
@@ -623,6 +627,10 @@ TEST_CASE("decode_queue_list refuses a broken list", "[ipc][messages][queue]") {
         huge[2] = huge[3] = std::byte{0};
         CHECK(decode_queue_list(Opcode::QueueReplaceReq, huge).error() == BodyError::WrongSize);
     }
+    SECTION("a non-queue-list opcode") {
+        CHECK(decode_queue_list(Opcode::QueueGetReq, good).error() == BodyError::BadValue);
+        CHECK(decode_queue_list(static_cast<Opcode>(0xFF), good).error() == BodyError::BadValue);
+    }
     SECTION("an empty list") {
         auto empty = std::vector<std::byte>(good.begin(), good.begin() + 16);
         empty[0] = std::byte{0};
@@ -634,11 +642,15 @@ TEST_CASE("decode_queue_list refuses a broken list", "[ipc][messages][queue]") {
         CHECK(decode_queue_list(Opcode::QueueReplaceReq, empty).error() == BodyError::BadValue);
         CHECK(decode_queue_list(Opcode::QueueAppendReq, empty).error() == BodyError::BadValue);
         CHECK(decode_queue_list(Opcode::QueueListEvent, empty).has_value());
+        empty.push_back(std::byte{0}); // trailing byte after an empty QueueListEvent
+        CHECK(decode_queue_list(Opcode::QueueListEvent, empty).error() == BodyError::WrongSize);
     }
     SECTION("the current index past the end") {
         auto past = good;
         past[4] = std::byte{2};
         CHECK(decode_queue_list(Opcode::QueueReplaceReq, past).error() == BodyError::BadValue);
+        past[4] = past[5] = past[6] = past[7] = std::byte{0xFF}; // kNoQueueIndex with count == 2
+        CHECK(decode_queue_list(Opcode::QueueListEvent, past).error() == BodyError::BadValue);
     }
     SECTION("an item that isn't a valid LoadTrackBody") {
         auto bad = good;

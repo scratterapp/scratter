@@ -112,8 +112,8 @@ inline constexpr std::uint8_t kMaxVolumePercent = 100;
 // SeekReq. Jump to `position_micros` from the start of the track. Always an
 // absolute position: a relative jump ("+10 s") is worked out by the sender
 // from the position it last heard, the way MPRIS's Seek(offset) already is.
-// A position past the end is clamped to the end by the daemon. The tone has
-// no length, so a seek on it gets CommandNak / NotSupported.
+// A position past the end is clamped to the end by the daemon. The tone (no
+// length) and TrackSource::None (nothing loaded) get CommandNak / NotSupported.
 struct SeekBody {
     std::uint64_t position_micros;
 };
@@ -187,10 +187,10 @@ inline constexpr std::size_t kTrackArtworkUrlBytes = 512;
 // connected knows too. `queue_index` says which item of the play queue it
 // is; that's how a client hears the index moved, since the queue itself
 // (QueueChangedEvent) is only sent again when it changes. It's kNoQueueIndex
-// while what plays isn't an item of the queue as last announced (a
-// QueueReplaceReq or LoadTrackReq is still switching), and a client checks
-// any other value against the queue's count before using it. The
-// same things the daemon hands the desktop's media controls (TrackInfo in
+// when nothing is loaded (TrackSource::None) or while what plays isn't an item
+// of the queue as last announced (a QueueReplaceReq or LoadTrackReq is still
+// switching), and a client checks any other value against the queue's count.
+// The same things the daemon hands the desktop's media controls (TrackInfo in
 // src/pal/interfaces/media_controls.hpp).
 //
 // The four text fields are UTF-8, padded with zero bytes. Like HelloBody::name
@@ -201,7 +201,7 @@ inline constexpr std::size_t kTrackArtworkUrlBytes = 512;
 // them can be empty: the receiver leaves that line blank.
 struct TrackChangedBody {
     std::uint64_t catalog_id;      // as in LoadTrackBody
-    std::uint64_t duration_micros; // 0 when it has no end (the tone) or isn't known yet
+    std::uint64_t duration_micros; // 0 for the tone, for None, or when not known yet
     TrackSource source;
     std::array<std::uint8_t, 3> reserved; // sent as zero
     std::uint32_t queue_index;            // which item of the play queue this is, or kNoQueueIndex
@@ -216,8 +216,9 @@ struct TrackChangedBody {
 // The same song can be in it twice, so clients follow the index, not the id.
 using QueueItem = LoadTrackBody;
 
-// TrackChangedBody::queue_index when what plays isn't an item of the queue
-// clients were last told about.
+// Sentinel index used in TrackChangedBody::queue_index (when nothing is loaded
+// or while what plays isn't an item of the queue clients were last told about)
+// and in QueueListHead::current_index (for an empty QueueListEvent).
 inline constexpr std::uint32_t kNoQueueIndex = 0xFFFF'FFFF;
 
 // The start of a queue list: QueueReplaceReq, QueueAppendReq and
@@ -227,9 +228,12 @@ inline constexpr std::uint32_t kNoQueueIndex = 0xFFFF'FFFF;
 //                     to item `current_index`, and the play state carries over
 //                     as for a LoadTrackReq
 //   QueueAppendReq    items to add at the end (1 to kMaxQueueItems);
-//                     `current_index` is sent as 0 and ignored, and what plays
-//                     doesn't change. If the queue would pass kMaxQueueItems,
-//                     nothing is added and the answer is CommandNak / Failed.
+//                     `current_index` is sent as 0 and ignored. If something is
+//                     already loaded, what plays doesn't change; if the queue
+//                     was empty (TrackSource::None), the daemon switches to
+//                     item 0 as for a QueueReplaceReq. If the queue would pass
+//                     kMaxQueueItems, nothing is added and the answer is
+//                     CommandNak / Failed.
 //   QueueListEvent    the whole queue (0 to kMaxQueueItems), the item playing
 //                     now (or the one a switch is on its way to), and its
 //                     revision; sent only to the client that asked with
@@ -578,15 +582,30 @@ static_assert(is_valid_queue_list(0, kNoQueueIndex, true));
 static_assert(is_valid_queue_list(1, 0));
 static_assert(!is_valid_queue_list(1, kNoQueueIndex, true));
 
+// The three opcodes whose payload is a queue list.
+[[nodiscard]] constexpr bool is_queue_list_opcode(Opcode opcode) noexcept {
+    return opcode == Opcode::QueueReplaceReq || opcode == Opcode::QueueAppendReq ||
+           opcode == Opcode::QueueListEvent;
+}
+
+static_assert(is_queue_list_opcode(Opcode::QueueReplaceReq));
+static_assert(is_queue_list_opcode(Opcode::QueueAppendReq));
+static_assert(is_queue_list_opcode(Opcode::QueueListEvent));
+static_assert(!is_queue_list_opcode(Opcode::QueueGetReq));
+static_assert(!is_queue_list_opcode(static_cast<Opcode>(0xFF)));
+
 // A whole queue frame (header, QueueListHead, then the items), ready for
 // IpcChannel::send(). Sets header.payload_bytes. `revision` is for a
-// QueueListEvent; requests leave it 0. Refuses (BadValue) a list
-// decode_queue_list() would refuse for that opcode: empty on a request (or on
-// QueueListEvent without kNoQueueIndex), too long, the index past the end, or
-// an item that isn't a valid LoadTrackBody.
+// QueueListEvent; requests leave it 0. Refuses (BadValue) an opcode that isn't
+// a queue-list opcode, or a list decode_queue_list() would refuse for that
+// opcode: empty on a request (or on QueueListEvent without kNoQueueIndex), too
+// long, the index past the end, or an item that isn't a valid LoadTrackBody.
 [[nodiscard]] inline std::expected<std::vector<std::byte>, BodyError>
 encode_queue_message(FrameHeader header, std::size_t current_index,
                      std::span<const QueueItem> items, std::uint32_t revision = 0) {
+    if (!is_queue_list_opcode(header.opcode)) {
+        return std::unexpected(BodyError::BadValue);
+    }
     const bool allow_empty = header.opcode == Opcode::QueueListEvent;
     if (!is_valid_queue_list(items.size(), current_index, allow_empty) ||
         !std::ranges::all_of(items, [](const QueueItem& item) { return is_valid(item); })) {
@@ -610,13 +629,16 @@ encode_queue_message(FrameHeader header, std::size_t current_index,
     return frame;
 }
 
-// Reads a queue list out of a received payload for `opcode`. WrongSize unless
-// the payload is exactly a head and `count` items; BadValue for a list
-// is_valid_queue_list() refuses (only QueueListEvent allows an empty list, with
-// current_index == kNoQueueIndex), or any item decode_body<LoadTrackBody>()
-// would refuse.
+// Reads a queue list out of a received payload for `opcode`. BadValue if
+// `opcode` isn't a queue-list opcode; WrongSize unless the payload is exactly
+// a head and `count` items; BadValue for a list is_valid_queue_list() refuses
+// (only QueueListEvent allows an empty list, with current_index ==
+// kNoQueueIndex), or any item decode_body<LoadTrackBody>() would refuse.
 [[nodiscard]] inline std::expected<QueueList, BodyError>
 decode_queue_list(Opcode opcode, std::span<const std::byte> payload) {
+    if (!is_queue_list_opcode(opcode)) {
+        return std::unexpected(BodyError::BadValue);
+    }
     if (payload.size() < sizeof(QueueListHead)) {
         return std::unexpected(BodyError::WrongSize);
     }
