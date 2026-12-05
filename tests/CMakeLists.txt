@@ -303,6 +303,14 @@ if(LINUX)
                          --interval 1 --name soak_smoke --out "${soak_dir}/results"
                          -- --no-audio --tone)
 
+        # The daemon end to end (tools/smoke/smoke.py): every amctl command
+        # against the tone with no sound card, then a clean stop. The script
+        # makes its own private $XDG_RUNTIME_DIR.
+        add_test(NAME smoke
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/smoke/smoke.py"
+                         --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>")
+        set_tests_properties(smoke PROPERTIES LABELS smoke TIMEOUT 120)
+
         # The window relaunch test (tools/relaunch/relaunch.py, the phase 5
         # gate) with 4 windows instead of 50, the tone with no sound card, and
         # the window drawn offscreen like am_ui_opens_and_closes below. The
