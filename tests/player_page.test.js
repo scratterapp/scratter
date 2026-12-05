@@ -22,7 +22,9 @@ const html = execFileSync(process.argv[2], { encoding: 'utf8' });
 const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
 assert.equal(inline.length, 1, 'the page has one inline script');
 const script = new vm.Script(inline[0][1], { filename: 'player_page.hpp (kPlayerPage)' });
-const appName = html.match(/const kAppName = '([^']*)';/)[1]; // AM_APP_NAME
+const appNameMatch = html.match(/const kAppName = '([^']*)';/);
+assert.ok(appNameMatch, 'the page names the app in kAppName');
+const appName = appNameMatch[1]; // AM_APP_NAME
 
 // MusicKit v3's play states.
 const S = {
@@ -65,7 +67,9 @@ class FakeMusic {
     setQueue({ song }) {
         this.calls.push('setQueue');
         const answer = deferred();
-        this.queues.push({ song, token: this.musicUserToken, ...answer });
+        this.queues.push({
+            song, token: this.musicUserToken, resolve: answer.resolve, reject: answer.reject,
+        });
         return answer.promise;
     }
     play() { ++this.played; return Promise.resolve(); }
@@ -472,11 +476,17 @@ test('configure() handing back the same instance doesn\'t add its listeners twic
     assert.deepEqual(p.events(), ['am:ready', 'am:ready', 'am:state playing', 'am:ended 2']);
 });
 
-test('amPause and amStop on a loaded song pause and stop MusicKit', async () => {
+test('amPause and amStop on a loaded song pause and stop MusicKit, not before', async () => {
     const p = openPage();
     const music = await configure(p);
     p.page.amLoad('1', '1');
+    p.page.amPause();
+    p.page.amStop();
+    await settle();
+    assert.equal(music.paused, 0); // only remembered, for when the song has loaded
+    assert.equal(music.stopped, 0);
     await load(music);
+    assert.deepEqual(p.events(), ['am:ready', 'am:state stopped']);
     p.page.amPause();
     p.page.amStop();
     assert.equal(music.paused, 1);
@@ -649,7 +659,18 @@ test('any other authorize() failure is am:sign-in failed, without a token in it'
     await settle();
     music.authorizes[0].reject(new Error('Bad eyJhbGc.eyJzdWI.c2ln answer'));
     await settle();
-    assert.deepEqual(p.am(), ['am:ready', 'am:sign-in failed Bad [token] answer']);
+    p.page.amSignIn();
+    await settle();
+    music.authorizes[1].reject({ errorCode: 'NETWORK_ERROR', description: 'Offline.' });
+    await settle();
+    p.page.amSignIn();
+    await settle();
+    music.authorizes[2].reject({ errorCode: 'USER_CANCELLED' }); // a cancel by another code
+    await settle();
+    assert.deepEqual(p.am(), [
+        'am:ready', 'am:sign-in failed Bad [token] answer', 'am:sign-in failed Offline.',
+        'am:sign-in cancelled',
+    ]);
     assert.equal(p.page.open, p.windowOpen);
 });
 
@@ -673,8 +694,15 @@ test('an amSignIn before amConfigure has finished signs in after am:ready', asyn
     p.page.amSignIn();
     await settle();
     assert.deepEqual(p.am(), []);
-    const music = await configure(p);
-    assert.deepEqual(music.calls, ['authorize']);
+    const music = new FakeMusic();
+    music.isAuthorized = true; // a sign-in kept from before, which the page signs out first
+    await configure(p, music);
+    assert.deepEqual(music.calls, ['unauthorize']);
+    assert.deepEqual(p.am(), []);
+    music.unauthorizes[0].resolve();
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize', 'authorize']);
+    assert.deepEqual(p.am(), ['am:ready']);
     music.authorizes[0].resolve('user-token');
     await settle();
     assert.deepEqual(p.am(), ['am:ready', 'am:sign-in ok user-token']);
@@ -698,6 +726,7 @@ test('amCancelSignIn leaves a running sign-in to end with am:sign-in cancelled',
     p.page.amCancelSignIn();
     music.authorizes[0].reject({ errorCode: 'AUTHORIZATION_ERROR' });
     await settle();
+    assert.deepEqual(music.calls, ['authorize']);
     assert.deepEqual(p.am(), ['am:ready', 'am:sign-in cancelled']);
 });
 
