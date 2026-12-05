@@ -168,7 +168,18 @@ using Result = std::expected<PageEvent, std::string_view>;
     return bad("am:sign-in needs ok, cancelled or failed");
 }
 
-[[nodiscard]] Result track(std::string_view json) {
+// am:track LOAD {...}: what amLoad() number LOAD loaded.
+[[nodiscard]] Result track(std::string_view rest) {
+    const std::size_t load_end = rest.find(' ');
+    const auto load = load_number(rest.substr(0, load_end));
+    if (!load || load_end == std::string_view::npos) {
+        return bad("am:track needs the amLoad's number, then its JSON");
+    }
+    const std::string_view json = rest.substr(load_end + 1);
+    // One space only, as after am:error's number.
+    if (!json.starts_with('{')) {
+        return bad("am:track needs a JSON object");
+    }
     // simdjson reads a little past the end of what it's given, so the line
     // goes into a padded copy first.
     const simdjson::padded_string padded(json);
@@ -190,6 +201,7 @@ using Result = std::expected<PageEvent, std::string_view>;
     }
 
     PageEvent event = event_of(PageEventKind::Track);
+    event.load = *load;
     PageTrack& song = event.track;
     // Which of the seven fields have been seen: each exactly once.
     enum Field : unsigned { Id, Title, Artist, Album, Artwork, Duration, Preview, kFields };
