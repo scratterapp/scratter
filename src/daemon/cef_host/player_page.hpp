@@ -260,18 +260,28 @@ async function applyUserToken() {
       // MusicKit can take forever (a network stall), and am:ready, loads and
       // sign-ins wait for this, so it gets 5 seconds (#243).
       let late = false;
+      let timer = null;
       const unauthorizing = instance.unauthorize();
-      const timeout = new Promise((_, reject) => setTimeout(() => {
-        late = true;
-        reject(new Error('unauthorize() did not finish in 5 seconds'));
-      }, 5000));
-      await Promise.race([unauthorizing, timeout]).catch((e) => {
-        console.log(`user token: ${clean(e?.message ?? e)}`);
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          late = true;
+          reject(new Error('unauthorize() did not finish in 5 seconds'));
+        }, 5000);
       });
+      try {
+        await Promise.race([unauthorizing, timeout]);
+      } catch (e) {
+        console.log(`user token: ${clean(e?.message ?? e)}`);
+      } finally {
+        clearTimeout(timer);
+      }
       if (late) {
-        // When it does finish it drops any token given since, so the token is
-        // applied again then.
-        unauthorizing.then(queueUserToken, queueUserToken);
+        // When it does finish it drops any token given since, so that token
+        // is applied again then. Only a token, and only on this instance: a
+        // sign-out again could undo a sign-in whose token the daemon hasn't
+        // given yet, or try again every 5 seconds forever.
+        const reapply = () => { if (music === instance && userToken) queueUserToken(); };
+        unauthorizing.then(reapply, reapply);
       }
       if (instance.isAuthorized) instance.musicUserToken = '';
       if (instance.isAuthorized) console.log('user token: MusicKit is still signed in');

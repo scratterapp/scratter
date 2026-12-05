@@ -137,6 +137,7 @@ function openPage({ musicKitLoads = true, webView = false } = {}) {
             },
         },
         setTimeout: (run, ms) => { timers.push({ run, ms }); return timers.length; },
+        clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].done = true; },
         open: windowOpen,
     };
     context.window = context;
@@ -179,6 +180,8 @@ function openPage({ musicKitLoads = true, webView = false } = {}) {
             assert.ok(load, `an am:track without its amLoad's number: ${line}`);
             return { load, ...JSON.parse(json) };
         }),
+        // How many timers set for `ms` milliseconds haven't run or been cleared.
+        pending: (ms) => timers.filter((t) => t.ms === ms && !t.done).length,
         // Runs (once) the timers set for `ms` milliseconds.
         runTimers(ms) {
             for (const timer of timers.filter((t) => t.ms === ms && !t.done)) {
@@ -761,11 +764,25 @@ test('an unauthorize() that settles in time leaves nothing for the 5 s timer to 
     await settle();
     p.page.amSetUserToken('token-2');
     await settle();
+    assert.equal(p.pending(5000), 0); // cleared with the sign-out
     p.runTimers(5000);
     await settle();
     assert.deepEqual(p.logs(), []);
     assert.deepEqual(music.calls, ['unauthorize']);
     assert.equal(music.musicUserToken, 'token-2');
+});
+
+test('an unauthorize() that fails in time clears its 5 s timer too (#243)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('user-token');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    await settle();
+    music.unauthorizes[0].reject(new Error('Sign-out failed.'));
+    await settle();
+    assert.equal(p.pending(5000), 0);
+    assert.deepEqual(p.logs(), ['user token: Sign-out failed.']);
 });
 
 test('a late unauthorize() after amConfigure again leaves the new instance signed in (#243)', async () => {
@@ -785,6 +802,96 @@ test('a late unauthorize() after amConfigure again leaves the new instance signe
     assert.equal(again.musicUserToken, 'token-2');
     assert.deepEqual(again.calls, []);
     assert.deepEqual(p.am(), ['am:ready', 'am:ready']);
+});
+
+test('an unauthorize() that fails after the 5 s doesn\'t undo a token given since (#243)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('token-1');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    await settle();
+    p.runTimers(5000);
+    await settle();
+    p.page.amSetUserToken('token-2');
+    await settle();
+    music.unauthorizes[0].reject(new Error('Sign-out failed.')); // late
+    await settle();
+    assert.equal(music.musicUserToken, 'token-2');
+    assert.deepEqual(music.calls, ['unauthorize']);
+});
+
+test('a late unauthorize() doesn\'t sign out a sign-in the daemon hasn\'t saved yet (#243)', async () => {
+    // amSignIn ran after the 5 s and finished, and the daemon is still putting
+    // its token in the keyring, so amSetUserToken hasn't come yet.
+    for (const late of ['resolve', 'reject']) {
+        const p = openPage();
+        p.page.amSetUserToken('token-1');
+        const music = await configure(p);
+        music.isAuthorized = true;
+        p.page.amSetUserToken('');
+        p.page.amSignIn();
+        await settle();
+        p.runTimers(5000);
+        await settle();
+        assert.deepEqual(music.calls, ['unauthorize', 'authorize']);
+        music.isAuthorized = true; // as MusicKit's authorize() leaves it
+        music.token = 'token-2';
+        music.authorizes[0].resolve('token-2');
+        await settle();
+        assert.deepEqual(p.am(), ['am:ready', 'am:sign-in ok token-2']);
+        if (late === 'resolve') {
+            music.unauthorizes[0].resolve(); // drops token-2 with it, as MusicKit does
+        } else {
+            music.unauthorizes[0].reject(new Error('Sign-out failed.'));
+            await settle();
+            assert.equal(music.isAuthorized, true); // left as the sign-in left it
+        }
+        await settle();
+        assert.deepEqual(music.calls, ['unauthorize', 'authorize'], late);
+        p.page.amSetUserToken('token-2');
+        await settle();
+        assert.equal(music.musicUserToken, 'token-2', late);
+    }
+});
+
+test('a late unauthorize() doesn\'t sign out a new instance\'s sign-in either (#243)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('token-1');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    await settle();
+    p.runTimers(5000);
+    await settle();
+    const again = await configure(p);
+    p.page.amSignIn();
+    await settle();
+    again.isAuthorized = true; // as MusicKit's authorize() leaves it
+    again.token = 'token-2';
+    again.authorizes[0].resolve('token-2');
+    await settle();
+    music.unauthorizes[0].reject(new Error('Sign-out failed.')); // the old instance's, late
+    await settle();
+    assert.deepEqual(again.calls, ['authorize']);
+    assert.equal(again.isAuthorized, true);
+});
+
+test('a sign-out that keeps failing after 5 s isn\'t tried again and again (#243)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('user-token');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    // A MusicKit that keeps its sign-in when its token is dropped.
+    Object.defineProperty(music, 'musicUserToken', { get: () => 'user-token', set: () => {} });
+    p.page.amSetUserToken('');
+    await settle();
+    p.runTimers(5000);
+    await settle();
+    music.unauthorizes[0].reject(new Error('Sign-out failed.')); // late
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize']);
+    assert.equal(p.pending(5000), 0);
 });
 
 // --- amSignIn and amCancelSignIn ------------------------------------------
