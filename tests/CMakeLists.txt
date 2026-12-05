@@ -61,9 +61,11 @@ set(AM_TESTS
     test_sign_in_window
     test_token_reader
     test_play_queue
+    test_tick_deadline
     test_playback
     test_user_token
     test_imgui_flags
+    test_web_view
     test_hot_path_allocations
 )
 

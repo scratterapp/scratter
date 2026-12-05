@@ -44,8 +44,9 @@ TEST_CASE("the page prints every kind of am: line the daemon reads", "[player_pa
     CHECK(page_has("if (window.chrome?.webview?.postMessage) {"));
     CHECK(page_has("window.chrome.webview.postMessage(`am:${line}`);"));
     CHECK(page_has("console.log(`am:${line}`);"));
-    constexpr std::array lines{"say('ready')", "say(`track ${JSON.stringify(", "say(`state ${",
-                               "say(`ended ${songLoad}`)", "say(`error ${number} ${kind}"};
+    constexpr std::array lines{"say('ready')", "say(`track ${songLoad} ${JSON.stringify(",
+                               "say(`state ${", "say(`ended ${songLoad}`)",
+                               "say(`error ${number} ${kind}"};
     for (const std::string_view line : lines) {
         INFO(line);
         CHECK(page_has(line));
@@ -100,10 +101,11 @@ TEST_CASE("a token MusicKit won't take is a token error", "[player_page]") {
     CHECK(page_has("/token/i.test("));
 }
 
-TEST_CASE("am:error and am:ended name the amLoad they're about", "[player_page]") {
-    // The daemon numbers each amLoad and ignores an am:error or am:ended for
-    // one it has moved on from, even of the same song (#139; test_playback.cpp
-    // has the daemon's side). The page echoes the number it was given.
+TEST_CASE("am:track, am:error and am:ended name the amLoad they're about", "[player_page]") {
+    // The daemon numbers each amLoad and ignores an am:track, am:error or
+    // am:ended for one it has moved on from, even of the same song (#139,
+    // #204; test_playback.cpp has the daemon's side). The page echoes the
+    // number it was given.
     CHECK(page_has("window.amLoad = (catalogId, number) => {"));
     CHECK(page_has("songLoad = String(number);"));
     // Not a parameter called load: that would hide the load() function that

@@ -185,6 +185,56 @@ class Includes(unittest.TestCase):
         self.assertEqual(check_rules.check_includes(check_rules.REPO), [])
 
 
+class Layers(unittest.TestCase):
+    def make(self, root, files):
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+
+    def test_flags_an_include_across_layers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make(root, {
+                "src/common/a.hpp": "",
+                "src/daemon/d.hpp": "",
+                "src/net/n.hpp": '#include "common/a.hpp"\n',
+                "src/client/c.cpp": '#include "common/a.hpp"\n#include "daemon/d.hpp"\n',
+                "src/common/b.cpp": '#include "a.hpp"\n\n#include "net/n.hpp"\n',
+            })
+            problems = check_rules.check_layers(root)
+        self.assertEqual([p.split(" may")[0] for p in problems],
+                         ["src/client/c.cpp:2: src/client", "src/common/b.cpp:3: src/common"])
+
+    def test_finds_includes_the_way_the_compiler_does(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make(root, {
+                # Next to the file wins over an include root.
+                "src/daemon/x.hpp": "",
+                "tests/x.hpp": "",
+                "src/daemon/a.cpp": '#include "x.hpp"\n#include "include/cef_app.h"\n',
+                # Found under src/pal/interfaces/, which the client may use.
+                "src/pal/interfaces/p.hpp": "",
+                "src/client/b.cpp": '#include "p.hpp"\n',
+                "src/pal/linux/l.hpp": "",
+                "tools/amctl/c.cpp": '#include "pal/linux/l.hpp"\n',
+            })
+            problems = check_rules.check_layers(root)
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith("tools/amctl/c.cpp:1: tools/amctl may not include "
+                                               "from src/pal/linux"))
+
+    def test_a_folder_needs_a_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make(root, {"src/newthing/a.cpp": ""})
+            problems = check_rules.check_layers(root)
+        self.assertEqual(problems, ["src/newthing/a.cpp: src/newthing has no line in LAYERS in check_rules.py"])
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_layers(check_rules.REPO), [])
+
+
 class Nolint(unittest.TestCase):
     def test_flags_bare_and_unexplained_nolints(self):
         text = (
@@ -285,6 +335,10 @@ class CodePieces(unittest.TestCase):
         self.assertEqual(self.kinds("u8R\"(a)\" L'b' LR\"x(c)x\""),
                          [("string", "a"), ("char", "b"), ("string", "c")])
 
+    def test_digit_separators_are_not_char_literals(self):
+        self.assertEqual(self.kinds("int a = 1'000 + 0xFF'FF; auto c = u8'x' + U'y';"),
+                         [("char", "x"), ("char", "y")])
+
 
 class AppName(unittest.TestCase):
     def test_flags_the_name_in_literals(self):
@@ -315,6 +369,94 @@ class AppName(unittest.TestCase):
 
     def test_repo_is_clean(self):
         self.assertEqual(check_rules.check_app_name(check_rules.REPO), [])
+
+
+class PullRequest(unittest.TestCase):
+    def test_a_good_pr_passes(self):
+        for branch, text in (
+            ("feature/12-x", "Does a thing.\n\nCloses #12"),
+            ("fix/y", "fixes #3 and resolves scratterapp/scratter#4"),
+            ("docs/z", "Resolved: #9"),
+            ("test/a", "closed #1"),
+            ("refactor/b", "Fix #2"),
+            ("feature/c", "First step.\n\nPart of #4"),
+            ("feature/d", "part of scratterapp/scratter#5"),
+            ("dependabot/github_actions/actions-abc", "Bumps the actions group."),
+        ):
+            with self.subTest(branch=branch):
+                self.assertEqual(check_rules.check_pr(branch, text, no_issue=False), [])
+
+    def test_flags_the_branch_name(self):
+        for branch in ("main", "my-change", "features/x", "Feature/x"):
+            with self.subTest(branch=branch):
+                self.assertEqual(len(check_rules.check_pr(branch, "Closes #1", no_issue=False)), 1)
+
+    def test_flags_attribution(self):
+        text = f"Closes #1\n\n{GENERATED} with [Claude Code](https://x)\n"
+        problems = check_rules.check_pr("fix/x", text, no_issue=False)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("AI attribution", problems[0])
+
+    def test_needs_an_issue_unless_labelled(self):
+        for text in ("No issue here.", "See #12", "Closes issue 12", "Part of issue 4", "part #4"):
+            with self.subTest(text=text):
+                self.assertEqual(len(check_rules.check_pr("fix/x", text, no_issue=False)), 1)
+                self.assertEqual(check_rules.check_pr("fix/x", text, no_issue=True), [])
+
+    def test_command_line(self):
+        script = str(Path(check_rules.__file__))
+        good = subprocess.run([sys.executable, "-I", script, "pr", "fix/x"], input="Closes #1",
+                              capture_output=True, text=True)
+        bad = subprocess.run([sys.executable, "-I", script, "pr", "x", "--no-issue"], input="",
+                             capture_output=True, text=True)
+        self.assertEqual((good.returncode, bad.returncode), (0, 1))
+
+
+class Banned(unittest.TestCase):
+    def names(self, text, folder="src/daemon"):
+        return [(line, name) for line, name, _ in check_rules.banned_in(text, folder)]
+
+    def test_flags_banned_names_everywhere(self):
+        text = ("#include <regex>\n#include <iostream>\n#include <sstream>\n"
+                "std::cout << 1 << std::endl;\nint r = std::rand();\nsrand(1);\n"
+                "sprintf(buf, \"x\");\nauto f = std::async([] {});\nint n = atoi(s);\n"
+                "int m = ::atoi(s) + ::rand();\nwcscpy(d, s);\nint w = _wtoi(s);\nlstrcatW(d, s);\n"
+                "_wtol(s);\n_wtof(s);\n_wtoi64(s);\n")
+        self.assertEqual(self.names(text), [
+            (1, "<regex>"), (2, "<iostream>"), (3, "<sstream>"), (4, "std::endl"), (5, "rand"),
+            (6, "rand"), (7, "unsafe C string"), (8, "std::async"), (9, "unsafe C string"),
+            (10, "rand"), (10, "unsafe C string"), (11, "unsafe C string"), (12, "unsafe C string"),
+            (13, "unsafe C string"), (14, "unsafe C string"), (15, "unsafe C string"),
+            (16, "unsafe C string")])
+
+    def test_ignores_comments_literals_and_lookalikes(self):
+        text = ("// std::regex is slow\n/* #include <iostream> */\nauto s = \"std::endl\";\n"
+                "int x = brand(1) + operand(2) + gen.rand(3) + my_atoi(s) + foo::rand();\n"
+                "int y = p->atoi(s) + lib::atoi(s) + wcscpy_s(d, n, s);\n"
+                "std::snprintf(buf, n, \"%d\", 1);\n")
+        self.assertEqual(self.names(text), [])
+
+    def test_hot_folders_ban_more(self):
+        text = ("std::function<void()> f;\nstd::shared_ptr<int> p;\nstd::mutex m;\n"
+                "std::counting_semaphore<4> s{0};\nstd::latch l{1};\n")
+        self.assertEqual(self.names(text, "src/daemon"), [])
+        self.assertEqual(self.names(text, "src/client/views"), [])
+        self.assertEqual(self.names(text, "src/common"),
+                         [(1, "std::function"), (2, "std::shared_ptr"), (3, "lock"), (4, "lock"),
+                          (5, "lock")])
+        self.assertEqual(len(self.names(text, "src/daemon/audio_engine")), 5)
+
+    def test_an_allow_needs_the_name_and_a_reason(self):
+        text = ("#include <iostream> // check_rules: allow(<iostream>) reads std::cin\n"
+                "// check_rules: allow(std::endl) the flush is the point\nstd::endl;\n"
+                "std::endl; // check_rules: allow(<regex>) wrong name\n"
+                "std::endl; // check_rules: allow(std::endl)\n")
+        problems = check_rules.banned_in(text, "tools/amapi")
+        self.assertEqual([(line, problem.split(": ")[0]) for line, _, problem in problems],
+                         [(4, "std::endl is banned here"), (5, "allow(std::endl) without a reason")])
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_banned(check_rules.REPO), [])
 
 
 if __name__ == "__main__":

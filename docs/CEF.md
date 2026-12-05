@@ -323,7 +323,7 @@ reaches clients as a `TrackChangedEvent` or a `PlaybackStateEvent`.
 | Function | What it does |
 | --- | --- |
 | `amConfigure(developerToken)` | Sets up MusicKit with the developer token. Called once after each page load, before anything else, and again on the same page when a new token arrives after `am:error token`. If it fails it prints one `am:error` (`token` when MusicKit won't take the token, `network` when MusicKit JS didn't load). |
-| `amLoad(catalogId, load)` | Loads the song and starts it in the play state last asked for. `load` is the daemon's number for this request (`Playback::song_load()`), counting from 1 and new for every `amLoad`, the same song's again too; the page's `am:ended` and `am:error` name it. Both are strings (`"1440833098"`, `"12"`): they can be bigger than a JavaScript number holds exactly. On a page whose `amConfigure()` failed, it answers with that same `am:error` again, naming this load. A page loaded again after its renderer died gets the same `amLoad`, number and all: it's still the load the daemon waits on. |
+| `amLoad(catalogId, load)` | Loads the song and starts it in the play state last asked for. `load` is the daemon's number for this request (`Playback::song_load()`), counting from 1 and new for every `amLoad`, the same song's again too; the page's `am:track`, `am:ended` and `am:error` name it. Both are strings (`"1440833098"`, `"12"`): they can be bigger than a JavaScript number holds exactly. On a page whose `amConfigure()` failed, it answers with that same `am:error` again, naming this load. A page loaded again after its renderer died gets the same `amLoad`, number and all: it's still the load the daemon waits on. |
 | `amPlay()`, `amPause()`, `amStop()` | As for the film page. |
 | `amSeek(seconds)` | Jumps to `seconds` from the start of the song. |
 | `amSetUserToken(token)` | Signs MusicKit in with the saved Music-User-Token, so songs play in full, or out with `""`, so they play as previews. Called after `amConfigure()` on every load, and again when the keyring's sign-in changes. The keyring decides, never MusicKit's own copy in the browser profile. MusicKit keeps playing a song it has already loaded as it was, so after a change the daemon loads the current song again from the start, in the same play state, to play it in full or as a preview (`Playback::sign_in_changed`, #163); an `amLoad` waits for a sign-out to finish. A sign-out whose `unauthorize()` fails, or hasn't finished in 5 seconds, drops MusicKit's token instead, so songs still play as previews (#242) and `am:ready`, loads and sign-ins don't wait forever (#243). |
@@ -345,19 +345,20 @@ after `am:` saying which. Any other line is only logged, as today.
 | Line | When |
 | --- | --- |
 | `am:ready` | MusicKit took the token and can load songs. |
-| `am:track {"id":"…","title":"…","artist":"…","album":"…","artwork_url":"…","duration_ms":N,"preview":B}` | A song has loaded. `id` is the catalog id passed to `amLoad`, even if Apple plays it under another. `artwork_url` has its `{w}` and `{h}` filled in. `preview` is `true` when only Apple's 30-second preview plays, because no one has signed in with an Apple ID yet. A preview's length can arrive late, often only once it plays, so its `am:track` can come twice: first with the whole song's `duration_ms`, then with the preview's. The daemon turns each into the `TrackChangedEvent`. |
+| `am:track LOAD {"id":"…","title":"…","artist":"…","album":"…","artwork_url":"…","duration_ms":N,"preview":B}` | A song has loaded, the one amLoad number `LOAD` asked for. `id` is the catalog id passed to `amLoad`, even if Apple plays it under another. `artwork_url` has its `{w}` and `{h}` filled in. `preview` is `true` when only Apple's 30-second preview plays, because no one has signed in with an Apple ID yet. A preview's length can arrive late, often only once it plays, so its `am:track` can come twice: first with the whole song's `duration_ms`, then with the preview's. The daemon turns each into the `TrackChangedEvent`, unless `LOAD` isn't the load it waits on (#204). `LOAD` is never `-`. |
 | `am:state playing`, `paused`, `stopped`, `buffering` | MusicKit's play state changed. |
 | `am:ended LOAD` | The song amLoad number `LOAD` loaded played to its end. |
 | `am:sign-in ok TOKEN`, `cancelled`, `failed text` | How `amSignIn()` ended: the Music-User-Token, the window closed or the user declined, or anything else (with MusicKit's message). The host never logs this line. The daemon, not the page, checks that the token looks like one (`is_user_token_text`, #153), takes one that doesn't as `failed` and signs the page out again with `amSetUserToken("")`, since MusicKit holds it (#195), saves a good one in the keyring, wipes its copies and hands it back with `amSetUserToken`. The host also sends a `failed` itself when the player page goes away during a sign-in, or when the sign-in window doesn't open within 5 seconds (CEF can fail to create it without saying so, #188). The host's side of the sign-in, from `amSignIn()` to this line, is `SignInWindow` (`src/daemon/cef_host/sign_in_window.hpp`, #154), which the tests drive without CEF. |
 | `am:error LOAD KIND text` | Something failed. `LOAD` is the number of the `amLoad` it's about, or `-` when it's about none (an `amConfigure` that failed with no `amLoad` waiting for it). `KIND` is one word: `token` (Apple refused the developer token, or it ran out), `not-found` (no such song), `not-playable` (the song exists but can't play here, for example in this country), `network`, `license` (the Widevine license request failed, which is the VMP question in spec 3.1.1), or `other`. `text` is MusicKit's own message, for the log. |
 
-The JSON after `am:track` is a single line. The page never prints the
+The JSON after `am:track LOAD` is a single line. The page never prints the
 developer token in any line, and the Music-User-Token only in `am:sign-in ok`.
 
 The daemon reads these lines with `parse_page_event()`
 (`src/daemon/cef_host/page_events.hpp`). It refuses a line that isn't exactly
-right, whole: an `am:track` with a missing or repeated field, a catalog id
-that isn't a string of digits, or a duration over a day. Fields it doesn't
+right, whole: an `am:track` without its load number, or with a missing or
+repeated field, a catalog id that isn't a string of digits, or a duration
+over a day. Fields it doesn't
 know are skipped, so the page can send more later, but they still have to be
 valid JSON. A cover art link is kept only if it's `https://` to Apple's covers
 under `mzstatic.com`, with no spaces or control characters in it. The text
@@ -393,7 +394,7 @@ and a cut never splits a character.
   the daemon's reactor. The daemon takes them with `BrowserHost::take_page_events()`
   after every pass of its event loop, not in the reactor's wake callback,
   which `ShutdownSignal` owns on Windows:
-  - `am:track` for the song now playing becomes its title, artist, album, cover
+  - `am:track` for the load now playing becomes its title, artist, album, cover
     and length, for the media widget and a `TrackChangedEvent`. Before it
     arrives a song is only its catalog id, with length 0, so it can't be
     seeked yet. A preview's length is never more than 30 seconds, whatever
@@ -416,14 +417,16 @@ and a cut never splits a character.
     arrive during it are ignored: an `am:ended` from the old song mustn't
     stop the new one. `am:error token` is the exception: the token is
     forgotten even then, since it's refused for every song. After a switch,
-    `am:ended` and `am:error` count only when they name the `amLoad` the
-    daemon is waiting on (#139); one for an earlier load, or an error for
-    none, is ignored, again except that `token` still forgets the token. A
-    catalog id couldn't do this: it can't tell two loads of the same song
-    apart (a queue with one song twice in a row, Play after the song stopped
-    by itself, or a sign-in loading it again in full), so a late error from
-    the first could stop or skip the second. `Playback::judge()` does the
-    matching, and `tests/test_playback.cpp` covers each of those orders.
+    `am:track`, `am:ended` and `am:error` count only when they name the
+    `amLoad` the daemon is waiting on (#139, #204); one for an earlier load,
+    or an error for none, is ignored, again except that `token` still
+    forgets the token. A catalog id couldn't do this: it can't tell two
+    loads of the same song apart (a queue with one song twice in a row, Play
+    after the song stopped by itself, or a sign-in loading it again in full),
+    so a late error from the first could stop or skip the second, and a
+    preview's late second `am:track` could set the second's length.
+    `Playback::judge()` does the matching, and `tests/test_playback.cpp`
+    covers each of those orders.
   - `am:ready` and `am:state` are only logged: what clients see is the
     daemon's own play state, which the page follows.
 
@@ -531,7 +534,7 @@ docs/SETUP.md):
 ```
 
 Expect "reading the developer token from the keyring", `page: am:ready`,
-`page: am:track {...}`, then "playing "Get Lucky" by Daft Punk, ... (a
+`page: am:track 1 {...}`, then "playing "Get Lucky" by Daft Punk, ... (a
 30-second preview: nobody has signed in with an Apple ID yet)", and the
 preview from your speakers. When it ends, `page: am:ended 1` and the daemon
 stops, or plays the next song if there's one in the queue (`amctl queue song

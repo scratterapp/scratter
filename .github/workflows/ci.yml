@@ -87,7 +87,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [linux-debug, linux-asan, linux-tsan]
+        preset: [linux-debug, linux-asan, linux-tsan, linux-rtsan]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install build tools
@@ -239,6 +239,30 @@ jobs:
         run: cmake --build --preset linux-debug
       - name: clang-tidy
         run: run-clang-tidy-23 -p build/linux-debug -quiet -j "$(nproc)" "$PWD/(src|tests|tools|bench)/"
+
+  # Fails a change that makes the player bigger than tools/perf/budgets.json
+  # allows (#216): memory and counts from the benchmarks in bench/ and the
+  # tone-only daemon, from a release build. Times are printed, not checked. The baselines were
+  # measured on this runner, so it's pinned: a new image means new baselines.
+  perf-budgets:
+    name: Performance budgets
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang-20 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev
+          sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev
+      - name: Configure
+        run: cmake --preset linux-release -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
+      - name: Build
+        run: cmake --build --preset linux-release
+      - name: Check the budgets
+        run: python3 -I tools/perf/check_budgets.py --build build/linux-release
 
   # Builds the daemon with CEF (the linux-cef preset) so the CEF host keeps
   # compiling, in a debug build and in the optimized one we measure and listen

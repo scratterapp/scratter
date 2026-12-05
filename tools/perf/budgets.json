@@ -1,0 +1,18 @@
+{
+    "about": "Baselines for tools/perf/check_budgets.py, measured on CI's ubuntu-26.04 runner from the linux-release preset. A memory or count number fails when it's above baseline * (1 + its kind's margin); a time is only printed beside its baseline, because runners are too noisy to fail on. Raise a baseline here, in its own commit, when a change makes it worse on purpose.",
+    "margins": {
+        "memory": 0.1,
+        "count": 0.0
+    },
+    "budgets": {
+        "ipc_round_trip_median_us": {"kind": "time", "baseline": 7.58},
+        "audio_render_core_percent": {"kind": "time", "baseline": 0.11},
+        "audio_render_late_buffers": {"kind": "count", "baseline": 0},
+        "audio_render_dropped_frames": {"kind": "count", "baseline": 0},
+        "catalog_parse_median_ms": {"kind": "time", "baseline": 0.341},
+        "catalog_parse_allocations": {"kind": "count", "baseline": 0},
+        "catalog_parse_arena_kb": {"kind": "memory", "baseline": 111},
+        "spectrum_update_us": {"kind": "time", "baseline": 20.89},
+        "daemon_own_memory_kb": {"kind": "memory", "baseline": 2392}
+    }
+}

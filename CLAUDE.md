@@ -18,27 +18,30 @@ clang-format -i <files you changed>
 ```
 
 `ctest` includes `check_rules` (`tools/check_rules/check_rules.py`): no OS checks or
-platform headers outside `src/pal/`, no CEF headers in what `am-ui` links, NOLINTs
-name their checks and say why, every `tests/test_*.cpp` is registered, no secrets or
-CEF/Widevine files tracked, doc paths exist, no app name in a string literal (use
-`am::common::kAppName`). Warnings are errors, exceptions and RTTI are off, and
-clang-tidy fails on an ignored `std::expected`. Also build with Clang
-(`-DCMAKE_CXX_COMPILER=clang++`, as CI does): it warns on sign conversions GCC doesn't.
+platform headers outside `src/pal/`, no CEF headers in what `am-ui` links, includes
+follow its `LAYERS` table, NOLINTs name their checks and say why, every
+`tests/test_*.cpp` is registered, no secrets or CEF/Widevine files tracked, doc paths
+exist, no app name in a string literal (use `am::common::kAppName`), nothing from its
+`BANNED` list. Warnings are errors, exceptions and RTTI are off, and clang-tidy fails
+on an ignored `std::expected`. Also build with Clang (`-DCMAKE_CXX_COMPILER=clang++`,
+as CI does): it warns on sign conversions GCC doesn't.
 Use `linux-asan` for code that parses bytes or does pointer math, `linux-tsan` for
-threads. If a check blocks you and the fix isn't clear, stop and say so; don't
-silence it.
+threads, `linux-rtsan` for audio-thread code (mark it `AM_NONBLOCKING`, from
+`src/common/nonblocking.hpp`). If a check blocks you and the fix isn't clear, stop
+and say so; don't silence it.
 
 ## What no check catches
 
 - **Ownership.** robbie (`@cocoa55`) owns `src/pal/linux/`, kero (`@kerelosgayed`)
   owns `src/pal/win32/`. `src/common/`, `src/pal/interfaces/`, the root
-  `CMakeLists.txt` and `cmake/` are shared contracts: change them in their own PR that
-  both review, before either platform builds on them. If the platform you're working on
+  `CMakeLists.txt` and `cmake/` are shared contracts: change them in their own PR,
+  before either platform builds on them. If the platform you're working on
   isn't clear, ask. Windows work starts at `docs/windows/START_HERE.md` (presets
   `windows-msvc-*`, from a Developer PowerShell); Windows-only code can't build in a
   Linux container, so the Windows CI job builds it.
 - **The audio callback** (and the ALSA sink's playback loop around it) must not
-  allocate, lock or make syscalls of ours after stream setup.
+  allocate, lock or make syscalls of ours after stream setup. `linux-rtsan` catches
+  this only in the functions marked `AM_NONBLOCKING` and only on the paths tests run.
 - **Keep it a player.** No recording, saving or exporting decrypted audio, no DRM
   bypass, never ship the Widevine CDM.
 - **Code:** RAII for every resource; errors as `std::expected` or an error code, marked
@@ -49,12 +52,12 @@ silence it.
 - **Tests first.** Every feature gets tests. Before changing thinly tested code, pin
   today's behavior with tests; if it looks wrong, keep the test matching it and open an
   issue instead of changing it in passing.
-- **Scope.** One issue per branch (`feature/…`, `fix/…`, `docs/…` from `main`), the
-  smallest change that closes it, unrelated finds as new issues. Check open PRs first;
-  the other developer may be on it. If an approach fails twice, stop and write up the
-  alternatives. PRs say `Closes #N` and which checks ran.
-- **No AI attribution** in commits, PR text, comments or reviews. CI checks commits;
-  nothing checks GitHub text.
+- **Scope.** One issue per branch, from `main`, the smallest change that closes it,
+  unrelated finds as new issues. Check open PRs first; the other developer may be on
+  it. If an approach fails twice, stop and write up the alternatives. PRs say which
+  checks ran (CI checks the branch name and `Closes #N` or `Part of #N`).
+- **No AI attribution** in review comments or replies either. CI checks commits and
+  PR descriptions; nothing checks comments.
 - **Open decisions** (new third-party dependencies, how CEF with AAC gets built for
   releases, how users will get a developer token): raise them with robbie and kero
   rather than picking one.

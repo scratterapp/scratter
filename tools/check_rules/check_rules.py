@@ -2,8 +2,9 @@
 """Checks the repo rules that would otherwise rest on people and agents remembering them.
 
     tools/check_rules/check_rules.py all
-    tools/check_rules/check_rules.py os-conditionals | includes | nolint | tests | tracked | doc-paths | app-name
+    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | doc-paths | app-name | banned
     tools/check_rules/check_rules.py commits BASE HEAD
+    tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
 
 all runs every check except commits; ctest runs it too (the check_rules test),
 so a local test run catches what CI's rules job would.
@@ -11,6 +12,13 @@ so a local test run catches what CI's rules job would.
 includes: shared code (the folders below, plus src/pal/interfaces) includes no
 OS or audio-stack header, and am-ui's code (src/client, src/common, src/net)
 includes no CEF header, so am-ui never links CEF.
+
+layers: every #include "..." in src/, tools/ and bench/ reaches only the
+folders LAYERS allows for the including file's folder. An include is found
+the way the compiler finds it: next to the file first, then under the
+include roots CMake sets (src/, src/pal/interfaces/, tools/, tests/). One
+found nowhere in the repo (a CEF header, say) isn't ours, so it's skipped.
+A new folder fails until it has a LAYERS line.
 
 nolint: every NOLINT names the checks it turns off, and says why: text after
 it on the same line, or a comment on the line above.
@@ -31,6 +39,11 @@ AM_APP_NAME in the root CMakeLists.txt. Comments may name it: they're prose,
 and renaming the app doesn't break them. APP_NAME_ALLOWED lists the few
 literals that keep it, each with its reason.
 
+banned: no name from BANNED in the folders it's banned from, each ban with
+its reason. Only code counts, not comments or string literals; an #include
+of a banned header counts. An exception goes on the line or the line above:
+// check_rules: allow(<name>) <why>, the name as BANNED spells it.
+
 os-conditionals: no OS checks in preprocessor conditionals outside src/pal/.
 It reads the C and C++ files under the folders CLAUDE.md names (src/daemon,
 src/client, src/common, src/net and tools) and fails on any #if, #ifdef,
@@ -47,13 +60,20 @@ no line saying an AI tool generated it, no link to a Claude session. CI
 passes the pull request's base and head, or on a push the commit before and
 after it.
 
+pr: a pull request's branch and description, the description on stdin. The
+branch starts feature/, fix/, docs/, test/ or refactor/ (Dependabot's
+dependabot/ too); the description has no AI attribution line (the commit
+patterns) and links an issue: "Closes #N" (or another of GitHub's closing
+words) for an issue it finishes, "Part of #N" for one it doesn't, unless
+--no-issue says the PR has the no-issue label. Dependabot's
+PRs close no issue. CI runs it again when the description or labels change.
+
 Exits 0 when clean and 1 with one line per problem otherwise. Needs Python 3
 and git, nothing else. Run the tests with
     python3 tools/check_rules/test_check_rules.py
 """
 
 import re
-import string
 import subprocess
 import sys
 from pathlib import Path
@@ -166,6 +186,59 @@ def check_includes(root: Path) -> list[str]:
                     if pattern.match(line):
                         where = path.relative_to(root).as_posix()
                         problems.append(f"{where}:{number}: {what}: {line.strip()}")
+    return problems
+
+
+# Which folders the code in each folder may include from, besides its own.
+# Lower layers first: common is the base, then net and the PAL interfaces,
+# then their users. Nothing includes a platform folder but tests.
+LAYERS = {
+    "src/common": (),
+    "src/net": ("src/common",),
+    "src/pal/interfaces": ("src/common",),
+    "src/pal/linux": ("src/common", "src/pal/interfaces"),
+    "src/pal/win32": ("src/common", "src/pal/interfaces"),
+    "src/daemon/audio_engine": ("src/common",),
+    # The CEF host implements daemon/browser_host.hpp, so it reaches up to it.
+    "src/daemon/cef_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon"),
+    "src/daemon": ("src/common", "src/net", "src/pal/interfaces", "src/daemon/audio_engine",
+                   "src/daemon/cef_host"),
+    "src/client/fonts": (),
+    "src/client/views": ("src/common", "src/client"),
+    "src/client": ("src/common", "src/net", "src/pal/interfaces", "src/client/views",
+                   "src/client/fonts"),
+    "tools/amctl": ("src/common", "src/pal/interfaces"),
+    "tools/amapi": ("src/common", "src/net", "src/pal/interfaces"),
+    "bench": ("src/common", "src/net", "src/pal/interfaces", "src/daemon/audio_engine", "tests"),
+}
+LAYER_DIRS = ("src", "tools", "bench")
+INCLUDE_ROOTS = ("src", "src/pal/interfaces", "tools", "tests")
+QUOTED_INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"')
+
+
+def check_layers(root: Path) -> list[str]:
+    problems = []
+    for top in LAYER_DIRS:
+        for path in source_files(root, top):
+            folder = path.parent.relative_to(root).as_posix()
+            where = path.relative_to(root).as_posix()
+            if folder not in LAYERS:
+                problems.append(f"{where}: {folder} has no line in LAYERS in check_rules.py")
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for number, line in enumerate(text.splitlines(), 1):
+                match = QUOTED_INCLUDE.match(line)
+                if not match:
+                    continue
+                name = match.group(1)
+                found = next((c for c in (path.parent / name, *(root / r / name for r in INCLUDE_ROOTS))
+                              if c.is_file()), None)
+                if found is None:
+                    continue
+                target = found.resolve().parent.relative_to(root.resolve()).as_posix()
+                if target != folder and target not in LAYERS[folder]:
+                    problems.append(f"{where}:{number}: {folder} may not include from {target}: "
+                                    f"{line.strip()}")
     return problems
 
 
@@ -302,8 +375,7 @@ def code_pieces(text: str):
             close = text.find(")" + delim + '"', open_paren)
             close = n if close < 0 else close
             kind, body, body_end = "string", text[open_paren + 1:close], min(n, close + len(delim) + 2)
-        elif c == '"' or (c == "'" and not (i and text[i - 1] in string.hexdigits)):
-            # A ' after a digit is a digit separator (1'000, 0xFF'FF), not a char literal.
+        elif c == '"' or (c == "'" and not is_digit_separator(text, i)):
             j = i + 1
             while j < n and text[j] != c and text[j] != "\n":
                 j += 2 if text[j] == "\\" else 1
@@ -355,14 +427,100 @@ def check_app_name(root: Path) -> list[str]:
     return problems
 
 
+# (name, pattern, folders, why). The pattern is matched against code with
+# comments and literal contents blanked; <header> in an #include stays.
+EVERYWHERE = ("src", "tools", "bench")
+HOT = ("src/common", "src/daemon/audio_engine")
+BANNED = (
+    ("<regex>", r"#\s*include\s*<regex>|\bstd::w?regex\b", EVERYWHERE,
+     "slow to build and to run, and allocates; parse by hand or with std::string_view"),
+    ("<iostream>", r"#\s*include\s*<iostream>", EVERYWHERE,
+     "static constructors in every program and slow output; use std::fprintf"),
+    ("<sstream>", r"#\s*include\s*<[io]?sstream>", EVERYWHERE,
+     "allocates and depends on the locale; use std::format or std::to_chars"),
+    ("std::endl", r"\bstd::endl\b", EVERYWHERE, "flushes on every line; write '\\n'"),
+    # A call, bare or as std:: or ::, but not a member or another namespace's.
+    ("rand", r"(?<![\w:.>])(?<!\w::)(?:std::|::)?s?rand\s*\(", EVERYWHERE,
+     "poor numbers from hidden global state; use <random>"),
+    ("unsafe C string", r"(?<![\w:.>])(?<!\w::)(?:std::|::)?(?:sprintf|vsprintf|strcpy|strcat|gets"
+     r"|strtok|atoi|atol|atof|wcscpy|wcscat|wcstok|_wtoi(?:64)?|_wtol|_wtof|lstrcpy[AW]?|lstrcat[AW]?)\s*\(",
+     EVERYWHERE, "no bounds or no error reporting; use std::format_to_n, std::from_chars"),
+    ("std::async", r"\bstd::async\b", EVERYWHERE,
+     "may run on any thread or none until waited on; start a thread on purpose"),
+    ("std::function", r"\bstd::(?:move_only_)?function\b", HOT,
+     "may allocate and calls through a pointer; take a template or a function pointer"),
+    ("std::shared_ptr", r"\bstd::(?:shared_ptr|make_shared|weak_ptr)\b", HOT,
+     "atomic reference counts and a heap block; give the object one owner"),
+    ("lock", r"\bstd::(?:mutex|recursive_mutex|shared_mutex|timed_mutex|condition_variable\w*"
+     r"|counting_semaphore|binary_semaphore|latch|barrier)\b", HOT,
+     "this code is lock-free on purpose: the audio thread reads it and must never wait"),
+)
+ALLOW = re.compile(r"//\s*check_rules:\s*allow\(([^)]+)\)\s*(\S.*)?$")
+
+
+def is_digit_separator(text: str, i: int) -> bool:
+    """Whether the ' at text[i] is inside a number (1'000, 0xFF'FF), not a char
+    literal's opening quote (u8'x' ends in a digit too, but starts with a letter)."""
+    start = i
+    while start > 0 and (text[start - 1].isalnum() or text[start - 1] in "_'"):
+        start -= 1
+    return start < i and text[start].isdigit()
+
+
+def code_only(text: str) -> str:
+    """The text with comments and literal contents replaced by spaces; newlines kept."""
+    out = []
+    for kind, _, body in code_pieces(text):
+        if kind == "code":
+            out.append(body)
+        else:
+            out.append(re.sub(r"[^\n]", " ", body))
+    return "".join(out)
+
+
+def banned_in(text: str, folder: str) -> list[tuple[int, str, str]]:
+    """Returns (line number, name, problem) for each banned use the folder can't make."""
+    found = []
+    raw = text.splitlines()
+    code = code_only(text).splitlines()
+    for name, pattern, folders, why in BANNED:
+        if not any(folder == f or folder.startswith(f + "/") for f in folders):
+            continue
+        regex = re.compile(pattern)
+        for i, line in enumerate(code):
+            original = raw[i] if i < len(raw) else ""
+            if not regex.search(line):
+                continue
+            allows = [ALLOW.search(original), ALLOW.search(raw[i - 1]) if i else None]
+            allow = next((a for a in allows if a and a.group(1).strip() == name), None)
+            if allow is None:
+                found.append((i + 1, name, f"{name} is banned here: {why}"))
+            elif not allow.group(2):
+                found.append((i + 1, name, f"allow({name}) without a reason"))
+    return sorted(found)
+
+
+def check_banned(root: Path) -> list[str]:
+    problems = []
+    for top in EVERYWHERE:
+        for path in source_files(root, top):
+            folder = path.parent.relative_to(root).as_posix()
+            where = path.relative_to(root).as_posix()
+            for number, _, problem in banned_in(path.read_text(encoding="utf-8", errors="replace"), folder):
+                problems.append(f"{where}:{number}: {problem}")
+    return problems
+
+
 LOCAL_CHECKS = {
     "os-conditionals": (check_os_conditionals, "OS conditionals outside src/pal/"),
     "includes": (check_includes, "platform or CEF headers where they don't belong"),
+    "layers": (check_layers, "includes that cross a layer"),
     "nolint": (check_nolint, "NOLINTs without check names or a reason"),
     "tests": (check_tests_registered, "test files missing from tests/CMakeLists.txt"),
     "tracked": (check_tracked, "files that must never be committed"),
     "doc-paths": (check_doc_paths, "Markdown paths that don't exist"),
     "app-name": (check_app_name, "hard-coded app names"),
+    "banned": (check_banned, "banned APIs"),
 }
 
 
@@ -393,6 +551,27 @@ def check_commits(base: str, head: str, repo: Path = REPO) -> list[str]:
     return problems
 
 
+BRANCH_PREFIXES = ("feature/", "fix/", "docs/", "test/", "refactor/")
+BOT_BRANCH_PREFIX = "dependabot/"
+# GitHub's closing words, or "Part of" for an issue the PR doesn't finish.
+LINKS_ISSUE = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part\s+of):?\s+(?:[\w.-]+/[\w.-]+)?#\d+\b",
+    re.IGNORECASE)
+
+
+def check_pr(branch: str, description: str, no_issue: bool) -> list[str]:
+    problems = []
+    bot = branch.startswith(BOT_BRANCH_PREFIX)
+    if not bot and not branch.startswith(BRANCH_PREFIXES):
+        problems.append(f"branch {branch}: should start with " + ", ".join(BRANCH_PREFIXES))
+    for line in attribution_in(description):
+        problems.append(f"PR description: AI attribution: {line}")
+    if not (bot or no_issue or LINKS_ISSUE.search(description)):
+        problems.append("PR description: no \"Closes #N\" or \"Part of #N\"; add one, or the "
+                        "no-issue label if the PR has no issue")
+    return problems
+
+
 def main(argv: list[str]) -> int:
     if argv == ["all"]:
         failed = 0
@@ -413,6 +592,9 @@ def main(argv: list[str]) -> int:
             print("git log failed; see above", file=sys.stderr)
             return 2
         what = f"AI attribution in commits {argv[1][:12]}..{argv[2][:12]}"
+    elif argv[:1] == ["pr"] and len(argv) in (2, 3) and argv[2:] in ([], ["--no-issue"]):
+        problems = check_pr(argv[1], sys.stdin.read(), argv[2:] == ["--no-issue"])
+        what = "pull request problems"
     else:
         print(__doc__, file=sys.stderr)
         return 2

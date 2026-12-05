@@ -121,7 +121,7 @@ class BrowserHost {
     // Plays the Apple Music song with this catalog id (LoadTrackReq), from
     // the start, going to the player page first if a film is open. Needs a
     // developer token first. The play state carries over, as for a film.
-    // The page answers with am:track, or am:error; that and am:ended name
+    // The page answers with am:track, or am:error; those and am:ended name
     // `load`, the daemon's number for this request (Playback::song_load()).
     void load_song(std::uint64_t catalog_id, std::uint64_t load);
 

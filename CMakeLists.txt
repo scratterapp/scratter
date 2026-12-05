@@ -17,6 +17,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(AM_ENABLE_ASAN "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(AM_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
+option(AM_ENABLE_RTSAN "Enable RealtimeSanitizer on the AM_NONBLOCKING functions (Clang 20+)" OFF)
 option(AM_ENABLE_COVERAGE "Instrument the build for code coverage" OFF)
 option(AM_BUILD_FUZZERS "Build the libFuzzer targets in tests/ (Clang only)" OFF)
 # CEF only exists on machines that built it (it takes hours), so it's off by
