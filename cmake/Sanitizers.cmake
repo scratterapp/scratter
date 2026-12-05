@@ -6,7 +6,7 @@
 #   AM_ENABLE_TSAN  ThreadSanitizer (linux-tsan preset)
 #   AM_ENABLE_RTSAN RealtimeSanitizer (linux-rtsan preset): aborts on an
 #                   allocation, lock or blocking call inside a function marked
-#                   AM_NONBLOCKING (src/common/realtime.hpp). Clang 20 or newer.
+#                   AM_NONBLOCKING (src/common/nonblocking.hpp). Clang 20 or newer.
 
 set(am_sanitizers_on 0)
 foreach(option AM_ENABLE_ASAN AM_ENABLE_TSAN AM_ENABLE_RTSAN)

@@ -76,7 +76,7 @@
 //
 // Construct it on the heap (std::make_unique): the ring buffer alone is 128 KiB.
 
-#include "common/realtime.hpp"
+#include "common/nonblocking.hpp"
 #include "common/spsc_ring_buffer.hpp"
 #include "common/telemetry_shm.hpp"
 #include "daemon/audio_engine/drift_controller.hpp"

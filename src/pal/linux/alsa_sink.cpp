@@ -24,7 +24,7 @@
 // running once stop() or ~AudioSink() returns.
 
 #include "audio_sink.hpp"
-#include "common/realtime.hpp"
+#include "common/nonblocking.hpp"
 #include "pal/linux/alsa_sink_internal.hpp"
 #include "pal/linux/device_reservation.hpp"
 #include "pal/linux/flag_bits.hpp"

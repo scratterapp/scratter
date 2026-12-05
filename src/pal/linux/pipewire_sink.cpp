@@ -18,7 +18,7 @@
 // can just report what was asked for.
 
 #include "audio_sink.hpp"
-#include "common/realtime.hpp"
+#include "common/nonblocking.hpp"
 #include "pal/linux/alsa_sink_internal.hpp"
 #include "pal/linux/flag_bits.hpp"
 
