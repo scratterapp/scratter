@@ -21,12 +21,15 @@
 //   options.page_origin = "https://player.invalid/";
 //   options.page = [](std::string_view url) -> std::optional<std::string> { ... };
 //   options.allows = [](const UrlRequest& request) { return is_allowed_url(...); };
-//   options.on_page_line = [](std::string_view line) { parse it, wake the reactor };
+//   options.on_page_line = [](WebViewLoad load, std::string_view line) {
+//       parse it, hand both to the reactor, which drops it unless `load` is on show
+//   };
 //   options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) noexcept {
 //       audio.write_planar(channels, frames);
 //   };
-//   options.on_load_end = [](WebViewLoad load, std::string_view url) {
-//       hand both to the reactor, which runs the setup scripts with run_script(load, ...)
+//   options.on_load_end = [](WebViewLoad load, std::string_view url, int http_status) {
+//       hand them to the reactor, which, if load_succeeded(http_status), runs the
+//       setup scripts with run_script(load, ...)
 //   };
 //   ...
 //   auto view = WebView::create(std::move(options));
@@ -57,9 +60,15 @@
 //   - on_audio() runs on the web view's audio thread: one thread, the same
 //     for every block, which may be the web view's own thread.
 //   - page() and allows() may run on any of the web view's threads, at the
-//     same time as each other and as the other callbacks. CEF, for one, asks
-//     about fetches on its IO thread. So what they read has to be safe to
-//     read from another thread.
+//     same time as each other, as themselves and as the other callbacks.
+//     CEF, for one, asks about fetches on its IO thread, and WebView2's
+//     WebResourceRequested can come while a navigation is being checked.
+//     That's why their types are const-callable (the `const` in
+//     std::move_only_function<... const>): calling a non-const one from two
+//     threads at once is a data race, and the const form only takes a
+//     callable whose const call operator can be used, so a `mutable` lambda
+//     won't compile. What they read through a capture still has to be safe
+//     to read from another thread.
 //
 // None of them may block. page(), allows() and allow_popup() answer on the
 // spot; the rest hand what they got to the reactor (Reactor::wake() is safe
@@ -68,7 +77,10 @@
 //
 // Errors are std::error_code, like the other interfaces. OS failures carry
 // their own code (an HRESULT in system_category on Windows). Compare against
-// std::errc to branch:
+// std::errc to branch. create() checks in this order, so every platform gives
+// the same error for the same call: first whether this platform has a web
+// view at all (function_not_supported, whatever the options), then the
+// options (invalid_argument), and only then starts the browser.
 //
 //   std::errc::function_not_supported     no web view on this platform (Linux),
 //                                         or this platform's version isn't
@@ -100,7 +112,8 @@ namespace am::pal {
 // Which load of a page a callback or a script is about. Each time a new page
 // replaces the one on show in the window, the web view gives it the next
 // number (on_load_start), and the same number to everything about that page:
-// its on_load_end, and the run_script() calls meant for it.
+// its on_load_end, the lines it sends (on_page_line), and the run_script()
+// calls meant for it.
 //
 //   - A page gets its number when it has replaced the one before (CEF's
 //     OnLoadStart, WebView2's ContentLoading). A navigation that allows()
@@ -151,6 +164,12 @@ enum class WebViewGone : std::uint8_t {
     Browser,
 };
 
+// Whether on_load_end()'s http_status means the page loaded: a 2xx
+// response. 0 (no response at all) and every error status mean it didn't.
+[[nodiscard]] constexpr bool load_succeeded(int http_status) noexcept {
+    return http_status >= 200 && http_status < 300;
+}
+
 class WebView {
   public:
     struct Options {
@@ -159,9 +178,11 @@ class WebView {
         std::string page_origin;
 
         // The HTML of the page at `url`, an address under page_origin, or
-        // nullopt for one that doesn't exist (the browser gets a 404). Every
-        // page we serve is HTML (text/html). Required.
-        std::move_only_function<std::optional<std::string>(std::string_view url)> page;
+        // nullopt for one that doesn't exist: the load or fetch fails before
+        // any response, so a page load ends with http_status 0 (see
+        // on_load_end()). Every page we serve is HTML (text/html). Const,
+        // like allows(): see Threading above. Required.
+        std::move_only_function<std::optional<std::string>(std::string_view url) const> page;
 
         // Whether the window may go to, or fetch, an address. Asked for every
         // address, our own pages' included, before anything is loaded;
@@ -173,7 +194,7 @@ class WebView {
         // gives Shaka Player's script until OnLoadStart (cef_host.cpp). It
         // only matters for --test-film, so the Windows film page does
         // without; the WebView2 PR says how it gets Shaka Player.
-        std::move_only_function<bool(const UrlRequest& request)> allows;
+        std::move_only_function<bool(const UrlRequest& request) const> allows;
 
         // Where the browser keeps its profile: cookies, local storage (the
         // Apple ID sign-in), its cache. Empty: the platform's default. It is
@@ -199,12 +220,22 @@ class WebView {
         // A line the page sent: each string it posts with
         // window.chrome.webview.postMessage(). (player_page.hpp's say()
         // still uses console.log, which is how CEF reads it; the WebView2
-        // PR makes it post on Windows.) Only the page's own lines, never the
-        // popup's. A line can hold the Music-User-Token (am:sign-in), so the
-        // web view never logs or keeps it, and wipes its own copy once this
-        // returns. There's no callback for the page's console: whatever the
-        // browser host needs from the page, the page posts. Required.
-        std::move_only_function<void(std::string_view line)> on_page_line;
+        // PR makes it post on Windows.) `load` is the page that sent it, and
+        // its on_load_start() always comes first.
+        //
+        // Only lines from the window's own main frame are passed on: never
+        // a frame's in it (an iframe page_policy allows, say), and never the
+        // popup's. The rest are dropped.
+        //
+        // A line can reach the reactor after a new page has replaced the
+        // one that sent it, so the browser host drops any line whose `load`
+        // isn't the one on show. That keeps an am:sign-in, which can hold
+        // the Music-User-Token, from being taken as the new page's. For the
+        // same reason the web view never logs or keeps a line, and wipes its
+        // own copy once this returns. There's no callback for the page's
+        // console: whatever the browser host needs from the page, the page
+        // posts. Required.
+        std::move_only_function<void(WebViewLoad load, std::string_view line)> on_page_line;
 
         // A block of the page's decoded audio: one array of floats (-1 to 1)
         // per channel ("planar"), `frames` long, at sample_rate_hz. The
@@ -225,14 +256,23 @@ class WebView {
         // its loads whether or not this is set.
         std::move_only_function<void(WebViewLoad load, std::string_view url)> on_load_start;
 
-        // The page that started as `load`, at `url`, has finished loading,
-        // so scripts can run in it; also when it finished with an error (a
-        // 404 from page(), say), so check the address. A load that another
-        // replaced first, or whose renderer went away first, gets none. The
-        // browser host runs its setup scripts for it from the reactor, with
-        // run_script(load, ...), on every load, as it does in CEF's
-        // OnLoadEnd. Optional.
-        std::move_only_function<void(WebViewLoad load, std::string_view url)> on_load_end;
+        // The page that started as `load`, at `url`, has finished loading.
+        // `http_status` says whether it worked, like the status CEF's
+        // OnLoadEnd gives: the response's HTTP status (200 for a page
+        // page() served), or 0 when the load failed before any response (a
+        // network error, or page() returning nullopt). It comes for a failed
+        // load too, whose error page has the same address as a good one, so
+        // the address alone can't tell them apart.
+        //
+        // The browser host runs its setup scripts (amConfigure(),
+        // amSetUserToken(), with their tokens) only when
+        // load_succeeded(http_status), from the reactor, with
+        // run_script(load, ...). After a failed load it runs none; it logs
+        // it and may navigate() again. A load that another replaced first,
+        // or whose renderer went away first, gets no on_load_end() at all.
+        // Optional.
+        std::move_only_function<void(WebViewLoad load, std::string_view url, int http_status)>
+            on_load_end;
 
         // A process went away; `why` says how, for the log. Optional.
         std::move_only_function<void(WebViewGone gone, std::string_view why)> on_process_gone;

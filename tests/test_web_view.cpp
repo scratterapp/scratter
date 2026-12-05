@@ -10,6 +10,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -44,11 +45,45 @@ static_assert(
 static_assert(!std::is_invocable_v<decltype(&WebView::run_script), WebView&, std::uint64_t,
                                    std::string_view>);
 
-// on_load_start() and on_load_end() hand over the load with the address.
+// on_load_start() hands over the load with the address, and on_load_end()
+// adds the HTTP status, so a failed load can't pass for a good one.
 static_assert(
     std::is_invocable_v<decltype(WebView::Options::on_load_start)&, WebViewLoad, std::string_view>);
+static_assert(std::is_invocable_v<decltype(WebView::Options::on_load_end)&, WebViewLoad,
+                                  std::string_view, int>);
 static_assert(
-    std::is_invocable_v<decltype(WebView::Options::on_load_end)&, WebViewLoad, std::string_view>);
+    !std::is_invocable_v<decltype(WebView::Options::on_load_end)&, WebViewLoad, std::string_view>);
+
+// A load worked only with a 2xx status; 0 means no response at all.
+static_assert(am::pal::load_succeeded(200));
+static_assert(am::pal::load_succeeded(204));
+static_assert(!am::pal::load_succeeded(0));
+static_assert(!am::pal::load_succeeded(199));
+static_assert(!am::pal::load_succeeded(300));
+static_assert(!am::pal::load_succeeded(404));
+static_assert(!am::pal::load_succeeded(500));
+
+// Every page line names the load that sent it, so the host can drop one
+// from a page that has gone.
+static_assert(
+    std::is_invocable_v<decltype(WebView::Options::on_page_line)&, WebViewLoad, std::string_view>);
+static_assert(!std::is_invocable_v<decltype(WebView::Options::on_page_line)&, std::string_view>);
+
+// page() and allows() may run on several threads at once, so they're
+// const-callable: callable through a const reference, and a callable whose
+// only call operator is non-const (a `mutable` lambda) isn't taken.
+using Page = decltype(WebView::Options::page);
+using Allows = decltype(WebView::Options::allows);
+static_assert(std::is_invocable_r_v<std::optional<std::string>, const Page&, std::string_view>);
+static_assert(std::is_invocable_r_v<bool, const Allows&, const UrlRequest&>);
+struct MutablePage {
+    std::optional<std::string> operator()(std::string_view) { return std::nullopt; }
+};
+struct MutableAllows {
+    bool operator()(const UrlRequest&) { return false; }
+};
+static_assert(!std::is_constructible_v<Page, MutablePage>);
+static_assert(!std::is_constructible_v<Allows, MutableAllows>);
 
 // on_audio() is noexcept, like AudioSink::RenderCallback: it takes only a
 // callable that can't throw.
@@ -76,7 +111,8 @@ TEST_CASE("WebView options start with the sink's usual rate and no callbacks") {
 }
 
 TEST_CASE("WebView create() isn't supported on this build yet") {
-    int calls = 0;
+    // Atomic, since page() and allows() may run on several threads at once.
+    std::atomic<int> calls = 0;
     WebView::Options options;
     options.page_origin = "https://player.invalid/";
     options.page = [&calls](std::string_view) -> std::optional<std::string> {
@@ -89,10 +125,10 @@ TEST_CASE("WebView create() isn't supported on this build yet") {
     };
     options.browser_arguments = {"--disable-renderer-backgrounding"};
     options.popup_title = "test";
-    options.on_page_line = [&calls](std::string_view) { ++calls; };
+    options.on_page_line = [&calls](WebViewLoad, std::string_view) { ++calls; };
     options.on_audio = [&calls](std::span<const float* const>, std::size_t) noexcept { ++calls; };
     options.on_load_start = [&calls](WebViewLoad, std::string_view) { ++calls; };
-    options.on_load_end = [&calls](WebViewLoad, std::string_view) { ++calls; };
+    options.on_load_end = [&calls](WebViewLoad, std::string_view, int) { ++calls; };
     options.on_process_gone = [&calls](WebViewGone, std::string_view) { ++calls; };
     options.allow_popup = [&calls](std::string_view) {
         ++calls;
@@ -103,9 +139,11 @@ TEST_CASE("WebView create() isn't supported on this build yet") {
     auto view = WebView::create(std::move(options));
     REQUIRE(!view);
     CHECK(view.error() == std::errc::function_not_supported);
-    CHECK(calls == 0);
+    CHECK(calls.load() == 0);
 }
 
+// create() checks platform support before the options, so even options that
+// would be invalid_argument give function_not_supported here.
 TEST_CASE("WebView create() isn't supported even with no options") {
     auto view = WebView::create({});
     REQUIRE(!view);
