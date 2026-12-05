@@ -814,7 +814,7 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
         if (!payload) {
             return std::nullopt;
         }
-        auto list = decode_queue_list(*payload);
+        auto list = decode_queue_list(Opcode::QueueListEvent, *payload);
         REQUIRE(list.has_value());
         CHECK(list->revision == last_revision);
         return std::move(*list);

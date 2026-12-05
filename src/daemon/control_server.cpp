@@ -171,7 +171,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
     }
     case Opcode::QueueReplaceReq:
     case Opcode::QueueAppendReq: {
-        const auto list = common::decode_queue_list(payload);
+        const auto list = common::decode_queue_list(header.opcode, payload);
         if (!list) {
             reply(client, header, CommandStatus::BadRequest); // see decode_queue_list()
             return;

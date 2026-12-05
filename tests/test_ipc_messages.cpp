@@ -241,8 +241,12 @@ TEST_CASE("LoadTrackBody refuses an unknown source, or a catalog id on the wrong
 static_assert(is_valid_catalog_id(TrackSource::Catalog, 1));
 static_assert(!is_valid_catalog_id(TrackSource::Catalog, 0));
 static_assert(is_valid_catalog_id(TrackSource::Tone, 0));
+static_assert(is_valid_catalog_id(TrackSource::None, 0));
+static_assert(!is_valid_catalog_id(TrackSource::None, 1));
 static_assert(!is_valid_catalog_id(TrackSource::ClearFilm, 7));
-static_assert(!is_valid_catalog_id(static_cast<TrackSource>(4), 0));
+static_assert(!is_valid_catalog_id(static_cast<TrackSource>(5), 0));
+static_assert(!is_valid(LoadTrackBody{
+    .catalog_id = 0, .source = TrackSource::None, .reserved = {}}));
 
 TEST_CASE("TrackChangedBody round-trips and lands at the spec offsets", "[ipc][messages]") {
     const TrackChangedBody sent{
@@ -276,12 +280,47 @@ TEST_CASE("TrackChangedBody round-trips and lands at the spec offsets", "[ipc][m
     CHECK(bytes[792] == std::byte{'h'}); // artwork_url
 
     std::array<std::byte, sizeof(TrackChangedBody)> payload{};
-    payload[16] = std::byte{4}; // one past Catalog
+    payload[16] = std::byte{5}; // one past None
     CHECK(decode_body<TrackChangedBody>(payload).error() == BodyError::BadValue);
     payload[16] = std::byte{3}; // Catalog, but no catalog id
     CHECK(decode_body<TrackChangedBody>(payload).error() == BodyError::BadValue);
     payload[0] = std::byte{1};
     CHECK(decode_body<TrackChangedBody>(payload).has_value());
+}
+
+TEST_CASE("TrackChangedBody carries TrackSource::None when nothing is loaded", "[ipc][messages]") {
+    const TrackChangedBody none{
+        .catalog_id = 0,
+        .duration_micros = 0,
+        .source = TrackSource::None,
+        .reserved = {},
+        .queue_index = kNoQueueIndex,
+        .title = {},
+        .artist = {},
+        .album = {},
+        .artwork_url = {},
+    };
+    const auto received = round_trip(Opcode::TrackChangedEvent, none);
+    REQUIRE(received.has_value());
+    CHECK(same_bytes(*received, none));
+    CHECK(received->source == TrackSource::None);
+    CHECK(received->queue_index == kNoQueueIndex);
+
+    const auto good = std::bit_cast<std::array<std::byte, sizeof(TrackChangedBody)>>(none);
+    CHECK(good[16] == std::byte{4}); // None
+
+    // None has no catalog id, no duration and no queue index.
+    auto bad = good;
+    bad[0] = std::byte{1}; // catalog_id
+    CHECK(decode_body<TrackChangedBody>(bad).error() == BodyError::BadValue);
+
+    bad = good;
+    bad[8] = std::byte{1}; // duration_micros
+    CHECK(decode_body<TrackChangedBody>(bad).error() == BodyError::BadValue);
+
+    bad = good;
+    bad[20] = bad[21] = bad[22] = bad[23] = std::byte{0}; // queue_index 0 instead of kNoQueueIndex
+    CHECK(decode_body<TrackChangedBody>(bad).error() == BodyError::BadValue);
 }
 
 TEST_CASE("track titles are zero-padded, and cut whole characters at 256 bytes",
@@ -404,6 +443,7 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     check_sizes(std::type_identity<PlaybackStateBody>{});
     check_sizes(std::type_identity<LoadTrackBody>{});
     check_sizes(std::type_identity<TrackChangedBody>{});
+    check_sizes(std::type_identity<QueueStatusBody>{});
     check_sizes(std::type_identity<AuthEscalationBody>{});
     check_sizes(std::type_identity<AuthStatusBody>{});
 }
@@ -455,7 +495,7 @@ TEST_CASE("a queue list round-trips for all three queue list opcodes", "[ipc][me
          {Opcode::QueueReplaceReq, Opcode::QueueAppendReq, Opcode::QueueListEvent}) {
         const auto payload = queue_payload(opcode, 2, items, 77);
         CHECK(payload.size() == 16 + 3 * 16);
-        const auto list = decode_queue_list(payload);
+        const auto list = decode_queue_list(opcode, payload);
         REQUIRE(list.has_value());
         CHECK(list->current_index == 2);
         CHECK(list->revision == 77);
@@ -464,6 +504,16 @@ TEST_CASE("a queue list round-trips for all three queue list opcodes", "[ipc][me
             CHECK(same_bytes(list->items[i], items[i]));
         }
     }
+}
+
+TEST_CASE("an empty QueueListEvent round-trips with kNoQueueIndex", "[ipc][messages][queue]") {
+    const auto payload = queue_payload(Opcode::QueueListEvent, kNoQueueIndex, {}, 0);
+    CHECK(payload.size() == sizeof(QueueListHead));
+    const auto list = decode_queue_list(Opcode::QueueListEvent, payload);
+    REQUIRE(list.has_value());
+    CHECK(list->items.empty());
+    CHECK(list->current_index == kNoQueueIndex);
+    CHECK(list->revision == 0);
 }
 
 TEST_CASE("a queue list lands at the spec offsets", "[ipc][messages][queue]") {
@@ -487,7 +537,8 @@ TEST_CASE("a queue list holds up to kMaxQueueItems, in one frame", "[ipc][messag
     REQUIRE(full.has_value());
     CHECK(full->size() == kMaxFrameBytes);
     CHECK(validate_frame(*full).has_value());
-    const auto list = decode_queue_list(std::span(*full).subspan(kFrameHeaderBytes));
+    const auto list =
+        decode_queue_list(Opcode::QueueListEvent, std::span(*full).subspan(kFrameHeaderBytes));
     REQUIRE(list.has_value());
     CHECK(list->items.size() == kMaxQueueItems);
 
@@ -508,17 +559,14 @@ TEST_CASE("QueueStatusBody says how long the queue is and its revision", "[ipc][
     CHECK(bytes[4] == std::byte{0x04}); // revision
     CHECK(bytes[7] == std::byte{0x01});
 
-    // One byte short or long (the test of every body above sends zeros, which
-    // isn't a queue).
-    const auto good = std::bit_cast<std::array<std::byte, 16>>(sent);
-    CHECK(decode_body<QueueStatusBody>(std::span(good).first(15)).error() == BodyError::WrongSize);
-    std::array<std::byte, 17> longer{};
-    std::ranges::copy(good, longer.begin());
-    CHECK(decode_body<QueueStatusBody>(longer).error() == BodyError::WrongSize);
+    // An empty queue (nothing loaded yet) is valid; past the limit isn't.
+    const QueueStatusBody empty{.count = 0, .revision = 0, .reserved = {}};
+    const auto empty_received = round_trip(Opcode::QueueChangedEvent, empty);
+    REQUIRE(empty_received.has_value());
+    CHECK(empty_received->count == 0);
+    CHECK(empty_received->revision == 0);
 
-    // An empty queue or one past the limit isn't a queue.
     std::array<std::byte, sizeof(QueueStatusBody)> payload{};
-    CHECK(decode_body<QueueStatusBody>(payload).error() == BodyError::BadValue);
     payload[0] = std::byte{0x00};
     payload[1] = std::byte{0x10}; // 4096
     CHECK(decode_body<QueueStatusBody>(payload).error() == BodyError::BadValue);
@@ -529,59 +577,78 @@ TEST_CASE("encode_queue_message refuses a list the receiver would", "[ipc][messa
     const std::array items{song(5), song(6)};
     CHECK(encode_queue_message(header, 0, std::span<const QueueItem>{}).error() ==
           BodyError::BadValue);
+    CHECK(encode_queue_message(header, kNoQueueIndex, std::span<const QueueItem>{}).error() ==
+          BodyError::BadValue);
+    CHECK(encode_queue_message(header_for(Opcode::QueueAppendReq), kNoQueueIndex,
+                               std::span<const QueueItem>{})
+              .error() == BodyError::BadValue);
+    CHECK(encode_queue_message(header_for(Opcode::QueueListEvent), 0, std::span<const QueueItem>{})
+              .error() == BodyError::BadValue);
     CHECK(encode_queue_message(header, 2, items).error() == BodyError::BadValue);
     const std::array no_id{song(0)}; // Catalog needs a catalog id
     CHECK(encode_queue_message(header, 0, no_id).error() == BodyError::BadValue);
+    const std::array none_item{
+        QueueItem{.catalog_id = 0, .source = TrackSource::None, .reserved = {}}};
+    CHECK(encode_queue_message(header, 0, none_item).error() == BodyError::BadValue);
 }
 
 TEST_CASE("decode_queue_list refuses a broken list", "[ipc][messages][queue]") {
     const std::array items{song(5), song(6)};
     const auto good = queue_payload(Opcode::QueueReplaceReq, 1, items);
-    REQUIRE(decode_queue_list(good).has_value());
+    REQUIRE(decode_queue_list(Opcode::QueueReplaceReq, good).has_value());
 
     SECTION("too short for the head") {
-        CHECK(decode_queue_list({}).error() == BodyError::WrongSize);
-        CHECK(decode_queue_list(std::span(good).first(15)).error() == BodyError::WrongSize);
+        CHECK(decode_queue_list(Opcode::QueueReplaceReq, {}).error() == BodyError::WrongSize);
+        CHECK(decode_queue_list(Opcode::QueueReplaceReq, std::span(good).first(15)).error() ==
+              BodyError::WrongSize);
     }
     SECTION("an item short or long") {
-        CHECK(decode_queue_list(std::span(good).first(good.size() - 1)).error() ==
-              BodyError::WrongSize);
+        CHECK(decode_queue_list(Opcode::QueueReplaceReq, std::span(good).first(good.size() - 1))
+                  .error() == BodyError::WrongSize);
         auto longer = good;
         longer.push_back(std::byte{0});
-        CHECK(decode_queue_list(longer).error() == BodyError::WrongSize);
+        CHECK(decode_queue_list(Opcode::QueueReplaceReq, longer).error() == BodyError::WrongSize);
     }
     SECTION("a count that doesn't match the items") {
         auto wrong = good;
         wrong[0] = std::byte{3};
-        CHECK(decode_queue_list(wrong).error() == BodyError::WrongSize);
+        CHECK(decode_queue_list(Opcode::QueueReplaceReq, wrong).error() == BodyError::WrongSize);
     }
     SECTION("a count past kMaxQueueItems") {
         auto huge = good;
         huge[0] = huge[1] = huge[2] = huge[3] = std::byte{0xFF};
-        CHECK(decode_queue_list(huge).error() == BodyError::WrongSize);
+        CHECK(decode_queue_list(Opcode::QueueReplaceReq, huge).error() == BodyError::WrongSize);
         huge[0] = std::byte{0x00};
         huge[1] = std::byte{0x10}; // 4096, one past the limit
         huge[2] = huge[3] = std::byte{0};
-        CHECK(decode_queue_list(huge).error() == BodyError::WrongSize);
+        CHECK(decode_queue_list(Opcode::QueueReplaceReq, huge).error() == BodyError::WrongSize);
     }
     SECTION("an empty list") {
         auto empty = std::vector<std::byte>(good.begin(), good.begin() + 16);
         empty[0] = std::byte{0};
-        empty[4] = std::byte{0};
-        CHECK(decode_queue_list(empty).error() == BodyError::BadValue);
+        empty[4] = empty[5] = empty[6] = empty[7] = std::byte{0};
+        CHECK(decode_queue_list(Opcode::QueueReplaceReq, empty).error() == BodyError::BadValue);
+        CHECK(decode_queue_list(Opcode::QueueAppendReq, empty).error() == BodyError::BadValue);
+        CHECK(decode_queue_list(Opcode::QueueListEvent, empty).error() == BodyError::BadValue);
+        empty[4] = empty[5] = empty[6] = empty[7] = std::byte{0xFF}; // kNoQueueIndex
+        CHECK(decode_queue_list(Opcode::QueueReplaceReq, empty).error() == BodyError::BadValue);
+        CHECK(decode_queue_list(Opcode::QueueAppendReq, empty).error() == BodyError::BadValue);
+        CHECK(decode_queue_list(Opcode::QueueListEvent, empty).has_value());
     }
     SECTION("the current index past the end") {
         auto past = good;
         past[4] = std::byte{2};
-        CHECK(decode_queue_list(past).error() == BodyError::BadValue);
+        CHECK(decode_queue_list(Opcode::QueueReplaceReq, past).error() == BodyError::BadValue);
     }
     SECTION("an item that isn't a valid LoadTrackBody") {
         auto bad = good;
-        bad[16 + 16 + 8] = std::byte{4}; // the second item's source, one past Catalog
-        CHECK(decode_queue_list(bad).error() == BodyError::BadValue);
+        bad[16 + 16 + 8] = std::byte{4}; // TrackSource::None, never valid in a queue
+        CHECK(decode_queue_list(Opcode::QueueReplaceReq, bad).error() == BodyError::BadValue);
+        bad[16 + 16 + 8] = std::byte{5}; // unknown source, one past None
+        CHECK(decode_queue_list(Opcode::QueueReplaceReq, bad).error() == BodyError::BadValue);
         bad = good;
         bad[16] = bad[17] = bad[18] = bad[19] = bad[20] = bad[21] = bad[22] = bad[23] =
             std::byte{0}; // the first song, with no catalog id
-        CHECK(decode_queue_list(bad).error() == BodyError::BadValue);
+        CHECK(decode_queue_list(Opcode::QueueReplaceReq, bad).error() == BodyError::BadValue);
     }
 }

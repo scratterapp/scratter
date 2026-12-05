@@ -465,7 +465,7 @@ void print_queue(const QueueList& queue, bool json) {
 }
 
 std::optional<QueueList> read_queue(const Frame& frame) {
-    auto queue = decode_queue_list(frame.payload);
+    auto queue = decode_queue_list(frame.header.opcode, frame.payload);
     if (!queue) {
         std::fprintf(stderr, "the daemon sent a queue amctl can't read\n");
         return std::nullopt;

@@ -150,15 +150,18 @@ struct PlaybackStateBody {
     std::array<std::uint8_t, 6> reserved; // sent as zero; makes the size 16 with no padding
 };
 
-// Where the audio comes from: the daemon's own test sources, or a song from
-// the Apple Music catalog, played through MusicKit JS in CEF (#4). Only
-// Catalog uses the catalog id. A daemon built without CEF can only play the
-// tone and refuses the others with CommandNak / NotSupported.
+// Where the audio comes from: the daemon's own test sources, a song from the
+// Apple Music catalog played through MusicKit JS in CEF (#4), or None when
+// nothing is loaded yet (#181). Only Catalog uses the catalog id, and None
+// only appears in TrackChangedEvent (never in LoadTrackReq or a queue). A
+// daemon built without CEF can only play the tone and refuses the films and
+// songs with CommandNak / NotSupported.
 enum class TrackSource : std::uint8_t {
     Tone = 0,         // the daemon's 440 Hz test tone
     ClearFilm = 1,    // Google's unencrypted test film, through CEF
     WidevineFilm = 2, // Google's Widevine test film, through CEF
     Catalog = 3,      // an Apple Music song, by catalog id, through CEF
+    None = 4,         // nothing loaded yet (TrackChangedEvent only)
 };
 
 // LoadTrackReq. Stops whatever plays and switches to `source`. The play state
@@ -220,21 +223,23 @@ inline constexpr std::uint32_t kNoQueueIndex = 0xFFFF'FFFF;
 // The start of a queue list: QueueReplaceReq, QueueAppendReq and
 // QueueListEvent. `count` QueueItems follow it, with nothing in between.
 //
-//   QueueReplaceReq   the new queue; the daemon switches to item
-//                     `current_index`, and the play state carries over as for
-//                     a LoadTrackReq
-//   QueueAppendReq    items to add at the end; `current_index` is sent as 0
-//                     and ignored, and what plays doesn't change. If the
-//                     queue would pass kMaxQueueItems, nothing is added and
-//                     the answer is CommandNak / Failed.
-//   QueueListEvent    the whole queue, the item playing now (or the one a
-//                     switch is on its way to), and its revision; sent only
-//                     to the client that asked with QueueGetReq
+//   QueueReplaceReq   the new queue (1 to kMaxQueueItems); the daemon switches
+//                     to item `current_index`, and the play state carries over
+//                     as for a LoadTrackReq
+//   QueueAppendReq    items to add at the end (1 to kMaxQueueItems);
+//                     `current_index` is sent as 0 and ignored, and what plays
+//                     doesn't change. If the queue would pass kMaxQueueItems,
+//                     nothing is added and the answer is CommandNak / Failed.
+//   QueueListEvent    the whole queue (0 to kMaxQueueItems), the item playing
+//                     now (or the one a switch is on its way to), and its
+//                     revision; sent only to the client that asked with
+//                     QueueGetReq. When nothing is loaded yet, `count` is 0 and
+//                     `current_index` is kNoQueueIndex.
 //
 // A request's `revision` is sent as 0 and ignored.
 struct QueueListHead {
-    std::uint32_t count;                  // 1 to kMaxQueueItems
-    std::uint32_t current_index;          // below count
+    std::uint32_t count;                  // 1 to kMaxQueueItems (0 allowed in QueueListEvent)
+    std::uint32_t current_index;          // below count, or kNoQueueIndex when count is 0
     std::uint32_t revision;               // QueueListEvent: as in QueueStatusBody
     std::array<std::uint8_t, 4> reserved; // sent as zero; makes the size 16 with no padding
 };
@@ -257,7 +262,7 @@ inline constexpr std::size_t kMaxQueueItems =
 // two unread lists can fill a Windows pipe the same way. If the revision in
 // that list is already behind, it asks once more.
 struct QueueStatusBody {
-    std::uint32_t count;                  // 1 to kMaxQueueItems
+    std::uint32_t count;                  // 0 to kMaxQueueItems (0 when nothing is loaded yet)
     std::uint32_t revision;               // wraps around after 2^32 changes
     std::array<std::uint8_t, 8> reserved; // sent as zero; makes the size 16 with no padding
 };
@@ -428,25 +433,36 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
     case TrackSource::ClearFilm:
     case TrackSource::WidevineFilm:
     case TrackSource::Catalog:
+    case TrackSource::None:
         return true;
     }
     return false;
 }
 
 // A catalog song needs its catalog id, and Apple's ids start at 1. The test
-// sources have none, so a nonzero one there means the sender meant something
-// this build doesn't know.
+// sources and None have none, so a nonzero one there means the sender meant
+// something this build doesn't know.
 [[nodiscard]] constexpr bool is_valid_catalog_id(TrackSource source,
                                                  std::uint64_t catalog_id) noexcept {
     return is_known(source) && (source == TrackSource::Catalog) == (catalog_id != 0);
 }
 
+// LoadTrackReq and QueueItem only carry something that can be played: None is
+// refused.
 [[nodiscard]] constexpr bool is_valid(const LoadTrackBody& body) noexcept {
-    return is_valid_catalog_id(body.source, body.catalog_id);
+    return body.source != TrackSource::None && is_valid_catalog_id(body.source, body.catalog_id);
 }
 
+// TrackChangedEvent may carry None when nothing is loaded yet: then it has no
+// catalog id, no length and no queue index.
 [[nodiscard]] constexpr bool is_valid(const TrackChangedBody& body) noexcept {
-    return is_valid_catalog_id(body.source, body.catalog_id);
+    if (!is_valid_catalog_id(body.source, body.catalog_id)) {
+        return false;
+    }
+    if (body.source == TrackSource::None) {
+        return body.duration_micros == 0 && body.queue_index == kNoQueueIndex;
+    }
+    return true;
 }
 
 [[nodiscard]] constexpr bool is_valid(const AuthEscalationBody& body) noexcept {
@@ -536,30 +552,43 @@ struct QueueList {
 };
 
 [[nodiscard]] constexpr bool is_valid(const QueueStatusBody& body) noexcept {
-    return body.count >= 1 && body.count <= kMaxQueueItems;
+    return body.count <= kMaxQueueItems;
 }
 
+static_assert(is_valid(QueueStatusBody{.count = 0, .revision = 0, .reserved = {}}));
 static_assert(is_valid(QueueStatusBody{.count = 1, .revision = 0, .reserved = {}}));
 static_assert(is_valid(QueueStatusBody{.count = 4095, .revision = 0xFFFF'FFFF, .reserved = {}}));
-static_assert(!is_valid(QueueStatusBody{.count = 0, .revision = 1, .reserved = {}}));
 static_assert(!is_valid(QueueStatusBody{.count = 4096, .revision = 1, .reserved = {}}));
 
-// Whether `count` items with `current_index` make a queue list: at least one
-// item, no more than kMaxQueueItems, and the index on one of them.
-[[nodiscard]] constexpr bool is_valid_queue_list(std::size_t count,
-                                                 std::size_t current_index) noexcept {
-    return count >= 1 && count <= kMaxQueueItems && current_index < count;
+// Whether `count` items with `current_index` make a queue list: 1 to
+// kMaxQueueItems with the index on one of them, or (for QueueListEvent only,
+// when nothing is loaded yet) empty with `current_index == kNoQueueIndex`.
+[[nodiscard]] constexpr bool is_valid_queue_list(std::size_t count, std::size_t current_index,
+                                                 bool allow_empty = false) noexcept {
+    if (count == 0) {
+        return allow_empty && current_index == kNoQueueIndex;
+    }
+    return count <= kMaxQueueItems && current_index < count;
 }
+
+static_assert(!is_valid_queue_list(0, 0));
+static_assert(!is_valid_queue_list(0, kNoQueueIndex));
+static_assert(!is_valid_queue_list(0, 0, true));
+static_assert(is_valid_queue_list(0, kNoQueueIndex, true));
+static_assert(is_valid_queue_list(1, 0));
+static_assert(!is_valid_queue_list(1, kNoQueueIndex, true));
 
 // A whole queue frame (header, QueueListHead, then the items), ready for
 // IpcChannel::send(). Sets header.payload_bytes. `revision` is for a
 // QueueListEvent; requests leave it 0. Refuses (BadValue) a list
-// decode_queue_list() would refuse: empty, too long, the index past the end,
-// or an item that isn't a valid LoadTrackBody.
+// decode_queue_list() would refuse for that opcode: empty on a request (or on
+// QueueListEvent without kNoQueueIndex), too long, the index past the end, or
+// an item that isn't a valid LoadTrackBody.
 [[nodiscard]] inline std::expected<std::vector<std::byte>, BodyError>
 encode_queue_message(FrameHeader header, std::size_t current_index,
                      std::span<const QueueItem> items, std::uint32_t revision = 0) {
-    if (!is_valid_queue_list(items.size(), current_index) ||
+    const bool allow_empty = header.opcode == Opcode::QueueListEvent;
+    if (!is_valid_queue_list(items.size(), current_index, allow_empty) ||
         !std::ranges::all_of(items, [](const QueueItem& item) { return is_valid(item); })) {
         return std::unexpected(BodyError::BadValue);
     }
@@ -581,12 +610,13 @@ encode_queue_message(FrameHeader header, std::size_t current_index,
     return frame;
 }
 
-// Reads a queue list out of a received payload. WrongSize unless the payload
-// is exactly a head and `count` items; BadValue for a list
-// is_valid_queue_list() refuses, or any item decode_body<LoadTrackBody>()
+// Reads a queue list out of a received payload for `opcode`. WrongSize unless
+// the payload is exactly a head and `count` items; BadValue for a list
+// is_valid_queue_list() refuses (only QueueListEvent allows an empty list, with
+// current_index == kNoQueueIndex), or any item decode_body<LoadTrackBody>()
 // would refuse.
 [[nodiscard]] inline std::expected<QueueList, BodyError>
-decode_queue_list(std::span<const std::byte> payload) {
+decode_queue_list(Opcode opcode, std::span<const std::byte> payload) {
     if (payload.size() < sizeof(QueueListHead)) {
         return std::unexpected(BodyError::WrongSize);
     }
@@ -598,7 +628,8 @@ decode_queue_list(std::span<const std::byte> payload) {
     if (head.count > kMaxQueueItems || items.size() != head.count * sizeof(QueueItem)) {
         return std::unexpected(BodyError::WrongSize);
     }
-    if (!is_valid_queue_list(head.count, head.current_index)) {
+    const bool allow_empty = opcode == Opcode::QueueListEvent;
+    if (!is_valid_queue_list(head.count, head.current_index, allow_empty)) {
         return std::unexpected(BodyError::BadValue);
     }
     QueueList list{.current_index = head.current_index, .revision = head.revision, .items = {}};

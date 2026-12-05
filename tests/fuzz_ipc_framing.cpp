@@ -53,22 +53,25 @@ template <WireBody Body> void check_body(std::span<const std::byte> payload) {
 
 // A queue list that decodes must encode back to the same bytes (reserved
 // bytes aside, which the decoder doesn't read), and hold what the limits say.
-void check_queue_list(std::span<const std::byte> payload) {
-    const auto list = decode_queue_list(payload);
+void check_queue_list(Opcode opcode, std::span<const std::byte> payload) {
+    const auto list = decode_queue_list(opcode, payload);
     if (!list) {
         return;
     }
-    if (list->items.empty() || list->items.size() > kMaxQueueItems ||
-        list->current_index >= list->items.size()) {
+    if (list->items.empty()) {
+        if (opcode != Opcode::QueueListEvent || list->current_index != kNoQueueIndex) {
+            std::abort();
+        }
+    } else if (list->items.size() > kMaxQueueItems || list->current_index >= list->items.size()) {
         std::abort();
     }
-    // Only the payload is compared, so the header just needs to be a valid one.
+    // Only the payload is compared, so the header just needs the same opcode.
     const FrameHeader header{.magic = 0,
                              .payload_bytes = 0,
                              .seq_id = 0,
                              .timestamp_ns = 0,
                              .version = 0,
-                             .opcode = Opcode::QueueListEvent,
+                             .opcode = opcode,
                              .flags = 0,
                              .header_crc32c = 0};
     const auto again =
@@ -126,7 +129,7 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
     case Opcode::QueueReplaceReq:
     case Opcode::QueueAppendReq:
     case Opcode::QueueListEvent:
-        check_queue_list(payload);
+        check_queue_list(opcode, payload);
         break;
     case Opcode::QueueChangedEvent:
         check_body<QueueStatusBody>(payload);

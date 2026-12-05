@@ -158,6 +158,7 @@ TEST_CASE("load song takes an Apple Music catalog id", "[amctl]") {
 }
 
 static_assert(am::amctl::source_name(am::common::TrackSource::Catalog) == "song");
+static_assert(am::amctl::source_name(am::common::TrackSource::None) == "none");
 
 TEST_CASE("the help says the films and songs need CEF", "[amctl]") {
     CHECK(am::amctl::kUsage.find("(the films and songs need a daemon built with CEF)") !=

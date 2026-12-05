@@ -43,6 +43,12 @@ TEST_CASE("the tone is by the app and has no artwork", "[track-metadata]") {
     CHECK(info.artist == am::common::kAppName);
     CHECK(info.album.empty());
     CHECK(info.artwork_url.empty());
+
+    const auto none = source_info(TrackSource::None);
+    CHECK(none.title.empty());
+    CHECK(none.artist.empty());
+    CHECK(none.album.empty());
+    CHECK(none.artwork_url.empty());
 }
 
 TEST_CASE("the desktop and the TrackChangedEvent hear the same thing", "[track-metadata]") {
