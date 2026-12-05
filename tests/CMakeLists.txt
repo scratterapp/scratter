@@ -91,6 +91,12 @@ if(WIN32)
 endif()
 
 
+# ThreadSanitizer's runtime defines operator new itself, so the allocation
+# counter can't replace it there.
+if(AM_ENABLE_TSAN)
+    list(REMOVE_ITEM AM_TESTS test_hot_path_allocations)
+endif()
+
 foreach(test ${AM_TESTS})
     add_executable(${test} ${test}.cpp)
     target_link_libraries(${test} PRIVATE am_pal am_common Catch2::Catch2WithMain)
@@ -159,8 +165,10 @@ target_link_libraries(test_page_log PRIVATE am_page_events)
 
 # Zero allocations on the hot paths: allocation_counter.cpp replaces operator
 # new and delete for this one program, and counts.
-target_sources(test_hot_path_allocations PRIVATE allocation_counter.cpp)
-target_link_libraries(test_hot_path_allocations PRIVATE am_page_events)
+if(TARGET test_hot_path_allocations)
+    target_sources(test_hot_path_allocations PRIVATE allocation_counter.cpp)
+    target_link_libraries(test_hot_path_allocations PRIVATE am_page_events)
+endif()
 
 # Reading the developer token on its own thread (token_reader.hpp), and what
 # the daemon says about a song (song_info.hpp, in test_track_metadata).

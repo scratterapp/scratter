@@ -13,7 +13,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
 #include <memory>
+#include <new>
 #include <span>
 #include <string>
 
@@ -37,8 +39,11 @@ FrameHeader header_for(Opcode opcode) {
 } // namespace
 
 TEST_CASE("the counter sees an allocation, and only inside the call", "[allocations]") {
-    std::unique_ptr<int> kept;
-    CHECK(allocations_during([&] { kept = std::make_unique<int>(1); }) == 1);
+    // A direct call: the optimizer may drop a new-expression whose memory it
+    // can see is unused, but not a call to operator new.
+    void* block = nullptr;
+    CHECK(allocations_during([&] { block = ::operator new(16); }) == 1);
+    ::operator delete(block);
     const std::string outside(100, 'x'); // allocates, but outside any call
     CHECK(allocations_during([] {}) == 0);
     std::string copy;
@@ -76,6 +81,12 @@ TEST_CASE("publishing and reading telemetry allocates nothing", "[allocations]")
 TEST_CASE("the page events of a playing song parse without allocating", "[allocations]") {
     // am:track carries the song's text and allocates for it; it comes once a
     // song. These come while one plays.
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+    // MSVC's checked containers allocate a proxy for every std::string, even an
+    // empty one, and a PageEvent holds six. The release build has none.
+    std::puts("AM_TEST_SKIPPED: checked iterators allocate for empty strings");
+    return;
+#endif
     for (const char* line : {"am:state playing", "am:state paused", "am:ended 3", "am:ready"}) {
         bool parsed = false;
         const auto count = allocations_during([&] { parsed = parse_page_event(line).has_value(); });
