@@ -64,6 +64,7 @@ set(AM_TESTS
     test_playback
     test_user_token
     test_imgui_flags
+    test_hot_path_allocations
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
@@ -155,6 +156,11 @@ endif()
 # browser may load (a header).
 target_link_libraries(test_page_events PRIVATE am_page_events)
 target_link_libraries(test_page_log PRIVATE am_page_events)
+
+# Zero allocations on the hot paths: allocation_counter.cpp replaces operator
+# new and delete for this one program, and counts.
+target_sources(test_hot_path_allocations PRIVATE allocation_counter.cpp)
+target_link_libraries(test_hot_path_allocations PRIVATE am_page_events)
 
 # Reading the developer token on its own thread (token_reader.hpp), and what
 # the daemon says about a song (song_info.hpp, in test_track_metadata).
