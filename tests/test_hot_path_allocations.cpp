@@ -85,8 +85,7 @@ TEST_CASE("the page events of a playing song parse without allocating", "[alloca
     // MSVC's checked containers allocate a proxy for every std::string, even an
     // empty one, and a PageEvent holds six. The release build has none.
     std::puts("AM_TEST_SKIPPED: checked iterators allocate for empty strings");
-    return;
-#endif
+#else
     for (const char* line : {"am:state playing", "am:state paused", "am:ended 3", "am:ready"}) {
         bool parsed = false;
         const auto count = allocations_during([&] { parsed = parse_page_event(line).has_value(); });
@@ -94,6 +93,7 @@ TEST_CASE("the page events of a playing song parse without allocating", "[alloca
         CHECK(parsed);
         CHECK(count == 0);
     }
+#endif
 }
 
 TEST_CASE("writing and reading the audio ring buffer allocates nothing", "[allocations]") {
