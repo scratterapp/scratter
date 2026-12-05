@@ -486,6 +486,7 @@ test('amPause and amStop on a loaded song pause and stop MusicKit, not before', 
     assert.equal(music.paused, 0); // only remembered, for when the song has loaded
     assert.equal(music.stopped, 0);
     await load(music);
+    assert.equal(music.played, 0); // loaded while stopped: it stays silent
     assert.deepEqual(p.events(), ['am:ready', 'am:state stopped']);
     p.page.amPause();
     p.page.amStop();
@@ -603,6 +604,9 @@ test('an unauthorize() that fails is only logged, and the load goes on', async (
     assert.deepEqual(p.logs(), ['user token: Sign-out failed.']);
     assert.deepEqual(music.calls, ['unauthorize', 'setQueue']);
     assert.deepEqual(p.events(), ['am:ready']);
+    // MusicKit is still signed in, so the song plays in full though the keyring
+    // says signed out. This pins today's behaviour; #242 is the fix.
+    assert.deepEqual(p.tracks().map((t) => t.preview), [false]);
 });
 
 // --- amSignIn and amCancelSignIn ------------------------------------------
