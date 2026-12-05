@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for check_coverage.py's parsing. ctest runs them as check_coverage_tests."""
+"""Tests for check_coverage.py. ctest runs them as check_coverage_tests."""
 
 import importlib.util
 import unittest
@@ -81,6 +81,28 @@ class ChangedLines(unittest.TestCase):
                 "+++ b/src/notes.md\n@@ -0,0 +1 @@\n+text\n"
                 "+++ b/src/b.hpp\n@@ -0,0 +1,3 @@\n+a\n+b\n+c\n")
         self.assertEqual(self.changed(diff), {"src/b.hpp": {1, 2, 3}})
+
+
+class ReasonNotCounted(unittest.TestCase):
+    def test_counts_a_file_this_build_runs(self):
+        self.assertIsNone(check_coverage.reason_not_counted("src/common/ring.hpp", built=True))
+
+    def test_leaves_out_a_folder_this_build_doesnt_compile(self):
+        self.assertIn("Windows-only", check_coverage.reason_not_counted("src/pal/win32/a.cpp", built=False))
+
+    def test_a_file_missing_from_both_lists_has_no_reason(self):
+        self.assertIsNone(check_coverage.reason_not_counted("src/pal/linux/new.cpp", built=False))
+
+    def test_leaves_out_an_unreachable_stub_even_when_built(self):
+        for path, why in check_coverage.UNREACHABLE_STUBS.items():
+            self.assertTrue(why)
+            self.assertEqual(check_coverage.reason_not_counted(path, built=True), why)
+
+    def test_an_unreachable_stub_is_a_whole_file_not_a_folder(self):
+        for path in check_coverage.UNREACHABLE_STUBS:
+            self.assertTrue(path.endswith((".cpp", ".cc")), path)
+            self.assertTrue((check_coverage.REPO / path).is_file(), path)
+        self.assertIsNone(check_coverage.reason_not_counted("src/pal/linux/web_view_none.hpp", built=True))
 
 
 if __name__ == "__main__":
