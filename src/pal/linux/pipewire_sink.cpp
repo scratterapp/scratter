@@ -129,7 +129,7 @@ struct PipeWireBackend final : linux_audio::Backend {
 
     // Runs on PipeWire's real-time data thread. No allocation, locks or
     // syscalls from here on, in this function or in render().
-    static void on_process(void* data) AM_NONBLOCKING {
+    static void on_process(void* data) noexcept AM_NONBLOCKING {
         auto* self = static_cast<PipeWireBackend*>(data);
 
         pw_buffer* buffer = pw_stream_dequeue_buffer(self->stream);
