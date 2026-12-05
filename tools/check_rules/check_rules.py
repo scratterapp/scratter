@@ -4,6 +4,7 @@
     tools/check_rules/check_rules.py all
     tools/check_rules/check_rules.py os-conditionals | includes | nolint | tests | tracked | doc-paths | app-name
     tools/check_rules/check_rules.py commits BASE HEAD
+    tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
 
 all runs every check except commits; ctest runs it too (the check_rules test),
 so a local test run catches what CI's rules job would.
@@ -46,6 +47,14 @@ commits in HEAD that BASE doesn't have): no co-author trailer naming an AI,
 no line saying an AI tool generated it, no link to a Claude session. CI
 passes the pull request's base and head, or on a push the commit before and
 after it.
+
+pr: a pull request's branch and description, the description on stdin. The
+branch starts feature/, fix/, docs/, test/ or refactor/ (Dependabot's
+dependabot/ too); the description has no AI attribution line (the commit
+patterns) and links an issue: "Closes #N" (or another of GitHub's closing
+words) for an issue it finishes, "Part of #N" for one it doesn't, unless
+--no-issue says the PR has the no-issue label. Dependabot's
+PRs close no issue. CI runs it again when the description or labels change.
 
 Exits 0 when clean and 1 with one line per problem otherwise. Needs Python 3
 and git, nothing else. Run the tests with
@@ -393,6 +402,27 @@ def check_commits(base: str, head: str, repo: Path = REPO) -> list[str]:
     return problems
 
 
+BRANCH_PREFIXES = ("feature/", "fix/", "docs/", "test/", "refactor/")
+BOT_BRANCH_PREFIX = "dependabot/"
+# GitHub's closing words, or "Part of" for an issue the PR doesn't finish.
+LINKS_ISSUE = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part\s+of):?\s+(?:[\w.-]+/[\w.-]+)?#\d+\b",
+    re.IGNORECASE)
+
+
+def check_pr(branch: str, description: str, no_issue: bool) -> list[str]:
+    problems = []
+    bot = branch.startswith(BOT_BRANCH_PREFIX)
+    if not bot and not branch.startswith(BRANCH_PREFIXES):
+        problems.append(f"branch {branch}: should start with " + ", ".join(BRANCH_PREFIXES))
+    for line in attribution_in(description):
+        problems.append(f"PR description: AI attribution: {line}")
+    if not (bot or no_issue or LINKS_ISSUE.search(description)):
+        problems.append("PR description: no \"Closes #N\" or \"Part of #N\"; add one, or the "
+                        "no-issue label if the PR has no issue")
+    return problems
+
+
 def main(argv: list[str]) -> int:
     if argv == ["all"]:
         failed = 0
@@ -413,6 +443,9 @@ def main(argv: list[str]) -> int:
             print("git log failed; see above", file=sys.stderr)
             return 2
         what = f"AI attribution in commits {argv[1][:12]}..{argv[2][:12]}"
+    elif argv[:1] == ["pr"] and len(argv) in (2, 3) and argv[2:] in ([], ["--no-issue"]):
+        problems = check_pr(argv[1], sys.stdin.read(), argv[2:] == ["--no-issue"])
+        what = "pull request problems"
     else:
         print(__doc__, file=sys.stderr)
         return 2
