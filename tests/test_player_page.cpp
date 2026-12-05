@@ -146,8 +146,8 @@ TEST_CASE("the daemon, not the page, decides what a Music-User-Token looks like"
     // The page hands back whatever MusicKit gave, and is_user_token_text()
     // (page_scripts.hpp) checks it; the page gets it back through
     // amSetUserToken once it's in the keyring (#153).
-    CHECK(page_has("say(`sign-in ok ${token}`);"));
-    CHECK(page_has("say('sign-in failed MusicKit gave no token');"));
+    CHECK(page_has("endSignIn(`sign-in ok ${token}`);"));
+    CHECK(page_has("endSignIn('sign-in failed MusicKit gave no token');"));
     CHECK_FALSE(page_has("/^[A-Za-z0-9+/=._-]+$/"));
     CHECK_FALSE(page_has("userToken = token;"));
 }

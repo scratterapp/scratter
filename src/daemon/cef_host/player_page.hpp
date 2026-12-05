@@ -57,7 +57,9 @@ namespace am::daemon {
 inline constexpr std::string_view kPlayerUrl = "https://player.invalid/player.html";
 
 // AM_APP_NAME (the root CMakeLists.txt) is the name MusicKit shows Apple as the
-// app's; it's spliced in between the two halves.
+// app's; it's spliced in between the first two pieces. The script is split
+// again before "What the daemon calls", since MSVC takes at most 16 KB in one
+// string literal (C2026); the pieces join with nothing in between.
 inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
 <meta charset="utf-8">
 <title>Apple Music player</title>
@@ -102,6 +104,10 @@ let trackDone = false;    // ...with the length that actually plays
 let errorSent = 0;        // the load an am:error was last printed for
 let userToken = '';       // the Music-User-Token amSetUserToken() gave; '' signed out
 let signInWanted = false; // amSignIn() came before amConfigure had finished
+let signingIn = false;    // an amSignIn() hasn't printed its am:sign-in yet
+let authorizing = false;  // ...and has started MusicKit's authorize()
+let signIns = 0;          // counts sign-ins amCancelSignIn ended, so each gives up
+let stopAuthorize = null; // stops the running sign-in's wait for authorize()
 let tokenApplied = Promise.resolve(); // the sign-in changes queued so far; a load waits for them
 
 // Sorts a MusicKit error into one of the contract's kinds by its code.
@@ -262,45 +268,87 @@ function queueUserToken() {
   return tokenApplied;
 }
 
+// Prints the running sign-in's one am:sign-in, which lets the next one start.
+function endSignIn(line) {
+  signingIn = false;
+  authorizing = false;
+  stopAuthorize = null;
+  say(line);
+}
+
 // Runs MusicKit's sign-in and prints how it ended. authorize() rejects with
 // AUTHORIZATION_ERROR when the sign-in window is closed or the user declines,
 // and that's the only way to tell those apart from other failures.
 async function signIn() {
   signInWanted = false;
+  const mine = signIns;
+  // A sign-out still running finishes first, as for a load, or its late
+  // unauthorize() would undo this sign-in (#195); so does one queued while
+  // it waits.
+  for (let applied = tokenApplied; ; applied = tokenApplied) {
+    await applied;
+    if (mine !== signIns) return; // amCancelSignIn ended it
+    if (applied === tokenApplied) break;
+  }
+  if (!music) {
+    // amConfigure started over meanwhile, and signs in when it's done.
+    if (unconfigured) {
+      endSignIn('sign-in failed the player page could not set up MusicKit');
+    } else {
+      signInWanted = true;
+    }
+    return;
+  }
+  // The instance this sign-in runs on: amConfigure can start over before
+  // authorize() answers, and leave the page with none for a while.
+  const instance = music;
+  authorizing = true;
   let token = null;
   // MusicKit waits forever when window.open gives it no window (blocked, or
   // refused by the host), so a missing window ends the sign-in here.
   let noWindow = null;
   const blocked = new Promise((_, reject) => { noWindow = reject; });
   const open = window.open;
-  window.open = (...args) => {
+  const wrapper = (...args) => {
     const w = open.apply(window, args);
     if (!w) noWindow(new Error('the sign-in window did not open'));
     return w;
   };
+  // Puts the host's window.open back, unless a newer sign-in has wrapped it.
+  const unwrap = () => { if (window.open === wrapper) window.open = open; };
+  window.open = wrapper;
+  // amCancelSignIn ends the sign-in at once: MusicKit can answer late, or
+  // never if its window was never created (#188).
+  stopAuthorize = () => {
+    unwrap();
+    noWindow(new Error('cancelled'));
+  };
   try {
-    token = await Promise.race([music.authorize(), blocked]);
+    token = await Promise.race([instance.authorize(), blocked]);
   } catch (e) {
+    if (mine !== signIns) return; // amCancelSignIn ended it
     const code = String(e?.errorCode ?? e?.code ?? e?.name ?? '').toUpperCase();
     if (/AUTHORIZATION|UNAUTHORIZED|CANCEL/.test(code)) {
-      say('sign-in cancelled');
+      endSignIn('sign-in cancelled');
     } else {
-      say(`sign-in failed ${clean(e?.description || e?.message || e || '')}`);
+      endSignIn(`sign-in failed ${clean(e?.description || e?.message || e || '')}`);
     }
     return;
   } finally {
-    window.open = open;
+    unwrap();
   }
+  if (mine !== signIns) return; // amCancelSignIn ended it as authorize() answered
   // The daemon decides whether it's a token (is_user_token_text), and hands
   // it back with amSetUserToken once the keyring has it.
-  token = typeof token === 'string' && token ? token : music.musicUserToken;
+  token = typeof token === 'string' && token ? token : instance.musicUserToken;
   if (typeof token !== 'string' || !token) {
-    say('sign-in failed MusicKit gave no token');
+    endSignIn('sign-in failed MusicKit gave no token');
     return;
   }
-  say(`sign-in ok ${token}`);
+  endSignIn(`sign-in ok ${token}`);
 }
-
+)html"
+                                                R"html(
 // --- What the daemon calls (docs/CEF.md) ---------------------------------
 
 // Resolves true once MusicKit JS has loaded, false if it hasn't in 15 seconds.
@@ -341,7 +389,7 @@ function configureFailed(mine, kind, error) {
   }
   if (signInWanted) {
     signInWanted = false;
-    say('sign-in failed the player page could not set up MusicKit');
+    endSignIn('sign-in failed the player page could not set up MusicKit');
   }
 }
 
@@ -436,22 +484,38 @@ window.amSetUserToken = (token) => {
   if (music) queueUserToken();
 };
 
-// amSignIn() opens Apple's sign-in and answers with am:sign-in.
+// amSignIn() opens Apple's sign-in and answers with am:sign-in. One runs at a
+// time: the daemon only starts one, and cancels it before it starts another,
+// so a second while one runs answers failed at once and leaves the first to
+// answer for itself.
 window.amSignIn = () => {
-  if (music) {
+  if (signingIn) {
+    say('sign-in failed a sign-in is already running');
+  } else if (music) {
+    signingIn = true;
     signIn();
   } else if (unconfigured) {
     say('sign-in failed the player page could not set up MusicKit');
   } else {
+    signingIn = true;
     signInWanted = true; // amConfigure is still running, and signs in when it's done
   }
 };
 
-// amCancelSignIn() forgets an amSignIn that was waiting for amConfigure. A
-// sign-in window already open is closed by the daemon, and MusicKit then
-// answers am:sign-in cancelled, which the daemon drops.
+// amCancelSignIn() forgets an amSignIn that was waiting for amConfigure or a
+// sign-out. One in authorize() ends at once with am:sign-in cancelled, which
+// the daemon drops; it closes the window itself, and MusicKit's answer after
+// that is ignored. Either way the next amSignIn can run straight away.
 window.amCancelSignIn = () => {
   signInWanted = false;
+  if (!signingIn) return;
+  ++signIns;
+  if (authorizing) {
+    stopAuthorize();
+    endSignIn('sign-in cancelled');
+  } else {
+    signingIn = false;
+  }
 };
 
 // amSeek(83.5) jumps to 1:23.5 from the start of the song.
