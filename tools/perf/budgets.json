@@ -1,7 +1,6 @@
 {
-    "about": "Baselines for tools/perf/check_budgets.py, measured on CI's ubuntu-26.04 runner from the linux-release preset. A number fails when it's above baseline * (1 + its kind's margin). Raise a baseline here, in its own commit, when a change makes it worse on purpose.",
+    "about": "Baselines for tools/perf/check_budgets.py, measured on CI's ubuntu-26.04 runner from the linux-release preset. A memory or count number fails when it's above baseline * (1 + its kind's margin); a time is only printed beside its baseline, because runners are too noisy to fail on. Raise a baseline here, in its own commit, when a change makes it worse on purpose.",
     "margins": {
-        "time": 1.0,
         "memory": 0.1,
         "count": 0.0
     },

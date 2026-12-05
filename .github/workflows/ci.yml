@@ -209,9 +209,9 @@ jobs:
       - name: clang-tidy
         run: run-clang-tidy-23 -p build/linux-debug -quiet -j "$(nproc)" "$PWD/(src|tests|tools|bench)/"
 
-  # Fails a change that makes the player slower or bigger than
-  # tools/perf/budgets.json allows (#216): the benchmarks in bench/ and the
-  # tone-only daemon's memory, from a release build. The baselines were
+  # Fails a change that makes the player bigger than tools/perf/budgets.json
+  # allows (#216): memory and counts from the benchmarks in bench/ and the
+  # tone-only daemon, from a release build. Times are printed, not checked. The baselines were
   # measured on this runner, so it's pinned: a new image means new baselines.
   perf-budgets:
     name: Performance budgets

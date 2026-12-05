@@ -65,10 +65,13 @@ on every change instead. It runs the four benchmarks and the tone-only daemon
 (no CEF) from a release build and holds each number against its baseline in
 [`tools/perf/budgets.json`](../tools/perf/budgets.json). The job fails when:
 
-- a time is more than twice its baseline (runners are noisy);
 - memory is more than 10% over its baseline;
 - a count that must stay 0 (heap allocations in the catalog parser, late
   buffers) isn't 0.
+
+Times are printed beside their baselines but never fail the job: the same
+code's IPC round trip measured 7.6 us on one runner and 28.2 us on the next,
+so no margin would both catch a slowdown and pass unchanged code.
 
 The baselines were measured on the CI runner, not on robbie's PC, so they
 don't compare with the tables here. A change that makes a number worse on

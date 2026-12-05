@@ -1,8 +1,8 @@
 # Benchmarks: plain executables, not ctest tests. Their numbers depend on the
 # machine and build type, so they'd only make ctest flaky. Run them by hand from
 # a linux-release build. CI's "Performance budgets" job runs them through
-# tools/perf/check_budgets.py against tools/perf/budgets.json, with wide
-# margins for time.
+# tools/perf/check_budgets.py against tools/perf/budgets.json, which fails
+# on memory and counts and only prints the times.
 
 # The IPC round trip, over the Unix socket on Linux and the named pipe on
 # Windows; the benchmark itself has no platform code.
