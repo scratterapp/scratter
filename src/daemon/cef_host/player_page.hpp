@@ -244,14 +244,20 @@ async function play() {
 }
 
 // Gives MusicKit the daemon's Music-User-Token, or signs it out if there's
-// none, whatever MusicKit kept in the page's storage from before.
+// none, whatever MusicKit kept in the page's storage from before. A sign-out
+// whose unauthorize() fails drops MusicKit's token instead, so the page plays
+// previews as the keyring says, not songs in full (#242).
 async function applyUserToken() {
   if (!music) return; // amConfigure is starting over, and applies it when it's done
+  const instance = music;
   try {
     if (userToken) {
-      music.musicUserToken = userToken;
-    } else if (music.isAuthorized) {
-      await music.unauthorize();
+      instance.musicUserToken = userToken;
+    } else if (instance.isAuthorized) {
+      await instance.unauthorize().catch((e) => {
+        console.log(`user token: ${clean(e?.message ?? e)}`);
+      });
+      if (instance.isAuthorized) instance.musicUserToken = '';
     }
   } catch (e) {
     console.log(`user token: ${clean(e?.message ?? e)}`);

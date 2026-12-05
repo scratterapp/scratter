@@ -57,8 +57,14 @@ class FakeMusic {
         this.stopped = 0;
         this.seeks = [];
         this.isAuthorized = false;
-        this.musicUserToken = '';
+        this.token = '';
         this.currentPlaybackDuration = 0;
+    }
+    // Like MusicKit's, dropping the token drops the sign-in with it.
+    get musicUserToken() { return this.token; }
+    set musicUserToken(token) {
+        this.token = token;
+        if (!token) this.isAuthorized = false;
     }
     addEventListener(name, listener) { (this.listeners[name] ??= []).push(listener); }
     fire(name, event) { for (const listener of this.listeners[name] ?? []) listener(event); }
@@ -591,7 +597,7 @@ test('a token change queued during a load: the load after it loads with that tok
     assert.deepEqual(p.events(), ['am:ready', 'am:ended 2']);
 });
 
-test('an unauthorize() that fails is only logged, and the load goes on', async () => {
+test('an unauthorize() that fails is logged, and the song loads signed out all the same (#242)', async () => {
     const p = openPage();
     p.page.amSetUserToken('user-token');
     const music = await configure(p);
@@ -603,10 +609,40 @@ test('an unauthorize() that fails is only logged, and the load goes on', async (
     await load(music);
     assert.deepEqual(p.logs(), ['user token: Sign-out failed.']);
     assert.deepEqual(music.calls, ['unauthorize', 'setQueue']);
+    assert.equal(music.queues[0].token, '');
+    assert.equal(music.isAuthorized, false);
     assert.deepEqual(p.events(), ['am:ready']);
-    // MusicKit is still signed in, so the song plays in full though the keyring
-    // says signed out. This pins today's behaviour; #242 is the fix.
-    assert.deepEqual(p.tracks().map((t) => t.preview), [false]);
+    p.runTimers(2000);
+    assert.deepEqual(p.tracks().map((t) => t.preview), [true]);
+});
+
+test('an unauthorize() that fails at amConfigure still signs out before am:ready (#242)', async () => {
+    const p = openPage();
+    const music = new FakeMusic();
+    music.isAuthorized = true; // from the page's storage
+    music.musicUserToken = 'kept-token';
+    p.page.amConfigure('developer-token');
+    await settle();
+    p.configures[0].resolve(music);
+    await settle();
+    music.unauthorizes[0].reject(new Error('Sign-out failed.'));
+    await settle();
+    assert.equal(music.musicUserToken, '');
+    assert.equal(music.isAuthorized, false);
+    assert.deepEqual(p.am(), ['am:ready']);
+});
+
+test('a sign-in after a failed sign-out still applies its token (#242)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('token-1');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    await settle();
+    p.page.amSetUserToken('token-2');
+    music.unauthorizes[0].reject(new Error('Sign-out failed.'));
+    await settle();
+    assert.equal(music.musicUserToken, 'token-2');
 });
 
 // --- amSignIn and amCancelSignIn ------------------------------------------
