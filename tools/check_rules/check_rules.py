@@ -65,7 +65,6 @@ and git, nothing else. Run the tests with
 """
 
 import re
-import string
 import subprocess
 import sys
 from pathlib import Path
@@ -367,8 +366,7 @@ def code_pieces(text: str):
             close = text.find(")" + delim + '"', open_paren)
             close = n if close < 0 else close
             kind, body, body_end = "string", text[open_paren + 1:close], min(n, close + len(delim) + 2)
-        elif c == '"' or (c == "'" and not (i and text[i - 1] in string.hexdigits)):
-            # A ' after a digit is a digit separator (1'000, 0xFF'FF), not a char literal.
+        elif c == '"' or (c == "'" and not is_digit_separator(text, i)):
             j = i + 1
             while j < n and text[j] != c and text[j] != "\n":
                 j += 2 if text[j] == "\\" else 1
@@ -432,9 +430,11 @@ BANNED = (
     ("<sstream>", r"#\s*include\s*<[io]?sstream>", EVERYWHERE,
      "allocates and depends on the locale; use std::format or std::to_chars"),
     ("std::endl", r"\bstd::endl\b", EVERYWHERE, "flushes on every line; write '\\n'"),
-    ("rand", r"(?<![\w:.>])(?:std::)?s?rand\s*\(", EVERYWHERE,
+    # A call, bare or as std:: or ::, but not a member or another namespace's.
+    ("rand", r"(?<![\w:.>])(?<!\w::)(?:std::|::)?s?rand\s*\(", EVERYWHERE,
      "poor numbers from hidden global state; use <random>"),
-    ("unsafe C string", r"(?<![\w:.>])(?:std::)?(?:sprintf|vsprintf|strcpy|strcat|gets|strtok|atoi|atol|atof)\s*\(",
+    ("unsafe C string", r"(?<![\w:.>])(?<!\w::)(?:std::|::)?(?:sprintf|vsprintf|strcpy|strcat|gets"
+     r"|strtok|atoi|atol|atof|wcscpy|wcscat|wcstok|_wtoi|lstrcpy[AW]?|lstrcat[AW]?)\s*\(",
      EVERYWHERE, "no bounds or no error reporting; use std::format_to_n, std::from_chars"),
     ("std::async", r"\bstd::async\b", EVERYWHERE,
      "may run on any thread or none until waited on; start a thread on purpose"),
@@ -442,10 +442,20 @@ BANNED = (
      "may allocate and calls through a pointer; take a template or a function pointer"),
     ("std::shared_ptr", r"\bstd::(?:shared_ptr|make_shared|weak_ptr)\b", HOT,
      "atomic reference counts and a heap block; give the object one owner"),
-    ("lock", r"\bstd::(?:mutex|recursive_mutex|shared_mutex|timed_mutex|condition_variable\w*)\b", HOT,
+    ("lock", r"\bstd::(?:mutex|recursive_mutex|shared_mutex|timed_mutex|condition_variable\w*"
+     r"|counting_semaphore|binary_semaphore|latch|barrier)\b", HOT,
      "this code is lock-free on purpose: the audio thread reads it and must never wait"),
 )
 ALLOW = re.compile(r"//\s*check_rules:\s*allow\(([^)]+)\)\s*(\S.*)?$")
+
+
+def is_digit_separator(text: str, i: int) -> bool:
+    """Whether the ' at text[i] is inside a number (1'000, 0xFF'FF), not a char
+    literal's opening quote (u8'x' ends in a digit too, but starts with a letter)."""
+    start = i
+    while start > 0 and (text[start - 1].isalnum() or text[start - 1] in "_'"):
+        start -= 1
+    return start < i and text[start].isdigit()
 
 
 def code_only(text: str) -> str:
