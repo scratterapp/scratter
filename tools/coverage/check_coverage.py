@@ -49,8 +49,8 @@ NOT_BUILT_HERE = {
 
 # Files this build compiles whose lines no code can reach, and why. Only for a
 # stub whose factory always fails, so no object exists to run the rest; keep
-# it to the lines the linker needs. Agreed on #210. Take a file out as soon as
-# it does something real.
+# it to the lines the linker needs. Take a file out as soon as it does
+# something real.
 UNREACHABLE_STUBS = {
     "src/pal/linux/web_view_none.cpp":
         "Linux has no web view: WebView::create() always fails, so its destructor and moves never run",

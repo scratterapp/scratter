@@ -117,7 +117,9 @@ namespace am::pal {
 //
 //   - A page gets its number when it has replaced the one before (CEF's
 //     OnLoadStart, WebView2's ContentLoading). A navigation that allows()
-//     refuses, or that fails or is cancelled before then, gets none.
+//     refuses, or that fails or is cancelled before then, gets none. One
+//     that fails after (the browser's error page has replaced the page)
+//     has a number, and its on_load_end() says it failed.
 //   - A reload, of the same address too, is a new page with a new number.
 //     A navigation within the page (history.pushState(), a #fragment) isn't.
 //   - Numbers start at 1 and only go up, so WebViewLoad{} is never a page's.
@@ -311,7 +313,8 @@ class WebView {
     // It doesn't return the load: the navigation starts later, on the web
     // view's thread, and allows() may refuse it or another may replace it.
     // Its number comes with on_load_start(), and the browser host checks
-    // the address there and in on_load_end(), as CEF's host does today.
+    // the address there, and the address and status in on_load_end(), as
+    // CEF's host does today.
     void navigate(std::string_view url);
 
     // Runs `script` in the page that started as `load`, as CEF's

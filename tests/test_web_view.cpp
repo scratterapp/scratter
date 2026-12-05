@@ -76,12 +76,14 @@ using Page = decltype(WebView::Options::page);
 using Allows = decltype(WebView::Options::allows);
 static_assert(std::is_invocable_r_v<std::optional<std::string>, const Page&, std::string_view>);
 static_assert(std::is_invocable_r_v<bool, const Allows&, const UrlRequest&>);
+namespace {
 struct MutablePage {
     std::optional<std::string> operator()(std::string_view) { return std::nullopt; }
 };
 struct MutableAllows {
     bool operator()(const UrlRequest&) { return false; }
 };
+} // namespace
 static_assert(!std::is_constructible_v<Page, MutablePage>);
 static_assert(!std::is_constructible_v<Allows, MutableAllows>);
 
