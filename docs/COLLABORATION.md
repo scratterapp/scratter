@@ -43,5 +43,6 @@ top-level CMake, or `cmake/` intentionally run both platform builds.
 4. Build and test with `linux-debug` (or `windows-msvc-debug`), then run the sanitizer
    that matters for the change: `linux-tsan` for anything with threads, `linux-asan`
    for anything that parses bytes or does pointer math.
-5. Open a PR. CODEOWNERS asks kero to review only when it touches Windows-only files;
-   for a shared-contract change, tag both robbie and kero yourself.
+5. Open a PR. When it touches a shared contract or Windows code, CODEOWNERS asks
+   both robbie and kero, and it can't merge without the other one's approval.
+   Anywhere else, ask for a review yourself.
