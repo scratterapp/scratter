@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <type_traits>
@@ -21,7 +22,6 @@
 
 using am::pal::PopupState;
 using am::pal::UrlRequest;
-using am::pal::WebPage;
 using am::pal::WebView;
 using am::pal::WebViewGone;
 using am::pal::WebViewLoad;
@@ -55,6 +55,14 @@ static_assert(
 static_assert(
     std::is_invocable_v<decltype(WebView::Options::on_load_end)&, WebViewLoad, std::string_view>);
 
+// on_audio() is noexcept, like AudioSink::RenderCallback: it takes only a
+// callable that can't throw.
+using OnAudio = decltype(WebView::Options::on_audio);
+static_assert(std::is_constructible_v<OnAudio, void (*)(std::span<const float* const>,
+                                                        std::size_t) noexcept>);
+static_assert(
+    !std::is_constructible_v<OnAudio, void (*)(std::span<const float* const>, std::size_t)>);
+
 TEST_CASE("WebView options start with the sink's usual rate and no callbacks") {
     const WebView::Options options;
     CHECK(options.page_origin.empty());
@@ -70,14 +78,13 @@ TEST_CASE("WebView options start with the sink's usual rate and no callbacks") {
     CHECK(!options.on_process_gone);
     CHECK(!options.allow_popup);
     CHECK(!options.on_popup);
-    CHECK(WebPage{}.mime_type == "text/html");
 }
 
 TEST_CASE("WebView create() isn't supported on this build yet") {
     int calls = 0;
     WebView::Options options;
     options.page_origin = "https://player.invalid/";
-    options.page = [&calls](std::string_view) -> std::optional<WebPage> {
+    options.page = [&calls](std::string_view) -> std::optional<std::string> {
         ++calls;
         return std::nullopt;
     };
@@ -88,7 +95,7 @@ TEST_CASE("WebView create() isn't supported on this build yet") {
     options.browser_arguments = {"--disable-renderer-backgrounding"};
     options.popup_title = "test";
     options.on_page_line = [&calls](std::string_view) { ++calls; };
-    options.on_audio = [&calls](std::span<const float* const>, std::size_t) { ++calls; };
+    options.on_audio = [&calls](std::span<const float* const>, std::size_t) noexcept { ++calls; };
     options.on_load_start = [&calls](WebViewLoad, std::string_view) { ++calls; };
     options.on_load_end = [&calls](WebViewLoad, std::string_view) { ++calls; };
     options.on_process_gone = [&calls](WebViewGone, std::string_view) { ++calls; };

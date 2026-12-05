@@ -19,10 +19,10 @@
 //
 //   WebView::Options options;
 //   options.page_origin = "https://player.invalid/";
-//   options.page = [](std::string_view url) -> std::optional<WebPage> { ... };
+//   options.page = [](std::string_view url) -> std::optional<std::string> { ... };
 //   options.allows = [](const UrlRequest& request) { return is_allowed_url(...); };
 //   options.on_page_line = [](std::string_view line) { parse it, wake the reactor };
-//   options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) {
+//   options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) noexcept {
 //       audio.write_planar(channels, frames);
 //   };
 //   options.on_load_end = [](WebViewLoad load, std::string_view url) {
@@ -97,12 +97,6 @@
 
 namespace am::pal {
 
-// One of our own pages, served from memory.
-struct WebPage {
-    std::string body;
-    std::string mime_type = "text/html";
-};
-
 // Which load of a page a callback or a script is about. The web view gives
 // each page that starts loading in the window a new number (on_load_start),
 // and the same number to everything about that page: its on_load_end, and
@@ -156,15 +150,20 @@ class WebView {
         // fetched from the network ("https://player.invalid/"). Required.
         std::string page_origin;
 
-        // The page for `url`, an address under page_origin, or nullopt for
-        // one that doesn't exist (the browser gets a 404). Required.
-        std::move_only_function<std::optional<WebPage>(std::string_view url)> page;
+        // The HTML of the page at `url`, an address under page_origin, or
+        // nullopt for one that doesn't exist (the browser gets a 404). Every
+        // page we serve is HTML (text/html). Required.
+        std::move_only_function<std::optional<std::string>(std::string_view url)> page;
 
         // Whether the window may go to, or fetch, an address. Asked for every
         // address, our own pages' included, before anything is loaded;
         // refused ones are never loaded. Required: page_policy.hpp keeps the
         // page to Apple's sites, and a web view with no policy would load
         // anything.
+        //
+        // The answer is yes or no, with no "wait". CEF's film page holds
+        // Shaka Player's script back until OnLoadStart (cef_host.cpp); the
+        // Windows film page does without that, as it's only for --test-film.
         std::move_only_function<bool(const UrlRequest& request)> allows;
 
         // Where the browser keeps its profile: cookies, local storage (the
@@ -194,15 +193,18 @@ class WebView {
         // PR makes it post on Windows.) Only the page's own lines, never the
         // popup's. A line can hold the Music-User-Token (am:sign-in), so the
         // web view never logs or keeps it, and wipes its own copy once this
-        // returns. Required.
+        // returns. There's no callback for the page's console: whatever the
+        // browser host needs from the page, the page posts. Required.
         std::move_only_function<void(std::string_view line)> on_page_line;
 
         // A block of the page's decoded audio: one array of floats (-1 to 1)
         // per channel ("planar"), `frames` long, at sample_rate_hz. The
         // pointers are good until this returns. Runs on the audio thread,
         // and must not allocate, lock or make a syscall, the same rule as
-        // AudioPath::write_planar() and the sink's callback. Required.
-        std::move_only_function<void(std::span<const float* const> channels, std::size_t frames)>
+        // AudioPath::write_planar() and the sink's callback; noexcept like
+        // AudioSink::RenderCallback. Required.
+        std::move_only_function<void(std::span<const float* const> channels,
+                                     std::size_t frames) noexcept>
             on_audio;
 
         // A new page has started replacing the one before it in the window
