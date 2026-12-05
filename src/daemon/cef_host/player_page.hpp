@@ -35,7 +35,8 @@
 //
 // am:track carries the catalog id the daemon asked for, never MusicKit's id
 // for the item: Apple can play an equivalent song under another id, and the
-// daemon ignores an am:track that isn't for the song it loaded.
+// daemon ignores an am:track that isn't for the song it loaded, or is for a
+// load it has left.
 //
 // MusicKit JS comes from Apple's CDN without an integrity hash: Apple serves
 // it only at the moving v3 address and changes the file in place, so a hash

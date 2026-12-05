@@ -764,7 +764,8 @@ TEST_CASE("a song is asked for once its switch is done", "[playback][song]") {
     CHECK(f.playback->length() == 0us); // until its am:track
     CHECK(f.audio->length_frames() == 0);
 
-    REQUIRE(f.playback->judge(track_of(1440833098, 1)) == PageVerdict::TakeTrack);
+    REQUIRE(f.playback->judge(track_of(1440833098, f.playback->song_load())) ==
+            PageVerdict::TakeTrack);
     f.playback->take_song(track_of(1440833098).track);
     CHECK(f.playback->length() == 200s);
     CHECK(f.audio->length_frames() == frames_in(200s, kRate));
@@ -811,6 +812,8 @@ TEST_CASE("what the page says, and what playback does about it", "[playback][pag
         CHECK(f.playback->judge(error_of(PageError::NotPlayable, first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(error_of(PageError::Token, first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
+        // Even the old song's own am:track, for the load that still plays.
+        CHECK(f.playback->judge(track_of(1, first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(track_of(2, first + 1)) == PageVerdict::Ignore);
         f.playback->tick();
         CHECK(f.playback->judge(track_of(2, first + 1)) == PageVerdict::TakeTrack);

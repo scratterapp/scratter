@@ -280,7 +280,8 @@ TEST_CASE("am:track only keeps a cover art link to Apple's covers", "[page]") {
     CHECK(parsed(with("artwork_url", R"("https://a.mzstatic.com/x.jpg")")).track.artwork_url ==
           "https://a.mzstatic.com/x.jpg");
     for (const char* bad : {
-             R"js("javascript:alert(1)")js", R"("file:///etc/passwd")",
+             R"js("javascript:alert(1)")js",
+             R"("file:///etc/passwd")",
              R"("http://a.mzstatic.com/x.jpg")",
              R"("https://")",                                    // no host at all
              R"("https://evil.example/x.jpg")",                  // another site

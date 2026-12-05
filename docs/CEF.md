@@ -424,8 +424,9 @@ and a cut never splits a character.
     loads of the same song apart (a queue with one song twice in a row, Play
     after the song stopped by itself, or a sign-in loading it again in full),
     so a late error from the first could stop or skip the second, and a
-    preview's late second `am:track` could set the second's length. `Playback::judge()` does the
-    matching, and `tests/test_playback.cpp` covers each of those orders.
+    preview's late second `am:track` could set the second's length.
+    `Playback::judge()` does the matching, and `tests/test_playback.cpp`
+    covers each of those orders.
   - `am:ready` and `am:state` are only logged: what clients see is the
     daemon's own play state, which the page follows.
 
