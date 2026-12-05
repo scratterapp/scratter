@@ -2,7 +2,7 @@
 """Checks the repo rules that would otherwise rest on people and agents remembering them.
 
     tools/check_rules/check_rules.py all
-    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | doc-paths | app-name
+    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | doc-paths | app-name | banned
     tools/check_rules/check_rules.py commits BASE HEAD
     tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
 
@@ -38,6 +38,11 @@ am::common::kAppName in src/common/app_name.hpp, which takes it from
 AM_APP_NAME in the root CMakeLists.txt. Comments may name it: they're prose,
 and renaming the app doesn't break them. APP_NAME_ALLOWED lists the few
 literals that keep it, each with its reason.
+
+banned: no name from BANNED in the folders it's banned from, each ban with
+its reason. Only code counts, not comments or string literals; an #include
+of a banned header counts. An exception goes on the line or the line above:
+// check_rules: allow(<name>) <why>, the name as BANNED spells it.
 
 os-conditionals: no OS checks in preprocessor conditionals outside src/pal/.
 It reads the C and C++ files under the folders CLAUDE.md names (src/daemon,
@@ -424,6 +429,78 @@ def check_app_name(root: Path) -> list[str]:
     return problems
 
 
+# (name, pattern, folders, why). The pattern is matched against code with
+# comments and literal contents blanked; <header> in an #include stays.
+EVERYWHERE = ("src", "tools", "bench")
+HOT = ("src/common", "src/daemon/audio_engine")
+BANNED = (
+    ("<regex>", r"#\s*include\s*<regex>|\bstd::w?regex\b", EVERYWHERE,
+     "slow to build and to run, and allocates; parse by hand or with std::string_view"),
+    ("<iostream>", r"#\s*include\s*<iostream>", EVERYWHERE,
+     "static constructors in every program and slow output; use std::fprintf"),
+    ("<sstream>", r"#\s*include\s*<[io]?sstream>", EVERYWHERE,
+     "allocates and depends on the locale; use std::format or std::to_chars"),
+    ("std::endl", r"\bstd::endl\b", EVERYWHERE, "flushes on every line; write '\\n'"),
+    ("rand", r"(?<![\w:.>])(?:std::)?s?rand\s*\(", EVERYWHERE,
+     "poor numbers from hidden global state; use <random>"),
+    ("unsafe C string", r"(?<![\w:.>])(?:std::)?(?:sprintf|vsprintf|strcpy|strcat|gets|strtok|atoi|atol|atof)\s*\(",
+     EVERYWHERE, "no bounds or no error reporting; use std::format_to_n, std::from_chars"),
+    ("std::async", r"\bstd::async\b", EVERYWHERE,
+     "may run on any thread or none until waited on; start a thread on purpose"),
+    ("std::function", r"\bstd::(?:move_only_)?function\b", HOT,
+     "may allocate and calls through a pointer; take a template or a function pointer"),
+    ("std::shared_ptr", r"\bstd::(?:shared_ptr|make_shared|weak_ptr)\b", HOT,
+     "atomic reference counts and a heap block; give the object one owner"),
+    ("lock", r"\bstd::(?:mutex|recursive_mutex|shared_mutex|timed_mutex|condition_variable\w*)\b", HOT,
+     "this code is lock-free on purpose: the audio thread reads it and must never wait"),
+)
+ALLOW = re.compile(r"//\s*check_rules:\s*allow\(([^)]+)\)\s*(\S.*)?$")
+
+
+def code_only(text: str) -> str:
+    """The text with comments and literal contents replaced by spaces; newlines kept."""
+    out = []
+    for kind, _, body in code_pieces(text):
+        if kind == "code":
+            out.append(body)
+        else:
+            out.append(re.sub(r"[^\n]", " ", body))
+    return "".join(out)
+
+
+def banned_in(text: str, folder: str) -> list[tuple[int, str, str]]:
+    """Returns (line number, name, problem) for each banned use the folder can't make."""
+    found = []
+    raw = text.splitlines()
+    code = code_only(text).splitlines()
+    for name, pattern, folders, why in BANNED:
+        if not any(folder == f or folder.startswith(f + "/") for f in folders):
+            continue
+        regex = re.compile(pattern)
+        for i, line in enumerate(code):
+            original = raw[i] if i < len(raw) else ""
+            if not regex.search(line):
+                continue
+            allows = [ALLOW.search(original), ALLOW.search(raw[i - 1]) if i else None]
+            allow = next((a for a in allows if a and a.group(1).strip() == name), None)
+            if allow is None:
+                found.append((i + 1, name, f"{name} is banned here: {why}"))
+            elif not allow.group(2):
+                found.append((i + 1, name, f"allow({name}) without a reason"))
+    return sorted(found)
+
+
+def check_banned(root: Path) -> list[str]:
+    problems = []
+    for top in EVERYWHERE:
+        for path in source_files(root, top):
+            folder = path.parent.relative_to(root).as_posix()
+            where = path.relative_to(root).as_posix()
+            for number, _, problem in banned_in(path.read_text(encoding="utf-8", errors="replace"), folder):
+                problems.append(f"{where}:{number}: {problem}")
+    return problems
+
+
 LOCAL_CHECKS = {
     "os-conditionals": (check_os_conditionals, "OS conditionals outside src/pal/"),
     "includes": (check_includes, "platform or CEF headers where they don't belong"),
@@ -433,6 +510,7 @@ LOCAL_CHECKS = {
     "tracked": (check_tracked, "files that must never be committed"),
     "doc-paths": (check_doc_paths, "Markdown paths that don't exist"),
     "app-name": (check_app_name, "hard-coded app names"),
+    "banned": (check_banned, "banned APIs"),
 }
 
 
