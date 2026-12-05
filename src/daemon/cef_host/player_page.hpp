@@ -23,9 +23,10 @@
 //
 // The daemon stops or skips a song on am:error, so the page prints at most one
 // for each amLoad, and none for a song it has already moved on from
-// (songError below). The daemon numbers each amLoad, and am:error and am:ended
-// name the one they're about, so it can ignore what's left of an earlier load,
-// even of the same song (#139; sayError, configureFailed, onPlaybackState).
+// (songError below). The daemon numbers each amLoad, and am:track, am:error and
+// am:ended name the one they're about, so it can ignore what's left of an
+// earlier load, even of the same song (#139, #204; sendTrack, sayError,
+// configureFailed, onPlaybackState).
 //
 // Without an Apple ID sign-in MusicKit only plays Apple's 30-second preview,
 // so am:track says "preview":true until there is one, and its duration_ms is
@@ -88,7 +89,7 @@ let configures = 0;       // counts amConfigure calls, so a superseded one gives
 let unconfigured = null;  // why the last amConfigure failed: { kind, error }
 let wanted = 'play';      // the play state the daemon last asked for
 let songId = null;        // the song the daemon last asked for
-let songLoad = '-';       // the daemon's number for that amLoad, which am:ended and am:error name
+let songLoad = '-';       // the daemon's number for that amLoad, which am:track, am:ended and am:error name
 let waiting = false;      // an amLoad is waiting for amConfigure to finish
 let item = null;          // MusicKit's item for songId, once it has loaded
 let seekTo = null;        // an amSeek() from before the song had loaded
@@ -164,7 +165,7 @@ function sendTrack(fallback = false) {
   const art = a.artwork?.url ?? item.artwork?.url ?? item.artworkURL ?? '';
   trackSent = true;
   trackDone = known;
-  say(`track ${JSON.stringify({
+  say(`track ${songLoad} ${JSON.stringify({
     id: songId,
     title: a.name ?? item.title ?? '',
     artist: a.artistName ?? item.artistName ?? '',

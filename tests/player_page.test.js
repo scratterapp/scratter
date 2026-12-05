@@ -112,8 +112,12 @@ function openPage({ musicKitLoads = true, webView = false } = {}) {
         am: () => lines.filter((line) => line.startsWith('am:')),
         events: () => lines.filter((line) => line.startsWith('am:') &&
                                                !line.startsWith('am:track ')),
-        tracks: () => lines.filter((line) => line.startsWith('am:track '))
-            .map((line) => JSON.parse(line.slice('am:track '.length))),
+        // Each am:track's JSON, with the amLoad number before it as `load`.
+        tracks: () => lines.filter((line) => line.startsWith('am:track ')).map((line) => {
+            const [, load, json] = line.match(/^am:track ([1-9][0-9]*) (\{.*\})$/) ?? [];
+            assert.ok(load, `an am:track without its amLoad's number: ${line}`);
+            return { load, ...JSON.parse(json) };
+        }),
         // Runs (once) the timers set for `ms` milliseconds.
         runTimers(ms) {
             for (const timer of timers.filter((t) => t.ms === ms && !t.done)) {
@@ -316,7 +320,7 @@ test('am:track names the song, signed in at its full length', async () => {
     p.page.amLoad('1440833098', '1');
     await load(music);
     assert.deepEqual(p.tracks(), [{
-        id: '1440833098', title: 'Song', artist: 'Artist', album: 'Album',
+        load: '1', id: '1440833098', title: 'Song', artist: 'Artist', album: 'Album',
         artwork_url: 'https://is1-ssl.mzstatic.com/image/600x600bb.jpg',
         duration_ms: 200000, preview: false,
     }]);
@@ -335,6 +339,25 @@ test('a preview\'s am:track waits 2 s for its length, then gives it again once k
     music.fire('playbackDurationDidChange', {}); // printed once it's known, not again
     assert.deepEqual(p.tracks().map((t) => [t.duration_ms, t.preview]),
                      [[200000, true], [30500, true]]);
+});
+
+test('a preview\'s second am:track names its own load, and a superseded one says no more', async () => {
+    // The daemon drops an am:track for a load it has moved on from (#204).
+    // The same song loaded again has the same id, so only the number tells
+    // the first load's late length from the second's.
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    p.runTimers(2000);
+    p.page.amLoad('1', '2');
+    await settle();
+    music.currentPlaybackDuration = 30.5;
+    music.fire('playbackDurationDidChange', {}); // the first load's length, while the second loads
+    assert.deepEqual(p.tracks().map((t) => [t.load, t.duration_ms]), [['1', 200000]]);
+    await load(music);
+    assert.deepEqual(p.tracks().map((t) => [t.load, t.id, t.duration_ms]),
+                     [['1', '1', 200000], ['2', '1', 30500]]);
 });
 
 test('a seek or pause asked for while the song loads is done once it has', async () => {
