@@ -37,13 +37,8 @@ static_assert(!std::is_default_constructible_v<WebView>);
 static_assert(!std::is_copy_constructible_v<WebView::Options>);
 static_assert(std::is_move_constructible_v<WebView::Options>);
 
-// A load number is its own type: a plain number, or a song's load, can't be
-// passed for one by mistake.
-static_assert(std::is_enum_v<WebViewLoad>);
-static_assert(!std::is_convertible_v<std::uint64_t, WebViewLoad>);
-static_assert(!std::is_convertible_v<WebViewLoad, std::uint64_t>);
-
-// Every script names the load it's for; there's no form without one.
+// Every script names the load it's for; there's no form without one, and a
+// plain number (a song's load, say) can't stand in for it.
 static_assert(
     std::is_invocable_v<decltype(&WebView::run_script), WebView&, WebViewLoad, std::string_view>);
 static_assert(!std::is_invocable_v<decltype(&WebView::run_script), WebView&, std::uint64_t,

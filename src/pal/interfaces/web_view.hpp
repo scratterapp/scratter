@@ -97,12 +97,20 @@
 
 namespace am::pal {
 
-// Which load of a page a callback or a script is about. The web view gives
-// each page that starts loading in the window a new number (on_load_start),
-// and the same number to everything about that page: its on_load_end, and
-// the run_script() calls meant for it. Numbers are never reused while the web
-// view lives. Its own type, so it can't be mixed up with the song loads in
-// amLoad().
+// Which load of a page a callback or a script is about. Each time a new page
+// replaces the one on show in the window, the web view gives it the next
+// number (on_load_start), and the same number to everything about that page:
+// its on_load_end, and the run_script() calls meant for it.
+//
+//   - A page gets its number when it has replaced the one before (CEF's
+//     OnLoadStart, WebView2's ContentLoading). A navigation that allows()
+//     refuses, or that fails or is cancelled before then, gets none.
+//   - A reload, of the same address too, is a new page with a new number.
+//     A navigation within the page (history.pushState(), a #fragment) isn't.
+//   - Numbers start at 1 and only go up, so WebViewLoad{} is never a page's.
+//     Each web view counts from 1 again.
+//
+// Its own type, so it can't be mixed up with the song loads in amLoad().
 enum class WebViewLoad : std::uint64_t {};
 
 // Which window an address is for: the page, or the one popup it may open.
@@ -161,9 +169,10 @@ class WebView {
         // page to Apple's sites, and a web view with no policy would load
         // anything.
         //
-        // The answer is yes or no, with no "wait". CEF's film page holds
-        // Shaka Player's script back until OnLoadStart (cef_host.cpp); the
-        // Windows film page does without that, as it's only for --test-film.
+        // The answer is yes or no, with no "wait" like the one CEF's host
+        // gives Shaka Player's script until OnLoadStart (cef_host.cpp). It
+        // only matters for --test-film, so the Windows film page does
+        // without; the WebView2 PR says how it gets Shaka Player.
         std::move_only_function<bool(const UrlRequest& request)> allows;
 
         // Where the browser keeps its profile: cookies, local storage (the
@@ -207,19 +216,22 @@ class WebView {
                                      std::size_t frames) noexcept>
             on_audio;
 
-        // A new page has started replacing the one before it in the window
-        // (not for history.pushState(), which keeps the page). `load` is its
-        // new number and `url` its address; from now on it's the load on
-        // show (see run_script()). The browser host tracks which page is on
-        // show with it, as CEF's OnLoadStart does today. Only for the
-        // window's own page, never for a frame in it or for the popup; the
-        // same for on_load_end(). Optional.
+        // A new page has replaced the one before it in the window. `load` is
+        // its number (see WebViewLoad) and `url` its address; from now on
+        // it's the load on show (see run_script()). The browser host tracks
+        // which page is on show with it, as CEF's OnLoadStart does today.
+        // Only for the window's own page, never for a frame in it or for the
+        // popup; the same for on_load_end(). Optional: the web view numbers
+        // its loads whether or not this is set.
         std::move_only_function<void(WebViewLoad load, std::string_view url)> on_load_start;
 
         // The page that started as `load`, at `url`, has finished loading,
-        // so scripts can run in it. The browser host runs its setup scripts
-        // for it from the reactor, with run_script(load, ...), on every
-        // load, as it does in CEF's OnLoadEnd. Optional.
+        // so scripts can run in it; also when it finished with an error (a
+        // 404 from page(), say), so check the address. A load that another
+        // replaced first, or whose renderer went away first, gets none. The
+        // browser host runs its setup scripts for it from the reactor, with
+        // run_script(load, ...), on every load, as it does in CEF's
+        // OnLoadEnd. Optional.
         std::move_only_function<void(WebViewLoad load, std::string_view url)> on_load_end;
 
         // A process went away; `why` says how, for the log. Optional.
@@ -265,21 +277,19 @@ class WebView {
     // Runs `script` in the page that started as `load`, as CEF's
     // ExecuteJavaScript does: nothing comes back. Never runs in the popup.
     //
-    // The script runs only if `load` is still the load on show, the one the
-    // latest on_load_start() gave, and its renderer hasn't gone. Otherwise
-    // it is dropped without running: the page it was meant for has gone,
-    // or is going. on_load_end() reaches the reactor some time after the
-    // page loaded, so a navigation can come in between; this keeps the
+    // The script runs only while `load` is the load on show: the latest
+    // on_load_start() gave it, its renderer hasn't gone, and allows() hasn't
+    // let the window's own page navigate away since (a frame in it doesn't
+    // count, nor a navigation within the page). Otherwise it's
+    // dropped without running, as the page it was meant for has gone or is
+    // going. (A navigation that was let through but never replaces the
+    // page still takes the page's later scripts with it; losing them is the
+    // safe way to fail.) on_load_end() reaches the reactor some time after
+    // the page loaded, so a navigation can come in between; this keeps the
     // setup scripts that answer it (amConfigure(), amSetUserToken(), the
-    // song, a waiting seek) out of whatever page came next. A script sent
-    // before its page has finished loading can still be lost with it, so
-    // the browser host sends its setup scripts after on_load_end(), and
-    // whatever it still wants run again on the next load.
+    // song, a waiting seek) out of whatever page comes next.
     //
-    // Every script is for a page, so there's no form without a load: the
-    // browser host only runs scripts in a page it has heard of, and it
-    // hears of each one with its load. A play state that arrives before any
-    // page has loaded waits in the browser host for the next on_load_end().
+    // Every script names the page it's for: there's no form without a load.
     //
     // A script can hold a token (amConfigure(), amSetUserToken()), so the
     // web view never logs it, and wipes its own copy once it has handed it
