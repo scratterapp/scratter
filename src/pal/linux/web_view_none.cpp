@@ -5,8 +5,6 @@
 
 #include "web_view.hpp"
 
-#include <utility>
-
 namespace am::pal {
 
 struct WebView::Impl {};
@@ -15,14 +13,12 @@ std::expected<WebView, std::error_code> WebView::create(Options) {
     return std::unexpected(std::make_error_code(std::errc::function_not_supported));
 }
 
-WebView::WebView(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
+// create() never makes a WebView, so nothing calls navigate(), run_script(),
+// close_popup() or the private constructor, and they need no definitions.
+// std::expected<WebView, std::error_code> still needs the destructor and the
+// moves.
 WebView::~WebView() = default;
 WebView::WebView(WebView&&) noexcept = default;
 WebView& WebView::operator=(WebView&&) noexcept = default;
-
-// create() never makes one, so these are never called.
-void WebView::navigate(std::string_view) {}
-void WebView::run_script(WebViewLoad, std::string_view) {}
-void WebView::close_popup() {}
 
 } // namespace am::pal

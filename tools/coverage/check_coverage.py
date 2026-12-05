@@ -21,6 +21,10 @@ A changed .cpp file this build doesn't compile at all has no counts. It must
 match an entry in NOT_BUILT_HERE, with the reason, or the check fails: that's
 how Windows-only and CEF-only code is left out.
 
+A file listed in UNREACHABLE_STUBS isn't counted either, even though this
+build compiles it: it's a stub whose lines no code can reach, so no test can
+run them.
+
 The --gcov tool must match the compiler: `llvm-cov gcov` (or llvm-cov-20 gcov)
 for Clang, `gcov` for GCC. Linux only. Needs Python 3, git and gcov. Exits 0
 when the changed lines are covered enough, 1 when not.
@@ -41,6 +45,15 @@ NOT_BUILT_HERE = {
     "src/pal/win32/": "Windows-only; the Windows CI job builds and tests it",
     "src/daemon/cef_host/": "needs CEF, which the coverage build doesn't download",
     "src/pal/linux/cef_main_args.cpp": "needs CEF, which the coverage build doesn't download",
+}
+
+# Files this build compiles whose lines no code can reach, and why. Only for a
+# stub whose factory always fails, so no object exists to run the rest; keep
+# it to the lines the linker needs. Agreed on #210. Take a file out as soon as
+# it does something real.
+UNREACHABLE_STUBS = {
+    "src/pal/linux/web_view_none.cpp":
+        "Linux has no web view: WebView::create() always fails, so its destructor and moves never run",
 }
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -82,6 +95,15 @@ def parse_gcov(text: str, counts: dict[str, dict[int, bool]]) -> None:
         current[number] = current.get(number, False) or ran
 
 
+def reason_not_counted(path: str, built: bool) -> str | None:
+    """Why a changed file's lines don't count, or None when they do."""
+    if path in UNREACHABLE_STUBS:
+        return UNREACHABLE_STUBS[path]
+    if built:
+        return None
+    return next((why for folder, why in NOT_BUILT_HERE.items() if path.startswith(folder)), None)
+
+
 def line_counts(build: Path, gcov: list[str]) -> dict[str, dict[int, bool]]:
     notes = sorted(str(path) for path in build.rglob("*.gcno"))
     if not notes:
@@ -115,11 +137,12 @@ def main() -> int:
     problems = 0
     for path, numbers in sorted(changed.items()):
         lines = counts.get(str((REPO / path).resolve()))
+        reason = reason_not_counted(path, built=lines is not None)
+        if reason:
+            print(f"{path}: not counted ({reason})")
+            continue
         if lines is None:
-            reason = next((why for folder, why in NOT_BUILT_HERE.items() if path.startswith(folder)), None)
-            if reason:
-                print(f"{path}: not counted ({reason})")
-            elif path.endswith((".cpp", ".cc")) and (REPO / path).exists():
+            if path.endswith((".cpp", ".cc")) and (REPO / path).exists():
                 print(f"{path}: this build doesn't compile it; add its folder to NOT_BUILT_HERE "
                       f"in tools/coverage/check_coverage.py with the reason")
                 problems += 1
