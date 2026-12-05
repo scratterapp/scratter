@@ -97,6 +97,7 @@
 #include "daemon/browser_host.hpp"
 #include "daemon/control_server.hpp"
 #include "daemon/playback.hpp"
+#include "daemon/tick_deadline.hpp"
 #include "daemon/token_reader.hpp"
 #include "daemon/user_token.hpp"
 #include "ipc_channel.hpp"
@@ -474,6 +475,23 @@ int run_daemon(int argc, char** argv) {
     std::optional<am::daemon::ControlServer> server; // step 5
     std::optional<am::pal::MediaControls> media;     // step 6
     std::function<void()> tick;                      // step 7
+    // The reactor's one timer runs the tick. Setting it keeps the earlier of
+    // the deadline already set and the new one, so the tick publish() runs
+    // can't push back the zero-ms tick tick_soon asked for (#208).
+    am::daemon::TickDeadline tick_deadline;
+    auto tick_in = [&](std::chrono::milliseconds delay) {
+        const auto set = tick_deadline.want(am::daemon::TickDeadline::Clock::now(), delay);
+        if (!set) {
+            return;
+        }
+        auto on_timer = [&tick_deadline, &tick] {
+            tick_deadline.clear();
+            tick();
+        };
+        if (!reactor->set_timer(*set, std::move(on_timer))) {
+            tick_deadline.clear();
+        }
+    };
     // What plays, and a switch or a seek on its way (playback.hpp, #143).
     std::optional<am::daemon::Playback> playback;
 
@@ -581,11 +599,7 @@ int run_daemon(int argc, char** argv) {
                     }
                 },
             .sync_outputs = sync_outputs,
-            .tick_soon =
-                [&] {
-                    (void)reactor->set_timer(std::chrono::milliseconds::zero(),
-                                             [&tick] { tick(); });
-                },
+            .tick_soon = [&] { tick_in(std::chrono::milliseconds::zero()); },
             .switched =
                 [&] {
                     if (playback->source() == TrackSource::Catalog) {
@@ -847,8 +861,9 @@ int run_daemon(int argc, char** argv) {
     }
 
     // 7. The tick. The reactor has one timer, and it fires once, so the tick
-    // sets it again each time it runs. Setting it replaces the old deadline,
-    // which is how publish() moves the next tick when the state changes.
+    // sets it again each time it runs (tick_in). An earlier deadline already
+    // set is kept, which is how publish() brings the next tick forward when
+    // playback starts, and why it can't push back a tick_soon.
     //
     // The tick also stops the sink while nothing plays, so PipeWire's audio
     // thread (and the sound card, after a few seconds) can sleep too. It
@@ -947,7 +962,7 @@ int run_daemon(int argc, char** argv) {
         const auto next = audio->state() == PlaybackState::Playing || waiting || bars_falling
                               ? kTickInterval
                               : kIdleTickInterval;
-        (void)reactor->set_timer(next, [&tick] { tick(); });
+        tick_in(next);
     };
     tick();
 
