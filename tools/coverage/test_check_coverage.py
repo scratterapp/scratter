@@ -12,6 +12,11 @@ check_coverage = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check_coverage)
 
 
+def key(path: str) -> str:
+    """parse_gcov resolves paths, which on Windows puts a drive in front."""
+    return str(Path(path).resolve())
+
+
 class ParseGcov(unittest.TestCase):
     def parse(self, *outputs: str) -> dict:
         counts: dict = {}
@@ -28,23 +33,23 @@ class ParseGcov(unittest.TestCase):
             "    #####:    3:    return g();\n"
             "    =====:    4:    throw;\n"
             "       2*:    5:}\n")
-        self.assertEqual(counts["/r/a.cpp"], {2: True, 3: False, 4: False, 5: True})
+        self.assertEqual(counts[key("/r/a.cpp")], {2: True, 3: False, 4: False, 5: True})
 
     def test_a_line_counts_as_run_if_any_translation_unit_ran_it(self):
         counts = self.parse("        -:    0:Source:/r/h.hpp\n    #####:    7:x();\n",
                             "        -:    0:Source:/r/h.hpp\n        3:    7:x();\n",
                             "        -:    0:Source:/r/h.hpp\n    #####:    7:x();\n")
-        self.assertEqual(counts["/r/h.hpp"], {7: True})
+        self.assertEqual(counts[key("/r/h.hpp")], {7: True})
 
     def test_keeps_files_apart(self):
         counts = self.parse("        -:    0:Source:/r/a.cpp\n        1:    1:a\n"
                             "        -:    0:Source:/r/b.cpp\n    #####:    1:b\n")
-        self.assertEqual(counts["/r/a.cpp"], {1: True})
-        self.assertEqual(counts["/r/b.cpp"], {1: False})
+        self.assertEqual(counts[key("/r/a.cpp")], {1: True})
+        self.assertEqual(counts[key("/r/b.cpp")], {1: False})
 
     def test_source_lines_with_colons_dont_confuse_it(self):
         counts = self.parse("        -:    0:Source:/r/a.cpp\n        4:   12:    std::string s = \"a:1:b\";\n")
-        self.assertEqual(counts["/r/a.cpp"], {12: True})
+        self.assertEqual(counts[key("/r/a.cpp")], {12: True})
 
     def test_ignores_template_instantiation_headers_and_separators(self):
         counts = self.parse("        -:    0:Source:/r/t.hpp\n"
@@ -53,7 +58,7 @@ class ParseGcov(unittest.TestCase):
                             "_Z1fIiEvv:\n"
                             "        1:    3:T f() {\n"
                             "------------------\n")
-        self.assertEqual(counts["/r/t.hpp"], {3: True})
+        self.assertEqual(counts[key("/r/t.hpp")], {3: True})
 
 
 class ChangedLines(unittest.TestCase):
