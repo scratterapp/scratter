@@ -727,6 +727,43 @@ test('an unauthorize() that settles after the 5 s doesn\'t undo a token given si
     assert.deepEqual(music.calls, ['unauthorize']);
 });
 
+test('an unauthorize() that settles in time leaves nothing for the 5 s timer to do (#243)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('user-token');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    await settle();
+    music.unauthorizes[0].resolve();
+    await settle();
+    p.page.amSetUserToken('token-2');
+    await settle();
+    p.runTimers(5000);
+    await settle();
+    assert.deepEqual(p.logs(), []);
+    assert.deepEqual(music.calls, ['unauthorize']);
+    assert.equal(music.musicUserToken, 'token-2');
+});
+
+test('a late unauthorize() after amConfigure again leaves the new instance signed in (#243)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('token-1');
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    await settle();
+    p.runTimers(5000);
+    await settle();
+    const again = await configure(p);
+    p.page.amSetUserToken('token-2');
+    await settle();
+    music.unauthorizes[0].resolve(); // the old instance's, late
+    await settle();
+    assert.equal(again.musicUserToken, 'token-2');
+    assert.deepEqual(again.calls, []);
+    assert.deepEqual(p.am(), ['am:ready', 'am:ready']);
+});
+
 // --- amSignIn and amCancelSignIn ------------------------------------------
 
 test('amSignIn answers am:sign-in ok with the token authorize() gives', async () => {

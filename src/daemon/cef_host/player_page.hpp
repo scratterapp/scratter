@@ -267,10 +267,9 @@ async function applyUserToken() {
         console.log(`user token: ${clean(e?.message ?? e)}`);
       });
       if (late) {
-        // When it does finish it drops any token given since, so that one is
-        // applied again.
-        const again = () => { if (music === instance) queueUserToken(); };
-        unauthorizing.then(again, again);
+        // When it does finish it drops any token given since, so the token is
+        // applied again then.
+        unauthorizing.then(queueUserToken, queueUserToken);
       }
       if (instance.isAuthorized) instance.musicUserToken = '';
       if (instance.isAuthorized) console.log('user token: MusicKit is still signed in');
