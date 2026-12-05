@@ -367,5 +367,44 @@ class AppName(unittest.TestCase):
         self.assertEqual(check_rules.check_app_name(check_rules.REPO), [])
 
 
+class Banned(unittest.TestCase):
+    def names(self, text, folder="src/daemon"):
+        return [(line, name) for line, name, _ in check_rules.banned_in(text, folder)]
+
+    def test_flags_banned_names_everywhere(self):
+        text = ("#include <regex>\n#include <iostream>\n#include <sstream>\n"
+                "std::cout << 1 << std::endl;\nint r = std::rand();\nsrand(1);\n"
+                "sprintf(buf, \"x\");\nauto f = std::async([] {});\nint n = atoi(s);\n")
+        self.assertEqual(self.names(text), [
+            (1, "<regex>"), (2, "<iostream>"), (3, "<sstream>"), (4, "std::endl"), (5, "rand"),
+            (6, "rand"), (7, "unsafe C string"), (8, "std::async"), (9, "unsafe C string")])
+
+    def test_ignores_comments_literals_and_lookalikes(self):
+        text = ("// std::regex is slow\n/* #include <iostream> */\nauto s = \"std::endl\";\n"
+                "int x = brand(1) + operand(2) + gen.rand(3) + my_atoi(s);\n"
+                "std::snprintf(buf, n, \"%d\", 1);\n")
+        self.assertEqual(self.names(text), [])
+
+    def test_hot_folders_ban_more(self):
+        text = "std::function<void()> f;\nstd::shared_ptr<int> p;\nstd::mutex m;\n"
+        self.assertEqual(self.names(text, "src/daemon"), [])
+        self.assertEqual(self.names(text, "src/client/views"), [])
+        self.assertEqual(self.names(text, "src/common"),
+                         [(1, "std::function"), (2, "std::shared_ptr"), (3, "lock")])
+        self.assertEqual(len(self.names(text, "src/daemon/audio_engine")), 3)
+
+    def test_an_allow_needs_the_name_and_a_reason(self):
+        text = ("#include <iostream> // check_rules: allow(<iostream>) reads std::cin\n"
+                "// check_rules: allow(std::endl) the flush is the point\nstd::endl;\n"
+                "std::endl; // check_rules: allow(<regex>) wrong name\n"
+                "std::endl; // check_rules: allow(std::endl)\n")
+        problems = check_rules.banned_in(text, "tools/amapi")
+        self.assertEqual([(line, problem.split(": ")[0]) for line, _, problem in problems],
+                         [(4, "std::endl is banned here"), (5, "allow(std::endl) without a reason")])
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_banned(check_rules.REPO), [])
+
+
 if __name__ == "__main__":
     unittest.main()
