@@ -66,6 +66,7 @@
 // the next stream starts playing if it should.
 
 #include "audio_sink.hpp"
+#include "common/nonblocking.hpp"
 #include "pal/win32/wasapi_sink_testing.hpp"
 
 #include <windows.h>
@@ -808,20 +809,35 @@ struct AudioSink::Impl {
         return FAILED(hr) ? hr_error(hr) : std::error_code{};
     }
 
+    // The WASAPI calls fill() can't do without, left out of RealtimeSanitizer's
+    // checks. They're Windows' side of the cycle, like PipeWire's on Linux:
+    // audioses.dll may take a lock of its own or call into the kernel in them.
+    [[nodiscard]] HRESULT wasapi_padding(UINT32& queued) const noexcept {
+        const am::common::AllowBlocking exempt{"asks how much of the buffer is still queued"};
+        return client->GetCurrentPadding(&queued);
+    }
+
+    [[nodiscard]] HRESULT wasapi_get_buffer(UINT32 frames, BYTE*& data) const noexcept {
+        const am::common::AllowBlocking exempt{"GetBuffer is where the audio for the device goes"};
+        return render_client->GetBuffer(frames, &data);
+    }
+
+    [[nodiscard]] HRESULT wasapi_release_buffer(UINT32 frames, DWORD flags) const noexcept {
+        const am::common::AllowBlocking exempt{"ReleaseBuffer hands the audio to the device"};
+        return render_client->ReleaseBuffer(frames, flags);
+    }
+
     // Fills the part of the buffer that has been played. Runs once per period.
-    // Returns false if the stream is lost.
-    //
-    // The no-allocation, no-lock, no-syscall rule covers the render callback;
-    // the WASAPI calls around it are Windows' side of the cycle, like
-    // PipeWire's on Linux.
-    [[nodiscard]] bool fill(bool silence) {
+    // Returns false if the stream is lost. Zero allocations, zero locks of our
+    // own: render() and the conversion are checked, the WASAPI calls aren't.
+    [[nodiscard]] bool fill(bool silence) noexcept AM_NONBLOCKING {
         // Shared: whatever has been played since the last event. Exclusive and
         // event-driven: always the whole buffer, which is one period; WASAPI
         // keeps a second one of its own playing meanwhile.
         UINT32 frames = buffer_frames;
         if (mode == OutputMode::Shared) {
             UINT32 queued = 0;
-            if (const HRESULT hr = client->GetCurrentPadding(&queued); FAILED(hr)) {
+            if (const HRESULT hr = wasapi_padding(queued); FAILED(hr)) {
                 return !stream_lost(hr);
             }
             frames = buffer_frames - queued;
@@ -830,11 +846,11 @@ struct AudioSink::Impl {
             return true;
         }
         BYTE* data = nullptr;
-        if (const HRESULT hr = render_client->GetBuffer(frames, &data); FAILED(hr)) {
+        if (const HRESULT hr = wasapi_get_buffer(frames, data); FAILED(hr)) {
             return !stream_lost(hr);
         }
         if (silence) {
-            return !stream_lost(render_client->ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT));
+            return !stream_lost(wasapi_release_buffer(frames, AUDCLNT_BUFFERFLAGS_SILENT));
         }
         const std::size_t samples = static_cast<std::size_t>(frames) * format.channels;
         if (sample_type == SampleType::Float32) {
@@ -844,7 +860,7 @@ struct AudioSink::Impl {
             render(rendered);
             convert(rendered, sample_type, data);
         }
-        return !stream_lost(render_client->ReleaseBuffer(frames, 0));
+        return !stream_lost(wasapi_release_buffer(frames, 0));
     }
 };
 
