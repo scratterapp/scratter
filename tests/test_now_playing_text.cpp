@@ -116,6 +116,7 @@ TEST_CASE("now playing text distinguishes nothing loaded from a loaded track", "
 
     state.track_artist = "Daft Punk";
     CHECK(displayed_track_subtitle(state, "daemon") == "Daft Punk");
+    CHECK(player_bar_subtitle(state) == "Daft Punk  \xC2\xB7  Playing");
     state.track_album = "Discovery";
     CHECK(displayed_track_subtitle(state, "daemon") == "Daft Punk - Discovery");
 }

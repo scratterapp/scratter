@@ -12,6 +12,7 @@
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
 #include "client/views/imgui_flags.hpp"
+#include "client/now_playing_text.hpp"
 #include "client/views/library_view.hpp"
 #include "client/views/search_view.hpp"
 #include "net/music_api.hpp"
@@ -40,7 +41,7 @@ namespace {
 
 constexpr std::string_view kPlaylistsJson =
     R"({"data":[)"
-    R"({"id":"p.1","type":"library-playlists","attributes":{"name":"Late Night Drive"}},)"
+    R"({"id":"p.1","type":"library-playlists","attributes":{"name":"Late Night Drive","description":{"standard":"Quiet synth tracks for empty highways."}}},)"
     R"({"id":"p.2","type":"library-playlists","attributes":{"name":"Focus, Mostly","curatorName":"Ada Brook"}},)"
     R"({"id":"p.empty","type":"library-playlists","attributes":{"name":""}})"
     R"(]})";
@@ -477,19 +478,21 @@ TEST_CASE("a search typed in the box shows its songs, and a click asks the daemo
     }
 }
 
-TEST_CASE("the search pane words the daemon's answers to a song") {
+TEST_CASE("the search pane words playback command answers cleanly") {
     using am::client::CommandOutcome;
     using am::client::song_answer_line;
-    CHECK(song_answer_line(std::nullopt) == "Asking the daemon\xE2\x80\xA6");
+    CHECK(song_answer_line(std::nullopt) == "Starting\xE2\x80\xA6");
+    CHECK(song_answer_line(CommandOutcome::Ok).empty());
     CHECK(song_answer_line(CommandOutcome::NotSupported) ==
-          "This daemon was built without CEF, so it can't play Apple Music songs");
-    CHECK(song_answer_line(CommandOutcome::Failed) ==
-          "The daemon couldn't start its browser (CEF) to play it");
-    CHECK(song_answer_line(CommandOutcome::NotConnected) == "The daemon isn't running");
+          "This build doesn't include Apple Music playback");
+    CHECK(song_answer_line(CommandOutcome::Failed) == "Couldn't start playback");
+    CHECK(song_answer_line(CommandOutcome::NotConnected) == "Not connected to the player");
     for (const CommandOutcome outcome :
-         {CommandOutcome::Ok, CommandOutcome::BadRequest, CommandOutcome::ConnectionLost,
-          CommandOutcome::TimedOut}) {
-        CHECK_FALSE(song_answer_line(outcome).empty());
+         {CommandOutcome::NotSupported, CommandOutcome::Failed, CommandOutcome::BadRequest,
+          CommandOutcome::NotConnected, CommandOutcome::ConnectionLost, CommandOutcome::TimedOut}) {
+        const std::string_view text = song_answer_line(outcome);
+        CHECK_FALSE(text.empty());
+        CHECK(text.find("daemon") == std::string_view::npos);
     }
 }
 
@@ -707,5 +710,50 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
                                       .outcome = CommandOutcome::Ok};
         scene.frame();
         CHECK_FALSE(scene.view.asked_queue_request().has_value());
+    }
+
+    SECTION("active playlist shows Playing to pause, Play to resume, and clears on queue change") {
+        Scene scene;
+        scene.state.has_queue = true;
+        scene.state.queue_revision = 4;
+        scene.state.track_source = am::common::TrackSource::Catalog;
+        scene.state.playback = am::common::PlaybackState::Paused;
+        REQUIRE(scene.wait_until_loaded());
+
+        // Click Play on p.1.
+        ImVec2 play_pos{};
+        for (int y = 90; y < 260 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
+                play_pos = {static_cast<float>(x), static_cast<float>(y)};
+                scene.click(play_pos);
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        CHECK(scene.view.active_playlist_id() == "p.1");
+        const am::client::RequestId req_id = *scene.view.asked_queue_request();
+        REQUIRE(scene.wait_for_command(Command::ReplaceQueue).has_value());
+
+        // Daemon acknowledges ReplaceQueue, bumps queue_revision to 5, and starts playing.
+        scene.state.last_result = am::client::CommandResult{
+            .id = req_id, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Ok};
+        scene.state.queue_revision = 5;
+        scene.state.playback = am::common::PlaybackState::Playing;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+
+        // Clicking the orange "Playing" chip pauses playback.
+        scene.click(play_pos);
+        CHECK(scene.wait_for_command(Command::Pause).has_value());
+
+        // Clicking "Play" while paused on the same active playlist resumes it.
+        scene.state.playback = am::common::PlaybackState::Paused;
+        scene.frame();
+        scene.click(play_pos);
+        CHECK(scene.wait_for_command(Command::Play).has_value());
+
+        // External queue replacement (Search / amctl) bumps queue_revision and clears active state.
+        scene.state.queue_revision = 6;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id().empty());
     }
 }

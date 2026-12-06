@@ -50,6 +50,8 @@ class LibraryView {
     [[nodiscard]] std::optional<RequestId> asked_queue_request() const {
         return asked_request_ == 0 ? std::nullopt : std::optional<RequestId>{asked_request_};
     }
+    // Id of the playlist currently owning the daemon's queue, or empty.
+    [[nodiscard]] std::string_view active_playlist_id() const { return active_playlist_id_; }
 
   private:
     void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
@@ -59,8 +61,10 @@ class LibraryView {
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
                          const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
-    void queue_and_play(PlaylistQueue queue, std::string_view label, DaemonLink& link);
+    void queue_and_play(PlaylistQueue queue, std::string_view label, const DaemonState& state,
+                        DaemonLink& link);
     void clear_asked_queue();
+    void clear_active_playlist();
 
     UserLibrary& library_;
     SearchView* search_ = nullptr;
@@ -71,11 +75,15 @@ class LibraryView {
     bool scroll_to_top_ = false;        // a new playlist was opened
     std::uint64_t seen_connection_ = 0; // clears stale queue feedback on daemon reconnect
 
-    // Tracks the newest Play/Shuffle/double-click queue request, matching SearchView.
+    // Tracks the newest Play/Shuffle/double-click queue request, and which
+    // playlist owns the daemon's current queue (validated by queue_revision).
     std::string asked_playlist_id_;
     std::string asked_label_;
     RequestId asked_request_ = 0;
     std::optional<CommandOutcome> asked_outcome_;
+    std::string active_playlist_id_;
+    std::optional<std::uint32_t> queued_before_revision_;
+    std::optional<std::uint32_t> active_playlist_revision_;
     std::mt19937_64 rng_;
 
     // The volume slider's value while it's dragged, as in NowPlayingView.

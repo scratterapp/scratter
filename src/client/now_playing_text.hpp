@@ -270,8 +270,36 @@ inline const char* source_label(common::TrackSource source) {
     if (!has_loaded_track(state)) {
         return playback_word(state.playback);
     }
-    return std::string{source_label(state.track_source)} + "  \xC2\xB7  " +
-           playback_word(state.playback);
+    const std::string_view label = !state.track_artist.empty()
+                                       ? std::string_view{state.track_artist}
+                                       : std::string_view{source_label(state.track_source)};
+    return std::string{label} + "  \xC2\xB7  " + playback_word(state.playback);
+}
+
+// User-facing status line after clicking a song or playlist to play.
+// Empty once the player accepted the command (the player bar and button reflect
+// playback); non-empty while starting or if the command failed.
+[[nodiscard]] inline std::string_view song_answer_line(std::optional<CommandOutcome> outcome) {
+    if (!outcome) {
+        return "Starting\xE2\x80\xA6"; // …
+    }
+    switch (*outcome) {
+    case CommandOutcome::Ok:
+        return {};
+    case CommandOutcome::NotSupported:
+        return "This build doesn't include Apple Music playback";
+    case CommandOutcome::Failed:
+        return "Couldn't start playback";
+    case CommandOutcome::BadRequest:
+        return "Couldn't read that playback request";
+    case CommandOutcome::NotConnected:
+        return "Not connected to the player";
+    case CommandOutcome::ConnectionLost:
+        return "Lost connection to the player";
+    case CommandOutcome::TimedOut:
+        return "The player didn't respond in time";
+    }
+    return {};
 }
 
 // The fold-away line for hand testing: "48000 Hz · buffer 52% · drift +3.1 ppm",

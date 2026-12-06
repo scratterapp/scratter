@@ -66,6 +66,37 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     if (state.connection_count != seen_connection_) {
         seen_connection_ = state.connection_count;
         clear_asked_queue();
+        clear_active_playlist();
+    }
+
+    // Track the outcome of our newest ReplaceQueue request and whether another
+    // command (Search, source picker, amctl) replaced the daemon's queue.
+    if (asked_request_ != 0 && !asked_outcome_ && state.last_result) {
+        if (state.last_result->id == asked_request_) {
+            asked_outcome_ = state.last_result->outcome;
+            if (*asked_outcome_ != CommandOutcome::Ok) {
+                clear_active_playlist();
+            }
+        } else if (state.last_result->id > asked_request_) {
+            clear_asked_queue();
+        }
+    }
+    if (!active_playlist_id_.empty()) {
+        const bool request_settled = asked_request_ == 0 || (asked_outcome_.has_value() &&
+                                                             *asked_outcome_ == CommandOutcome::Ok);
+        if (request_settled && state.has_queue) {
+            if (!active_playlist_revision_) {
+                if (!queued_before_revision_ || state.queue_revision != *queued_before_revision_) {
+                    active_playlist_revision_ = state.queue_revision;
+                }
+            } else if (state.queue_revision != *active_playlist_revision_) {
+                clear_active_playlist();
+            }
+        }
+        if (active_playlist_revision_ && state.has_track &&
+            state.track_source != common::TrackSource::Catalog) {
+            clear_active_playlist();
+        }
     }
 
     // Keep the user library in sync with the daemon's sign-in state.
@@ -78,6 +109,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
             open_id_.clear();
             picked_.reset();
             clear_asked_queue();
+            clear_active_playlist();
         }
     }
 
@@ -87,6 +119,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         open_id_.clear();
         picked_.reset();
         clear_asked_queue();
+        clear_active_playlist();
     }
     if (lib.status == LibraryStatus::Ready && lib.playlists && !lib.playlists->playlists.empty()) {
         const auto& playlists = lib.playlists->playlists;
@@ -306,7 +339,14 @@ void LibraryView::clear_asked_queue() {
     asked_outcome_.reset();
 }
 
-void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label, DaemonLink& link) {
+void LibraryView::clear_active_playlist() {
+    active_playlist_id_.clear();
+    queued_before_revision_.reset();
+    active_playlist_revision_.reset();
+}
+
+void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
+                                 const DaemonState& state, DaemonLink& link) {
     if (queue.items.empty()) {
         return;
     }
@@ -315,6 +355,10 @@ void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label, Da
     asked_request_ =
         link.replace_queue(std::move(queue.items), queue.start_index, /*play_if_paused=*/true);
     asked_outcome_.reset();
+    active_playlist_id_ = open_id_;
+    queued_before_revision_ =
+        state.has_queue ? std::optional<std::uint32_t>{state.queue_revision} : std::nullopt;
+    active_playlist_revision_.reset();
 }
 
 void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
@@ -414,32 +458,50 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         ImGui::PopStyleColor();
         ImGui::PopFont();
     }
+    if (!playlist.description.empty()) {
+        ImGui::Dummy({0.0f, em * 0.2f});
+        ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
+        ImGui::PushTextWrapPos(name_right - ImGui::GetWindowPos().x);
+        ImGui::TextUnformatted(playlist.description.data(),
+                               playlist.description.data() + playlist.description.size());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+    }
 
     if (asked_request_ != 0 && asked_playlist_id_ != playlist.id) {
         clear_asked_queue();
     }
-    if (asked_request_ != 0 && !asked_outcome_ && state.last_result) {
-        if (state.last_result->id == asked_request_) {
-            asked_outcome_ = state.last_result->outcome;
-        } else if (state.last_result->id > asked_request_) {
-            clear_asked_queue();
-        }
-    }
 
     // Play and Shuffle queue the playlist's playable tracks through the daemon (#258).
     const bool can_play = tracks_ready && has_playable_tracks(tracks);
+    const bool playlist_active = !active_playlist_id_.empty() && active_playlist_id_ == playlist.id;
+    const bool playing_state =
+        state.playback == PlaybackState::Playing || state.playback == PlaybackState::Buffering;
+    const bool playlist_playing = playlist_active && playing_state;
     ImGui::Dummy({0.0f, em * 0.4f});
-    ImGui::BeginDisabled(!can_play);
-    if (chip("Play", true)) {
-        queue_and_play(build_playlist_queue(tracks), name, link);
+    ImGui::BeginDisabled(!can_play && !playlist_playing);
+    if (chip(playlist_playing ? "Playing" : "Play", true)) {
+        if (playlist_playing) {
+            link.pause();
+        } else if (playlist_active && state.playback == PlaybackState::Paused) {
+            link.play();
+        } else {
+            queue_and_play(build_playlist_queue(tracks), name, state, link);
+        }
     }
     const bool play_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-    ImGui::SameLine(0.0f, em * 0.7f);
-    if (chip("Shuffle", false)) {
-        queue_and_play(build_shuffled_queue(tracks, rng_), name, link);
+    if (playlist_playing && play_hovered) {
+        ImGui::SetItemTooltip("Click to pause");
     }
     ImGui::EndDisabled();
-    if (!can_play && (play_hovered || ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))) {
+    ImGui::SameLine(0.0f, em * 0.7f);
+    ImGui::BeginDisabled(!can_play);
+    if (chip("Shuffle", false)) {
+        queue_and_play(build_shuffled_queue(tracks, rng_), name, state, link);
+    }
+    const bool shuffle_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    ImGui::EndDisabled();
+    if ((!can_play && !playlist_playing && play_hovered) || (!can_play && shuffle_hovered)) {
         const char* reason = tracks_loading  ? "Loading songs\xE2\x80\xA6"
                              : tracks_failed ? "Couldn't load the songs in this playlist"
                              : tracks.empty()
@@ -454,16 +516,19 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         library_.refresh();
     }
     ImGui::SetItemTooltip("Reload your playlists from Apple Music");
-    if (asked_request_ != 0) {
-        ImGui::Dummy({0.0f, em * 0.25f});
-        const std::string line = "\xE2\x80\x9C" + asked_label_ +
-                                 "\xE2\x80\x9D: " + std::string{song_answer_line(asked_outcome_)};
-        const bool is_error = asked_outcome_.has_value() && *asked_outcome_ != CommandOutcome::Ok;
-        ImGui::PushStyleColor(ImGuiCol_Text, is_error ? kAccent : kTextDim);
-        ImGui::PushTextWrapPos(name_right - ImGui::GetWindowPos().x);
-        ImGui::TextUnformatted(line.c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::PopStyleColor();
+    if (asked_request_ != 0 && asked_outcome_.has_value() &&
+        *asked_outcome_ != CommandOutcome::Ok) {
+        const std::string_view answer = song_answer_line(asked_outcome_);
+        if (!answer.empty()) {
+            ImGui::Dummy({0.0f, em * 0.25f});
+            const std::string line =
+                "\xE2\x80\x9C" + asked_label_ + "\xE2\x80\x9D: " + std::string{answer};
+            ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+            ImGui::PushTextWrapPos(name_right - ImGui::GetWindowPos().x);
+            ImGui::TextUnformatted(line.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+        }
     }
     ImGui::EndGroup();
     const float header_bottom = std::max(cover_at.y + cover, ImGui::GetItemRectMax().y);
@@ -546,7 +611,8 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
             }
             if ((double_clicked || activated_key) && song.catalog_id != 0) {
                 queue_and_play(build_playlist_queue(tracks, index),
-                               song.title.empty() ? std::string_view{name} : song.title, link);
+                               song.title.empty() ? std::string_view{name} : song.title, state,
+                               link);
             }
             const bool picked = picked_ == index;
             if (picked || hovered) {

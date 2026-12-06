@@ -224,7 +224,11 @@ TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[
     const am::common::QueueItem tone{
         .catalog_id = 0, .source = am::common::TrackSource::Tone, .reserved = {}};
     CHECK(outcome_of(window, l, l.replace_queue({tone}, 1)) == CommandOutcome::BadRequest);
+    REQUIRE(window.wait_for(l, [](const DaemonState& st) { return st.has_queue; }));
+    const std::uint32_t rev_before = l.state().queue_revision;
     CHECK(outcome_of(window, l, l.replace_queue({tone, tone}, 1)) == CommandOutcome::Ok);
+    CHECK(window.wait_for(
+        l, [rev_before](const DaemonState& st) { return st.queue_revision != rev_before; }));
 
     // play_if_paused resumes playback after a successful ReplaceQueue while
     // paused, without clobbering ReplaceQueue's CommandResult or unpausing on
