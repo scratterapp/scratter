@@ -454,10 +454,13 @@ TEST_CASE("SignInPageBody round-trips a loopback address", "[ipc][messages][sign
                               [](std::byte b) { return b == std::byte{0}; }));
 }
 
-TEST_CASE("SignInPageBody takes ports 1 to 65535 and an address that fills the field",
+TEST_CASE("SignInPageBody takes ports 1025 to 65535 and an address that fills the field",
           "[ipc][messages][sign-in]") {
+    // `//` and `..` are allowed on purpose: the host is fixed, so to a browser
+    // they're only path.
     for (const std::string_view url :
-         {"http://127.0.0.1:1/", "http://127.0.0.1:65535/", "http://127.0.0.1:1025/a/b/"}) {
+         {"http://127.0.0.1:1025/", "http://127.0.0.1:65535/", "http://127.0.0.1:41917/a/b/",
+          "http://127.0.0.1:41917//evil.example/", "http://127.0.0.1:41917/../"}) {
         INFO(url);
         const auto body = make_sign_in_page(url);
         REQUIRE(body.has_value());
@@ -491,6 +494,8 @@ TEST_CASE("SignInPageBody refuses anything but http on 127.0.0.1", "[ipc][messag
              "http://127.0.0.1/",                    // no port
              "http://127.0.0.1:/",                   // an empty port
              "http://127.0.0.1:0/",                  // port 0
+             "http://127.0.0.1:631/",                // a reserved port (CUPS)
+             "http://127.0.0.1:1024/",               // the last reserved one
              "http://127.0.0.1:041917/",             // a leading zero
              "http://127.0.0.1:65536/",              // past the last port
              "http://127.0.0.1:999999/",             // six digits
@@ -508,6 +513,10 @@ TEST_CASE("SignInPageBody refuses anything but http on 127.0.0.1", "[ipc][messag
         CHECK(make_sign_in_page(url).error() == BodyError::BadValue);
         CHECK(decode_body<SignInPageBody>(raw_page(url)).error() == BodyError::BadValue);
     }
+
+    // A zero byte inside the text would hide the rest of it from a client.
+    using std::string_view_literals::operator""sv;
+    CHECK(make_sign_in_page("http://127.0.0.1:41917/a\0b"sv).error() == BodyError::BadValue);
 }
 
 TEST_CASE("SignInPageBody refuses bytes after the address", "[ipc][messages][sign-in]") {

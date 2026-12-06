@@ -290,10 +290,10 @@ struct QueueStatusBody {
 //             whatever the outcome, so the asker always hears back
 //
 // Where the sign-in shows depends on the daemon. One that opens a window of
-// its own does so. One whose sign-in is a page in the user's own browser (on
-// Linux, so the Apple ID password isn't typed into an X11 window other apps
-// can read) sends the asker a SignInPageEvent once the page is ready, after
-// the SigningIn event, and the asker opens it (see SignInPageBody).
+// its own does so. One whose sign-in is a page in the user's own browser
+// (Linux: see SignInPageBody) sends the asker a SignInPageEvent with its
+// address before the SigningIn event, and the asker opens it. So a SigningIn
+// with no SignInPageEvent before it means the daemon opened a window.
 //
 // What each action does in each state (the same list is in the
 // AuthEscalationReq row of the spec's message table):
@@ -364,14 +364,29 @@ struct AuthStatusBody {
 
 // SignInPageEvent. Where the sign-in page is, when the daemon's sign-in is a
 // page in the user's own browser: an address on 127.0.0.1 that the daemon
-// serves itself, for as long as the sign-in lasts. Sent only to the client
-// whose SignIn started it, once, after the SigningIn AuthStatusEvent. A window
-// opens it in the user's browser; amctl prints it. A daemon that opens a
-// window of its own never sends it.
+// serves itself while the sign-in lasts. On Linux that keeps the Apple ID
+// password out of an X11 window CEF would open, which other X11 apps can
+// read; it helps only as far as the browser itself runs on Wayland, as
+// current Firefox and Chromium do by default. A daemon that opens a window of
+// its own never sends it.
 //
-// The path holds a secret, so the address isn't logged, and nothing but the
-// page is behind it: the Music-User-Token goes from the page straight to the
-// daemon, never through a client.
+//   - Only to the client whose SignIn started it, before the SigningIn
+//     AuthStatusEvent. A window opens it in the user's browser; amctl prints
+//     it.
+//   - A SignIn while SigningIn sends that asker a new address, so a closed
+//     tab or a window that went away can open the page again.
+//   - The asker disconnecting doesn't end the sign-in. It ends when the page
+//     hands over a token or Apple refuses (SignInFailed), on a SignOut, or
+//     after a time the daemon picks (SignInCancelled).
+//   - If the page can't be served there is no address: the attempt ends
+//     SignedOut with SignInFailed.
+//
+// The path holds a secret. Another local user can read a browser's command
+// line, and with it the address, so each address works once: the first load
+// uses it up, and a second one ends the attempt with SignInFailed. The
+// address is never logged, and the Music-User-Token goes from the page
+// straight to the daemon, never through a client. The rest of what the
+// server checks is in spec 3.3.3.
 //
 // It comes from another process and a client hands it to the desktop to
 // open, so is_valid() takes only what is_sign_in_page_url() allows: plain
@@ -379,13 +394,15 @@ struct AuthStatusBody {
 // address is zero-padded, with nothing after the first zero byte.
 inline constexpr std::size_t kSignInPageUrlBytes = 128;
 inline constexpr std::string_view kSignInPageUrlPrefix = "http://127.0.0.1:";
+// Ports below this are reserved for system services; CefServer won't bind them.
+inline constexpr std::uint32_t kMinSignInPagePort = 1025;
 
 struct SignInPageBody {
     std::array<char, kSignInPageUrlBytes> url; // http://127.0.0.1:<port>/<path>
 };
 
 // True for an address SignInPageBody may carry: "http://127.0.0.1:", a port
-// from 1 to 65535 in digits with no leading zero, then "/" and a path of
+// from 1025 to 65535 in digits with no leading zero, then "/" and a path of
 // ASCII letters, digits and -._~/ only. That leaves out anything that could
 // point elsewhere or mean something else to a browser: another scheme or
 // host, a user name (@), percent-escapes, a backslash, a query or a fragment.
@@ -394,13 +411,15 @@ struct SignInPageBody {
         return false;
     }
     url.remove_prefix(kSignInPageUrlPrefix.size());
-    std::size_t digits = 0;
-    std::uint32_t port = 0;
-    while (digits < url.size() && digits <= 5 && url[digits] >= '0' && url[digits] <= '9') {
-        port = (port * 10) + static_cast<std::uint32_t>(url[digits] - '0');
-        ++digits;
+    const std::size_t digits = std::min(url.find_first_not_of("0123456789"), url.size());
+    if (digits == 0 || digits > 5 || url.front() == '0') {
+        return false;
     }
-    if (digits == 0 || digits > 5 || url.front() == '0' || port > 65535) {
+    std::uint32_t port = 0;
+    for (const char c : url.substr(0, digits)) {
+        port = (port * 10) + static_cast<std::uint32_t>(c - '0');
+    }
+    if (port < kMinSignInPagePort || port > 65535) {
         return false;
     }
     url.remove_prefix(digits);
@@ -413,7 +432,8 @@ struct SignInPageBody {
     });
 }
 
-static_assert(is_sign_in_page_url("http://127.0.0.1:1/"));
+static_assert(is_sign_in_page_url("http://127.0.0.1:1025/"));
+static_assert(!is_sign_in_page_url("http://127.0.0.1:1024/"));
 static_assert(is_sign_in_page_url("http://127.0.0.1:65535/a-b_c.d~e/"));
 static_assert(!is_sign_in_page_url("http://127.0.0.1:65536/"));
 static_assert(!is_sign_in_page_url("http://127.0.0.1:0/"));
