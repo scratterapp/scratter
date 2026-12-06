@@ -6,10 +6,9 @@ section 3.4.2.
 - `waiting_view.cpp`: what the window shows while the daemon isn't connected.
 - `now_playing.cpp`: what's playing, the position, play/pause, stop and volume.
 - `spectrum.cpp`: the spectrum's 64 bars along the bottom of the now-playing view.
-- `library_view.cpp`: the playlists down the side, the open one's songs, and a
-  player bar along the bottom. It shows `../sample_library.hpp` until the
-  MusicKit key exists, with Play and Shuffle greyed out. "Search" in its side
-  bar opens the search pane in the middle instead.
+- `library_view.cpp`: the signed-in user's playlists down the side
+  (`../user_library.hpp`), the open one's songs, and a player bar along the
+  bottom. "Search" in its side bar opens the search pane in the middle instead.
 - `search_view.cpp`: the search pane: a search box, then the songs and albums
   the Apple Music catalog has (`../catalog_search.hpp` does the searching).
   Clicking a song asks the daemon to play it by its catalog id.

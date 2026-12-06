@@ -90,6 +90,13 @@ add_library(am_client_search STATIC catalog_search.cpp)
 target_link_libraries(am_client_search PUBLIC am_net am_pal am_common Threads::Threads)
 am_enable_warnings(am_client_search)
 
+# The signed-in user's library playlists (user_library.hpp), apart from am-ui
+# for the same reason.
+add_library(am_client_library STATIC user_library.cpp)
+target_link_libraries(am_client_library PUBLIC am_client_search am_net am_pal am_common
+                                               Threads::Threads)
+am_enable_warnings(am_client_library)
+
 add_executable(am-ui
     main_client.cpp
     theme.cpp
@@ -100,7 +107,8 @@ add_executable(am-ui
     views/spectrum.cpp
     views/waiting_view.cpp
 )
-target_link_libraries(am-ui PRIVATE am_client_core am_client_search am_imgui am_net am_pal am_common)
+target_link_libraries(am-ui PRIVATE am_client_core am_client_search am_client_library am_imgui
+                                    am_net am_pal am_common)
 am_enable_warnings(am-ui)
 # Built next to the daemon (the top of the build folder), not in src/client/:
 # the daemon starts the am-ui that sits beside it when the desktop asks to see
