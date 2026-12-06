@@ -194,7 +194,7 @@ The header, the opcodes and the `static_assert`s that pin its layout are in `src
 
 **The play queue** (#129, #181). The daemon keeps a list of items and the index of the one that plays. It may start empty (when nothing is loaded yet, `TrackSource::None`, `count` 0, `current_index` `kNoQueueIndex`) until a client loads or replaces it; once populated, it keeps at least one item. When a song ends the next item plays; after the last one the daemon stops and keeps the queue. An item can be a test source too, which the tests use; those loop, so only Next moves on from them. The same song can be in the queue twice, so clients follow the index, not the catalog id. Previous, on purpose: after the last song has ended (the position is back at 0) it goes to the item before rather than restarting the one that ended, and on the first item it restarts it, where MPRIS would have the player stop; restarting is what the media keys of most players do. Clients hear the queue changed through a small `QueueChangedEvent` and fetch the items with `QueueGetReq` (above).
 
-The other opcodes get bodies when the code that needs them is written. Until the first release, adding opcodes or bodies keeps `kProtocolVersion` at 2; after it, any change to an existing body's layout or meaning bumps it.
+The other opcodes get bodies when the code that needs them is written. Until the first release, adding opcodes or bodies keeps `kProtocolVersion` at 3; after it, any change to an existing body's layout or meaning bumps it.
 
 - **Integrity Validation:** `header_crc32c` is computed in 4 CPU cycles using SSE4.2 (`_mm_crc32_u64` / `_mm_crc32_u32`) on `x86_64` or ARMv8 CRC32 instructions (`__crc32cd`).
     
