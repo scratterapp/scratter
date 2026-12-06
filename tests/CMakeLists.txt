@@ -443,6 +443,9 @@ if(Python3_FOUND)
     # The parsing in the CI coverage check (tools/coverage/check_coverage.py).
     add_test(NAME check_coverage_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/coverage/test_check_coverage.py")
+    # The report the nightly mutation job prints (tools/mutation/mutation_report.py).
+    add_test(NAME mutation_report_tests
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/mutation/test_mutation_report.py")
 endif()
 
 # Runs the player page's script under Node with a fake MusicKit and checks the

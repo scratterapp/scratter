@@ -1,0 +1,12 @@
+# Mull's settings for the nightly mutation-testing job (.github/workflows/mutation.yml).
+# Mutants go only into src/common/ and src/daemon/; the tests, the PAL and
+# fetched libraries are compiled as usual.
+quiet: true
+mutators:
+  - cxx_all
+includePaths:
+  - /src/common/
+  - /src/daemon/
+excludePaths:
+  - /src/daemon/cef_host/
+  - /_deps/
