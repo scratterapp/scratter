@@ -129,5 +129,16 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             sum = sum + touch(playlist, size);
         }
     }
+    arena().reset();
+    if (const auto playlists = parser().parse_playlist_list(body, arena())) {
+        sum = sum + touch(playlists->next);
+        for (const Playlist& playlist : playlists->playlists) {
+            sum = sum + touch(playlist, size);
+        }
+    }
+    arena().reset();
+    if (const auto songs = parser().parse_song_list(body, arena())) {
+        sum = sum + touch(songs->next) + touch(songs->songs, size);
+    }
     return 0;
 }

@@ -281,7 +281,24 @@ Status read_array(od::value value, LinearArena& arena, std::span<const T>& out,
     return {};
 }
 
-Status read_song_attributes(od::value value, LinearArena& arena, Song& song) {
+// "playParams": {"id": "i.xyz", "catalogId": "1440857786", ...}. Library
+// songs carry their numeric catalog id here rather than in the resource's own
+// `id`.
+Status read_play_params(od::value value, std::uint64_t& catalog_id) {
+    return for_each_field(value, [&](std::string_view key, od::value field) -> Status {
+        if (key == "catalogId") {
+            std::string_view text;
+            if (Status status = peek_string(field, text); !status) {
+                return status;
+            }
+            catalog_id = to_catalog_id(text);
+        }
+        return {};
+    });
+}
+
+Status read_song_attributes(od::value value, LinearArena& arena, Song& song,
+                            std::uint64_t& play_params_catalog_id) {
     return for_each_field(value, [&](std::string_view key, od::value field) -> Status {
         if (key == "name") {
             return read_string(field, arena, song.title);
@@ -304,6 +321,9 @@ Status read_song_attributes(od::value value, LinearArena& arena, Song& song) {
         if (key == "artwork") {
             return read_artwork(field, arena, song.artwork);
         }
+        if (key == "playParams") {
+            return read_play_params(field, play_params_catalog_id);
+        }
         return {};
     });
 }
@@ -312,6 +332,7 @@ Status read_song_attributes(od::value value, LinearArena& arena, Song& song) {
 // about its type), left out if it's a music video or anything else.
 std::expected<bool, ParseError> read_song(od::value value, LinearArena& arena, Song& song) {
     bool is_song = true;
+    std::uint64_t play_params_catalog_id = 0;
     Status status = for_each_field(value, [&](std::string_view key, od::value field) -> Status {
         if (key == "id") {
             return read_string(field, arena, song.id);
@@ -323,7 +344,7 @@ std::expected<bool, ParseError> read_song(od::value value, LinearArena& arena, S
             return peeked;
         }
         if (key == "attributes") {
-            return read_song_attributes(field, arena, song);
+            return read_song_attributes(field, arena, song, play_params_catalog_id);
         }
         return {};
     });
@@ -333,7 +354,8 @@ std::expected<bool, ParseError> read_song(od::value value, LinearArena& arena, S
     if (song.id.empty()) {
         return std::unexpected(ParseError::NoResource);
     }
-    song.catalog_id = to_catalog_id(song.id);
+    const std::uint64_t id_number = to_catalog_id(song.id);
+    song.catalog_id = id_number != 0 ? id_number : play_params_catalog_id;
     return is_song;
 }
 
@@ -416,9 +438,16 @@ Status read_description(od::value value, LinearArena& arena, std::string_view& d
 
 std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& arena,
                                               Playlist& playlist) {
+    bool is_playlist = true;
     Status status = for_each_field(value, [&](std::string_view key, od::value field) -> Status {
         if (key == "id") {
             return read_string(field, arena, playlist.id);
+        }
+        if (key == "type") {
+            std::string_view type;
+            Status peeked = peek_string(field, type);
+            is_playlist = type.empty() || type == "playlists" || type == "library-playlists";
+            return peeked;
         }
         if (key == "attributes") {
             return for_each_field(field, [&](std::string_view attribute, od::value v) -> Status {
@@ -448,7 +477,7 @@ std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& aren
     if (playlist.id.empty()) {
         return std::unexpected(ParseError::NoResource);
     }
-    return true;
+    return is_playlist;
 }
 
 // The object every response is. Something that isn't JSON at all (an HTML
@@ -496,6 +525,52 @@ std::expected<std::span<const T>, ParseError> read_data(od::document& doc, Linea
         return std::unexpected(ParseError::NoResource);
     }
     return items;
+}
+
+// {"data": [...], "next": "..."}: a paginated list. Unlike read_data(), an
+// empty `data` array is valid (e.g. a user with no playlists or an empty
+// playlist), while a missing or null `data` is still NoResource.
+template <typename T> struct Page {
+    std::span<const T> items;
+    std::string_view next;
+};
+
+template <typename T, typename ReadOne>
+std::expected<Page<T>, ParseError> read_page(od::document& doc, LinearArena& arena,
+                                             const ReadOne& read_one) {
+    od::object root;
+    if (Status status = root_object(doc, root); !status) {
+        return std::unexpected(status.error());
+    }
+    Page<T> page;
+    bool has_data = false;
+    Status status = for_each_field(root, [&](std::string_view key, od::value field) -> Status {
+        if (key == "data") {
+            const auto null = is_null(field);
+            if (!null) {
+                return std::unexpected(null.error());
+            }
+            if (*null) {
+                return {};
+            }
+            has_data = true;
+            return read_array<T>(field, arena, page.items, read_one);
+        }
+        if (key == "next") {
+            return read_string(field, arena, page.next);
+        }
+        return {};
+    });
+    if (!status) {
+        return std::unexpected(status.error());
+    }
+    if (!doc.at_end()) {
+        return std::unexpected(ParseError::NotJson);
+    }
+    if (!has_data) {
+        return std::unexpected(ParseError::NoResource);
+    }
+    return page;
 }
 
 } // namespace
@@ -659,6 +734,33 @@ CatalogParser::parse_search(std::span<const std::byte> body, LinearArena& arena)
         return std::unexpected(ParseError::NoResource);
     }
     return results;
+}
+
+std::expected<PlaylistPage, ParseError>
+CatalogParser::parse_playlist_list(std::span<const std::byte> body, LinearArena& arena) noexcept {
+    if (Status status = impl_->open(body); !status) {
+        return std::unexpected(status.error());
+    }
+    const auto page = read_page<Playlist>(impl_->doc, arena, [&](od::value v, Playlist& playlist) {
+        return read_playlist(v, arena, playlist);
+    });
+    if (!page) {
+        return std::unexpected(page.error());
+    }
+    return PlaylistPage{.playlists = page->items, .next = page->next};
+}
+
+std::expected<SongPage, ParseError> CatalogParser::parse_song_list(std::span<const std::byte> body,
+                                                                   LinearArena& arena) noexcept {
+    if (Status status = impl_->open(body); !status) {
+        return std::unexpected(status.error());
+    }
+    const auto page = read_page<Song>(
+        impl_->doc, arena, [&](od::value v, Song& song) { return read_song(v, arena, song); });
+    if (!page) {
+        return std::unexpected(page.error());
+    }
+    return SongPage{.songs = page->items, .next = page->next};
 }
 
 } // namespace am::net

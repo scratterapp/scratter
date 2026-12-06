@@ -20,6 +20,7 @@
 #include "net/http_client.hpp"
 
 #include <cstdint>
+#include <expected>
 #include <string>
 #include <string_view>
 
@@ -27,8 +28,10 @@ namespace am::net {
 
 inline constexpr std::string_view kMusicApiOrigin = "https://api.music.apple.com";
 
-// Apple lets a search return at most 25 of each kind.
+// Apple lets a search return at most 25 of each kind, and a library page at
+// most 100 items.
 inline constexpr std::uint32_t kMaxSearchLimit = 25;
+inline constexpr std::uint32_t kMaxLibraryLimit = 100;
 
 // A storefront is a country's store, named by its two-letter code in lower
 // case ("us", "gb", "jp"). The catalog differs between them.
@@ -42,6 +45,11 @@ inline constexpr std::uint32_t kMaxSearchLimit = 25;
 // byte as %XX.
 [[nodiscard]] std::string query_escape(std::string_view text);
 
+// Whether `path` is a safe relative pagination URL from a library response's
+// `next` field: starts with "/v1/me/library/", stays inside that path (no
+// "..", backslashes or fragments), and contains only visible ASCII.
+[[nodiscard]] bool valid_library_next(std::string_view path) noexcept;
+
 // GET /v1/catalog/{storefront}/search for songs, albums and playlists
 // matching `term`, up to `limit` of each (1 to kMaxSearchLimit; anything else
 // is clamped). The answer goes to CatalogParser::parse_search(). `origin` is
@@ -50,5 +58,26 @@ inline constexpr std::uint32_t kMaxSearchLimit = 25;
                                                  std::string_view storefront, std::string_view term,
                                                  std::uint32_t limit,
                                                  std::string_view origin = kMusicApiOrigin);
+
+// GET /v1/me/library/playlists for the signed-in user's playlists, up to
+// `limit` per page (1 to kMaxLibraryLimit; clamped). Needs both tokens. The
+// answer goes to CatalogParser::parse_playlist_list().
+[[nodiscard]] HttpRequest library_playlists_request(std::string_view developer_token,
+                                                    std::string_view user_token,
+                                                    std::uint32_t limit = kMaxLibraryLimit,
+                                                    std::string_view origin = kMusicApiOrigin);
+
+// GET /v1/me/library/playlists/{playlist_id}/tracks, up to `limit` per page
+// (1 to kMaxLibraryLimit; clamped). Needs both tokens. The answer goes to
+// CatalogParser::parse_song_list().
+[[nodiscard]] HttpRequest library_playlist_tracks_request(
+    std::string_view developer_token, std::string_view user_token, std::string_view playlist_id,
+    std::uint32_t limit = kMaxLibraryLimit, std::string_view origin = kMusicApiOrigin);
+
+// Follows a `next` relative URL from a library page response. Refuses
+// (HttpError::BadRequest) any path valid_library_next() rejects.
+[[nodiscard]] std::expected<HttpRequest, HttpError>
+library_next_request(std::string_view developer_token, std::string_view user_token,
+                     std::string_view next_path, std::string_view origin = kMusicApiOrigin);
 
 } // namespace am::net

@@ -1,7 +1,7 @@
 // am-ui: the app window. It connects to the daemon in the background
 // (daemon_link.hpp) and shows what's playing, with play/pause, stop and volume
-// (views/now_playing.cpp), the playlists (views/library_view.cpp, sample data
-// for now) and a search of the Apple Music catalog (views/search_view.cpp), or
+// (views/now_playing.cpp), the signed-in user's playlists (views/library_view.cpp)
+// and a search of the Apple Music catalog (views/search_view.cpp), or
 // a waiting screen while the daemon isn't there.
 // Closing it only disconnects: the music keeps playing in the daemon. SDL3
 // makes the window and reads input, Dear ImGui decides what goes in it, and
@@ -22,9 +22,9 @@
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
 #include "client/frame_pacer.hpp"
-#include "client/sample_library.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
+#include "client/user_library.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/views/library_view.hpp"
 #include "client/views/now_playing.hpp"
@@ -356,12 +356,13 @@ int run_window(int argc, char** argv) {
     }
     am::client::TelemetryReader telemetry{options->daemon_name};
     am::client::NowPlayingView now_playing{renderer_name};
-    // The catalog search wakes the window the same way when its results come
-    // in. It starts nothing (no keyring, no curl, no thread) until the first
-    // search, so it costs the window's start-up nothing.
+    // The catalog search and user library wake the window the same way when
+    // their results come in. Neither starts anything (no keyring, no curl, no
+    // thread) until used, so they cost the window's start-up nothing.
     am::client::CatalogSearch catalog_search{{}, &am::client::developer_token_from_keyring, wake};
+    am::client::UserLibrary user_library{{}, &am::client::library_tokens_from_keyring, wake};
     am::client::SearchView search_view{catalog_search};
-    am::client::LibraryView library{am::client::sample::kPlaylists, &search_view};
+    am::client::LibraryView library{user_library, &search_view};
     am::client::Screen screen = am::client::Screen::NowPlaying;
 
     // The daemon's raise_count when the window last came to the front.
@@ -478,10 +479,11 @@ int run_window(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     const int code = run_window(argc, argv);
-    // Everything of ours is closed by now. A search still waiting on the
-    // keyring's unlock prompt can't be stopped, so leave without the global
-    // destructors that would run under it (catalog_search.hpp).
-    if (am::client::CatalogSearch::token_reads_under_way()) {
+    // Everything of ours is closed by now. A search or library read still
+    // waiting on the keyring's unlock prompt can't be stopped, so leave
+    // without the global destructors that would run under it.
+    if (am::client::CatalogSearch::token_reads_under_way() ||
+        am::client::UserLibrary::token_reads_under_way()) {
         std::fflush(stdout);
         std::fflush(stderr);
         std::_Exit(code);

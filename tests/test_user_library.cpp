@@ -1,0 +1,454 @@
+// Tests for am-ui's user library loader (src/client/user_library.hpp, #257),
+// against the local HTTP server in http_test_server.hpp. Tokens come from a
+// stand-in keyring, so nothing here needs a real keyring or Apple account.
+
+#include "client/user_library.hpp"
+#include "net/music_api.hpp"
+
+#include "http_test_server.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <expected>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <thread>
+
+namespace {
+
+using namespace std::chrono_literals;
+using am::client::LibraryState;
+using am::client::LibraryStatus;
+using am::client::LibraryTokens;
+using am::client::TracksStatus;
+using am::client::UserLibrary;
+using am::client::UserLibraryOptions;
+using am::test::Answer;
+using am::test::TestServer;
+
+constexpr std::string_view kDevToken = "test-dev-token";
+constexpr std::string_view kUserToken = "test-user-token";
+
+std::string playlists_path(std::uint32_t limit = 100) {
+    return am::net::library_playlists_request(kDevToken, kUserToken, limit, "").url;
+}
+
+std::string tracks_path(std::string_view id, std::uint32_t limit = 100) {
+    return am::net::library_playlist_tracks_request(kDevToken, kUserToken, id, limit, "").url;
+}
+
+class Keyring {
+  public:
+    am::client::LibraryTokenSource source() {
+        return [this] -> std::expected<LibraryTokens, std::string> {
+            ++reads_;
+            if (!has_tokens_) {
+                return std::unexpected("Sign in with your Apple ID to view your library");
+            }
+            return LibraryTokens{.developer_token = std::string{kDevToken},
+                                 .user_token = std::string{kUserToken}};
+        };
+    }
+    void set_has_tokens(bool has) { has_tokens_ = has; }
+    [[nodiscard]] int reads() const { return reads_; }
+
+  private:
+    std::atomic<int> reads_{0};
+    std::atomic<bool> has_tokens_{true};
+};
+
+class Wakes {
+  public:
+    UserLibrary::WakeCallback callback() {
+        return [this] {
+            {
+                const std::scoped_lock lock(mutex_);
+                ++count_;
+            }
+            changed_.notify_all();
+        };
+    }
+    [[nodiscard]] int count() const {
+        const std::scoped_lock lock(mutex_);
+        return count_;
+    }
+    [[nodiscard]] bool wait_for(const UserLibrary& lib,
+                                const std::function<bool(const LibraryState&)>& done,
+                                std::chrono::milliseconds timeout = 5s) {
+        const auto until = std::chrono::steady_clock::now() + timeout;
+        std::unique_lock lock(mutex_);
+        for (;;) {
+            const int seen = count_;
+            lock.unlock();
+            if (done(lib.state())) {
+                return true;
+            }
+            lock.lock();
+            if (!changed_.wait_until(lock, until, [&] { return count_ != seen; })) {
+                lock.unlock();
+                return done(lib.state());
+            }
+        }
+    }
+
+  private:
+    mutable std::mutex mutex_;
+    std::condition_variable changed_;
+    int count_ = 0;
+};
+
+bool playlists_done(const LibraryState& s) {
+    return s.status != LibraryStatus::Idle && s.status != LibraryStatus::Loading;
+}
+
+bool tracks_done(const LibraryState& s) {
+    return s.tracks_status != TracksStatus::Idle && s.tracks_status != TracksStatus::Loading;
+}
+
+UserLibraryOptions options_for(const TestServer& server, std::size_t max_pages = 50) {
+    return UserLibraryOptions{.page_limit = 100, .max_pages = max_pages, .origin = server.url("")};
+}
+
+constexpr std::string_view kPlaylistsPage1 =
+    R"({"data":[{"id":"p.1","type":"library-playlists","attributes":{"name":"First"}}],)"
+    R"("next":"/v1/me/library/playlists?offset=1"})";
+constexpr std::string_view kPlaylistsPage2 =
+    R"({"data":[{"id":"p.2","type":"library-playlists","attributes":{"name":"Second","curatorName":"Apple Music"}}]})";
+
+constexpr std::string_view kTracksP1Page1 =
+    R"({"data":[{"id":"i.a","type":"library-songs","attributes":{)"
+    R"("name":"Track A","artistName":"Artist A","albumName":"Album A",)"
+    R"("durationInMillis":180000,"playParams":{"catalogId":"1001"}}}],)"
+    R"("next":"/v1/me/library/playlists/p.1/tracks?offset=1"})";
+constexpr std::string_view kTracksP1Page2 =
+    R"({"data":[{"id":"i.b","type":"library-songs","attributes":{)"
+    R"("name":"Track B","artistName":"Artist B","albumName":"Album B",)"
+    R"("durationInMillis":200000,"playParams":{"catalogId":"1002"}}}]})";
+constexpr std::string_view kTracksP2 =
+    R"({"data":[{"id":"i.c","type":"library-songs","attributes":{)"
+    R"("name":"Track C","artistName":"Artist C","albumName":"Album C",)"
+    R"("durationInMillis":120000}}]})";
+
+TEST_CASE("UserLibrary starts lazily and paginates playlists and tracks", "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(playlists_path(), Answer{.body = std::string{kPlaylistsPage1}});
+    server.answer("/v1/me/library/playlists?offset=1",
+                  Answer{.body = std::string{kPlaylistsPage2}});
+    server.answer(tracks_path("p.1"), Answer{.body = std::string{kTracksP1Page1}});
+    server.answer("/v1/me/library/playlists/p.1/tracks?offset=1",
+                  Answer{.body = std::string{kTracksP1Page2}});
+    server.answer(tracks_path("p.2"), Answer{.body = std::string{kTracksP2}});
+
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    CHECK(lib.state().status == LibraryStatus::Idle);
+    CHECK(keyring.reads() == 0);
+    CHECK(server.requests() == 0);
+
+    lib.load();
+    lib.load(); // idempotent while Loading
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+
+    const LibraryState s = lib.state();
+    REQUIRE(s.status == LibraryStatus::Ready);
+    REQUIRE(s.playlists);
+    REQUIRE(s.playlists->playlists.size() == 2);
+    CHECK(s.playlists->playlists[0].id == "p.1");
+    CHECK(s.playlists->playlists[0].name == "First");
+    CHECK(s.playlists->playlists[1].id == "p.2");
+    CHECK(s.playlists->playlists[1].curator == "Apple Music");
+    CHECK(server.last_request().find("Authorization: Bearer test-dev-token") != std::string::npos);
+    CHECK(server.last_request().find("Music-User-Token: test-user-token") != std::string::npos);
+    CHECK(keyring.reads() == 1);
+
+    // Calling load() again while Ready does nothing.
+    lib.load();
+    CHECK(server.requests() == 2);
+
+    // Opening p.1 fetches both pages of its tracks.
+    lib.open_playlist(""); // ignored
+    lib.open_playlist("p.1");
+    REQUIRE(wakes.wait_for(lib, tracks_done));
+    const LibraryState t1 = lib.state();
+    REQUIRE(t1.tracks_status == TracksStatus::Ready);
+    REQUIRE(t1.tracks);
+    REQUIRE(t1.tracks->tracks.size() == 2);
+    CHECK(t1.tracks->tracks[0].title == "Track A");
+    CHECK(t1.tracks->tracks[0].catalog_id == 1001);
+    CHECK(t1.tracks->tracks[1].title == "Track B");
+    CHECK(t1.tracks->tracks[1].catalog_id == 1002);
+    CHECK(server.requests() == 4);
+
+    // Open p.2, then switch back to p.1: p.1 comes straight from cache.
+    lib.open_playlist("p.2");
+    REQUIRE(wakes.wait_for(
+        lib, [](const LibraryState& n) { return n.open_playlist_id == "p.2" && tracks_done(n); }));
+    REQUIRE(lib.state().tracks_status == TracksStatus::Ready);
+    REQUIRE(lib.state().tracks->tracks.size() == 1);
+    CHECK(lib.state().tracks->tracks[0].catalog_id == 0);
+    CHECK(server.requests() == 5);
+
+    lib.open_playlist("p.1");
+    CHECK(lib.state().tracks_status == TracksStatus::Ready);
+    REQUIRE(lib.state().tracks);
+    CHECK(lib.state().tracks->playlist_id == "p.1");
+    CHECK(lib.state().tracks->tracks.size() == 2);
+    CHECK(server.requests() == 5); // cached
+
+    // Refresh drops the track cache and re-fetches playlists.
+    lib.refresh();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    CHECK(lib.state().status == LibraryStatus::Ready);
+    CHECK(lib.state().tracks_status == TracksStatus::Idle);
+    CHECK(server.requests() == 7);
+}
+
+TEST_CASE("an empty library playlist returning 404 on /tracks is Ready with zero songs",
+          "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(playlists_path(),
+                  Answer{.body = R"({"data":[{"id":"p.empty","type":"library-playlists",)"
+                                 R"("attributes":{"name":"Empty"}}]})"});
+    // /tracks is unanswered so TestServer returns 404, matching Apple Music API.
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    lib.load();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    lib.open_playlist("p.empty");
+    REQUIRE(wakes.wait_for(lib, tracks_done));
+    const LibraryState s = lib.state();
+    REQUIRE(s.tracks_status == TracksStatus::Ready);
+    REQUIRE(s.tracks);
+    CHECK(s.tracks->tracks.empty());
+}
+
+TEST_CASE("missing tokens and 401/403 wipe cached tokens and re-read next time", "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    keyring.set_has_tokens(false);
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    lib.load();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    CHECK(lib.state().status == LibraryStatus::NoToken);
+    CHECK(server.requests() == 0);
+
+    // Calling load() again after NoToken is a no-op (prevents retry storms on redraw).
+    lib.load();
+    CHECK(lib.state().status == LibraryStatus::NoToken);
+    CHECK(keyring.reads() == 1);
+
+    keyring.set_has_tokens(true);
+    server.answer(playlists_path(), Answer{.status = 401, .body = ""});
+    lib.refresh();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    CHECK(lib.state().status == LibraryStatus::NoToken);
+    CHECK(lib.state().message.find("401") != std::string::npos);
+    CHECK(keyring.reads() == 2);
+
+    server.answer(playlists_path(), Answer{.status = 403, .body = ""});
+    lib.refresh();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    CHECK(lib.state().status == LibraryStatus::NoToken);
+    CHECK(lib.state().message.find("403") != std::string::npos);
+    CHECK(keyring.reads() == 3);
+
+    server.answer(playlists_path(), Answer{.body = R"({"data":[]})"});
+    lib.refresh();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    CHECK(lib.state().status == LibraryStatus::Ready);
+    REQUIRE(lib.state().playlists);
+    CHECK(lib.state().playlists->playlists.empty());
+    CHECK(keyring.reads() == 4);
+}
+
+TEST_CASE("HTTP, parse, and invalid-next errors report clear messages", "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    SECTION("429 rate limit") {
+        server.answer(playlists_path(), Answer{.status = 429, .body = ""});
+        lib.load();
+        REQUIRE(wakes.wait_for(lib, playlists_done));
+        CHECK(lib.state().status == LibraryStatus::Failed);
+        CHECK(lib.state().message.find("429") != std::string::npos);
+    }
+    SECTION("500 server error") {
+        server.answer(playlists_path(), Answer{.status = 500, .body = ""});
+        lib.load();
+        REQUIRE(wakes.wait_for(lib, playlists_done));
+        CHECK(lib.state().status == LibraryStatus::Failed);
+        CHECK(lib.state().message == "Apple answered HTTP 500");
+    }
+    SECTION("malformed JSON") {
+        server.answer(playlists_path(), Answer{.body = "{bad"});
+        lib.load();
+        REQUIRE(wakes.wait_for(lib, playlists_done));
+        CHECK(lib.state().status == LibraryStatus::Failed);
+        CHECK(lib.state().message.starts_with("Can't read Apple's answer"));
+    }
+    SECTION("unsafe next link") {
+        server.answer(
+            playlists_path(),
+            Answer{.body = R"({"data":[],"next":"https://evil.example/v1/me/library/x"})"});
+        lib.load();
+        REQUIRE(wakes.wait_for(lib, playlists_done));
+        CHECK(lib.state().status == LibraryStatus::Failed);
+        CHECK(lib.state().message.find("next link") != std::string::npos);
+    }
+    SECTION("malformed tracks JSON") {
+        server.answer(tracks_path("p.bad"), Answer{.body = "not-json"});
+        lib.open_playlist("p.bad");
+        REQUIRE(wakes.wait_for(lib, tracks_done));
+        CHECK(lib.state().tracks_status == TracksStatus::Failed);
+        CHECK(lib.state().tracks_message.starts_with("Can't read Apple's answer"));
+    }
+}
+
+TEST_CASE("pagination stops at max_pages", "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(playlists_path(), Answer{.body = std::string{kPlaylistsPage1}});
+    server.answer("/v1/me/library/playlists?offset=1",
+                  Answer{.body = std::string{kPlaylistsPage2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server, 1), keyring.source(), wakes.callback()};
+
+    lib.load();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    REQUIRE(lib.state().status == LibraryStatus::Ready);
+    REQUIRE(lib.state().playlists->playlists.size() == 1);
+    CHECK(server.requests() == 1);
+}
+
+TEST_CASE("switching playlists cancels or drops an older slow track fetch", "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(tracks_path("p.slow"),
+                  Answer{.body = std::string{kTracksP1Page2}, .delay = 400ms});
+    server.answer(tracks_path("p.fast"), Answer{.body = std::string{kTracksP2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    lib.open_playlist("p.slow");
+    REQUIRE(server.wait_for_requests(1, 5s));
+    lib.open_playlist("p.fast");
+    REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) {
+        return s.open_playlist_id == "p.fast" && tracks_done(s);
+    }));
+    std::this_thread::sleep_for(500ms);
+    const LibraryState s = lib.state();
+    CHECK(s.open_playlist_id == "p.fast");
+    REQUIRE(s.tracks_status == TracksStatus::Ready);
+    REQUIRE(s.tracks);
+    CHECK(s.tracks->playlist_id == "p.fast");
+    CHECK(s.tracks->tracks[0].title == "Track C");
+}
+
+TEST_CASE("clear() resets state, wipes tokens, and drops pages cleanly", "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(playlists_path(), Answer{.body = std::string{kPlaylistsPage2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    lib.load();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    const std::shared_ptr<const am::client::PlaylistListPage> kept = lib.state().playlists;
+    REQUIRE(kept);
+
+    lib.clear();
+    const LibraryState cleared = lib.state();
+    CHECK(cleared.status == LibraryStatus::Idle);
+    CHECK(cleared.tracks_status == TracksStatus::Idle);
+    CHECK_FALSE(cleared.playlists);
+    CHECK_FALSE(cleared.tracks);
+    CHECK(cleared.open_playlist_id.empty());
+    // Previously published page stays valid after clear().
+    CHECK(kept->playlists[0].name == "Second");
+
+    // Next load re-reads the keyring because clear() wiped the cached tokens.
+    lib.load();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    CHECK(keyring.reads() == 2);
+}
+
+TEST_CASE("unreachable server fails cleanly", "[library]") {
+    std::string origin;
+    {
+        const TestServer gone;
+        REQUIRE(gone.ok());
+        origin = gone.url("");
+    }
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{
+        {.page_limit = 100, .max_pages = 50, .origin = origin}, keyring.source(), wakes.callback()};
+    lib.load();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    CHECK(lib.state().status == LibraryStatus::Failed);
+    CHECK(lib.state().message.starts_with("No answer from Apple"));
+}
+
+TEST_CASE("closing during a keyring read doesn't wait for the keyring", "[library]") {
+    struct Prompt {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool reading = false;
+        bool answered = false;
+    };
+    auto prompt = std::make_shared<Prompt>();
+    auto source = [prompt] -> std::expected<LibraryTokens, std::string> {
+        std::unique_lock lock(prompt->mutex);
+        prompt->reading = true;
+        prompt->cv.notify_all();
+        prompt->cv.wait(lock, [&] { return prompt->answered; });
+        return LibraryTokens{.developer_token = std::string{kDevToken},
+                             .user_token = std::string{kUserToken}};
+    };
+    Wakes wakes;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        UserLibrary lib{{}, source, wakes.callback()};
+        lib.load();
+        std::unique_lock lock(prompt->mutex);
+        REQUIRE(prompt->cv.wait_for(lock, 5s, [&] { return prompt->reading; }));
+        CHECK(UserLibrary::token_reads_under_way());
+    }
+    CHECK(std::chrono::steady_clock::now() - start < 2s);
+    const int wakes_before = wakes.count();
+
+    {
+        const std::scoped_lock lock(prompt->mutex);
+        prompt->answered = true;
+    }
+    prompt->cv.notify_all();
+    const auto until = std::chrono::steady_clock::now() + 5s;
+    while (UserLibrary::token_reads_under_way() && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK_FALSE(UserLibrary::token_reads_under_way());
+    CHECK(wakes.count() == wakes_before);
+}
+
+} // namespace

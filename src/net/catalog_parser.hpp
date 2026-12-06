@@ -105,6 +105,21 @@ struct SearchResults {
     std::span<const Playlist> playlists;
 };
 
+// One page of playlists (GET /v1/me/library/playlists). `playlists` may be
+// empty when the user has none; `next` is the relative URL of the next page,
+// or empty on the last page.
+struct PlaylistPage {
+    std::span<const Playlist> playlists;
+    std::string_view next;
+};
+
+// One page of songs (GET /v1/me/library/playlists/{id}/tracks). `songs` may
+// be empty; `next` is the relative URL of the next page, or empty on the last.
+struct SongPage {
+    std::span<const Song> songs;
+    std::string_view next;
+};
+
 enum class ParseError : std::uint8_t {
     NotJson,     // not one whole JSON document: cut short, more after it, or a part we read is
                  // malformed
@@ -154,6 +169,16 @@ class CatalogParser {
     // kind Apple left out (no matches, or not asked for) is empty.
     [[nodiscard]] std::expected<SearchResults, ParseError>
     parse_search(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
+
+    // GET /v1/me/library/playlists: a page of the user's playlists (may be
+    // empty), with its `next` pagination path if any.
+    [[nodiscard]] std::expected<PlaylistPage, ParseError>
+    parse_playlist_list(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
+
+    // GET /v1/me/library/playlists/{id}/tracks: a page of songs (may be empty;
+    // music videos are left out), with its `next` pagination path if any.
+    [[nodiscard]] std::expected<SongPage, ParseError>
+    parse_song_list(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
 
   private:
     struct Impl;

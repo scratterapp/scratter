@@ -1,14 +1,10 @@
 #pragma once
 
-// What the library view (views/library_view.cpp) draws: songs and playlists,
-// and the words it shows about them. Kept apart from the drawing so tests can
-// check them without a window (tests/test_library.cpp).
-//
-// Until the MusicKit key exists the songs come from sample_library.hpp. The
-// field names and units here are the ones the catalog parser (#105, am::net)
-// is planned to use, strings borrowed from its arena included, so once it
-// lands, feeding this view real playlists is a copy of a few fields, or a
-// swap of these two structs for its own.
+// What the library view (views/library_view.cpp) says about playlists and how
+// it cuts long names short. Kept apart from the drawing so tests can check
+// them without a window (tests/test_library.cpp).
+
+#include "net/catalog_parser.hpp"
 
 #include <concepts>
 #include <cstddef>
@@ -19,29 +15,15 @@
 
 namespace am::client {
 
-struct Song {
-    std::string_view title;
-    std::string_view artist;
-    std::string_view album;
-    std::uint64_t duration_micros = 0; // as in TrackChangedBody
-    std::uint32_t track_number = 0;    // on its album; 0 when unknown
-};
-
-struct Playlist {
-    std::string_view name;
-    std::string_view curator; // who made it; empty for the user's own
-    std::span<const Song> tracks;
-};
-
 // "10 songs, 44 minutes", "1 song, 3 minutes", "2 hours 5 minutes" for a long
 // one. The length is rounded to the nearest minute, and a playlist shorter
 // than half a minute says "under a minute".
-[[nodiscard]] inline std::string playlist_summary(std::span<const Song> tracks) {
+[[nodiscard]] inline std::string playlist_summary(std::span<const net::Song> tracks) {
     if (tracks.empty()) {
         return "No songs yet";
     }
     std::uint64_t micros = 0;
-    for (const Song& song : tracks) {
+    for (const net::Song& song : tracks) {
         micros += song.duration_micros;
     }
     std::string text =

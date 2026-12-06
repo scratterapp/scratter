@@ -429,3 +429,102 @@ TEST_CASE("a search skips other kinds under results, whatever their type", "[cat
     REQUIRE(results->songs.size() == 1);
     CHECK(results->songs[0].title == "Only");
 }
+
+TEST_CASE("library songs read catalog_id from attributes.playParams.catalogId", "[catalog]") {
+    Fixture f;
+    const PaddedBody body(R"({"data":[
+        {"id":"i.abc123","type":"library-songs","attributes":{
+            "name":"Library Track","artistName":"Artist","albumName":"Album",
+            "durationInMillis":185000,"trackNumber":2,
+            "playParams":{"id":"i.abc123","kind":"song","isLibrary":true,"catalogId":"1440857786"}
+        }},
+        {"attributes":{"playParams":{"catalogId":"987654321"},"name":"Attrs Before Id"},
+         "id":"i.def456","type":"library-songs"},
+        {"id":"i.uploadOnly","type":"library-songs","attributes":{
+            "name":"Uploaded File","playParams":{"id":"i.uploadOnly","kind":"song","isLibrary":true}
+        }},
+        {"id":"i.video","type":"library-music-videos","attributes":{"name":"Clip"}}
+    ],"next":"/v1/me/library/playlists/p.1/tracks?offset=100"})");
+    const auto page = f.parser.parse_song_list(body.span(), f.arena);
+    REQUIRE(page.has_value());
+    CHECK(page->next == "/v1/me/library/playlists/p.1/tracks?offset=100");
+    REQUIRE(page->songs.size() == 3);
+    CHECK(page->songs[0].id == "i.abc123");
+    CHECK(page->songs[0].catalog_id == 1440857786);
+    CHECK(page->songs[0].title == "Library Track");
+    CHECK(page->songs[0].duration_micros == 185'000'000);
+    CHECK(page->songs[1].id == "i.def456");
+    CHECK(page->songs[1].catalog_id == 987654321);
+    CHECK(page->songs[2].id == "i.uploadOnly");
+    CHECK(page->songs[2].catalog_id == 0);
+}
+
+TEST_CASE("parse_playlist_list and parse_song_list allow empty data and reject missing data",
+          "[catalog]") {
+    Fixture f;
+    const PaddedBody playlists(R"({"data":[
+        {"id":"p.one","type":"library-playlists","attributes":{"name":"Road Trip"}},
+        {"id":"p.folder","type":"library-folders","attributes":{"name":"Folder"}},
+        {"id":"p.two","type":"playlists","attributes":{"name":"Subscribed","curatorName":"Apple Music"}}
+    ],"next":"/v1/me/library/playlists?offset=2"})");
+    const auto list = f.parser.parse_playlist_list(playlists.span(), f.arena);
+    REQUIRE(list.has_value());
+    CHECK(list->next == "/v1/me/library/playlists?offset=2");
+    REQUIRE(list->playlists.size() == 2);
+    CHECK(list->playlists[0].id == "p.one");
+    CHECK(list->playlists[0].name == "Road Trip");
+    CHECK(list->playlists[0].curator.empty());
+    CHECK(list->playlists[1].id == "p.two");
+    CHECK(list->playlists[1].curator == "Apple Music");
+
+    const PaddedBody empty(R"({"data":[]})");
+    const auto empty_playlists = f.parser.parse_playlist_list(empty.span(), f.arena);
+    REQUIRE(empty_playlists.has_value());
+    CHECK(empty_playlists->playlists.empty());
+    CHECK(empty_playlists->next.empty());
+
+    const auto empty_songs = f.parser.parse_song_list(empty.span(), f.arena);
+    REQUIRE(empty_songs.has_value());
+    CHECK(empty_songs->songs.empty());
+    CHECK(empty_songs->next.empty());
+
+    const PaddedBody missing_data(R"({"next":"/v1/me/library/playlists?offset=1"})");
+    CHECK(f.parser.parse_playlist_list(missing_data.span(), f.arena).error() ==
+          ParseError::NoResource);
+    CHECK(f.parser.parse_song_list(missing_data.span(), f.arena).error() == ParseError::NoResource);
+
+    const PaddedBody null_data(R"({"data":null})");
+    CHECK(f.parser.parse_playlist_list(null_data.span(), f.arena).error() ==
+          ParseError::NoResource);
+
+    const PaddedBody bad_play_params(
+        R"({"data":[{"id":"i.1","attributes":{"playParams":{"catalogId":123}}}]})");
+    CHECK(f.parser.parse_song_list(bad_play_params.span(), f.arena).error() ==
+          ParseError::WrongType);
+
+    const PaddedBody trailing(R"({"data":[]}x)");
+    CHECK(f.parser.parse_playlist_list(trailing.span(), f.arena).error() == ParseError::NotJson);
+    CHECK(f.parser.parse_song_list(trailing.span(), f.arena).error() == ParseError::NotJson);
+
+    const PaddedBody not_object(R"([])");
+    CHECK(f.parser.parse_playlist_list(not_object.span(), f.arena).error() ==
+          ParseError::WrongType);
+    CHECK(f.parser.parse_song_list(not_object.span(), f.arena).error() == ParseError::WrongType);
+
+    const PaddedBody bad_next(R"({"data":[],"next":5})");
+    CHECK(f.parser.parse_playlist_list(bad_next.span(), f.arena).error() == ParseError::WrongType);
+
+    const PaddedBody bad_data_value(R"({"data":1})");
+    CHECK(f.parser.parse_song_list(bad_data_value.span(), f.arena).error() ==
+          ParseError::WrongType);
+
+    const PaddedBody bad_type(R"({"data":[{"id":"p.1","type":5}]})");
+    CHECK(f.parser.parse_playlist_list(bad_type.span(), f.arena).error() == ParseError::WrongType);
+
+    const PaddedBody cut_data(R"({"data":)");
+    CHECK(f.parser.parse_song_list(cut_data.span(), f.arena).error() == ParseError::NotJson);
+
+    const PaddedBody empty_body("");
+    CHECK(f.parser.parse_playlist_list(empty_body.span(), f.arena).error() == ParseError::NotJson);
+    CHECK(f.parser.parse_song_list(empty_body.span(), f.arena).error() == ParseError::NotJson);
+}

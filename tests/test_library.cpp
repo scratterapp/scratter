@@ -1,9 +1,7 @@
 // What the library view says about playlists and how it cuts long names short
-// (src/client/library.hpp), plus the sample playlists it shows until the
-// MusicKit key exists (src/client/sample_library.hpp).
+// (src/client/library.hpp).
 
 #include "client/library.hpp"
-#include "client/sample_library.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -14,13 +12,21 @@
 
 using am::client::elide;
 using am::client::playlist_summary;
-using am::client::Song;
+using am::net::Song;
 
 namespace {
 
 constexpr std::uint64_t kMinute = 60'000'000;
 
-Song song_of(std::uint64_t micros) { return Song{"t", "a", "b", micros, 1}; }
+Song song_of(std::uint64_t micros) {
+    Song song;
+    song.title = "t";
+    song.artist = "a";
+    song.album = "b";
+    song.duration_micros = micros;
+    song.track_number = 1;
+    return song;
+}
 
 // One unit of width per letter (not per byte), like a fixed-width font.
 float letters(std::string_view text) {
@@ -34,8 +40,6 @@ float letters(std::string_view text) {
 }
 
 } // namespace
-
-static_assert(am::client::sample::length(4, 12) == 252'000'000);
 
 TEST_CASE("playlist_summary counts songs and minutes") {
     const std::array ten{song_of(4 * kMinute), song_of(5 * kMinute), song_of(4 * kMinute),
@@ -110,28 +114,4 @@ TEST_CASE("elide never cuts a letter in half") {
 TEST_CASE("elide gives nothing when not even the ellipsis fits") {
     CHECK(elide("Northbound", 0.5f, letters).empty());
     CHECK(elide("Northbound", 1.0f, letters) == "\xE2\x80\xA6");
-}
-
-TEST_CASE("the sample playlists are all filled in") {
-    using am::client::sample::kPlaylists;
-    REQUIRE_FALSE(kPlaylists.empty());
-    for (const am::client::Playlist& playlist : kPlaylists) {
-        INFO(playlist.name);
-        CHECK_FALSE(playlist.name.empty());
-        CHECK_FALSE(playlist.tracks.empty());
-        for (const Song& song : playlist.tracks) {
-            INFO(song.title);
-            CHECK_FALSE(song.title.empty());
-            CHECK_FALSE(song.artist.empty());
-            CHECK_FALSE(song.album.empty());
-            CHECK(song.duration_micros > 0);
-            CHECK(song.track_number > 0);
-        }
-    }
-}
-
-TEST_CASE("the first sample playlist is the one in the design mockup") {
-    const am::client::Playlist& first = am::client::sample::kPlaylists.front();
-    CHECK(first.name == "Late Night Drive");
-    CHECK(playlist_summary(first.tracks) == "10 songs, 44 minutes");
 }

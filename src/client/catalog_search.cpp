@@ -49,12 +49,8 @@ struct Failure {
 
 } // namespace
 
-std::expected<std::string, std::string> developer_token_from_keyring() {
-    auto vault = pal::CredentialVault::open();
-    if (!vault) {
-        return std::unexpected("Can't open the keyring: " + vault.error().message());
-    }
-    auto saved = vault->load(pal::kDeveloperTokenSecret);
+std::expected<std::string, std::string> developer_token_from_vault(pal::CredentialVault& vault) {
+    auto saved = vault.load(pal::kDeveloperTokenSecret);
     if (!saved) {
         return std::unexpected("Can't read the keyring: " + saved.error().message());
     }
@@ -76,6 +72,14 @@ std::expected<std::string, std::string> developer_token_from_keyring() {
                                ". Sign a new one and save it with " + std::string{kImportHint});
     }
     return std::move(token->text);
+}
+
+std::expected<std::string, std::string> developer_token_from_keyring() {
+    auto vault = pal::CredentialVault::open();
+    if (!vault) {
+        return std::unexpected("Can't open the keyring: " + vault.error().message());
+    }
+    return developer_token_from_vault(*vault);
 }
 
 std::string search_status_line(const SearchState& state) {

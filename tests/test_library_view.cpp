@@ -4,12 +4,13 @@
 // trips one of ImGui's own checks (an unbalanced push and pop, say) aborts the
 // test, and the clicks check the view moves where it should. The link points
 // at a daemon that isn't there, so the player bar's commands go nowhere.
-// The search pane searches a local HTTP server (http_test_server.hpp).
+// Both the user library and the search pane talk to a local HTTP server
+// (http_test_server.hpp).
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
-#include "client/sample_library.hpp"
 #include "client/ui_state.hpp"
+#include "client/user_library.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/views/library_view.hpp"
 #include "client/views/search_view.hpp"
@@ -29,12 +30,31 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 
 using am::client::LibraryView;
 using am::client::Screen;
 
 namespace {
+
+constexpr std::string_view kPlaylistsJson =
+    R"({"data":[)"
+    R"({"id":"p.1","type":"library-playlists","attributes":{"name":"Late Night Drive"}},)"
+    R"({"id":"p.2","type":"library-playlists","attributes":{"name":"Focus, Mostly","curatorName":"Ada Brook"}},)"
+    R"({"id":"p.empty","type":"library-playlists","attributes":{"name":""}})"
+    R"(]})";
+
+constexpr std::string_view kTracksP1Json =
+    R"({"data":[)"
+    R"({"id":"i.1","type":"library-songs","attributes":{"name":"Sodium Lights","artistName":"The Quiet Hours","albumName":"Overpass","durationInMillis":252000,"playParams":{"catalogId":"1001"}}},)"
+    R"({"id":"i.2","type":"library-songs","attributes":{"name":"A Song With a Title Long Enough That No Column Could Ever Hold All of It, Not Even on a Wide Screen","artistName":"The Band With an Equally Unreasonable Name","albumName":"Live at Somewhere Far Away","durationInMillis":754000,"playParams":{"catalogId":"1002"}}})"
+    R"(]})";
+
+constexpr std::string_view kTracksP2Json =
+    R"({"data":[)"
+    R"({"id":"i.3","type":"library-songs","attributes":{"name":"Grid Paper","artistName":"Tessellate","albumName":"Graph","durationInMillis":340000,"playParams":{"catalogId":"2001"}}})"
+    R"(]})";
 
 // An ImGui context for one test, at a window size of `size`, drawing
 // nothing. ImGui 1.92 makes font textures on demand; claiming the renderer
@@ -55,10 +75,28 @@ class Headless {
 };
 
 // What the view needs around it: a link to no daemon, a telemetry reader
-// that never maps, and a daemon state as if one played the tone.
+// that never maps, a local HTTP server for the user library, and a daemon
+// state as if signed in and playing the tone.
 struct Scene {
-    explicit Scene(am::client::SearchView* search = nullptr)
-        : view{am::client::sample::kPlaylists, search} {
+    explicit Scene(am::client::SearchView* search = nullptr, bool seed_playlists = true)
+        : library({.page_limit = 100, .max_pages = 50, .origin = server.url("")},
+                  [] {
+                      return std::expected<am::client::LibraryTokens, std::string>{
+                          am::client::LibraryTokens{.developer_token = "dev", .user_token = "usr"}};
+                  },
+                  {}),
+          view{library, search} {
+        REQUIRE(server.ok());
+        if (seed_playlists) {
+            server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
+                          am::test::Answer{.body = std::string{kPlaylistsJson}});
+            server.answer(
+                am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "").url,
+                am::test::Answer{.body = std::string{kTracksP1Json}});
+            server.answer(
+                am::net::library_playlist_tracks_request("dev", "usr", "p.2", 100, "").url,
+                am::test::Answer{.body = std::string{kTracksP2Json}});
+        }
         state.status = am::client::LinkStatus::Connected;
         state.has_playback = true;
         state.playback = am::common::PlaybackState::Playing;
@@ -68,6 +106,8 @@ struct Scene {
         state.track_title = "440 Hz test tone";
         state.track_duration_micros = 263'000'000;
         state.position_micros = 83'000'000;
+        state.has_auth = true;
+        state.auth = am::common::AuthState::SignedIn;
         am::client::DaemonLinkOptions options;
         options.name = "no_daemon_lv";
         auto started = am::client::DaemonLink::start(std::move(options), [] {});
@@ -92,6 +132,33 @@ struct Scene {
         frame();
     }
 
+    [[nodiscard]] bool wait_until_loaded() {
+        frame();
+        for (int i = 0; i < 500; ++i) {
+            const auto lib = library.state();
+            if (lib.status == am::client::LibraryStatus::Ready) {
+                frame();
+                if (lib.playlists && lib.playlists->playlists.empty()) {
+                    return true;
+                }
+                const auto after = library.state();
+                if (after.tracks_status == am::client::TracksStatus::Ready ||
+                    after.tracks_status == am::client::TracksStatus::Failed) {
+                    frame();
+                    return true;
+                }
+            } else if (lib.status == am::client::LibraryStatus::Failed ||
+                       lib.status == am::client::LibraryStatus::NoToken) {
+                frame();
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    }
+
+    am::test::TestServer server;
+    am::client::UserLibrary library;
     am::client::Fonts fonts; // all null: the built-in font at each size
     am::client::DaemonState state;
     am::client::TelemetryReader telemetry{"no_daemon_lv"};
@@ -110,7 +177,7 @@ struct SearchScene {
 
     // Opens Search from the side bar: the item under Now playing.
     void open_search() {
-        scene.frame();
+        REQUIRE(scene.wait_until_loaded());
         for (int y = 0; y < 300 && !scene.view.search_open(); y += 6) {
             scene.click({80.0f, static_cast<float>(y)});
             scene.screen = Screen::Library;
@@ -183,10 +250,11 @@ struct SearchScene {
 
 } // namespace
 
-TEST_CASE("the library view draws every sample playlist at the usual and smallest sizes") {
+TEST_CASE("the library view draws loaded playlists at the usual and smallest sizes") {
     for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{640.0f, 400.0f}}) {
         const Headless imgui{size};
         Scene scene;
+        REQUIRE(scene.wait_until_loaded());
         // The mouse over every part of the window, so hovers and tooltips
         // are drawn too, on each playlist in turn (picked from the side bar).
         for (int y = 4; static_cast<float>(y) < size.y; y += 23) {
@@ -203,7 +271,7 @@ TEST_CASE("the library view draws every sample playlist at the usual and smalles
 TEST_CASE("the side bar opens each playlist, and Now playing goes back") {
     const Headless imgui{{960.0f, 600.0f}};
     Scene scene;
-    scene.frame();
+    REQUIRE(scene.wait_until_loaded());
     std::set<std::size_t> opened;
     bool went_back = false;
     for (int y = 0; y < 500; y += 6) {
@@ -215,13 +283,83 @@ TEST_CASE("the side bar opens each playlist, and Now playing goes back") {
         }
     }
     CHECK(went_back);
-    CHECK(opened.size() == am::client::sample::kPlaylists.size());
+    CHECK(opened.size() == 3);
+}
+
+TEST_CASE("signed-out and auth states draw cleanly and clear loaded playlists") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    REQUIRE(scene.library.state().status == am::client::LibraryStatus::Ready);
+
+    // Signing out clears the user's cached playlists and shows the Sign in chip.
+    scene.state.auth = am::common::AuthState::SignedOut;
+    scene.frame();
+    CHECK(scene.library.state().status == am::client::LibraryStatus::Idle);
+    // Click across the main pane to press "Sign in".
+    bool asked_sign_in = false;
+    for (int y = 100; y < 300 && !asked_sign_in; y += 12) {
+        scene.click({290.0f, static_cast<float>(y)});
+        for (int w = 0; w < 20; ++w) {
+            if (const auto r = scene.link->state().last_result;
+                r && r->command == am::client::Command::SignIn) {
+                asked_sign_in = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    CHECK(asked_sign_in);
+
+    scene.state.auth = am::common::AuthState::Checking;
+    scene.frame();
+    scene.state.auth = am::common::AuthState::SigningIn;
+    scene.frame();
+    scene.state.auth = am::common::AuthState::Unavailable;
+    scene.state.auth_problem = am::common::AuthProblem::VaultRefused;
+    scene.frame();
+    scene.state.has_auth = false;
+    scene.frame();
+}
+
+TEST_CASE("empty library, error, and track-error states draw cleanly") {
+    const Headless imgui{{960.0f, 600.0f}};
+
+    SECTION("empty playlist list") {
+        Scene scene{nullptr, false};
+        scene.server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
+                            am::test::Answer{.body = R"({"data":[]})"});
+        REQUIRE(scene.wait_until_loaded());
+        CHECK(scene.library.state().status == am::client::LibraryStatus::Ready);
+        scene.frame();
+    }
+
+    SECTION("playlists fetch fails") {
+        Scene scene{nullptr, false};
+        scene.server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
+                            am::test::Answer{.status = 500, .body = ""});
+        REQUIRE(scene.wait_until_loaded());
+        CHECK(scene.library.state().status == am::client::LibraryStatus::Failed);
+        scene.frame();
+    }
+
+    SECTION("playlist tracks fetch fails") {
+        Scene scene{nullptr, false};
+        scene.server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
+                            am::test::Answer{.body = std::string{kPlaylistsJson}});
+        scene.server.answer(
+            am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "").url,
+            am::test::Answer{.status = 500, .body = ""});
+        REQUIRE(scene.wait_until_loaded());
+        CHECK(scene.library.state().tracks_status == am::client::TracksStatus::Failed);
+        scene.frame();
+    }
 }
 
 TEST_CASE("clicking a song doesn't leave the library") {
     const Headless imgui{{960.0f, 600.0f}};
     Scene scene;
-    scene.frame();
+    REQUIRE(scene.wait_until_loaded());
     scene.click({600.0f, 300.0f});
     CHECK(scene.screen == Screen::Library);
 }
@@ -229,7 +367,7 @@ TEST_CASE("clicking a song doesn't leave the library") {
 TEST_CASE("the player bar's title goes back to now playing") {
     const Headless imgui{{960.0f, 600.0f}};
     Scene scene;
-    scene.frame();
+    REQUIRE(scene.wait_until_loaded());
     // The bar's bottom-left corner, over the small cover and the title.
     scene.click({60.0f, 560.0f});
     CHECK(scene.screen == Screen::NowPlaying);
