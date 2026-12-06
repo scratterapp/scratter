@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <string_view>
 
 namespace am::client {
 
@@ -227,6 +228,44 @@ inline const char* source_label(common::TrackSource source) {
         return "Nothing";
     }
     return "";
+}
+
+// Whether the daemon currently has a loaded track (not TrackSource::None).
+[[nodiscard]] inline bool has_loaded_track(const DaemonState& state) noexcept {
+    return state.has_track && state.track_source != common::TrackSource::None;
+}
+
+// Track title shown in NowPlayingView and the library view's player bar.
+[[nodiscard]] inline std::string_view displayed_track_title(const DaemonState& state) noexcept {
+    if (!has_loaded_track(state)) {
+        return "No song loaded";
+    }
+    return state.track_title;
+}
+
+// Subtitle under the title in NowPlayingView.
+[[nodiscard]] inline std::string displayed_track_subtitle(const DaemonState& state,
+                                                          std::string_view daemon) {
+    if (!has_loaded_track(state)) {
+        return "Pick a song in Library, or a source below";
+    }
+    if (!state.track_artist.empty()) {
+        std::string from = state.track_artist;
+        if (!state.track_album.empty()) {
+            from += " - " + state.track_album;
+        }
+        return from;
+    }
+    return "from " + std::string{daemon};
+}
+
+// Subtitle in the library view's bottom player bar.
+[[nodiscard]] inline std::string player_bar_subtitle(const DaemonState& state) {
+    if (!has_loaded_track(state)) {
+        return playback_word(state.playback);
+    }
+    return std::string{source_label(state.track_source)} + "  \xC2\xB7  " +
+           playback_word(state.playback);
 }
 
 // The fold-away line for hand testing: "48000 Hz · buffer 52% · drift +3.1 ppm",

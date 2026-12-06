@@ -59,9 +59,10 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     // The position to show, the same way: what this window seeked to, until
     // the daemon's position is there (it's within a second of it), the seek
     // failed, or two seconds went by without either.
+    const bool loaded = has_loaded_track(state);
     const std::uint64_t daemon_position =
         telemetry.mapped() ? snapshot.pts_micros : state.position_micros;
-    const std::uint64_t length = state.has_track ? state.track_duration_micros : 0;
+    const std::uint64_t length = loaded ? state.track_duration_micros : 0;
     if (asked_seek_ && !seek_held_) {
         const bool answered = fresh_result && state.last_result->id >= asked_seek_id_;
         const bool failed = answered && state.last_result->id == asked_seek_id_ &&
@@ -74,7 +75,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         }
     }
 
-    if (keys.toggle) {
+    if (keys.toggle && loaded) {
         link.toggle();
     }
     if (keys.volume_steps != 0) {
@@ -143,15 +144,15 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     // A title that doesn't fit on one line before the record on the right
     // gets a smaller size, then wraps. Apple Music titles run long.
     ImGui::SetCursorPosX(margin);
-    const char* title = state.has_track ? state.track_title.c_str() : "Test sound";
+    const std::string title(displayed_track_title(state));
     const float title_right = std::max(size.x * 0.52f, margin + em * 12.0f);
     ImGui::PushFont(fonts.display, kBodySize * 3.6f);
-    if (ImGui::CalcTextSize(title).x > title_right - margin) {
+    if (ImGui::CalcTextSize(title.c_str()).x > title_right - margin) {
         ImGui::PopFont();
         ImGui::PushFont(fonts.display, kBodySize * 2.4f);
     }
     ImGui::PushTextWrapPos(title_right);
-    ImGui::TextUnformatted(title);
+    ImGui::TextUnformatted(title.c_str());
     ImGui::PopTextWrapPos();
     ImGui::PopFont();
     ImGui::SetCursorPosX(margin);
@@ -159,15 +160,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
     // Who it's by, and from what album, when the daemon says. The test films
     // name which of the two films it is in the album line.
-    std::string from;
-    if (state.has_track && !state.track_artist.empty()) {
-        from = state.track_artist;
-        if (!state.track_album.empty()) {
-            from += " - " + state.track_album;
-        }
-    } else {
-        from = "a test source, from " + daemon;
-    }
+    const std::string from = displayed_track_subtitle(state, daemon);
     ImGui::TextUnformatted(from.c_str());
     ImGui::PopStyleColor();
     ImGui::PopFont();
@@ -241,7 +234,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     const float small = em * 1.2f;
     const float row_top = ImGui::GetCursorPosY();
     if (round_button("##playpause", playing ? "Pause (Space)" : "Play (Space)",
-                     playing ? Icon::Pause : Icon::Play, big, true, true)) {
+                     playing ? Icon::Pause : Icon::Play, big, true, loaded)) {
         if (playing) {
             link.pause();
         } else {

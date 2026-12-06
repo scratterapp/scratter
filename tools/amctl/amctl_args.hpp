@@ -369,20 +369,24 @@ parse_arguments(std::span<const std::string_view> args) {
                                                      am::common::CommandStatus status) noexcept {
     using am::common::CommandStatus;
     const bool loads = command == Command::Load || command == Command::ReplaceQueue;
-    if (loads && status == CommandStatus::NotSupported) {
+    const bool can_load = loads || command == Command::AppendToQueue;
+    if (can_load && status == CommandStatus::NotSupported) {
         return "this daemon was built without CEF, so it can only play the tone";
     }
     if (loads && status == CommandStatus::Failed) {
         return "the daemon couldn't start its browser (CEF)";
     }
     if (command == Command::Seek && status == CommandStatus::NotSupported) {
-        return "what plays has no length to seek in (the tone)";
+        return "nothing is loaded, or what plays has no length to seek in";
     }
     if (command == Command::Next && status == CommandStatus::Failed) {
         return "nothing comes after this in the queue";
     }
+    if (command == Command::Previous && status == CommandStatus::Failed) {
+        return "nothing is loaded, or the daemon couldn't start its browser (CEF)";
+    }
     if (command == Command::AppendToQueue && status == CommandStatus::Failed) {
-        return "the queue would be too long";
+        return "the queue would be too long, or the daemon couldn't start its browser (CEF)";
     }
     return status_name(status);
 }

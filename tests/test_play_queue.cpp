@@ -34,6 +34,28 @@ std::vector<QueueItem> album(std::size_t songs) {
 
 } // namespace
 
+TEST_CASE("a queue can start empty and become populated by append or replace", "[queue]") {
+    PlayQueue queue;
+    CHECK(queue.empty());
+    CHECK(queue.index() == am::common::kNoQueueIndex);
+    CHECK(queue.items().empty());
+    CHECK_FALSE(queue.has_next());
+
+    const auto songs = album(2);
+    CHECK(queue.append(songs));
+    CHECK_FALSE(queue.empty());
+    CHECK(queue.size() == 2);
+    CHECK(queue.index() == 0);
+    CHECK(queue.current().catalog_id == 1000);
+    CHECK(queue.has_next());
+
+    PlayQueue second;
+    second.replace(songs, 1);
+    CHECK_FALSE(second.empty());
+    CHECK(second.index() == 1);
+    CHECK(second.current().catalog_id == 1001);
+}
+
 TEST_CASE("a queue starts as the one item it's made with", "[queue]") {
     const PlayQueue queue(kTone);
     CHECK(queue.size() == 1);

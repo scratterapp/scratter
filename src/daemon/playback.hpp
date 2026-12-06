@@ -50,9 +50,9 @@ using common::TrackSource;
 }
 
 // Whether CEF's page plays `source` (a film or a song), rather than the
-// daemon's tick (the tone).
+// daemon's tick (the tone) or nothing (None).
 [[nodiscard]] constexpr bool uses_page(TrackSource source) noexcept {
-    return source != TrackSource::Tone;
+    return source == TrackSource::Catalog || is_film(source);
 }
 
 [[nodiscard]] constexpr std::uint64_t frames_in(std::chrono::microseconds time,
@@ -159,7 +159,8 @@ class Playback {
 
     // A play, pause or stop from a client or a media key: what plays is in
     // `wanted` now, or a switch or a seek under way ends in it. True if that
-    // changed state(); the daemon then publishes it.
+    // changed state(); the daemon then publishes it. Does nothing (false) while
+    // nothing is loaded (TrackSource::None with no switch under way).
     [[nodiscard]] bool set_state(PlaybackState wanted) noexcept;
     // After a play, pause, stop or volume change, before it's published.
     // Play after a song stopped by itself asks the page for it again, from

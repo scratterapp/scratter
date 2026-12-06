@@ -418,6 +418,8 @@ void print_track(const TrackChangedBody& track, bool json) {
             json_string(track_album(track)).c_str(), json_string(track_artwork_url(track)).c_str(),
             static_cast<unsigned long long>(track.duration_micros),
             static_cast<unsigned>(track.queue_index));
+    } else if (track.source == TrackSource::None) {
+        std::printf("track     nothing loaded\n");
     } else {
         const std::string title(track_title(track));
         const std::string artist(track_artist(track));

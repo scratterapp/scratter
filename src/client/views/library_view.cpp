@@ -47,7 +47,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
                        Screen& screen) {
     // The player's keys work here too: space plays or pauses, up and down
     // change the volume.
-    if (keys.toggle) {
+    if (keys.toggle && has_loaded_track(state)) {
         link.toggle();
     }
     if (keys.volume_steps != 0) {
@@ -335,13 +335,12 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     draw_cover(draw, mini_at, mini, 3);
     const float text_x = mini_at.x + mini + em * 0.9f;
     const float text_width = mini_at.x + info_width - text_x;
-    const std::string_view title =
-        state.has_track ? std::string_view{state.track_title} : std::string_view{"Test sound"};
+    const bool loaded = has_loaded_track(state);
+    const std::string_view title = displayed_track_title(state);
     draw_fitted(draw, {text_x, top + bar_height * 0.5f - em * 1.05f}, title, text_width,
                 to_u32(kText));
     ImGui::PushFont(nullptr, kBodySize * 0.82f);
-    const std::string from = std::string{source_label(state.track_source)} + "  \xC2\xB7  " +
-                             playback_word(state.playback);
+    const std::string from = player_bar_subtitle(state);
     draw_fitted(draw, {text_x, top + bar_height * 0.5f + em * 0.15f}, from, text_width,
                 to_u32(kTextDim));
     ImGui::PopFont();
@@ -351,7 +350,7 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     const float radius = em * 1.05f;
     ImGui::SetCursorScreenPos({center_x - radius, top + bar_height * 0.40f - radius});
     if (round_button("##playpause", playing ? "Pause (Space)" : "Play (Space)",
-                     playing ? Icon::Pause : Icon::Play, radius, true, true)) {
+                     playing ? Icon::Pause : Icon::Play, radius, true, loaded)) {
         if (playing) {
             link.pause();
         } else {
@@ -360,7 +359,7 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     }
     const std::uint64_t position =
         telemetry.mapped() ? telemetry.snapshot().pts_micros : state.position_micros;
-    const std::uint64_t length = state.has_track ? state.track_duration_micros : 0;
+    const std::uint64_t length = loaded ? state.track_duration_micros : 0;
     const float line_y = top + bar_height * 0.80f;
     ImGui::PushFont(nullptr, kBodySize * 0.8f);
     const std::string clock = format_clock(position);
