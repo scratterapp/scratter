@@ -24,7 +24,7 @@ jobs:
   mutation:
     name: Mutation testing
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 240
     env:
       MULL_VERSION: "0.39.1"
       MULL_CONFIG: ${{ github.workspace }}/tools/mutation/mull.yml
@@ -60,6 +60,9 @@ jobs:
       - name: Build
         run: cmake --build --preset linux-debug
       - name: Run the mutants
+        # About two hours on GitHub's runner, most of it test_audio_path. If it
+        # runs out of time, the report still covers the binaries that finished.
+        timeout-minutes: 200
         # One report per test binary. --timeout covers the first, unmutated
         # run of the slowest binaries; each mutant then gets ten times the
         # binary's own time before it counts as a hang (and so as caught).
@@ -78,6 +81,7 @@ jobs:
             echo "::endgroup::"
           done
       - name: Report
+        if: always()
         run: python3 -I tools/mutation/mutation_report.py mutation --summary "$GITHUB_STEP_SUMMARY"
       - name: Keep the reports
         if: always()
