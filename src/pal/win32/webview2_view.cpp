@@ -39,6 +39,13 @@
 // frame raises: frames have their own event on ICoreWebView2Frame, which isn't
 // listened to, and so has the popup.
 //
+// Scripts: navigate() stops scripts for the page on show before it starts
+// the navigation, since WebView2 runs a script issued during a navigation in
+// the new page. A navigation the page starts itself (location.href = ...)
+// only stops them once its NavigationStarting reaches this thread, so a
+// script issued just before that can still run in the next page. Our player
+// page never navigates by itself, so that gap is left open for now.
+//
 // Shutting down: the destructor posts kQuit. The view thread closes the popup
 // and the controller, then keeps pumping messages until the browser's
 // processes have exited (BrowserProcessExited), or kBrowserExitWaitMs, so no
@@ -94,7 +101,7 @@ constexpr UINT kBrowserExitWaitMs = 10000;
 
 // How long create() waits for the browser to start. The first start on a
 // machine, with a new profile, can take a few seconds.
-constexpr auto kStartTimeout = std::chrono::seconds(60);
+constexpr auto kStartTimeout = std::chrono::seconds(30);
 
 // The page's window is never shown, but the page lays itself out to it.
 constexpr int kPageWidth = 1280;
@@ -187,6 +194,19 @@ std::string_view host_of(std::string_view origin) {
     std::string_view rest = origin.substr(scheme + 3);
     const std::size_t end = rest.find_first_of(":/?#");
     return rest.substr(0, end);
+}
+
+// Whether `url` is under `origin`: "https://player.invalid" takes
+// "https://player.invalid/a.html" but not "https://player.invalid.example/".
+bool under_origin(std::string_view origin, std::string_view url) {
+    if (!url.starts_with(origin)) {
+        return false;
+    }
+    if (origin.ends_with('/') || url.size() == origin.size()) {
+        return true;
+    }
+    const char next = url[origin.size()];
+    return next == '/' || next == '?' || next == '#';
 }
 
 // The command line WebView2 adds to the browser's: the host's switches, and
@@ -407,6 +427,11 @@ class Browser {
     ComPtr<ICoreWebView2Controller> popup_controller_;
     ComPtr<ICoreWebView2> popup_webview_;
     bool popup_pending_ = false;
+    // A popup on its way whose Closed has been said already (the browser
+    // went first), so on_popup_controller() doesn't say it again.
+    bool popup_closed_told_ = false;
+
+    bool environment_pending_ = false; // CreateCoreWebView2EnvironmentWithOptions hasn't answered
 };
 
 std::wstring window_class_name(std::wstring_view what) {
@@ -505,6 +530,7 @@ std::expected<HWND, std::error_code> Browser::start() {
         }
         return std::unexpected(hr_error(hr));
     }
+    environment_pending_ = true;
     return window_;
 }
 
@@ -524,11 +550,13 @@ void Browser::fail_start(HRESULT result) {
 }
 
 void Browser::on_environment(HRESULT result, ICoreWebView2Environment* environment) {
-    if (closing_) {
-        return; // create() gave up waiting; shut_down() has run
-    }
+    environment_pending_ = false;
     if (FAILED(result) || environment == nullptr) {
-        fail_start(FAILED(result) ? result : E_UNEXPECTED);
+        if (closing_) {
+            ::PostQuitMessage(0); // shut_down() was waiting for this
+        } else {
+            fail_start(FAILED(result) ? result : E_UNEXPECTED);
+        }
         return;
     }
     environment_ = environment;
@@ -552,6 +580,15 @@ void Browser::on_environment(HRESULT result, ICoreWebView2Environment* environme
             &token);
     } else {
         browser_exited_ = true; // can't tell, so don't wait for it
+    }
+    if (closing_) {
+        // create() gave up waiting and shut_down() is waiting for this
+        // browser: with no controller it exits, and BrowserProcessExited
+        // ends the thread (or the timer shut_down() set does).
+        if (browser_exited_) {
+            ::PostQuitMessage(0);
+        }
+        return;
     }
 
     const HRESULT hr = environment_->CreateCoreWebView2Controller(
@@ -605,7 +642,33 @@ HRESULT Browser::set_up_page() {
         return hr;
     }
 
+    // Nobody would ever see a dialog in the hidden window, and while one is
+    // up the page is stuck. A "leave this page?" is answered yes, so
+    // navigate() always works; alert() and confirm() are dismissed.
+    ComPtr<ICoreWebView2Settings> settings;
+    hr = webview_->get_Settings(&settings);
+    if (SUCCEEDED(hr)) {
+        hr = settings->put_AreDefaultScriptDialogsEnabled(FALSE);
+    }
+    if (FAILED(hr)) {
+        return hr;
+    }
     EventRegistrationToken token{};
+    hr = webview_->add_ScriptDialogOpening(
+        Callback<ICoreWebView2ScriptDialogOpeningEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2ScriptDialogOpeningEventArgs* args) -> HRESULT {
+                COREWEBVIEW2_SCRIPT_DIALOG_KIND kind{};
+                if (SUCCEEDED(args->get_Kind(&kind)) &&
+                    kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD) {
+                    args->Accept();
+                }
+                return S_OK;
+            })
+            .Get(),
+        &token);
+    if (FAILED(hr)) {
+        return hr;
+    }
     hr = webview_->add_NavigationStarting(
         Callback<ICoreWebView2NavigationStartingEventHandler>(
             [this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
@@ -786,7 +849,7 @@ void Browser::on_resource(WebViewWindow which, ICoreWebView2WebResourceRequested
         respond(args, nullptr, 403, L"Forbidden", L"");
         return;
     }
-    if (!url.starts_with(options().page_origin)) {
+    if (!under_origin(options().page_origin, url)) {
         return; // allowed, and not ours: the browser fetches it
     }
     std::optional<std::string> page = options().page(url);
@@ -893,7 +956,16 @@ void Browser::on_process_failed(ICoreWebView2ProcessFailedEventArgs* args) {
         browser_gone_ = true;
         browser_exited_ = true;
         forget_page();
+        // A popup still being made may never hear back from a dead browser,
+        // so its Closed is said here, and on_popup_controller() won't again.
+        const bool was_pending = popup_pending_;
         close_popup(!quiet());
+        if (was_pending) {
+            popup_closed_told_ = true;
+            if (!quiet() && options().on_popup) {
+                options().on_popup(PopupState::Closed);
+            }
+        }
         if (!quiet() && options().on_process_gone) {
             options().on_process_gone(WebViewGone::Browser, "browser " + why);
         }
@@ -1028,7 +1100,7 @@ void Browser::on_popup_controller(HRESULT result, ICoreWebView2Controller* contr
         }
         close_popup(false);
         deferral->Complete();
-        if (!quiet() && options().on_popup) {
+        if (!std::exchange(popup_closed_told_, false) && !quiet() && options().on_popup) {
             options().on_popup(PopupState::Closed);
         }
         return;
@@ -1116,6 +1188,14 @@ void Browser::run_tasks() {
         }
         switch (task.kind) {
         case Task::Kind::Navigate: {
+            // Asked here as well as in NavigationStarting: once Navigate() is
+            // called, a script issued before NavigationStarting reaches us
+            // would run in the new page, so the page on show stops taking
+            // scripts now. A refused one leaves it as it is.
+            if (!allows(WebViewWindow::Page, UrlUse::Navigate, task.text)) {
+                break;
+            }
+            script_load_ = 0;
             const std::wstring url = widen(task.text);
             webview_->Navigate(url.c_str());
             break;
@@ -1130,7 +1210,10 @@ void Browser::run_tasks() {
             break;
         }
         case Task::Kind::ClosePopup:
-            close_popup(true);
+            // One still on its way isn't touched (web_view.hpp).
+            if (!popup_pending_) {
+                close_popup(true);
+            }
             break;
         }
     }
@@ -1148,11 +1231,12 @@ void Browser::shut_down() {
     webview_.Reset();
     controller_.Reset();
     forget_page();
-    if (!environment_ || browser_exited_) {
+    if ((!environment_ && !environment_pending_) || browser_exited_) {
         ::PostQuitMessage(0);
         return;
     }
-    // BrowserProcessExited posts the quit; this is in case it never comes.
+    // BrowserProcessExited posts the quit (or on_environment(), for a start
+    // still on its way); this is in case neither ever comes.
     ::SetTimer(window_, kBrowserExitTimer, kBrowserExitWaitMs, nullptr);
 }
 

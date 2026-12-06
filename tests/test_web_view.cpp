@@ -257,7 +257,18 @@ Pages test_pages() {
         "  .then((r) => say('am:b ' + r.status), () => say('am:b failed'));"
         "</script>";
     pages[origin + "refused.html"] = posting("am:refused");
-    pages[origin + "popup.html"] = posting("am:popup");
+    // The popup posts a line if it can, then tells its opener it has, and the
+    // opener passes that on: so a line from the popup would come first.
+    pages[origin + "opener.html"] = "<!doctype html><title>t</title><script>"
+                                    "window.addEventListener('message', (e) => "
+                                    "  window.chrome.webview.postMessage('am:opener ' + e.data));"
+                                    "</script>";
+    pages[origin + "popup.html"] =
+        "<!doctype html><title>t</title><script>"
+        "const can = !!(window.chrome && window.chrome.webview);"
+        "if (can) { window.chrome.webview.postMessage('am:popup'); }"
+        "window.opener.postMessage(can ? 'popup posted' : 'popup could-not-post', '*');"
+        "</script>";
     return pages;
 }
 
@@ -266,8 +277,12 @@ class TempProfile {
   public:
     TempProfile() {
         std::random_device random;
-        path_ = std::filesystem::temp_directory_path() /
-                ("am-test-web-view-" + std::to_string(random()) + std::to_string(random()));
+        std::error_code error;
+        std::filesystem::path temp = std::filesystem::temp_directory_path(error);
+        if (error) {
+            temp = ".";
+        }
+        path_ = temp / ("am-test-web-view-" + std::to_string(random()) + std::to_string(random()));
     }
     ~TempProfile() {
         std::error_code ignored;
@@ -516,11 +531,23 @@ TEST_CASE("WebView runs a script only in the load on show") {
     REQUIRE(first);
     view->run_script(first->load, "window.chrome.webview.postMessage('am:one')");
     CHECK(seen.wait([&] { return seen.has_line("am:one"); }));
-    CHECK(seen.line("am:one")->load == first->load);
+    auto one = seen.line("am:one");
+    REQUIRE(one);
+    CHECK(one->load == first->load);
 
-    auto second = load_page(*view, seen, "b.html");
-    REQUIRE(second);
+    // A script for the page on show, sent straight after navigate(), would
+    // run in the next page if it ran at all: it's dropped.
+    view->navigate(url("b.html"));
+    view->run_script(first->load, "window.chrome.webview.postMessage('am:late')");
+    CHECK(seen.wait([&] { return seen.ends.size() == 2; }));
+    std::optional<Seen::Load> second;
+    {
+        std::lock_guard guard(seen.lock);
+        REQUIRE(seen.ends.size() == 2);
+        second = seen.ends.back();
+    }
     CHECK(second->load == WebViewLoad{2});
+    CHECK(second->url == url("b.html"));
     // Scripts run in order, so once the last one's line is in, the others
     // have run or been dropped.
     view->run_script(first->load, "window.chrome.webview.postMessage('am:stale')");
@@ -528,7 +555,10 @@ TEST_CASE("WebView runs a script only in the load on show") {
     view->run_script(WebViewLoad{3}, "window.chrome.webview.postMessage('am:future')");
     view->run_script(second->load, "window.chrome.webview.postMessage('am:two')");
     CHECK(seen.wait([&] { return seen.has_line("am:two"); }));
-    CHECK(seen.line("am:two")->load == second->load);
+    auto two = seen.line("am:two");
+    REQUIRE(two);
+    CHECK(two->load == second->load);
+    CHECK(!seen.line("am:late"));
     CHECK(!seen.line("am:stale"));
     CHECK(!seen.line("am:none"));
     CHECK(!seen.line("am:future"));
@@ -550,10 +580,18 @@ TEST_CASE("WebView loads nothing allows() refuses") {
     // show stays, scripts and all.
     view->navigate(url("refused.html"));
     view->navigate("https://example.com/");
+    auto asked = [&](std::string_view address) {
+        for (const Seen::Asked& ask : seen.asked) {
+            if (ask.window == WebViewWindow::Page && ask.use == UrlUse::Navigate &&
+                ask.url == address) {
+                return true;
+            }
+        }
+        return false;
+    };
+    CHECK(seen.wait([&] { return asked(url("refused.html")) && asked("https://example.com/"); }));
     view->run_script(first->load, "window.chrome.webview.postMessage('am:still')");
     CHECK(seen.wait([&] { return seen.has_line("am:still"); }));
-    CHECK(seen.was_asked(WebViewWindow::Page, UrlUse::Navigate, url("refused.html")));
-    CHECK(seen.was_asked(WebViewWindow::Page, UrlUse::Navigate, "https://example.com/"));
     CHECK(!seen.was_served(url("refused.html")));
 
     // A refused fetch never reaches page(); an allowed one does.
@@ -620,7 +658,8 @@ TEST_CASE("WebView says when the page's renderer goes, and navigate() brings it 
         std::lock_guard guard(seen.lock);
         CHECK(seen.gone[0] == WebViewGone::Renderer);
     }
-    // No load is on show, so the old page's scripts are dropped.
+    // No load is on show (going to edge://kill already took it), so the old
+    // page's scripts are dropped.
     view->run_script(first->load, "window.chrome.webview.postMessage('am:dead')");
 
     // The same address again starts a new page with a new number.
@@ -690,7 +729,7 @@ TEST_CASE("WebView opens one popup, refuses others and closes it") {
         return;
     }
 
-    auto page = load_page(*view, seen, "a.html");
+    auto page = load_page(*view, seen, "opener.html");
     REQUIRE(page);
     const std::string open =
         "window.chrome.webview.postMessage(window.open('popup.html') ? 'am:opened %' : "
@@ -732,11 +771,18 @@ TEST_CASE("WebView opens one popup, refuses others and closes it") {
         }
         return false;
     }));
+    CHECK(seen.wait([&] {
+        return seen.has_line("am:opener popup posted") ||
+               seen.has_line("am:opener popup could-not-post");
+    }));
+    if (!seen.line("am:opener popup posted")) {
+        WARN("the popup had no chrome.webview, so it couldn't post");
+    }
+    CHECK(!seen.line("am:popup"));
 
     // A second one is refused without asking.
     view->run_script(page->load, open_script("3"));
     CHECK(seen.wait([&] { return seen.has_line("am:refused 3"); }));
-    CHECK(!seen.line("am:popup"));
     {
         std::lock_guard guard(seen.lock);
         CHECK(seen.popups_asked.size() == 2);
