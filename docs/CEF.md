@@ -19,7 +19,7 @@ Files:
 
 | File | What it is |
 | --- | --- |
-| `src/daemon/browser_host.hpp` | The `BrowserHost` class `main_daemon.cpp` uses: the hidden browser, CEF today (WebView2 on Windows to come, #200). No CEF types in it. |
+| `src/daemon/browser_host.hpp` | The `BrowserHost` class `main_daemon.cpp` uses, the hidden browser: CEF (on Windows only with `AM_WITH_CEF`, for debugging; WebView2 through `src/pal/interfaces/web_view.hpp` is being written there, #200, spec 3.1.1). No CEF types in it. |
 | `src/daemon/cef_host/cef_host.cpp` | The CEF host: settings, the page, the audio handler. Built only with CEF on. |
 | `src/daemon/cef_host/cef_host_off.cpp` | Stands in when CEF is off; `start()` says how to turn it on. |
 | `src/daemon/cef_host/cef_helper_main.cpp` | The helper program CEF runs for its subprocesses. |
@@ -216,7 +216,9 @@ Windows the folder is usually the copy Chrome keeps next to its own program,
 it checks the program loading it. On Linux, VMP turned out not to matter:
 on 2026-12-02 an unsigned CEF (`linux-cef`, Chromium's system CDM) got a
 license from Apple's server and played a whole signed-in song. On Windows
-it's still an open question (spec 3.1.1).
+Apple's server refuses our unsigned build full songs (`MEDIA_LICENSE`, #127),
+so Windows will play through WebView2 instead (#200, spec 3.1.1), and CEF stays
+there behind `AM_WITH_CEF` for debugging.
 
 The profile folder is `~/.cache/scratter/browser` (from the product
 name). It holds cookies, the browser cache, the hint file, and `cef.log`,
