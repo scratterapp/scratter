@@ -65,6 +65,14 @@ if(WIN32)
     # and crypt32 has DPAPI (CryptProtectData) for the vault. COM, Credential
     # Manager and the rest come from libraries MSVC links by default.
     target_link_libraries(am_pal PRIVATE avrt runtimeobject crypt32)
+
+    # For test programs only (tests/CMakeLists.txt links it into each): a
+    # crash or failed REQUIRE prints to stderr and exits instead of opening a
+    # dialog that waits for a click (#267). An object library, so its object
+    # goes into the program even though nothing calls it.
+    add_library(am_pal_quiet_crashes OBJECT win32/quiet_crashes.cpp)
+    target_link_libraries(am_pal_quiet_crashes PRIVATE am_win32_headers)
+    am_enable_warnings(am_pal_quiet_crashes)
 endif()
 
 if(LINUX)
