@@ -5,6 +5,7 @@
 #include "net/developer_token.hpp"
 #include "net/http_client.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -18,10 +19,20 @@ namespace am::client {
 
 namespace {
 
-// Room for one API page (up to 100 playlists or 100 songs).
-constexpr std::size_t kPlaylistPageArenaBytes = std::size_t{256} * 1024;
-constexpr std::size_t kTrackPageArenaBytes = std::size_t{512} * 1024;
+// Room for one API page: sized to the response body (usually well under 64 KiB)
+// up to these caps, so a tiny playlist doesn't pin half a megabyte in cache.
+constexpr std::size_t kMinPageArenaBytes = std::size_t{8} * 1024;
+constexpr std::size_t kMaxPlaylistPageArenaBytes = std::size_t{256} * 1024;
+constexpr std::size_t kMaxTrackPageArenaBytes = std::size_t{512} * 1024;
 constexpr std::size_t kMaxCachedPlaylists = 32;
+
+std::size_t arena_bytes_for(std::size_t body_bytes, std::size_t max_bytes) noexcept {
+    // Parsed structs + copied strings are smaller than the JSON text except for
+    // tiny payloads with many structs; 2x body clamped to [8 KiB, max_bytes] fits
+    // on the first try in practice, and ArenaFull falls back to max_bytes.
+    const std::size_t doubled = body_bytes > max_bytes / 2 ? max_bytes : body_bytes * 2;
+    return std::clamp(doubled, kMinPageArenaBytes, max_bytes);
+}
 
 constexpr std::string_view kImportHint = "amapi token import <file> (docs/SETUP.md)";
 
@@ -216,15 +227,20 @@ struct UserLibrary::Impl {
                     }
                     continue;
                 }
-                if (!read) {
+                if (!read || !has_tokens(*read)) {
+                    std::string err =
+                        read ? std::string{"Missing Apple Music token"} : std::move(read.error());
+                    if (read) {
+                        wipe_tokens(*read);
+                    }
                     if (!pl_stale) {
                         state.status = LibraryStatus::NoToken;
-                        state.message = read.error();
+                        state.message = err;
                         state.playlists.reset();
                     }
                     if (!tr_stale) {
                         state.tracks_status = TracksStatus::Failed;
-                        state.tracks_message = read.error();
+                        state.tracks_message = std::move(err);
                         state.tracks.reset();
                     }
                     lock.unlock();
@@ -277,16 +293,26 @@ struct UserLibrary::Impl {
             }
             if (do_tracks && tracks_gen == tr_gen && has_tokens(tokens)) {
                 cancel_request(tracks_request);
-                PendingFetch fetch;
-                fetch.kind = FetchKind::Tracks;
-                fetch.generation = tr_gen;
-                fetch.playlist_id = *do_tracks;
-                fetch.tracks_acc = std::make_shared<PlaylistTracksPage>();
-                fetch.tracks_acc->playlist_id = *do_tracks;
-                tracks_request = http->get(net::library_playlist_tracks_request(
-                    tokens.developer_token, tokens.user_token, *do_tracks, options.page_limit,
-                    options.origin));
-                pending_fetches.emplace(tracks_request, std::move(fetch));
+                auto req = net::library_playlist_tracks_request(tokens.developer_token,
+                                                                tokens.user_token, *do_tracks,
+                                                                options.page_limit, options.origin);
+                if (!req) {
+                    state.tracks_status = TracksStatus::Failed;
+                    state.tracks_message = "Invalid playlist id";
+                    state.tracks.reset();
+                    lock.unlock();
+                    wake();
+                    lock.lock();
+                } else {
+                    PendingFetch fetch;
+                    fetch.kind = FetchKind::Tracks;
+                    fetch.generation = tr_gen;
+                    fetch.playlist_id = *do_tracks;
+                    fetch.tracks_acc = std::make_shared<PlaylistTracksPage>();
+                    fetch.tracks_acc->playlist_id = *do_tracks;
+                    tracks_request = http->get(std::move(*req));
+                    pending_fetches.emplace(tracks_request, std::move(fetch));
+                }
             }
         }
     }
@@ -377,7 +403,7 @@ struct UserLibrary::Impl {
             }
             {
                 const std::scoped_lock lock(mutex);
-                if (stopping || !has_tokens(tokens) || !http) {
+                if (stopping || !http) {
                     return;
                 }
                 const bool stale = fetch.kind == FetchKind::Playlists
@@ -386,20 +412,27 @@ struct UserLibrary::Impl {
                 if (stale) {
                     return;
                 }
-                auto req = net::library_next_request(tokens.developer_token, tokens.user_token,
-                                                     next_path, options.origin);
-                if (!req) {
-                    // valid_library_next() above already passed.
+                if (has_tokens(tokens)) {
+                    auto req =
+                        net::library_next_request(tokens.developer_token, tokens.user_token,
+                                                  next_path, options.page_limit, options.origin);
+                    if (!req) {
+                        // valid_library_next() above already passed.
+                        return;
+                    }
+                    const net::RequestId next_id = http->get(std::move(*req));
+                    if (fetch.kind == FetchKind::Playlists) {
+                        playlists_request = next_id;
+                    } else {
+                        tracks_request = next_id;
+                    }
+                    pending_fetches.emplace(next_id, std::move(fetch));
                     return;
                 }
-                const net::RequestId next_id = http->get(std::move(*req));
-                if (fetch.kind == FetchKind::Playlists) {
-                    playlists_request = next_id;
-                } else {
-                    tracks_request = next_id;
-                }
-                pending_fetches.emplace(next_id, std::move(fetch));
             }
+            publish_failure(fetch, Failure{.status = LibraryStatus::NoToken,
+                                           .wipe_cached_tokens = false,
+                                           .message = "The sign-in token was cleared; try again"});
             return;
         }
 
@@ -412,39 +445,55 @@ struct UserLibrary::Impl {
 
     std::expected<std::string, Failure> append_playlists_page(std::span<const std::byte> body,
                                                               PlaylistListPage& page) {
-        auto arena = common::LinearArena::create(kPlaylistPageArenaBytes);
-        if (!arena) {
-            return std::unexpected(Failure{.message = "Out of memory for the playlists"});
+        std::size_t size = arena_bytes_for(body.size(), kMaxPlaylistPageArenaBytes);
+        for (;;) {
+            auto arena = common::LinearArena::create(size);
+            if (!arena) {
+                return std::unexpected(Failure{.message = "Out of memory for the playlists"});
+            }
+            const auto parsed = parser->parse_playlist_list(body, *arena);
+            if (!parsed) {
+                if (parsed.error() == net::ParseError::ArenaFull &&
+                    size < kMaxPlaylistPageArenaBytes) {
+                    size = kMaxPlaylistPageArenaBytes;
+                    continue;
+                }
+                return std::unexpected(
+                    Failure{.message = "Can't read Apple's answer (" +
+                                       std::string{net::to_string(parsed.error())} + ")"});
+            }
+            std::string next{parsed->next};
+            page.arenas.push_back(std::move(*arena));
+            page.playlists.insert(page.playlists.end(), parsed->playlists.begin(),
+                                  parsed->playlists.end());
+            return next;
         }
-        const auto parsed = parser->parse_playlist_list(body, *arena);
-        if (!parsed) {
-            return std::unexpected(Failure{.message = "Can't read Apple's answer (" +
-                                                      std::string{net::to_string(parsed.error())} +
-                                                      ")"});
-        }
-        std::string next{parsed->next};
-        page.arenas.push_back(std::move(*arena));
-        page.playlists.insert(page.playlists.end(), parsed->playlists.begin(),
-                              parsed->playlists.end());
-        return next;
     }
 
     std::expected<std::string, Failure> append_tracks_page(std::span<const std::byte> body,
                                                            PlaylistTracksPage& page) {
-        auto arena = common::LinearArena::create(kTrackPageArenaBytes);
-        if (!arena) {
-            return std::unexpected(Failure{.message = "Out of memory for the songs"});
+        std::size_t size = arena_bytes_for(body.size(), kMaxTrackPageArenaBytes);
+        for (;;) {
+            auto arena = common::LinearArena::create(size);
+            if (!arena) {
+                return std::unexpected(Failure{.message = "Out of memory for the songs"});
+            }
+            const auto parsed = parser->parse_song_list(body, *arena);
+            if (!parsed) {
+                if (parsed.error() == net::ParseError::ArenaFull &&
+                    size < kMaxTrackPageArenaBytes) {
+                    size = kMaxTrackPageArenaBytes;
+                    continue;
+                }
+                return std::unexpected(
+                    Failure{.message = "Can't read Apple's answer (" +
+                                       std::string{net::to_string(parsed.error())} + ")"});
+            }
+            std::string next{parsed->next};
+            page.arenas.push_back(std::move(*arena));
+            page.tracks.insert(page.tracks.end(), parsed->songs.begin(), parsed->songs.end());
+            return next;
         }
-        const auto parsed = parser->parse_song_list(body, *arena);
-        if (!parsed) {
-            return std::unexpected(Failure{.message = "Can't read Apple's answer (" +
-                                                      std::string{net::to_string(parsed.error())} +
-                                                      ")"});
-        }
-        std::string next{parsed->next};
-        page.arenas.push_back(std::move(*arena));
-        page.tracks.insert(page.tracks.end(), parsed->songs.begin(), parsed->songs.end());
-        return next;
     }
 
     void publish_playlists(PendingFetch& fetch) {
@@ -485,20 +534,20 @@ struct UserLibrary::Impl {
             if (stopping) {
                 return;
             }
+            const bool stale = fetch.kind == FetchKind::Playlists
+                                   ? fetch.generation != playlists_gen
+                                   : fetch.generation != tracks_gen;
+            if (stale) {
+                return;
+            }
             if (failure.wipe_cached_tokens) {
                 wipe_tokens(tokens);
             }
             if (fetch.kind == FetchKind::Playlists) {
-                if (fetch.generation != playlists_gen) {
-                    return;
-                }
                 state.status = failure.status;
                 state.message = std::move(failure.message);
                 state.playlists.reset();
             } else {
-                if (fetch.generation != tracks_gen) {
-                    return;
-                }
                 state.tracks_status = TracksStatus::Failed;
                 state.tracks_message = std::move(failure.message);
                 state.tracks.reset();
@@ -567,6 +616,7 @@ void UserLibrary::refresh() {
         impl_->want_tracks.reset();
         impl_->state.status = LibraryStatus::Loading;
         impl_->state.message.clear();
+        impl_->state.playlists.reset();
         impl_->state.tracks_status = TracksStatus::Idle;
         impl_->state.tracks_message.clear();
         impl_->state.tracks.reset();

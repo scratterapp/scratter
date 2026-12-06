@@ -40,7 +40,7 @@ std::string playlists_path(std::uint32_t limit = 100) {
 }
 
 std::string tracks_path(std::string_view id, std::uint32_t limit = 100) {
-    return am::net::library_playlist_tracks_request(kDevToken, kUserToken, id, limit, "").url;
+    return am::net::library_playlist_tracks_request(kDevToken, kUserToken, id, limit, "")->url;
 }
 
 class Keyring {
@@ -139,10 +139,10 @@ TEST_CASE("UserLibrary starts lazily and paginates playlists and tracks", "[libr
     TestServer server;
     REQUIRE(server.ok());
     server.answer(playlists_path(), Answer{.body = std::string{kPlaylistsPage1}});
-    server.answer("/v1/me/library/playlists?offset=1",
+    server.answer("/v1/me/library/playlists?offset=1&limit=100",
                   Answer{.body = std::string{kPlaylistsPage2}});
     server.answer(tracks_path("p.1"), Answer{.body = std::string{kTracksP1Page1}});
-    server.answer("/v1/me/library/playlists/p.1/tracks?offset=1",
+    server.answer("/v1/me/library/playlists/p.1/tracks?offset=1&limit=100",
                   Answer{.body = std::string{kTracksP1Page2}});
     server.answer(tracks_path("p.2"), Answer{.body = std::string{kTracksP2}});
 
@@ -326,7 +326,7 @@ TEST_CASE("pagination stops at max_pages", "[library]") {
     TestServer server;
     REQUIRE(server.ok());
     server.answer(playlists_path(), Answer{.body = std::string{kPlaylistsPage1}});
-    server.answer("/v1/me/library/playlists?offset=1",
+    server.answer("/v1/me/library/playlists?offset=1&limit=100",
                   Answer{.body = std::string{kPlaylistsPage2}});
     Keyring keyring;
     Wakes wakes;
@@ -449,6 +449,117 @@ TEST_CASE("closing during a keyring read doesn't wait for the keyring", "[librar
     }
     CHECK_FALSE(UserLibrary::token_reads_under_way());
     CHECK(wakes.count() == wakes_before);
+}
+
+TEST_CASE("half-empty tokens, bad playlist ids, and concurrent 401 during pagination fail cleanly",
+          "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Wakes wakes;
+
+    SECTION("token source returning empty user_token fails instead of stalling") {
+        UserLibrary lib{options_for(server),
+                        [] {
+                            return std::expected<LibraryTokens, std::string>{
+                                LibraryTokens{.developer_token = "dev", .user_token = ""}};
+                        },
+                        wakes.callback()};
+        lib.load();
+        REQUIRE(wakes.wait_for(lib, playlists_done));
+        CHECK(lib.state().status == LibraryStatus::NoToken);
+        CHECK(server.requests() == 0);
+    }
+
+    SECTION("open_playlist fails cleanly on missing tokens or invalid id") {
+        Keyring keyring;
+        keyring.set_has_tokens(false);
+        UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+        lib.open_playlist("p.1");
+        REQUIRE(wakes.wait_for(lib, tracks_done));
+        CHECK(lib.state().tracks_status == TracksStatus::Failed);
+
+        keyring.set_has_tokens(true);
+        lib.open_playlist("..");
+        REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) {
+            return s.open_playlist_id == ".." && tracks_done(s);
+        }));
+        CHECK(lib.state().tracks_status == TracksStatus::Failed);
+        CHECK(lib.state().tracks_message == "Invalid playlist id");
+        CHECK(server.requests() == 0);
+    }
+
+    SECTION("concurrent 401 on tracks doesn't hang a paginating playlists fetch") {
+        server.answer(playlists_path(),
+                      Answer{.body = std::string{kPlaylistsPage1}, .delay = 150ms});
+        server.answer("/v1/me/library/playlists?offset=1&limit=100",
+                      Answer{.body = std::string{kPlaylistsPage2}});
+        server.answer(tracks_path("p.auth"), Answer{.status = 401, .body = ""});
+        Keyring keyring;
+        UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+        lib.load();
+        lib.open_playlist("p.auth");
+        REQUIRE(wakes.wait_for(
+            lib, [](const LibraryState& s) { return tracks_done(s) && playlists_done(s); }));
+        CHECK(lib.state().tracks_status == TracksStatus::Failed);
+        CHECK(lib.state().status == LibraryStatus::NoToken);
+    }
+
+    SECTION("clear() mid-token-read drops the read without publishing") {
+        struct Gate {
+            std::mutex mutex;
+            std::condition_variable cv;
+            bool entered = false;
+            bool release = false;
+        };
+        auto gate = std::make_shared<Gate>();
+        auto source = [gate] -> std::expected<LibraryTokens, std::string> {
+            std::unique_lock lock(gate->mutex);
+            gate->entered = true;
+            gate->cv.notify_all();
+            gate->cv.wait(lock, [&] { return gate->release; });
+            return LibraryTokens{.developer_token = std::string{kDevToken},
+                                 .user_token = std::string{kUserToken}};
+        };
+        UserLibrary lib{options_for(server), source, wakes.callback()};
+        lib.clear(); // no-op when Idle
+        lib.load();
+        {
+            std::unique_lock lock(gate->mutex);
+            REQUIRE(gate->cv.wait_for(lock, 5s, [&] { return gate->entered; }));
+        }
+        lib.clear();
+        {
+            const std::scoped_lock lock(gate->mutex);
+            gate->release = true;
+        }
+        gate->cv.notify_all();
+        std::this_thread::sleep_for(50ms);
+        CHECK(lib.state().status == LibraryStatus::Idle);
+        CHECK(server.requests() == 0);
+    }
+
+    SECTION("tracks cache evicts once past 32 playlists") {
+        Keyring keyring;
+        UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+        for (int i = 0; i < 33; ++i) {
+            const std::string id = "p." + std::to_string(i);
+            server.answer(tracks_path(id), Answer{.body = std::string{kTracksP2}});
+            lib.open_playlist(id);
+            REQUIRE(wakes.wait_for(lib, [&](const LibraryState& s) {
+                return s.open_playlist_id == id && tracks_done(s);
+            }));
+            REQUIRE(lib.state().tracks_status == TracksStatus::Ready);
+        }
+        CHECK(server.requests() == 33);
+        // p.0 was evicted when the 33rd playlist was inserted, so reopening it
+        // fetches it again.
+        lib.open_playlist("p.0");
+        REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) {
+            return s.open_playlist_id == "p.0" && tracks_done(s);
+        }));
+        CHECK(server.requests() == 34);
+    }
 }
 
 } // namespace

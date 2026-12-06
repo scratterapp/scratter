@@ -95,18 +95,26 @@ TEST_CASE("library playlists request carries both tokens and clamps the limit", 
 TEST_CASE("library playlist tracks request escapes the playlist id as a path segment",
           "[music-api]") {
     const auto request = am::net::library_playlist_tracks_request("dev", "usr", "p.abc123", 50);
-    CHECK(request.url == "https://api.music.apple.com/v1/me/library/playlists/p.abc123/tracks"
-                         "?limit=50");
-    REQUIRE(request.headers.size() == 2);
-    CHECK(request.headers[1].name == "Music-User-Token");
-    CHECK(request.headers[1].value == "usr");
+    REQUIRE(request.has_value());
+    CHECK(request->url == "https://api.music.apple.com/v1/me/library/playlists/p.abc123/tracks"
+                          "?limit=50");
+    REQUIRE(request->headers.size() == 2);
+    CHECK(request->headers[1].name == "Music-User-Token");
+    CHECK(request->headers[1].value == "usr");
 
     const auto escaped =
         am::net::library_playlist_tracks_request("dev", "usr", "a/b c?d#e", 200, "");
-    CHECK(escaped.url == "/v1/me/library/playlists/a%2Fb%20c%3Fd%23e/tracks?limit=100");
+    REQUIRE(escaped.has_value());
+    CHECK(escaped->url == "/v1/me/library/playlists/a%2Fb%20c%3Fd%23e/tracks?limit=100");
+
+    for (const std::string_view bad : {"", ".", ".."}) {
+        INFO(bad);
+        CHECK(am::net::library_playlist_tracks_request("dev", "usr", bad).error() ==
+              am::net::HttpError::BadRequest);
+    }
 }
 
-TEST_CASE("library next links stay inside /v1/me/library/", "[music-api]") {
+TEST_CASE("library next links stay inside /v1/me/library/ and preserve limit", "[music-api]") {
     CHECK(am::net::valid_library_next("/v1/me/library/playlists?offset=100"));
     CHECK(
         am::net::valid_library_next("/v1/me/library/playlists/p.abc/tracks?offset=100&limit=100"));
@@ -129,10 +137,20 @@ TEST_CASE("library next links stay inside /v1/me/library/", "[music-api]") {
     }
 
     const auto next = am::net::library_next_request(
-        "dev", "usr", "/v1/me/library/playlists?offset=100", "http://127.0.0.1:9000");
+        "dev", "usr", "/v1/me/library/playlists?offset=100", 100, "http://127.0.0.1:9000");
     REQUIRE(next.has_value());
-    CHECK(next->url == "http://127.0.0.1:9000/v1/me/library/playlists?offset=100");
+    CHECK(next->url == "http://127.0.0.1:9000/v1/me/library/playlists?offset=100&limit=100");
     REQUIRE(next->headers.size() == 2);
     CHECK(next->headers[0].value == "Bearer dev");
     CHECK(next->headers[1].value == "usr");
+
+    const auto with_limit = am::net::library_next_request(
+        "dev", "usr", "/v1/me/library/playlists?offset=100&limit=50", 100, "");
+    REQUIRE(with_limit.has_value());
+    CHECK(with_limit->url == "/v1/me/library/playlists?offset=100&limit=50");
+
+    const auto no_query =
+        am::net::library_next_request("dev", "usr", "/v1/me/library/playlists/p.1/tracks", 50, "");
+    REQUIRE(no_query.has_value());
+    CHECK(no_query->url == "/v1/me/library/playlists/p.1/tracks?limit=50");
 }

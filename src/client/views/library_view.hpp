@@ -45,7 +45,7 @@ class LibraryView {
     [[nodiscard]] bool search_open() const { return search_open_; }
 
   private:
-    void draw_side_bar(const Fonts& fonts, const DaemonState& state, const LibraryState& lib,
+    void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
                        Screen& screen);
     void draw_playlist(const Fonts& fonts, const DaemonState& state, const LibraryState& lib,
                        DaemonLink& link);

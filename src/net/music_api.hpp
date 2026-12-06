@@ -1,15 +1,15 @@
 #pragma once
 
 // Requests to the Apple Music API (https://api.music.apple.com), ready for
-// HttpClient::get(). Only the catalog search so far; the library views add
-// albums and playlists the same way.
+// HttpClient::get(): catalog search and the signed-in user's library playlists
+// and tracks.
 //
 //   const auto token = read_developer_token(*saved);  // developer_token.hpp
 //   http->get(catalog_search_request(token->text, "us", "daft punk", 5));
 //   // then, in the callback: parser.parse_search(response.body, arena)
 //
-// Catalog requests need only the developer token. Anything about the user's
-// own library will also need the Music-User-Token from the login (#3).
+// Catalog requests need only the developer token. Library requests (/v1/me/*)
+// also carry the Music-User-Token from the Apple ID sign-in (#127).
 //
 // What Apple answers that isn't a 200, for the error message:
 //   401  the developer token is expired, revoked, or signed wrong
@@ -68,16 +68,20 @@ inline constexpr std::uint32_t kMaxLibraryLimit = 100;
                                                     std::string_view origin = kMusicApiOrigin);
 
 // GET /v1/me/library/playlists/{playlist_id}/tracks, up to `limit` per page
-// (1 to kMaxLibraryLimit; clamped). Needs both tokens. The answer goes to
-// CatalogParser::parse_song_list().
-[[nodiscard]] HttpRequest library_playlist_tracks_request(
+// (1 to kMaxLibraryLimit; clamped). Needs both tokens. Refuses
+// (HttpError::BadRequest) an empty, "." or ".." playlist_id. The answer goes
+// to CatalogParser::parse_song_list().
+[[nodiscard]] std::expected<HttpRequest, HttpError> library_playlist_tracks_request(
     std::string_view developer_token, std::string_view user_token, std::string_view playlist_id,
     std::uint32_t limit = kMaxLibraryLimit, std::string_view origin = kMusicApiOrigin);
 
 // Follows a `next` relative URL from a library page response. Refuses
-// (HttpError::BadRequest) any path valid_library_next() rejects.
+// (HttpError::BadRequest) any path valid_library_next() rejects. Preserves
+// `limit` (clamped 1..kMaxLibraryLimit) when `next_path` omits it, since
+// Apple's `next` links drop `limit` and would otherwise fall back to 25.
 [[nodiscard]] std::expected<HttpRequest, HttpError>
 library_next_request(std::string_view developer_token, std::string_view user_token,
-                     std::string_view next_path, std::string_view origin = kMusicApiOrigin);
+                     std::string_view next_path, std::uint32_t limit = kMaxLibraryLimit,
+                     std::string_view origin = kMusicApiOrigin);
 
 } // namespace am::net

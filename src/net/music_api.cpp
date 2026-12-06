@@ -109,10 +109,13 @@ HttpRequest library_playlists_request(std::string_view developer_token, std::str
     };
 }
 
-HttpRequest library_playlist_tracks_request(std::string_view developer_token,
-                                            std::string_view user_token,
-                                            std::string_view playlist_id, std::uint32_t limit,
-                                            std::string_view origin) {
+std::expected<HttpRequest, HttpError>
+library_playlist_tracks_request(std::string_view developer_token, std::string_view user_token,
+                                std::string_view playlist_id, std::uint32_t limit,
+                                std::string_view origin) {
+    if (playlist_id.empty() || playlist_id == "." || playlist_id == "..") {
+        return std::unexpected(HttpError::BadRequest);
+    }
     const std::uint32_t clamped = std::clamp(limit, std::uint32_t{1}, kMaxLibraryLimit);
     std::string url(origin);
     url += "/v1/me/library/playlists/";
@@ -125,15 +128,23 @@ HttpRequest library_playlist_tracks_request(std::string_view developer_token,
     };
 }
 
-std::expected<HttpRequest, HttpError> library_next_request(std::string_view developer_token,
-                                                           std::string_view user_token,
-                                                           std::string_view next_path,
-                                                           std::string_view origin) {
+std::expected<HttpRequest, HttpError>
+library_next_request(std::string_view developer_token, std::string_view user_token,
+                     std::string_view next_path, std::uint32_t limit, std::string_view origin) {
     if (!valid_library_next(next_path)) {
         return std::unexpected(HttpError::BadRequest);
     }
     std::string url(origin);
     url += next_path;
+    const auto query = next_path.find('?');
+    const bool has_limit = query != std::string_view::npos &&
+                           (next_path.find("?limit=", query) != std::string_view::npos ||
+                            next_path.find("&limit=", query) != std::string_view::npos);
+    if (!has_limit) {
+        const std::uint32_t clamped = std::clamp(limit, std::uint32_t{1}, kMaxLibraryLimit);
+        url += query == std::string_view::npos ? "?limit=" : "&limit=";
+        url += std::to_string(clamped);
+    }
     return HttpRequest{
         .url = std::move(url),
         .headers = auth_headers(developer_token, user_token),

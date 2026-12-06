@@ -89,7 +89,7 @@ struct Album {
 };
 
 struct Playlist {
-    std::string_view id; // "pl.<letters and digits>": never a number
+    std::string_view id; // "pl.<hex>" in the catalog, or "p.<id>" in a user library
     std::string_view name;
     std::string_view curator;     // who made it: Apple Music, or a person
     std::string_view description; // the standard one, or else the short one

@@ -91,10 +91,10 @@ struct Scene {
             server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
                           am::test::Answer{.body = std::string{kPlaylistsJson}});
             server.answer(
-                am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "").url,
+                am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "")->url,
                 am::test::Answer{.body = std::string{kTracksP1Json}});
             server.answer(
-                am::net::library_playlist_tracks_request("dev", "usr", "p.2", 100, "").url,
+                am::net::library_playlist_tracks_request("dev", "usr", "p.2", 100, "")->url,
                 am::test::Answer{.body = std::string{kTracksP2Json}});
         }
         state.status = am::client::LinkStatus::Connected;
@@ -348,11 +348,54 @@ TEST_CASE("empty library, error, and track-error states draw cleanly") {
         scene.server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
                             am::test::Answer{.body = std::string{kPlaylistsJson}});
         scene.server.answer(
-            am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "").url,
+            am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "")->url,
             am::test::Answer{.status = 500, .body = ""});
         REQUIRE(scene.wait_until_loaded());
         CHECK(scene.library.state().tracks_status == am::client::TracksStatus::Failed);
         scene.frame();
+        // Clicking "Try again" retries the track fetch.
+        scene.server.answer(
+            am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "")->url,
+            am::test::Answer{.body = std::string{kTracksP1Json}});
+        for (int y = 180;
+             y < 420 && scene.library.state().tracks_status == am::client::TracksStatus::Failed;
+             y += 8) {
+            scene.click({270.0f, static_cast<float>(y)});
+        }
+        REQUIRE(scene.wait_until_loaded());
+        CHECK(scene.library.state().tracks_status == am::client::TracksStatus::Ready);
+    }
+
+    SECTION("leaving Search works even when signed out or with no playlists") {
+        SearchScene s;
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        s.scene.frame();
+        for (int y = 0; y < 220 && !s.scene.view.search_open(); y += 6) {
+            s.scene.click({80.0f, static_cast<float>(y)});
+            s.scene.screen = Screen::Library;
+        }
+        REQUIRE(s.scene.view.search_open());
+        for (int y = 120; y < 340 && s.scene.view.search_open(); y += 6) {
+            s.scene.click({80.0f, static_cast<float>(y)});
+            s.scene.screen = Screen::Library;
+        }
+        CHECK_FALSE(s.scene.view.search_open());
+    }
+
+    SECTION("playlist refresh preserves the open playlist") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 0; y < 400 && scene.view.open_playlist() != 1; y += 6) {
+            scene.click({80.0f, static_cast<float>(y)});
+            scene.screen = Screen::Library;
+        }
+        REQUIRE(scene.view.open_playlist() == 1);
+        const int before = scene.server.requests();
+        scene.library.refresh();
+        scene.frame();
+        REQUIRE(scene.wait_until_loaded());
+        CHECK(scene.server.requests() > before);
+        CHECK(scene.view.open_playlist() == 1);
     }
 }
 

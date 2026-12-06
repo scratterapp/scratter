@@ -403,6 +403,12 @@ int run_window(int argc, char** argv) {
         // never flashes "stopped, volume 0" or "No song loaded" for a frame.
         const bool connected = state.status == am::client::LinkStatus::Connected &&
                                state.has_playback && state.has_track;
+        // Clear the user's cached library and wipe its in-memory tokens as
+        // soon as sign-in ends (even while on Now Playing, where Sign out
+        // lives), so switching accounts always reloads cleanly.
+        if (!connected || !state.has_auth || state.auth != am::common::AuthState::SignedIn) {
+            user_library.clear();
+        }
         telemetry.update(state);
         if (connected) {
             startup.connected(link_started, state, telemetry);
