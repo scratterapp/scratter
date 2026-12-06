@@ -87,6 +87,9 @@ inline std::string command_failure_text(const CommandResult& result) {
     case Command::LoadTrack:
         verb = "switch sources";
         break;
+    case Command::ReplaceQueue:
+        verb = "play the queue";
+        break;
     case Command::Seek:
         verb = "seek";
         break;
@@ -112,6 +115,8 @@ inline std::string command_failure_text(const CommandResult& result) {
         // alike, and the one seek it refuses is in something with no length.
         why = result.command == Command::LoadTrack
                   ? "this daemon was built without CEF, so it can only play the tone"
+              : result.command == Command::ReplaceQueue
+                  ? "this daemon was built without CEF, so it can't play Apple Music songs"
               : result.command == Command::Seek ? "the tone has no length to seek in"
               : result.command == Command::SignIn
                   ? "this daemon was built without CEF, so it can't open Apple's sign-in"
@@ -127,8 +132,9 @@ inline std::string command_failure_text(const CommandResult& result) {
                     "is playing, or CEF didn't start"
               : result.command == Command::SignOut || result.command == Command::CheckSignIn
                   ? "the daemon is still reading the keyring, or there's no keyring"
-              : result.command == Command::LoadTrack ? "the daemon couldn't start its browser (CEF)"
-                                                     : "the daemon tried and it went wrong";
+              : result.command == Command::LoadTrack || result.command == Command::ReplaceQueue
+                  ? "the daemon couldn't start its browser (CEF)"
+                  : "the daemon tried and it went wrong";
         break;
     case CommandOutcome::NotConnected:
         why = "the daemon isn't running";

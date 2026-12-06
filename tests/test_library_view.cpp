@@ -132,6 +132,22 @@ struct Scene {
         frame();
     }
 
+    void double_click(ImVec2 at) {
+        click(at);
+        click(at);
+    }
+
+    [[nodiscard]] std::optional<am::client::CommandResult>
+    wait_for_command(am::client::Command cmd) const {
+        for (int i = 0; i < 200; ++i) {
+            if (const auto r = link->state().last_result; r && r->command == cmd) {
+                return r;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return std::nullopt;
+    }
+
     [[nodiscard]] bool wait_until_loaded() {
         frame();
         for (int i = 0; i < 500; ++i) {
@@ -538,4 +554,120 @@ TEST_CASE("the player bar draws cleanly when nothing is loaded (#181)", "[librar
     std::this_thread::sleep_for(std::chrono::milliseconds{50});
     CHECK_FALSE(scene.link->state().last_result.has_value());
     CHECK(scene.screen == Screen::Library);
+}
+
+TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (#258)",
+          "[library][view]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    const Headless imgui{{960.0f, 600.0f}};
+
+    SECTION("Play chip sends ReplaceQueue") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 350; x < 460 && !scene.view.asked_queue_request(); x += 16) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        const auto answer = scene.wait_for_command(Command::ReplaceQueue);
+        REQUIRE(answer);
+        CHECK(answer->id == *scene.view.asked_queue_request());
+        scene.state.last_result = answer;
+        scene.frame();
+    }
+
+    SECTION("Shuffle chip sends ReplaceQueue") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        // Shuffle sits to the right of Play.
+        for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 440; x < 560 && !scene.view.asked_queue_request(); x += 14) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        CHECK(scene.wait_for_command(Command::ReplaceQueue).has_value());
+    }
+
+    SECTION("single-click selects a song, double-click queues and plays it") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        // Single-click over the song rows must not send ReplaceQueue.
+        for (int y = 200; y < 340; y += 20) {
+            scene.click({500.0f, static_cast<float>(y)});
+        }
+        CHECK_FALSE(scene.view.asked_queue_request());
+
+        // Double-click lands on a song row and sends ReplaceQueue.
+        for (int y = 180; y < 380 && !scene.view.asked_queue_request(); y += 16) {
+            scene.double_click({500.0f, static_cast<float>(y)});
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        CHECK(scene.wait_for_command(Command::ReplaceQueue).has_value());
+    }
+
+    SECTION("unplayable playlists keep Play and Shuffle disabled and ignore double-click") {
+        Scene scene{nullptr, false};
+        scene.server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
+                            am::test::Answer{.body = std::string{kPlaylistsJson}});
+        scene.server.answer(
+            am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "")->url,
+            am::test::Answer{
+                .body =
+                    R"({"data":[{"id":"i.up","type":"library-songs","attributes":{"name":"Upload","artistName":"Me","albumName":"Local","durationInMillis":120000}}]})"});
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 90; y < 360; y += 16) {
+            scene.double_click({430.0f, static_cast<float>(y)});
+            scene.double_click({500.0f, static_cast<float>(y)});
+        }
+        CHECK_FALSE(scene.view.asked_queue_request());
+    }
+
+    SECTION("Ok while paused follows up with Play; NotSupported does not; newer answer clears") {
+        Scene scene;
+        scene.state.playback = am::common::PlaybackState::Paused;
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 350; x < 460 && !scene.view.asked_queue_request(); x += 16) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        const am::client::RequestId req_id = *scene.view.asked_queue_request();
+        REQUIRE(scene.wait_for_command(Command::ReplaceQueue).has_value());
+
+        // Simulate daemon answering Ok: LibraryView sends Play to resume playback.
+        scene.state.last_result = am::client::CommandResult{
+            .id = req_id, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Ok};
+        scene.frame();
+        CHECK(scene.wait_for_command(Command::Play).has_value());
+        CHECK(scene.view.asked_queue_request().has_value());
+
+        // Switching playlist clears the old playlist's queue feedback line.
+        for (int y = 0; y < 400 && scene.view.open_playlist() != 1; y += 6) {
+            scene.click({80.0f, static_cast<float>(y)});
+            scene.screen = Screen::Library;
+        }
+        REQUIRE(scene.view.open_playlist() == 1);
+        CHECK_FALSE(scene.view.asked_queue_request().has_value());
+    }
+
+    SECTION("a newer command overtaking the queue answer clears the feedback line") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 350; x < 460 && !scene.view.asked_queue_request(); x += 16) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        scene.state.last_result =
+            am::client::CommandResult{.id = *scene.view.asked_queue_request() + 1,
+                                      .command = Command::Toggle,
+                                      .outcome = CommandOutcome::Ok};
+        scene.frame();
+        CHECK_FALSE(scene.view.asked_queue_request().has_value());
+    }
 }

@@ -45,6 +45,7 @@
 #include <memory>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace am::client {
 
@@ -97,6 +98,11 @@ class DaemonLink {
     // after the Ok, and stops playback. Catalog id 0 isn't a song, and gets
     // BadRequest.
     RequestId load_song(std::uint64_t catalog_id);
+    // Replaces the daemon's play queue with `items` (1 to kMaxQueueItems) and
+    // starts at `start_index` (QueueReplaceReq, #258). An empty list, one past
+    // kMaxQueueItems, an out-of-range start_index, or an invalid item gets
+    // BadRequest locally without dropping the connection.
+    RequestId replace_queue(std::vector<common::QueueItem> items, std::size_t start_index = 0);
     // Jumps to `position_micros` from the start of what plays. Ok once the
     // seek has started; the new position arrives in DaemonState (and the
     // telemetry page) when it's done. NotSupported when what plays has no

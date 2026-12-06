@@ -216,6 +216,21 @@ TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[
     }
     // Nothing changed: the tone still plays.
     CHECK(l.state().track_source == am::common::TrackSource::Tone);
+
+    // Replacing the queue (#258): invalid lists get BadRequest locally without
+    // dropping the connection; valid tone items succeed; catalog items get
+    // NotSupported without CEF.
+    CHECK(outcome_of(window, l, l.replace_queue({})) == CommandOutcome::BadRequest);
+    const am::common::QueueItem tone{
+        .catalog_id = 0, .source = am::common::TrackSource::Tone, .reserved = {}};
+    CHECK(outcome_of(window, l, l.replace_queue({tone}, 1)) == CommandOutcome::BadRequest);
+    CHECK(outcome_of(window, l, l.replace_queue({tone, tone}, 1)) == CommandOutcome::Ok);
+    if (!AM_DAEMON_HAS_CEF) {
+        const am::common::QueueItem song{
+            .catalog_id = 1440833098, .source = am::common::TrackSource::Catalog, .reserved = {}};
+        CHECK(outcome_of(window, l, l.replace_queue({song}, 0)) == CommandOutcome::NotSupported);
+    }
+    CHECK(l.state().status == LinkStatus::Connected);
 }
 
 TEST_CASE("the window's link seeks, and the new position arrives", "[daemon_link][seek]") {

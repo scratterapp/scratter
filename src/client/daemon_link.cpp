@@ -52,10 +52,12 @@ FrameHeader make_header(Opcode opcode, std::uint64_t seq_id) {
 struct Request {
     RequestId id;
     Command command;
-    std::uint8_t volume_percent;   // SetVolume only
-    TrackSource source;            // LoadTrack only
-    std::uint64_t position_micros; // Seek only
-    std::uint64_t catalog_id;      // LoadTrack of TrackSource::Catalog only
+    std::uint8_t volume_percent = 0;        // SetVolume only
+    TrackSource source = TrackSource::Tone; // LoadTrack only
+    std::uint64_t position_micros = 0;      // Seek only
+    std::uint64_t catalog_id = 0;           // LoadTrack of TrackSource::Catalog only
+    std::vector<QueueItem> queue_items;     // ReplaceQueue only
+    std::size_t queue_index = 0;            // ReplaceQueue only
 };
 
 // A command that went out, waiting for its CommandAck or CommandNak.
@@ -385,6 +387,21 @@ struct DaemonLink::Impl {
                 finish(r.id, r.command, CommandOutcome::NotConnected);
                 continue;
             }
+            if (r.command == Command::ReplaceQueue) {
+                const auto frame = encode_queue_message(make_header(Opcode::QueueReplaceReq, r.id),
+                                                        r.queue_index, r.queue_items);
+                if (!frame) {
+                    finish(r.id, r.command, CommandOutcome::BadRequest);
+                    continue;
+                }
+                if (!send_frame(*frame)) {
+                    finish(r.id, r.command, CommandOutcome::ConnectionLost);
+                    connected = false;
+                    continue;
+                }
+                pending.push_back({r.id, r.command, Clock::now() + options.reply_timeout});
+                continue;
+            }
             if (!send_request(r, playback)) {
                 finish(r.id, r.command, CommandOutcome::ConnectionLost);
                 connected = false; // the rest get NotConnected
@@ -415,6 +432,8 @@ struct DaemonLink::Impl {
             return send_frame(encode_message(
                 make_header(Opcode::LoadTrackReq, r.id),
                 LoadTrackBody{.catalog_id = r.catalog_id, .source = r.source, .reserved = {}}));
+        case Command::ReplaceQueue:
+            return false; // handled directly in send_queued()
         case Command::Seek:
             return send_frame(encode_message(make_header(Opcode::SeekReq, r.id),
                                              SeekBody{.position_micros = r.position_micros}));
@@ -465,7 +484,14 @@ RequestId DaemonLink::ask(Command command, std::uint8_t volume_percent, TrackSou
     {
         std::lock_guard lock(impl_->mutex);
         id = impl_->next_seq_id++;
-        impl_->queue.push_back({id, command, volume_percent, source, position_micros, catalog_id});
+        impl_->queue.push_back({.id = id,
+                                .command = command,
+                                .volume_percent = volume_percent,
+                                .source = source,
+                                .position_micros = position_micros,
+                                .catalog_id = catalog_id,
+                                .queue_items = {},
+                                .queue_index = 0});
     }
     impl_->reactor.wake();
     return id;
@@ -479,6 +505,23 @@ RequestId DaemonLink::set_volume(std::uint8_t percent) { return ask(Command::Set
 RequestId DaemonLink::load_track(TrackSource source) { return ask(Command::LoadTrack, 0, source); }
 RequestId DaemonLink::load_song(std::uint64_t catalog_id) {
     return ask(Command::LoadTrack, 0, TrackSource::Catalog, 0, catalog_id);
+}
+RequestId DaemonLink::replace_queue(std::vector<QueueItem> items, std::size_t start_index) {
+    RequestId id = 0;
+    {
+        std::lock_guard lock(impl_->mutex);
+        id = impl_->next_seq_id++;
+        impl_->queue.push_back({.id = id,
+                                .command = Command::ReplaceQueue,
+                                .volume_percent = 0,
+                                .source = TrackSource::Catalog,
+                                .position_micros = 0,
+                                .catalog_id = 0,
+                                .queue_items = std::move(items),
+                                .queue_index = start_index});
+    }
+    impl_->reactor.wake();
+    return id;
 }
 RequestId DaemonLink::sign_in() { return ask(Command::SignIn, 0); }
 RequestId DaemonLink::sign_out() { return ask(Command::SignOut, 0); }
