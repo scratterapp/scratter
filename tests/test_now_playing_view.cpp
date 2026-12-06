@@ -1,0 +1,368 @@
+// The now-playing view (src/client/views/now_playing.cpp) drawn without a
+// window, the way tests/test_library_view.cpp draws the library: Dear ImGui
+// runs headless with its built-in font, the mouse is moved and clicked by
+// hand, and nothing is rendered. The link points at a daemon that isn't
+// there, so every command comes back NotConnected, which is enough to see
+// which commands the clicks asked for.
+//
+// Mostly about the Apple ID chip (#127) and the question it asks before
+// signing out (#261).
+
+#include "client/daemon_link.hpp"
+#include "client/ui_state.hpp"
+#include "client/views/imgui_flags.hpp"
+#include "client/views/now_playing.hpp"
+#include "client/views/screen.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <imgui.h>
+
+#include <chrono>
+#include <memory>
+#include <optional>
+#include <thread>
+
+using am::client::Command;
+using am::client::CommandResult;
+using am::client::RequestId;
+using am::client::Screen;
+
+namespace {
+
+// An ImGui context for one test, at a window size of `size`, drawing nothing
+// (the same as test_library_view.cpp's).
+class Headless {
+  public:
+    explicit Headless(ImVec2 size) {
+        ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = size;
+        io.BackendFlags = am::client::flags(io.BackendFlags, ImGuiBackendFlags_RendererHasTextures);
+        io.Fonts->AddFontDefault();
+    }
+    Headless(const Headless&) = delete;
+    Headless& operator=(const Headless&) = delete;
+    ~Headless() { ImGui::DestroyContext(); }
+};
+
+[[nodiscard]] bool popup_open() {
+    return ImGui::IsPopupOpen(
+        "", am::client::flags(ImGuiPopupFlags_AnyPopupId, ImGuiPopupFlags_AnyPopupLevel));
+}
+
+// The view with a link to no daemon, a telemetry reader that never maps,
+// and a daemon state as if an Apple ID is signed in and the tone plays.
+struct Scene {
+    explicit Scene(ImVec2 window) : size(window) {
+        state.status = am::client::LinkStatus::Connected;
+        state.has_playback = true;
+        state.playback = am::common::PlaybackState::Playing;
+        state.volume_percent = 40;
+        state.has_track = true;
+        state.track_source = am::common::TrackSource::Tone;
+        state.track_title = "440 Hz test tone";
+        state.has_auth = true;
+        state.auth = am::common::AuthState::SignedIn;
+        am::client::DaemonLinkOptions options;
+        options.name = "no_daemon_np";
+        auto started = am::client::DaemonLink::start(std::move(options), [] {});
+        REQUIRE(started);
+        link = std::move(*started);
+    }
+
+    void frame() {
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        view.draw(fonts, state, telemetry, *link, {}, screen);
+        ImGui::Render();
+    }
+
+    void click(ImVec2 at) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(at.x, at.y);
+        frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        frame();
+    }
+
+    void press(ImGuiKey key) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddKeyEvent(key, true);
+        frame();
+        io.AddKeyEvent(key, false);
+        frame();
+    }
+
+    // The middle of the row of chips along the top: em * 1.2 down, as
+    // now_playing.cpp puts them, plus half a chip.
+    [[nodiscard]] float chip_row() {
+        frame();
+        return ImGui::GetFontSize() * 1.2f + ImGui::GetFrameHeight() * 0.5f;
+    }
+
+    // Clicks along the chips from the right, past the Library chip, until
+    // something opens a popup: the Apple ID chip is the one left of
+    // Library. Returns whether one opened.
+    [[nodiscard]] bool click_apple_id_chip() {
+        const float y = chip_row();
+        for (float x = size.x - 2.0f; x > size.x * 0.4f; x -= 4.0f) {
+            click({x, y});
+            screen = Screen::NowPlaying; // the Library chip is on the way
+            if (popup_open()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // click_apple_id_chip() as a check: false (and a failed check) when no
+    // question opened, so the test case can return. These tests use CHECK,
+    // not REQUIRE: without exceptions a failing REQUIRE aborts the whole
+    // program, which a Debug build on Windows stops on with a dialog.
+    [[nodiscard]] bool open_question() {
+        const bool opened = click_apple_id_chip();
+        CHECK(opened);
+        return opened;
+    }
+
+    // Clicks along the chips from the right, like click_apple_id_chip(),
+    // until the view asks for something after `before`, and returns that.
+    [[nodiscard]] std::optional<CommandResult> click_until_asked(RequestId before) {
+        const float y = chip_row();
+        for (float x = size.x - 2.0f; x > size.x * 0.4f; x -= 4.0f) {
+            click({x, y});
+            screen = Screen::NowPlaying;
+            // Any answer after the mark: on a slow run the next click can
+            // land on the same chip before the first one's answer is in.
+            for (int i = 0; i < 4; ++i) {
+                if (const auto r = link->state().last_result; r && r->id > before) {
+                    return r;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
+        return std::nullopt;
+    }
+
+    // Clicks across the middle of the window, where the question sits, row
+    // by row, left to right or right to left, until the popup closes.
+    // Cancel is the left of its two buttons and Sign out the right, so from
+    // the left the first one hit is Cancel, and from the right Sign out.
+    [[nodiscard]] bool click_in_question(bool from_left) {
+        const ImVec2 middle{size.x * 0.5f, size.y * 0.5f};
+        for (float y = middle.y - 80.0f; y < middle.y + 80.0f; y += 6.0f) {
+            for (float step = 0.0f; step < size.x * 0.6f; step += 4.0f) {
+                click(
+                    {from_left ? middle.x - size.x * 0.3f + step : middle.x + size.x * 0.3f - step,
+                     y});
+                if (!popup_open()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // Asks for something harmless and waits for its NotConnected answer, so
+    // the ids of what the view asks for after it can be counted from it.
+    [[nodiscard]] RequestId mark() {
+        const RequestId id = link->stop();
+        CHECK(answer_to(id));
+        return id;
+    }
+
+    // Waits for the answer with id `id`, trying `tries` times 5 ms apart.
+    [[nodiscard]] std::optional<CommandResult> answer_to(RequestId id, int tries = 500) const {
+        for (int i = 0; i < tries; ++i) {
+            if (const auto r = link->state().last_result; r && r->id >= id) {
+                return r->id == id ? r : std::nullopt;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return std::nullopt;
+    }
+
+    ImVec2 size;
+    am::client::Fonts fonts; // all null: the built-in font at each size
+    am::client::DaemonState state;
+    am::client::TelemetryReader telemetry{"no_daemon_np"};
+    std::unique_ptr<am::client::DaemonLink> link;
+    am::client::NowPlayingView view{"test"};
+    Screen screen = Screen::NowPlaying;
+};
+
+} // namespace
+
+TEST_CASE("the now-playing view draws every Apple ID state cleanly", "[now_playing][view]") {
+    for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{640.0f, 400.0f}}) {
+        const Headless imgui{size};
+        Scene scene{size};
+        using am::common::AuthState;
+        for (const AuthState auth :
+             {AuthState::Checking, AuthState::SignedOut, AuthState::SigningIn, AuthState::SignedIn,
+              AuthState::Unavailable}) {
+            scene.state.auth = auth;
+            // The mouse over the top of the window, so the chips' tooltips
+            // are drawn too.
+            for (int x = 4; static_cast<float>(x) < size.x; x += 31) {
+                ImGui::GetIO().AddMousePosEvent(static_cast<float>(x), 20.0f);
+                scene.frame();
+            }
+        }
+        scene.state.has_auth = false;
+        scene.frame();
+        CHECK(scene.screen == Screen::NowPlaying);
+    }
+}
+
+TEST_CASE("the Sign in chip asks the daemon to sign in at once", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    scene.state.auth = am::common::AuthState::SignedOut;
+    const RequestId before = scene.mark();
+    const auto asked = scene.click_until_asked(before);
+    CHECK(asked.has_value());
+    if (asked) {
+        CHECK(asked->command == Command::SignIn);
+    }
+    CHECK_FALSE(popup_open()); // no question before signing in
+}
+
+TEST_CASE("the Keyring locked chip asks the daemon to check again at once", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    scene.state.auth = am::common::AuthState::Unavailable;
+    scene.state.auth_problem = am::common::AuthProblem::VaultRefused;
+    const RequestId before = scene.mark();
+    const auto asked = scene.click_until_asked(before);
+    CHECK(asked.has_value());
+    if (asked) {
+        CHECK(asked->command == Command::CheckSignIn);
+    }
+    CHECK_FALSE(popup_open());
+}
+
+TEST_CASE("the Signed in chip asks before signing out, and sends nothing yet (#261)",
+          "[now_playing][view]") {
+    for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{640.0f, 400.0f}}) {
+        const Headless imgui{size};
+        Scene scene{size};
+        const RequestId before = scene.mark();
+        CHECK(scene.click_apple_id_chip());
+        for (int i = 0; i < 10; ++i) {
+            scene.frame();
+        }
+        CHECK(popup_open());
+        // Nothing asked since the mark: the next id is still the one after it.
+        CHECK(scene.link->stop() == before + 1);
+    }
+}
+
+TEST_CASE("Cancel closes the question and signs nothing out (#261)", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    const RequestId before = scene.mark();
+    if (!scene.open_question()) {
+        return;
+    }
+    CHECK(scene.click_in_question(true));
+    scene.frame();
+    CHECK_FALSE(popup_open());
+    CHECK(scene.link->stop() == before + 1);
+}
+
+TEST_CASE("Escape closes the question and signs nothing out (#261)", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    const RequestId before = scene.mark();
+    if (!scene.open_question()) {
+        return;
+    }
+    scene.press(ImGuiKey_Escape);
+    CHECK_FALSE(popup_open());
+    CHECK(scene.link->stop() == before + 1);
+}
+
+TEST_CASE("Sign out in the question sends exactly one sign-out (#261)", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    const RequestId before = scene.mark();
+    if (!scene.open_question()) {
+        return;
+    }
+    CHECK(scene.click_in_question(false));
+    for (int i = 0; i < 10; ++i) {
+        scene.frame();
+    }
+    CHECK_FALSE(popup_open());
+    const auto answer = scene.answer_to(before + 1);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::SignOut);
+    }
+    // One request since the mark, no more.
+    CHECK(scene.link->stop() == before + 2);
+}
+
+TEST_CASE("the question goes away unanswered if the Apple ID signs out meanwhile (#261)",
+          "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    const RequestId before = scene.mark();
+    if (!scene.open_question()) {
+        return;
+    }
+    // Signed out some other way (amctl, say) while the question is up.
+    scene.state.auth = am::common::AuthState::SignedOut;
+    scene.frame();
+    scene.frame();
+    CHECK_FALSE(popup_open());
+    CHECK(scene.link->stop() == before + 1);
+}
+
+TEST_CASE("the question goes away unanswered on a new connection (#261)", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    const RequestId before = scene.mark();
+    if (!scene.open_question()) {
+        return;
+    }
+    // The daemon went away and came back, still signed in: whoever clicked
+    // has likely forgotten the question by then.
+    ++scene.state.connection_count;
+    scene.frame();
+    scene.frame();
+    CHECK_FALSE(popup_open());
+    CHECK(scene.link->stop() == before + 1);
+}
+
+// Only the frame a new connection arrives on closes the question; after
+// that it's asked and answered as usual.
+TEST_CASE("Sign out in the question still works on a later connection (#261)",
+          "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    ++scene.state.connection_count;
+    const RequestId before = scene.mark();
+    if (!scene.open_question()) {
+        return;
+    }
+    CHECK(scene.click_in_question(false));
+    const auto answer = scene.answer_to(before + 1);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::SignOut);
+    }
+}
