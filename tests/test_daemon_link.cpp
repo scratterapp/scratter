@@ -225,10 +225,29 @@ TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[
         .catalog_id = 0, .source = am::common::TrackSource::Tone, .reserved = {}};
     CHECK(outcome_of(window, l, l.replace_queue({tone}, 1)) == CommandOutcome::BadRequest);
     CHECK(outcome_of(window, l, l.replace_queue({tone, tone}, 1)) == CommandOutcome::Ok);
+
+    // play_if_paused resumes playback after a successful ReplaceQueue while
+    // paused, without clobbering ReplaceQueue's CommandResult or unpausing on
+    // failure.
+    REQUIRE(outcome_of(window, l, l.pause()) == CommandOutcome::Ok);
+    REQUIRE(window.wait_for(
+        l, [](const DaemonState& st) { return st.playback == PlaybackState::Paused; }));
+    const RequestId resume_req = l.replace_queue({tone, tone}, 0, /*play_if_paused=*/true);
+    CHECK(outcome_of(window, l, resume_req) == CommandOutcome::Ok);
+    CHECK(window.wait_for(
+        l, [](const DaemonState& st) { return st.playback == PlaybackState::Playing; }));
+    CHECK(l.state().last_result->id == resume_req);
+
     if (!AM_DAEMON_HAS_CEF) {
+        REQUIRE(outcome_of(window, l, l.pause()) == CommandOutcome::Ok);
+        REQUIRE(window.wait_for(
+            l, [](const DaemonState& st) { return st.playback == PlaybackState::Paused; }));
         const am::common::QueueItem song{
             .catalog_id = 1440833098, .source = am::common::TrackSource::Catalog, .reserved = {}};
-        CHECK(outcome_of(window, l, l.replace_queue({song}, 0)) == CommandOutcome::NotSupported);
+        CHECK(outcome_of(window, l, l.replace_queue({song}, 0, /*play_if_paused=*/true)) ==
+              CommandOutcome::NotSupported);
+        std::this_thread::sleep_for(50ms);
+        CHECK(l.state().playback == PlaybackState::Paused);
     }
     CHECK(l.state().status == LinkStatus::Connected);
 }

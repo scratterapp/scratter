@@ -101,8 +101,12 @@ class DaemonLink {
     // Replaces the daemon's play queue with `items` (1 to kMaxQueueItems) and
     // starts at `start_index` (QueueReplaceReq, #258). An empty list, one past
     // kMaxQueueItems, an out-of-range start_index, or an invalid item gets
-    // BadRequest locally without dropping the connection.
-    RequestId replace_queue(std::vector<common::QueueItem> items, std::size_t start_index = 0);
+    // BadRequest locally without dropping the connection. When `play_if_paused`
+    // is true and the daemon answers Ok while not already Playing/Buffering,
+    // the connection thread follows up with PlayReq automatically (surviving
+    // view switches and volume adjustments without unpausing on failure).
+    RequestId replace_queue(std::vector<common::QueueItem> items, std::size_t start_index = 0,
+                            bool play_if_paused = false);
     // Jumps to `position_micros` from the start of what plays. Ok once the
     // seek has started; the new position arrives in DaemonState (and the
     // telemetry page) when it's done. NotSupported when what plays has no

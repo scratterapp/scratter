@@ -118,7 +118,7 @@ build_playlist_queue(std::span<const net::Song> tracks,
         return {};
     }
     PlaylistQueue queue;
-    queue.items.reserve(std::min(tracks.size(), common::kMaxQueueItems));
+    queue.items.reserve(tracks.size());
     std::size_t mapped_start = 0;
     for (std::size_t i = 0; i < tracks.size(); ++i) {
         if (tracks[i].catalog_id == 0) {
@@ -132,10 +132,11 @@ build_playlist_queue(std::span<const net::Song> tracks,
                                                 .reserved = {}});
     }
     if (queue.items.size() > common::kMaxQueueItems) {
+        const std::size_t half = common::kMaxQueueItems / 2;
         const std::size_t slice_start =
-            mapped_start < common::kMaxQueueItems
-                ? 0
-                : std::min(mapped_start, queue.items.size() - common::kMaxQueueItems);
+            mapped_start > half
+                ? std::min(mapped_start - half, queue.items.size() - common::kMaxQueueItems)
+                : 0;
         queue.items.erase(queue.items.begin(),
                           queue.items.begin() + static_cast<std::ptrdiff_t>(slice_start));
         if (queue.items.size() > common::kMaxQueueItems) {

@@ -62,6 +62,12 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         link.set_volume(step_volume(state.volume_percent, keys.volume_steps));
     }
 
+    // A new daemon connection: any queue feedback from before it no longer applies.
+    if (state.connection_count != seen_connection_) {
+        seen_connection_ = state.connection_count;
+        clear_asked_queue();
+    }
+
     // Keep the user library in sync with the daemon's sign-in state.
     if (state.has_auth) {
         if (state.auth == AuthState::SignedIn) {
@@ -298,20 +304,17 @@ void LibraryView::clear_asked_queue() {
     asked_label_.clear();
     asked_request_ = 0;
     asked_outcome_.reset();
-    auto_play_after_ack_ = false;
 }
 
-void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
-                                 const DaemonState& state, DaemonLink& link) {
+void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label, DaemonLink& link) {
     if (queue.items.empty()) {
         return;
     }
     asked_playlist_id_ = open_id_;
     asked_label_ = std::string{label};
-    asked_request_ = link.replace_queue(std::move(queue.items), queue.start_index);
+    asked_request_ =
+        link.replace_queue(std::move(queue.items), queue.start_index, /*play_if_paused=*/true);
     asked_outcome_.reset();
-    auto_play_after_ack_ =
-        state.playback != PlaybackState::Playing && state.playback != PlaybackState::Buffering;
 }
 
 void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
@@ -418,10 +421,6 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     if (asked_request_ != 0 && !asked_outcome_ && state.last_result) {
         if (state.last_result->id == asked_request_) {
             asked_outcome_ = state.last_result->outcome;
-            if (*asked_outcome_ == CommandOutcome::Ok && auto_play_after_ack_) {
-                auto_play_after_ack_ = false;
-                link.play();
-            }
         } else if (state.last_result->id > asked_request_) {
             clear_asked_queue();
         }
@@ -430,28 +429,19 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     // Play and Shuffle queue the playlist's playable tracks through the daemon (#258).
     const bool can_play = tracks_ready && has_playable_tracks(tracks);
     ImGui::Dummy({0.0f, em * 0.4f});
-    if (!can_play) {
-        ImGui::BeginDisabled();
-    }
-    if (chip("Play", true) && can_play) {
-        queue_and_play(build_playlist_queue(tracks), name, state, link);
-    }
-    if (!can_play) {
-        ImGui::EndDisabled();
+    ImGui::BeginDisabled(!can_play);
+    if (chip("Play", true)) {
+        queue_and_play(build_playlist_queue(tracks), name, link);
     }
     const bool play_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
     ImGui::SameLine(0.0f, em * 0.7f);
-    if (!can_play) {
-        ImGui::BeginDisabled();
+    if (chip("Shuffle", false)) {
+        queue_and_play(build_shuffled_queue(tracks, rng_), name, link);
     }
-    if (chip("Shuffle", false) && can_play) {
-        queue_and_play(build_shuffled_queue(tracks, rng_), name, state, link);
-    }
-    if (!can_play) {
-        ImGui::EndDisabled();
-    }
+    ImGui::EndDisabled();
     if (!can_play && (play_hovered || ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))) {
-        const char* reason = tracks_loading ? "Loading songs\xE2\x80\xA6"
+        const char* reason = tracks_loading  ? "Loading songs\xE2\x80\xA6"
+                             : tracks_failed ? "Couldn't load the songs in this playlist"
                              : tracks.empty()
                                  ? "No songs in this playlist yet"
                                  : "None of the songs in this playlist have a catalog id to play";
@@ -548,15 +538,15 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
             const bool double_clicked =
                 hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
             const bool activated_key =
-                ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_Enter);
+                ImGui::IsItemFocused() && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+                                           ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
             ImGui::PopID();
             if (clicked || double_clicked || activated_key) {
                 picked_ = index;
             }
             if ((double_clicked || activated_key) && song.catalog_id != 0) {
                 queue_and_play(build_playlist_queue(tracks, index),
-                               song.title.empty() ? std::string_view{name} : song.title, state,
-                               link);
+                               song.title.empty() ? std::string_view{name} : song.title, link);
             }
             const bool picked = picked_ == index;
             if (picked || hovered) {

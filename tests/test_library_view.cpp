@@ -566,7 +566,7 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
         Scene scene;
         REQUIRE(scene.wait_until_loaded());
         for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
-            for (int x = 350; x < 460 && !scene.view.asked_queue_request(); x += 16) {
+            for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
                 scene.click({static_cast<float>(x), static_cast<float>(y)});
             }
         }
@@ -581,9 +581,9 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
     SECTION("Shuffle chip sends ReplaceQueue") {
         Scene scene;
         REQUIRE(scene.wait_until_loaded());
-        // Shuffle sits to the right of Play.
+        // Shuffle sits to the right of Play (disjoint x range from Play).
         for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
-            for (int x = 440; x < 560 && !scene.view.asked_queue_request(); x += 14) {
+            for (int x = 445; x < 530 && !scene.view.asked_queue_request(); x += 12) {
                 scene.click({static_cast<float>(x), static_cast<float>(y)});
             }
         }
@@ -608,6 +608,33 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
         CHECK(scene.wait_for_command(Command::ReplaceQueue).has_value());
     }
 
+    SECTION("Enter activates a focused song row once without repeating") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        // Click a song row to give it ImGui focus, then hold Enter.
+        for (int y = 200; y < 340; y += 20) {
+            scene.click({500.0f, static_cast<float>(y)});
+            ImGuiIO& io = ImGui::GetIO();
+            io.AddKeyEvent(ImGuiKey_Enter, true);
+            scene.frame();
+            if (scene.view.asked_queue_request()) {
+                const auto first_req = scene.view.asked_queue_request();
+                // Holding Enter across many frames must not fire repeat ReplaceQueue requests.
+                for (int i = 0; i < 40; ++i) {
+                    scene.frame();
+                }
+                CHECK(scene.view.asked_queue_request() == first_req);
+                io.AddKeyEvent(ImGuiKey_Enter, false);
+                scene.frame();
+                break;
+            }
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+            scene.frame();
+        }
+        REQUIRE(scene.view.asked_queue_request().has_value());
+        CHECK(scene.wait_for_command(Command::ReplaceQueue).has_value());
+    }
+
     SECTION("unplayable playlists keep Play and Shuffle disabled and ignore double-click") {
         Scene scene{nullptr, false};
         scene.server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
@@ -625,12 +652,11 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
         CHECK_FALSE(scene.view.asked_queue_request());
     }
 
-    SECTION("Ok while paused follows up with Play; NotSupported does not; newer answer clears") {
+    SECTION("NotSupported shows error line, switching playlists or reconnecting clears feedback") {
         Scene scene;
-        scene.state.playback = am::common::PlaybackState::Paused;
         REQUIRE(scene.wait_until_loaded());
         for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
-            for (int x = 350; x < 460 && !scene.view.asked_queue_request(); x += 16) {
+            for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
                 scene.click({static_cast<float>(x), static_cast<float>(y)});
             }
         }
@@ -638,12 +664,12 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
         const am::client::RequestId req_id = *scene.view.asked_queue_request();
         REQUIRE(scene.wait_for_command(Command::ReplaceQueue).has_value());
 
-        // Simulate daemon answering Ok: LibraryView sends Play to resume playback.
-        scene.state.last_result = am::client::CommandResult{
-            .id = req_id, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Ok};
+        scene.state.last_result =
+            am::client::CommandResult{.id = req_id,
+                                      .command = Command::ReplaceQueue,
+                                      .outcome = CommandOutcome::NotSupported};
         scene.frame();
-        CHECK(scene.wait_for_command(Command::Play).has_value());
-        CHECK(scene.view.asked_queue_request().has_value());
+        CHECK(scene.view.asked_queue_request() == req_id);
 
         // Switching playlist clears the old playlist's queue feedback line.
         for (int y = 0; y < 400 && scene.view.open_playlist() != 1; y += 6) {
@@ -652,13 +678,25 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
         }
         REQUIRE(scene.view.open_playlist() == 1);
         CHECK_FALSE(scene.view.asked_queue_request().has_value());
+
+        // Reconnecting to a new daemon clears stale feedback even on the same playlist.
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request().has_value());
+        ++scene.state.connection_count;
+        scene.frame();
+        CHECK_FALSE(scene.view.asked_queue_request().has_value());
     }
 
     SECTION("a newer command overtaking the queue answer clears the feedback line") {
         Scene scene;
         REQUIRE(scene.wait_until_loaded());
         for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
-            for (int x = 350; x < 460 && !scene.view.asked_queue_request(); x += 16) {
+            for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
                 scene.click({static_cast<float>(x), static_cast<float>(y)});
             }
         }

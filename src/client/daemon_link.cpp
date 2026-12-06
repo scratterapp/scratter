@@ -50,22 +50,27 @@ FrameHeader make_header(Opcode opcode, std::uint64_t seq_id) {
 
 // A command the window asked for, waiting in the queue.
 struct Request {
-    RequestId id;
-    Command command;
+    RequestId id = 0;
+    Command command = Command::Play;
     std::uint8_t volume_percent = 0;        // SetVolume only
     TrackSource source = TrackSource::Tone; // LoadTrack only
     std::uint64_t position_micros = 0;      // Seek only
     std::uint64_t catalog_id = 0;           // LoadTrack of TrackSource::Catalog only
     std::vector<QueueItem> queue_items;     // ReplaceQueue only
     std::size_t queue_index = 0;            // ReplaceQueue only
+    bool play_if_paused = false;            // ReplaceQueue only
 };
 
 // A command that went out, waiting for its CommandAck or CommandNak.
 struct Pending {
-    RequestId id;
-    Command command;
-    Clock::time_point deadline;
+    RequestId id = 0;
+    Command command = Command::Play;
+    Clock::time_point deadline{};
+    bool play_if_paused = false; // ReplaceQueue: send PlayReq on Ok if not playing
+    bool silent = false;         // internal follow-up: don't overwrite DaemonState::last_result
 };
+
+enum class SendResult : std::uint8_t { Sent, BadRequest, ConnectionLost };
 
 } // namespace
 
@@ -170,7 +175,9 @@ struct DaemonLink::Impl {
         const CommandOutcome lost = error == std::errc::timed_out ? CommandOutcome::TimedOut
                                                                   : CommandOutcome::ConnectionLost;
         for (const Pending& p : pending) {
-            finish(p.id, p.command, lost);
+            if (!p.silent) {
+                finish(p.id, p.command, lost);
+            }
         }
         pending.clear();
         set_status(status, error);
@@ -359,7 +366,27 @@ struct DaemonLink::Impl {
             if (it != pending.end()) {
                 const Pending done = *it;
                 pending.erase(it);
-                finish(done.id, done.command, outcome_of(body->status));
+                const CommandOutcome outcome = outcome_of(body->status);
+                if (!done.silent) {
+                    finish(done.id, done.command, outcome);
+                }
+                if (done.play_if_paused && outcome == CommandOutcome::Ok && channel) {
+                    PlaybackState current = PlaybackState::Stopped;
+                    {
+                        std::lock_guard lock(mutex);
+                        current = state.playback;
+                    }
+                    if (current != PlaybackState::Playing && current != PlaybackState::Buffering) {
+                        const RequestId play_id = take_seq_id();
+                        if (send_frame(encode_header(make_header(Opcode::PlayReq, play_id)))) {
+                            pending.push_back({.id = play_id,
+                                               .command = Command::Play,
+                                               .deadline = Clock::now() + options.reply_timeout,
+                                               .play_if_paused = false,
+                                               .silent = true});
+                        }
+                    }
+                }
                 arm_timer();
             }
             return true;
@@ -387,67 +414,82 @@ struct DaemonLink::Impl {
                 finish(r.id, r.command, CommandOutcome::NotConnected);
                 continue;
             }
-            if (r.command == Command::ReplaceQueue) {
-                const auto frame = encode_queue_message(make_header(Opcode::QueueReplaceReq, r.id),
-                                                        r.queue_index, r.queue_items);
-                if (!frame) {
-                    finish(r.id, r.command, CommandOutcome::BadRequest);
-                    continue;
-                }
-                if (!send_frame(*frame)) {
-                    finish(r.id, r.command, CommandOutcome::ConnectionLost);
-                    connected = false;
-                    continue;
-                }
-                pending.push_back({r.id, r.command, Clock::now() + options.reply_timeout});
+            const SendResult sent = send_request(r, playback);
+            if (sent == SendResult::BadRequest) {
+                finish(r.id, r.command, CommandOutcome::BadRequest);
                 continue;
             }
-            if (!send_request(r, playback)) {
+            if (sent == SendResult::ConnectionLost) {
                 finish(r.id, r.command, CommandOutcome::ConnectionLost);
                 connected = false; // the rest get NotConnected
                 continue;
             }
-            pending.push_back({r.id, r.command, Clock::now() + options.reply_timeout});
+            pending.push_back({.id = r.id,
+                               .command = r.command,
+                               .deadline = Clock::now() + options.reply_timeout,
+                               .play_if_paused = r.play_if_paused,
+                               .silent = false});
         }
         arm_timer();
     }
 
-    bool send_request(const Request& r, PlaybackState playback) {
+    SendResult send_request(const Request& r, PlaybackState playback) {
+        auto transmit = [this](std::span<const std::byte> frame) {
+            return send_frame(frame) ? SendResult::Sent : SendResult::ConnectionLost;
+        };
         const FrameHeader play = make_header(Opcode::PlayReq, r.id);
         const FrameHeader pause = make_header(Opcode::PauseReq, r.id);
         switch (r.command) {
         case Command::Play:
-            return send_frame(encode_header(play));
+            return transmit(encode_header(play));
         case Command::Pause:
-            return send_frame(encode_header(pause));
+            return transmit(encode_header(pause));
         case Command::Stop:
-            return send_frame(encode_header(make_header(Opcode::StopReq, r.id)));
+            return transmit(encode_header(make_header(Opcode::StopReq, r.id)));
         case Command::Toggle:
             // The play/pause media key's rule: pause if playing, else play.
-            return send_frame(encode_header(playback == PlaybackState::Playing ? pause : play));
+            return transmit(encode_header(playback == PlaybackState::Playing ? pause : play));
         case Command::SetVolume:
-            return send_frame(encode_message(make_header(Opcode::SetVolumeReq, r.id),
-                                             SetVolumeBody{.volume_percent = r.volume_percent}));
+            return transmit(encode_message(make_header(Opcode::SetVolumeReq, r.id),
+                                           SetVolumeBody{.volume_percent = r.volume_percent}));
         case Command::LoadTrack:
-            return send_frame(encode_message(
+            return transmit(encode_message(
                 make_header(Opcode::LoadTrackReq, r.id),
                 LoadTrackBody{.catalog_id = r.catalog_id, .source = r.source, .reserved = {}}));
-        case Command::ReplaceQueue:
-            return false; // handled directly in send_queued()
+        case Command::ReplaceQueue: {
+            const auto frame = encode_queue_message(make_header(Opcode::QueueReplaceReq, r.id),
+                                                    r.queue_index, r.queue_items);
+            if (!frame) {
+                return SendResult::BadRequest;
+            }
+            return transmit(*frame);
+        }
         case Command::Seek:
-            return send_frame(encode_message(make_header(Opcode::SeekReq, r.id),
-                                             SeekBody{.position_micros = r.position_micros}));
+            return transmit(encode_message(make_header(Opcode::SeekReq, r.id),
+                                           SeekBody{.position_micros = r.position_micros}));
         case Command::SignIn:
         case Command::SignOut:
         case Command::CheckSignIn:
-            return send_frame(encode_message(
+            return transmit(encode_message(
                 make_header(Opcode::AuthEscalationReq, r.id),
                 AuthEscalationBody{.action = r.command == Command::SignIn    ? AuthAction::SignIn
                                              : r.command == Command::SignOut ? AuthAction::SignOut
                                                                              : AuthAction::Query,
                                    .reserved = {}}));
         }
-        return false;
+        return SendResult::ConnectionLost;
+    }
+
+    RequestId enqueue(Request request) {
+        RequestId id = 0;
+        {
+            std::lock_guard lock(mutex);
+            id = next_seq_id++;
+            request.id = id;
+            queue.push_back(std::move(request));
+        }
+        reactor.wake();
+        return id;
     }
 };
 
@@ -480,21 +522,15 @@ DaemonState DaemonLink::state() const {
 
 RequestId DaemonLink::ask(Command command, std::uint8_t volume_percent, TrackSource source,
                           std::uint64_t position_micros, std::uint64_t catalog_id) {
-    RequestId id = 0;
-    {
-        std::lock_guard lock(impl_->mutex);
-        id = impl_->next_seq_id++;
-        impl_->queue.push_back({.id = id,
-                                .command = command,
-                                .volume_percent = volume_percent,
-                                .source = source,
-                                .position_micros = position_micros,
-                                .catalog_id = catalog_id,
-                                .queue_items = {},
-                                .queue_index = 0});
-    }
-    impl_->reactor.wake();
-    return id;
+    return impl_->enqueue({.id = 0,
+                           .command = command,
+                           .volume_percent = volume_percent,
+                           .source = source,
+                           .position_micros = position_micros,
+                           .catalog_id = catalog_id,
+                           .queue_items = {},
+                           .queue_index = 0,
+                           .play_if_paused = false});
 }
 
 RequestId DaemonLink::play() { return ask(Command::Play, 0); }
@@ -506,22 +542,17 @@ RequestId DaemonLink::load_track(TrackSource source) { return ask(Command::LoadT
 RequestId DaemonLink::load_song(std::uint64_t catalog_id) {
     return ask(Command::LoadTrack, 0, TrackSource::Catalog, 0, catalog_id);
 }
-RequestId DaemonLink::replace_queue(std::vector<QueueItem> items, std::size_t start_index) {
-    RequestId id = 0;
-    {
-        std::lock_guard lock(impl_->mutex);
-        id = impl_->next_seq_id++;
-        impl_->queue.push_back({.id = id,
-                                .command = Command::ReplaceQueue,
-                                .volume_percent = 0,
-                                .source = TrackSource::Catalog,
-                                .position_micros = 0,
-                                .catalog_id = 0,
-                                .queue_items = std::move(items),
-                                .queue_index = start_index});
-    }
-    impl_->reactor.wake();
-    return id;
+RequestId DaemonLink::replace_queue(std::vector<QueueItem> items, std::size_t start_index,
+                                    bool play_if_paused) {
+    return impl_->enqueue({.id = 0,
+                           .command = Command::ReplaceQueue,
+                           .volume_percent = 0,
+                           .source = TrackSource::Catalog,
+                           .position_micros = 0,
+                           .catalog_id = 0,
+                           .queue_items = std::move(items),
+                           .queue_index = start_index,
+                           .play_if_paused = play_if_paused});
 }
 RequestId DaemonLink::sign_in() { return ask(Command::SignIn, 0); }
 RequestId DaemonLink::sign_out() { return ask(Command::SignOut, 0); }

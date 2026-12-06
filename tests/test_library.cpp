@@ -177,6 +177,15 @@ TEST_CASE("build_playlist_queue caps giant playlists at kMaxQueueItems while kee
     CHECK(from_top.start_index == 10);
     CHECK(from_top.items[from_top.start_index].catalog_id == 11);
 
+    // Near the kMaxQueueItems boundary: centered window keeps tracks both
+    // before and after the chosen track.
+    const std::size_t at_boundary = kMaxQueueItems - 1;
+    const auto from_boundary = build_playlist_queue(huge, at_boundary);
+    REQUIRE(from_boundary.items.size() == kMaxQueueItems);
+    CHECK(from_boundary.items[from_boundary.start_index].catalog_id == at_boundary + 1);
+    CHECK(from_boundary.start_index > 0);
+    CHECK(from_boundary.start_index + 1 < kMaxQueueItems);
+
     const std::size_t near_end = kMaxQueueItems + 300;
     const auto from_end = build_playlist_queue(huge, near_end);
     REQUIRE(from_end.items.size() == kMaxQueueItems);

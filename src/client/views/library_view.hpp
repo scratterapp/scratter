@@ -59,8 +59,7 @@ class LibraryView {
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
                          const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
-    void queue_and_play(PlaylistQueue queue, std::string_view label, const DaemonState& state,
-                        DaemonLink& link);
+    void queue_and_play(PlaylistQueue queue, std::string_view label, DaemonLink& link);
     void clear_asked_queue();
 
     UserLibrary& library_;
@@ -70,13 +69,13 @@ class LibraryView {
     std::string open_id_;               // id of the playlist shown, preserved across refresh
     std::optional<std::size_t> picked_; // the song row clicked last, in that playlist
     bool scroll_to_top_ = false;        // a new playlist was opened
+    std::uint64_t seen_connection_ = 0; // clears stale queue feedback on daemon reconnect
 
     // Tracks the newest Play/Shuffle/double-click queue request, matching SearchView.
     std::string asked_playlist_id_;
     std::string asked_label_;
     RequestId asked_request_ = 0;
     std::optional<CommandOutcome> asked_outcome_;
-    bool auto_play_after_ack_ = false;
     std::mt19937_64 rng_;
 
     // The volume slider's value while it's dragged, as in NowPlayingView.
