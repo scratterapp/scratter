@@ -39,6 +39,10 @@
 #include <string>
 #include <string_view>
 
+namespace am::pal {
+class CredentialVault;
+}
+
 namespace am::client {
 
 // What one search found. `results` points into `arena`, which is declared
@@ -81,6 +85,11 @@ using TokenSource = std::function<std::expected<std::string, std::string>()>;
 // The token `amapi token import` saved in the keyring, checked: not broken
 // and not expired.
 [[nodiscard]] std::expected<std::string, std::string> developer_token_from_keyring();
+
+// The same, using an already-opened vault (so reading a second secret from it
+// doesn't open the keyring twice).
+[[nodiscard]] std::expected<std::string, std::string>
+developer_token_from_vault(pal::CredentialVault& vault);
 
 // What the window says about a search's state, under the search box: "" when
 // there's nothing to say (Idle, or Done with results to show).
