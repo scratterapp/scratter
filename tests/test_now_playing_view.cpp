@@ -109,8 +109,8 @@ struct Scene {
     // Library. Returns whether one opened.
     [[nodiscard]] bool click_apple_id_chip() {
         const float y = chip_row();
-        for (float x = size.x - 2.0f; x > size.x * 0.4f; x -= 4.0f) {
-            click({x, y});
+        for (int step = 0; static_cast<float>(step) < size.x * 0.6f - 2.0f; step += 4) {
+            click({size.x - 2.0f - static_cast<float>(step), y});
             screen = Screen::NowPlaying; // the Library chip is on the way
             if (popup_open()) {
                 return true;
@@ -133,8 +133,8 @@ struct Scene {
     // until the view asks for something after `before`, and returns that.
     [[nodiscard]] std::optional<CommandResult> click_until_asked(RequestId before) {
         const float y = chip_row();
-        for (float x = size.x - 2.0f; x > size.x * 0.4f; x -= 4.0f) {
-            click({x, y});
+        for (int step = 0; static_cast<float>(step) < size.x * 0.6f - 2.0f; step += 4) {
+            click({size.x - 2.0f - static_cast<float>(step), y});
             screen = Screen::NowPlaying;
             // Any answer after the mark: on a slow run the next click can
             // land on the same chip before the first one's answer is in.
@@ -154,11 +154,12 @@ struct Scene {
     // the left the first one hit is Cancel, and from the right Sign out.
     [[nodiscard]] bool click_in_question(bool from_left) {
         const ImVec2 middle{size.x * 0.5f, size.y * 0.5f};
-        for (float y = middle.y - 80.0f; y < middle.y + 80.0f; y += 6.0f) {
-            for (float step = 0.0f; step < size.x * 0.6f; step += 4.0f) {
+        for (int dy = -80; dy < 80; dy += 6) {
+            const float y = middle.y + static_cast<float>(dy);
+            for (int step = 0; static_cast<float>(step) < size.x * 0.6f; step += 4) {
+                const float dx = static_cast<float>(step);
                 click(
-                    {from_left ? middle.x - size.x * 0.3f + step : middle.x + size.x * 0.3f - step,
-                     y});
+                    {from_left ? middle.x - size.x * 0.3f + dx : middle.x + size.x * 0.3f - dx, y});
                 if (!popup_open()) {
                     return true;
                 }
@@ -169,7 +170,7 @@ struct Scene {
 
     // Asks for something harmless and waits for its NotConnected answer, so
     // the ids of what the view asks for after it can be counted from it.
-    [[nodiscard]] RequestId mark() {
+    [[nodiscard]] RequestId mark() const {
         const RequestId id = link->stop();
         CHECK(answer_to(id));
         return id;
