@@ -80,6 +80,8 @@ using common::PlaybackState;
 // How long ~BrowserHost waits for the page to close before shutting CEF down
 // anyway. Closing normally takes well under a second.
 constexpr auto kCloseTimeout = 5s;
+static_assert(kSignInCloseDeadline < kCloseTimeout,
+              "a sign-in window that never closes is forgotten before quitting gives up");
 
 // When the page's renderer dies, the page is loaded again after a wait that
 // starts at kFirstReloadDelay and doubles each time it dies again within
@@ -211,7 +213,10 @@ class SignInClient final : public CefClient,
             window->SetTitle(title_);
             window->CenterWindow(size_);
         } else {
-            std::fprintf(stderr, "Apple's sign-in window isn't a Views window\n");
+            // CEF gave it a native window after all: under Wayland that one
+            // never closes, and each sign-in leaves a black window (#165).
+            std::fprintf(stderr, "Apple's sign-in window isn't a Views window, so it may not "
+                                 "close under Wayland (#165)\n");
         }
         on_created_(browser);
     }
@@ -570,8 +575,9 @@ class PageClient final : public CefClient,
     // `window` for a windowless popup of a windowless page; turning that off
     // makes it a default popup window (CefLifeSpanHandler::OnBeforePopup),
     // which CEF puts in a Views window (CefSettings::use_views_default_popup)
-    // and SignInClient names and sizes. Of `window` only its runtime style
-    // and the size window.open() asked for are used then.
+    // and SignInClient names and centres, at the size window.open() asked
+    // for. The name and size set on `window` too are for a native window,
+    // should CEF make one instead.
     bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString& target_url,
                        const CefString&, CefLifeSpanHandler::WindowOpenDisposition, bool,
                        const CefPopupFeatures&, CefWindowInfo& window, CefRefPtr<CefClient>& client,
@@ -590,9 +596,13 @@ class PageClient final : public CefClient,
         const bool sized = window.bounds.width > 0 && window.bounds.height > 0;
         const CefSize size = sized ? CefSize(window.bounds.width, window.bounds.height)
                                    : CefSize(kSignInWidth, kSignInHeight);
+        window.bounds.width = size.width;
+        window.bounds.height = size.height;
+        const std::string title = std::string(common::kAppName) + ": sign in to Apple Music";
+        CefString(&window.window_name) = title;
         CefRefPtr<PageClient> self(this);
         client = new SignInClient(
-            std::string(common::kAppName) + ": sign in to Apple Music", size,
+            title, size,
             [self, number = *attempt](const CefRefPtr<CefBrowser>& popup) {
                 self->opened(number, popup);
             },
@@ -1173,7 +1183,9 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
     // Apple's sign-in window, the one popup allowed, in a Views window rather
     // than a native one, which on Linux is an X11 window that never closes
     // under Wayland (SignInClient, #165). CEF's comment says this is for
-    // Chrome style, but CEF applies it to every default popup.
+    // Chrome style, but CEF applies it to every default popup, of either
+    // style, on every OS: ShouldCreateViewsHostedPopup() in CEF 150's
+    // libcef/browser/browser_info_manager.cc returns true whenever it's set.
     settings.use_views_default_popup = true;
     // The daemon catches Ctrl-C and SIGTERM itself (shutdown_signal.hpp).
     // Without this, Chromium would unblock and take over those signals.

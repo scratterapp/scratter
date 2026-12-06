@@ -50,8 +50,10 @@ inline constexpr std::chrono::seconds kSignInWindowDeadline{5};
 // to (CloseBrowser). It closes at once, so a window still there when this
 // runs out is one CEF failed to close, without a word: under Wayland the
 // native window it used to make never closed (#165). Forgetting it then
-// keeps it from blocking every sign-in after it.
-inline constexpr std::chrono::seconds kSignInCloseDeadline{5};
+// keeps it from blocking every sign-in after it. Shorter than the daemon's
+// wait for the host to close (cef_host.cpp), so a stuck window can't hold up
+// quitting either.
+inline constexpr std::chrono::seconds kSignInCloseDeadline{3};
 
 // What PageClient does next, after one of SignInWindow's calls.
 struct SignInSteps {

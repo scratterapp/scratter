@@ -350,6 +350,32 @@ TEST_CASE("A sign-in window CEF never closes doesn't block the next sign-in (#16
     CHECK(sign_in.window_closed(*second));
 }
 
+TEST_CASE("A window cancelled while opening that never closes is forgotten too (#165)") {
+    SignInWindow sign_in;
+    const std::uint32_t first = opening(sign_in);
+    CHECK_FALSE(sign_in.cancel().close_window); // nothing to close yet
+    REQUIRE(sign_in.window_created(first).close_window == first);
+    // CEF never closes it: it blocks the next sign-in only until the deadline.
+    CHECK(sign_in.start(SignInPage::Player, true).run_sign_in);
+    CHECK_FALSE(sign_in.open_window());
+    CHECK(sign_in.window_close_overdue(first));
+    CHECK(sign_in.open_window());
+}
+
+TEST_CASE("A window closed twice over is forgotten once") {
+    // The page answers, then the daemon quits before the window has closed:
+    // both ask to close it, and both deadlines run.
+    SignInWindow sign_in;
+    const std::uint32_t attempt = opening(sign_in);
+    CHECK(does_nothing(sign_in.window_created(attempt)));
+    PageEvent answer = cancelled();
+    CHECK(sign_in.answered(answer).close_window == attempt);
+    CHECK(sign_in.cancel().close_window == attempt);
+    CHECK(sign_in.window_close_overdue(attempt));
+    CHECK_FALSE(sign_in.window_close_overdue(attempt));
+    CHECK_FALSE(sign_in.window_closed(attempt));
+}
+
 TEST_CASE("A sign-in window that closes in time isn't overdue") {
     SignInWindow sign_in;
     const std::uint32_t attempt = opening(sign_in);
