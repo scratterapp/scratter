@@ -51,6 +51,8 @@
 #include "include/cef_resource_request_handler.h"
 #include "include/cef_scheme.h"
 #include "include/cef_version.h"
+#include "include/views/cef_browser_view.h"
+#include "include/views/cef_window.h"
 #include "include/wrapper/cef_closure_task.h"
 #include "include/wrapper/cef_stream_resource_handler.h"
 
@@ -166,6 +168,12 @@ class PageSchemeHandlerFactory final : public CefSchemeHandlerFactory {
 // sign_in(). It may only go to Apple's sign-in sites (PageSites::SignIn),
 // opens no windows of its own, and its console isn't logged: the page is
 // Apple's, and it handles the user's password.
+//
+// CEF puts it in a Views window of its own (CefSettings::
+// use_views_default_popup), not the native one it otherwise gives a popup of
+// a windowless page. On Linux that native window is an X11 one, whose close
+// never comes through under Wayland: CloseBrowser() left an empty black
+// window and no OnBeforeClose (#165).
 class SignInClient final : public CefClient,
                            public CefDisplayHandler,
                            public CefLifeSpanHandler,
@@ -173,10 +181,12 @@ class SignInClient final : public CefClient,
                            public CefResourceRequestHandler {
   public:
     // Called on CEF's UI thread once the window exists, and once it has
-    // closed (or never opened).
-    SignInClient(std::function<void(const CefRefPtr<CefBrowser>&)> on_created,
+    // closed. `title` and `size` are the window's.
+    SignInClient(std::string title, CefSize size,
+                 std::function<void(const CefRefPtr<CefBrowser>&)> on_created,
                  std::function<void()> on_closed)
-        : on_created_(std::move(on_created)), on_closed_(std::move(on_closed)) {}
+        : title_(std::move(title)), size_(size), on_created_(std::move(on_created)),
+          on_closed_(std::move(on_closed)) {}
 
     CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
@@ -193,7 +203,18 @@ class SignInClient final : public CefClient,
         return true; // not logged, not even by CEF
     }
 
-    void OnAfterCreated(CefRefPtr<CefBrowser> browser) override { on_created_(browser); }
+    // CEF has made the Views window by now, at whatever size it picked.
+    void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
+        const CefRefPtr<CefBrowserView> view = CefBrowserView::GetForBrowser(browser);
+        const CefRefPtr<CefWindow> window = view ? view->GetWindow() : nullptr;
+        if (window) {
+            window->SetTitle(title_);
+            window->CenterWindow(size_);
+        } else {
+            std::fprintf(stderr, "Apple's sign-in window isn't a Views window\n");
+        }
+        on_created_(browser);
+    }
 
     bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString& target_url,
                        const CefString&, CefLifeSpanHandler::WindowOpenDisposition, bool,
@@ -237,6 +258,8 @@ class SignInClient final : public CefClient,
     }
 
   private:
+    const std::string title_;
+    const CefSize size_;
     const std::function<void(const CefRefPtr<CefBrowser>&)> on_created_;
     const std::function<void()> on_closed_;
 
@@ -545,8 +568,10 @@ class PageClient final : public CefClient,
     // UI thread. window.open() and target="_blank": refused, except for the
     // one sign-in window each amSignIn() opens (SignInClient). CEF fills in
     // `window` for a windowless popup of a windowless page; turning that off
-    // with no parent window makes it an ordinary top-level window on every OS
-    // (CefLifeSpanHandler::OnBeforePopup, "A default popup window").
+    // makes it a default popup window (CefLifeSpanHandler::OnBeforePopup),
+    // which CEF puts in a Views window (CefSettings::use_views_default_popup)
+    // and SignInClient names and sizes. Of `window` only its runtime style
+    // and the size window.open() asked for are used then.
     bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString& target_url,
                        const CefString&, CefLifeSpanHandler::WindowOpenDisposition, bool,
                        const CefPopupFeatures&, CefWindowInfo& window, CefRefPtr<CefClient>& client,
@@ -562,15 +587,16 @@ class PageClient final : public CefClient,
         }
         window.windowless_rendering_enabled = false;
         window.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
-        window.parent_window = kNullWindowHandle;
-        if (window.bounds.width <= 0 || window.bounds.height <= 0) {
-            window.bounds = {0, 0, kSignInWidth, kSignInHeight};
-        }
-        CefString(&window.window_name) = std::string(common::kAppName) + ": sign in to Apple Music";
+        const bool sized = window.bounds.width > 0 && window.bounds.height > 0;
+        const CefSize size = sized ? CefSize(window.bounds.width, window.bounds.height)
+                                   : CefSize(kSignInWidth, kSignInHeight);
         CefRefPtr<PageClient> self(this);
-        client =
-            new SignInClient([self](const CefRefPtr<CefBrowser>& popup) { self->opened(popup); },
-                             [self] { self->sign_in_closed(); });
+        client = new SignInClient(
+            std::string(common::kAppName) + ": sign in to Apple Music", size,
+            [self, number = *attempt](const CefRefPtr<CefBrowser>& popup) {
+                self->opened(number, popup);
+            },
+            [self, number = *attempt] { self->sign_in_closed(number); });
         std::fprintf(stderr, "opening Apple's sign-in window\n");
         // A window CEF fails to create is never heard of again (#188).
         CefPostDelayedTask(
@@ -585,7 +611,7 @@ class PageClient final : public CefClient,
     void OnBeforePopupAborted(CefRefPtr<CefBrowser>, int) override {
         if (sign_in_.window_aborted()) {
             std::fprintf(stderr, "Apple's sign-in window couldn't be opened\n");
-            sign_in_closed();
+            mark_closed_if_done();
         }
     }
 
@@ -603,7 +629,8 @@ class PageClient final : public CefClient,
         if (!sign_in_browser_) {
             mark_closed();
         }
-        // Otherwise sign_in_closed() does once the sign-in window has gone.
+        // Otherwise mark_closed_if_done() does once the sign-in window has
+        // gone, or been forgotten.
     }
 
     // --- CefLoadHandler ---------------------------------------------------
@@ -822,19 +849,36 @@ class PageClient final : public CefClient,
         }
     }
 
-    // UI thread (SignInClient). The sign-in window exists. Closed again if
-    // the sign-in was cancelled, or the daemon quit, while it opened.
-    void opened(const CefRefPtr<CefBrowser>& popup) {
+    // UI thread (SignInClient). Sign-in window `attempt` exists. Closed
+    // again if the sign-in was cancelled, or the daemon quit, while it opened.
+    void opened(std::uint32_t attempt, const CefRefPtr<CefBrowser>& popup) {
         sign_in_browser_ = popup;
-        apply(sign_in_.window_created());
+        apply(sign_in_.window_created(attempt));
     }
 
-    // UI thread (SignInClient). The sign-in window has closed, or never
-    // opened. MusicKit notices and the page says how it ended.
-    void sign_in_closed() {
-        sign_in_.window_closed();
-        sign_in_browser_ = nullptr;
-        if (close_requested_ && !browser_ && !creating_) {
+    // UI thread (SignInClient). Sign-in window `attempt` has closed.
+    // MusicKit notices and the page says how it ended.
+    void sign_in_closed(std::uint32_t attempt) {
+        if (sign_in_.window_closed(attempt)) {
+            sign_in_browser_ = nullptr;
+        }
+        mark_closed_if_done();
+    }
+
+    // UI thread, kSignInCloseDeadline after apply() asked CEF to close
+    // sign-in window `attempt`: forgets it if CEF never did (#165).
+    void sign_in_window_close_overdue(std::uint32_t attempt) {
+        if (sign_in_.window_close_overdue(attempt)) {
+            std::fprintf(stderr, "Apple's sign-in window didn't close; forgetting it\n");
+            sign_in_browser_ = nullptr;
+            mark_closed_if_done();
+        }
+    }
+
+    // UI thread. Once close() has been asked for, the host has closed when
+    // the page and the sign-in window both have.
+    void mark_closed_if_done() {
+        if (close_requested_ && !browser_ && !creating_ && !sign_in_browser_) {
             mark_closed();
         }
     }
@@ -849,10 +893,16 @@ class PageClient final : public CefClient,
     void apply(SignInSteps steps) {
         // Apple's page waits for its opener to close it once it has answered
         // (Allow greys out and stays), so the sign-in window closes when the
-        // sign-in ends. Under Wayland this doesn't take the window down yet,
-        // and it has to be closed by hand (#165).
+        // sign-in ends. A window CEF fails to close is forgotten after
+        // kSignInCloseDeadline, so it can't block the next sign-in (#165).
         if (steps.close_window && sign_in_browser_) {
             sign_in_browser_->GetHost()->CloseBrowser(true);
+            CefPostDelayedTask(
+                TID_UI,
+                base::BindOnce(&PageClient::sign_in_window_close_overdue,
+                               CefRefPtr<PageClient>(this), *steps.close_window),
+                std::chrono::duration_cast<std::chrono::milliseconds>(kSignInCloseDeadline)
+                    .count());
         }
         if (steps.cancel_in_page && browser_ && loaded_ && url_ == kPlayerUrl &&
             !close_requested_) {
@@ -1120,6 +1170,11 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
     settings.multi_threaded_message_loop = true;
     settings.windowless_rendering_enabled = true;
     settings.no_sandbox = !options.sandbox;
+    // Apple's sign-in window, the one popup allowed, in a Views window rather
+    // than a native one, which on Linux is an X11 window that never closes
+    // under Wayland (SignInClient, #165). CEF's comment says this is for
+    // Chrome style, but CEF applies it to every default popup.
+    settings.use_views_default_popup = true;
     // The daemon catches Ctrl-C and SIGTERM itself (shutdown_signal.hpp).
     // Without this, Chromium would unblock and take over those signals.
     settings.disable_signal_handlers = true;

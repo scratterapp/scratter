@@ -14,6 +14,7 @@
 //   the window's OnBeforeClose   window_closed()
 //   the page's OnBeforeClose opener_closed()  forget a window on its way (#155)
 //   kSignInWindowDeadline    window_overdue() CEF failed to create it (#188)
+//   kSignInCloseDeadline     window_close_overdue()  CEF failed to close it (#165)
 //   am:sign-in from the page answered()       the page says how it ended
 //   BrowserHost::cancel_sign_in(), close()    cancel()
 //   the page goes elsewhere or its renderer dies   give_up()
@@ -45,11 +46,20 @@ namespace am::daemon {
 // machine.
 inline constexpr std::chrono::seconds kSignInWindowDeadline{5};
 
+// How long CEF has to close the sign-in window once PageClient has asked it
+// to (CloseBrowser). It closes at once, so a window still there when this
+// runs out is one CEF failed to close, without a word: under Wayland the
+// native window it used to make never closed (#165). Forgetting it then
+// keeps it from blocking every sign-in after it.
+inline constexpr std::chrono::seconds kSignInCloseDeadline{5};
+
 // What PageClient does next, after one of SignInWindow's calls.
 struct SignInSteps {
-    bool run_sign_in = false;       // run amSignIn() in the player page, which has loaded
-    bool cancel_in_page = false;    // run amCancelSignIn() in the player page, if it can
-    bool close_window = false;      // close the sign-in window, if there is one
+    bool run_sign_in = false;    // run amSignIn() in the player page, which has loaded
+    bool cancel_in_page = false; // run amCancelSignIn() in the player page, if it can
+    // Close the sign-in window this names (open_window()'s number), and
+    // call window_close_overdue() for it once kSignInCloseDeadline has passed.
+    std::optional<std::uint32_t> close_window;
     std::optional<PageEvent> ended; // the am:sign-in to hand the daemon
 };
 
@@ -83,10 +93,10 @@ class SignInWindow {
     // OnBeforePopup, for a window the player page asks for at an address
     // the sign-in window may show. Allowed once for each amSignIn(), and
     // not while another window is open or on its way. The number names this
-    // window for window_overdue(), which PageClient calls once
-    // kSignInWindowDeadline has passed.
+    // window in the calls about it below; PageClient calls window_overdue()
+    // with it once kSignInWindowDeadline has passed.
     [[nodiscard]] std::optional<std::uint32_t> open_window() {
-        if (!popup_allowed_ || creating_ || window_) {
+        if (!popup_allowed_ || creating_ || window_ != 0) {
             return std::nullopt;
         }
         popup_allowed_ = false;
@@ -95,13 +105,19 @@ class SignInWindow {
         return ++attempt_;
     }
 
-    // The window exists. Closed again at once if its sign-in was cancelled
-    // or ended while CEF created it, even if another has started since.
-    [[nodiscard]] SignInSteps window_created() {
-        creating_ = false;
-        window_ = true;
+    // Window `attempt` exists. Closed again at once if its sign-in was
+    // cancelled or ended while CEF created it, even if another has started
+    // since.
+    [[nodiscard]] SignInSteps window_created(std::uint32_t attempt) {
+        const bool latest = attempt == attempt_;
+        if (latest) {
+            creating_ = false;
+        }
+        window_ = attempt;
         SignInSteps steps;
-        steps.close_window = !ours_;
+        if (!latest || !ours_) {
+            steps.close_window = attempt;
+        }
         return steps;
     }
 
@@ -113,11 +129,31 @@ class SignInWindow {
         return std::exchange(creating_, false);
     }
 
-    // The window has closed. MusicKit notices and the page answers.
-    void window_closed() {
-        creating_ = false;
-        window_ = false;
-        ours_ = false;
+    // Window `attempt` has closed. MusicKit notices and the page answers.
+    // True if it was the window here; false for one window_close_overdue()
+    // has forgotten already, which leaves any window opened since alone.
+    [[nodiscard]] bool window_closed(std::uint32_t attempt) {
+        if (attempt != window_) {
+            return false;
+        }
+        window_ = 0;
+        if (attempt == attempt_) {
+            ours_ = false;
+        }
+        return true;
+    }
+
+    // kSignInCloseDeadline after a close_window step named `attempt`. If
+    // that window is still here, CEF failed to close it and never said, and
+    // it would keep the next sign-in from opening a window for good (#165),
+    // so it's forgotten. True if it was. A window still in use by the
+    // active sign-in is kept: its close was never asked for.
+    [[nodiscard]] bool window_close_overdue(std::uint32_t attempt) {
+        if (attempt != window_ || (attempt == attempt_ && ours_)) {
+            return false;
+        }
+        window_ = 0;
+        return true;
     }
 
     // The player page has closed. CEF cancels a window still on its way
@@ -165,8 +201,7 @@ class SignInWindow {
         wanted_ = false;
         popup_allowed_ = false;
         ours_ = false;
-        SignInSteps steps;
-        steps.close_window = window_;
+        SignInSteps steps = close_steps();
         steps.cancel_in_page = true;
         return steps;
     }
@@ -200,9 +235,17 @@ class SignInWindow {
         wanted_ = false;
         popup_allowed_ = false;
         ours_ = false;
-        SignInSteps steps;
-        steps.close_window = window_;
+        SignInSteps steps = close_steps();
         steps.ended = std::move(event);
+        return steps;
+    }
+
+    // Closes the window, if there is one.
+    [[nodiscard]] SignInSteps close_steps() const {
+        SignInSteps steps;
+        if (window_ != 0) {
+            steps.close_window = window_;
+        }
         return steps;
     }
 
@@ -218,7 +261,7 @@ class SignInWindow {
     bool wanted_ = false;        // amSignIn() waits for the player page to load
     bool popup_allowed_ = false; // amSignIn() has run and its window hasn't been asked for
     bool creating_ = false;      // CEF is creating the window
-    bool window_ = false;        // the window exists
+    std::uint32_t window_ = 0;   // the window that exists, as open_window() numbered it; 0: none
     bool ours_ = false;          // the window on its way or open is the active sign-in's
     std::uint32_t attempt_ = 0;  // the last window open_window() allowed
 };

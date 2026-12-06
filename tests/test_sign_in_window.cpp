@@ -51,6 +51,7 @@ bool fails(const SignInSteps& steps, std::string_view why) {
 }
 
 // A sign-in on the loaded player page, its window allowed and being created.
+// The number names the window in window_created() and window_closed().
 std::uint32_t opening(SignInWindow& sign_in) {
     REQUIRE(sign_in.start(SignInPage::Player, true).run_sign_in);
     const auto attempt = sign_in.open_window();
@@ -118,8 +119,8 @@ TEST_CASE("A sign-in asked for before CEF is up waits for the page") {
 
 TEST_CASE("The page answers how the sign-in ended") {
     SignInWindow sign_in;
-    opening(sign_in);
-    CHECK(does_nothing(sign_in.window_created()));
+    const std::uint32_t attempt = opening(sign_in);
+    CHECK(does_nothing(sign_in.window_created(attempt)));
 
     PageEvent answer = signed_in("the-token");
     SignInSteps steps = sign_in.answered(answer);
@@ -127,7 +128,7 @@ TEST_CASE("The page answers how the sign-in ended") {
     CHECK(steps.ended->sign_in == PageSignIn::SignedIn);
     CHECK(steps.ended->user_token == "the-token");
     // Apple's page waits for its opener to close it.
-    CHECK(steps.close_window);
+    CHECK(steps.close_window == attempt);
     CHECK_FALSE(sign_in.active());
     CHECK_FALSE(sign_in.open_window());
 
@@ -139,11 +140,11 @@ TEST_CASE("The page answers how the sign-in ended") {
 
 TEST_CASE("A cancel closes the sign-in window and drops the page's answer") {
     SignInWindow sign_in;
-    opening(sign_in);
-    CHECK(does_nothing(sign_in.window_created()));
+    const std::uint32_t attempt = opening(sign_in);
+    CHECK(does_nothing(sign_in.window_created(attempt)));
 
     const SignInSteps steps = sign_in.cancel();
-    CHECK(steps.close_window);
+    CHECK(steps.close_window == attempt);
     CHECK(steps.cancel_in_page);
     CHECK_FALSE(steps.ended); // the daemon has moved on
     CHECK_FALSE(sign_in.active());
@@ -158,12 +159,12 @@ TEST_CASE("A cancel closes the sign-in window and drops the page's answer") {
 
 TEST_CASE("A cancel while the sign-in window is opening closes it once it exists") {
     SignInWindow sign_in;
-    opening(sign_in);
+    const std::uint32_t attempt = opening(sign_in);
     CHECK_FALSE(sign_in.cancel().ended);
-    const SignInSteps created = sign_in.window_created();
-    CHECK(created.close_window);
+    const SignInSteps created = sign_in.window_created(attempt);
+    CHECK(created.close_window == attempt);
     CHECK_FALSE(created.ended);
-    sign_in.window_closed();
+    CHECK(sign_in.window_closed(attempt));
     PageEvent late = cancelled();
     CHECK(does_nothing(sign_in.answered(late)));
 }
@@ -180,11 +181,11 @@ TEST_CASE("A cancel before amSignIn() has run keeps it from running") {
 
 TEST_CASE("A sign-in can start again after one ends") {
     SignInWindow sign_in;
-    opening(sign_in);
-    CHECK(does_nothing(sign_in.window_created()));
+    const std::uint32_t attempt = opening(sign_in);
+    CHECK(does_nothing(sign_in.window_created(attempt)));
     PageEvent answer = cancelled();
     CHECK(sign_in.answered(answer).ended);
-    sign_in.window_closed();
+    CHECK(sign_in.window_closed(attempt));
 
     CHECK(sign_in.start(SignInPage::Player, true).run_sign_in);
     CHECK(sign_in.open_window());
@@ -192,14 +193,14 @@ TEST_CASE("A sign-in can start again after one ends") {
 
 TEST_CASE("The page leaving mid-sign-in ends it as failed") {
     SignInWindow sign_in;
-    opening(sign_in);
-    CHECK(does_nothing(sign_in.window_created()));
+    const std::uint32_t attempt = opening(sign_in);
+    CHECK(does_nothing(sign_in.window_created(attempt)));
 
     // The page goes to a film, or its renderer dies: MusicKit can't hand the
     // token to the page that comes next.
     const SignInSteps steps = sign_in.give_up("the player page closed");
     CHECK(fails(steps, "the player page closed"));
-    CHECK(steps.close_window);
+    CHECK(steps.close_window == attempt);
     CHECK(steps.cancel_in_page);
     CHECK_FALSE(sign_in.active());
 
@@ -222,9 +223,10 @@ TEST_CASE("A sign-in window CEF gives up on can be asked for again") {
     CHECK(sign_in.active()); // the page says how it ended
     // The window never opened, so another amSignIn() may open one.
     CHECK(sign_in.start(SignInPage::Player, true).run_sign_in);
-    CHECK(sign_in.open_window());
+    const std::optional<std::uint32_t> again = sign_in.open_window();
+    REQUIRE(again);
     // Aborts are only for a window on its way.
-    CHECK(does_nothing(sign_in.window_created()));
+    CHECK(does_nothing(sign_in.window_created(*again)));
     CHECK_FALSE(sign_in.window_aborted());
 }
 
@@ -246,10 +248,10 @@ TEST_CASE("A sign-in window CEF fails to create ends the sign-in (#188)") {
     CHECK_FALSE(sign_in.active());
 
     // A window that turns up after all is closed, and nothing more is said.
-    const SignInSteps late = sign_in.window_created();
-    CHECK(late.close_window);
+    const SignInSteps late = sign_in.window_created(attempt);
+    CHECK(late.close_window == attempt);
     CHECK_FALSE(late.ended);
-    sign_in.window_closed();
+    CHECK(sign_in.window_closed(attempt));
 
     // The next sign-in opens a window of its own.
     CHECK(sign_in.start(SignInPage::Player, true).run_sign_in);
@@ -259,7 +261,7 @@ TEST_CASE("A sign-in window CEF fails to create ends the sign-in (#188)") {
 TEST_CASE("A sign-in window that opened in time isn't overdue") {
     SignInWindow sign_in;
     const std::uint32_t attempt = opening(sign_in);
-    CHECK(does_nothing(sign_in.window_created()));
+    CHECK(does_nothing(sign_in.window_created(attempt)));
     CHECK(does_nothing(sign_in.window_overdue(attempt)));
     CHECK(sign_in.active());
 }
@@ -293,11 +295,11 @@ TEST_CASE("A cancelled sign-in's window doesn't count as the next sign-in's") {
         CHECK(sign_in.open_window());
     }
     SECTION("the first window turning up late is closed") {
-        const SignInSteps late = sign_in.window_created();
-        CHECK(late.close_window);
+        const SignInSteps late = sign_in.window_created(first);
+        CHECK(late.close_window == first);
         CHECK_FALSE(late.ended);
         CHECK(sign_in.active());
-        sign_in.window_closed();
+        CHECK(sign_in.window_closed(first));
         CHECK(sign_in.open_window());
     }
 }
@@ -320,4 +322,49 @@ TEST_CASE("A cancelled sign-in's window that never opens reports nothing") {
     // And no longer counts as on its way.
     CHECK(sign_in.start(SignInPage::Player, true).run_sign_in);
     CHECK(sign_in.open_window());
+}
+
+TEST_CASE("A sign-in window CEF never closes doesn't block the next sign-in (#165)") {
+    SignInWindow sign_in;
+    const std::uint32_t first = opening(sign_in);
+    CHECK(does_nothing(sign_in.window_created(first)));
+    PageEvent answer = signed_in("the-token");
+    REQUIRE(sign_in.answered(answer).close_window == first);
+    // Under Wayland CEF never closed it, and said nothing. Until the deadline
+    // it's still there, so the next sign-in can't open a window of its own.
+    CHECK(sign_in.start(SignInPage::Player, true).run_sign_in);
+    CHECK_FALSE(sign_in.open_window());
+
+    // The deadline forgets it, once.
+    CHECK(sign_in.window_close_overdue(first));
+    CHECK_FALSE(sign_in.window_close_overdue(first));
+    const std::optional<std::uint32_t> second = sign_in.open_window();
+    REQUIRE(second);
+    CHECK(*second != first);
+    CHECK(does_nothing(sign_in.window_created(*second)));
+
+    // The first window going after all leaves the second alone.
+    CHECK_FALSE(sign_in.window_closed(first));
+    CHECK(sign_in.active());
+    CHECK(sign_in.cancel().close_window == *second);
+    CHECK(sign_in.window_closed(*second));
+}
+
+TEST_CASE("A sign-in window that closes in time isn't overdue") {
+    SignInWindow sign_in;
+    const std::uint32_t attempt = opening(sign_in);
+    CHECK(does_nothing(sign_in.window_created(attempt)));
+    CHECK(sign_in.cancel().close_window == attempt);
+    CHECK(sign_in.window_closed(attempt));
+    CHECK_FALSE(sign_in.window_close_overdue(attempt));
+    CHECK_FALSE(sign_in.window_closed(attempt)); // and closes only once
+}
+
+TEST_CASE("Only a sign-in window asked to close can be overdue") {
+    SignInWindow sign_in;
+    const std::uint32_t attempt = opening(sign_in);
+    CHECK(does_nothing(sign_in.window_created(attempt)));
+    // Still the active sign-in's: the user is signing in.
+    CHECK_FALSE(sign_in.window_close_overdue(attempt));
+    CHECK(sign_in.cancel().close_window == attempt);
 }
