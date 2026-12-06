@@ -49,6 +49,14 @@ TEST_CASE("the tone is by the app and has no artwork", "[track-metadata]") {
     CHECK(none.artist.empty());
     CHECK(none.album.empty());
     CHECK(none.artwork_url.empty());
+
+    const auto none_event = track_changed(TrackSource::None, 734s);
+    CHECK(none_event.source == TrackSource::None);
+    CHECK(none_event.catalog_id == 0);
+    CHECK(none_event.duration_micros == 0);
+    CHECK(none_event.queue_index == am::common::kNoQueueIndex);
+    CHECK(am::common::track_title(none_event).empty());
+    CHECK(am::common::is_valid(none_event));
 }
 
 TEST_CASE("the desktop and the TrackChangedEvent hear the same thing", "[track-metadata]") {

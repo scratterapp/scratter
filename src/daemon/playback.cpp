@@ -28,19 +28,27 @@ Playback::Playback(audio::AudioPath& audio, audio::SineGenerator& sine, const Pl
                    PlaybackHooks hooks)
     : audio_(audio), sine_(sine), tone_length_(setup.tone_length), has_output_(setup.has_output),
       hooks_(std::move(hooks)), source_(setup.first),
-      queue_(common::QueueItem{.catalog_id = 0, .source = setup.first, .reserved = {}}),
-      started_quiet_(setup.state == PlaybackState::Stopped) {
+      queue_(setup.first == TrackSource::None
+                 ? PlayQueue{}
+                 : PlayQueue(
+                       common::QueueItem{.catalog_id = 0, .source = setup.first, .reserved = {}})),
+      playing_index_(setup.first == TrackSource::None ? std::nullopt
+                                                      : std::optional<std::size_t>{0}),
+      started_quiet_(setup.first == TrackSource::None || setup.state == PlaybackState::Stopped) {
     set_audio_length();
-    audio_.set_state(setup.state);
-    if (!uses_page(source_)) {
+    audio_.set_state(source_ == TrackSource::None ? PlaybackState::Stopped : setup.state);
+    if (source_ == TrackSource::Tone) {
         audio_.top_up(sine_); // full before the first callback asks for anything
     }
 }
 
 // How long a source is. The films loop, and so does a tone with a length. A
 // song's length is 0, "not known", until the page says, and a preview's is
-// no more than 30 seconds (song_length()).
+// no more than 30 seconds (song_length()). Nothing loaded has no length.
 microseconds Playback::length_of(TrackSource of) const noexcept {
+    if (of == TrackSource::None) {
+        return microseconds{0};
+    }
     if (of == TrackSource::Catalog) {
         return song_.catalog_id == song_id_ ? song_length(song_) : microseconds{0};
     }
@@ -136,8 +144,21 @@ CommandStatus Playback::replace(const common::QueueList& list) {
     return CommandStatus::Ok;
 }
 
-// What plays doesn't change.
+// Adds at the end. What plays doesn't change when something is loaded; if the
+// queue was empty (#181), switches to item 0 like replace() does.
 CommandStatus Playback::append(std::span<const common::QueueItem> items) {
+    if (queue_.empty()) {
+        if (items.empty()) {
+            return CommandStatus::Failed;
+        }
+        if (const CommandStatus ready = ready_for(items[0].source); ready != CommandStatus::Ok) {
+            return ready;
+        }
+        queue_.replace(items, 0);
+        playing_index_.reset(); // until the switch is done
+        start_switch(items[0], 0);
+        return CommandStatus::Ok;
+    }
     return queue_.append(items) ? CommandStatus::Ok : CommandStatus::Failed;
 }
 
@@ -169,6 +190,9 @@ CommandStatus Playback::next() {
 // in. A stopped item loads again too: a seek would leave it paused, and one
 // that stopped by itself plays.
 CommandStatus Playback::previous() {
+    if (queue_.empty()) {
+        return CommandStatus::Failed;
+    }
     const bool stopped = state() == PlaybackState::Stopped;
     const microseconds position =
         switching_ || stopped ? microseconds{0}
@@ -267,6 +291,9 @@ PlaybackState Playback::state() const noexcept {
 // The audio path stays held until then: the old source stopped, or the seek
 // paused.
 bool Playback::set_state(PlaybackState wanted) noexcept {
+    if (source_ == TrackSource::None && !switching_) {
+        return false; // nothing loaded: Play, Pause and Stop are no-ops (#181)
+    }
     if (state() == wanted) {
         return false;
     }
@@ -330,7 +357,7 @@ void Playback::finish_seek() {
     const Seek done = *seeking_;
     seeking_.reset();
     audio_.set_position_frames(frames_in(done.to, audio_.sample_rate_hz()));
-    if (!uses_page(source_)) {
+    if (source_ == TrackSource::Tone) {
         audio_.top_up(sine_);
     }
     audio_.set_state(done.resume);

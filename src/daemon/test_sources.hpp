@@ -72,12 +72,13 @@ struct SourceInfo {
 [[nodiscard]] constexpr common::TrackChangedBody
 track_changed(common::TrackSource source, std::chrono::microseconds length) noexcept {
     const SourceInfo info = source_info(source);
+    const bool none = source == common::TrackSource::None;
     return {
         .catalog_id = 0,
-        .duration_micros = static_cast<std::uint64_t>(length.count()),
+        .duration_micros = none ? 0ULL : static_cast<std::uint64_t>(length.count()),
         .source = source,
         .reserved = {},
-        .queue_index = 0,
+        .queue_index = none ? common::kNoQueueIndex : 0U,
         .title = common::make_text_field<common::kTrackTitleBytes>(info.title),
         .artist = common::make_text_field<common::kTrackArtistBytes>(info.artist),
         .album = common::make_text_field<common::kTrackAlbumBytes>(info.album),

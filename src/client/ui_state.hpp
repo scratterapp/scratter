@@ -108,7 +108,7 @@ struct DaemonState {
     // From the newest TrackChangedEvent: what plays. has_track works like
     // has_playback: false until this connection's first event.
     bool has_track = false;
-    common::TrackSource track_source = common::TrackSource::Tone;
+    common::TrackSource track_source = common::TrackSource::None;
     std::string track_title;
     std::string track_artist; // any of these three can be empty
     std::string track_album;

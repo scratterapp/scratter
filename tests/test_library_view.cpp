@@ -64,6 +64,7 @@ struct Scene {
         state.playback = am::common::PlaybackState::Playing;
         state.volume_percent = 40;
         state.has_track = true;
+        state.track_source = am::common::TrackSource::Tone;
         state.track_title = "440 Hz test tone";
         state.track_duration_micros = 263'000'000;
         state.position_micros = 83'000'000;
@@ -337,4 +338,20 @@ TEST_CASE("a song's answer line lets go when a newer command's answer overtakes 
         s.scene.frame();
         CHECK(s.search_view.asked_for());
     }
+}
+
+TEST_CASE("the player bar draws cleanly when nothing is loaded (#181)", "[library][view]") {
+    const Headless imgui({960.0f, 640.0f});
+    Scene scene;
+    scene.state.track_source = am::common::TrackSource::None;
+    scene.state.playback = am::common::PlaybackState::Stopped;
+    scene.state.track_title.clear();
+    scene.state.track_duration_micros = 0;
+
+    ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    scene.view.draw(scene.fonts, scene.state, scene.telemetry, *scene.link,
+                    am::client::PlayerKeys{.toggle = true, .volume_steps = 0}, scene.screen);
+    ImGui::Render();
+    CHECK(scene.screen == Screen::Library);
 }

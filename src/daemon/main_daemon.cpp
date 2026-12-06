@@ -27,8 +27,8 @@
 //                 check seeking without CEF. Without it the tone has no end,
 //                 and a seek on it is refused.
 //   --tone        play the 440 Hz test tone from the start. Without this (or
-//                 one of the films) the daemon starts stopped, with the tone
-//                 waiting for a Play (#166).
+//                 one of the films) the daemon starts stopped with nothing
+//                 loaded (#181).
 //   --test-film   play Google's Widevine test film through CEF from the start
 //                 (cef_host/test_film_page.hpp). Needs a daemon built with
 //                 CEF (the linux-cef preset) and an installed Widevine CDM.
@@ -53,9 +53,9 @@
 // Exit codes: 0 after a clean shutdown (Ctrl-C or SIGTERM), 1 if setting
 // something up failed, 2 for bad arguments, 3 if a daemon is already running.
 //
-// The daemon starts stopped, with the 440 Hz test tone waiting to play, unless
-// it's asked to play from the start: --tone for the tone, or --test-film for
-// a test film played by CEF (#166). amctl, the media keys and the desktop's media widget (MPRIS on
+// The daemon starts stopped with nothing loaded, unless it's asked to play
+// from the start: --tone for the tone, or --test-film for a test film played
+// by CEF (#166, #181). amctl, the media keys and the desktop's media widget (MPRIS on
 // Linux) can pause it and change its volume, and a client can switch between
 // the tone and the two films while it runs (LoadTrackReq, `amctl load`). A
 // daemon built with CEF starts CEF the first time a film is asked for. The
@@ -163,7 +163,7 @@ struct Options {
     std::string media_name{am::common::kAppName};
     bool audio = true;
     bool exclusive = false;                 // --exclusive
-    TrackSource source = TrackSource::Tone; // what's there first
+    TrackSource source = TrackSource::None; // nothing loaded unless --tone / --*-film (#181)
     bool play = false;           // --tone, --test-film, --clear-film: `source` plays at once
     microseconds tone_length{0}; // 0: the tone has no end
     std::string ui_program;      // --ui; empty: am-ui next to the daemon
@@ -510,7 +510,12 @@ int run_daemon(int argc, char** argv) {
         }
     };
     auto show_track = [&] {
-        if (media) {
+        if (!media) {
+            return;
+        }
+        if (playback->source() == TrackSource::None) {
+            media->clear_track();
+        } else {
             media->set_track(playback->media_track());
         }
     };
@@ -902,7 +907,8 @@ int run_daemon(int argc, char** argv) {
         // Otherwise, and when it starts playing, the ring is filled to the
         // target so play starts at once. Without a sound card nothing reads
         // the ring, so it's just kept at the target.
-        if (!uses_page(playback->source()) && !playback->switching() && !playback->seeking()) {
+        if (playback->source() == TrackSource::Tone && !playback->switching() &&
+            !playback->seeking()) {
             if (sink && audio->state() == PlaybackState::Playing) {
                 const auto now = am::audio::TonePacer::Clock::now();
                 if (tone_pacer.running()) {
@@ -1099,12 +1105,17 @@ int run_daemon(int argc, char** argv) {
         }
     };
 
-    const char* doing = !options->play ? "stopped, with"
-                        : sink         ? "playing"
-                                       : "pretending to play (--no-audio)";
-    std::fprintf(stderr, "%s: %s the %s at %u Hz, listening as %s. Ctrl-C quits.\n",
-                 am::common::kDaemonName.data(), doing, title_of(playback->source()), sample_rate,
-                 name);
+    if (playback->source() == TrackSource::None) {
+        std::fprintf(stderr, "%s: stopped, nothing loaded, listening as %s. Ctrl-C quits.\n",
+                     am::common::kDaemonName.data(), name);
+    } else {
+        const char* doing = !options->play ? "stopped, with"
+                            : sink         ? "playing"
+                                           : "pretending to play (--no-audio)";
+        std::fprintf(stderr, "%s: %s the %s at %u Hz, listening as %s. Ctrl-C quits.\n",
+                     am::common::kDaemonName.data(), doing, title_of(playback->source()),
+                     sample_rate, name);
+    }
 
     // run() with a look at the other threads after each pass. The timeout
     // only bounds a pass: wake(), the tick's timer and Ctrl-C all end one.

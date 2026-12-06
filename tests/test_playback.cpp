@@ -234,6 +234,84 @@ TEST_CASE("playback starts with what the daemon was started with", "[playback]")
     CHECK(films.calls.empty());
 }
 
+TEST_CASE("playback can start with nothing loaded (#181)", "[playback]") {
+    CHECK_FALSE(am::daemon::uses_page(TrackSource::None));
+    const PlaybackSetup empty{.first = TrackSource::None,
+                              .tone_length = 60s,
+                              .has_output = true,
+                              .state = PlaybackState::Playing}; // forced Stopped when None
+    Fixture f(empty);
+    CHECK(f.playback->source() == TrackSource::None);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    CHECK(f.playback->length() == 0us);
+    CHECK(f.playback->queue().empty());
+    CHECK(f.playback->queue().index() == am::common::kNoQueueIndex);
+    CHECK(f.calls.empty());
+
+    const auto track = f.playback->current_track();
+    CHECK(track.source == TrackSource::None);
+    CHECK(track.catalog_id == 0);
+    CHECK(track.duration_micros == 0);
+    CHECK(track.queue_index == am::common::kNoQueueIndex);
+    CHECK(am::common::track_title(track).empty());
+    CHECK(am::common::is_valid(track));
+
+    // No sine samples were queued into the ring buffer, and render() is quiet at once.
+    f.audio->render(f.out);
+    CHECK(std::ranges::all_of(f.out, [](float sample) { return sample == 0.0f; }));
+    CHECK(f.audio->quiet());
+
+    // Play, Pause and Stop are no-ops while nothing is loaded.
+    CHECK_FALSE(f.playback->set_state(PlaybackState::Playing));
+    CHECK_FALSE(f.playback->set_state(PlaybackState::Paused));
+    CHECK_FALSE(f.playback->set_state(PlaybackState::Stopped));
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+
+    // Next, Previous and Seek are refused cleanly.
+    CHECK(f.playback->next() == CommandStatus::Failed);
+    CHECK(f.playback->previous() == CommandStatus::Failed);
+    CHECK(f.playback->seek(10s) == CommandStatus::NotSupported);
+
+    // Loading a source starts playing (nobody asked for a Stop).
+    REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
+    CHECK(f.playback->switching());
+    // A pause during the switch from None takes effect as the resume state.
+    CHECK(f.playback->set_state(PlaybackState::Paused));
+    f.finish();
+    CHECK(f.playback->source() == TrackSource::Tone);
+    CHECK(f.playback->queue().size() == 1);
+    CHECK(f.playback->current_track().queue_index == 0);
+    CHECK(f.audio->state() == PlaybackState::Paused);
+}
+
+TEST_CASE("appending to an empty queue loads item 0, or leaves it empty if not ready",
+          "[playback][queue]") {
+    const PlaybackSetup empty{.first = TrackSource::None,
+                              .tone_length = 0s,
+                              .has_output = false,
+                              .state = PlaybackState::Stopped};
+    const std::array items{film(), tone()};
+
+    Fixture refused(empty);
+    refused.page_answer = CommandStatus::NotSupported;
+    CHECK(refused.playback->append(items) == CommandStatus::NotSupported);
+    CHECK(refused.playback->queue().empty());
+    CHECK(refused.playback->source() == TrackSource::None);
+    CHECK_FALSE(refused.playback->switching());
+
+    Fixture f(empty);
+    CHECK(f.playback->append({}) == CommandStatus::Failed);
+    REQUIRE(f.playback->append(items) == CommandStatus::Ok);
+    CHECK(f.playback->queue().size() == 2);
+    CHECK(f.playback->queue().index() == 0);
+    CHECK(f.playback->current_track().queue_index == am::common::kNoQueueIndex); // switching
+    f.playback->tick();
+    CHECK(f.playback->source() == TrackSource::ClearFilm);
+    CHECK(f.playback->current_track().queue_index == 0);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+}
+
 TEST_CASE("playback can start stopped with the tone ready to play", "[playback]") {
     // The daemon with no --tone (#166): nothing plays until someone asks.
     Fixture f(PlaybackSetup{.first = TrackSource::Tone,

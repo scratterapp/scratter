@@ -79,6 +79,39 @@ TEST_CASE("a refused switch says why, and each source has a label", "[now_playin
     CHECK(std::string(source_label(am::common::TrackSource::None)) == "Nothing");
 }
 
+TEST_CASE("now playing text distinguishes nothing loaded from a loaded track", "[now_playing]") {
+    using am::client::DaemonState;
+    using am::client::displayed_track_subtitle;
+    using am::client::displayed_track_title;
+    using am::client::has_loaded_track;
+    using am::client::player_bar_subtitle;
+
+    DaemonState state;
+    CHECK_FALSE(has_loaded_track(state));
+    CHECK(displayed_track_title(state) == "No song loaded");
+    CHECK(displayed_track_subtitle(state, "daemon") == "Pick a song in Library, or a source below");
+    CHECK(player_bar_subtitle(state) == "Stopped");
+
+    state.has_track = true;
+    state.track_source = am::common::TrackSource::None;
+    CHECK_FALSE(has_loaded_track(state));
+    CHECK(displayed_track_title(state) == "No song loaded");
+    CHECK(player_bar_subtitle(state) == "Stopped");
+
+    state.track_source = am::common::TrackSource::Catalog;
+    state.playback = am::common::PlaybackState::Playing;
+    state.track_title = "Digital Love";
+    CHECK(has_loaded_track(state));
+    CHECK(displayed_track_title(state) == "Digital Love");
+    CHECK(displayed_track_subtitle(state, "daemon") == "from daemon");
+    CHECK(player_bar_subtitle(state) == "Apple Music  \xC2\xB7  Playing");
+
+    state.track_artist = "Daft Punk";
+    CHECK(displayed_track_subtitle(state, "daemon") == "Daft Punk");
+    state.track_album = "Discovery";
+    CHECK(displayed_track_subtitle(state, "daemon") == "Daft Punk - Discovery");
+}
+
 TEST_CASE("the position bar turns a mouse position into a point in the track", "[now_playing]") {
     constexpr std::uint64_t kLength = 734'000'000; // the test film
     CHECK(bar_position(100.0f, 100.0f, 200.0f, kLength) == 0);

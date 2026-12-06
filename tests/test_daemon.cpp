@@ -1286,9 +1286,9 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// With no options the daemon starts quiet: stopped, with the tone waiting to
-// play (#166). --tone (which the other tests pass) plays it from the start.
-TEST_CASE("the daemon starts stopped unless asked to play the tone", "[daemon]") {
+// With no options the daemon starts quiet with nothing loaded (#166, #181).
+// --tone (which the other tests pass) plays the tone from the start.
+TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", "[daemon]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-quiet";
     Daemon daemon(name, {}, Start::Quiet);
@@ -1301,9 +1301,97 @@ TEST_CASE("the daemon starts stopped unless asked to play the tone", "[daemon]")
     REQUIRE(shm.has_value());
     const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
     CHECK(page.read().playback_state == PlaybackState::Stopped);
+    CHECK(page.read().duration_micros == 0);
 
-    // Loading something plays it: nobody asked for a Stop.
-    CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
+    // Connect over IPC: initial track is None and the queue is empty.
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    REQUIRE(client.wait_for(Opcode::HelloAck).has_value());
+    auto state_payload = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(state_payload.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*state_payload)->state == PlaybackState::Stopped);
+    auto track_payload = client.wait_for(Opcode::TrackChangedEvent);
+    REQUIRE(track_payload.has_value());
+    const auto initial_track = decode_body<TrackChangedBody>(*track_payload);
+    REQUIRE(initial_track.has_value());
+    CHECK(initial_track->source == TrackSource::None);
+    CHECK(initial_track->queue_index == am::common::kNoQueueIndex);
+    CHECK(track_title(*initial_track).empty());
+    auto queue_payload = client.wait_for(Opcode::QueueChangedEvent);
+    REQUIRE(queue_payload.has_value());
+    CHECK(decode_body<QueueStatusBody>(*queue_payload)->count == 0);
+
+    const auto get_seq = client.send(Opcode::QueueGetReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, get_seq).has_value());
+    auto list_payload = client.wait_for(Opcode::QueueListEvent);
+    REQUIRE(list_payload.has_value());
+    const auto initial_queue = decode_queue_list(Opcode::QueueListEvent, *list_payload);
+    REQUIRE(initial_queue.has_value());
+    CHECK(initial_queue->items.empty());
+    CHECK(initial_queue->current_index == am::common::kNoQueueIndex);
+
+    // Play, Pause, Stop and toggle are no-ops; Next, Previous and Seek fail.
+    CHECK(run_amctl({"--name", name, "play"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+    CHECK(run_amctl({"--name", name, "toggle"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+    CHECK(run_amctl({"--name", name, "pause"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+    CHECK(run_amctl({"--name", name, "stop"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+    CHECK(run_amctl({"--name", name, "next"}) == 1);
+    CHECK(run_amctl({"--name", name, "previous"}) == 1);
+    CHECK(run_amctl({"--name", name, "seek", "10"}) == 1);
+
+    // amctl watch shows "nothing loaded" and an empty queue.
+    const auto watch_file = dir.path / "quiet-watch.txt";
+    const pid_t watcher = start_amctl({"--name", name, "watch"}, watch_file);
+    REQUIRE(watcher > 0);
+    const auto watch_deadline = std::chrono::steady_clock::now() + 5s;
+    while (read_file(watch_file).find("queue     0 items") == std::string::npos) {
+        REQUIRE(std::chrono::steady_clock::now() < watch_deadline);
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(read_file(watch_file).find("track     nothing loaded") != std::string::npos);
+
+    // MPRIS reports no track and ignores Play / PlayPause while nothing is loaded.
+    sd_bus* bus = nullptr;
+    if (sd_bus_open_user(&bus) >= 0) {
+        const std::string bus_name = "org.mpris.MediaPlayer2." + name;
+        sd_bus_message* reply = nullptr;
+        REQUIRE(sd_bus_get_property(bus, bus_name.c_str(), "/org/mpris/MediaPlayer2",
+                                    "org.mpris.MediaPlayer2.Player", "Metadata", nullptr, &reply,
+                                    "a{sv}") >= 0);
+        REQUIRE(sd_bus_message_enter_container(reply, 'a', "{sv}") >= 0);
+        // MPRIS represents "nothing loaded" as a single mpris:trackid = NoTrack entry.
+        REQUIRE(sd_bus_message_enter_container(reply, 'e', "sv") == 1);
+        const char* key = nullptr;
+        const char* track_id = nullptr;
+        REQUIRE(sd_bus_message_read_basic(reply, 's', static_cast<void*>(&key)) >= 0);
+        CHECK(std::string_view(key) == "mpris:trackid");
+        REQUIRE(sd_bus_message_enter_container(reply, 'v', "o") >= 0);
+        REQUIRE(sd_bus_message_read_basic(reply, 'o', static_cast<void*>(&track_id)) >= 0);
+        CHECK(std::string_view(track_id) == "/org/mpris/MediaPlayer2/TrackList/NoTrack");
+        REQUIRE(sd_bus_message_exit_container(reply) >= 0);
+        REQUIRE(sd_bus_message_exit_container(reply) >= 0);
+        CHECK(sd_bus_message_enter_container(reply, 'e', "sv") == 0);
+        sd_bus_message_unref(reply);
+
+        CHECK(sd_bus_call_method(bus, bus_name.c_str(), "/org/mpris/MediaPlayer2",
+                                 "org.mpris.MediaPlayer2.Player", "Play", nullptr, nullptr,
+                                 "") >= 0);
+        CHECK(sd_bus_call_method(bus, bus_name.c_str(), "/org/mpris/MediaPlayer2",
+                                 "org.mpris.MediaPlayer2.Player", "PlayPause", nullptr, nullptr,
+                                 "") >= 0);
+        CHECK(page.read().playback_state == PlaybackState::Stopped);
+        sd_bus_flush_close_unref(bus);
+    }
+
+    // Appending to an empty queue loads item 0 and plays it (nobody asked for a Stop).
+    CHECK(run_amctl({"--name", name, "queue", "add", "tone"}) == 0);
     CHECK(telemetry_shows(page, PlaybackState::Playing));
     // A Stop someone asked for carries over to the next load, as before #166.
     CHECK(run_amctl({"--name", name, "stop"}) == 0);
@@ -1315,6 +1403,7 @@ TEST_CASE("the daemon starts stopped unless asked to play the tone", "[daemon]")
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
+    CHECK(wait_for_amctl(watcher) == 0);
 }
 
 TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
