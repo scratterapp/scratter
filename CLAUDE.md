@@ -61,6 +61,6 @@ and say so; don't silence it.
 - **Open decisions** (new third-party dependencies, how CEF with AAC gets built for
   releases, how users will get a developer token): raise them with robbie and kero
   rather than picking one. Decided for Windows (#200): full songs play through the
-  system's WebView2, never shipped, with its decoded audio tapped through Web Audio
+  system's WebView2, never shipped by us, with its decoded audio tapped through Web Audio
   into our own output only (still "a player"; a future runtime could zero Web Audio
   for protected media). CEF stays on Windows behind `AM_WITH_CEF`, for debugging.
