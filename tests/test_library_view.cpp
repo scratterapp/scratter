@@ -353,5 +353,8 @@ TEST_CASE("the player bar draws cleanly when nothing is loaded (#181)", "[librar
     scene.view.draw(scene.fonts, scene.state, scene.telemetry, *scene.link,
                     am::client::PlayerKeys{.toggle = true, .volume_steps = 0}, scene.screen);
     ImGui::Render();
+    // Space must not have sent a Toggle command while nothing is loaded.
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    CHECK_FALSE(scene.link->state().last_result.has_value());
     CHECK(scene.screen == Screen::Library);
 }

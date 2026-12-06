@@ -185,16 +185,18 @@ TEST_CASE("other refusals keep their words", "[amctl]") {
     using am::amctl::answer_text;
     using am::common::CommandStatus;
     CHECK(answer_text(Command::Seek, CommandStatus::NotSupported) ==
-          "what plays has no length to seek in (the tone)");
+          "nothing is loaded, or what plays has no length to seek in");
     CHECK(answer_text(Command::Next, CommandStatus::Failed) ==
           "nothing comes after this in the queue");
+    CHECK(answer_text(Command::Previous, CommandStatus::Failed) ==
+          "nothing is loaded, or the daemon couldn't start its browser (CEF)");
     CHECK(answer_text(Command::AppendToQueue, CommandStatus::Failed) ==
-          "the queue would be too long");
+          "the queue would be too long, or the daemon couldn't start its browser (CEF)");
+    CHECK(answer_text(Command::AppendToQueue, CommandStatus::NotSupported) ==
+          "this daemon was built without CEF, so it can only play the tone");
     CHECK(answer_text(Command::Pause, CommandStatus::NotSupported) ==
           "the daemon can't do that yet");
     CHECK(answer_text(Command::Volume, CommandStatus::Failed) == "the daemon tried and failed");
-    CHECK(answer_text(Command::AppendToQueue, CommandStatus::NotSupported) ==
-          "the daemon can't do that yet");
 }
 
 static_assert(am::amctl::answer_text(Command::Load, am::common::CommandStatus::Failed) ==

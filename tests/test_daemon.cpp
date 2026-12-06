@@ -1346,7 +1346,11 @@ TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", 
     CHECK(run_amctl({"--name", name, "previous"}) == 1);
     CHECK(run_amctl({"--name", name, "seek", "10"}) == 1);
 
-    // amctl watch shows "nothing loaded" and an empty queue.
+    // amctl queue and watch show "nothing loaded" and an empty queue.
+    const auto queue_file = dir.path / "quiet-queue.txt";
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "queue"}, queue_file)) == 0);
+    CHECK(read_file(queue_file) == "queue     0 items\n");
+
     const auto watch_file = dir.path / "quiet-watch.txt";
     const pid_t watcher = start_amctl({"--name", name, "watch"}, watch_file);
     REQUIRE(watcher > 0);
@@ -1357,9 +1361,24 @@ TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", 
     }
     CHECK(read_file(watch_file).find("track     nothing loaded") != std::string::npos);
 
+    const auto watch_json_file = dir.path / "quiet-watch.json";
+    const pid_t json_watcher = start_amctl({"--name", name, "watch", "--json"}, watch_json_file);
+    REQUIRE(json_watcher > 0);
+    const auto json_deadline = std::chrono::steady_clock::now() + 5s;
+    while (read_file(watch_json_file).find("{\"queue\":") == std::string::npos) {
+        REQUIRE(std::chrono::steady_clock::now() < json_deadline);
+        std::this_thread::sleep_for(10ms);
+    }
+    const std::string watched_json = read_file(watch_json_file);
+    CHECK(watched_json.find("{\"track\":{\"source\":\"none\",\"catalog_id\":0,") !=
+          std::string::npos);
+    CHECK(watched_json.find("\"items\":[]}}") != std::string::npos);
+
     // MPRIS reports no track and ignores Play / PlayPause while nothing is loaded.
     sd_bus* bus = nullptr;
-    if (sd_bus_open_user(&bus) >= 0) {
+    if (sd_bus_open_user(&bus) < 0) {
+        WARN("no D-Bus session bus here, skipping the MPRIS part");
+    } else {
         const std::string bus_name = "org.mpris.MediaPlayer2." + name;
         sd_bus_message* reply = nullptr;
         REQUIRE(sd_bus_get_property(bus, bus_name.c_str(), "/org/mpris/MediaPlayer2",
@@ -1404,6 +1423,7 @@ TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
     CHECK(wait_for_amctl(watcher) == 0);
+    CHECK(wait_for_amctl(json_watcher) == 0);
 }
 
 TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {

@@ -164,9 +164,8 @@ struct Options {
     bool audio = true;
     bool exclusive = false;                 // --exclusive
     TrackSource source = TrackSource::None; // nothing loaded unless --tone / --*-film (#181)
-    bool play = false;           // --tone, --test-film, --clear-film: `source` plays at once
-    microseconds tone_length{0}; // 0: the tone has no end
-    std::string ui_program;      // --ui; empty: am-ui next to the daemon
+    microseconds tone_length{0};            // 0: the tone has no end
+    std::string ui_program;                 // --ui; empty: am-ui next to the daemon
     std::string vault_service{am::pal::kVaultService}; // --vault
     am::daemon::BrowserHostOptions cef;
 };
@@ -193,13 +192,10 @@ std::optional<Options> parse_arguments(std::span<char*> args) {
             options.tone_length = std::chrono::seconds{seconds};
         } else if (arg == "--tone") {
             options.source = TrackSource::Tone;
-            options.play = true;
         } else if (arg == "--test-film") {
             options.source = TrackSource::WidevineFilm;
-            options.play = true;
         } else if (arg == "--clear-film") {
             options.source = TrackSource::ClearFilm;
-            options.play = true;
         } else if (arg == "--widevine-dir" && i + 1 < args.size()) {
             options.cef.widevine_dir = args[++i];
         } else if (arg == "--no-sandbox") {
@@ -555,8 +551,9 @@ int run_daemon(int argc, char** argv) {
         am::daemon::PlaybackSetup{.first = options->source,
                                   .tone_length = options->tone_length,
                                   .has_output = sink.has_value(),
-                                  .state = options->play ? PlaybackState::Playing
-                                                         : PlaybackState::Stopped},
+                                  .state = options->source != TrackSource::None
+                                               ? PlaybackState::Playing
+                                               : PlaybackState::Stopped},
         am::daemon::PlaybackHooks{
             .prepare_page =
                 [&](TrackSource to) {
@@ -1109,9 +1106,7 @@ int run_daemon(int argc, char** argv) {
         std::fprintf(stderr, "%s: stopped, nothing loaded, listening as %s. Ctrl-C quits.\n",
                      am::common::kDaemonName.data(), name);
     } else {
-        const char* doing = !options->play ? "stopped, with"
-                            : sink         ? "playing"
-                                           : "pretending to play (--no-audio)";
+        const char* doing = sink ? "playing" : "pretending to play (--no-audio)";
         std::fprintf(stderr, "%s: %s the %s at %u Hz, listening as %s. Ctrl-C quits.\n",
                      am::common::kDaemonName.data(), doing, title_of(playback->source()),
                      sample_rate, name);

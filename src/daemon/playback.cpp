@@ -148,13 +148,15 @@ CommandStatus Playback::replace(const common::QueueList& list) {
 // queue was empty (#181), switches to item 0 like replace() does.
 CommandStatus Playback::append(std::span<const common::QueueItem> items) {
     if (queue_.empty()) {
-        if (items.empty()) {
+        if (items.empty() || items.size() > common::kMaxQueueItems) {
             return CommandStatus::Failed;
         }
         if (const CommandStatus ready = ready_for(items[0].source); ready != CommandStatus::Ok) {
             return ready;
         }
-        queue_.replace(items, 0);
+        if (!queue_.append(items)) {
+            return CommandStatus::Failed;
+        }
         playing_index_.reset(); // until the switch is done
         start_switch(items[0], 0);
         return CommandStatus::Ok;
@@ -341,7 +343,7 @@ void Playback::finish_switch() {
     } else if (is_film(done.to)) {
         call(hooks_.show_page, done.to);
         audio_.let_page_write(true);
-    } else {
+    } else if (done.to == TrackSource::Tone) {
         audio_.top_up(sine_); // full before render() asks, like at startup
     }
     // render() rewound when it saw the stop; without a sound card nothing

@@ -397,11 +397,11 @@ int run_window(int argc, char** argv) {
         // A copy, so the connection thread can carry on while this frame is
         // drawn from a state that doesn't change under it.
         const am::client::DaemonState state = (*link)->state();
-        // Connected and the daemon has said what it's doing. Between the two
-        // the waiting view stays up, so the window never shows a made-up
-        // "stopped, volume 0" for a frame.
-        const bool connected =
-            state.status == am::client::LinkStatus::Connected && state.has_playback;
+        // Connected and the daemon has said both its play state and what's
+        // loaded. Between the two the waiting view stays up, so the window
+        // never flashes "stopped, volume 0" or "No song loaded" for a frame.
+        const bool connected = state.status == am::client::LinkStatus::Connected &&
+                               state.has_playback && state.has_track;
         telemetry.update(state);
         if (connected) {
             startup.connected(link_started, state, telemetry);

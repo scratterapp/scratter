@@ -302,6 +302,9 @@ TEST_CASE("appending to an empty queue loads item 0, or leaves it empty if not r
 
     Fixture f(empty);
     CHECK(f.playback->append({}) == CommandStatus::Failed);
+    const std::vector<am::common::QueueItem> too_many(am::common::kMaxQueueItems + 1, tone());
+    CHECK(f.playback->append(too_many) == CommandStatus::Failed);
+    CHECK(f.playback->queue().empty());
     REQUIRE(f.playback->append(items) == CommandStatus::Ok);
     CHECK(f.playback->queue().size() == 2);
     CHECK(f.playback->queue().index() == 0);
