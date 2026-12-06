@@ -70,10 +70,10 @@ TEST_CASE("encode_header writes the spec 3.2.1 layout", "[ipc]") {
         0x04, 0x00, 0x00, 0x00,                         // 0x04 payload_bytes = 4
         0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // 0x08 seq_id
         0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, // 0x10 timestamp_ns
-        0x02, 0x00,                                     // 0x18 version 2
+        0x03, 0x00,                                     // 0x18 version 3
         0x03,                                           // 0x1A opcode Ping
         0x01,                                           // 0x1B flags: ACK_REQUIRED
-        0xB2, 0x46, 0x1F, 0xB3,                         // 0x1C CRC32C of the 28 bytes above
+        0x0A, 0xEC, 0x5A, 0x6E,                         // 0x1C CRC32C of the 28 bytes above
     };
     // clang-format on
 
@@ -195,6 +195,18 @@ TEST_CASE("wrong version is rejected", "[ipc]") {
     FrameHeader header = sample_header();
     header.magic = am::common::kProtocolMagic;
     header.version = 1;
+
+    const auto result = validate_header(with_fixed_checksum(header));
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error() == FrameError::BadVersion);
+}
+
+TEST_CASE("a version 2 header is rejected", "[ipc]") {
+    // Version 3 (#252) gave an empty queue a meaning version 2 didn't have
+    // (#249), so a peer built before it has to be turned away.
+    FrameHeader header = sample_header();
+    header.magic = am::common::kProtocolMagic;
+    header.version = 2;
 
     const auto result = validate_header(with_fixed_checksum(header));
     REQUIRE_FALSE(result.has_value());
