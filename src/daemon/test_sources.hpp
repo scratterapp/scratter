@@ -51,7 +51,8 @@ struct SourceInfo {
                 .album = "Widevine test film",
                 .artwork_url = kTestFilmPoster};
     case common::TrackSource::Catalog:
-        return {}; // a song's title and the rest come from Apple, not from here
+    case common::TrackSource::None:
+        return {}; // a song's title comes from Apple; None has nothing loaded
     }
     return {};
 }

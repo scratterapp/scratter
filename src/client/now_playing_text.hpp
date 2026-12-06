@@ -223,6 +223,8 @@ inline const char* source_label(common::TrackSource source) {
         return "Widevine film";
     case common::TrackSource::Catalog:
         return "Apple Music";
+    case common::TrackSource::None:
+        return "Nothing";
     }
     return "";
 }

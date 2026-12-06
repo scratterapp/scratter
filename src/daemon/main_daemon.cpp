@@ -227,6 +227,8 @@ const char* title_of(TrackSource source) {
         return "Widevine test film (Tears of Steel)";
     case TrackSource::Catalog:
         return "Apple Music song";
+    case TrackSource::None:
+        return "nothing";
     }
     return "";
 }
