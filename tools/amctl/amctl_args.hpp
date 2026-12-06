@@ -460,6 +460,7 @@ struct Coverage {
     case Opcode::RaiseWindowEvent:
     case Opcode::QueueChangedEvent:
     case Opcode::QueueListEvent:
+    case Opcode::SignInPageEvent:
         return {Kind::FromDaemon, {}};
     }
     return {Kind::FromDaemon, {}}; // not a listed opcode at all

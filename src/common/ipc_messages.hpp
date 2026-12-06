@@ -36,6 +36,9 @@
 //   AuthEscalationReq    AuthEscalationBody   client, about the Apple ID sign-in (#127)
 //   AuthStatusEvent      AuthStatusBody       daemon, right after HelloAck, then whenever
 //                                             where sign-in stands changes or is asked
+//   SignInPageEvent      SignInPageBody       daemon, only to the client that asked to sign
+//                                             in, when the sign-in is a page in the user's
+//                                             own browser
 //
 // "(none)" means payload_bytes is 0 and the frame is just the header. That is
 // still a 32-byte message, so the IPC channel's "no empty messages" rule
@@ -275,8 +278,8 @@ struct QueueStatusBody {
 // MusicKit plays Apple's 30-second previews; a full song needs the
 // Music-User-Token Apple hands out when someone signs in. The daemon keeps that
 // token in the credential vault and gives it only to the player page. It never
-// goes over IPC: these two messages carry what to do and where sign-in stands,
-// nothing else.
+// goes over IPC: these messages carry what to do, where sign-in stands and
+// (SignInPageEvent) where the sign-in page is, nothing else.
 
 // AuthEscalationReq. What the client wants done about sign-in. The daemon
 // answers with CommandAck or CommandNak like any request. After the CommandAck:
@@ -285,6 +288,12 @@ struct QueueStatusBody {
 //   SignIn    the CommandAck means it has started; every client gets an
 //   SignOut   AuthStatusEvent as it goes (SigningIn) and when it's done,
 //             whatever the outcome, so the asker always hears back
+//
+// Where the sign-in shows depends on the daemon. One that opens a window of
+// its own does so. One whose sign-in is a page in the user's own browser (on
+// Linux, so the Apple ID password isn't typed into an X11 window other apps
+// can read) sends the asker a SignInPageEvent once the page is ready, after
+// the SigningIn event, and the asker opens it (see SignInPageBody).
 //
 // What each action does in each state (the same list is in the
 // AuthEscalationReq row of the spec's message table):
@@ -307,7 +316,7 @@ struct QueueStatusBody {
 // a client asks.
 enum class AuthAction : std::uint8_t {
     Query = 0,   // say where sign-in stands (and read a refusing vault again)
-    SignIn = 1,  // open Apple's sign-in window; NotSupported without CEF
+    SignIn = 1,  // open Apple's sign-in; NotSupported without CEF
     SignOut = 2, // forget the saved Music-User-Token: previews only from then on
 };
 
@@ -323,7 +332,7 @@ struct AuthEscalationBody {
 enum class AuthState : std::uint8_t {
     Checking = 0,    // the daemon is still reading the vault (a locked keyring asks first)
     SignedOut = 1,   // no Music-User-Token saved: songs play as previews
-    SigningIn = 2,   // Apple's sign-in window is open
+    SigningIn = 2,   // Apple's sign-in is open, in a window or the user's browser
     SignedIn = 3,    // a Music-User-Token is saved: songs play in full
     Unavailable = 4, // no vault to read or save a token in, or (with VaultRefused) one that
                      // wouldn't be read; the daemon's log says why
@@ -342,7 +351,7 @@ enum class AuthProblem : std::uint8_t {
     None = 0,
     VaultRefused = 1,    // the vault couldn't be read or written: a locked keyring's prompt
                          // was dismissed, or the keyring failed. The state is as before.
-    SignInCancelled = 2, // the sign-in window was closed before it finished
+    SignInCancelled = 2, // the sign-in was closed, or not finished in time
     SignInFailed = 3,    // Apple refused the sign-in, or the page couldn't reach it
     TokenRefused = 4,    // Apple stopped taking the saved Music-User-Token; it's forgotten
 };
@@ -352,6 +361,64 @@ struct AuthStatusBody {
     AuthProblem problem;
     std::array<std::uint8_t, 6> reserved; // sent as zero, ignored when read: room to grow
 };
+
+// SignInPageEvent. Where the sign-in page is, when the daemon's sign-in is a
+// page in the user's own browser: an address on 127.0.0.1 that the daemon
+// serves itself, for as long as the sign-in lasts. Sent only to the client
+// whose SignIn started it, once, after the SigningIn AuthStatusEvent. A window
+// opens it in the user's browser; amctl prints it. A daemon that opens a
+// window of its own never sends it.
+//
+// The path holds a secret, so the address isn't logged, and nothing but the
+// page is behind it: the Music-User-Token goes from the page straight to the
+// daemon, never through a client.
+//
+// It comes from another process and a client hands it to the desktop to
+// open, so is_valid() takes only what is_sign_in_page_url() allows: plain
+// http on 127.0.0.1 with a port and a path of letters, digits and -._~/. The
+// address is zero-padded, with nothing after the first zero byte.
+inline constexpr std::size_t kSignInPageUrlBytes = 128;
+inline constexpr std::string_view kSignInPageUrlPrefix = "http://127.0.0.1:";
+
+struct SignInPageBody {
+    std::array<char, kSignInPageUrlBytes> url; // http://127.0.0.1:<port>/<path>
+};
+
+// True for an address SignInPageBody may carry: "http://127.0.0.1:", a port
+// from 1 to 65535 in digits with no leading zero, then "/" and a path of
+// ASCII letters, digits and -._~/ only. That leaves out anything that could
+// point elsewhere or mean something else to a browser: another scheme or
+// host, a user name (@), percent-escapes, a backslash, a query or a fragment.
+[[nodiscard]] constexpr bool is_sign_in_page_url(std::string_view url) noexcept {
+    if (!url.starts_with(kSignInPageUrlPrefix)) {
+        return false;
+    }
+    url.remove_prefix(kSignInPageUrlPrefix.size());
+    std::size_t digits = 0;
+    std::uint32_t port = 0;
+    while (digits < url.size() && digits <= 5 && url[digits] >= '0' && url[digits] <= '9') {
+        port = (port * 10) + static_cast<std::uint32_t>(url[digits] - '0');
+        ++digits;
+    }
+    if (digits == 0 || digits > 5 || url.front() == '0' || port > 65535) {
+        return false;
+    }
+    url.remove_prefix(digits);
+    if (!url.starts_with('/')) {
+        return false;
+    }
+    return std::ranges::all_of(url, [](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+               c == '-' || c == '.' || c == '_' || c == '~' || c == '/';
+    });
+}
+
+static_assert(is_sign_in_page_url("http://127.0.0.1:1/"));
+static_assert(is_sign_in_page_url("http://127.0.0.1:65535/a-b_c.d~e/"));
+static_assert(!is_sign_in_page_url("http://127.0.0.1:65536/"));
+static_assert(!is_sign_in_page_url("http://127.0.0.1:0/"));
+static_assert(!is_sign_in_page_url("http://127.0.0.1:41917/a?b"));
+static_assert(!is_sign_in_page_url("http://localhost:41917/"));
 
 // What every body has to be for raw-byte sending to be safe: copyable as
 // plain bytes, and every byte belonging to a field (no padding, whose bytes
@@ -374,6 +441,7 @@ static_assert(offsetof(LoadTrackBody, source) == 8);
 static_assert(WireBody<AuthEscalationBody> && sizeof(AuthEscalationBody) == 8);
 static_assert(WireBody<AuthStatusBody> && sizeof(AuthStatusBody) == 8);
 static_assert(offsetof(AuthStatusBody, problem) == 1);
+static_assert(WireBody<SignInPageBody> && sizeof(SignInPageBody) == kSignInPageUrlBytes);
 static_assert(WireBody<TrackChangedBody> && sizeof(TrackChangedBody) == 1304);
 static_assert(offsetof(TrackChangedBody, duration_micros) == 8);
 static_assert(offsetof(TrackChangedBody, source) == 16);
@@ -491,6 +559,15 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
         return true;
     }
     return false;
+}
+
+// The address up to the first zero byte must be one is_sign_in_page_url()
+// allows, and every byte after that zero must be zero too.
+[[nodiscard]] constexpr bool is_valid(const SignInPageBody& body) noexcept {
+    const std::string_view all(body.url.data(), body.url.size());
+    const std::size_t end = std::min(all.find('\0'), all.size());
+    return is_sign_in_page_url(all.substr(0, end)) &&
+           std::ranges::all_of(all.substr(end), [](char c) { return c == '\0'; });
 }
 
 static_assert(is_valid(AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}}));
@@ -725,6 +802,26 @@ template <std::size_t N>
 [[nodiscard]] constexpr std::string_view text_field(const std::array<char, N>& field) noexcept {
     const std::string_view all(field.data(), field.size());
     return all.substr(0, all.find('\0'));
+}
+
+// ---- Sign-in page -------------------------------------------------------------
+
+// A SignInPageBody for `url`, zero-padded. BadValue for an address
+// is_sign_in_page_url() refuses or one longer than the field: a cut address
+// would point somewhere else, so it isn't cut.
+[[nodiscard]] constexpr std::expected<SignInPageBody, BodyError>
+make_sign_in_page(std::string_view url) noexcept {
+    if (url.size() > kSignInPageUrlBytes || !is_sign_in_page_url(url)) {
+        return std::unexpected(BodyError::BadValue);
+    }
+    SignInPageBody body{};
+    std::ranges::copy(url, body.url.begin());
+    return body;
+}
+
+// The address in a received SignInPageBody.
+[[nodiscard]] constexpr std::string_view sign_in_page_url(const SignInPageBody& body) noexcept {
+    return text_field(body.url);
 }
 
 [[nodiscard]] constexpr std::string_view track_title(const TrackChangedBody& body) noexcept {

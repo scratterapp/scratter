@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -425,6 +426,104 @@ TEST_CASE("AuthStatusBody takes a problem and reserved bytes from a later daemon
     CHECK(static_cast<int>(later->problem) == 0xEE); // unknown to this build, still taken
 }
 
+namespace {
+
+// A sign-in page address put straight into a payload, without
+// make_sign_in_page()'s checks, the way a broken or hostile daemon could send it.
+std::array<std::byte, sizeof(SignInPageBody)> raw_page(std::string_view url) {
+    std::array<std::byte, sizeof(SignInPageBody)> payload{};
+    REQUIRE(url.size() <= payload.size());
+    std::ranges::transform(url, payload.begin(), [](char c) { return static_cast<std::byte>(c); });
+    return payload;
+}
+
+} // namespace
+
+TEST_CASE("SignInPageBody round-trips a loopback address", "[ipc][messages][sign-in]") {
+    const std::string_view url = "http://127.0.0.1:41917/Ab3_x-Yz.~9/";
+    const auto body = make_sign_in_page(url);
+    REQUIRE(body.has_value());
+    const auto received = round_trip(Opcode::SignInPageEvent, *body);
+    REQUIRE(received.has_value());
+    CHECK(sign_in_page_url(*received) == url);
+
+    // The address, then zero bytes to the end.
+    const auto bytes = std::bit_cast<std::array<std::byte, sizeof(SignInPageBody)>>(*body);
+    CHECK(bytes[0] == std::byte{'h'});
+    CHECK(std::ranges::all_of(std::span(bytes).subspan(url.size()),
+                              [](std::byte b) { return b == std::byte{0}; }));
+}
+
+TEST_CASE("SignInPageBody takes ports 1 to 65535 and an address that fills the field",
+          "[ipc][messages][sign-in]") {
+    for (const std::string_view url :
+         {"http://127.0.0.1:1/", "http://127.0.0.1:65535/", "http://127.0.0.1:1025/a/b/"}) {
+        INFO(url);
+        const auto body = make_sign_in_page(url);
+        REQUIRE(body.has_value());
+        CHECK(sign_in_page_url(*body) == url);
+    }
+
+    const std::string prefix = "http://127.0.0.1:65535/";
+    const std::string full = prefix + std::string(kSignInPageUrlBytes - prefix.size(), 'a');
+    const auto body = make_sign_in_page(full);
+    REQUIRE(body.has_value());
+    CHECK(sign_in_page_url(*body) == full); // no terminating zero, like the other text fields
+    CHECK(decode_body<SignInPageBody>(raw_page(full)).has_value());
+
+    // One byte more doesn't fit, and a cut address points somewhere else.
+    CHECK(make_sign_in_page(full + "a").error() == BodyError::BadValue);
+}
+
+// What a client opens comes from another process, so anything but a plain
+// http page on 127.0.0.1 is refused: no other scheme or host, nothing that
+// changes where the address points (@, %, \), no query or fragment.
+TEST_CASE("SignInPageBody refuses anything but http on 127.0.0.1", "[ipc][messages][sign-in]") {
+    for (const std::string_view url : {
+             "",
+             "http://127.0.0.1:41917",               // no path
+             "https://127.0.0.1:41917/",             // the page is plain http
+             "HTTP://127.0.0.1:41917/",              // spelled one way only
+             "file:///etc/passwd",                   // another scheme
+             "http://localhost:41917/",              // a name, which could resolve elsewhere
+             "http://127.0.0.2:41917/",              // another loopback address
+             "http://[::1]:41917/",                  // IPv6 loopback: the daemon listens on IPv4
+             "http://127.0.0.1/",                    // no port
+             "http://127.0.0.1:/",                   // an empty port
+             "http://127.0.0.1:0/",                  // port 0
+             "http://127.0.0.1:041917/",             // a leading zero
+             "http://127.0.0.1:65536/",              // past the last port
+             "http://127.0.0.1:999999/",             // six digits
+             "http://127.0.0.1:41917x/",             // junk after the port
+             "http://127.0.0.1:41917@evil.example/", // a user name, then another host
+             "http://127.0.0.1:41917/a?b",           // a query
+             "http://127.0.0.1:41917/a#b",           // a fragment
+             "http://127.0.0.1:41917/a%2F",          // percent-encoding
+             "http://127.0.0.1:41917/a\\b",          // a backslash, which browsers read as /
+             "http://127.0.0.1:41917/a b",           // a space
+             "http://127.0.0.1:41917/a\nb",          // a control character
+             "http://127.0.0.1:41917/\xC3\xA9",      // non-ASCII
+         }) {
+        INFO("address \"" << url << '"');
+        CHECK(make_sign_in_page(url).error() == BodyError::BadValue);
+        CHECK(decode_body<SignInPageBody>(raw_page(url)).error() == BodyError::BadValue);
+    }
+}
+
+TEST_CASE("SignInPageBody refuses bytes after the address", "[ipc][messages][sign-in]") {
+    const std::string_view url = "http://127.0.0.1:41917/secret/";
+    auto payload = raw_page(url);
+    REQUIRE(decode_body<SignInPageBody>(payload).has_value());
+
+    // Text hidden after the zero would never be opened, but a body that has
+    // it wasn't made by make_sign_in_page().
+    payload[url.size() + 1] = std::byte{'x'};
+    CHECK(decode_body<SignInPageBody>(payload).error() == BodyError::BadValue);
+    payload = raw_page(url);
+    payload.back() = std::byte{'x'};
+    CHECK(decode_body<SignInPageBody>(payload).error() == BodyError::BadValue);
+}
+
 TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages]") {
     const std::vector<std::byte> bytes(sizeof(TrackChangedBody) + 1); // the biggest body plus one
     const auto check_sizes = [&]<WireBody Body>(std::type_identity<Body>) {
@@ -446,6 +545,15 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     check_sizes(std::type_identity<QueueStatusBody>{});
     check_sizes(std::type_identity<AuthEscalationBody>{});
     check_sizes(std::type_identity<AuthStatusBody>{});
+
+    // All zero bytes is an empty address, which SignInPageBody refuses, so it
+    // gets a real one.
+    std::vector<std::byte> page(sizeof(SignInPageBody) + 1);
+    std::ranges::copy(raw_page("http://127.0.0.1:41917/"), page.begin());
+    CHECK(decode_body<SignInPageBody>(std::span(page).first(sizeof(SignInPageBody))).has_value());
+    CHECK(decode_body<SignInPageBody>(std::span(page).first(sizeof(SignInPageBody) - 1)).error() ==
+          BodyError::WrongSize);
+    CHECK(decode_body<SignInPageBody>(page).error() == BodyError::WrongSize);
 }
 
 TEST_CASE("Play, Pause, Stop, Next, Previous and QueueGet are header-only frames",
