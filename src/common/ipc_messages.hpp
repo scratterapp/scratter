@@ -458,13 +458,16 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
 }
 
 // TrackChangedEvent may carry None when nothing is loaded yet: then it has no
-// catalog id, no length and no queue index.
+// catalog id, no length, no queue index and no text (each text field starts
+// with its zero padding, so it reads as empty).
 [[nodiscard]] constexpr bool is_valid(const TrackChangedBody& body) noexcept {
     if (!is_valid_catalog_id(body.source, body.catalog_id)) {
         return false;
     }
     if (body.source == TrackSource::None) {
-        return body.duration_micros == 0 && body.queue_index == kNoQueueIndex;
+        return body.duration_micros == 0 && body.queue_index == kNoQueueIndex &&
+               body.title.front() == '\0' && body.artist.front() == '\0' &&
+               body.album.front() == '\0' && body.artwork_url.front() == '\0';
     }
     return true;
 }
