@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -87,6 +88,9 @@ inline std::string command_failure_text(const CommandResult& result) {
     case Command::LoadTrack:
         verb = "switch sources";
         break;
+    case Command::ReplaceQueue:
+        verb = "play the queue";
+        break;
     case Command::Seek:
         verb = "seek";
         break;
@@ -112,6 +116,8 @@ inline std::string command_failure_text(const CommandResult& result) {
         // alike, and the one seek it refuses is in something with no length.
         why = result.command == Command::LoadTrack
                   ? "this daemon was built without CEF, so it can only play the tone"
+              : result.command == Command::ReplaceQueue
+                  ? "this daemon was built without CEF, so it can't play Apple Music songs"
               : result.command == Command::Seek ? "the tone has no length to seek in"
               : result.command == Command::SignIn
                   ? "this daemon was built without CEF, so it can't open Apple's sign-in"
@@ -127,8 +133,9 @@ inline std::string command_failure_text(const CommandResult& result) {
                     "is playing, or CEF didn't start"
               : result.command == Command::SignOut || result.command == Command::CheckSignIn
                   ? "the daemon is still reading the keyring, or there's no keyring"
-              : result.command == Command::LoadTrack ? "the daemon couldn't start its browser (CEF)"
-                                                     : "the daemon tried and it went wrong";
+              : result.command == Command::LoadTrack || result.command == Command::ReplaceQueue
+                  ? "the daemon couldn't start its browser (CEF)"
+                  : "the daemon tried and it went wrong";
         break;
     case CommandOutcome::NotConnected:
         why = "the daemon isn't running";
@@ -264,8 +271,36 @@ inline const char* source_label(common::TrackSource source) {
     if (!has_loaded_track(state)) {
         return playback_word(state.playback);
     }
-    return std::string{source_label(state.track_source)} + "  \xC2\xB7  " +
-           playback_word(state.playback);
+    const std::string_view label = !state.track_artist.empty()
+                                       ? std::string_view{state.track_artist}
+                                       : std::string_view{source_label(state.track_source)};
+    return std::string{label} + "  \xC2\xB7  " + playback_word(state.playback);
+}
+
+// User-facing status line after clicking a song or playlist to play.
+// Empty once the player accepted the command (the player bar and button reflect
+// playback); non-empty while starting or if the command failed.
+[[nodiscard]] inline std::string_view song_answer_line(std::optional<CommandOutcome> outcome) {
+    if (!outcome) {
+        return "Starting\xE2\x80\xA6"; // …
+    }
+    switch (*outcome) {
+    case CommandOutcome::Ok:
+        return {};
+    case CommandOutcome::NotSupported:
+        return "This build doesn't include Apple Music playback";
+    case CommandOutcome::Failed:
+        return "Couldn't start playback";
+    case CommandOutcome::BadRequest:
+        return "Couldn't read that playback request";
+    case CommandOutcome::NotConnected:
+        return "Not connected to the player";
+    case CommandOutcome::ConnectionLost:
+        return "Lost connection to the player";
+    case CommandOutcome::TimedOut:
+        return "The player didn't respond in time";
+    }
+    return {};
 }
 
 // The fold-away line for hand testing: "48000 Hz · buffer 52% · drift +3.1 ppm",

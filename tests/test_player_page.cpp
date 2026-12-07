@@ -77,9 +77,9 @@ TEST_CASE("a preview loaded while paused still gets an am:track", "[player_page]
 }
 
 TEST_CASE("a song loads after the sign-in or sign-out before it", "[player_page]") {
-    // MusicKit's unauthorize() takes a while, and the daemon loads the
-    // current song again right after amSetUserToken (#163): a sign-out has
-    // to finish first, or the song loads in full again.
+    // MusicKit's unauthorize() takes a while, and the next song load after a
+    // sign-out (#163, #263) has to wait for it to finish, or the song loads in
+    // full again.
     CHECK(page_has("await tokenApplied;\n  if (mine !== loads) return;\n  let queue = null;"));
     // Sign-in changes go one after another: a sign-in that came while a
     // sign-out was still finishing would otherwise be undone by it.

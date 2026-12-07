@@ -15,6 +15,46 @@ namespace {
 
 using common::PlaybackState;
 
+constexpr const char* kConfirmSignOut = "##confirm sign out";
+
+// The question the Signed in chip asks first (#261): signing out removes the
+// saved sign-in and empties the library, too much for one stray click.
+// Cancel or Escape closes it with nothing sent, and so does the Apple ID no
+// longer being signed in (signed out with amctl, say) while it's up. So does
+// a new connection: ImGui keeps an open popup it isn't drawing, so one left
+// up when the daemon went away would otherwise come back with it.
+void confirm_sign_out(const DaemonState& state, DaemonLink& link, bool new_connection) {
+    using namespace palette;
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
+    constexpr ImGuiWindowFlags kQuestionFlags =
+        flags(ImGuiWindowFlags_NoTitleBar, ImGuiWindowFlags_AlwaysAutoResize,
+              ImGuiWindowFlags_NoMove, ImGuiWindowFlags_NoSavedSettings);
+    // A step darker than the popup's usual kRaised, so the Cancel chip
+    // (kRaised) shows on it.
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kSurface);
+    const bool open = ImGui::BeginPopupModal(kConfirmSignOut, nullptr, kQuestionFlags);
+    ImGui::PopStyleColor();
+    if (!open) {
+        return;
+    }
+    const bool still_applies =
+        state.has_auth && state.auth == common::AuthState::SignedIn && !new_connection;
+    ImGui::TextUnformatted("Sign out of Apple Music?");
+    ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
+    ImGui::TextUnformatted("Songs play as 30-second previews until you sign in again.");
+    ImGui::PopStyleColor();
+    ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.4f});
+    if (chip("Cancel", false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || !still_applies) {
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine(0.0f, ImGui::GetFontSize() * 0.7f);
+    if (chip("Sign out", true) && still_applies) {
+        link.sign_out();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
 } // namespace
 
 void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
@@ -29,7 +69,8 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
 
     // A new connection: answers from before it (say "couldn't pause: the
     // daemon isn't running" from while it was down) no longer apply.
-    if (state.connection_count != seen_connection_) {
+    const bool new_connection = state.connection_count != seen_connection_;
+    if (new_connection) {
         seen_connection_ = state.connection_count;
         results_after_ = state.last_result ? state.last_result->id : 0;
     }
@@ -108,9 +149,10 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::SetItemTooltip("Browse the playlists");
 
     // The Apple ID, left of it (#127): "Sign in" while nobody is, lit
-    // "Signed in" once someone is (a click signs out), and a word for the
-    // states in between. Signing in needs the daemon to open Apple's page,
-    // which it can't yet, so for now that click ends in the failure line.
+    // "Signed in" once someone is (a click asks, then signs out), and a word
+    // for the states in between. Signing in needs the daemon to open Apple's
+    // page, which it can't yet, so for now that click ends in the failure
+    // line.
     if (state.has_auth) {
         const bool signed_in = state.auth == common::AuthState::SignedIn;
         const bool signed_out = state.auth == common::AuthState::SignedOut;
@@ -123,7 +165,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
             if (signed_out) {
                 link.sign_in();
             } else if (signed_in) {
-                link.sign_out();
+                ImGui::OpenPopup(kConfirmSignOut);
             } else if (refused) {
                 link.check_sign_in();
             }
@@ -135,6 +177,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
                                              : "");
         ImGui::SetItemTooltip("%s", tip.c_str());
     }
+    confirm_sign_out(state, link, new_connection);
 
     ImGui::SetCursorPos({margin, size.y * 0.16f});
     draw_app_label(fonts);

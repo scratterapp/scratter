@@ -1,10 +1,10 @@
 // Tests for WebView (src/pal/interfaces/web_view.hpp).
 //
-// No platform has a web view yet: Linux keeps CEF, and the Windows WebView2
-// version is still to come (#200). So create() fails with
-// function_not_supported on every build, without calling any of the callbacks
-// it was given. The Windows PR for #200 replaces that case with ones for the
-// real thing.
+// Linux has no web view (it keeps CEF), so there create() fails with
+// function_not_supported without calling any of the callbacks it was given.
+// Windows has WebView2 (#200): the cases that drive it are in
+// test_webview2_view.cpp, which builds on Windows only. The cases here hold
+// on every platform.
 
 #include "web_view.hpp"
 
@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <span>
 #include <string>
@@ -95,6 +96,17 @@ static_assert(std::is_constructible_v<OnAudio, void (*)(std::span<const float* c
 static_assert(
     !std::is_constructible_v<OnAudio, void (*)(std::span<const float* const>, std::size_t)>);
 
+namespace {
+
+// Whether this build has a web view at all. create() checks that before
+// anything else, so empty options are enough to ask, and start no browser.
+bool has_web_view() {
+    auto view = WebView::create({});
+    return view || view.error() != std::errc::function_not_supported;
+}
+
+} // namespace
+
 TEST_CASE("WebView options start with the sink's usual rate and no callbacks") {
     const WebView::Options options;
     CHECK(options.page_origin.empty());
@@ -112,7 +124,11 @@ TEST_CASE("WebView options start with the sink's usual rate and no callbacks") {
     CHECK(!options.on_popup);
 }
 
-TEST_CASE("WebView create() isn't supported on this build yet") {
+TEST_CASE("WebView create() isn't supported where there's no web view") {
+    if (has_web_view()) {
+        std::printf("AM_TEST_SKIPPED: this platform has a web view\n");
+        return;
+    }
     // Atomic, since page() and allows() may run on several threads at once.
     std::atomic<int> calls = 0;
     WebView::Options options;
@@ -142,12 +158,4 @@ TEST_CASE("WebView create() isn't supported on this build yet") {
     REQUIRE(!view);
     CHECK(view.error() == std::errc::function_not_supported);
     CHECK(calls.load() == 0);
-}
-
-// create() checks platform support before the options, so even options that
-// would be invalid_argument give function_not_supported here.
-TEST_CASE("WebView create() isn't supported even with no options") {
-    auto view = WebView::create({});
-    REQUIRE(!view);
-    CHECK(view.error() == std::errc::function_not_supported);
 }

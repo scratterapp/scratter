@@ -89,8 +89,11 @@ endif()
 # test_pipewire_sink: watching handles with the IOCP reactor, plus the Windows
 # specifics of its wakeup and timer, the named pipe channel and the WASAPI sink,
 # and test_console_shutdown (Ctrl-C with a second console handler, as CEF adds).
+# test_webview2_view drives the real WebView2; Linux's web view stub defines
+# only create(), so these cases can't link there.
 if(WIN32)
-    list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown)
+    list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
+         test_webview2_view)
 endif()
 
 
@@ -428,6 +431,15 @@ endif()
 am_enable_warnings(test_library_view)
 catch_discover_tests(test_library_view)
 
+# The now-playing view, drawn the same way.
+add_executable(test_now_playing_view test_now_playing_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
+target_link_libraries(test_now_playing_view PRIVATE am_client_core am_imgui Catch2::Catch2WithMain)
+am_enable_warnings(test_now_playing_view)
+catch_discover_tests(test_now_playing_view)
+
 # Opens the app window with SDL's offscreen video driver and software renderer
 # (no screen or GPU needed, so it runs in CI), draws a few frames and quits. Under
 # linux-asan that also checks start-up and shutdown leak nothing. Without
@@ -450,6 +462,9 @@ if(Python3_FOUND)
     # The parsing in the CI coverage check (tools/coverage/check_coverage.py).
     add_test(NAME check_coverage_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/coverage/test_check_coverage.py")
+    # The report the nightly mutation job prints (tools/mutation/mutation_report.py).
+    add_test(NAME mutation_report_tests
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/mutation/test_mutation_report.py")
 endif()
 
 # Runs the player page's script under Node with a fake MusicKit and checks the
