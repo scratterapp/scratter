@@ -560,3 +560,79 @@ TEST_CASE("the keyring's sign-in round-trips under a throwaway service", "[user-
     CHECK(am::daemon::read_saved_user_token(service).token == "saved-by-sign-in");
     REQUIRE(am::daemon::remove_saved_user_token(service).has_value());
 }
+
+TEST_CASE("PageAuthSync distinguishes cold boot from sign-out and refused tokens (#263)",
+          "[user-token]") {
+    using Action = am::daemon::PageAuthStep::PlaybackAction;
+    am::daemon::PageAuthSync sync;
+
+    SECTION("cold boot Checking -> SignedOut or Unavailable sends empty token without stopping") {
+        auto step = sync.plan(AuthState::Checking);
+        CHECK_FALSE(step.send_token);
+        CHECK(step.playback == Action::None);
+
+        step = sync.plan(AuthState::SignedOut);
+        CHECK(step.send_token);
+        CHECK_FALSE(step.signed_in);
+        CHECK(step.playback == Action::None);
+
+        // Already synced as SignedOut: no-op on SignedOut or Unavailable.
+        CHECK_FALSE(sync.plan(AuthState::SignedOut).send_token);
+        CHECK_FALSE(sync.plan(AuthState::Unavailable).send_token);
+
+        sync.reset();
+        step = sync.plan(AuthState::Unavailable);
+        CHECK(step.send_token);
+        CHECK_FALSE(step.signed_in);
+        CHECK(step.playback == Action::None);
+    }
+
+    SECTION("cold boot Checking -> SignedIn sends token and reloads preview in full") {
+        CHECK_FALSE(sync.plan(AuthState::Checking).send_token);
+        const auto step = sync.plan(AuthState::SignedIn);
+        CHECK(step.send_token);
+        CHECK(step.signed_in);
+        CHECK(step.playback == Action::SignedIn);
+        // Repeated SignedIn (e.g. refused sign-out with VaultRefused) is a no-op.
+        CHECK_FALSE(sync.plan(AuthState::SignedIn).send_token);
+    }
+
+    SECTION("SignedIn -> SignedOut or Unavailable sends empty token and stops catalog playback") {
+        REQUIRE(sync.plan(AuthState::SignedIn).send_token);
+        auto step = sync.plan(AuthState::SignedOut);
+        CHECK(step.send_token);
+        CHECK_FALSE(step.signed_in);
+        CHECK(step.playback == Action::SignedOut);
+
+        REQUIRE(sync.plan(AuthState::SignedIn).send_token);
+        step = sync.plan(AuthState::Unavailable);
+        CHECK(step.send_token);
+        CHECK_FALSE(step.signed_in);
+        CHECK(step.playback == Action::SignedOut);
+    }
+
+    SECTION("cancelled sign-in without a MusicKit token leaves playback alone") {
+        REQUIRE(sync.plan(AuthState::SignedOut).send_token);
+        CHECK_FALSE(sync.plan(AuthState::SigningIn).send_token);
+        CHECK_FALSE(sync.plan(AuthState::SignedOut).send_token);
+    }
+
+    SECTION("MusicKit token that wasn't kept (VaultRefused / Refused) signs page out and stops") {
+        REQUIRE(sync.plan(AuthState::SignedOut).send_token);
+        sync.page_signed_in_itself();
+        CHECK_FALSE(sync.plan(AuthState::SigningIn).send_token);
+        const auto step = sync.plan(AuthState::SignedOut);
+        CHECK(step.send_token);
+        CHECK_FALSE(step.signed_in);
+        CHECK(step.playback == Action::SignedOut);
+    }
+
+    SECTION("MusicKit sign-in that saved cleanly triggers SignedIn reload") {
+        REQUIRE(sync.plan(AuthState::SignedOut).send_token);
+        sync.page_signed_in_itself();
+        const auto step = sync.plan(AuthState::SignedIn);
+        CHECK(step.send_token);
+        CHECK(step.signed_in);
+        CHECK(step.playback == Action::SignedIn);
+    }
+}

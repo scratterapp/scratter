@@ -50,7 +50,7 @@ microseconds Playback::length_of(TrackSource of) const noexcept {
         return microseconds{0};
     }
     if (of == TrackSource::Catalog) {
-        return song_.catalog_id == song_id_ ? song_length(song_) : microseconds{0};
+        return song_known() ? song_length(song_) : microseconds{0};
     }
     return is_film(of) ? kTestFilmLength : tone_length_;
 }
@@ -106,6 +106,7 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
         resume = PlaybackState::Playing;
     }
     song_stopped_itself_ = false;
+    song_needs_reload_ = false;
     started_quiet_ = false;
     // What the page said about the old source is old news now: an am:ended
     // or am:error still waiting must not stop the new one.
@@ -201,7 +202,7 @@ CommandStatus Playback::previous() {
         : seeking_            ? seeking_->to
                               : microseconds{static_cast<std::int64_t>(audio_.position_micros())};
     const std::size_t to = queue_.previous_index(position);
-    if (to == queue_.index() && !switching_ && !song_stopped_itself_ && !stopped &&
+    if (to == queue_.index() && !switching_ && !song_needs_reload_ && !stopped &&
         length() > microseconds{0}) {
         return seek(microseconds{0});
     }
@@ -267,12 +268,13 @@ CommandStatus Playback::seek(microseconds to) {
 void Playback::after_state_change() {
     const bool playing = state() == PlaybackState::Playing;
     const bool replay =
-        song_stopped_itself_ && source_ == TrackSource::Catalog && !switching_ && playing;
+        song_needs_reload_ && source_ == TrackSource::Catalog && !switching_ && playing;
     if (state() != PlaybackState::Stopped) {
         started_quiet_ = false; // played or paused: a Stop from here on was asked for
     }
     if (playing) {
         song_stopped_itself_ = false;
+        song_needs_reload_ = false;
     }
     if (replay) {
         audio_.set_position_frames(0); // before the seek's Paused is let go
@@ -301,6 +303,7 @@ bool Playback::set_state(PlaybackState wanted) noexcept {
     }
     if (switching_) {
         switching_->resume = wanted;
+        switching_->stopped_on_sign_out = false;
     } else if (seeking_) {
         seeking_->resume = wanted;
     } else {
@@ -335,10 +338,16 @@ void Playback::finish_switch() {
     if (done.to == TrackSource::Catalog) {
         song_id_ = done.catalog_id;
         song_ = {}; // until the page says what it is
+        song_track_load_ = 0;
         // Off the film page now, before the play state is sent below:
         // otherwise the film would play on while the keyring is read.
         call(hooks_.show_page, done.to);
-        request_song(false);
+        if (done.stopped_on_sign_out) {
+            song_stopped_itself_ = true;
+            song_needs_reload_ = true;
+        } else {
+            request_song(false);
+        }
         audio_.let_page_write(true);
     } else if (is_film(done.to)) {
         call(hooks_.show_page, done.to);
@@ -368,6 +377,7 @@ void Playback::finish_seek() {
 
 void Playback::request_song(bool again) {
     ++song_load_;
+    set_audio_length();
     call(hooks_.request_song, song_id_, song_load_, again);
 }
 
@@ -383,6 +393,7 @@ void Playback::stop_song() {
     seeking_.reset();
     audio_.set_state(PlaybackState::Stopped);
     song_stopped_itself_ = true;
+    song_needs_reload_ = true;
     call(hooks_.stopped_itself);
 }
 
@@ -392,23 +403,63 @@ void Playback::next_or_stop() {
     }
 }
 
-CommandStatus Playback::sign_in_changed(bool signed_in) {
+CommandStatus Playback::on_signed_in() {
     // During a switch, the song it's on its way to is asked for at its end,
-    // after the page has the new sign-in.
-    if (source_ != TrackSource::Catalog || switching_ || song_stopped_itself_) {
+    // after the page has the new sign-in (#163). A song that needs a reload on
+    // Play anyway is left alone.
+    if (source_ != TrackSource::Catalog || switching_ || song_needs_reload_) {
         return CommandStatus::Ok;
     }
-    const bool known = song_.catalog_id == song_id_;
-    if (known && song_.preview != signed_in) {
-        return CommandStatus::Ok; // it plays as it should
+    if (song_known() && !song_.preview) {
+        return CommandStatus::Ok; // already playing in full
     }
     return play_item(queue_.index());
 }
 
+bool Playback::on_signed_out() {
+    // A switch heading to a song finishes Stopped without asking the page for
+    // it; a switch to a test source carries on (#263).
+    if (switching_) {
+        if (switching_->to == TrackSource::Catalog &&
+            switching_->resume != PlaybackState::Stopped) {
+            switching_->resume = PlaybackState::Stopped;
+            switching_->stopped_on_sign_out = true;
+            return true;
+        }
+        return false;
+    }
+    if (source_ != TrackSource::Catalog) {
+        return false;
+    }
+    if (song_known() && song_.preview) {
+        return false; // already a preview
+    }
+    if (state() != PlaybackState::Stopped) {
+        stop_song();
+        return true;
+    }
+    // Stopped by hand (or a seek ending in Stopped): MusicKit still holds the
+    // full song, so Play must ask the page for it again once signed out rather
+    // than resuming it. Keep song_stopped_itself_ false so a manual Stop still
+    // carries over to the next switch.
+    song_needs_reload_ = true;
+    if (seeking_) {
+        // Drop a seek ending in Stopped so finish_seek() doesn't jump to the
+        // full-song target and emit seeked after sign-out.
+        seeking_.reset();
+        audio_.set_state(PlaybackState::Stopped);
+        call(hooks_.stopped_itself);
+        return true;
+    }
+    return false;
+}
+
 PageVerdict Playback::judge(const PageEvent& event) const noexcept {
     // During a switch the page still speaks for the source on its way out;
-    // start_switch() dropped what was waiting when it started.
-    if (switching_) {
+    // start_switch() dropped what was waiting when it started. Once a song's
+    // load is invalidated (ended, errored, or stopped on sign-out), late events
+    // from that load must not advance the queue or overwrite metadata.
+    if (switching_ || song_needs_reload_) {
         return PageVerdict::Ignore;
     }
     const bool song_plays = source_ == TrackSource::Catalog;
@@ -450,6 +501,7 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
 
 void Playback::take_song(PageTrack song) {
     song_ = std::move(song);
+    song_track_load_ = song_load_;
     set_audio_length();
 }
 

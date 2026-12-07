@@ -179,16 +179,23 @@ class Playback {
     // state, or after the last one the daemon stops and keeps the queue.
     void next_or_stop();
 
-    // The player page has just been handed a new Apple ID sign-in, or a
-    // sign-out (#163). MusicKit keeps playing a song as it was loaded, a
-    // preview or in full, so a song loaded as the other kind, or whose
-    // am:track hasn't said which yet, loads again: a switch to the same item,
-    // in the same play state, from 0. A preview is a clip from somewhere in
-    // the song, so its position means nothing in the whole song, nor the
-    // whole song's in the preview. A song that stopped by itself is left
-    // alone: Play asks for it again anyway (after_state_change()). Ok, or
-    // why the page couldn't get ready, as for Next; then nothing changes.
-    [[nodiscard]] CommandStatus sign_in_changed(bool signed_in);
+    // The player page has just been handed a new Apple ID sign-in (#163).
+    // MusicKit keeps playing a song as it was loaded, so a preview (or a song
+    // whose am:track hasn't arrived yet) loads again in full, in the same play
+    // state, from 0. A preview is a clip from somewhere in the song, so its
+    // position means nothing in the whole song. A song that needs a reload on
+    // Play anyway is left alone. Ok, or why the page couldn't get ready, as for
+    // Next; then nothing changes.
+    [[nodiscard]] CommandStatus on_signed_in();
+
+    // The player page has just been signed out (#263). Stops active playback of
+    // a full (or not-yet-known) catalog song instead of letting it play on, and
+    // marks a stopped-by-hand catalog song so a later Play asks the page for it
+    // again as a preview. A switch heading to a catalog song finishes Stopped
+    // without requesting the song. An already-loaded preview and non-catalog
+    // sources (Tone, ClearFilm, WidevineFilm) are left alone. True if active
+    // playback, a pending seek, or an active catalog switch was stopped.
+    bool on_signed_out();
 
     // What the page's event means for what plays. The daemon reads it and
     // acts (main_daemon.cpp, on_page_event).
@@ -202,12 +209,16 @@ class Playback {
         std::uint64_t catalog_id; // for a song
         std::size_t queue_index;  // which item of the queue it is
         PlaybackState resume;
+        bool stopped_on_sign_out = false; // on_signed_out() stopped this catalog switch
     };
     struct Seek {
         std::chrono::microseconds to;
         PlaybackState resume;
     };
 
+    [[nodiscard]] bool song_known() const noexcept {
+        return song_.catalog_id == song_id_ && song_track_load_ == song_load_;
+    }
     [[nodiscard]] std::chrono::microseconds length_of(TrackSource of) const noexcept;
     void set_audio_length() noexcept;
     [[nodiscard]] CommandStatus ready_for(TrackSource to) const;
@@ -236,12 +247,18 @@ class Playback {
     // another id, or empty (song_info.hpp).
     std::uint64_t song_id_ = 0;
     std::uint64_t song_load_ = 0;
+    std::uint64_t song_track_load_ = 0; // song_load_ that populated `song_`
     PageTrack song_;
-    // Set when a song stopped by itself (it ended, or couldn't play) rather
-    // than because someone asked. Loading the next song then plays it instead
-    // of carrying over that Stopped. Playing clears it
-    // (after_state_change()), as does loading something else.
+    // Set when a song stopped without the user asking (it ended, couldn't play,
+    // or was stopped on sign-out). Loading the next song then plays it instead
+    // of carrying over that Stopped. Playing clears it (after_state_change()),
+    // as does loading something else.
     bool song_stopped_itself_ = false;
+    // Set whenever the page's current catalog load is gone or invalidated (the
+    // song stopped by itself, or sign-out invalidated a stopped-by-hand full
+    // song / mid-switch load): Play asks the page for it again from 0, and
+    // judge() ignores late events from that load.
+    bool song_needs_reload_ = false;
     // Set when the daemon started stopped (#166) and nothing has played
     // since: nobody asked for that Stop either, so the first load plays.
     bool started_quiet_ = false;
