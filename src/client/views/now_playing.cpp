@@ -408,6 +408,7 @@ void NowPlayingView::draw_sign_out_modal(const Fonts& fonts, bool still_signed_i
     }
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImDrawList& host_draw = *ImGui::GetWindowDrawList();
     const float em = ImGui::GetFontSize();
     const float wrap_width =
         std::min(em * 22.0f, std::max(em * 10.0f, viewport->WorkSize.x - em * 4.0f));
@@ -416,11 +417,13 @@ void NowPlayingView::draw_sign_out_modal(const Fonts& fonts, bool still_signed_i
     ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
     ImGui::SetNextWindowSizeConstraints({modal_width, 0.0f},
                                         {modal_width, std::numeric_limits<float>::max()});
-    // Modal popups read WindowBorderSize rather than PopupBorderSize.
+    // Modal popups read WindowBorderSize rather than PopupBorderSize. Disable
+    // ImGui's own dimmed backdrop (its multi-frame DimBgRatio fade stalls under
+    // FramePacer's on-demand redraws) and draw the scrim immediately below.
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, kBackground);
     ImGui::PushStyleColor(ImGuiCol_Border, kRaised);
-    ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, {0.0f, 0.0f, 0.0f, 0.65f});
+    ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, {0.0f, 0.0f, 0.0f, 0.0f});
     const bool open = ImGui::BeginPopupModal(kSignOutModalId, nullptr, kSignOutModalFlags);
     ImGui::PopStyleColor(3);
     ImGui::PopStyleVar();
@@ -469,6 +472,15 @@ void NowPlayingView::draw_sign_out_modal(const Fonts& fonts, bool still_signed_i
     }
     sign_out_confirm_open_ = !close;
     ImGui::EndPopup();
+
+    if (sign_out_confirm_open_) {
+        const ImVec2 top_left = viewport->WorkPos;
+        const ImVec2 bottom_right{top_left.x + viewport->WorkSize.x,
+                                  top_left.y + viewport->WorkSize.y};
+        host_draw.PushClipRectFullScreen();
+        host_draw.AddRectFilled(top_left, bottom_right, to_u32({0.0f, 0.0f, 0.0f, 0.65f}));
+        host_draw.PopClipRect();
+    }
 }
 
 } // namespace am::client
