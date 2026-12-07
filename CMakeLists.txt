@@ -109,6 +109,11 @@ if(AM_WITH_CEF)
 
     am_cef_copy_runtime(${AM_DAEMON_TARGET})
     set_target_properties(${AM_CEF_HELPER_TARGET} PROPERTIES BUILD_RPATH "$ORIGIN")
+elseif(WIN32)
+    # Windows without CEF: the WebView2 host (#200), on the PAL web view.
+    # Until the Windows PR for #200 fills it in, it stands in like
+    # cef_host_off.cpp.
+    target_sources(${AM_DAEMON_TARGET} PRIVATE src/daemon/browser_host/web_view_host.cpp)
 else()
     # Stands in for the CEF host and says how to turn CEF on.
     target_sources(${AM_DAEMON_TARGET} PRIVATE src/daemon/cef_host/cef_host_off.cpp)

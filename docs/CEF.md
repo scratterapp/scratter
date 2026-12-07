@@ -22,6 +22,7 @@ Files:
 | `src/daemon/browser_host.hpp` | The `BrowserHost` class `main_daemon.cpp` uses, the hidden browser: CEF (on Windows only with `AM_WITH_CEF`, for debugging; WebView2 through `src/pal/interfaces/web_view.hpp` is being written there, #200, spec 3.1.1). No CEF types in it. |
 | `src/daemon/cef_host/cef_host.cpp` | The CEF host: settings, the page, the audio handler. Built only with CEF on. |
 | `src/daemon/cef_host/cef_host_off.cpp` | Stands in when CEF is off; `start()` says how to turn it on. |
+| `src/daemon/browser_host/web_view_host.cpp` | Windows' host when CEF is off: WebView2 (#200). Until it's written it stands in like `cef_host_off.cpp`. |
 | `src/daemon/cef_host/cef_helper_main.cpp` | The helper program CEF runs for its subprocesses. |
 | `src/daemon/cef_host/test_film_page.hpp` | The built-in page, as a string. |
 | `src/pal/interfaces/browser_files.hpp` | Where the profile folder and the installed Widevine are, per OS. |
