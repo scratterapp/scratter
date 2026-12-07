@@ -37,8 +37,8 @@
 //   AuthStatusEvent      AuthStatusBody       daemon, right after HelloAck, then whenever
 //                                             where sign-in stands changes or is asked
 //   SignInPageEvent      SignInPageBody       daemon, only to the client that asked to sign
-//                                             in, when the sign-in is a page in the user's
-//                                             own browser
+//                                             in, once the sign-in page in the user's own
+//                                             browser is ready
 //
 // "(none)" means payload_bytes is 0 and the frame is just the header. That is
 // still a 32-byte message, so the IPC channel's "no empty messages" rule
@@ -291,9 +291,8 @@ struct QueueStatusBody {
 //
 // Where the sign-in shows depends on the daemon. One that opens a window of
 // its own does so. One whose sign-in is a page in the user's own browser
-// (Linux: see SignInPageBody) sends the asker a SignInPageEvent with its
-// address before the SigningIn event, and the asker opens it. So a SigningIn
-// with no SignInPageEvent before it means the daemon opened a window.
+// (see SignInPageBody) sends the asker a SignInPageEvent with its address
+// once the page is ready, after the SigningIn event, and the asker opens it.
 //
 // What each action does in each state (the same list is in the
 // AuthEscalationReq row of the spec's message table):
@@ -303,10 +302,11 @@ struct QueueStatusBody {
 //             but it wouldn't hand the token over) reads the vault again,
 //             since it may be unlocked now. The asker gets Checking, then
 //             every client gets the result, as at startup.
-//   SignIn    SignedOut: starts. SigningIn: Ack; a daemon whose sign-in is a
-//             page in the user's browser then sends the asker a new
-//             SignInPageEvent; then the state, as for a Query. SignedIn (sign
-//             out first): Ack, then the state, as for a Query.
+//   SignIn    SignedOut: starts. SigningIn: Ack, then the state, as for a
+//             Query; a daemon whose sign-in is a page in the user's browser
+//             also sends the asker a new SignInPageEvent once the page is
+//             ready. SignedIn (sign out first): Ack, then the state, as for a
+//             Query.
 //             Checking (try again when it's done) or Unavailable: Nak Failed.
 //             A daemon that can't open the sign-in yet: Nak NotSupported.
 //   SignOut   SignedIn: starts. SignedOut: Ack, then the state, as for a
@@ -366,30 +366,35 @@ struct AuthStatusBody {
 
 // SignInPageEvent. Where the sign-in page is, when the daemon's sign-in is a
 // page in the user's own browser: an address on 127.0.0.1 that the daemon
-// serves itself while the sign-in lasts. On Linux that keeps the Apple ID
-// password out of an X11 window CEF would open, which other X11 apps can
-// read; it helps only as far as the browser itself runs on Wayland, as
-// current Firefox and Chromium do by default. A daemon that opens a window of
-// its own never sends it.
+// serves itself while the sign-in lasts. The CEF daemon signs in this way:
+// on Linux it keeps the Apple ID password out of an X11 window CEF would
+// open, which other X11 apps can read; that helps only as far as the browser
+// itself runs on Wayland, as current Firefox and Chromium do by default. A
+// daemon that opens a window of its own never sends it.
 //
-//   - Only to the client whose SignIn started it, before the SigningIn
-//     AuthStatusEvent. A window opens it in the user's browser; amctl prints
-//     it.
-//   - A SignIn while SigningIn sends that asker a new address, so a closed
-//     tab or a window that went away can open the page again. The new address
-//     replaces any not loaded yet; a page already loaded keeps working.
+//   - Only to the client whose SignIn started it, once the page is ready:
+//     after the SigningIn AuthStatusEvent, since the page may first wait for
+//     the developer token to be read from the vault. am-ui opens it in the
+//     user's browser; amctl prints it.
+//   - A SignIn while SigningIn gets that asker a new address too, so a
+//     closed tab or a window that went away can open the page again. The new
+//     address replaces any not loaded yet; a page already loaded keeps
+//     working.
 //   - The asker disconnecting doesn't end the sign-in. It ends when the page
-//     hands over a token or Apple refuses (SignInFailed), on a SignOut, or
-//     after a time the daemon picks (SignInCancelled).
+//     hands over a token, on a SignOut, when an address is loaded twice
+//     (SignInFailed), or after a time the daemon picks (SignInCancelled).
+//     The page itself lets the user try again if Apple's sign-in is closed
+//     or fails.
 //   - If the page can't be served there is no address: the attempt ends
 //     SignedOut with SignInFailed.
 //
-// The path holds a secret. Another local user can read a browser's command
-// line, and with it the address, so each address works once: the first load
-// uses it up, and a second one ends the attempt with SignInFailed. The
-// address is never logged, and the Music-User-Token goes from the page
-// straight to the daemon, never through a client. The rest of what the
-// server checks is in spec 3.3.3.
+// The path holds a secret, and another local user can read a browser's
+// command line, and with it the address. So the daemon answers only
+// connections from programs running as its own user, and each address works
+// once: the first load uses it up, and a second one ends the attempt with
+// SignInFailed. The address is never logged, and the Music-User-Token goes
+// from the page straight to the daemon, never through a client. The rest of
+// what the server checks is in spec 3.3.3.
 //
 // It comes from another process and a client hands it to the desktop to
 // open, so is_valid() takes only what is_sign_in_page_url() allows: plain
