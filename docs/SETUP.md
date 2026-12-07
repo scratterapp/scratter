@@ -154,6 +154,11 @@ cmake --build --preset windows-msvc-debug
 ctest --preset windows-msvc-debug
 ```
 
+Swap `windows-msvc-debug` for `windows-msvc-asan` to run the same tests under
+MSVC's AddressSanitizer (#276). MSVC has no UBSan or ThreadSanitizer, and no leak
+checking on Windows. Its runtime, `clang_rt.asan_dynamic-x86_64.dll`, is next to
+`cl.exe`, so run the programs from the Developer PowerShell too.
+
 To start it from the Start Menu like a normal app, build Release (a GUI
 program, so no console window opens with it) and install it:
 

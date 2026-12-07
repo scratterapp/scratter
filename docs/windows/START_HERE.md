@@ -136,10 +136,9 @@ at once.
   header already carries the version): Linux uses `scratterd.sock`, Windows
   `\\.\pipe\scratterd.<SID>`, so each user on the machine gets their own pipe.
   "Security" in `ipc_channel.hpp` has the rest.
-- **Windows sanitizer preset.** Linux has `linux-asan` and `linux-tsan`; Windows
-  only has `windows-msvc-debug` and `windows-msvc-release`. Do we add a preset with
-  MSVC's `/fsanitize=address`, and does it run in CI? MSVC has no ThreadSanitizer,
-  so the race tests only run under `linux-tsan`.
+- **Windows sanitizer preset (settled in #276).** `windows-msvc-asan` builds and
+  tests with MSVC's `/fsanitize=address`, and CI runs it on Windows changes.
+  MSVC has no ThreadSanitizer, so the race tests only run under `linux-tsan`.
 - **clang-tidy on Windows code.** Since #93, CI runs clang-tidy on the Linux
   build only, so nothing in `src/pal/win32/` is checked. Running it on Windows
   would need a clang-cl build (or `compile_commands.json` from the MSVC one) in
