@@ -111,16 +111,15 @@ struct DaemonState {
     // has_playback: false until this connection's first event.
     bool has_track = false;
     common::TrackSource track_source = common::TrackSource::None;
-    std::uint64_t track_catalog_id = 0;
     std::string track_title;
     std::string track_artist; // any of these three can be empty
     std::string track_album;
     std::string track_artwork_url;           // https:// link to the cover art
     std::uint64_t track_duration_micros = 0; // 0 when it has no end or isn't known
 
-    // From the newest QueueChangedEvent: how many items are queued and the
-    // daemon's monotonic queue revision (wraps at 2^32). has_queue is false
-    // until this connection's first QueueChangedEvent arrives.
+    // From the newest QueueChangedEvent: the daemon's monotonic queue revision
+    // (wraps at 2^32). has_queue is false until this connection's first
+    // QueueChangedEvent arrives.
     bool has_queue = false;
     std::uint32_t queue_revision = 0;
 

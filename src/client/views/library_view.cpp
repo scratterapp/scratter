@@ -69,34 +69,53 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         clear_active_playlist();
     }
 
-    // Track the outcome of our newest ReplaceQueue request and whether another
-    // command (Search, source picker, amctl) replaced the daemon's queue.
+    // Track the error banner for the open playlist's newest ReplaceQueue request.
     if (asked_request_ != 0 && !asked_outcome_ && state.last_result) {
         if (state.last_result->id == asked_request_) {
             asked_outcome_ = state.last_result->outcome;
-            if (*asked_outcome_ != CommandOutcome::Ok) {
-                clear_active_playlist();
-            }
         } else if (state.last_result->id > asked_request_) {
             clear_asked_queue();
         }
     }
-    if (!active_playlist_id_.empty()) {
-        const bool request_settled = asked_request_ == 0 || (asked_outcome_.has_value() &&
-                                                             *asked_outcome_ == CommandOutcome::Ok);
-        if (request_settled && state.has_queue) {
-            if (!active_playlist_revision_) {
-                if (!queued_before_revision_ || state.queue_revision != *queued_before_revision_) {
-                    active_playlist_revision_ = state.queue_revision;
-                }
-            } else if (state.queue_revision != *active_playlist_revision_) {
-                clear_active_playlist();
+
+    // Track which playlist owns the daemon's queue independently of the error
+    // banner, so switching playlists or adjusting volume while ReplaceQueue is
+    // in flight can't leave a failed playlist marked active. Every external
+    // LoadTrackReq / QueueReplaceReq / QueueAppendReq bumps queue_revision.
+    const auto queue_moved = [&](const std::optional<std::uint32_t>& before) {
+        return state.has_queue && (!before || state.queue_revision != *before);
+    };
+    if (pending_playlist_request_ != 0 && state.last_result) {
+        if (state.last_result->id == pending_playlist_request_) {
+            pending_playlist_request_ = 0;
+            if (state.last_result->outcome == CommandOutcome::Ok) {
+                pending_playlist_confirmed_ = true;
+            } else {
+                clear_pending_playlist();
             }
+        } else if (state.last_result->id > pending_playlist_request_) {
+            // IPC is ordered: if ReplaceQueue succeeded, its QueueChangedEvent
+            // arrived before this newer command's ack.
+            if (queue_moved(pending_before_revision_)) {
+                active_playlist_id_ = std::move(pending_playlist_id_);
+                active_playlist_revision_ = state.queue_revision;
+            }
+            clear_pending_playlist();
         }
-        if (active_playlist_revision_ && state.has_track &&
-            state.track_source != common::TrackSource::Catalog) {
-            clear_active_playlist();
+    }
+    if (pending_playlist_confirmed_) {
+        if (queue_moved(pending_before_revision_)) {
+            active_playlist_id_ = std::move(pending_playlist_id_);
+            active_playlist_revision_ = state.queue_revision;
+            clear_pending_playlist();
+        } else if (!state.has_queue) {
+            active_playlist_id_ = std::move(pending_playlist_id_);
+            active_playlist_revision_.reset();
+            clear_pending_playlist();
         }
+    } else if (!active_playlist_id_.empty() && state.has_queue && active_playlist_revision_ &&
+               state.queue_revision != *active_playlist_revision_) {
+        clear_active_playlist();
     }
 
     // Keep the user library in sync with the daemon's sign-in state.
@@ -339,9 +358,16 @@ void LibraryView::clear_asked_queue() {
     asked_outcome_.reset();
 }
 
+void LibraryView::clear_pending_playlist() {
+    pending_playlist_id_.clear();
+    pending_playlist_request_ = 0;
+    pending_playlist_confirmed_ = false;
+    pending_before_revision_.reset();
+}
+
 void LibraryView::clear_active_playlist() {
+    clear_pending_playlist();
     active_playlist_id_.clear();
-    queued_before_revision_.reset();
     active_playlist_revision_.reset();
 }
 
@@ -355,10 +381,11 @@ void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
     asked_request_ =
         link.replace_queue(std::move(queue.items), queue.start_index, /*play_if_paused=*/true);
     asked_outcome_.reset();
-    active_playlist_id_ = open_id_;
-    queued_before_revision_ =
+    pending_playlist_id_ = open_id_;
+    pending_playlist_request_ = asked_request_;
+    pending_playlist_confirmed_ = false;
+    pending_before_revision_ =
         state.has_queue ? std::optional<std::uint32_t>{state.queue_revision} : std::nullopt;
-    active_playlist_revision_.reset();
 }
 
 void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
@@ -480,7 +507,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     const bool playlist_playing = playlist_active && playing_state;
     ImGui::Dummy({0.0f, em * 0.4f});
     ImGui::BeginDisabled(!can_play && !playlist_playing);
-    if (chip(playlist_playing ? "Playing" : "Play", true)) {
+    if (chip(playlist_playing ? "Playing###play" : "Play###play", true)) {
         if (playlist_playing) {
             link.pause();
         } else if (playlist_active && state.playback == PlaybackState::Paused) {
@@ -490,7 +517,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         }
     }
     const bool play_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-    if (playlist_playing && play_hovered) {
+    if (playlist_playing) {
         ImGui::SetItemTooltip("Click to pause");
     }
     ImGui::EndDisabled();

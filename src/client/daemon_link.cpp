@@ -298,7 +298,6 @@ struct DaemonLink::Impl {
                 // sends its own state straight after the hello.
                 s.has_playback = false;
                 s.has_track = false;
-                s.track_catalog_id = 0;
                 s.has_queue = false;
                 s.queue_revision = 0;
                 s.has_auth = false;
@@ -330,7 +329,6 @@ struct DaemonLink::Impl {
             publish([&](DaemonState& s) {
                 s.has_track = true;
                 s.track_source = body->source;
-                s.track_catalog_id = body->catalog_id;
                 s.track_title = std::string(track_title(*body));
                 s.track_artist = std::string(track_artist(*body));
                 s.track_album = std::string(track_album(*body));

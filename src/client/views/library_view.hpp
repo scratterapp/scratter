@@ -64,6 +64,7 @@ class LibraryView {
     void queue_and_play(PlaylistQueue queue, std::string_view label, const DaemonState& state,
                         DaemonLink& link);
     void clear_asked_queue();
+    void clear_pending_playlist();
     void clear_active_playlist();
 
     UserLibrary& library_;
@@ -75,14 +76,18 @@ class LibraryView {
     bool scroll_to_top_ = false;        // a new playlist was opened
     std::uint64_t seen_connection_ = 0; // clears stale queue feedback on daemon reconnect
 
-    // Tracks the newest Play/Shuffle/double-click queue request, and which
-    // playlist owns the daemon's current queue (validated by queue_revision).
+    // Tracks the newest Play/Shuffle/double-click queue request (for error
+    // feedback on the open playlist) and independently tracks which playlist
+    // owns the daemon's queue (validated by QueueChangedEvent revision).
     std::string asked_playlist_id_;
     std::string asked_label_;
     RequestId asked_request_ = 0;
     std::optional<CommandOutcome> asked_outcome_;
+    std::string pending_playlist_id_;
+    RequestId pending_playlist_request_ = 0;
+    bool pending_playlist_confirmed_ = false;
+    std::optional<std::uint32_t> pending_before_revision_;
     std::string active_playlist_id_;
-    std::optional<std::uint32_t> queued_before_revision_;
     std::optional<std::uint32_t> active_playlist_revision_;
     std::mt19937_64 rng_;
 

@@ -716,8 +716,10 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
         Scene scene;
         scene.state.has_queue = true;
         scene.state.queue_revision = 4;
-        scene.state.track_source = am::common::TrackSource::Catalog;
-        scene.state.playback = am::common::PlaybackState::Paused;
+        // Start from fresh-daemon empty state (TrackSource::None) to ensure
+        // QueueChangedEvent latching doesn't race the asynchronous TrackChangedEvent.
+        scene.state.track_source = am::common::TrackSource::None;
+        scene.state.playback = am::common::PlaybackState::Stopped;
         REQUIRE(scene.wait_until_loaded());
 
         // Click Play on p.1.
@@ -729,15 +731,22 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
             }
         }
         REQUIRE(scene.view.asked_queue_request());
-        CHECK(scene.view.active_playlist_id() == "p.1");
+        // Not active yet until the daemon confirms ReplaceQueue.
+        CHECK(scene.view.active_playlist_id().empty());
         const am::client::RequestId req_id = *scene.view.asked_queue_request();
         REQUIRE(scene.wait_for_command(Command::ReplaceQueue).has_value());
 
-        // Daemon acknowledges ReplaceQueue, bumps queue_revision to 5, and starts playing.
+        // Daemon acknowledges ReplaceQueue and bumps queue_revision to 5 BEFORE
+        // TrackChangedEvent(Catalog) arrives: active_playlist_id must latch and stay.
         scene.state.last_result = am::client::CommandResult{
             .id = req_id, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Ok};
         scene.state.queue_revision = 5;
         scene.state.playback = am::common::PlaybackState::Playing;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+
+        // TrackChangedEvent arrives on a later frame.
+        scene.state.track_source = am::common::TrackSource::Catalog;
         scene.frame();
         CHECK(scene.view.active_playlist_id() == "p.1");
 
@@ -753,6 +762,42 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
 
         // External queue replacement (Search / amctl) bumps queue_revision and clears active state.
         scene.state.queue_revision = 6;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id().empty());
+    }
+
+    SECTION("switching playlists before a failed ReplaceQueue does not leave it active") {
+        Scene scene;
+        scene.state.has_queue = true;
+        scene.state.queue_revision = 10;
+        REQUIRE(scene.wait_until_loaded());
+
+        for (int y = 90; y < 260 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        const am::client::RequestId req_id = *scene.view.asked_queue_request();
+
+        // Switch to p.2 while ReplaceQueue for p.1 is still in flight (clears error banner).
+        for (int y = 0; y < 400 && scene.view.open_playlist() != 1; y += 6) {
+            scene.click({80.0f, static_cast<float>(y)});
+            scene.screen = Screen::Library;
+        }
+        REQUIRE(scene.view.open_playlist() == 1);
+        CHECK_FALSE(scene.view.asked_queue_request().has_value());
+
+        // p.1's ReplaceQueue fails: must never mark p.1 active.
+        scene.state.last_result =
+            am::client::CommandResult{.id = req_id,
+                                      .command = Command::ReplaceQueue,
+                                      .outcome = CommandOutcome::NotSupported};
+        scene.frame();
+        CHECK(scene.view.active_playlist_id().empty());
+
+        // Even if a later unrelated queue change occurs, p.1 must not become active.
+        scene.state.queue_revision = 11;
         scene.frame();
         CHECK(scene.view.active_playlist_id().empty());
     }
