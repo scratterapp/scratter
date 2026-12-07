@@ -66,6 +66,11 @@ if(WIN32)
     # Manager and the rest come from libraries MSVC links by default.
     target_link_libraries(am_pal PRIVATE avrt runtimeobject crypt32)
 
+    # The WebView2 SDK, fetched from NuGet (cmake/WebView2.cmake), for
+    # win32/webview2_view.cpp (#200).
+    include(WebView2)
+    target_link_libraries(am_pal PRIVATE am_webview2_sdk)
+
     # For test programs only (tests/CMakeLists.txt links it into each): a
     # crash or failed REQUIRE prints to stderr and exits instead of opening a
     # dialog that waits for a click (#267). An object library, so its object
