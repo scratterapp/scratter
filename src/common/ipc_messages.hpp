@@ -303,12 +303,14 @@ struct QueueStatusBody {
 //             but it wouldn't hand the token over) reads the vault again,
 //             since it may be unlocked now. The asker gets Checking, then
 //             every client gets the result, as at startup.
-//   SignIn    SignedOut: starts. SigningIn (the window is already open) or
-//             SignedIn (sign out first): Ack, then the state, as for a Query.
+//   SignIn    SignedOut: starts. SigningIn: Ack; a daemon whose sign-in is a
+//             page in the user's browser then sends the asker a new
+//             SignInPageEvent; then the state, as for a Query. SignedIn (sign
+//             out first): Ack, then the state, as for a Query.
 //             Checking (try again when it's done) or Unavailable: Nak Failed.
 //             A daemon that can't open the sign-in yet: Nak NotSupported.
 //   SignOut   SignedIn: starts. SignedOut: Ack, then the state, as for a
-//             Query. SigningIn: closes the sign-in window, then SignedOut.
+//             Query. SigningIn: closes the sign-in, then SignedOut.
 //             Checking or Unavailable: Nak Failed.
 //
 // The daemon never opens the sign-in by itself: with no Music-User-Token, or
@@ -374,7 +376,8 @@ struct AuthStatusBody {
 //     AuthStatusEvent. A window opens it in the user's browser; amctl prints
 //     it.
 //   - A SignIn while SigningIn sends that asker a new address, so a closed
-//     tab or a window that went away can open the page again.
+//     tab or a window that went away can open the page again. The new address
+//     replaces any not loaded yet; a page already loaded keeps working.
 //   - The asker disconnecting doesn't end the sign-in. It ends when the page
 //     hands over a token or Apple refuses (SignInFailed), on a SignOut, or
 //     after a time the daemon picks (SignInCancelled).
