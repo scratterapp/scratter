@@ -5,6 +5,7 @@
 // link->state().last_result, letting tests verify what was or wasn't sent.
 
 #include "client/daemon_link.hpp"
+#include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/views/now_playing.hpp"
@@ -23,10 +24,13 @@
 using am::client::Command;
 using am::client::NowPlayingView;
 using am::client::PlayerKeys;
+using am::client::RequestId;
 using am::client::Screen;
 
 namespace {
 
+// Matches am-ui's keyboard navigation flag and layout padding/border metrics
+// without loading the embedded TTF fonts.
 class Headless {
   public:
     explicit Headless(ImVec2 size) {
@@ -34,8 +38,17 @@ class Headless {
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.DisplaySize = size;
+        io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
         io.BackendFlags = am::client::flags(io.BackendFlags, ImGuiBackendFlags_RendererHasTextures);
         io.Fonts->AddFontDefault();
+
+        ImGuiStyle& style = ImGui::GetStyle();
+        style.WindowPadding = {24.0f, 24.0f};
+        style.FramePadding = {14.0f, 8.0f};
+        style.ItemSpacing = {12.0f, 10.0f};
+        style.WindowBorderSize = 0.0f;
+        style.PopupBorderSize = 0.0f;
+        style.FontSizeBase = am::client::kBodySize;
     }
     Headless(const Headless&) = delete;
     Headless& operator=(const Headless&) = delete;
@@ -68,6 +81,15 @@ struct Scene {
         ImGui::Render();
     }
 
+    // Simulates switching away from NowPlaying (e.g. daemon disconnected) and
+    // calling dismiss_sign_out_modal() inside a frame that does not draw it.
+    void dismiss_while_hidden() {
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        view.dismiss_sign_out_modal();
+        ImGui::Render();
+    }
+
     void click(ImVec2 at) {
         ImGuiIO& io = ImGui::GetIO();
         io.AddMousePosEvent(at.x, at.y);
@@ -86,20 +108,35 @@ struct Scene {
         frame();
     }
 
-    // Waits briefly for a command result from the link thread.
-    [[nodiscard]] std::optional<am::client::CommandResult> wait_for_command(Command command) const {
-        for (int i = 0; i < 200; ++i) {
-            if (const auto r = link->state().last_result; r && r->command == command) {
+    // Waits up to 5 s (matching test_library_view.cpp) for a new command result.
+    [[nodiscard]] std::optional<am::client::CommandResult> wait_for_command(Command command) {
+        for (int i = 0; i < 500; ++i) {
+            if (const auto r = link->state().last_result;
+                r && r->id > last_seen_id_ && r->command == command) {
+                last_seen_id_ = r->id;
                 return r;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         return std::nullopt;
     }
 
-    [[nodiscard]] bool sent_any_command() const {
+    [[nodiscard]] bool sent_new_command() {
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
-        return link->state().last_result.has_value();
+        const auto r = link->state().last_result;
+        if (r && r->id > last_seen_id_) {
+            last_seen_id_ = r->id;
+            return true;
+        }
+        return false;
+    }
+
+    [[nodiscard]] ImVec2 library_chip_center() const {
+        const ImVec2 size = ImGui::GetIO().DisplaySize;
+        const float em = ImGui::GetFontSize();
+        const float library_width = ImGui::CalcTextSize("Library").x + em * 1.8f;
+        return {size.x - em * 1.5f - library_width * 0.5f,
+                em * 1.2f + ImGui::GetFrameHeight() * 0.5f};
     }
 
     // Clicks the "Signed in" chip in the top-right corner, opening the modal.
@@ -130,6 +167,7 @@ struct Scene {
              static_cast<float>(y) < size.y && view.sign_out_confirm_open(); y += 4) {
             click({x, static_cast<float>(y)});
         }
+        REQUIRE_FALSE(view.sign_out_confirm_open());
     }
 
     am::client::Fonts fonts;
@@ -138,6 +176,7 @@ struct Scene {
     std::unique_ptr<am::client::DaemonLink> link;
     NowPlayingView view{"software"};
     Screen screen = Screen::NowPlaying;
+    RequestId last_seen_id_ = 0;
 };
 
 } // namespace
@@ -149,26 +188,25 @@ TEST_CASE("clicking Signed in opens confirmation modal and Cancel does not sign 
         Scene scene;
 
         scene.open_sign_out_modal();
-        CHECK_FALSE(scene.sent_any_command());
+        CHECK_FALSE(scene.sent_new_command());
 
         // Player keys are ignored while the confirmation dialog is up.
         scene.frame(PlayerKeys{.toggle = true, .volume_steps = 1});
-        CHECK_FALSE(scene.sent_any_command());
+        CHECK_FALSE(scene.sent_new_command());
 
-        // Clicking behind the modal (e.g. the Library chip) is blocked.
-        scene.click({size.x - 40.0f, 24.0f});
+        // Clicking behind the modal (the Library chip) is blocked.
+        scene.click(scene.library_chip_center());
         CHECK(scene.screen == Screen::NowPlaying);
         CHECK(scene.view.sign_out_confirm_open());
 
         scene.click_modal_button(false);
-        CHECK_FALSE(scene.view.sign_out_confirm_open());
-        CHECK_FALSE(scene.sent_any_command());
+        CHECK_FALSE(scene.sent_new_command());
 
         // Clicking Signed in again reopens cleanly; Escape cancels it too.
         scene.open_sign_out_modal();
         scene.press_key(ImGuiKey_Escape);
         CHECK_FALSE(scene.view.sign_out_confirm_open());
-        CHECK_FALSE(scene.sent_any_command());
+        CHECK_FALSE(scene.sent_new_command());
     }
 }
 
@@ -179,13 +217,37 @@ TEST_CASE("confirming sign-out in the modal calls link.sign_out()", "[now_playin
     scene.open_sign_out_modal();
     scene.click_modal_button(true);
 
+    const auto result = scene.wait_for_command(Command::SignOut);
+    REQUIRE(result.has_value());
+    CHECK(result->command == Command::SignOut);
+}
+
+TEST_CASE("keyboard navigation in the sign-out modal defaults to Cancel and can confirm",
+          "[now_playing][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+
+    // Opening via mouse leaves keyboard nav hidden; the first Tab wakes focus
+    // on the default-focused Cancel button, so Space cancels safely.
+    scene.open_sign_out_modal();
+    scene.press_key(ImGuiKey_Tab);
+    scene.press_key(ImGuiKey_Space);
+    CHECK_FALSE(scene.view.sign_out_confirm_open());
+    CHECK_FALSE(scene.sent_new_command());
+
+    // Tabbing once more moves focus from Cancel to Sign out; Space confirms.
+    scene.open_sign_out_modal();
+    scene.press_key(ImGuiKey_Tab);
+    scene.press_key(ImGuiKey_Tab);
+    scene.press_key(ImGuiKey_Space);
     CHECK_FALSE(scene.view.sign_out_confirm_open());
     const auto result = scene.wait_for_command(Command::SignOut);
     REQUIRE(result.has_value());
     CHECK(result->command == Command::SignOut);
 }
 
-TEST_CASE("sign-out modal closes cleanly when auth leaves SignedIn", "[now_playing][view]") {
+TEST_CASE("sign-out modal closes cleanly when auth leaves SignedIn or view hides",
+          "[now_playing][view]") {
     const Headless imgui{{960.0f, 600.0f}};
 
     SECTION("another client signs out (SignedIn -> SignedOut)") {
@@ -195,7 +257,7 @@ TEST_CASE("sign-out modal closes cleanly when auth leaves SignedIn", "[now_playi
         scene.state.auth = am::common::AuthState::SignedOut;
         scene.frame();
         CHECK_FALSE(scene.view.sign_out_confirm_open());
-        CHECK_FALSE(scene.sent_any_command());
+        CHECK_FALSE(scene.sent_new_command());
 
         // Returning to SignedIn later must not reopen the stale modal.
         scene.state.auth = am::common::AuthState::SignedIn;
@@ -218,7 +280,7 @@ TEST_CASE("sign-out modal closes cleanly when auth leaves SignedIn", "[now_playi
         scene.state.has_auth = false;
         scene.frame();
         CHECK_FALSE(scene.view.sign_out_confirm_open());
-        CHECK_FALSE(scene.sent_any_command());
+        CHECK_FALSE(scene.sent_new_command());
     }
 
     SECTION("daemon reconnects while modal is open") {
@@ -228,7 +290,24 @@ TEST_CASE("sign-out modal closes cleanly when auth leaves SignedIn", "[now_playi
         ++scene.state.connection_count;
         scene.frame();
         CHECK_FALSE(scene.view.sign_out_confirm_open());
-        CHECK_FALSE(scene.sent_any_command());
+        CHECK_FALSE(scene.sent_new_command());
+        scene.frame();
+        CHECK_FALSE(scene.view.sign_out_confirm_open());
+    }
+
+    SECTION("daemon disconnects and main_client dismisses hidden modal") {
+        Scene scene;
+        scene.open_sign_out_modal();
+
+        scene.dismiss_while_hidden();
+        CHECK_FALSE(scene.view.sign_out_confirm_open());
+        CHECK_FALSE(ImGui::IsPopupOpen(
+            nullptr, am::client::flags(ImGuiPopupFlags_AnyPopupId, ImGuiPopupFlags_AnyPopupLevel)));
+        CHECK_FALSE(scene.sent_new_command());
+
+        // Calling dismiss again while already closed is a no-op, and drawing
+        // NowPlayingView again later must not reopen the modal.
+        scene.dismiss_while_hidden();
         scene.frame();
         CHECK_FALSE(scene.view.sign_out_confirm_open());
     }

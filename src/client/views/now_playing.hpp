@@ -46,6 +46,11 @@ class NowPlayingView {
     // True while the sign-out confirmation dialog is open (#261).
     [[nodiscard]] bool sign_out_confirm_open() const { return sign_out_confirm_open_; }
 
+    // Closes the sign-out confirmation dialog when this view is not being
+    // drawn (for example, if the daemon disconnects while the modal is open).
+    // Call between ImGui::NewFrame() and ImGui::Render().
+    void dismiss_sign_out_modal();
+
   private:
     void draw_sign_out_modal(const Fonts& fonts, bool still_signed_in, DaemonLink& link);
 

@@ -228,7 +228,10 @@ struct ImGuiSession {
 // when the key was the player's, so ImGui doesn't see it too.
 bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys) {
     const ImGuiIO& io = ImGui::GetIO();
-    if (io.NavVisible || io.WantTextInput || (key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) != 0) {
+    const bool modal_open = ImGui::IsPopupOpen(
+        nullptr, am::client::flags(ImGuiPopupFlags_AnyPopupId, ImGuiPopupFlags_AnyPopupLevel));
+    if (io.NavVisible || io.WantTextInput || modal_open ||
+        (key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) != 0) {
         return false;
     }
     switch (key.key) {
@@ -455,10 +458,12 @@ int run_window(int argc, char** argv) {
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
         if (connected && screen == am::client::Screen::Library) {
+            now_playing.dismiss_sign_out_modal();
             library.draw(fonts, state, telemetry, **link, keys, screen);
         } else if (connected) {
             now_playing.draw(fonts, state, telemetry, **link, keys, screen);
         } else {
+            now_playing.dismiss_sign_out_modal();
             am::client::draw_waiting_view(fonts, state);
         }
         ImGui::Render();

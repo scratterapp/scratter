@@ -23,20 +23,17 @@ constexpr ImGuiWindowFlags kSignOutModalFlags =
           ImGuiWindowFlags_NoSavedSettings);
 
 // Closes the sign-out modal without drawing a visible frame when it is no
-// longer valid (auth left SignedIn, or the daemon reconnected).
+// longer valid (auth left SignedIn, the daemon reconnected, or this view was
+// hidden on disconnect).
 void close_sign_out_modal_silently() {
     if (!ImGui::IsPopupOpen(kSignOutModalId)) {
         return;
     }
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, {0.0f, 0.0f, 0.0f, 0.0f});
     if (ImGui::BeginPopupModal(kSignOutModalId, nullptr,
                                flags(kSignOutModalFlags, ImGuiWindowFlags_NoBackground))) {
         ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
 }
 
 } // namespace
@@ -116,10 +113,6 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         flags(ImGuiWindowFlags_NoDecoration, ImGuiWindowFlags_NoMove,
               ImGuiWindowFlags_NoSavedSettings, ImGuiWindowFlags_NoBringToFrontOnFocus);
     ImGui::Begin("now playing", nullptr, kFlags);
-    if (reconnected) {
-        close_sign_out_modal_silently();
-        sign_out_confirm_open_ = false;
-    }
 
     const ImVec2 size = ImGui::GetWindowSize();
     // The label is lit while music plays and dims when it doesn't.
@@ -387,9 +380,22 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         }
     }
 
-    draw_sign_out_modal(fonts, signed_in, link);
+    draw_sign_out_modal(fonts, signed_in && !reconnected, link);
 
     ImGui::End();
+}
+
+void NowPlayingView::dismiss_sign_out_modal() {
+    if (!sign_out_confirm_open_) {
+        return;
+    }
+    constexpr ImGuiWindowFlags kHiddenFlags = flags(
+        ImGuiWindowFlags_NoDecoration, ImGuiWindowFlags_NoMove, ImGuiWindowFlags_NoSavedSettings,
+        ImGuiWindowFlags_NoBackground, ImGuiWindowFlags_NoInputs);
+    ImGui::Begin("now playing", nullptr, kHiddenFlags);
+    close_sign_out_modal_silently();
+    ImGui::End();
+    sign_out_confirm_open_ = false;
 }
 
 void NowPlayingView::draw_sign_out_modal(const Fonts& fonts, bool still_signed_in,
@@ -410,7 +416,8 @@ void NowPlayingView::draw_sign_out_modal(const Fonts& fonts, bool still_signed_i
     ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
     ImGui::SetNextWindowSizeConstraints({modal_width, 0.0f},
                                         {modal_width, std::numeric_limits<float>::max()});
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
+    // Modal popups read WindowBorderSize rather than PopupBorderSize.
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, kBackground);
     ImGui::PushStyleColor(ImGuiCol_Border, kRaised);
     ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, {0.0f, 0.0f, 0.0f, 0.65f});
@@ -423,18 +430,18 @@ void NowPlayingView::draw_sign_out_modal(const Fonts& fonts, bool still_signed_i
         return;
     }
 
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::PushFont(fonts.display, kBodySize * 1.9f);
     ImGui::TextUnformatted("Sign out of Apple Music?");
     ImGui::PopFont();
 
     ImGui::Dummy({0.0f, em * 0.25f});
     ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
-    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(
         "Full songs will stop playing, your saved sign-in will be removed, and your playlists "
         "will be cleared until you sign in again.");
-    ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
+    ImGui::PopTextWrapPos();
 
     ImGui::Dummy({0.0f, em * 0.8f});
     const float cancel_width = ImGui::CalcTextSize("Cancel").x + em * 1.8f;
@@ -446,15 +453,13 @@ void NowPlayingView::draw_sign_out_modal(const Fonts& fonts, bool still_signed_i
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - buttons_width);
     }
 
-    bool close = ImGui::IsKeyPressed(ImGuiKey_Escape);
+    bool close = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     if (chip("Cancel", false)) {
         close = true;
     }
-    if (ImGui::IsWindowAppearing()) {
-        ImGui::SetItemDefaultFocus();
-    }
+    ImGui::SetItemDefaultFocus();
     ImGui::SameLine(0.0f, gap);
-    if (chip("Sign out", true)) {
+    if (chip("Sign out", true) && !close) {
         link.sign_out();
         close = true;
     }

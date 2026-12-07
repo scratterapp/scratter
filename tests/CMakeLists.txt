@@ -436,7 +436,7 @@ add_executable(test_now_playing_view test_now_playing_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp)
 target_link_libraries(test_now_playing_view PRIVATE am_client_core am_imgui Catch2::Catch2WithMain)
 am_enable_warnings(test_now_playing_view)
-catch_discover_tests(test_now_playing_view)
+catch_discover_tests(test_now_playing_view DISCOVERY_MODE PRE_TEST)
 
 # Opens the app window with SDL's offscreen video driver and software renderer
 # (no screen or GPU needed, so it runs in CI), draws a few frames and quits. Under
