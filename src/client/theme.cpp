@@ -13,18 +13,22 @@ namespace {
 // Adds one font. With `merge`, its letters join the font added just before
 // (ImFontConfig::MergeMode) instead of making a new one: ImGui looks a letter
 // up in the first font, and only if that doesn't have it, in the next.
-ImFont* add_font(std::span<const unsigned char> bytes, bool merge = false) {
+ImFont* add_font(std::span<const unsigned char> bytes, bool merge = false,
+                 const ImWchar* exclude_ranges = nullptr) {
     ImGuiIO& io = ImGui::GetIO();
     ImFontConfig config;
     config.MergeMode = merge;
+    config.GlyphExcludeRanges = exclude_ranges;
     // The bytes live in the program for its whole run, so ImGui must not
     // free them (it would by default).
     config.FontDataOwnedByAtlas = false;
+    // Merged sources pass 0.0f so they inherit the destination font's
+    // reference size (including if the primary fell back to AddFontDefault()).
     // ImGui wants a non-const pointer because by default it owns the data,
-    // but with the line above it only reads it.
-    ImFont* font =
-        io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(bytes.data()),
-                                       static_cast<int>(bytes.size()), kBodySize, &config);
+    // but with FontDataOwnedByAtlas = false it only reads it.
+    ImFont* font = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(bytes.data()),
+                                                  static_cast<int>(bytes.size()),
+                                                  merge ? 0.0f : kBodySize, &config);
     if (merge) {
         return font; // a missing fallback just means fewer letters, not a missing font
     }
@@ -41,8 +45,13 @@ ImFont* add_font(std::span<const unsigned char> bytes, bool merge = false) {
 // these; those fonts are 15 MB or more each.
 ImFont* add_font_with_fallback(std::span<const unsigned char> bytes,
                                std::span<const unsigned char> fallback) {
+    // NotoSerif-Regular.ttf maps U+200D (ZWJ) to a visible placeholder outline
+    // that a shaper would hide, whereas ImGui draws any non-empty glyph.
+    // Exclude U+200D from the text fallback so it falls through to Noto Emoji,
+    // whose U+200D is truly empty and zero-width.
+    static constexpr ImWchar kExcludeZwj[] = {0x200D, 0x200D, 0};
     ImFont* font = add_font(bytes);
-    add_font(fallback, true);
+    add_font(fallback, true, kExcludeZwj);
     add_font(embedded::noto_emoji(), true);
     return font;
 }
