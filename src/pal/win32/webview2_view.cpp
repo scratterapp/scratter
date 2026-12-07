@@ -56,6 +56,7 @@
 #include "web_view.hpp"
 
 #include "common/app_name.hpp"
+#include "pal/win32/secure_wipe.hpp"
 
 #include <windows.h>
 
@@ -122,18 +123,6 @@ std::error_code hr_error(HRESULT hr) noexcept {
         return os_error(static_cast<DWORD>(HRESULT_CODE(hr)));
     }
     return {static_cast<int>(hr), std::system_category()};
-}
-
-// Overwrites a string's whole buffer, not just its length, before it's freed
-// or reused. For lines and scripts, which can hold a token.
-void wipe(std::string& text) noexcept {
-    ::SecureZeroMemory(text.data(), text.capacity());
-    text.clear();
-}
-
-void wipe(std::wstring& text) noexcept {
-    ::SecureZeroMemory(text.data(), text.capacity() * sizeof(wchar_t));
-    text.clear();
 }
 
 // UTF-8 to UTF-16, and back. Bad input becomes U+FFFD rather than failing.
@@ -391,8 +380,16 @@ class Browser {
     void on_popup_controller(HRESULT result, ICoreWebView2Controller* controller,
                              const ComPtr<ICoreWebView2NewWindowRequestedEventArgs>& args,
                              const ComPtr<ICoreWebView2Deferral>& deferral);
-    // Closes the popup, if one is open; `tell` says whether on_popup() hears.
+    // Closes the popup's window and controller, if it has them; `tell` says
+    // whether to say its Closed (popup_closed()) too.
     void close_popup(bool tell);
+    // Says the popup's Closed, if it's still owed.
+    void popup_closed();
+    // Whether a popup being set up may still open: nothing closed it, and
+    // the browser is still there.
+    [[nodiscard]] bool popup_can_open() const noexcept {
+        return popup_window_ != nullptr && popup_live_ && !browser_gone_ && !closing_;
+    }
 
     void run_tasks();
     void shut_down();
@@ -422,14 +419,17 @@ class Browser {
     std::uint64_t script_load_ = 0;
     std::optional<std::uint64_t> navigation_on_show_; // its NavigationCompleted is the load's end
 
-    // The popup: its window, and its controller once it has opened.
+    // The popup: its window, and its controller once it has one. Each popup
+    // allow_popup() let open gets at most one Opened, and then exactly one
+    // Closed, whatever order its failures and closes come in, re-entrant
+    // ones included: popup_live_ says the Closed is still owed, and
+    // popup_opened_ that the Opened has been said.
     HWND popup_window_ = nullptr;
     ComPtr<ICoreWebView2Controller> popup_controller_;
     ComPtr<ICoreWebView2> popup_webview_;
-    bool popup_pending_ = false;
-    // A popup on its way whose Closed has been said already (the browser
-    // went first), so on_popup_controller() doesn't say it again.
-    bool popup_closed_told_ = false;
+    bool popup_pending_ = false; // on_popup_controller() hasn't finished
+    bool popup_live_ = false;
+    bool popup_opened_ = false;
 
     bool environment_pending_ = false; // CreateCoreWebView2EnvironmentWithOptions hasn't answered
 };
@@ -516,6 +516,8 @@ std::expected<HWND, std::error_code> Browser::start() {
     if (!impl_.arguments.empty()) {
         environment_options->put_AdditionalBrowserArguments(impl_.arguments.c_str());
     }
+    // Set first: the answer can come before the call returns.
+    environment_pending_ = true;
     const HRESULT hr = ::CreateCoreWebView2EnvironmentWithOptions(
         nullptr, impl_.profile_dir.c_str(), environment_options.Get(),
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
@@ -525,12 +527,12 @@ std::expected<HWND, std::error_code> Browser::start() {
             })
             .Get());
     if (FAILED(hr)) {
+        environment_pending_ = false;
         if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) {
             return std::unexpected(std::make_error_code(std::errc::no_such_file_or_directory));
         }
         return std::unexpected(hr_error(hr));
     }
-    environment_pending_ = true;
     return window_;
 }
 
@@ -566,7 +568,7 @@ void Browser::on_environment(HRESULT result, ICoreWebView2Environment* environme
     ComPtr<ICoreWebView2Environment5> environment5;
     if (SUCCEEDED(environment_.As(&environment5))) {
         EventRegistrationToken token{};
-        environment5->add_BrowserProcessExited(
+        const HRESULT added = environment5->add_BrowserProcessExited(
             Callback<ICoreWebView2BrowserProcessExitedEventHandler>(
                 [this](ICoreWebView2Environment*,
                        ICoreWebView2BrowserProcessExitedEventArgs*) -> HRESULT {
@@ -578,6 +580,9 @@ void Browser::on_environment(HRESULT result, ICoreWebView2Environment* environme
                 })
                 .Get(),
             &token);
+        if (FAILED(added)) {
+            browser_exited_ = true; // can't tell, so don't wait for it
+        }
     } else {
         browser_exited_ = true; // can't tell, so don't wait for it
     }
@@ -836,6 +841,7 @@ void Browser::respond(ICoreWebView2WebResourceRequestedEventArgs* args, IStream*
 void Browser::on_resource(WebViewWindow which, ICoreWebView2WebResourceRequestedEventArgs* args) {
     ComPtr<ICoreWebView2WebResourceRequest> request;
     if (FAILED(args->get_Request(&request))) {
+        respond(args, nullptr, 403, L"Forbidden", L""); // can't check it, so refused
         return;
     }
     const std::string url = take_string([&](LPWSTR* out) { return request->get_Uri(out); });
@@ -958,14 +964,7 @@ void Browser::on_process_failed(ICoreWebView2ProcessFailedEventArgs* args) {
         forget_page();
         // A popup still being made may never hear back from a dead browser,
         // so its Closed is said here, and on_popup_controller() won't again.
-        const bool was_pending = popup_pending_;
-        close_popup(!quiet());
-        if (was_pending) {
-            popup_closed_told_ = true;
-            if (!quiet() && options().on_popup) {
-                options().on_popup(PopupState::Closed);
-            }
-        }
+        close_popup(true);
         if (!quiet() && options().on_process_gone) {
             options().on_process_gone(WebViewGone::Browser, "browser " + why);
         }
@@ -995,15 +994,15 @@ void Browser::on_new_window(ICoreWebView2NewWindowRequestedEventArgs* args) {
     if (!options().allow_popup(url)) {
         return;
     }
+    popup_live_ = true; // it gets its Closed from here on
+    popup_opened_ = false;
     open_popup(args);
 }
 
 void Browser::open_popup(ComPtr<ICoreWebView2NewWindowRequestedEventArgs> args) {
     ComPtr<ICoreWebView2Deferral> deferral;
     if (FAILED(args->GetDeferral(&deferral))) {
-        if (options().on_popup) {
-            options().on_popup(PopupState::Closed);
-        }
+        popup_closed();
         return;
     }
     const std::wstring title = widen(options().popup_title);
@@ -1028,25 +1027,27 @@ void Browser::open_popup(ComPtr<ICoreWebView2NewWindowRequestedEventArgs> args) 
         popup_pending_ = false;
         close_popup(false);
         deferral->Complete();
-        if (options().on_popup) {
-            options().on_popup(PopupState::Closed);
-        }
+        popup_closed();
     }
 }
 
 void Browser::on_popup_controller(HRESULT result, ICoreWebView2Controller* controller,
                                   const ComPtr<ICoreWebView2NewWindowRequestedEventArgs>& args,
                                   const ComPtr<ICoreWebView2Deferral>& deferral) {
-    popup_pending_ = false;
+    // Every call below can run a close (the user's, window.close(), the
+    // browser going) before it returns, so popup_can_open() is asked again
+    // before each step that needs the popup still there.
     ComPtr<ICoreWebView2> webview;
     HRESULT hr = FAILED(result) ? result : E_UNEXPECTED;
     if (SUCCEEDED(result) && controller != nullptr) {
         hr = controller->get_CoreWebView2(&webview);
     }
-    if (closing_ || popup_window_ == nullptr) {
-        hr = E_ABORT; // shutting down, or the popup's window already went
+    if (!popup_can_open()) {
+        hr = E_ABORT; // shutting down, or the popup already closed
     }
+    bool adopted = false; // popup_controller_ took it, so close_popup() closes it
     if (SUCCEEDED(hr)) {
+        adopted = true;
         popup_controller_ = controller;
         popup_webview_ = webview;
         RECT bounds{};
@@ -1086,7 +1087,7 @@ void Browser::on_popup_controller(HRESULT result, ICoreWebView2Controller* contr
         hr = webview->add_WindowCloseRequested(
             Callback<ICoreWebView2WindowCloseRequestedEventHandler>([this](ICoreWebView2*,
                                                                            IUnknown*) -> HRESULT {
-                close_popup(!quiet());
+                close_popup(true);
                 return S_OK;
             }).Get(),
             &token);
@@ -1094,46 +1095,69 @@ void Browser::on_popup_controller(HRESULT result, ICoreWebView2Controller* contr
     if (SUCCEEDED(hr)) {
         hr = args->put_NewWindow(webview.Get());
     }
+    if (SUCCEEDED(hr) && !popup_can_open()) {
+        hr = E_ABORT;
+    }
     if (FAILED(hr)) {
-        if (controller != nullptr && !popup_controller_) {
+        if (controller != nullptr && !adopted) {
             controller->Close();
         }
         close_popup(false);
         deferral->Complete();
-        if (!std::exchange(popup_closed_told_, false) && !quiet() && options().on_popup) {
-            options().on_popup(PopupState::Closed);
-        }
+        popup_pending_ = false;
+        popup_closed(); // unless a close during set-up said it already
         return;
     }
     deferral->Complete();
+    popup_pending_ = false;
+    if (!popup_can_open()) {
+        close_popup(true);
+        return;
+    }
     // The first ShowWindow() in a process can be swapped for the show state
     // its starter asked for (hidden, for a daemon), so ask twice if needed.
     ::ShowWindow(popup_window_, SW_SHOWNORMAL);
-    if (::IsWindowVisible(popup_window_) == FALSE) {
+    if (popup_can_open() && ::IsWindowVisible(popup_window_) == FALSE) {
         ::ShowWindow(popup_window_, SW_SHOWNORMAL);
     }
+    if (!popup_can_open()) {
+        close_popup(true);
+        return;
+    }
     ::SetForegroundWindow(popup_window_);
+    if (!popup_can_open()) {
+        close_popup(true);
+        return;
+    }
+    popup_opened_ = true;
     if (!quiet() && options().on_popup) {
         options().on_popup(PopupState::Opened);
     }
 }
 
 void Browser::close_popup(bool tell) {
-    if (popup_window_ == nullptr) {
-        return;
+    if (popup_window_ != nullptr) {
+        if (popup_controller_) {
+            popup_controller_->Close();
+        }
+        popup_webview_.Reset();
+        popup_controller_.Reset();
+        const HWND window = std::exchange(popup_window_, nullptr);
+        ::SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        ::DestroyWindow(window);
     }
-    const bool was_open = popup_controller_ != nullptr;
-    if (popup_controller_) {
-        popup_controller_->Close();
+    popup_opened_ = false;
+    if (tell) {
+        popup_closed();
     }
-    popup_webview_.Reset();
-    popup_controller_.Reset();
-    const HWND window = std::exchange(popup_window_, nullptr);
-    ::SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-    ::DestroyWindow(window);
-    // One still being made gets its Closed from on_popup_controller(), which
-    // finds its window gone.
-    if (tell && was_open && options().on_popup) {
+}
+
+void Browser::popup_closed() {
+    popup_opened_ = false;
+    if (!std::exchange(popup_live_, false)) {
+        return; // never let open, or its Closed has been said
+    }
+    if (!quiet() && options().on_popup) {
         options().on_popup(PopupState::Closed);
     }
 }
@@ -1149,8 +1173,8 @@ LRESULT Browser::on_popup_message(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case WM_CLOSE:
         // The user closed it. One still being made waits until it's open.
-        if (popup_controller_) {
-            close_popup(!quiet());
+        if (popup_opened_) {
+            close_popup(true);
         }
         return 0;
     default:
@@ -1211,7 +1235,7 @@ void Browser::run_tasks() {
         }
         case Task::Kind::ClosePopup:
             // One still on its way isn't touched (web_view.hpp).
-            if (!popup_pending_) {
+            if (popup_opened_) {
                 close_popup(true);
             }
             break;
@@ -1237,7 +1261,9 @@ void Browser::shut_down() {
     }
     // BrowserProcessExited posts the quit (or on_environment(), for a start
     // still on its way); this is in case neither ever comes.
-    ::SetTimer(window_, kBrowserExitTimer, kBrowserExitWaitMs, nullptr);
+    if (::SetTimer(window_, kBrowserExitTimer, kBrowserExitWaitMs, nullptr) == 0) {
+        ::PostQuitMessage(0); // no timer, so don't risk waiting forever
+    }
 }
 
 void Shared::post(Task task) {
@@ -1377,8 +1403,12 @@ std::expected<WebView, std::error_code> WebView::create(Options options) {
     Impl* raw = impl.get();
     impl->thread = std::thread([raw] { raw->thread_main(); });
 
+    // Started, and the window published too (or the thread gone), so the
+    // first post() has somewhere to post to.
     std::unique_lock guard(impl->lock);
-    if (!impl->start_changed.wait_for(guard, kStartTimeout, [&] { return impl->start_done; })) {
+    if (!impl->start_changed.wait_for(guard, kStartTimeout, [&] {
+            return impl->start_done && (impl->window != nullptr || impl->thread_done);
+        })) {
         guard.unlock();
         return std::unexpected(std::make_error_code(std::errc::timed_out));
     }

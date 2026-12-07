@@ -12,6 +12,7 @@
 // can run at once, and never touches the real one. The web view's destructor
 // waits for its browser to exit, so the folder can be removed after.
 
+#include "pal/win32/secure_wipe.hpp"
 #include "web_view.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -191,6 +192,11 @@ Pages test_pages() {
         "if (can) { window.chrome.webview.postMessage('am:popup'); }"
         "window.opener.postMessage(can ? 'popup posted' : 'popup could-not-post', '*');"
         "</script>";
+    // A popup that closes itself as soon as it has loaded.
+    pages[origin + "closing.html"] = "<!doctype html><title>t</title><script>"
+                                     "window.opener.postMessage('closing', '*');"
+                                     "window.close();"
+                                     "</script>";
     return pages;
 }
 
@@ -302,6 +308,71 @@ std::optional<Seen::Load> load_page(WebView& view, Seen& seen, std::string_view 
 }
 
 } // namespace
+
+namespace {
+
+// Whether every character of `text`'s buffer, up to its capacity, is zero.
+// Read through resize_and_overwrite(), which hands over the whole buffer;
+// the string is left empty again.
+template <typename Char> bool buffer_is_zero(std::basic_string<Char>& text) {
+    bool zero = true;
+    text.resize_and_overwrite(text.capacity(), [&zero](Char* buffer, std::size_t size) noexcept {
+        for (std::size_t i = 0; i < size; ++i) {
+            zero = zero && buffer[i] == Char{};
+        }
+        return std::size_t{0};
+    });
+    return zero;
+}
+
+} // namespace
+
+TEST_CASE("wipe() zeroes a string's whole buffer and keeps it") {
+    SECTION("a short string, in the string itself") {
+        std::string text = "token";
+        const std::size_t capacity = text.capacity();
+        am::pal::wipe(text);
+        CHECK(text.empty());
+        CHECK(text.capacity() == capacity);
+        CHECK(buffer_is_zero(text));
+    }
+    SECTION("a long one, on the heap, past its length too") {
+        std::string text(200, 'x');
+        text.resize(10); // the other 190 are still x, past size()
+        const std::size_t capacity = text.capacity();
+        am::pal::wipe(text);
+        CHECK(text.empty());
+        CHECK(text.capacity() == capacity);
+        CHECK(buffer_is_zero(text));
+    }
+    SECTION("a moved-from one") {
+        std::string text = "token";
+        const std::string taken = std::move(text);
+        am::pal::wipe(text);
+        CHECK(text.empty());
+        CHECK(buffer_is_zero(text));
+        CHECK(taken == "token");
+    }
+    SECTION("wide strings") {
+        std::wstring short_text = L"token";
+        std::wstring long_text(200, L'x');
+        long_text.resize(10);
+        const std::size_t capacity = long_text.capacity();
+        am::pal::wipe(short_text);
+        am::pal::wipe(long_text);
+        CHECK(short_text.empty());
+        CHECK(long_text.empty());
+        CHECK(long_text.capacity() == capacity);
+        CHECK(buffer_is_zero(short_text));
+        CHECK(buffer_is_zero(long_text));
+    }
+    SECTION("an empty one") {
+        std::string text;
+        am::pal::wipe(text);
+        CHECK(text.empty());
+        CHECK(buffer_is_zero(text));
+    }
+}
 
 // create() checks the options before it starts a browser, so these fail the
 // same whether or not the runtime is installed.
@@ -659,4 +730,44 @@ TEST_CASE("WebView opens one popup, refuses others and closes it") {
         CHECK(seen.popups[1] == PopupState::Closed);
     }
     CHECK(!seen.line("am:popup"));
+}
+
+TEST_CASE("WebView says Opened then Closed, once each, for a popup that closes itself") {
+    Seen seen;
+    const Pages pages = test_pages();
+    const TempProfile profile;
+    WebView::Options options = options_for(seen, pages, profile.path());
+    options.allow_popup = [&seen](std::string_view url) {
+        seen.note([&] { seen.popups_asked.emplace_back(url); });
+        return true;
+    };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+
+    auto page = load_page(*view, seen, "opener.html");
+    REQUIRE(page);
+    view->run_script(page->load, "window.open('closing.html')");
+    CHECK(seen.wait([&] { return seen.popups.size() >= 2; }));
+    CHECK(seen.wait([&] { return seen.has_line("am:opener closing"); }));
+    {
+        std::lock_guard guard(seen.lock);
+        REQUIRE(seen.popups.size() == 2);
+        CHECK(seen.popups[0] == PopupState::Opened);
+        CHECK(seen.popups[1] == PopupState::Closed);
+    }
+
+    // Closing it again does nothing, and another may open: so the next
+    // events are that one's, with nothing left over from the first.
+    view->close_popup();
+    view->run_script(page->load, "window.open('popup.html')");
+    CHECK(seen.wait([&] { return seen.popups.size() >= 3; }));
+    view->close_popup();
+    CHECK(seen.wait([&] { return seen.popups.size() >= 4; }));
+    std::lock_guard guard(seen.lock);
+    CHECK(seen.popups_asked.size() == 2);
+    REQUIRE(seen.popups.size() == 4);
+    CHECK(seen.popups[2] == PopupState::Opened);
+    CHECK(seen.popups[3] == PopupState::Closed);
 }
