@@ -46,3 +46,9 @@ top-level CMake, or `cmake/` intentionally run both platform builds.
 5. Open a PR. When it touches a shared contract or Windows code, CODEOWNERS asks
    both robbie and kero, and it can't merge without the other one's approval.
    Anywhere else, ask for a review yourself.
+
+A nightly job (`.github/workflows/mutation.yml`) makes small changes to `src/common/`
+and `src/daemon/` with [Mull](https://github.com/mull-project/mull) and lists each
+change the tests still pass on, in the run's summary. It never fails a PR; a
+surviving mutant is a line worth a test, or an issue saying why not.
+`tools/mutation/mull.yml` sets what it mutates.
