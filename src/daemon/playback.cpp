@@ -393,22 +393,50 @@ void Playback::next_or_stop() {
 }
 
 CommandStatus Playback::sign_in_changed(bool signed_in) {
+    if (!signed_in) {
+        // A switch heading to a song finishes Stopped instead of starting
+        // playback after sign-out; a switch to a test source carries on (#263).
+        if (switching_) {
+            if (switching_->to == TrackSource::Catalog) {
+                switching_->resume = PlaybackState::Stopped;
+            }
+            return CommandStatus::Ok;
+        }
+        if (source_ != TrackSource::Catalog) {
+            return CommandStatus::Ok;
+        }
+        const bool known = song_.catalog_id == song_id_;
+        if (known && song_.preview) {
+            return CommandStatus::Ok; // already a preview
+        }
+        if (state() != PlaybackState::Stopped) {
+            stop_song();
+        } else {
+            // Stopped by hand (or a seek ending in Stopped): MusicKit still
+            // holds the full song, so Play must ask the page for it again once
+            // signed out rather than resuming it.
+            song_stopped_itself_ = true;
+        }
+        return CommandStatus::Ok;
+    }
     // During a switch, the song it's on its way to is asked for at its end,
-    // after the page has the new sign-in.
+    // after the page has the new sign-in (#163).
     if (source_ != TrackSource::Catalog || switching_ || song_stopped_itself_) {
         return CommandStatus::Ok;
     }
     const bool known = song_.catalog_id == song_id_;
-    if (known && song_.preview != signed_in) {
-        return CommandStatus::Ok; // it plays as it should
+    if (known && !song_.preview) {
+        return CommandStatus::Ok; // already playing in full
     }
     return play_item(queue_.index());
 }
 
 PageVerdict Playback::judge(const PageEvent& event) const noexcept {
     // During a switch the page still speaks for the source on its way out;
-    // start_switch() dropped what was waiting when it started.
-    if (switching_) {
+    // start_switch() dropped what was waiting when it started. Once a song has
+    // stopped by itself (ended, errored, or stopped on sign-out), late events
+    // from that load must not advance the queue or overwrite metadata.
+    if (switching_ || song_stopped_itself_) {
         return PageVerdict::Ignore;
     }
     const bool song_plays = source_ == TrackSource::Catalog;

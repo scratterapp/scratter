@@ -1084,8 +1084,9 @@ int run_daemon(int argc, char** argv) {
         if (user_token.take_finished()) {
             server->broadcast_auth();
         }
-        // A song the page loaded before the sign-in (or sign-out) plays as it
-        // was loaded, a preview or in full, until it's loaded again (#163).
+        // A song the page loaded before a sign-in plays as a preview until
+        // it's loaded again in full (#163); signing out stops an active song
+        // instead of letting a full track play on (#263).
         if (sync_user_token()) {
             const bool signed_in = page_signed_in.value_or(false);
             const bool was_switching = playback->switching();
@@ -1095,9 +1096,8 @@ int run_daemon(int argc, char** argv) {
                              "changed\n",
                              static_cast<unsigned long long>(playback->song_id()));
             } else if (!was_switching && playback->switching()) {
-                std::fprintf(stderr, "loading Apple Music song %llu again to play it %s\n",
-                             static_cast<unsigned long long>(playback->song_id()),
-                             signed_in ? "in full" : "as a preview");
+                std::fprintf(stderr, "loading Apple Music song %llu again to play it in full\n",
+                             static_cast<unsigned long long>(playback->song_id()));
             }
         }
     };

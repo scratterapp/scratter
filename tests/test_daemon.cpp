@@ -1800,6 +1800,50 @@ TEST_CASE("a sign-out the keyring refuses stays signed in and says so", "[daemon
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
+TEST_CASE("signing out while playing the test tone leaves it playing (#263)", "[daemon][auth]") {
+    SignedInKeyring keys("daemon-auth-tone");
+    if (!keys.keyring) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    REQUIRE(keys.keyring->running());
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-auth-tone";
+    Daemon daemon(name);
+    const auto shm = open_telemetry(name);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 10s));
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    REQUIRE(settled_auth_status(client).state == AuthState::SignedIn);
+
+    const auto seq = client.send(Opcode::AuthEscalationReq,
+                                 AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    std::vector<Opcode> skipped;
+    const auto auth_payload = client.wait_for(Opcode::AuthStatusEvent, &skipped);
+    REQUIRE(auth_payload.has_value());
+    const auto auth = decode_body<AuthStatusBody>(*auth_payload);
+    REQUIRE(auth.has_value());
+    CHECK(auth->state == AuthState::SignedOut);
+    CHECK(auth->problem == AuthProblem::None);
+    CHECK(std::ranges::find(skipped, Opcode::PlaybackStateEvent) == skipped.end());
+
+    // Round-trip a Ping to ensure no trailing PlaybackStateEvent was queued.
+    skipped.clear();
+    client.send(Opcode::Ping);
+    REQUIRE(client.wait_for(Opcode::Pong, &skipped).has_value());
+    CHECK(std::ranges::find(skipped, Opcode::PlaybackStateEvent) == skipped.end());
+    CHECK(telemetry_shows(page, PlaybackState::Playing, 1s));
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
     const CefDisplay display;
     if (!display.available) {

@@ -180,14 +180,22 @@ class Playback {
     void next_or_stop();
 
     // The player page has just been handed a new Apple ID sign-in, or a
-    // sign-out (#163). MusicKit keeps playing a song as it was loaded, a
-    // preview or in full, so a song loaded as the other kind, or whose
-    // am:track hasn't said which yet, loads again: a switch to the same item,
-    // in the same play state, from 0. A preview is a clip from somewhere in
-    // the song, so its position means nothing in the whole song, nor the
-    // whole song's in the preview. A song that stopped by itself is left
-    // alone: Play asks for it again anyway (after_state_change()). Ok, or
-    // why the page couldn't get ready, as for Next; then nothing changes.
+    // sign-out (#163, #263). MusicKit keeps playing a song as it was loaded, a
+    // preview or in full:
+    //
+    //   - On sign-in: a preview (or a song whose am:track hasn't arrived yet)
+    //     loads again in full, in the same play state, from 0 (#163). A
+    //     preview is a clip from somewhere in the song, so its position means
+    //     nothing in the whole song. A song that stopped by itself is left
+    //     alone: Play asks for it again anyway (after_state_change()).
+    //   - On sign-out: an active full (or not-yet-known) catalog song stops
+    //     instead of playing on (#263), and a later Play asks the page for it
+    //     again as a preview; a switch heading to a catalog song finishes
+    //     Stopped. An already-loaded preview and non-catalog sources (Tone,
+    //     ClearFilm, WidevineFilm) are left alone.
+    //
+    // Ok, or why the page couldn't get ready, as for Next; then nothing
+    // changes.
     [[nodiscard]] CommandStatus sign_in_changed(bool signed_in);
 
     // What the page's event means for what plays. The daemon reads it and
