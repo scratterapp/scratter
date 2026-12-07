@@ -866,9 +866,11 @@ TEST_CASE("what the page says, and what playback does about it", "[playback][pag
         CHECK(f.playback->judge(track_of(1, first + 1)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(track_of(1, 0)) == PageVerdict::Ignore);
     }
-    SECTION("ready and state are the page's own business") {
+    SECTION("ready and state are the page's own business, and the sign-in isn't playback's") {
         CHECK(f.playback->judge(event_of(PageEventKind::Ready)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(event_of(PageEventKind::State)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(event_of(PageEventKind::SignIn)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(event_of(PageEventKind::SignInPage)) == PageVerdict::Ignore);
     }
 
     SECTION("am:ended for the amLoad that plays plays the next one, even before am:track") {

@@ -467,6 +467,7 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
     case PageEventKind::Ready:
     case PageEventKind::State:
     case PageEventKind::SignIn:
+    case PageEventKind::SignInPage:
         return PageVerdict::Ignore; // the daemon's own state is what clients see
     case PageEventKind::Track:
         // A late am:track for a song that's no longer playing is old news,

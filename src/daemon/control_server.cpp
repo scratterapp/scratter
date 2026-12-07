@@ -38,6 +38,7 @@ void ControlServer::accept_clients() {
             return; // nobody else waiting
         }
         auto client = std::make_unique<Client>(std::move(**accepted));
+        client->id = next_client_id_++;
         Client* raw = client.get();
         raw->channel.set_readable_callback([this, raw] {
             read_from(*raw);
@@ -227,7 +228,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         // main() starts it and broadcasts the state when it's done. One with
         // nothing to do (always a Query, which may still start a new read)
         // is answered with the state as it is, so the asker hears back.
-        const AuthAnswer answer = auth_.request(body->action);
+        const AuthAnswer answer = auth_.request(body->action, client.id);
         reply(client, header, answer.status);
         if (answer.status == CommandStatus::Ok && answer.answer_now) {
             send_auth(client);
@@ -338,6 +339,21 @@ int ControlServer::raise_windows() {
         }
     }
     return raised;
+}
+
+bool ControlServer::send_sign_in_page(ClientId asker, std::string_view url) {
+    const auto body = common::make_sign_in_page(url);
+    if (!body) {
+        std::fprintf(stderr, "the sign-in page's address isn't one a client may open; not sent\n");
+        return false;
+    }
+    const auto client = std::ranges::find_if(
+        clients_, [&](const auto& each) { return each->id == asker && !each->closed; });
+    if (client == clients_.end()) {
+        return false;
+    }
+    send(**client, common::encode_message(next_header(Opcode::SignInPageEvent), *body));
+    return !(*client)->closed;
 }
 
 int ControlServer::window_count() const {

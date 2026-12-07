@@ -6,8 +6,9 @@
 // share the link's state, so this file is also what linux-tsan checks for
 // data races in it.
 //
-// The last test plays a broken daemon with a bare IpcListener, to check the
-// link gives up on one that never answers or sends garbage.
+// The last tests play a daemon with a bare IpcListener, to check the link
+// gives up on one that never answers or sends garbage, and takes only a
+// sign-in page address on 127.0.0.1.
 //
 // Linux-only for now, like test_daemon.cpp: it starts and kills the daemon
 // with posix_spawn and kill (daemon_process.hpp).
@@ -32,6 +33,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -298,8 +300,9 @@ TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]
     const AuthState settled = l.state().auth;
     CHECK((settled == AuthState::SignedOut || settled == AuthState::Unavailable));
 
-    // A daemon with CEF would open Apple's sign-in window for real, so it's
-    // only asked when there's no keyring to keep the token in.
+    // A daemon with CEF would start CEF and read the keyring for the
+    // developer token, so it's only asked when there's no keyring to keep the
+    // sign-in in.
     if (!AM_DAEMON_HAS_CEF || settled != AuthState::SignedOut) {
         CHECK(outcome_of(window, l, l.sign_in()) == (settled == AuthState::SignedOut
                                                          ? CommandOutcome::NotSupported
@@ -370,11 +373,12 @@ TEST_CASE("the window's link says when the daemon isn't running and reconnects",
 
 namespace {
 
-// Listens like the daemon but doesn't behave like it: either says nothing at
-// all, or answers the hello with 32 bytes of junk. Runs its own reactor
-// thread. Made on the heap so the callbacks' `this` stays put.
+// Listens like the daemon but doesn't behave like it: says nothing at all,
+// answers the hello with 32 bytes of junk, or answers it and then sends a
+// SignInPageEvent with `page`, which no daemon sends unasked. Runs its own
+// reactor thread. Made on the heap so the callbacks' `this` stays put.
 struct BrokenDaemon {
-    enum class Mode { Silent, Garbage };
+    enum class Mode { Silent, Garbage, SignInPage };
 
     Reactor reactor;
     Mode mode;
@@ -382,15 +386,18 @@ struct BrokenDaemon {
     std::vector<std::unique_ptr<IpcChannel>> clients;
     std::vector<std::byte> buffer = std::vector<std::byte>(am::common::kMaxFrameBytes);
     std::thread thread;
+    am::common::SignInPageBody page{};
 
     BrokenDaemon(Reactor r, Mode m) : reactor(std::move(r)), mode(m) {}
     BrokenDaemon(const BrokenDaemon&) = delete;
     BrokenDaemon& operator=(const BrokenDaemon&) = delete;
 
-    static std::unique_ptr<BrokenDaemon> start(const std::string& name, Mode mode) {
+    static std::unique_ptr<BrokenDaemon> start(const std::string& name, Mode mode,
+                                               am::common::SignInPageBody page = {}) {
         auto reactor = Reactor::create();
         REQUIRE(reactor.has_value());
         auto d = std::make_unique<BrokenDaemon>(std::move(*reactor), mode);
+        d->page = page;
         auto listener = IpcListener::listen(d->reactor, name);
         REQUIRE(listener.has_value());
         d->listener.emplace(std::move(*listener));
@@ -418,6 +425,17 @@ struct BrokenDaemon {
         }
     }
 
+    static am::common::FrameHeader header(am::common::Opcode opcode) {
+        return am::common::FrameHeader{.magic = 0,
+                                       .payload_bytes = 0,
+                                       .seq_id = 1,
+                                       .timestamp_ns = 0,
+                                       .version = 0,
+                                       .opcode = opcode,
+                                       .flags = 0,
+                                       .header_crc32c = 0};
+    }
+
     void read(IpcChannel* channel) {
         for (;;) {
             auto r = channel->receive(buffer);
@@ -431,6 +449,16 @@ struct BrokenDaemon {
             if (mode == Mode::Garbage) {
                 std::vector<std::byte> junk(am::common::kFrameHeaderBytes, std::byte{0xAB});
                 (void)channel->send(junk);
+            }
+            if (mode == Mode::SignInPage) {
+                using am::common::Opcode;
+                const auto hello = am::common::encode_message(
+                    header(Opcode::HelloAck),
+                    am::common::HelloBody{.name = am::common::make_peer_name("fake")});
+                const auto event =
+                    am::common::encode_message(header(Opcode::SignInPageEvent), page);
+                (void)channel->send(hello);
+                (void)channel->send(event);
             }
         }
     }
@@ -463,5 +491,44 @@ TEST_CASE("the window's link gives up on a daemon that misbehaves", "[daemon_lin
             return s.status == LinkStatus::Failed && s.error == std::errc::bad_message;
         }));
         CHECK((*link)->state().connection_count == 0);
+    }
+}
+
+TEST_CASE("the window's link takes the sign-in page's address, and no other",
+          "[daemon_link][auth]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-sign-in-page";
+    Window window;
+    DaemonLinkOptions options = options_for(name);
+    options.reply_timeout = 300ms;
+
+    SECTION("an address on 127.0.0.1 counts, and arrives as sent") {
+        constexpr std::string_view kUrl = "http://127.0.0.1:50123/AAAAAAAAAAAAAAAAAAAAAA";
+        auto page = am::common::make_sign_in_page(kUrl);
+        REQUIRE(page);
+        auto daemon = BrokenDaemon::start(name, BrokenDaemon::Mode::SignInPage, *page);
+        auto link = DaemonLink::start(options, window.callback());
+        REQUIRE(link.has_value());
+        REQUIRE(window.wait_for(**link,
+                                [](const DaemonState& s) { return s.sign_in_page_count == 1; }));
+        const DaemonState s = (*link)->state();
+        CHECK(s.sign_in_page_url == kUrl);
+        CHECK(s.status == LinkStatus::Connected);
+    }
+
+    SECTION("anywhere else, and the link hangs up instead") {
+        // Written by hand: make_sign_in_page() wouldn't make it.
+        am::common::SignInPageBody page{};
+        constexpr std::string_view kElsewhere = "https://example.com/";
+        std::ranges::copy(kElsewhere, page.url.begin());
+        REQUIRE_FALSE(am::common::is_valid(page));
+        auto daemon = BrokenDaemon::start(name, BrokenDaemon::Mode::SignInPage, page);
+        auto link = DaemonLink::start(options, window.callback());
+        REQUIRE(link.has_value());
+        CHECK(window.wait_for(**link, [](const DaemonState& s) {
+            return s.status == LinkStatus::Failed && s.error == std::errc::bad_message;
+        }));
+        CHECK((*link)->state().sign_in_page_count == 0);
+        CHECK((*link)->state().sign_in_page_url.empty());
     }
 }

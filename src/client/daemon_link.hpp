@@ -19,7 +19,9 @@
 //     keys shows up at once, even while the window sleeps waiting for events.
 //     A RaiseWindowEvent (the player clicked in the media widget) arrives
 //     the same way, as DaemonState::raise_count going up, and so does where
-//     the Apple ID sign-in stands (an AuthStatusEvent, DaemonState::auth).
+//     the Apple ID sign-in stands (an AuthStatusEvent, DaemonState::auth)
+//     and, after this window asked to sign in, the address of the sign-in
+//     page (a SignInPageEvent, DaemonState::sign_in_page_count).
 //
 // A mutex is fine here: the "no locks" rule is for the audio callback, and
 // neither thread is that. The lock is held only to copy a small struct.
@@ -114,7 +116,7 @@ class DaemonLink {
     RequestId seek(std::uint64_t position_micros);
     // The Apple ID sign-in (#127). Ok once it has started; DaemonState::auth
     // changes when it's done. A daemon built without CEF answers
-    // NotSupported: it can't open Apple's sign-in.
+    // NotSupported: it can't serve the sign-in page.
     RequestId sign_in();
     RequestId sign_out();
     // Asks where sign-in stands. When the keyring wouldn't hand the sign-in

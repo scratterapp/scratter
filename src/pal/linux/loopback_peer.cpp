@@ -81,7 +81,7 @@ std::expected<std::string, std::error_code> read_all(const char* path) {
         return std::unexpected(std::error_code(errno, std::system_category()));
     }
     std::string text;
-    std::array<char, 64 * 1024> chunk{};
+    std::array<char, std::size_t{64} * 1024> chunk{};
     while (true) {
         const std::size_t got = std::fread(chunk.data(), 1, chunk.size(), file.get());
         text.append(chunk.data(), got);

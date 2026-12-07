@@ -114,7 +114,8 @@ loopback_client_port(std::string_view client_address) {
     }
     unsigned char differ = 0;
     for (std::size_t i = 0; i < a.size(); ++i) {
-        differ |= static_cast<unsigned char>(a[i] ^ b[i]);
+        differ |= static_cast<unsigned char>(static_cast<unsigned char>(a[i]) ^
+                                             static_cast<unsigned char>(b[i]));
     }
     return differ == 0;
 }

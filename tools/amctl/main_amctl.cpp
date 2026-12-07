@@ -622,13 +622,60 @@ std::string_view auth_problem_text(AuthProblem problem) {
     return "something went wrong (the daemon's log says what)";
 }
 
+// A sign-in under way: the daemon sends this client the sign-in page's
+// address once the page is served, which can wait for the keyring's password
+// (the page needs the developer token). The user opens it in a browser; it
+// works once, for this user only (spec 3.3.3), and the sign-in goes on after
+// amctl exits. One that ends first (SignedOut, or SignedIn from another
+// client's page) says so instead.
+int sign_in_page(Connection& c) {
+    std::fprintf(stderr, "waiting for the sign-in page (the keyring may ask for its password)\n");
+    const auto deadline = Clock::now() + kKeyringTimeout;
+    for (;;) {
+        auto frame = next_frame(c, deadline);
+        if (!frame) {
+            report(frame.error(), kKeyringTimeout);
+            return kExitFailed;
+        }
+        if (frame->header.opcode == Opcode::SignInPageEvent) {
+            const auto page = decode_body<SignInPageBody>(frame->payload);
+            if (!page) {
+                std::fprintf(stderr, "the daemon sent a sign-in page amctl can't read\n");
+                return kExitFailed;
+            }
+            const std::string url(sign_in_page_url(*page));
+            std::printf("auth sign-in: open this in your browser to sign in (it works once):\n"
+                        "%s\n",
+                        url.c_str());
+            return kExitOk;
+        }
+        if (frame->header.opcode != Opcode::AuthStatusEvent) {
+            continue;
+        }
+        const auto status = decode_body<AuthStatusBody>(frame->payload);
+        if (!status) {
+            std::fprintf(stderr, "the daemon sent a sign-in state amctl can't read\n");
+            return kExitFailed;
+        }
+        if (status->state == AuthState::SigningIn) {
+            continue;
+        }
+        std::printf("auth sign-in: %s\n", auth_state_text(status->state, status->problem).data());
+        if (const std::string_view why = auth_problem_text(status->problem); !why.empty()) {
+            std::printf("last attempt: %s\n", why.data());
+        }
+        return status->state == AuthState::SignedIn ? kExitOk : kExitFailed;
+    }
+}
+
 // The AuthStatusEvent after the ack is the answer: straight away for a
 // query, once the keyring is done for a sign-out, which can take a while if
 // the keyring asks for its password first. (The one that follows the
 // HelloAck came before the ack, so it's skipped.) A query answered with
 // Checking (the daemon's first read, or a keyring that wouldn't open being
 // read again) waits for the read's result the same way. A sign-out that
-// ends anything but signed out has failed, and says why.
+// ends anything but signed out has failed, and says why. A sign-in under
+// way waits for the sign-in page's address (sign_in_page()).
 int auth(Connection& c, const Arguments& args) {
     const std::string_view what = args.auth_action == AuthAction::SignIn    ? "auth sign-in"
                                   : args.auth_action == AuthAction::SignOut ? "auth sign-out"
@@ -647,10 +694,10 @@ int auth(Connection& c, const Arguments& args) {
         const bool sign_in = args.auth_action == AuthAction::SignIn;
         const std::string_view result =
             sign_in && answer->status == CommandStatus::NotSupported
-                ? "this daemon was built without CEF, so it can't open Apple's sign-in"
+                ? "this daemon was built without CEF, so it can't serve the sign-in page"
             : sign_in && answer->status == CommandStatus::Failed
-                ? "the daemon is still reading the keyring, there's no keyring, a test film is "
-                  "playing, or CEF didn't start (the daemon's log says which)"
+                ? "the daemon is still reading the keyring, there's no keyring, or CEF didn't "
+                  "start (the daemon's log says which)"
             : answer->status == CommandStatus::Failed
                 ? "the daemon is still reading the keyring, or there's no keyring (`amctl auth` "
                   "says which)"
@@ -679,6 +726,9 @@ int auth(Connection& c, const Arguments& args) {
     if (!status) {
         std::fprintf(stderr, "the daemon sent a sign-in state amctl can't read\n");
         return kExitFailed;
+    }
+    if (args.auth_action == AuthAction::SignIn && status->state == AuthState::SigningIn) {
+        return sign_in_page(c);
     }
     const bool failed = signing_out && status->state != AuthState::SignedOut;
     if (failed) {

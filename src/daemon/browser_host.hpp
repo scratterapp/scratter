@@ -135,17 +135,17 @@ class BrowserHost {
     // (user_token_script() refused it); it's wiped either way.
     [[nodiscard]] bool set_user_token(std::string&& token);
 
-    // Starts the Apple ID sign-in (#127): runs amSignIn() in the player page
-    // (show_player() first, and a developer token), which opens Apple's
-    // sign-in in a window of its own, the one window the daemon ever shows.
-    // It ends with an am:sign-in page event: the token, cancelled (the user
-    // closed the window) or failed. The host sends a failed one itself when
-    // the player page goes away first or never opens, or when the browser
-    // never opens the window (kSignInWindowDeadline in sign_in_window.hpp,
-    // #188).
+    // Starts the Apple ID sign-in (#127, #165), or adds to the one under way:
+    // serves the sign-in page on 127.0.0.1 (sign_in_server.hpp) for the
+    // user's browser, and makes one address of it per call, each sent back
+    // as a SignInPage page event, in order, once the page is served. Needs
+    // the developer token (set_developer_token()), which the page hands to
+    // MusicKit; without one it ends at once. It ends with a SignIn page
+    // event: the token, cancelled (not finished within
+    // kBrowserSignInTimeout) or failed (an address loaded twice, or no port
+    // to serve the page on).
     void sign_in();
-    // Closes the sign-in window, or keeps it from opening. Nothing more is
-    // reported for it.
+    // Stops serving the sign-in page. Nothing more is reported for it.
     void cancel_sign_in();
 
     // The player page's events since the last call, oldest first.

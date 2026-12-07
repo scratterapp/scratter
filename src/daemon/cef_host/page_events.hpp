@@ -52,6 +52,10 @@ enum class PageEventKind : std::uint8_t {
     Ended,  // the song played to its end
     Error,  // something failed; see PageEvent::error and PageEvent::text
     SignIn, // the Apple ID sign-in ended; see PageEvent::sign_in
+    // The host's own, never a page line: the sign-in page in the user's
+    // browser is ready, and PageEvent::text holds its address, a secret
+    // that's never logged (#165, sign_in_server.hpp).
+    SignInPage,
 };
 
 // How am:sign-in ended.
@@ -88,7 +92,8 @@ struct PageEvent {
     common::PlaybackState state = common::PlaybackState::Stopped; // State only
     PageError error = PageError::Other;                           // Error only
     PageTrack track;                                              // Track only
-    std::string text; // Error and SignIn: MusicKit's own message, for the log; may be empty
+    std::string text; // Error and SignIn: MusicKit's own message, for the log; may be empty.
+                      // SignInPage: the page's address
     PageSignIn sign_in = PageSignIn::Failed; // SignIn only
     std::string user_token; // SignIn / SignedIn only: a secret, wiped once handed on
     // Track, Ended and Error: the number the daemon gave the amLoad() it's about.
