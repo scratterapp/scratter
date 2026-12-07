@@ -47,7 +47,9 @@ add_library(am_imgui STATIC
     ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp
 )
 target_include_directories(am_imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
-target_compile_definitions(am_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+# IMGUI_USE_WCHAR32 widens ImWchar from 16 to 32 bits so ImGui can decode and
+# look up supplementary-plane codepoints (most emoji live in U+1F000..U+1FFFF).
+target_compile_definitions(am_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_USE_WCHAR32)
 target_link_libraries(am_imgui PUBLIC SDL3::SDL3-static)
 if(MSVC)
     target_compile_options(am_imgui PRIVATE /EHs-c- /GR-)
@@ -97,9 +99,25 @@ target_link_libraries(am_client_library PUBLIC am_client_search am_net am_pal am
                                                Threads::Threads)
 am_enable_warnings(am_client_library)
 
+# The colors, spacing and embedded fonts (theme.hpp), apart from am-ui so the
+# tests can verify font loading and glyph coverage without a window.
+add_library(am_client_theme STATIC theme.cpp)
+target_include_directories(am_client_theme PUBLIC "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(am_client_theme PUBLIC am_imgui)
+am_enable_warnings(am_client_theme)
+
+# The fonts, compiled in (fonts/README.md says where they come from).
+include(EmbedFile)
+am_embed_file(am_client_theme ${CMAKE_CURRENT_SOURCE_DIR}/fonts/AtkinsonHyperlegible-Regular.ttf atkinson_regular)
+am_embed_file(am_client_theme ${CMAKE_CURRENT_SOURCE_DIR}/fonts/AtkinsonHyperlegible-Bold.ttf atkinson_bold)
+am_embed_file(am_client_theme ${CMAKE_CURRENT_SOURCE_DIR}/fonts/InstrumentSerif-Regular.ttf instrument_serif_regular)
+am_embed_file(am_client_theme ${CMAKE_CURRENT_SOURCE_DIR}/fonts/InstrumentSerif-Italic.ttf instrument_serif_italic)
+am_embed_file(am_client_theme ${CMAKE_CURRENT_SOURCE_DIR}/fonts/NotoSans-Regular.ttf noto_sans)
+am_embed_file(am_client_theme ${CMAKE_CURRENT_SOURCE_DIR}/fonts/NotoSerif-Regular.ttf noto_serif)
+am_embed_file(am_client_theme ${CMAKE_CURRENT_SOURCE_DIR}/fonts/NotoEmoji-Regular.ttf noto_emoji)
+
 add_executable(am-ui
     main_client.cpp
-    theme.cpp
     views/drawing.cpp
     views/library_view.cpp
     views/now_playing.cpp
@@ -107,8 +125,8 @@ add_executable(am-ui
     views/spectrum.cpp
     views/waiting_view.cpp
 )
-target_link_libraries(am-ui PRIVATE am_client_core am_client_search am_client_library am_imgui
-                                    am_net am_pal am_common)
+target_link_libraries(am-ui PRIVATE am_client_core am_client_search am_client_library
+                                    am_client_theme am_imgui am_net am_pal am_common)
 am_enable_warnings(am-ui)
 # Built next to the daemon (the top of the build folder), not in src/client/:
 # the daemon starts the am-ui that sits beside it when the desktop asks to see
@@ -123,12 +141,3 @@ if(WIN32)
     target_sources(am-ui PRIVATE "${PROJECT_SOURCE_DIR}/packaging/windows/am-ui.rc")
     set_target_properties(am-ui PROPERTIES WIN32_EXECUTABLE $<NOT:$<CONFIG:Debug>>)
 endif()
-
-# The fonts, compiled in (fonts/README.md says where they come from).
-include(EmbedFile)
-am_embed_file(am-ui ${CMAKE_CURRENT_SOURCE_DIR}/fonts/AtkinsonHyperlegible-Regular.ttf atkinson_regular)
-am_embed_file(am-ui ${CMAKE_CURRENT_SOURCE_DIR}/fonts/AtkinsonHyperlegible-Bold.ttf atkinson_bold)
-am_embed_file(am-ui ${CMAKE_CURRENT_SOURCE_DIR}/fonts/InstrumentSerif-Regular.ttf instrument_serif_regular)
-am_embed_file(am-ui ${CMAKE_CURRENT_SOURCE_DIR}/fonts/InstrumentSerif-Italic.ttf instrument_serif_italic)
-am_embed_file(am-ui ${CMAKE_CURRENT_SOURCE_DIR}/fonts/NotoSans-Regular.ttf noto_sans)
-am_embed_file(am-ui ${CMAKE_CURRENT_SOURCE_DIR}/fonts/NotoSerif-Regular.ttf noto_serif)

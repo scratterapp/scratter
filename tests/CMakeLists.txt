@@ -66,6 +66,7 @@ set(AM_TESTS
     test_playback
     test_user_token
     test_imgui_flags
+    test_theme
     test_web_view
     test_hot_path_allocations
 )
@@ -143,6 +144,9 @@ endif()
 # Joining ImGui's flags (src/client/views/imgui_flags.hpp) needs only ImGui's
 # header.
 target_link_libraries(test_imgui_flags PRIVATE am_imgui)
+
+# Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
+target_link_libraries(test_theme PRIVATE am_client_theme)
 
 # The catalog parser, over the saved responses in tests/data/catalog/.
 target_link_libraries(test_catalog_parser PRIVATE am_net)

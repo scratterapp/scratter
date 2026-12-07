@@ -32,15 +32,18 @@ ImFont* add_font(std::span<const unsigned char> bytes, bool merge = false) {
 }
 
 // Atkinson Hyperlegible and Instrument Serif only have Latin letters. Track
-// titles come in any language, so each font gets Noto behind it: Greek,
-// Cyrillic, Vietnamese and the rest of Latin. ImGui (since 1.92) only draws a
-// letter the first time it's shown, so the extra fonts cost the program's
-// size (about 1.1 MB), not memory for letters nobody uses. Chinese, Japanese
-// and Korean aren't in these; those fonts are 15 MB or more each.
+// and playlist titles come in any language and often include emoji, so each
+// font gets Noto behind it (Greek, Cyrillic, Vietnamese and the rest of Latin)
+// followed by Noto Emoji (monochrome TrueType outlines, so both FreeType and
+// stb_truetype render them). ImGui (since 1.92) only draws a glyph the first
+// time it's shown, so the fallback fonts cost the program's size (about 2 MB),
+// not memory for glyphs nobody uses. Chinese, Japanese and Korean aren't in
+// these; those fonts are 15 MB or more each.
 ImFont* add_font_with_fallback(std::span<const unsigned char> bytes,
                                std::span<const unsigned char> fallback) {
     ImFont* font = add_font(bytes);
     add_font(fallback, true);
+    add_font(embedded::noto_emoji(), true);
     return font;
 }
 
