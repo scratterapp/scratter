@@ -43,7 +43,7 @@ static_assert(std::endian::native == std::endian::little,
 
 // Stored little-endian, this is the bytes 41 4D 50 32: "AMP2" in a hex dump.
 inline constexpr std::uint32_t kProtocolMagic = 0x32504D41;
-inline constexpr std::uint16_t kProtocolVersion = 0x0002;
+inline constexpr std::uint16_t kProtocolVersion = 0x0003;
 
 inline constexpr std::size_t kFrameHeaderBytes = 32;
 inline constexpr std::uint32_t kMaxPayloadBytes = 65536;
