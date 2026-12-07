@@ -125,6 +125,12 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
                 track_artwork_url(*body).size() > kTrackArtworkUrlBytes) {
                 std::abort();
             }
+            // Nothing loaded means no text either (#253).
+            if (body->source == TrackSource::None &&
+                (!track_title(*body).empty() || !track_artist(*body).empty() ||
+                 !track_album(*body).empty() || !track_artwork_url(*body).empty())) {
+                std::abort();
+            }
         }
         break;
     case Opcode::QueueReplaceReq:

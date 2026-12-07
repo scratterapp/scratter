@@ -12,6 +12,7 @@
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
 #include "client/views/imgui_flags.hpp"
+#include "client/now_playing_text.hpp"
 #include "client/views/library_view.hpp"
 #include "client/views/search_view.hpp"
 #include "net/music_api.hpp"
@@ -40,7 +41,7 @@ namespace {
 
 constexpr std::string_view kPlaylistsJson =
     R"({"data":[)"
-    R"({"id":"p.1","type":"library-playlists","attributes":{"name":"Late Night Drive"}},)"
+    R"({"id":"p.1","type":"library-playlists","attributes":{"name":"Late Night Drive","description":{"standard":"Quiet synth tracks for empty highways."}}},)"
     R"({"id":"p.2","type":"library-playlists","attributes":{"name":"Focus, Mostly","curatorName":"Ada Brook"}},)"
     R"({"id":"p.empty","type":"library-playlists","attributes":{"name":""}})"
     R"(]})";
@@ -130,6 +131,22 @@ struct Scene {
         frame();
         io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
         frame();
+    }
+
+    void double_click(ImVec2 at) {
+        click(at);
+        click(at);
+    }
+
+    [[nodiscard]] std::optional<am::client::CommandResult>
+    wait_for_command(am::client::Command cmd) const {
+        for (int i = 0; i < 200; ++i) {
+            if (const auto r = link->state().last_result; r && r->command == cmd) {
+                return r;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return std::nullopt;
     }
 
     [[nodiscard]] bool wait_until_loaded() {
@@ -461,19 +478,21 @@ TEST_CASE("a search typed in the box shows its songs, and a click asks the daemo
     }
 }
 
-TEST_CASE("the search pane words the daemon's answers to a song") {
+TEST_CASE("the search pane words playback command answers cleanly") {
     using am::client::CommandOutcome;
     using am::client::song_answer_line;
-    CHECK(song_answer_line(std::nullopt) == "Asking the daemon\xE2\x80\xA6");
+    CHECK(song_answer_line(std::nullopt) == "Starting\xE2\x80\xA6");
+    CHECK(song_answer_line(CommandOutcome::Ok).empty());
     CHECK(song_answer_line(CommandOutcome::NotSupported) ==
-          "This daemon was built without CEF, so it can't play Apple Music songs");
-    CHECK(song_answer_line(CommandOutcome::Failed) ==
-          "The daemon couldn't start its browser (CEF) to play it");
-    CHECK(song_answer_line(CommandOutcome::NotConnected) == "The daemon isn't running");
+          "This build doesn't include Apple Music playback");
+    CHECK(song_answer_line(CommandOutcome::Failed) == "Couldn't start playback");
+    CHECK(song_answer_line(CommandOutcome::NotConnected) == "Not connected to the player");
     for (const CommandOutcome outcome :
-         {CommandOutcome::Ok, CommandOutcome::BadRequest, CommandOutcome::ConnectionLost,
-          CommandOutcome::TimedOut}) {
-        CHECK_FALSE(song_answer_line(outcome).empty());
+         {CommandOutcome::NotSupported, CommandOutcome::Failed, CommandOutcome::BadRequest,
+          CommandOutcome::NotConnected, CommandOutcome::ConnectionLost, CommandOutcome::TimedOut}) {
+        const std::string_view text = song_answer_line(outcome);
+        CHECK_FALSE(text.empty());
+        CHECK(text.find("daemon") == std::string_view::npos);
     }
 }
 
@@ -538,4 +557,248 @@ TEST_CASE("the player bar draws cleanly when nothing is loaded (#181)", "[librar
     std::this_thread::sleep_for(std::chrono::milliseconds{50});
     CHECK_FALSE(scene.link->state().last_result.has_value());
     CHECK(scene.screen == Screen::Library);
+}
+
+TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (#258)",
+          "[library][view]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    const Headless imgui{{960.0f, 600.0f}};
+
+    SECTION("Play chip sends ReplaceQueue") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        const auto answer = scene.wait_for_command(Command::ReplaceQueue);
+        REQUIRE(answer);
+        CHECK(answer->id == *scene.view.asked_queue_request());
+        scene.state.last_result = answer;
+        scene.frame();
+    }
+
+    SECTION("Shuffle chip sends ReplaceQueue") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        // Shuffle sits to the right of Play (disjoint x range from Play).
+        for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 445; x < 530 && !scene.view.asked_queue_request(); x += 12) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        CHECK(scene.wait_for_command(Command::ReplaceQueue).has_value());
+    }
+
+    SECTION("single-click selects a song, double-click queues and plays it") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        // Single-click over the song rows must not send ReplaceQueue.
+        for (int y = 200; y < 340; y += 20) {
+            scene.click({500.0f, static_cast<float>(y)});
+        }
+        CHECK_FALSE(scene.view.asked_queue_request());
+
+        // Double-click lands on a song row and sends ReplaceQueue.
+        for (int y = 180; y < 380 && !scene.view.asked_queue_request(); y += 16) {
+            scene.double_click({500.0f, static_cast<float>(y)});
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        CHECK(scene.wait_for_command(Command::ReplaceQueue).has_value());
+    }
+
+    SECTION("Enter activates a focused song row once without repeating") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        // Click a song row to give it ImGui focus, then hold Enter.
+        for (int y = 200; y < 340; y += 20) {
+            scene.click({500.0f, static_cast<float>(y)});
+            ImGuiIO& io = ImGui::GetIO();
+            io.AddKeyEvent(ImGuiKey_Enter, true);
+            scene.frame();
+            if (scene.view.asked_queue_request()) {
+                const auto first_req = scene.view.asked_queue_request();
+                // Holding Enter across many frames must not fire repeat ReplaceQueue requests.
+                for (int i = 0; i < 40; ++i) {
+                    scene.frame();
+                }
+                CHECK(scene.view.asked_queue_request() == first_req);
+                io.AddKeyEvent(ImGuiKey_Enter, false);
+                scene.frame();
+                break;
+            }
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+            scene.frame();
+        }
+        REQUIRE(scene.view.asked_queue_request().has_value());
+        CHECK(scene.wait_for_command(Command::ReplaceQueue).has_value());
+    }
+
+    SECTION("unplayable playlists keep Play and Shuffle disabled and ignore double-click") {
+        Scene scene{nullptr, false};
+        scene.server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
+                            am::test::Answer{.body = std::string{kPlaylistsJson}});
+        scene.server.answer(
+            am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "")->url,
+            am::test::Answer{
+                .body =
+                    R"({"data":[{"id":"i.up","type":"library-songs","attributes":{"name":"Upload","artistName":"Me","albumName":"Local","durationInMillis":120000}}]})"});
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 90; y < 360; y += 16) {
+            scene.double_click({430.0f, static_cast<float>(y)});
+            scene.double_click({500.0f, static_cast<float>(y)});
+        }
+        CHECK_FALSE(scene.view.asked_queue_request());
+    }
+
+    SECTION("NotSupported shows error line, switching playlists or reconnecting clears feedback") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        const am::client::RequestId req_id = *scene.view.asked_queue_request();
+        REQUIRE(scene.wait_for_command(Command::ReplaceQueue).has_value());
+
+        scene.state.last_result =
+            am::client::CommandResult{.id = req_id,
+                                      .command = Command::ReplaceQueue,
+                                      .outcome = CommandOutcome::NotSupported};
+        scene.frame();
+        CHECK(scene.view.asked_queue_request() == req_id);
+
+        // Switching playlist clears the old playlist's queue feedback line.
+        for (int y = 0; y < 400 && scene.view.open_playlist() != 1; y += 6) {
+            scene.click({80.0f, static_cast<float>(y)});
+            scene.screen = Screen::Library;
+        }
+        REQUIRE(scene.view.open_playlist() == 1);
+        CHECK_FALSE(scene.view.asked_queue_request().has_value());
+
+        // Reconnecting to a new daemon clears stale feedback even on the same playlist.
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request().has_value());
+        ++scene.state.connection_count;
+        scene.frame();
+        CHECK_FALSE(scene.view.asked_queue_request().has_value());
+    }
+
+    SECTION("a newer command overtaking the queue answer clears the feedback line") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        scene.state.last_result =
+            am::client::CommandResult{.id = *scene.view.asked_queue_request() + 1,
+                                      .command = Command::Toggle,
+                                      .outcome = CommandOutcome::Ok};
+        scene.frame();
+        CHECK_FALSE(scene.view.asked_queue_request().has_value());
+    }
+
+    SECTION("active playlist shows Playing to pause, Play to resume, and clears on queue change") {
+        Scene scene;
+        scene.state.has_queue = true;
+        scene.state.queue_revision = 4;
+        // Start from fresh-daemon empty state (TrackSource::None) to ensure
+        // QueueChangedEvent latching doesn't race the asynchronous TrackChangedEvent.
+        scene.state.track_source = am::common::TrackSource::None;
+        scene.state.playback = am::common::PlaybackState::Stopped;
+        REQUIRE(scene.wait_until_loaded());
+
+        // Click Play on p.1.
+        ImVec2 play_pos{};
+        for (int y = 90; y < 260 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
+                play_pos = {static_cast<float>(x), static_cast<float>(y)};
+                scene.click(play_pos);
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        // Not active yet until the daemon confirms ReplaceQueue.
+        CHECK(scene.view.active_playlist_id().empty());
+        const am::client::RequestId req_id = *scene.view.asked_queue_request();
+        REQUIRE(scene.wait_for_command(Command::ReplaceQueue).has_value());
+
+        // Daemon acknowledges ReplaceQueue and bumps queue_revision to 5 BEFORE
+        // TrackChangedEvent(Catalog) arrives: active_playlist_id must latch and stay.
+        scene.state.last_result = am::client::CommandResult{
+            .id = req_id, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Ok};
+        scene.state.queue_revision = 5;
+        scene.state.playback = am::common::PlaybackState::Playing;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+
+        // TrackChangedEvent arrives on a later frame.
+        scene.state.track_source = am::common::TrackSource::Catalog;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+
+        // Clicking the orange "Playing" chip pauses playback.
+        scene.click(play_pos);
+        CHECK(scene.wait_for_command(Command::Pause).has_value());
+
+        // Clicking "Play" while paused on the same active playlist resumes it.
+        scene.state.playback = am::common::PlaybackState::Paused;
+        scene.frame();
+        scene.click(play_pos);
+        CHECK(scene.wait_for_command(Command::Play).has_value());
+
+        // External queue replacement (Search / amctl) bumps queue_revision and clears active state.
+        scene.state.queue_revision = 6;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id().empty());
+    }
+
+    SECTION("switching playlists before a failed ReplaceQueue does not leave it active") {
+        Scene scene;
+        scene.state.has_queue = true;
+        scene.state.queue_revision = 10;
+        REQUIRE(scene.wait_until_loaded());
+
+        for (int y = 90; y < 260 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        const am::client::RequestId req_id = *scene.view.asked_queue_request();
+
+        // Switch to p.2 while ReplaceQueue for p.1 is still in flight (clears error banner).
+        for (int y = 0; y < 400 && scene.view.open_playlist() != 1; y += 6) {
+            scene.click({80.0f, static_cast<float>(y)});
+            scene.screen = Screen::Library;
+        }
+        REQUIRE(scene.view.open_playlist() == 1);
+        CHECK_FALSE(scene.view.asked_queue_request().has_value());
+
+        // p.1's ReplaceQueue fails: must never mark p.1 active.
+        scene.state.last_result =
+            am::client::CommandResult{.id = req_id,
+                                      .command = Command::ReplaceQueue,
+                                      .outcome = CommandOutcome::NotSupported};
+        scene.frame();
+        CHECK(scene.view.active_playlist_id().empty());
+
+        // Even if a later unrelated queue change occurs, p.1 must not become active.
+        scene.state.queue_revision = 11;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id().empty());
+    }
 }

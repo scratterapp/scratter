@@ -27,10 +27,6 @@
 
 namespace am::client {
 
-// What the window says about the daemon's answer to a song it was asked to
-// play. Nothing yet (nullopt) is "Asking the daemon…".
-[[nodiscard]] std::string_view song_answer_line(std::optional<CommandOutcome> outcome);
-
 class SearchView {
   public:
     // `search` must outlive the view.

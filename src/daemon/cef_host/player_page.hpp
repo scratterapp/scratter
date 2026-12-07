@@ -508,8 +508,9 @@ window.amStop = () => {
 
 // amSetUserToken("<token>") signs MusicKit in with a saved Music-User-Token;
 // amSetUserToken("") signs it out. Songs loaded after it play in full or as
-// previews to match; MusicKit leaves the song it has loaded as it is, so the
-// daemon loads that one again (#163).
+// previews to match; MusicKit leaves the song it has loaded as it is, so on
+// sign-in the daemon loads a preview again (#163) and on sign-out it stops
+// active full-song playback (#263).
 window.amSetUserToken = (token) => {
   userToken = String(token ?? '');
   if (music) queueUserToken();

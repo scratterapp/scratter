@@ -140,7 +140,10 @@ The "Desktop development with C++" workload brings MSVC and a Windows 10/11 SDK
 WASAPI, DPAPI, Named Pipes, IOCP, DirectX 11 and C++/WinRT (SMTC) all ship with the
 Windows SDK. CMake fetches SDL3 and ImGui itself, as on Linux, and libcurl too
 (`src/net/CMakeLists.txt`): Windows has no system copy, so it's built with Schannel,
-Windows' own TLS, and uses the Windows certificate store. nghttp2 is built with it, for HTTP/2. CEF needs its own Windows build with AAC turned on, unpacked into
+Windows' own TLS, and uses the Windows certificate store. nghttp2 is built with it, for HTTP/2. CMake also
+downloads the WebView2 SDK from NuGet (`cmake/WebView2.cmake`); the WebView2 runtime
+itself is the one Windows already has. Only to debug with CEF (`AM_WITH_CEF`; Windows
+plays full songs through WebView2, #200), CEF needs its own Windows build with AAC turned on, unpacked into
 `third_party/cef/` (spec section 3.1.1).
 
 Build, from **Developer PowerShell for VS 2022** (so `cl.exe` is on the path):

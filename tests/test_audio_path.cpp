@@ -157,7 +157,11 @@ float settled_drift_ppm(bool paced, double producer_ppm, int callbacks, int seco
 
 } // namespace
 
-TEST_CASE("a tone written by the clock lets the drift controller settle (#85)", "[audio_path]") {
+// [slow]: most of this binary's run time. The nightly mutation job, which runs
+// the binary once per mutant, leaves it out (~[slow]); test_resampler_drift
+// covers the drift controller on its own.
+TEST_CASE("a tone written by the clock lets the drift controller settle (#85)",
+          "[audio_path][slow]") {
     for (const int callbacks : {1, 4}) {
         CAPTURE(callbacks);
         // Same clocks: nothing to correct.

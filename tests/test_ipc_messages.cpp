@@ -322,6 +322,16 @@ TEST_CASE("TrackChangedBody carries TrackSource::None when nothing is loaded", "
     bad = good;
     bad[20] = bad[21] = bad[22] = bad[23] = std::byte{0}; // queue_index 0 instead of kNoQueueIndex
     CHECK(decode_body<TrackChangedBody>(bad).error() == BodyError::BadValue);
+
+    // Nor any text (#253): the daemon sends all four fields empty.
+    for (const std::size_t offset : {24U, 280U, 536U, 792U}) { // title, artist, album, artwork_url
+        INFO("text field at byte " << offset);
+        bad = good;
+        bad[offset] = std::byte{'x'};
+        const auto decoded = decode_body<TrackChangedBody>(bad);
+        REQUIRE_FALSE(decoded.has_value());
+        CHECK(decoded.error() == BodyError::BadValue);
+    }
 }
 
 TEST_CASE("track titles are zero-padded, and cut whole characters at 256 bytes",

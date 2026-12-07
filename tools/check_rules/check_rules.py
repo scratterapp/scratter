@@ -201,6 +201,10 @@ LAYERS = {
     "src/daemon/audio_engine": ("src/common",),
     # The CEF host implements daemon/browser_host.hpp, so it reaches up to it.
     "src/daemon/cef_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon"),
+    # The WebView2 host (#200) implements daemon/browser_host.hpp too, on the
+    # PAL web view, and shares the page, its policy and its scripts with CEF's.
+    "src/daemon/browser_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon",
+                                "src/daemon/cef_host"),
     "src/daemon": ("src/common", "src/net", "src/pal/interfaces", "src/daemon/audio_engine",
                    "src/daemon/cef_host"),
     "src/client/fonts": (),
