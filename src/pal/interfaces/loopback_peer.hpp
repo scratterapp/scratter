@@ -21,9 +21,11 @@
 // when no such connection is open (it may have closed already).
 //
 //   Linux:    reads /proc/net/tcp, which lists every IPv4 TCP socket in this
-//             network namespace with the user that owns it.
+//             network namespace with the user that owns it, then tcp6, where
+//             a client on an IPv6 socket reaches 127.0.0.1 as ::ffff:127.0.0.1.
 //   Windows:  GetExtendedTcpTable names the process that owns the
-//             connection; its token's user is compared with this process's.
+//             connection (AF_INET, then AF_INET6 for the same mapped
+//             address); its token's user is compared with this process's.
 //
 // Programs running as the same user aren't told apart: they can read and
 // change the keyring anyway.
