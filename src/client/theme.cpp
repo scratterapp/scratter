@@ -14,11 +14,11 @@ namespace {
 // (ImFontConfig::MergeMode) instead of making a new one: ImGui looks a letter
 // up in the first font, and only if that doesn't have it, in the next.
 ImFont* add_font(std::span<const unsigned char> bytes, bool merge = false,
-                 const ImWchar* exclude_ranges = nullptr) {
+                 unsigned int loader_flags = 0) {
     ImGuiIO& io = ImGui::GetIO();
     ImFontConfig config;
     config.MergeMode = merge;
-    config.GlyphExcludeRanges = exclude_ranges;
+    config.FontLoaderFlags = loader_flags;
     // The bytes live in the program for its whole run, so ImGui must not
     // free them (it would by default).
     config.FontDataOwnedByAtlas = false;
@@ -38,21 +38,23 @@ ImFont* add_font(std::span<const unsigned char> bytes, bool merge = false,
 // Atkinson Hyperlegible and Instrument Serif only have Latin letters. Track
 // and playlist titles come in any language and often include emoji, so each
 // font gets Noto behind it (Greek, Cyrillic, Vietnamese and the rest of Latin)
-// followed by Noto Emoji (monochrome TrueType outlines, so both FreeType and
-// stb_truetype render them). ImGui (since 1.92) only draws a glyph the first
-// time it's shown, so the fallback fonts cost the program's size (about 2 MB),
-// not memory for glyphs nobody uses. Chinese, Japanese and Korean aren't in
-// these; those fonts are 15 MB or more each.
+// followed by Twemoji (COLRv0 layered vector color emoji, drawn in full color
+// at any size through FreeType on both Linux and Windows). ImGui (since 1.92)
+// only draws a glyph the first time it's shown, so the fallback fonts cost the
+// program's size (about 2.6 MB), not memory for glyphs nobody uses. Chinese,
+// Japanese and Korean aren't in these; those fonts are 15 MB or more each.
 ImFont* add_font_with_fallback(std::span<const unsigned char> bytes,
                                std::span<const unsigned char> fallback) {
-    // NotoSerif-Regular.ttf maps U+200D (ZWJ) to a visible placeholder outline
-    // that a shaper would hide, whereas ImGui draws any non-empty glyph.
-    // Exclude U+200D from the text fallback so it falls through to Noto Emoji,
-    // whose U+200D is truly empty and zero-width.
-    static constexpr ImWchar kExcludeZwj[] = {0x200D, 0x200D, 0};
     ImFont* font = add_font(bytes);
-    add_font(fallback, true, kExcludeZwj);
-    add_font(embedded::noto_emoji(), true);
+    add_font(fallback, true);
+    add_font(embedded::twemoji(), true, ImGuiFreeTypeLoaderFlags_LoadColor);
+    // Remap invisible emoji control characters to U+200B (zero-width space,
+    // truly empty and zero-advance in Noto Sans and Noto Serif): Twemoji
+    // gives U+FE0F and U+200D a full 1-em advance, Noto Serif draws a visible
+    // placeholder outline for U+200D, and neither maps U+FE0E.
+    font->AddRemapChar(0xFE0F, 0x200B);
+    font->AddRemapChar(0xFE0E, 0x200B);
+    font->AddRemapChar(0x200D, 0x200B);
     return font;
 }
 

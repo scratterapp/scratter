@@ -1,7 +1,7 @@
-// Tests for am-ui's embedded fonts and emoji fallback (src/client/theme.cpp).
+// Tests for am-ui's embedded fonts and color emoji fallback (src/client/theme.cpp).
 // Runs Dear ImGui headless without a window or GPU, checking that 32-bit
-// codepoints are enabled and that ASCII, non-Latin, and emoji codepoints all
-// resolve from the expected merged source in every loaded font.
+// codepoints and FreeType are enabled and that ASCII, non-Latin, and full-color
+// emoji codepoints all resolve from the expected merged source in every font.
 
 #include "client/theme.hpp"
 #include "client/views/imgui_flags.hpp"
@@ -40,12 +40,13 @@ struct NamedFont {
 
 struct ExpectedGlyph {
     ImWchar codepoint;
-    unsigned int source_idx; // 0 = primary, 1 = Noto Sans/Serif, 2 = Noto Emoji
+    unsigned int source_idx; // 0 = primary, 1 = Noto Sans/Serif, 2 = Twemoji
+    bool colored;
 };
 
 } // namespace
 
-TEST_CASE("load_fonts resolves ASCII, non-Latin, and emoji glyphs in every theme font",
+TEST_CASE("load_fonts resolves ASCII, non-Latin, and color emoji glyphs in every theme font",
           "[theme][fonts]") {
     const HeadlessImGui imgui;
     const am::client::Fonts fonts = am::client::load_fonts();
@@ -59,20 +60,20 @@ TEST_CASE("load_fonts resolves ASCII, non-Latin, and emoji glyphs in every theme
         NamedFont{"display_italic", fonts.display_italic},
     };
 
-    // Visible glyphs spanning primary ASCII (including '7', which Noto Emoji
-    // also maps at full emoji width), Noto Sans/Serif fallback, BMP emoji, and
-    // supplementary-plane (U+1F000+) emoji from Noto Emoji.
+    // Visible glyphs spanning primary ASCII (including '7', which Twemoji also
+    // maps), Noto Sans/Serif fallback, BMP emoji, and supplementary-plane
+    // (U+1F000+) full-color COLRv0 emoji from Twemoji.
     constexpr std::array<ExpectedGlyph, 10> kVisibleGlyphs{{
-        {'A', 0},
-        {'7', 0},
-        {0x03B1, 1},  // α (Greek, Noto Sans/Serif)
-        {0x0416, 1},  // Ж (Cyrillic, Noto Sans/Serif)
-        {0x2764, 2},  // ❤ (heavy black heart, Noto Emoji)
-        {0x2B50, 2},  // ⭐ (star, Noto Emoji)
-        {0x1F525, 2}, // 🔥 (fire, Noto Emoji)
-        {0x1F3B5, 2}, // 🎵 (musical note, Noto Emoji)
-        {0x1F3B6, 2}, // 🎶 (multiple musical notes, Noto Emoji)
-        {0x1F600, 2}, // 😀 (grinning face, Noto Emoji)
+        {'A', 0, false},
+        {'7', 0, false},
+        {0x03B1, 1, false}, // α (Greek, Noto Sans/Serif)
+        {0x0416, 1, false}, // Ж (Cyrillic, Noto Sans/Serif)
+        {0x2764, 2, true},  // ❤ (heavy black heart, Twemoji)
+        {0x2B50, 2, true},  // ⭐ (star, Twemoji)
+        {0x1F525, 2, true}, // 🔥 (fire, Twemoji)
+        {0x1F3B5, 2, true}, // 🎵 (musical note, Twemoji)
+        {0x1F3B6, 2, true}, // 🎶 (multiple musical notes, Twemoji)
+        {0x1F600, 2, true}, // 😀 (grinning face, Twemoji)
     }};
 
     for (const NamedFont& entry : loaded) {
@@ -88,18 +89,19 @@ TEST_CASE("load_fonts resolves ASCII, non-Latin, and emoji glyphs in every theme
             CHECK(glyph->Codepoint == expected.codepoint);
             CHECK(glyph->SourceIdx == expected.source_idx);
             CHECK(glyph->Visible != 0);
+            CHECK((glyph->Colored != 0) == expected.colored);
             CHECK(glyph->AdvanceX > 0.0f);
         }
 
-        // Variation selectors (U+FE0F, U+FE0E) and ZWJ (U+200D) must resolve
-        // from Noto Emoji as invisible zero-width glyphs (not fallback boxes
-        // and not NotoSerif's visible placeholder outline for U+200D).
+        // Variation selectors (U+FE0F, U+FE0E) and ZWJ (U+200D) are remapped
+        // to U+200B in Noto Sans/Serif so they stay invisible and zero-width
+        // (no fallback box, no 1-em Twemoji gap, no NotoSerif placeholder).
         for (const ImWchar cp : {ImWchar{0xFE0F}, ImWchar{0xFE0E}, ImWchar{0x200D}}) {
             CAPTURE(cp);
             const ImFontGlyph* glyph = baked->FindGlyphNoFallback(cp);
             REQUIRE(glyph != nullptr);
             CHECK(glyph->Codepoint == cp);
-            CHECK(glyph->SourceIdx == 2);
+            CHECK(glyph->SourceIdx == 1);
             CHECK(glyph->Visible == 0);
             CHECK(glyph->AdvanceX == 0.0f);
         }
@@ -108,8 +110,8 @@ TEST_CASE("load_fonts resolves ASCII, non-Latin, and emoji glyphs in every theme
         CHECK(baked->FindGlyphNoFallback(0xE000) == nullptr);
     }
 
-    // Merged emoji must scale proportionally when display fonts are baked at
-    // headline sizes (views push fonts.display up to ~4.2x kBodySize).
+    // Merged color emoji must scale proportionally when display fonts are baked
+    // at headline sizes (views push fonts.display up to ~4.2x kBodySize).
     ImFontBaked* display_body = fonts.display->GetFontBaked(am::client::kBodySize);
     ImFontBaked* display_large = fonts.display->GetFontBaked(am::client::kBodySize * 3.0f);
     REQUIRE(display_body != nullptr);
@@ -118,6 +120,7 @@ TEST_CASE("load_fonts resolves ASCII, non-Latin, and emoji glyphs in every theme
     const ImFontGlyph* large_fire = display_large->FindGlyphNoFallback(0x1F525);
     REQUIRE(small_fire != nullptr);
     REQUIRE(large_fire != nullptr);
+    CHECK(large_fire->Colored != 0);
     CHECK(large_fire->AdvanceX > small_fire->AdvanceX * 2.5f);
 
     ImGui::EndFrame();
@@ -150,9 +153,7 @@ TEST_CASE("emoji playlist and track names measure and draw cleanly", "[theme][fo
         CHECK(fire_size.x > 0.0f);
         CHECK(note_size.x > 0.0f);
         CHECK(heart_bare.x > 0.0f);
-        // U+FE0F and U+200D add zero advance width (no replacement boxes).
-        // Compare paired strings directly so fractional stb_truetype advances
-        // round identically on both sides.
+        // U+FE0F and U+200D add zero advance width (no gaps or boxes).
         CHECK(heart_vs16.x == heart_bare.x);
         CHECK(heart_on_fire.x == heart_and_fire.x);
 

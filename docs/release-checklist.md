@@ -30,14 +30,15 @@ These have to be settled before the first public binary.
 
 - [ ] **Third-party notices file.** A binary release includes the license text of
   everything compiled or bundled into it: CEF and Chromium (which carries its own
-  long list), SDL3, Dear ImGui, Catch2 only if it ends up in a shipped binary (it
+  long list), SDL3, Dear ImGui, FreeType (FTL), Catch2 only if it ends up in a shipped binary (it
   shouldn't, it's test-only), and any library added later (libcurl, simdjson).
   Name it `THIRD_PARTY_NOTICES.md` or similar and ship it next to the binaries.
 - [ ] **Fonts can be redistributed.** Any font bundled with `am-ui` has a license
   that allows shipping it (the OFL, used by most Google Fonts, does; many system
   and commercial fonts don't). Dear ImGui's built-in font is fine. Today that's
-  Atkinson Hyperlegible, Instrument Serif and Noto Sans/Serif/Emoji, all OFL: their license texts are in
-  `src/client/fonts/` and go in the notices file.
+  Atkinson Hyperlegible, Instrument Serif and Noto Sans/Serif (SIL OFL 1.1), plus Twemoji COLR
+  (Apache 2.0 / CC BY 4.0): their license texts are in `src/client/fonts/` and go in the notices
+  file.
 - [ ] **Images and icons are ours or licensed.** The logo and icons in
   `docs/assets/` and the `.desktop` icon are our own work. No Apple logo, no
   Apple Music icon, no album art bundled in the release.
