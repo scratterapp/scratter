@@ -89,8 +89,11 @@ endif()
 # test_pipewire_sink: watching handles with the IOCP reactor, plus the Windows
 # specifics of its wakeup and timer, the named pipe channel and the WASAPI sink,
 # and test_console_shutdown (Ctrl-C with a second console handler, as CEF adds).
+# test_webview2_view drives the real WebView2; Linux's web view stub defines
+# only create(), so these cases can't link there.
 if(WIN32)
-    list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown)
+    list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
+         test_webview2_view)
 endif()
 
 
