@@ -21,7 +21,9 @@
 
 #include <cstddef>
 #include <optional>
+#include <random>
 #include <string>
+#include <string_view>
 
 namespace am::client {
 
@@ -30,7 +32,7 @@ class LibraryView {
     // `library`, and `search` when there is one, must outlive the view.
     // Without a search the side bar has no Search entry.
     explicit LibraryView(UserLibrary& library, SearchView* search = nullptr)
-        : library_(library), search_(search) {}
+        : library_(library), search_(search), rng_(std::random_device{}()) {}
 
     // Fills the whole SDL window. Call between ImGui::NewFrame() and
     // ImGui::Render(), only while `state.status` is Connected. "Now playing"
@@ -43,6 +45,13 @@ class LibraryView {
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
     // True while the search is shown instead of a playlist.
     [[nodiscard]] bool search_open() const { return search_open_; }
+    // The newest ReplaceQueue request sent from this view (if still tracked),
+    // for the tests.
+    [[nodiscard]] std::optional<RequestId> asked_queue_request() const {
+        return asked_request_ == 0 ? std::nullopt : std::optional<RequestId>{asked_request_};
+    }
+    // Id of the playlist currently owning the daemon's queue, or empty.
+    [[nodiscard]] std::string_view active_playlist_id() const { return active_playlist_id_; }
 
   private:
     void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
@@ -52,6 +61,11 @@ class LibraryView {
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
                          const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
+    void queue_and_play(PlaylistQueue queue, std::string_view label, const DaemonState& state,
+                        DaemonLink& link);
+    void clear_asked_queue();
+    void clear_pending_playlist();
+    void clear_active_playlist();
 
     UserLibrary& library_;
     SearchView* search_ = nullptr;
@@ -60,6 +74,22 @@ class LibraryView {
     std::string open_id_;               // id of the playlist shown, preserved across refresh
     std::optional<std::size_t> picked_; // the song row clicked last, in that playlist
     bool scroll_to_top_ = false;        // a new playlist was opened
+    std::uint64_t seen_connection_ = 0; // clears stale queue feedback on daemon reconnect
+
+    // Tracks the newest Play/Shuffle/double-click queue request (for error
+    // feedback on the open playlist) and independently tracks which playlist
+    // owns the daemon's queue (validated by QueueChangedEvent revision).
+    std::string asked_playlist_id_;
+    std::string asked_label_;
+    RequestId asked_request_ = 0;
+    std::optional<CommandOutcome> asked_outcome_;
+    std::string pending_playlist_id_;
+    RequestId pending_playlist_request_ = 0;
+    bool pending_playlist_confirmed_ = false;
+    std::optional<std::uint32_t> pending_before_revision_;
+    std::string active_playlist_id_;
+    std::optional<std::uint32_t> active_playlist_revision_;
+    std::mt19937_64 rng_;
 
     // The volume slider's value while it's dragged, as in NowPlayingView.
     int slider_volume_ = 0;

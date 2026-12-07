@@ -71,6 +71,14 @@ TEST_CASE("a refused switch says why, and each source has a label", "[now_playin
     CHECK(command_failure_text(
               {.id = 6, .command = Command::Seek, .outcome = CommandOutcome::Failed}) ==
           "Couldn't seek: the daemon tried and it went wrong.");
+    CHECK(
+        command_failure_text(
+            {.id = 7, .command = Command::ReplaceQueue, .outcome = CommandOutcome::NotSupported}) ==
+        "Couldn't play the queue: this daemon was built without CEF, so it can't play Apple "
+        "Music songs.");
+    CHECK(command_failure_text(
+              {.id = 8, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Failed}) ==
+          "Couldn't play the queue: the daemon couldn't start its browser (CEF).");
 
     CHECK(std::string(source_label(am::common::TrackSource::Tone)) == "Tone");
     CHECK(std::string(source_label(am::common::TrackSource::ClearFilm)) == "Clear film");
@@ -108,6 +116,7 @@ TEST_CASE("now playing text distinguishes nothing loaded from a loaded track", "
 
     state.track_artist = "Daft Punk";
     CHECK(displayed_track_subtitle(state, "daemon") == "Daft Punk");
+    CHECK(player_bar_subtitle(state) == "Daft Punk  \xC2\xB7  Playing");
     state.track_album = "Discovery";
     CHECK(displayed_track_subtitle(state, "daemon") == "Daft Punk - Discovery");
 }

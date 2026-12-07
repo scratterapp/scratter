@@ -5,10 +5,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <random>
 #include <string>
 #include <string_view>
+#include <vector>
 
 using am::client::elide;
 using am::client::playlist_summary;
@@ -114,4 +117,117 @@ TEST_CASE("elide never cuts a letter in half") {
 TEST_CASE("elide gives nothing when not even the ellipsis fits") {
     CHECK(elide("Northbound", 0.5f, letters).empty());
     CHECK(elide("Northbound", 1.0f, letters) == "\xE2\x80\xA6");
+}
+
+namespace {
+
+Song song_with_id(std::uint64_t catalog_id) {
+    Song song = song_of(3 * kMinute);
+    song.catalog_id = catalog_id;
+    return song;
+}
+
+} // namespace
+
+TEST_CASE("build_playlist_queue filters unplayable tracks and maps start_row", "[library]") {
+    using am::client::build_playlist_queue;
+    using am::client::has_playable_tracks;
+
+    const std::array unplayable{song_with_id(0), song_with_id(0)};
+    CHECK_FALSE(has_playable_tracks(unplayable));
+    CHECK(build_playlist_queue(unplayable).items.empty());
+
+    const std::array mixed{song_with_id(0), song_with_id(101), song_with_id(0), song_with_id(202),
+                           song_with_id(303)};
+    CHECK(has_playable_tracks(mixed));
+
+    const auto ordered = build_playlist_queue(mixed);
+    REQUIRE(ordered.items.size() == 3);
+    CHECK(ordered.start_index == 0);
+    CHECK(ordered.items[0].catalog_id == 101);
+    CHECK(ordered.items[0].source == am::common::TrackSource::Catalog);
+    CHECK(ordered.items[1].catalog_id == 202);
+    CHECK(ordered.items[2].catalog_id == 303);
+
+    // Starting on row 3 (catalog_id 202) skips the two unplayable rows before it.
+    const auto from_middle = build_playlist_queue(mixed, 3);
+    REQUIRE(from_middle.items.size() == 3);
+    CHECK(from_middle.start_index == 1);
+    CHECK(from_middle.items[from_middle.start_index].catalog_id == 202);
+
+    // Starting on an unplayable or out-of-range row produces an empty queue.
+    CHECK(build_playlist_queue(mixed, 0).items.empty());
+    CHECK(build_playlist_queue(mixed, 2).items.empty());
+    CHECK(build_playlist_queue(mixed, mixed.size()).items.empty());
+}
+
+TEST_CASE("build_playlist_queue caps giant playlists at kMaxQueueItems while keeping start_row",
+          "[library]") {
+    using am::client::build_playlist_queue;
+    using am::common::kMaxQueueItems;
+
+    std::vector<Song> huge;
+    huge.reserve(kMaxQueueItems + 500);
+    for (std::size_t i = 0; i < kMaxQueueItems + 500; ++i) {
+        huge.push_back(song_with_id(i + 1));
+    }
+
+    const auto from_top = build_playlist_queue(huge, 10);
+    REQUIRE(from_top.items.size() == kMaxQueueItems);
+    CHECK(from_top.start_index == 10);
+    CHECK(from_top.items[from_top.start_index].catalog_id == 11);
+
+    // Near the kMaxQueueItems boundary: centered window keeps tracks both
+    // before and after the chosen track.
+    const std::size_t at_boundary = kMaxQueueItems - 1;
+    const auto from_boundary = build_playlist_queue(huge, at_boundary);
+    REQUIRE(from_boundary.items.size() == kMaxQueueItems);
+    CHECK(from_boundary.items[from_boundary.start_index].catalog_id == at_boundary + 1);
+    CHECK(from_boundary.start_index > 0);
+    CHECK(from_boundary.start_index + 1 < kMaxQueueItems);
+
+    const std::size_t near_end = kMaxQueueItems + 300;
+    const auto from_end = build_playlist_queue(huge, near_end);
+    REQUIRE(from_end.items.size() == kMaxQueueItems);
+    CHECK(from_end.items[from_end.start_index].catalog_id == near_end + 1);
+    CHECK(from_end.items.back().catalog_id == huge.size());
+}
+
+TEST_CASE("build_shuffled_queue keeps all playable tracks in shuffled order and caps at max",
+          "[library]") {
+    using am::client::build_shuffled_queue;
+    using am::common::kMaxQueueItems;
+
+    std::vector<Song> tracks;
+    for (std::uint64_t i = 1; i <= 20; ++i) {
+        tracks.push_back(song_with_id(i));
+        if (i % 5 == 0) {
+            tracks.push_back(song_with_id(0));
+        }
+    }
+
+    std::mt19937_64 rng{42}; // NOLINT(bugprone-random-generator-seed) deterministic shuffle test
+    const auto shuffled = build_shuffled_queue(tracks, rng);
+    REQUIRE(shuffled.items.size() == 20);
+    CHECK(shuffled.start_index == 0);
+
+    std::vector<std::uint64_t> ids;
+    ids.reserve(shuffled.items.size());
+    for (const auto& item : shuffled.items) {
+        CHECK(item.source == am::common::TrackSource::Catalog);
+        ids.push_back(item.catalog_id);
+    }
+    CHECK_FALSE(std::ranges::is_sorted(ids));
+    std::ranges::sort(ids);
+    for (std::uint64_t i = 0; i < 20; ++i) {
+        CHECK(ids[i] == i + 1);
+    }
+
+    // Caps playlists longer than kMaxQueueItems.
+    std::vector<Song> huge;
+    huge.reserve(kMaxQueueItems + 10);
+    for (std::uint64_t i = 1; i <= kMaxQueueItems + 10; ++i) {
+        huge.push_back(song_with_id(i));
+    }
+    CHECK(build_shuffled_queue(huge, rng).items.size() == kMaxQueueItems);
 }
