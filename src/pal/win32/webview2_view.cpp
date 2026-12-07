@@ -19,8 +19,21 @@
 // start never starts playing, and an HWND_MESSAGE parent doesn't either
 // (#200's probe). Nothing it plays may be heard: the web view is muted
 // (ICoreWebView2_8::put_IsMuted), and its audio only ever comes out through
-// on_audio(). That's step 4 of #200, not written yet, so on_audio() isn't
-// called yet.
+// on_audio().
+//
+// Audio (step 4 of #200, spec 3.1.2, "route 2"): every page of the window
+// gets the audio bridge script (web_audio_bridge.hpp) before its own scripts
+// run. Once a page has loaded, this thread makes it a ring of its own
+// (web_audio_ring.hpp) in a shared buffer, numbered with the next generation,
+// and posts it to the page. The bridge taps what the page plays through Web
+// Audio, at Options::sample_rate_hz, writes it into the ring and pokes us with
+// postMessage(<generation>), a number, which is never a page line. A poke
+// for this ring drains it into on_audio(), here on the view thread; any other
+// is ignored. A page that goes (a new one, its renderer or the browser
+// ending, shutting down) takes its ring with it: closed here, so whatever is
+// left of the page can't reach the next one. The drain doesn't allocate or
+// lock; WebView2's own event handling around it does, as CEF's audio thread
+// does around OnAudioStreamPacket.
 //
 // Our pages are served from memory: a WebResourceRequested filter for every
 // address asks allows() first, then page() for anything under page_origin.
@@ -57,6 +70,8 @@
 
 #include "common/app_name.hpp"
 #include "pal/win32/secure_wipe.hpp"
+#include "pal/win32/web_audio_bridge.hpp"
+#include "pal/win32/web_audio_ring.hpp"
 
 #include <windows.h>
 
@@ -73,11 +88,13 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstddef>
 #include <cwchar>
 #include <expected>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -198,15 +215,17 @@ bool under_origin(std::string_view origin, std::string_view url) {
     return next == '/' || next == '?' || next == '#';
 }
 
-// The command line WebView2 adds to the browser's: the host's switches, and
-// one that makes page_origin's host fail to resolve, so a page page() doesn't
-// have fails at once instead of going to DNS.
+// The command line WebView2 adds to the browser's: autoplay without a
+// gesture, the host's switches, and one that makes page_origin's host fail
+// to resolve, so a page page() doesn't have fails at once instead of going to
+// DNS.
 std::wstring browser_arguments(const WebView::Options& options) {
-    std::string line;
+    // The audio bridge's AudioContext has no user gesture to start it, so
+    // without this it stays suspended and taps nothing (CEF's host passes the
+    // same switch, spec 3.1.1).
+    std::string line = "--autoplay-policy=no-user-gesture-required";
     for (const std::string& argument : options.browser_arguments) {
-        if (!line.empty()) {
-            line += ' ';
-        }
+        line += ' ';
         line += argument;
     }
     const std::string_view host = host_of(options.page_origin);
@@ -359,6 +378,7 @@ class Browser {
     void on_environment(HRESULT result, ICoreWebView2Environment* environment);
     void on_controller(HRESULT result, ICoreWebView2Controller* controller);
     [[nodiscard]] HRESULT set_up_page();
+    void on_bridge_added(HRESULT result);
     void fail_start(HRESULT result);
 
     // What both windows get: muted, no downloads, our pages from memory,
@@ -373,6 +393,7 @@ class Browser {
     void on_content_loading(ICoreWebView2ContentLoadingEventArgs* args);
     void on_navigation_completed(ICoreWebView2NavigationCompletedEventArgs* args);
     void on_web_message(ICoreWebView2WebMessageReceivedEventArgs* args);
+    void on_poke(ICoreWebView2WebMessageReceivedEventArgs* args);
     void on_process_failed(ICoreWebView2ProcessFailedEventArgs* args);
     void on_new_window(ICoreWebView2NewWindowRequestedEventArgs* args);
 
@@ -394,6 +415,10 @@ class Browser {
     void run_tasks();
     void shut_down();
     void forget_page() noexcept;
+
+    // The page's audio ring (see the top).
+    void give_ring();
+    void drop_ring() noexcept;
 
     // The callbacks don't run once shutting down: the reactor is waiting in
     // the destructor, and the contract says no callback runs after it.
@@ -418,6 +443,12 @@ class Browser {
     std::uint64_t last_load_ = 0;
     std::uint64_t script_load_ = 0;
     std::optional<std::uint64_t> navigation_on_show_; // its NavigationCompleted is the load's end
+
+    // The audio ring of the page on show, once it has one, and the number
+    // the last one got.
+    ComPtr<ICoreWebView2SharedBuffer> ring_buffer_;
+    std::optional<web_audio::RingReader> ring_;
+    std::uint32_t ring_generation_ = 0;
 
     // The popup: its window, and its controller once it has one. Each popup
     // allow_popup() let open gets at most one Opened, and then exactly one
@@ -481,6 +512,7 @@ Browser::~Browser() {
     // failed half way. Released here, on the view thread, inside the
     // apartment.
     close_popup(false);
+    drop_ring();
     if (controller_) {
         controller_->Close();
     }
@@ -623,6 +655,16 @@ void Browser::on_controller(HRESULT result, ICoreWebView2Controller* controller)
     const HRESULT hr = set_up_page();
     if (FAILED(hr)) {
         fail_start(hr);
+    }
+    // Started once the audio bridge is in (on_bridge_added()).
+}
+
+void Browser::on_bridge_added(HRESULT result) {
+    if (closing_ || started_ || !webview_) {
+        return;
+    }
+    if (FAILED(result)) {
+        fail_start(result);
         return;
     }
     started_ = true;
@@ -732,12 +774,25 @@ HRESULT Browser::set_up_page() {
                 .Get(),
             &token);
     }
+    if (SUCCEEDED(hr)) {
+        // Before every page's own scripts, so its play() hook is in before
+        // anything plays. create() returns once it's in.
+        const std::wstring bridge = widen(web_audio::kBridgeScript);
+        hr = webview_->AddScriptToExecuteOnDocumentCreated(
+            bridge.c_str(),
+            Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+                [this](HRESULT result, LPCWSTR) -> HRESULT {
+                    on_bridge_added(result);
+                    return S_OK;
+                })
+                .Get());
+    }
     return hr;
 }
 
 HRESULT Browser::set_up_common(ICoreWebView2* webview, WebViewWindow which) {
-    // Never out loud: the audio goes to on_audio() (step 4 of #200) or
-    // nowhere.
+    // Never out loud: the page's audio goes to on_audio() (see the top), the
+    // popup's nowhere.
     ComPtr<ICoreWebView2_8> webview8;
     HRESULT hr = webview->QueryInterface(IID_PPV_ARGS(&webview8));
     if (SUCCEEDED(hr)) {
@@ -873,6 +928,49 @@ void Browser::on_resource(WebViewWindow which, ICoreWebView2WebResourceRequested
 void Browser::forget_page() noexcept {
     script_load_ = 0;
     navigation_on_show_.reset();
+    drop_ring();
+}
+
+void Browser::give_ring() {
+    drop_ring();
+    // An older runtime has no shared buffers: the page plays, unheard.
+    ComPtr<ICoreWebView2Environment12> environment12;
+    ComPtr<ICoreWebView2_17> webview17;
+    if (FAILED(environment_.As(&environment12)) || FAILED(webview_.As(&webview17))) {
+        return;
+    }
+    ComPtr<ICoreWebView2SharedBuffer> buffer;
+    if (FAILED(environment12->CreateSharedBuffer(web_audio::kRingBytes, &buffer))) {
+        return;
+    }
+    BYTE* memory = nullptr;
+    if (FAILED(buffer->get_Buffer(&memory)) || memory == nullptr) {
+        buffer->Close();
+        return;
+    }
+    if (++ring_generation_ == 0) {
+        ring_generation_ = 1; // 0 is never a ring's
+    }
+    auto reader = web_audio::RingReader::create(
+        std::span<std::byte>(reinterpret_cast<std::byte*>(memory), web_audio::kRingBytes),
+        ring_generation_, options().sample_rate_hz);
+    const std::wstring info = L"{\"amAudioRing\":" + std::to_wstring(ring_generation_) + L"}";
+    if (!reader || FAILED(webview17->PostSharedBufferToScript(
+                       buffer.Get(), COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_WRITE, info.c_str()))) {
+        buffer->Close();
+        return;
+    }
+    ring_buffer_ = std::move(buffer);
+    ring_ = std::move(reader);
+}
+
+void Browser::drop_ring() noexcept {
+    ring_.reset();
+    if (ring_buffer_) {
+        // Our view of it goes now; the page's is the page's.
+        ring_buffer_->Close();
+        ring_buffer_.Reset();
+    }
 }
 
 void Browser::on_navigation_starting(ICoreWebView2NavigationStartingEventArgs* args) {
@@ -892,6 +990,7 @@ void Browser::on_content_loading(ICoreWebView2ContentLoadingEventArgs* args) {
     ++last_load_;
     script_load_ = last_load_;
     navigation_on_show_ = navigation;
+    drop_ring(); // the old page's; this one gets its own once it has loaded
     if (quiet() || !options().on_load_start) {
         return;
     }
@@ -919,6 +1018,9 @@ void Browser::on_navigation_completed(ICoreWebView2NavigationCompletedEventArgs*
     if (!success && load_succeeded(status)) {
         status = 0;
     }
+    if (load_succeeded(status) && !closing_) {
+        give_ring(); // before on_load_end(), so it's there before the host's scripts run
+    }
     if (quiet() || !options().on_load_end) {
         return;
     }
@@ -933,7 +1035,8 @@ void Browser::on_web_message(ICoreWebView2WebMessageReceivedEventArgs* args) {
     LPWSTR raw = nullptr;
     if (FAILED(args->TryGetWebMessageAsString(&raw)) || raw == nullptr) {
         ::CoTaskMemFree(raw);
-        return; // not a string: not a line
+        on_poke(args); // not a string, so not a line: maybe the audio bridge
+        return;
     }
     const CoTaskString owned(raw);
     const std::size_t length = std::wcslen(raw);
@@ -941,6 +1044,24 @@ void Browser::on_web_message(ICoreWebView2WebMessageReceivedEventArgs* args) {
     ::SecureZeroMemory(raw, length * sizeof(wchar_t));
     options().on_page_line(WebViewLoad{last_load_}, line);
     wipe(line);
+}
+
+void Browser::on_poke(ICoreWebView2WebMessageReceivedEventArgs* args) {
+    if (!ring_) {
+        return;
+    }
+    LPWSTR raw = nullptr;
+    if (FAILED(args->get_WebMessageAsJson(&raw)) || raw == nullptr) {
+        ::CoTaskMemFree(raw);
+        return;
+    }
+    const CoTaskString owned(raw);
+    if (web_audio::poke_generation(std::wstring_view(raw)) != ring_->generation()) {
+        return; // a ring that has gone, or not a poke
+    }
+    ring_->drain([this](std::span<const float* const> channels, std::size_t frames) noexcept {
+        options().on_audio(channels, frames);
+    });
 }
 
 void Browser::on_process_failed(ICoreWebView2ProcessFailedEventArgs* args) {

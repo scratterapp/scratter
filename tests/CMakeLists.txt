@@ -71,6 +71,7 @@ set(AM_TESTS
     test_theme
     test_web_view
     test_loopback_peer
+    test_web_audio_ring
     test_hot_path_allocations
 )
 
@@ -506,6 +507,13 @@ endif()
 add_executable(dump_player_page dump_player_page.cpp)
 target_link_libraries(dump_player_page PRIVATE am_common)
 am_enable_warnings(dump_player_page)
+# The same for the Windows web view's audio bridge script
+# (src/pal/win32/web_audio_bridge.hpp, #200): web_audio_bridge.test.js runs it
+# with a fake WebView2 and Web Audio. Both headers are free of Windows types,
+# so it builds and runs everywhere.
+add_executable(dump_web_audio_bridge dump_web_audio_bridge.cpp)
+target_link_libraries(dump_web_audio_bridge PRIVATE am_common)
+am_enable_warnings(dump_web_audio_bridge)
 if(AM_NODE_EXECUTABLE AND NOT EXISTS "${AM_NODE_EXECUTABLE}")
     unset(AM_NODE_EXECUTABLE CACHE)
 endif()
@@ -531,6 +539,9 @@ else()
     add_test(NAME player_page_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/player_page.test.js"
                      "$<TARGET_FILE:dump_player_page>")
+    add_test(NAME web_audio_bridge_js
+             COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/web_audio_bridge.test.js"
+                     "$<TARGET_FILE:dump_web_audio_bridge>")
 endif()
 
 # On Windows a debug build's failed REQUIRE (Catch2 runs without exceptions, so

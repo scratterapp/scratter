@@ -161,10 +161,11 @@ class WebViewInbox {
 };
 
 // The web view's options for the host: our pages, the policy, the switches,
-// and callbacks that post to `inbox`, tagged `view`. on_audio isn't wired
-// yet (#200 step 4). allow_popup is left unset, so every popup is refused.
-[[nodiscard]] inline pal::WebView::Options
-web_view_options(const BrowserHostOptions& host, WebViewInbox& inbox, std::uint32_t view) {
+// callbacks that post to `inbox`, tagged `view`, and the page's audio into
+// `audio` (#200 step 4). allow_popup is left unset, so every popup is refused.
+[[nodiscard]] inline pal::WebView::Options web_view_options(const BrowserHostOptions& host,
+                                                            WebViewInbox& inbox, std::uint32_t view,
+                                                            audio::AudioPath& audio) {
     using Kind = WebViewNews::Kind;
     pal::WebView::Options options;
     options.page_origin = std::string(kWebViewPageOrigin);
@@ -184,9 +185,14 @@ web_view_options(const BrowserHostOptions& host, WebViewInbox& inbox, std::uint3
         news.text = std::string(line);
         inbox.post(std::move(news));
     };
-    // Step 4 of #200 hands these to AudioPath::write_planar(). The page
-    // doesn't send any yet.
-    options.on_audio = [](std::span<const float* const>, std::size_t) noexcept {};
+    // The page's audio, on the web view's audio thread, straight into the
+    // ring buffer to the sink, as CEF's OnAudioStreamPacket does. Only one web
+    // view exists at a time (WebViewPage), so the ring keeps one producer;
+    // write_planar() drops it while paused or shut out (AudioPath).
+    options.on_audio = [&audio](std::span<const float* const> channels,
+                                std::size_t frames) noexcept {
+        audio.write_planar(channels, frames);
+    };
     options.on_load_start = [&inbox, view](pal::WebViewLoad load, std::string_view url) {
         WebViewNews news(view, Kind::LoadStart);
         news.load = load;

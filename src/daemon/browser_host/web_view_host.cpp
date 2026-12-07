@@ -14,8 +14,10 @@
 // tests can drive both with a fake view. This file only puts them together
 // with the real pal::WebView.
 //
-// Not yet: the page's audio (#200 step 4), the Apple ID sign-in, which needs a
-// loopback listener without CEF (#289; sign_in() fails at once), and the test
+// The page's audio comes through the web view's on_audio() into `audio`'s
+// write_planar() (web_view_options(), #200 step 4). Not yet: the Apple ID
+// sign-in, which needs a loopback listener without CEF (#289; sign_in() fails
+// at once). Not here: the test
 // films, which need CEF (plays_films()).
 
 #include "daemon/browser_host.hpp"
@@ -34,13 +36,15 @@ namespace am::daemon {
 using common::PlaybackState;
 
 struct BrowserHost::Impl {
-    explicit Impl(const BrowserHostOptions& host_options)
-        : options(host_options), inbox(host_options.on_page_event),
+    Impl(const BrowserHostOptions& host_options, audio::AudioPath& host_audio)
+        : options(host_options), audio(host_audio), inbox(host_options.on_page_event),
           page(inbox, [this](std::uint32_t view) {
-              return pal::WebView::create(web_view_options(options, inbox, view));
+              return pal::WebView::create(web_view_options(options, inbox, view, audio));
           }) {}
 
     BrowserHostOptions options;
+    // The page's audio goes here (BrowserHost::start() says it outlives us).
+    audio::AudioPath& audio;
     WebViewInbox inbox;
     // After the inbox: it goes first, and closes the web view, whose
     // callbacks post to the inbox, before the inbox goes.
@@ -50,7 +54,7 @@ struct BrowserHost::Impl {
 };
 
 std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOptions& options,
-                                                           audio::AudioPath&) {
+                                                           audio::AudioPath& audio) {
     if (options.page != BrowserHostOptions::Page::Player) {
         return std::unexpected("the test films need CEF, and this daemon plays through WebView2. "
                                "Build it with -DAM_WITH_CEF=ON for them (docs/CEF.md)");
@@ -59,7 +63,7 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
         std::fprintf(stderr, "--no-sandbox and --widevine-dir are for CEF; WebView2 uses Edge's "
                              "own sandbox and Widevine\n");
     }
-    auto impl = std::make_unique<Impl>(options);
+    auto impl = std::make_unique<Impl>(options, audio);
     if (auto started = impl->page.start(); !started) {
         return std::unexpected(web_view_start_error(started.error()));
     }

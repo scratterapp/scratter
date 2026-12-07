@@ -3,7 +3,8 @@
 // The daemon's embedded browser: a hidden browser that plays a web page and
 // hands us the page's decoded audio (spec 3.1.1 and 3.1.2): a headless CEF
 // (cef_host/cef_host.cpp, docs/CEF.md), or on Windows WebView2 (#200,
-// browser_host/web_view_host.cpp), whose audio is still to come (step 4).
+// browser_host/web_view_host.cpp), whose page taps its own audio through Web
+// Audio for us (route 2, spec 3.1.2).
 //
 //   BrowserHost::start()      the browser's threads          its audio
 //   --------------------      ---------------------          ---------
