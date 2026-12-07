@@ -7,6 +7,7 @@
 #include "common/app_name.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <string>
 
 namespace am::client {
@@ -14,6 +15,29 @@ namespace am::client {
 namespace {
 
 using common::PlaybackState;
+
+constexpr const char* kSignOutModalId = "##sign_out_confirm";
+
+constexpr ImGuiWindowFlags kSignOutModalFlags =
+    flags(ImGuiWindowFlags_NoTitleBar, ImGuiWindowFlags_AlwaysAutoResize, ImGuiWindowFlags_NoMove,
+          ImGuiWindowFlags_NoSavedSettings);
+
+// Closes the sign-out modal without drawing a visible frame when it is no
+// longer valid (auth left SignedIn, or the daemon reconnected).
+void close_sign_out_modal_silently() {
+    if (!ImGui::IsPopupOpen(kSignOutModalId)) {
+        return;
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, {0.0f, 0.0f, 0.0f, 0.0f});
+    if (ImGui::BeginPopupModal(kSignOutModalId, nullptr,
+                               flags(kSignOutModalFlags, ImGuiWindowFlags_NoBackground))) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+}
 
 } // namespace
 
@@ -29,7 +53,8 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
 
     // A new connection: answers from before it (say "couldn't pause: the
     // daemon isn't running" from while it was down) no longer apply.
-    if (state.connection_count != seen_connection_) {
+    const bool reconnected = state.connection_count != seen_connection_;
+    if (reconnected) {
         seen_connection_ = state.connection_count;
         results_after_ = state.last_result ? state.last_result->id : 0;
     }
@@ -75,11 +100,13 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         }
     }
 
-    if (keys.toggle && loaded) {
-        link.toggle();
-    }
-    if (keys.volume_steps != 0) {
-        ask_volume(step_volume(volume, keys.volume_steps));
+    if (!sign_out_confirm_open_) {
+        if (keys.toggle && loaded) {
+            link.toggle();
+        }
+        if (keys.volume_steps != 0) {
+            ask_volume(step_volume(volume, keys.volume_steps));
+        }
     }
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -89,6 +116,10 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         flags(ImGuiWindowFlags_NoDecoration, ImGuiWindowFlags_NoMove,
               ImGuiWindowFlags_NoSavedSettings, ImGuiWindowFlags_NoBringToFrontOnFocus);
     ImGui::Begin("now playing", nullptr, kFlags);
+    if (reconnected) {
+        close_sign_out_modal_silently();
+        sign_out_confirm_open_ = false;
+    }
 
     const ImVec2 size = ImGui::GetWindowSize();
     // The label is lit while music plays and dims when it doesn't.
@@ -108,11 +139,10 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::SetItemTooltip("Browse the playlists");
 
     // The Apple ID, left of it (#127): "Sign in" while nobody is, lit
-    // "Signed in" once someone is (a click signs out), and a word for the
-    // states in between. Signing in needs the daemon to open Apple's page,
-    // which it can't yet, so for now that click ends in the failure line.
+    // "Signed in" once someone is (a click asks to confirm signing out, #261),
+    // and a word for the states in between.
+    const bool signed_in = state.has_auth && state.auth == common::AuthState::SignedIn;
     if (state.has_auth) {
-        const bool signed_in = state.auth == common::AuthState::SignedIn;
         const bool signed_out = state.auth == common::AuthState::SignedOut;
         const bool refused = keyring_refused(state.auth, state.auth_problem);
         const char* label = signed_out ? "Sign in" : auth_label(state.auth, state.auth_problem);
@@ -123,7 +153,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
             if (signed_out) {
                 link.sign_in();
             } else if (signed_in) {
-                link.sign_out();
+                ImGui::OpenPopup(kSignOutModalId);
             } else if (refused) {
                 link.check_sign_in();
             }
@@ -357,7 +387,83 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         }
     }
 
+    draw_sign_out_modal(fonts, signed_in, link);
+
     ImGui::End();
+}
+
+void NowPlayingView::draw_sign_out_modal(const Fonts& fonts, bool still_signed_in,
+                                         DaemonLink& link) {
+    using namespace palette;
+    if (!still_signed_in) {
+        close_sign_out_modal_silently();
+        sign_out_confirm_open_ = false;
+        return;
+    }
+
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float em = ImGui::GetFontSize();
+    const float wrap_width =
+        std::min(em * 22.0f, std::max(em * 10.0f, viewport->WorkSize.x - em * 4.0f));
+    const float modal_width = wrap_width + ImGui::GetStyle().WindowPadding.x * 2.0f;
+
+    ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
+    ImGui::SetNextWindowSizeConstraints({modal_width, 0.0f},
+                                        {modal_width, std::numeric_limits<float>::max()});
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kBackground);
+    ImGui::PushStyleColor(ImGuiCol_Border, kRaised);
+    ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, {0.0f, 0.0f, 0.0f, 0.65f});
+    const bool open = ImGui::BeginPopupModal(kSignOutModalId, nullptr, kSignOutModalFlags);
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar();
+
+    if (!open) {
+        sign_out_confirm_open_ = false;
+        return;
+    }
+
+    ImGui::PushFont(fonts.display, kBodySize * 1.9f);
+    ImGui::TextUnformatted("Sign out of Apple Music?");
+    ImGui::PopFont();
+
+    ImGui::Dummy({0.0f, em * 0.25f});
+    ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(
+        "Full songs will stop playing, your saved sign-in will be removed, and your playlists "
+        "will be cleared until you sign in again.");
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+
+    ImGui::Dummy({0.0f, em * 0.8f});
+    const float cancel_width = ImGui::CalcTextSize("Cancel").x + em * 1.8f;
+    const float confirm_width = ImGui::CalcTextSize("Sign out").x + em * 1.8f;
+    const float gap = em * 0.7f;
+    const float buttons_width = cancel_width + gap + confirm_width;
+    const float avail = ImGui::GetContentRegionAvail().x;
+    if (avail > buttons_width) {
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - buttons_width);
+    }
+
+    bool close = ImGui::IsKeyPressed(ImGuiKey_Escape);
+    if (chip("Cancel", false)) {
+        close = true;
+    }
+    if (ImGui::IsWindowAppearing()) {
+        ImGui::SetItemDefaultFocus();
+    }
+    ImGui::SameLine(0.0f, gap);
+    if (chip("Sign out", true)) {
+        link.sign_out();
+        close = true;
+    }
+
+    if (close) {
+        ImGui::CloseCurrentPopup();
+    }
+    sign_out_confirm_open_ = !close;
+    ImGui::EndPopup();
 }
 
 } // namespace am::client

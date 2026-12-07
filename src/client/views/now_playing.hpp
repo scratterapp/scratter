@@ -43,7 +43,12 @@ class NowPlayingView {
     // frame instead of only after events.
     [[nodiscard]] bool spectrum_shown() const { return spectrum_shown_; }
 
+    // True while the sign-out confirmation dialog is open (#261).
+    [[nodiscard]] bool sign_out_confirm_open() const { return sign_out_confirm_open_; }
+
   private:
+    void draw_sign_out_modal(const Fonts& fonts, bool still_signed_in, DaemonLink& link);
+
     std::string renderer_;
 
     // The volume this window last asked for, until the daemon answers. Up
@@ -74,6 +79,9 @@ class NowPlayingView {
     // The Spectrum chip. Off to begin with, so an idle window doesn't draw
     // 33 frames a second until asked to.
     bool spectrum_shown_ = false;
+
+    // The sign-out confirmation modal (#261).
+    bool sign_out_confirm_open_ = false;
 };
 
 } // namespace am::client
