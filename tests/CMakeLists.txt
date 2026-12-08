@@ -90,11 +90,13 @@ endif()
 # test_pipewire_sink: watching handles with the IOCP reactor, plus the Windows
 # specifics of its wakeup and timer, the named pipe channel and the WASAPI sink,
 # and test_console_shutdown (Ctrl-C with a second console handler, as CEF adds).
-# test_webview2_view drives the real WebView2; Linux's web view stub defines
-# only create(), so these cases can't link there.
+# test_quiet_crashes checks that a crashing test exits instead of waiting on a
+# dialog (see the end of this file). test_webview2_view drives the real
+# WebView2; Linux's web view stub defines only create(), so these cases can't
+# link there.
 if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
-         test_webview2_view)
+         test_quiet_crashes test_webview2_view)
 endif()
 
 
@@ -280,6 +282,15 @@ if(WIN32)
     add_dependencies(test_process_launch launch_child)
     am_enable_warnings(test_process_launch)
     catch_discover_tests(test_process_launch DISCOVERY_MODE PRE_TEST)
+
+    # A failed REQUIRE and an STL assert, each in a hidden test case that
+    # test_quiet_crashes runs in crash_child to see it exit instead of hang.
+    add_executable(crash_child crash_child.cpp)
+    target_link_libraries(crash_child PRIVATE Catch2::Catch2WithMain)
+    am_enable_warnings(crash_child)
+    target_compile_definitions(test_quiet_crashes PRIVATE
+        AM_CRASH_CHILD="$<TARGET_FILE:crash_child>")
+    add_dependencies(test_quiet_crashes crash_child)
 endif()
 
 if(LINUX)
@@ -502,4 +513,23 @@ else()
     add_test(NAME player_page_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/player_page.test.js"
                      "$<TARGET_FILE:dump_player_page>")
+endif()
+
+# On Windows a debug build's failed REQUIRE (Catch2 runs without exceptions, so
+# it calls abort()) or STL assert opens a dialog and waits for a click, so the
+# test hangs instead of failing (#267). Every program built here links
+# src/pal/win32/quiet_crashes.cpp, which sends those to stderr before main().
+# Deferred to the end of this file, so it reaches a program added anywhere in
+# it.
+if(WIN32)
+    function(am_link_quiet_crashes)
+        get_property(test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+        foreach(target ${test_targets})
+            get_target_property(target_type ${target} TYPE)
+            if(target_type STREQUAL "EXECUTABLE")
+                target_link_libraries(${target} PRIVATE am_pal_quiet_crashes)
+            endif()
+        endforeach()
+    endfunction()
+    cmake_language(DEFER CALL am_link_quiet_crashes)
 endif()

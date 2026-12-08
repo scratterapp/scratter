@@ -72,6 +72,14 @@ if(WIN32)
     # win32/webview2_view.cpp (#200).
     include(WebView2)
     target_link_libraries(am_pal PRIVATE am_webview2_sdk)
+
+    # For test programs only (tests/CMakeLists.txt links it into each): a
+    # crash or failed REQUIRE prints to stderr and exits instead of opening a
+    # dialog that waits for a click (#267). An object library, so its object
+    # goes into the program even though nothing calls it.
+    add_library(am_pal_quiet_crashes OBJECT win32/quiet_crashes.cpp)
+    target_link_libraries(am_pal_quiet_crashes PRIVATE am_win32_headers)
+    am_enable_warnings(am_pal_quiet_crashes)
 endif()
 
 if(LINUX)
