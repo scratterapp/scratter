@@ -53,6 +53,7 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
             contexts.push(this);
         }
         resume() { ++this.resumes; this.state = 'running'; return Promise.resolve(); }
+        close() { this.state = 'closed'; return Promise.resolve(); }
         createMediaElementSource(element) {
             if (this.sources.some((s) => s.element === element)) {
                 throw new Error('InvalidStateError: already has a source');
@@ -320,6 +321,7 @@ test('a context that can\'t run at the ring\'s rate taps nothing', async () => {
     p.give(p.ring({ rate: 44100 }));
     await settle();
     assert.equal(p.nodes.length, 0);
+    assert.equal(p.contexts[0].state, 'closed'); // not left running
     await assert.rejects(p.page.amAudioBridge.context());
     assert.ok(p.logs.some((line) => line.includes('no audio')));
 });
@@ -410,6 +412,24 @@ test('a ring whose generation changed is not written any more', async () => {
     assert.deepEqual(drain(ring)[0], []);
     p.send(p.block(128, 256));
     assert.equal(ring.words[L.write], 128);
+});
+
+test('a retired ring (generation 0) is not written, and a generation past 2^31 is fine', async () => {
+    const { p, ring } = await ready();
+    ring.words[L.generation] = 0; // RingReader::retire()
+    ring.words[L.magic] = 0;
+    p.send(p.block(128, 0));
+    assert.equal(ring.words[L.write], 0);
+    assert.deepEqual(p.posted, []);
+
+    const q = openPage();
+    const big = q.ring({ generation: 0x80000001 | 0 });
+    q.give(big, { amAudioRing: 0x80000001 });
+    await settle();
+    assert.equal(q.released.length, 0);
+    q.send(q.block(128, 0));
+    assert.equal(big.words[L.write], 128);
+    assert.deepEqual(q.posted, [0x80000001]);
 });
 
 test('a second ring replaces the first, which is given back', async () => {

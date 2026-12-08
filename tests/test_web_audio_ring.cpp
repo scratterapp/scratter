@@ -93,8 +93,15 @@ struct Writer {
     static float sample(std::uint32_t n) { return static_cast<float>(n % 1000) / 1000.0f; }
 };
 
-// What drain() handed over.
+// What drain() handed over. drain() is AM_NONBLOCKING, so under linux-rtsan
+// `deliver` mustn't allocate either: the room is made up front, more than
+// any case here takes (the two-thread one reserves its own).
 struct Got {
+    Got() {
+        left.reserve(kRoom);
+        right.reserve(kRoom);
+    }
+    static constexpr std::size_t kRoom = 3 * std::size_t{web_audio::kCapacityFrames};
     std::vector<float> left;
     std::vector<float> right;
     std::size_t calls = 0;
@@ -360,6 +367,23 @@ TEST_CASE("a new web audio ring leaves the old page's writer out") {
     CHECK(new_page.write(128, 1000));
     CHECK(second->drain(got.deliver()) == 128);
     CHECK(got.matches(0, 1000, 128));
+}
+
+TEST_CASE("a retired web audio ring stops the page's writer") {
+    // What the web view does when a page goes: the page keeps its own
+    // mapping, so the header is what tells its writer to stop.
+    const Memory memory;
+    auto reader = RingReader::create(memory.span(), 5, 48000);
+    REQUIRE(reader);
+    Writer page{memory, 5};
+    CHECK(page.write(128, 0));
+    const int pokes = page.pokes;
+    reader->retire();
+    CHECK(memory.word(web_audio::kMagicWord) == 0);
+    CHECK(memory.word(web_audio::kGenerationWord) == 0);
+    CHECK(!page.write(128, 128));
+    CHECK(memory.word(web_audio::kWriteWord) == 128);
+    CHECK(page.pokes == pokes); // and no more pokes
 }
 
 TEST_CASE("a poke names its ring's generation, and nothing else is a poke") {

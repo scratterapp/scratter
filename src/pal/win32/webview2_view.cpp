@@ -29,9 +29,11 @@
 // Audio, at Options::sample_rate_hz, writes it into the ring and pokes us with
 // postMessage(<generation>), a number, which is never a page line. A poke
 // for this ring drains it into on_audio(), here on the view thread; any other
-// is ignored. A page that goes (a new one, its renderer or the browser
-// ending, shutting down) takes its ring with it: closed here, so whatever is
-// left of the page can't reach the next one. The drain doesn't allocate or
+// is ignored. While audio is coming, a timer (kDrainTimer) drains it too, so
+// nothing hangs on a poke arriving. A page that goes (a new one, its renderer
+// or the browser ending, shutting down) takes its ring with it: retired, so
+// the page's writer stops, and closed here, so whatever is left of the page
+// can't reach the next one. The drain doesn't allocate or
 // lock; WebView2's own event handling around it does, as CEF's audio thread
 // does around OnAudioStreamPacket.
 //
@@ -115,6 +117,13 @@ constexpr UINT kQuit = WM_APP + 2;     // shut down and end the thread
 // How long the view thread waits for the browser to exit when shutting down
 // before it gives up and leaves anyway.
 constexpr UINT_PTR kBrowserExitTimer = 1;
+
+// While the page's audio is coming, the ring is drained on this timer too,
+// not only when the page pokes, so a poke that's lost or late only delays
+// the audio a little (web_audio_ring.hpp). Well inside the ring's 680 ms,
+// and stopped once a drain finds nothing.
+constexpr UINT_PTR kDrainTimer = 2;
+constexpr UINT kDrainEveryMs = 40;
 constexpr UINT kBrowserExitWaitMs = 10000;
 
 // How long create() waits for the browser to start. The first start on a
@@ -419,6 +428,8 @@ class Browser {
     // The page's audio ring (see the top).
     void give_ring();
     void drop_ring() noexcept;
+    // Hands what's in the ring to on_audio(); returns how many frames.
+    std::size_t drain_ring();
 
     // The callbacks don't run once shutting down: the reactor is waiting in
     // the destructor, and the contract says no callback runs after it.
@@ -965,7 +976,14 @@ void Browser::give_ring() {
 }
 
 void Browser::drop_ring() noexcept {
-    ring_.reset();
+    if (ring_) {
+        // The page's writer sees this and stops: it may outlive the ring
+        // (a page restored without a new load, say), and would otherwise
+        // fill it and poke for nothing.
+        ring_->retire();
+        ring_.reset();
+        ::KillTimer(window_, kDrainTimer);
+    }
     if (ring_buffer_) {
         // Our view of it goes now; the page's is the page's.
         ring_buffer_->Close();
@@ -1059,9 +1077,21 @@ void Browser::on_poke(ICoreWebView2WebMessageReceivedEventArgs* args) {
     if (web_audio::poke_generation(std::wstring_view(raw)) != ring_->generation()) {
         return; // a ring that has gone, or not a poke
     }
-    ring_->drain([this](std::span<const float* const> channels, std::size_t frames) noexcept {
-        options().on_audio(channels, frames);
-    });
+    if (drain_ring() > 0) {
+        // (Re)starts the backstop: it drains again unless the next poke
+        // comes first, which starts it over.
+        ::SetTimer(window_, kDrainTimer, kDrainEveryMs, nullptr);
+    }
+}
+
+std::size_t Browser::drain_ring() {
+    if (!ring_ || quiet()) {
+        return 0;
+    }
+    return ring_->drain(
+        [this](std::span<const float* const> channels, std::size_t frames) noexcept {
+            options().on_audio(channels, frames);
+        });
 }
 
 void Browser::on_process_failed(ICoreWebView2ProcessFailedEventArgs* args) {
@@ -1315,6 +1345,8 @@ LRESULT Browser::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         if (wparam == kBrowserExitTimer) {
             ::KillTimer(window_, kBrowserExitTimer);
             ::PostQuitMessage(0); // waited long enough for the browser
+        } else if (wparam == kDrainTimer && drain_ring() == 0) {
+            ::KillTimer(window_, kDrainTimer); // nothing coming: pokes start it again
         }
         return 0;
     case WM_CLOSE:

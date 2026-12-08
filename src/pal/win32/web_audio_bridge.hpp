@@ -104,7 +104,7 @@ function poke(r, anyway) {
 function write(block) {
   const r = ring;
   if (!r || !(block instanceof Float32Array) || block.length < 2) return;
-  if (Atomics.load(r.words, W.generation) !== r.generation) {
+  if ((Atomics.load(r.words, W.generation) >>> 0) !== r.generation) {
     ring = null; // not ours any more
     return;
   }
@@ -174,7 +174,10 @@ function tap(what) {
 
 async function start(rate) {
   const context = new AudioContext({ sampleRate: rate, latencyHint: 'playback' });
-  if (context.sampleRate !== rate) throw new Error(`the context runs at ${context.sampleRate} Hz`);
+  if (context.sampleRate !== rate) {
+    context.close().catch(() => {});
+    throw new Error(`the context runs at ${context.sampleRate} Hz`);
+  }
   const url = URL.createObjectURL(new Blob([kWorklet], { type: 'text/javascript' }));
   try {
     await context.audioWorklet.addModule(url);
@@ -204,13 +207,13 @@ webview.addEventListener('sharedbufferreceived', (e) => {
     return bad('too small');
   }
   const words = new Int32Array(buffer, 0, kHeaderBytes / 4);
-  const generation = Atomics.load(words, W.generation);
+  const generation = Atomics.load(words, W.generation) >>> 0;
   const channels = Atomics.load(words, W.channels);
   const capacity = Atomics.load(words, W.capacity);
   const rate = Atomics.load(words, W.rate);
   const data = Atomics.load(words, W.data);
   if ((Atomics.load(words, W.magic) >>> 0) !== kMagic) return bad('no magic');
-  if (generation !== info.amAudioRing || generation <= 0) return bad('wrong generation');
+  if (generation !== info.amAudioRing || generation === 0) return bad('wrong generation');
   if (channels !== 2) return bad('not two channels');
   if (capacity <= 0 || (capacity & (capacity - 1)) !== 0) return bad('odd capacity');
   if (rate <= 0) return bad('no rate');

@@ -38,12 +38,16 @@
 //
 // The poke: after a write, the writer posts a message (the generation, a
 // JSON number) if the poke word was 0, and sets it to 1. The reader clears it
-// before it reads the write index. Both are sequentially consistent
-// (JavaScript's Atomics are, and so are the loads and stores here), so of a
+// before it reads the write index. The loads and stores here are
+// sequentially consistent, and the writer uses JavaScript's Atomics, so of a
 // write and a drain that overlap, at least one sees the other: either the
 // drain takes the block, or the writer sees 0 and pokes again. At most one
-// poke is on its way at a time. The writer also pokes when the ring is over
-// half full, so a poke that never arrived can't stall it.
+// poke is on its way at a time. (The page's buffer is a plain ArrayBuffer,
+// not a SharedArrayBuffer, and JavaScript promises nothing about Atomics on
+// one across processes; V8 emits the same ordered instructions for both
+// today. So nothing hangs on it: the writer also pokes when the ring is over
+// half full, and webview2_view.cpp drains on a timer as well while audio is
+// coming.)
 //
 // The page is a renderer running Apple's script, so the reader trusts
 // nothing in the ring but its own copy of the layout: a write index more
@@ -54,8 +58,9 @@
 //
 // The generation: each page load gets a ring of its own, with the next
 // number. The writer stops writing when the header no longer has its number,
-// and webview2_view.cpp ignores a poke for any other number, so a page that
-// has gone can't feed the next one.
+// which retire() clears when the web view is done with a ring, and
+// webview2_view.cpp ignores a poke for any other number, so a page that has
+// gone can't feed the next one.
 
 #include "common/nonblocking.hpp"
 
@@ -89,9 +94,11 @@ inline constexpr std::size_t kPokeWord = 48;
 
 inline constexpr std::size_t kHeaderBytes = 256;
 inline constexpr std::uint32_t kChannels = 2;
-// About 170 ms at 48 kHz: the reader drains it every few milliseconds, so
-// this only fills when the web view's thread is held up.
-inline constexpr std::uint32_t kCapacityFrames = 8192;
+// About 680 ms at 48 kHz (256 KiB). The reader drains it every few
+// milliseconds, but the page's main thread copies into it, and a page busy
+// for a while (MusicKit parsing, garbage collection) sends what piled up in
+// one burst; this has room for that.
+inline constexpr std::uint32_t kCapacityFrames = 32768;
 inline constexpr std::size_t kRingBytes =
     kHeaderBytes + std::size_t{kChannels} * kCapacityFrames * sizeof(float);
 
@@ -162,7 +169,7 @@ class RingReader {
     // std::size_t frames): kChannels arrays of `frames` floats each, at most
     // kChunkFrames, good until the call returns. Returns how many frames it
     // handed over; 0 when the ring was empty (an underrun is just that).
-    template <typename Deliver> std::size_t drain(Deliver&& deliver) noexcept AM_NONBLOCKING {
+    template <typename Deliver> std::size_t drain(Deliver deliver) noexcept AM_NONBLOCKING {
         // The poke first, then the index: see the top.
         word(kPokeWord).store(0, std::memory_order_seq_cst);
         const std::uint32_t write = word(kWriteWord).load(std::memory_order_seq_cst);
@@ -194,6 +201,15 @@ class RingReader {
         // After the copies: from here on the writer may reuse the space.
         word(kReadWord).store(read_, std::memory_order_release);
         return available;
+    }
+
+    // Says the ring is done with: the header's magic and generation go, so
+    // the page's writer, which checks the generation before every block,
+    // stops writing (and poking). The web view calls it before it lets go of
+    // the memory; the page keeps its own mapping until it releases it.
+    void retire() const noexcept {
+        word(kMagicWord).store(0, std::memory_order_seq_cst);
+        word(kGenerationWord).store(0, std::memory_order_seq_cst);
     }
 
     [[nodiscard]] std::uint32_t generation() const noexcept { return generation_; }

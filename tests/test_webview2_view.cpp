@@ -683,7 +683,7 @@ struct Heard {
     }
 
     // Waits until at least `count` frames have come, or kWait.
-    bool wait_for(std::size_t count) const {
+    [[nodiscard]] bool wait_for(std::size_t count) const {
         const auto until = std::chrono::steady_clock::now() + kWait;
         while (frames.load(std::memory_order_acquire) < count) {
             if (std::chrono::steady_clock::now() > until) {
@@ -696,7 +696,7 @@ struct Heard {
 
     // Whether no frame comes for a while, `settle` after the audio should
     // have stopped.
-    bool stays_quiet(std::chrono::milliseconds settle = 500ms) const {
+    [[nodiscard]] bool stays_quiet(std::chrono::milliseconds settle = 500ms) const {
         std::this_thread::sleep_for(settle);
         const std::size_t before = frames.load(std::memory_order_acquire);
         std::this_thread::sleep_for(700ms);
