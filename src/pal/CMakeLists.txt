@@ -14,6 +14,7 @@ if(LINUX)
         linux/unix_seqpacket_ipc.cpp
         linux/mpris_controls.cpp
         linux/posix_shm.cpp
+        linux/loopback_peer.cpp
         linux/process_launch.cpp
         linux/web_view_none.cpp
     )
@@ -28,6 +29,7 @@ elseif(WIN32)
         win32/smtc_controls.cpp
         win32/win32_shm.cpp
         win32/console_shutdown.cpp
+        win32/loopback_peer.cpp
         win32/process_launch.cpp
         win32/webview2_view.cpp
     )

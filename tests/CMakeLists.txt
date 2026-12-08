@@ -67,6 +67,7 @@ set(AM_TESTS
     test_user_token
     test_imgui_flags
     test_web_view
+    test_loopback_peer
     test_hot_path_allocations
 )
 
