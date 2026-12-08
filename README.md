@@ -33,15 +33,16 @@ background process, so closing the window doesn't stop the music, and the window
 itself is plain C++ rather than a web page.
 
 > [!WARNING]
-> **Early development, not usable for Apple Music yet.** The player, the window, media
-> keys and the DRM path all work today with a test tone and Google's public test films,
-> but signing in to Apple Music and playing your library hasn't been built. Nothing is
+> **Early development, for developers only.** On Linux, Scratter signs in with your
+> Apple ID and plays full songs from your library and from search. On Windows it plays
+> 30-second previews for now; full songs through WebView2 are in review. You need your
+> own build, including our CEF build and an Apple Music developer token. Nothing is
 > packaged or released. See [Where it stands](#where-it-stands).
 
 <p align="center">
   <img src="docs/assets/now-playing.png" alt="The Scratter window playing a test source, with play/pause, stop, volume and a source picker" width="720">
   <br>
-  <sub>The app window today, playing the built-in test tone. The title shows the fonts
+  <sub>The now-playing view, playing the built-in test tone. The title shows the fonts
   handling Cyrillic, Greek and Vietnamese.</sub>
 </p>
 
@@ -57,11 +58,13 @@ Scratter uses the browser for **only** the part that needs it. It is two program
 work together, the same way `mpd` (a music daemon) and `ncmpcpp` (a window for it) do:
 
 - **`scratterd`, the daemon.** A background program with no window. Inside it runs a
-  hidden, stripped-down browser (CEF, the Chromium Embedded Framework) whose only job is
-  to unlock the protected audio. The daemon takes the unlocked sound and plays it
-  through the system's own audio (PipeWire on Linux, WASAPI on Windows). It also owns
-  the media keys and the desktop's media controls, and stores your sign-in safely in the
-  system keyring.
+  hidden, stripped-down browser whose only job is to unlock the protected audio: CEF
+  (the Chromium Embedded Framework) on Linux, and on Windows the WebView2 runtime that
+  comes with Windows (see [Hidden browser](#hidden-browser-srcdaemoncef_host)). The
+  daemon takes the unlocked sound and plays it through the system's own audio
+  (PipeWire on Linux, WASAPI on Windows). It also owns the play queue, the media keys
+  and the desktop's media controls, and keeps your Apple Music sign-in in the system
+  keyring.
 - **`am-ui`, the window.** A light native window (SDL3 + Dear ImGui) that only shows
   things and sends commands. Close it and the music keeps going. Open it again and it
   reattaches to the daemon in under 100 ms.
@@ -74,7 +77,7 @@ scripts use so nothing ever needs a window.
 ```mermaid
 flowchart LR
     subgraph ui["am-ui (the window)"]
-        win["Now playing view,<br/>buttons, volume, seek"]
+        win["Library, search,<br/>now playing"]
     end
 
     cli["amctl<br/>(command line)"]
@@ -82,7 +85,7 @@ flowchart LR
 
     subgraph daemon["scratterd (the daemon, no window)"]
         ctrl["Command handler"]
-        cef["Hidden browser (CEF)<br/>Widevine unlocks the audio"]
+        cef["Hidden browser (CEF; WebView2 on Windows)<br/>Widevine unlocks the audio"]
         ring["Ring buffer<br/>(lock-free queue of sound)"]
         sink["Sound output<br/>PipeWire / WASAPI"]
         tele["Telemetry page<br/>(shared memory)"]
@@ -90,7 +93,7 @@ flowchart LR
 
     speakers(["Speakers or headphones"])
 
-    win -- "commands over a local socket<br/>(play, pause, seek, volume)" --> ctrl
+    win -- "commands over a local socket<br/>(play, pause, seek, queue, sign-in)" --> ctrl
     cli -- "same commands" --> ctrl
     keys --> ctrl
     ctrl --> cef
@@ -128,6 +131,15 @@ wherever the system already has it; we never ship it. Chromium's own audio outpu
 is replaced by `CefAudioHandler::OnAudioStreamPacket`, which hands us decoded float
 PCM in memory. Stock CEF does this for protected audio without patches; we only
 rebuild CEF so it can decode AAC ([docs/CEF.md](docs/CEF.md)).
+
+The page inside it is our own player page with Apple's MusicKit JS. Signed out, it
+plays Apple's 30-second previews; signed in, it plays full songs.
+
+On Windows, Apple's license server refuses full songs to our CEF, because our build
+isn't signed for Widevine's Verified Media Path. So on Windows the daemon plays
+through WebView2 instead: Microsoft's Edge runtime, which is signed and already on
+the system, so we don't ship it. Its decoded audio is handed to the same ring buffer
+([#200](https://github.com/scratterapp/scratter/issues/200), in review).
 
 ### Ring buffer (`src/common/spsc_ring_buffer.hpp`)
 
@@ -179,11 +191,24 @@ even a torn read is well-defined.
 signal and D-Bus (for MPRIS) all run on this one thread, so the control side of the
 daemon needs no locks.
 
-### Media controls and sign-in storage
+### Media controls
 
 MPRIS over sd-bus on Linux and SMTC on Windows let the media keys and the desktop's
-media widget control the daemon even with the window closed. Credentials go in the
-Secret Service keyring (libsecret) on Linux and DPAPI on Windows.
+media widget control the daemon even with the window closed.
+
+### Sign-in
+
+You sign in with your Apple ID in your own web browser, not in a window of ours. The
+daemon serves a one-time page on `127.0.0.1`, answers only connections from your own
+user account, and saves the Music-User-Token Apple gives back. The token goes in the
+Secret Service keyring (libsecret) on Linux and DPAPI on Windows, and never goes over
+the control channel. After a restart, full songs play with nothing to open.
+
+### Catalog and library (`src/net/`, `src/client/`)
+
+The window searches Apple's catalog and lists your playlists itself, using libcurl
+on its own thread. Answers are parsed with simdjson into an arena allocator, so 500
+tracks take under 1.5 ms. CI fuzzes that parser too.
 
 ## Performance
 
@@ -216,10 +241,16 @@ hasn't been looked into yet.
 | Shared-memory telemetry | Yes | Yes |
 | Media keys and desktop media widget | Yes (MPRIS) | Yes (SMTC) |
 | Secure sign-in storage | Yes (Secret Service keyring) | Yes (DPAPI) |
-| App window: now playing, play/pause, stop, volume, seek, source picker | Yes | Yes |
+| App window: now playing, play/pause, stop, volume, seek, spectrum | Yes | Yes |
 | Close and reopen the window 50 times without a skip in the sound | Yes | Yes |
 | Launcher entry and app icon | Yes | Icon only |
-| Signing in to Apple Music, library, search, playlists | Not started | Not started |
+| Apple Music songs through MusicKit JS, a play queue | Yes | Yes |
+| Catalog search in the window | Yes | Yes |
+| Sign in with an Apple ID in your browser | Yes | In progress ([#289](https://github.com/scratterapp/scratter/issues/289)) |
+| Full songs when signed in, not 30-second previews | Yes | In review (WebView2, [#200](https://github.com/scratterapp/scratter/issues/200)) |
+| Your playlists in the window, played as a queue | Yes | Waits on sign-in |
+| Previous and next from the window and the media keys | `amctl` only | `amctl` only ([#290](https://github.com/scratterapp/scratter/issues/290)) |
+| Album artwork, gapless albums | Not started | Not started |
 | Packaged releases | None | None |
 
 Progress through the roadmap phases in [the spec's section 6](docs/SPECIFICATION.md).
@@ -229,17 +260,18 @@ Each phase ends in a test gate:
 | --- | --- | --- |
 | 1 | Lock-free ring buffer, shared memory, the control channel | Done on both |
 | 2 | Real-time audio output and the clock-drift loop | Done on both |
-| 3 | Hidden browser, Widevine, sign-in storage | Browser, Widevine and storage done; Apple Music sign-in not started |
-| 4 | Network and catalog engine, media controls | Media controls, the HTTP client (libcurl) and the catalog parser (simdjson) done |
-| 5 | The detachable window | Window and the 50-relaunch gate done; library views and the visualizer not started |
+| 3 | Hidden browser, Widevine, sign-in, real music | Gate passed on Linux: sign in once, restart, a full song plays with no window. Windows waits on WebView2 ([#127](https://github.com/scratterapp/scratter/issues/127)) |
+| 4 | Network and catalog engine, media controls | Done on both, with Apple Music track info in MPRIS and SMTC |
+| 5 | The detachable window | Window, library, search, spectrum and the 50-relaunch gate done |
 
-The biggest open item is the Apple Music connection itself (issue
-[#4](https://github.com/scratterapp/scratter/issues/4)). It needs an Apple developer
-token, and we don't have one yet. The live list of what's done and what's next is the
-pinned **[roadmap issue #6](https://github.com/scratterapp/scratter/issues/6)**.
+The biggest open item is full songs on Windows (issue
+[#200](https://github.com/scratterapp/scratter/issues/200)). After that comes
+re-running the 4-hour soak and the 50-relaunch gate with Apple Music instead of the
+test films. The live list of what's done and what's next is the pinned
+**[roadmap issue #6](https://github.com/scratterapp/scratter/issues/6)**.
 
-The playlist view below is a design mockup for when the library exists. It isn't
-working code, and the names in it are made up.
+The playlist view below is the design mockup the library view is working toward. It
+isn't a screenshot, and the names in it are made up.
 
 <p align="center">
   <img src="docs/assets/playlist-mockup.png" alt="Design mockup of a playlist view with a sidebar, track list and a player bar" width="720">
@@ -270,8 +302,27 @@ second terminal:
 ```
 
 On Windows, use the `windows-msvc-debug` preset from a Developer PowerShell for
-VS 2022. Playing the Widevine test film needs our own CEF build; that recipe is in
-[docs/CEF.md](docs/CEF.md).
+VS 2022.
+
+### With Apple Music
+
+Apple Music needs two more things:
+
+- **A daemon built with CEF** (the `linux-cef` preset), using our CEF build with
+  AAC. The recipe is in [docs/CEF.md](docs/CEF.md). The hidden browser also plays
+  Google's Widevine test film (`amctl load widevine-film`).
+- **An Apple Music developer token** in your keyring. The project's MusicKit key
+  signs it, and we pass it on privately; [docs/SETUP.md](docs/SETUP.md#the-apple-music-developer-token)
+  explains how to import it.
+
+Then the window shows search and your library, and `amctl` can do the same:
+
+```sh
+./build/linux-cef/amctl auth sign-in        # prints a page to open in your browser
+./build/linux-cef/amctl auth                # signed in: songs play in full
+./build/linux-cef/amctl load song 617154366 # "Get Lucky", Daft Punk
+./build/linux-cef/amctl next
+```
 
 ## Glossary
 
@@ -279,6 +330,9 @@ VS 2022. Playing the Widevine test film needs our own CEF build; that recipe is 
 | --- | --- |
 | Daemon | A program that runs in the background with no window. Ours is `scratterd`. |
 | CEF | Chromium Embedded Framework: the Chrome engine as a library. We run it hidden, inside the daemon. |
+| WebView2 | Microsoft's Edge engine, which comes with Windows. On Windows the daemon runs it hidden instead of CEF. |
+| MusicKit JS | Apple's JavaScript library for playing Apple Music. It runs in our player page, inside the hidden browser. |
+| Music-User-Token | What Apple gives back after you sign in with your Apple ID. It's what turns previews into full songs. |
 | Widevine | Google's DRM system. Apple Music uses it on Linux and Windows. The browser engine talks to it; we never touch the keys. |
 | PipeWire / WASAPI | The system sound services on Linux and Windows. |
 | MPRIS / SMTC | How Linux and Windows let a desktop media widget and the media keys control a player. |
@@ -292,8 +346,8 @@ VS 2022. Playing the Widevine test film needs our own CEF build; that recipe is 
 src/common/       shared building blocks: ring buffer, IPC messages, telemetry page
 src/pal/          platform layer: interfaces/, linux/, win32/
 src/daemon/       scratterd: audio engine, hidden browser host (cef_host/), commands
-src/client/       am-ui: the window and its link to the daemon
-src/net/          Apple Music web API client (not started)
+src/client/       am-ui: the window (library, search, now playing) and its link to the daemon
+src/net/          Apple Music web API client: libcurl, the catalog parser, developer token
 tools/            amctl, the 50-relaunch test, soak and performance tools
 tests/            Catch2 tests, one executable per file, plus fuzzers
 docs/             the full documentation (list below)
