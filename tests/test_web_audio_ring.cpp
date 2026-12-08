@@ -51,11 +51,10 @@ class Memory {
     std::unique_ptr<std::byte[]> bytes_;
 };
 
-// The page's side, as web_audio_bridge.hpp writes it. Returns whether it
-// posted a poke.
+// The page's side, as web_audio_bridge.hpp writes it, counting its pokes.
 struct Writer {
     const Memory& memory;
-    std::uint32_t generation;
+    std::uint32_t generation = 0;
     int pokes = 0;
 
     // Writes `frames` frames, left = base + i, right = -(base + i), scaled
