@@ -6,7 +6,10 @@
 //
 //   executable_dir()       Linux: from /proc/self/exe
 //                          Windows: GetModuleFileNameW (not written yet)
-//   browser_profile_dir()  Linux: $XDG_CACHE_HOME/<app>/browser, or
+//   browser_profile_dir()  Linux: $XDG_RUNTIME_DIR/<app>/browser when that's
+//                          a tmpfs only we can open, so nothing the browser
+//                          keeps reaches the disk (#266); otherwise, with a
+//                          warning, $XDG_CACHE_HOME/<app>/browser or
 //                          ~/.cache/<app>/browser
 //                          Windows: under %LOCALAPPDATA% (not written yet)
 //   find_widevine_cdm()    Linux: the WidevineCdm folder Chromium or Google
@@ -32,7 +35,11 @@ namespace am::pal {
 std::expected<std::filesystem::path, std::error_code> executable_dir();
 
 // Where the browser keeps its profile: cookies, local storage, its cache, and
-// the file that tells Chromium where the Widevine CDM is. Created if missing.
+// the file that tells Chromium where the Widevine CDM is. Created if missing,
+// only its owner may open it. On Linux it also deletes what older builds left
+// on disk (#266): the whole old profile under the cache folder when the new
+// one is in memory, or the old profile's cookies and storage (Default/) when
+// it still has to be on disk; never while a browser still has it open.
 std::expected<std::filesystem::path, std::error_code> browser_profile_dir();
 
 // The installed Widevine CDM folder (the one with manifest.json in it), from a
