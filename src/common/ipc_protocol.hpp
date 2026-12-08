@@ -90,6 +90,7 @@ enum class Opcode : std::uint8_t {
     RaiseWindowEvent = 0x85,
     QueueChangedEvent = 0x86, // the queue changed: its length and revision, not the items
     QueueListEvent = 0x87,    // the whole queue, to the client that sent QueueGetReq
+    SignInPageEvent = 0x88,   // the sign-in page's address, to the client that asked to sign in
 };
 
 // An Opcode can hold any byte, including ones that aren't listed above (a byte
@@ -124,6 +125,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::RaiseWindowEvent:
     case Opcode::QueueChangedEvent:
     case Opcode::QueueListEvent:
+    case Opcode::SignInPageEvent:
         return true;
     }
     return false;

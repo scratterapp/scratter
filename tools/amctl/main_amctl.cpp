@@ -613,7 +613,7 @@ std::string_view auth_problem_text(AuthProblem problem) {
     case AuthProblem::VaultRefused:
         return "the keyring wouldn't let the daemon in (a dismissed password prompt?)";
     case AuthProblem::SignInCancelled:
-        return "the sign-in window was closed before it finished";
+        return "the sign-in was closed, or not finished in time";
     case AuthProblem::SignInFailed:
         return "Apple didn't take the sign-in";
     case AuthProblem::TokenRefused:

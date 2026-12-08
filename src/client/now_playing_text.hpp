@@ -211,7 +211,7 @@ inline std::string auth_problem_text(common::AuthProblem problem) {
         return "The keyring didn't let the daemon in, so nothing changed. Was its password "
                "prompt dismissed?";
     case common::AuthProblem::SignInCancelled:
-        return "The sign-in window was closed before it finished.";
+        return "The sign-in was closed, or not finished in time.";
     case common::AuthProblem::SignInFailed:
         return "Apple didn't take the sign-in.";
     case common::AuthProblem::TokenRefused:

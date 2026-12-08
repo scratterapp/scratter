@@ -147,6 +147,14 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
     case Opcode::AuthStatusEvent:
         check_body<AuthStatusBody>(payload);
         break;
+    case Opcode::SignInPageEvent:
+        check_body<SignInPageBody>(payload);
+        if (const auto body = decode_body<SignInPageBody>(payload)) {
+            if (!is_sign_in_page_url(sign_in_page_url(*body))) {
+                std::abort();
+            }
+        }
+        break;
     case Opcode::PlayReq:
     case Opcode::PauseReq:
     case Opcode::StopReq:
