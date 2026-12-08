@@ -423,4 +423,64 @@ class UserToken {
     static inline std::atomic<int> running_{0}; // threads at the vault
 };
 
+// What a settled AuthState means for the player page and for Playback
+// (#163, #195, #263). Kept separate from run_daemon() so every transition can
+// be unit-tested without CEF.
+struct PageAuthStep {
+    enum class PlaybackAction : std::uint8_t {
+        None,      // page synced on cold boot as SignedOut, or already up to date
+        SignedIn,  // reload a preview in full (#163)
+        SignedOut, // stop active full-song playback (#263)
+    };
+
+    bool send_token = false; // call cef->set_user_token(signed_in ? token : "")
+    bool signed_in = false;
+    PlaybackAction playback = PlaybackAction::None;
+};
+
+// Tracks what sign-in state the player page was last given, distinguishing a
+// brand-new page (Unsynced) from one where MusicKit signed itself in
+// (NeedsSignOut). Cold-boot Checking -> SignedOut still tells the page "" so
+// any stale browser-profile state is cleared, without stopping a song the user
+// just started while signed out.
+class PageAuthSync {
+  public:
+    // A brand-new browser page (start_cef()): nothing sent yet.
+    void reset() noexcept { state_ = State::Unsynced; }
+
+    // MusicKit just signed itself in (PageSignIn::SignedIn or Refused): the
+    // page holds a token now even if the keyring won't keep it or the daemon
+    // refused it, so settling at SignedOut must sign the page out and stop any
+    // full song loaded in the meantime (#195, #263).
+    void page_signed_in_itself() noexcept { state_ = State::NeedsSignOut; }
+
+    // Plans the next sync for the daemon's current `now` when a browser is
+    // running. Ignores Checking and SigningIn so an in-progress check or
+    // sign-in window isn't disrupted.
+    [[nodiscard]] PageAuthStep plan(common::AuthState now) noexcept {
+        using common::AuthState;
+        if (now == AuthState::Checking || now == AuthState::SigningIn) {
+            return {};
+        }
+        const bool want_signed_in = now == AuthState::SignedIn;
+        const State target = want_signed_in ? State::SignedIn : State::SignedOut;
+        if (state_ == target) {
+            return {};
+        }
+        const State previous = state_;
+        state_ = target;
+        PageAuthStep step{.send_token = true, .signed_in = want_signed_in, .playback = {}};
+        if (want_signed_in) {
+            step.playback = PageAuthStep::PlaybackAction::SignedIn;
+        } else if (previous == State::SignedIn || previous == State::NeedsSignOut) {
+            step.playback = PageAuthStep::PlaybackAction::SignedOut;
+        }
+        return step;
+    }
+
+  private:
+    enum class State : std::uint8_t { Unsynced, SignedOut, SignedIn, NeedsSignOut };
+    State state_ = State::Unsynced;
+};
+
 } // namespace am::daemon

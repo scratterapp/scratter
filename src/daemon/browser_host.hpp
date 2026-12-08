@@ -11,10 +11,12 @@
 //                             play/pause/stop                -> ring buffer -> sink
 //
 // This header has no browser types in it, so main_daemon.cpp builds the same
-// with or without a browser. With the AM_WITH_CEF CMake option off (the
-// default, and what CI builds), cef_host/cef_host_off.cpp stands in and
-// start() fails with a message saying how to turn it on. With it on,
-// cef_host/cef_host.cpp is the real thing.
+// with or without a browser. With the AM_WITH_CEF CMake option on,
+// cef_host/cef_host.cpp is the real thing. With it off (the default, and what
+// CI builds), cef_host/cef_host_off.cpp stands in on Linux and start() fails
+// with a message saying how to turn it on; on Windows it's
+// browser_host/web_view_host.cpp, the WebView2 host (#200), which stands in
+// the same way until it's written.
 //
 // There are two built-in pages: one plays Google's public Widevine test
 // films (test_film_page.hpp), the other Apple Music songs through MusicKit JS

@@ -90,10 +90,12 @@ endif()
 # specifics of its wakeup and timer, the named pipe channel and the WASAPI sink,
 # and test_console_shutdown (Ctrl-C with a second console handler, as CEF adds).
 # test_quiet_crashes checks that a crashing test exits instead of waiting on a
-# dialog (see the end of this file).
+# dialog (see the end of this file). test_webview2_view drives the real
+# WebView2; Linux's web view stub defines only create(), so these cases can't
+# link there.
 if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
-         test_quiet_crashes)
+         test_quiet_crashes test_webview2_view)
 endif()
 
 
@@ -471,6 +473,9 @@ if(Python3_FOUND)
     # The parsing in the CI coverage check (tools/coverage/check_coverage.py).
     add_test(NAME check_coverage_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/coverage/test_check_coverage.py")
+    # The report the nightly mutation job prints (tools/mutation/mutation_report.py).
+    add_test(NAME mutation_report_tests
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/mutation/test_mutation_report.py")
 endif()
 
 # Runs the player page's script under Node with a fake MusicKit and checks the

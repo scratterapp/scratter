@@ -382,18 +382,21 @@ int run_daemon(int argc, char** argv) {
     // the middle of it. True when it handed the page something new. The page
     // is only signed in or out: a locked keyring and one with no sign-in in
     // it both hand it "".
-    std::optional<bool> page_signed_in; // what the page was last given
+    am::daemon::PageAuthSync page_auth;
     auto sync_user_token = [&] {
-        using am::common::AuthState;
-        const AuthState now = user_token.state();
-        const bool signed_in = now == AuthState::SignedIn;
-        if (!cef || now == AuthState::Checking || now == AuthState::SigningIn ||
-            page_signed_in == signed_in) {
-            return false;
+        using PlaybackAction = am::daemon::PageAuthStep::PlaybackAction;
+        if (!cef) {
+            return PlaybackAction::None;
         }
-        page_signed_in = signed_in;
-        std::string token{user_token.token()};        // empty unless signed_in
-        return cef->set_user_token(std::move(token)); // wipes the copy; the host says if it refused
+        const auto step = page_auth.plan(user_token.state());
+        if (!step.send_token) {
+            return PlaybackAction::None;
+        }
+        std::string token{user_token.token()}; // empty unless SignedIn
+        if (!cef->set_user_token(std::move(token))) {
+            return PlaybackAction::None;
+        }
+        return step.playback;
     };
     // Whether a sign-in is waiting for the developer token, which the player
     // page needs before MusicKit can sign in.
@@ -410,7 +413,7 @@ int run_daemon(int argc, char** argv) {
         }
         cef.emplace(std::move(*started));
         page_open = options_cef.page;
-        page_signed_in.reset();
+        page_auth.reset();
         (void)sync_user_token(); // a new page: it has no song to load again
         // On Windows, CEF has just put Chromium's own Ctrl-C handler in front
         // of ours, and it would end the process without the cleanup below.
@@ -445,7 +448,7 @@ int run_daemon(int argc, char** argv) {
         case PageSignIn::SignedIn:
             // MusicKit holds this token now; if the keyring won't keep it,
             // the page has to hear SignedOut again to forget it.
-            page_signed_in.reset();
+            page_auth.page_signed_in_itself();
             if (user_token.save_sign_in(std::move(event.user_token))) { // wipes it either way
                 std::fprintf(stderr, "saving the Apple ID sign-in in the keyring\n");
             }
@@ -456,7 +459,7 @@ int run_daemon(int argc, char** argv) {
         case PageSignIn::Refused:
             // MusicKit signed in with what the daemon refused: the page has
             // to hear SignedOut again, as after a sign-out (#195).
-            page_signed_in.reset();
+            page_auth.page_signed_in_itself();
             [[fallthrough]];
         case PageSignIn::Failed:
             if (!event.text.empty()) {
@@ -1084,21 +1087,21 @@ int run_daemon(int argc, char** argv) {
         if (user_token.take_finished()) {
             server->broadcast_auth();
         }
-        // A song the page loaded before the sign-in (or sign-out) plays as it
-        // was loaded, a preview or in full, until it's loaded again (#163).
-        if (sync_user_token()) {
-            const bool signed_in = page_signed_in.value_or(false);
+        // A song the page loaded before a sign-in plays as a preview until
+        // it's loaded again in full (#163); signing out stops an active song
+        // instead of letting a full track play on (#263).
+        using PlaybackAction = am::daemon::PageAuthStep::PlaybackAction;
+        if (const PlaybackAction action = sync_user_token(); action == PlaybackAction::SignedIn) {
             const bool was_switching = playback->switching();
-            if (playback->sign_in_changed(signed_in) != CommandStatus::Ok) {
-                std::fprintf(stderr,
-                             "couldn't load Apple Music song %llu again after the sign-in "
-                             "changed\n",
+            if (playback->on_signed_in() != CommandStatus::Ok) {
+                std::fprintf(stderr, "couldn't load Apple Music song %llu again after signing in\n",
                              static_cast<unsigned long long>(playback->song_id()));
             } else if (!was_switching && playback->switching()) {
-                std::fprintf(stderr, "loading Apple Music song %llu again to play it %s\n",
-                             static_cast<unsigned long long>(playback->song_id()),
-                             signed_in ? "in full" : "as a preview");
+                std::fprintf(stderr, "loading Apple Music song %llu again to play it in full\n",
+                             static_cast<unsigned long long>(playback->song_id()));
             }
+        } else if (action == PlaybackAction::SignedOut && playback->on_signed_out()) {
+            std::fprintf(stderr, "stopping Apple Music playback after sign-out\n");
         }
     };
 

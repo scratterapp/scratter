@@ -45,6 +45,8 @@ NOT_BUILT_HERE = {
     "src/pal/win32/": "Windows-only; the Windows CI job builds and tests it",
     "src/daemon/cef_host/": "needs CEF, which the coverage build doesn't download",
     "src/pal/linux/cef_main_args.cpp": "needs CEF, which the coverage build doesn't download",
+    "src/daemon/browser_host/web_view_host.cpp": "Windows-only (the WebView2 host, #200); the "
+    "Windows CI job builds it",
 }
 
 # Files this build compiles whose lines no code can reach, and why. Only for a

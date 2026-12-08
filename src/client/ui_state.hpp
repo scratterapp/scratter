@@ -41,9 +41,10 @@ enum class LinkStatus : std::uint8_t {
 // The commands the window can send. Toggle is play/pause, decided on the
 // connection thread from the newest state, like the play/pause media key.
 // LoadTrack switches sources (the tone, a test film or an Apple Music
-// song), and Seek jumps to a point in it. SignIn, SignOut and CheckSignIn
-// are about the Apple ID (#127); CheckSignIn is the Query that reads a
-// keyring that wouldn't open again.
+// song), ReplaceQueue loads a playlist or album into the play queue (#258),
+// and Seek jumps to a point in it. SignIn, SignOut and CheckSignIn are about
+// the Apple ID (#127); CheckSignIn is the Query that reads a keyring that
+// wouldn't open again.
 enum class Command : std::uint8_t {
     Play,
     Pause,
@@ -51,6 +52,7 @@ enum class Command : std::uint8_t {
     Toggle,
     SetVolume,
     LoadTrack,
+    ReplaceQueue,
     Seek,
     SignIn,
     SignOut,
@@ -114,6 +116,12 @@ struct DaemonState {
     std::string track_album;
     std::string track_artwork_url;           // https:// link to the cover art
     std::uint64_t track_duration_micros = 0; // 0 when it has no end or isn't known
+
+    // From the newest QueueChangedEvent: the daemon's monotonic queue revision
+    // (wraps at 2^32). has_queue is false until this connection's first
+    // QueueChangedEvent arrives.
+    bool has_queue = false;
+    std::uint32_t queue_revision = 0;
 
     // From the newest AuthStatusEvent: whether an Apple ID is signed in, so
     // songs play in full (#127). has_auth works like has_playback.

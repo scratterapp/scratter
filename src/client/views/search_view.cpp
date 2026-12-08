@@ -9,29 +9,6 @@
 
 namespace am::client {
 
-std::string_view song_answer_line(std::optional<CommandOutcome> outcome) {
-    if (!outcome) {
-        return "Asking the daemon\xE2\x80\xA6"; // …
-    }
-    switch (*outcome) {
-    case CommandOutcome::Ok:
-        return "The daemon is starting it";
-    case CommandOutcome::NotSupported:
-        return "This daemon was built without CEF, so it can't play Apple Music songs";
-    case CommandOutcome::Failed:
-        return "The daemon couldn't start its browser (CEF) to play it";
-    case CommandOutcome::BadRequest:
-        return "The daemon couldn't read the request";
-    case CommandOutcome::NotConnected:
-        return "The daemon isn't running";
-    case CommandOutcome::ConnectionLost:
-        return "The connection to the daemon dropped before it answered";
-    case CommandOutcome::TimedOut:
-        return "The daemon didn't answer";
-    }
-    return {};
-}
-
 void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
@@ -87,14 +64,19 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         }
     }
     if (asked_song_) {
-        ImGui::Dummy({0.0f, em * 0.2f});
-        const std::string line = "\xE2\x80\x9C" + asked_title_ +
-                                 "\xE2\x80\x9D: " + std::string{song_answer_line(asked_outcome_)};
-        ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(line.c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::PopStyleColor();
+        const std::string_view answer = song_answer_line(asked_outcome_);
+        if (!answer.empty()) {
+            ImGui::Dummy({0.0f, em * 0.2f});
+            const std::string line =
+                "\xE2\x80\x9C" + asked_title_ + "\xE2\x80\x9D: " + std::string{answer};
+            const bool is_error =
+                asked_outcome_.has_value() && *asked_outcome_ != CommandOutcome::Ok;
+            ImGui::PushStyleColor(ImGuiCol_Text, is_error ? kAccent : kTextDim);
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(line.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+        }
     }
 
     if (!found.page) {
