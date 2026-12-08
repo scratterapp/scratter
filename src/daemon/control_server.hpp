@@ -39,15 +39,18 @@
 //                         broadcast_auth()), with a problem if the keyring
 //                         refused. SignIn: the same once it has opened
 //                         Apple's sign-in, and CommandNak / NotSupported from
-//                         a daemon built without CEF (#127). The answers in
-//                         each state are in ipc_messages.hpp.
+//                         a daemon built without CEF (#127); the asker alone
+//                         then gets a SignInPageEvent once the page is ready
+//                         (main's send_sign_in_page()). The answers in each
+//                         state are in ipc_messages.hpp.
 //   a bad body            CommandNak with BadRequest
 //   any other request     CommandNak with NotSupported
 //   a broken frame        nothing; the client is disconnected
 //
-// RaiseWindowEvent is the one message that isn't an answer or a broadcast:
-// main() calls raise_windows() when the desktop asks to see the player, and
-// it goes only to clients that said hello as a window.
+// RaiseWindowEvent and SignInPageEvent aren't answers or broadcasts. main()
+// calls raise_windows() when the desktop asks to see the player, and it goes
+// only to clients that said hello as a window; send_sign_in_page() sends
+// the sign-in page's address only to the client that asked to sign in.
 //
 // When a request changes the play state or volume, the server calls
 // `on_change` before it sends the CommandAck. main() uses it to republish the
@@ -72,6 +75,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace am::daemon {
@@ -123,12 +127,16 @@ struct AuthAnswer {
     bool answer_now = false;
 };
 
+// Which client sent a request, for an answer that comes later
+// (send_sign_in_page()). Never 0, and never used again while the daemon runs.
+using ClientId = std::uint64_t;
+
 // What the server asks main() about the Apple ID sign-in (user_token.hpp).
 struct AuthHooks {
-    // AuthEscalationReq. For SignIn and SignOut, Ok means it has started or
-    // there was nothing to do (answer_now says which); for Query it's always
-    // Ok and answer_now.
-    std::function<AuthAnswer(common::AuthAction)> request;
+    // AuthEscalationReq, from `asker`. For SignIn and SignOut, Ok means it
+    // has started or there was nothing to do (answer_now says which); for
+    // Query it's always Ok and answer_now.
+    std::function<AuthAnswer(common::AuthAction, ClientId asker)> request;
     // Where sign-in stands, and the last problem, for each AuthStatusEvent.
     std::function<common::AuthStatusBody()> current;
 };
@@ -173,6 +181,11 @@ class ControlServer {
     // instead. For MPRIS Raise, issue #41.
     int raise_windows();
 
+    // Sends the client `asker` a SignInPageEvent with `url`, the sign-in
+    // page's address. False if that client has gone, or `url` isn't one
+    // SignInPageBody takes (nothing is sent then).
+    bool send_sign_in_page(ClientId asker, std::string_view url);
+
     // How many windows (clients whose hello said common::kWindowPeerName)
     // are connected. main() only works out the spectrum while there's one.
     [[nodiscard]] int window_count() const;
@@ -180,6 +193,7 @@ class ControlServer {
   private:
     struct Client {
         pal::IpcChannel channel;
+        ClientId id = 0;
         std::string name = "a client (no hello yet)";
         bool closed = false; // set on errors; removed once the current callback is done
     };
@@ -211,6 +225,7 @@ class ControlServer {
     std::vector<std::unique_ptr<Client>> clients_;
     std::vector<std::byte> receive_buffer_;
     std::uint64_t next_seq_id_ = 1;
+    ClientId next_client_id_ = 1;
     std::uint32_t queue_revision_ = 0; // one more with every change to the queue
 };
 

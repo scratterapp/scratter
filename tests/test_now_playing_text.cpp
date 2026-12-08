@@ -142,8 +142,12 @@ TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_p
     using am::common::AuthState;
     CHECK(command_failure_text(
               {.id = 4, .command = Command::SignIn, .outcome = CommandOutcome::NotSupported}) ==
-          "Couldn't sign in: this daemon was built without CEF, so it can't open Apple's "
-          "sign-in.");
+          "Couldn't sign in: this daemon was built without CEF, so it can't serve the sign-in "
+          "page.");
+    CHECK(command_failure_text(
+              {.id = 4, .command = Command::SignIn, .outcome = CommandOutcome::Failed}) ==
+          "Couldn't sign in: the daemon is still reading the keyring, there's no keyring, or CEF "
+          "didn't start.");
     CHECK(command_failure_text(
               {.id = 5, .command = Command::SignOut, .outcome = CommandOutcome::Failed}) ==
           "Couldn't sign out: the daemon is still reading the keyring, or there's no keyring.");
@@ -162,6 +166,8 @@ TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_p
         CHECK_FALSE(std::string(auth_explanation(state, AuthProblem::None)).empty());
     }
     CHECK(std::string(auth_label(AuthState::SignedIn, AuthProblem::None)) == "Signed in");
+    CHECK(std::string(auth_explanation(AuthState::SigningIn, AuthProblem::None)) ==
+          "The sign-in page is open in your browser.");
     // No keyring at all, and one that wouldn't open, read differently.
     CHECK(std::string(auth_label(AuthState::Unavailable, AuthProblem::None)) == "No keyring");
     CHECK(std::string(auth_label(AuthState::Unavailable, AuthProblem::VaultRefused)) ==

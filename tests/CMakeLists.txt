@@ -59,7 +59,7 @@ set(AM_TESTS
     test_page_policy
     test_page_scripts
     test_page_log
-    test_sign_in_window
+    test_sign_in_server
     test_token_reader
     test_play_queue
     test_tick_deadline
@@ -79,11 +79,12 @@ set(AM_TESTS
 # test_signalfd_shutdown sends itself SIGINT and SIGTERM. test_posix_shm covers
 # the ways /dev/shm can refuse a mapping, and test_launch_ui what test_daemon's
 # MPRIS Raise doesn't reach in launch_ui(). test_flag_bits checks how the
-# Linux code tests and joins POSIX and PipeWire flags.
+# Linux code tests and joins POSIX and PipeWire flags. test_loopback_peer_linux
+# reads /proc/net/tcp's lines and makes real loopback connections.
 if(LINUX)
     list(APPEND AM_TESTS test_epoll_reactor test_pipewire_sink test_alsa_sink test_device_reservation
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
-         test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits)
+         test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and

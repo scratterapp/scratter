@@ -360,6 +360,19 @@ struct DaemonLink::Impl {
             });
             return true;
         }
+        case Opcode::SignInPageEvent: {
+            // decode_body() takes only a plain http://127.0.0.1 address
+            // (is_sign_in_page_url()), so the window can't be sent elsewhere.
+            auto body = decode_body<SignInPageBody>(payload);
+            if (!body) {
+                return false;
+            }
+            publish([&](DaemonState& s) {
+                s.sign_in_page_url = std::string(sign_in_page_url(*body));
+                ++s.sign_in_page_count;
+            });
+            return true;
+        }
         case Opcode::RaiseWindowEvent: {
             if (!expect_no_body(payload)) {
                 return false;

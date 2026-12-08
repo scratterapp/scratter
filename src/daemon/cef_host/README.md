@@ -10,7 +10,7 @@ Built only with the `AM_WITH_CEF` CMake option (the `linux-cef` preset). Without
 it, `cef_host_off.cpp` stands in on Linux, and on Windows
 `src/daemon/browser_host/web_view_host.cpp`, the WebView2 host (#200). `player_page.hpp` is the
 Apple Music page (MusicKit JS, #4), which the daemon loads for `amctl load song ID`, and
-which opens Apple's sign-in window for `amctl auth sign-in` (#127, `SignInClient` in
-`cef_host.cpp`, with its bookkeeping in `sign_in_window.hpp`, #154). Still to come: the VMP signature check.
+`sign_in_server.hpp` is the Apple ID sign-in page the daemon serves on 127.0.0.1 for the
+user's browser (#127, #165; `SignInHost` in `cef_host.cpp` runs it on a CefServer). Still to come: the VMP signature check.
 
 Owners: @cocoa55 @kerelosgayed

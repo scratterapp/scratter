@@ -120,17 +120,17 @@ inline std::string command_failure_text(const CommandResult& result) {
                   ? "this daemon was built without CEF, so it can't play Apple Music songs"
               : result.command == Command::Seek ? "the tone has no length to seek in"
               : result.command == Command::SignIn
-                  ? "this daemon was built without CEF, so it can't open Apple's sign-in"
+                  ? "this daemon was built without CEF, so it can't serve the sign-in page"
                   : "the daemon can't do that yet";
         break;
     case CommandOutcome::Failed:
         // A sign-out (or sign-in) is refused while the daemon is still
         // reading the keyring, and when there's no keyring at all. A sign-in
-        // also while a test film plays, or when CEF won't start, and a switch
-        // to a film or a song fails only when the daemon can't start CEF.
+        // also when CEF won't start, and a switch to a film or a song fails
+        // only when the daemon can't start CEF.
         why = result.command == Command::SignIn
-                  ? "the daemon is still reading the keyring, there's no keyring, a test film "
-                    "is playing, or CEF didn't start"
+                  ? "the daemon is still reading the keyring, there's no keyring, or CEF "
+                    "didn't start"
               : result.command == Command::SignOut || result.command == Command::CheckSignIn
                   ? "the daemon is still reading the keyring, or there's no keyring"
               : result.command == Command::LoadTrack || result.command == Command::ReplaceQueue
@@ -190,7 +190,7 @@ inline const char* auth_explanation(common::AuthState state, common::AuthProblem
     case common::AuthState::SignedOut:
         return "No Apple ID is signed in, so songs play as 30-second previews.";
     case common::AuthState::SigningIn:
-        return "Apple's sign-in page is open.";
+        return "The sign-in page is open in your browser.";
     case common::AuthState::SignedIn:
         return "An Apple ID is signed in, so songs play in full.";
     case common::AuthState::Unavailable:

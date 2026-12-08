@@ -145,6 +145,14 @@ struct DaemonState {
     // to reset it.
     std::uint64_t raise_count = 0;
 
+    // From the newest SignInPageEvent: where the Apple ID sign-in page is,
+    // sent to this window alone after it asked to sign in. The window opens
+    // it in the browser when sign_in_page_count goes up, a count for the
+    // same reason as raise_count. The address works once, for this user only
+    // (spec 3.3.3), so it isn't shown or logged.
+    std::string sign_in_page_url;
+    std::uint64_t sign_in_page_count = 0;
+
     // The connection thread only wakes the window when something changed.
     bool operator==(const DaemonState&) const = default;
 };

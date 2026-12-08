@@ -318,8 +318,7 @@ void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
     }
     if (state.auth == AuthState::SigningIn) {
         ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
-        ImGui::TextUnformatted(
-            "Finish signing in to Apple Music in the sign-in window\xE2\x80\xA6");
+        ImGui::TextUnformatted("Finish signing in to Apple Music in your browser\xE2\x80\xA6");
         ImGui::PopStyleColor();
         return;
     }

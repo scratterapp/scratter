@@ -1567,9 +1567,10 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     CHECK(next_auth_state(client) == settled);
 
-    // Signing in needs Apple's page in a window, which a daemon without CEF
-    // can't open; with no keyring there'd be nowhere to keep it anyway. A
-    // daemon with CEF would open the window for real, so it isn't asked.
+    // Signing in needs CEF to serve the sign-in page, which a daemon without
+    // CEF can't; with no keyring there'd be nowhere to keep it anyway. A
+    // daemon with CEF would start CEF and read the keyring for the developer
+    // token, so it isn't asked.
     std::optional<CommandResultBody> nak;
     if (!AM_DAEMON_HAS_CEF || settled != AuthState::SignedOut) {
         seq = client.send(Opcode::AuthEscalationReq,

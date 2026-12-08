@@ -365,8 +365,10 @@ int run_window(int argc, char** argv) {
     am::client::LibraryView library{user_library, &search_view};
     am::client::Screen screen = am::client::Screen::NowPlaying;
 
-    // The daemon's raise_count when the window last came to the front.
+    // The daemon's raise_count when the window last came to the front, and
+    // its sign_in_page_count when the window last opened the sign-in page.
     std::uint64_t raises_seen = 0;
+    std::uint64_t sign_in_pages_seen = 0;
 
     am::client::FramePacer pacer;
     int frames_drawn = 0;
@@ -424,6 +426,17 @@ int run_window(int argc, char** argv) {
             }
             SDL_RaiseWindow(window.get());
             pacer.on_event();
+        }
+        // The daemon serves the Apple ID sign-in page this window asked for
+        // (#165): open it in the browser, where the password goes to Apple.
+        if (state.sign_in_page_count != sign_in_pages_seen) {
+            sign_in_pages_seen = state.sign_in_page_count;
+            if (!SDL_OpenURL(state.sign_in_page_url.c_str())) {
+                std::fprintf(stderr,
+                             "am-ui: couldn't open the sign-in page in the browser (%s); "
+                             "`amctl auth sign-in` prints its address\n",
+                             SDL_GetError());
+            }
         }
         // The clock on screen moves once a second while music plays.
         pacer.set_ticking(connected && state.playback == am::common::PlaybackState::Playing);
