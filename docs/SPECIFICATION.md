@@ -277,7 +277,8 @@ To satisfy Apple’s SRP-6a password exchange, 2FA verification, and anti-bot JS
     - answers only requests whose `Host` is exactly `127.0.0.1:<port>`, against DNS rebinding;
     - takes the token only in a POST body carrying that cookie and the page's own `Origin`, never in a URL;
     - sends `Referrer-Policy: strict-origin`, because Apple needs the opener's origin but not its path;
-    - stops when the attempt ends, and never logs the address or the token.
+    - stops when the attempt ends (after a moment that serves only the page saying it's done), and never logs the address or the token;
+    - keeps the token out of the browser's profile (#297): the page replaces `localStorage` and `sessionStorage` with stand-ins in memory before MusicKit loads, and once the token is posted it leaves with `location.replace()` for a page without MusicKit, so the copy in memory goes too and session restore can't bring it back.
     
 3. **Token Hand-off & Teardown:** Once the user has signed in, Apple's sign-in hands the Music-User-Token back to MusicKit in the browser page, which posts it to the daemon and tells the user they can close the tab. `scratterd` commits it to the OS vault and says `SignedIn`, and from then on hands it to the player page (`amSetUserToken`) on every load, so the next start plays full songs with nothing to open at all. A sign-in not finished within 10 minutes ends `SignedOut` with `SignInCancelled`; one whose address was loaded twice, or whose page couldn't be served, `SignedOut` with `SignInFailed`; a vault that won't keep the token, `SignedOut` with `VaultRefused`.
     
