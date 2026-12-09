@@ -419,3 +419,15 @@ TEST_CASE("close() closes the view, and takes nothing after") {
     CHECK(host.page.take_events().empty());
     CHECK(host.log.calls.empty());
 }
+
+TEST_CASE("close() with a reload due makes no new web view") {
+    Host host;
+    host.start_loaded();
+    host.news(1, WebViewNews::Kind::Gone, 0, "browser crashed", 0, WebViewGone::Browser);
+    host.pump();
+    host.page.close();
+    host.now += 1min;
+    host.pump();
+    CHECK(host.views_made == 1);
+    CHECK(host.log.calls.empty());
+}

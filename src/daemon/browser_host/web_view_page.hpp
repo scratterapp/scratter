@@ -111,7 +111,8 @@ struct WebViewNews {
     WebViewNews(std::uint32_t news_view, Kind news_kind) : view(news_view), kind(news_kind) {}
     ~WebViewNews() { net::wipe_secret(text); }
     WebViewNews(WebViewNews&&) noexcept = default;
-    WebViewNews& operator=(WebViewNews&&) noexcept = default;
+    // Not needed, and the text it would overwrite could be a token.
+    WebViewNews& operator=(WebViewNews&&) = delete;
     WebViewNews(const WebViewNews&) = delete;
     WebViewNews& operator=(const WebViewNews&) = delete;
 
@@ -306,6 +307,7 @@ template <typename View> class WebViewPage {
         }
         session_.close();
         view_.reset();
+        reload_at_.reset(); // no new web view after this
         for (PageEvent& event : events_) {
             net::wipe_secret(event.user_token);
         }
