@@ -1,19 +1,24 @@
 // Tests for the Linux side of browser_files.hpp, including the sandbox check
 // (browser_sandbox.cpp).
 //
-// browser_profile_dir() follows $XDG_CACHE_HOME, or $HOME without it, so each
-// test points them at a fresh folder under the system temp folder and puts the
-// old values back after.
+// browser_profile_dir() puts the profile in $XDG_RUNTIME_DIR when that's a
+// private tmpfs, else under $XDG_CACHE_HOME or $HOME, so each test points them
+// at fresh folders (the runtime one under /dev/shm, a tmpfs) and puts the old
+// values back after. None touches the real ones.
 
 #include "browser_files.hpp"
+#include "pal/linux/browser_files_internal.hpp"
 #include "pal/linux/browser_sandbox_internal.hpp"
 
 #include "common/app_name.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -89,6 +94,9 @@ class TempCacheHome {
   private:
     fs::path root_;
     std::optional<std::string> old_;
+    // Without a runtime folder the profile stays under the cache folder, and
+    // nothing goes in the real one.
+    ScopedEnv no_runtime_{"XDG_RUNTIME_DIR", std::nullopt};
 };
 
 // The permission bits of `path`, as in `ls -l` (0700 is rwx------).
@@ -164,6 +172,368 @@ TEST_CASE("a cache folder that's really a file is reported") {
     auto dir = am::pal::browser_profile_dir();
     REQUIRE_FALSE(dir.has_value());
     CHECK(dir.error());
+}
+
+// The profile in memory (#266): which $XDG_RUNTIME_DIR it accepts, and what
+// it deletes of the profile older builds kept under the cache folder
+// (browser_files_internal.hpp).
+
+namespace {
+
+namespace profile = am::pal::linux_profile;
+
+// A private folder on /dev/shm (a tmpfs) as $XDG_RUNTIME_DIR, and a fresh
+// cache folder, for as long as it lives. `usable` is false on a machine whose
+// /dev/shm isn't a tmpfs; the tests that need it skip there.
+class TempRuntimeDir {
+  public:
+    TempRuntimeDir() {
+        std::string name = "/dev/shm/am_test_runtime.XXXXXX";
+        if (::mkdtemp(name.data()) != nullptr) { // 0700, ours
+            root_ = name;
+            const auto facts = profile::folder_facts(root_);
+            usable_ = facts && facts->tmpfs;
+        }
+        runtime_.emplace("XDG_RUNTIME_DIR", root_.string());
+    }
+    ~TempRuntimeDir() {
+        std::error_code error;
+        fs::remove_all(root_, error);
+    }
+    TempRuntimeDir(const TempRuntimeDir&) = delete;
+    TempRuntimeDir& operator=(const TempRuntimeDir&) = delete;
+
+    [[nodiscard]] const fs::path& root() const { return root_; }
+    [[nodiscard]] bool usable() const { return usable_; }
+
+  private:
+    TempCacheHome cache_; // also unsets XDG_RUNTIME_DIR, so it comes first
+    fs::path root_;
+    bool usable_ = false;
+    std::optional<ScopedEnv> runtime_;
+};
+
+bool skip_without_tmpfs(const TempRuntimeDir& runtime) {
+    if (!runtime.usable()) {
+        std::printf("AM_TEST_SKIPPED: /dev/shm isn't a tmpfs here\n");
+        return true;
+    }
+    return false;
+}
+
+void write_file(const fs::path& path, std::string_view text) {
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+    out.close();
+    REQUIRE(out.good());
+}
+
+bool exists_as_link_or_file(const fs::path& path) {
+    std::error_code error;
+    return fs::symlink_status(path, error).type() != fs::file_type::not_found;
+}
+
+// A profile like the ones builds before #266 left under the cache folder:
+// cookies and local storage in Default/, a Chromium temporary file, and what
+// a profile on disk keeps between starts.
+fs::path plant_old_profile(const fs::path& cache) {
+    const auto old = cache / am::common::kAppName / "browser";
+    REQUIRE(fs::create_directories(old / "Default" / "Local Storage" / "leveldb"));
+    write_file(old / "Default" / "Local Storage" / "leveldb" / "000003.log", "token");
+    write_file(old / "Default" / "Cookies", "cookies");
+    write_file(old / ".org.chromium.Chromium.abc123", "partial write");
+    REQUIRE(fs::create_directory(old / "WidevineCdm"));
+    write_file(old / "WidevineCdm" / "latest-component-updated-widevine-cdm", "{}");
+    write_file(old / "Local State", "{}");
+    return old;
+}
+
+std::string this_host() {
+    std::array<char, HOST_NAME_MAX + 1> host{};
+    REQUIRE(::gethostname(host.data(), host.size()) == 0);
+    return host.data();
+}
+
+// A SingletonLock in `profile` pointing at `target`, as Chromium makes it.
+void lock_profile(const fs::path& profile, const std::string& target) {
+    std::error_code error;
+    fs::create_symlink(target, profile / "SingletonLock", error);
+    REQUIRE_FALSE(error);
+}
+
+// The pid of a process that has exited and been reaped.
+pid_t gone_pid() {
+    const pid_t child = ::fork();
+    if (child == 0) {
+        ::_exit(0);
+    }
+    int status = 0;
+    REQUIRE(::waitpid(child, &status, 0) == child);
+    return child;
+}
+
+// Facts for usable_runtime_dir(), without a real folder.
+template <bool Directory, bool Tmpfs, bool Ours, bool Private>
+std::expected<profile::FolderFacts, std::error_code> facts_of(const fs::path& /*dir*/) {
+    return profile::FolderFacts{
+        .directory = Directory, .tmpfs = Tmpfs, .ours = Ours, .private_to_us = Private};
+}
+
+std::expected<profile::FolderFacts, std::error_code> missing_folder(const fs::path& /*dir*/) {
+    return std::unexpected(std::make_error_code(std::errc::no_such_file_or_directory));
+}
+
+} // namespace
+
+TEST_CASE("a private tmpfs runtime folder is used for the profile") {
+    const auto used =
+        profile::usable_runtime_dir("/run/user/1000", facts_of<true, true, true, true>);
+    REQUIRE(used.has_value());
+    CHECK(*used == "/run/user/1000");
+}
+
+TEST_CASE("a runtime folder that's unset, empty or relative isn't used") {
+    const auto all_good = facts_of<true, true, true, true>;
+    CHECK_FALSE(profile::usable_runtime_dir(nullptr, all_good).has_value());
+    CHECK_FALSE(profile::usable_runtime_dir("", all_good).has_value());
+    CHECK_FALSE(profile::usable_runtime_dir("run/user/1000", all_good).has_value());
+}
+
+TEST_CASE("a runtime folder that's on disk, not ours or open to others isn't used") {
+    const char* dir = "/run/user/1000";
+    CHECK_FALSE(profile::usable_runtime_dir(dir, facts_of<true, false, true, true>).has_value());
+    CHECK_FALSE(profile::usable_runtime_dir(dir, facts_of<true, true, false, true>).has_value());
+    CHECK_FALSE(profile::usable_runtime_dir(dir, facts_of<true, true, true, false>).has_value());
+    CHECK_FALSE(profile::usable_runtime_dir(dir, facts_of<false, true, true, true>).has_value());
+    CHECK_FALSE(profile::usable_runtime_dir(dir, missing_folder).has_value());
+}
+
+TEST_CASE("the facts about a real folder on /dev/shm say tmpfs, ours, private") {
+    const TempRuntimeDir runtime;
+    if (skip_without_tmpfs(runtime)) {
+        return;
+    }
+    const auto facts = profile::folder_facts(runtime.root());
+    REQUIRE(facts.has_value());
+    CHECK(facts->directory);
+    CHECK(facts->tmpfs);
+    CHECK(facts->ours);
+    CHECK(facts->private_to_us);
+
+    fs::permissions(runtime.root(), fs::perms::group_read | fs::perms::group_exec,
+                    fs::perm_options::add);
+    const auto opened = profile::folder_facts(runtime.root());
+    REQUIRE(opened.has_value());
+    CHECK_FALSE(opened->private_to_us);
+}
+
+TEST_CASE("the facts about a folder on disk don't say tmpfs") {
+    // The build folder this test runs in, which is on disk on any machine
+    // that builds; skipped where it isn't.
+    const auto facts = profile::folder_facts(fs::current_path());
+    REQUIRE(facts.has_value());
+    if (facts->tmpfs) {
+        std::printf("AM_TEST_SKIPPED: the build folder is on a tmpfs\n");
+        return;
+    }
+    CHECK(facts->directory);
+}
+
+TEST_CASE("with a private tmpfs runtime folder the profile goes there, private") {
+    const TempRuntimeDir runtime;
+    if (skip_without_tmpfs(runtime)) {
+        return;
+    }
+    auto dir = am::pal::browser_profile_dir();
+    REQUIRE(dir.has_value());
+    CHECK(*dir == runtime.root() / am::common::kAppName / "browser");
+    CHECK(fs::is_directory(*dir));
+    CHECK(mode_of(*dir) == fs::perms::owner_all);
+    CHECK(mode_of(dir->parent_path()) == fs::perms::owner_all);
+    // Nothing made under the cache folder.
+    const char* cache = std::getenv("XDG_CACHE_HOME");
+    REQUIRE(cache != nullptr);
+    CHECK_FALSE(fs::exists(fs::path(cache) / am::common::kAppName));
+}
+
+TEST_CASE("a runtime folder open to others leaves the profile under the cache folder") {
+    const TempRuntimeDir runtime;
+    if (skip_without_tmpfs(runtime)) {
+        return;
+    }
+    fs::permissions(runtime.root(), fs::perms::others_exec, fs::perm_options::add);
+    auto dir = am::pal::browser_profile_dir();
+    REQUIRE(dir.has_value());
+    const char* cache = std::getenv("XDG_CACHE_HOME");
+    REQUIRE(cache != nullptr);
+    CHECK(*dir == fs::path(cache) / am::common::kAppName / "browser");
+}
+
+TEST_CASE("with the profile in memory the old one under the cache folder goes entirely") {
+    const TempRuntimeDir runtime;
+    if (skip_without_tmpfs(runtime)) {
+        return;
+    }
+    const char* cache = std::getenv("XDG_CACHE_HOME");
+    REQUIRE(cache != nullptr);
+    const auto old = plant_old_profile(cache);
+    // A link out of the old profile: deleted as a link, never followed.
+    REQUIRE(fs::create_directories(runtime.root() / "elsewhere"));
+    write_file(runtime.root() / "elsewhere" / "keep.txt", "keep");
+    fs::create_directory_symlink(runtime.root() / "elsewhere", old / "Default" / "link");
+
+    auto dir = am::pal::browser_profile_dir();
+    REQUIRE(dir.has_value());
+    CHECK(*dir == runtime.root() / am::common::kAppName / "browser");
+    CHECK_FALSE(exists_as_link_or_file(old));
+    CHECK(fs::is_regular_file(runtime.root() / "elsewhere" / "keep.txt"));
+}
+
+TEST_CASE("an old profile a running browser has open is kept until the next start") {
+    const TempRuntimeDir runtime;
+    if (skip_without_tmpfs(runtime)) {
+        return;
+    }
+    const char* cache = std::getenv("XDG_CACHE_HOME");
+    REQUIRE(cache != nullptr);
+    const auto old = plant_old_profile(cache);
+    lock_profile(old, this_host() + "-" + std::to_string(::getpid()));
+
+    REQUIRE(am::pal::browser_profile_dir().has_value());
+    CHECK(fs::is_regular_file(old / "Default" / "Cookies"));
+
+    // Once that browser has gone, the next start deletes it.
+    fs::remove(old / "SingletonLock");
+    lock_profile(old, this_host() + "-" + std::to_string(gone_pid()));
+    REQUIRE(am::pal::browser_profile_dir().has_value());
+    CHECK_FALSE(exists_as_link_or_file(old));
+}
+
+TEST_CASE("with the profile on disk each start deletes its cookies and storage") {
+    const TempCacheHome home;
+    const auto old = plant_old_profile(home.root());
+
+    auto dir = am::pal::browser_profile_dir();
+    REQUIRE(dir.has_value());
+    CHECK(*dir == old);
+    CHECK_FALSE(exists_as_link_or_file(old / "Default"));
+    CHECK_FALSE(exists_as_link_or_file(old / ".org.chromium.Chromium.abc123"));
+    CHECK(fs::is_regular_file(old / "WidevineCdm" / "latest-component-updated-widevine-cdm"));
+    CHECK(fs::is_regular_file(old / "Local State"));
+}
+
+TEST_CASE("with the profile on disk and a browser using it, nothing is deleted") {
+    // Another daemon (another --name) shares the profile.
+    const TempCacheHome home;
+    const auto old = plant_old_profile(home.root());
+    lock_profile(old, this_host() + "-" + std::to_string(::getpid()));
+
+    REQUIRE(am::pal::browser_profile_dir().has_value());
+    CHECK(fs::is_regular_file(old / "Default" / "Cookies"));
+    CHECK(fs::is_regular_file(old / ".org.chromium.Chromium.abc123"));
+}
+
+TEST_CASE("a SingletonLock says whether a browser still has the profile open") {
+    const TempCacheHome home;
+    const auto dir = home.root() / "profile";
+    REQUIRE(fs::create_directory(dir));
+    CHECK(profile::profile_lock(dir) == profile::ProfileLock::none);
+
+    lock_profile(dir, this_host() + "-" + std::to_string(::getpid()));
+    CHECK(profile::profile_lock(dir) == profile::ProfileLock::live);
+    fs::remove(dir / "SingletonLock");
+
+    lock_profile(dir, this_host() + "-" + std::to_string(gone_pid()));
+    CHECK(profile::profile_lock(dir) == profile::ProfileLock::dead);
+    fs::remove(dir / "SingletonLock");
+
+    // Another machine's browser (a profile on a shared home): can't tell.
+    lock_profile(dir, "not-" + this_host() + "-1");
+    CHECK(profile::profile_lock(dir) == profile::ProfileLock::live);
+    fs::remove(dir / "SingletonLock");
+
+    // A link we can't make sense of.
+    const std::array<std::string, 4> unreadable = {"garbage", "-", this_host() + "-",
+                                                   this_host() + "-12x"};
+    for (const auto& target : unreadable) {
+        lock_profile(dir, target);
+        CHECK(profile::profile_lock(dir) == profile::ProfileLock::live);
+        fs::remove(dir / "SingletonLock");
+    }
+}
+
+TEST_CASE("what happens to the old profile depends on the lock and where the new one is") {
+    using enum profile::OldProfileAction;
+    using enum profile::ProfileLock;
+    STATIC_CHECK(profile::old_profile_action(true, none) == remove_all);
+    STATIC_CHECK(profile::old_profile_action(true, dead) == remove_all);
+    STATIC_CHECK(profile::old_profile_action(true, live) == keep_in_use);
+    STATIC_CHECK(profile::old_profile_action(false, none) == remove_stale);
+    STATIC_CHECK(profile::old_profile_action(false, dead) == remove_stale);
+    STATIC_CHECK(profile::old_profile_action(false, live) == keep_in_use);
+}
+
+TEST_CASE("only the old profile and Chromium's temporary files are stale") {
+    CHECK(profile::is_stale_profile_entry("Default"));
+    CHECK(profile::is_stale_profile_entry(".org.chromium.Chromium.0tcsPd"));
+    CHECK_FALSE(profile::is_stale_profile_entry("WidevineCdm"));
+    CHECK_FALSE(profile::is_stale_profile_entry("cef.log"));
+    CHECK_FALSE(profile::is_stale_profile_entry("Local State"));
+    CHECK_FALSE(profile::is_stale_profile_entry("SingletonLock"));
+    CHECK_FALSE(profile::is_stale_profile_entry(""));
+    CHECK_FALSE(profile::is_stale_profile_entry("Default2"));
+    CHECK_FALSE(profile::is_stale_profile_entry(".org.chromium.Chromium."));
+}
+
+TEST_CASE("a profile folder that isn't there has nothing to delete") {
+    const TempCacheHome home;
+    CHECK(profile::remove_stale_entries(home.root() / "missing").empty());
+    CHECK(profile::remove_profile(home.root() / "missing").empty());
+}
+
+TEST_CASE("a profile folder that can't be listed is reported") {
+    const TempCacheHome home;
+    write_file(home.root() / "file", "not a folder");
+    const auto failures = profile::remove_stale_entries(home.root() / "file");
+    REQUIRE(failures.size() == 1);
+    CHECK(failures[0].path == home.root() / "file");
+    CHECK(failures[0].error);
+    CHECK(fs::is_regular_file(home.root() / "file"));
+}
+
+TEST_CASE("stale entries that are symlinks are deleted as links, never followed") {
+    const TempCacheHome home;
+    const fs::path& dir = home.root();
+    REQUIRE(fs::create_directories(dir / "elsewhere" / "inner"));
+    write_file(dir / "elsewhere" / "inner" / "keep.txt", "keep");
+    write_file(dir / "elsewhere" / "file.txt", "keep");
+    const fs::path old = dir / "profile";
+    REQUIRE(fs::create_directory(old));
+    fs::create_directory_symlink(dir / "elsewhere", old / "Default");
+    fs::create_symlink(dir / "elsewhere" / "file.txt", old / ".org.chromium.Chromium.lnk");
+    REQUIRE(fs::create_directory(old / ".org.chromium.Chromium.dir"));
+    fs::create_directory_symlink(dir / "elsewhere", old / ".org.chromium.Chromium.dir" / "in");
+
+    CHECK(profile::remove_stale_entries(old).empty());
+
+    CHECK_FALSE(exists_as_link_or_file(old / "Default"));
+    CHECK_FALSE(exists_as_link_or_file(old / ".org.chromium.Chromium.lnk"));
+    CHECK_FALSE(exists_as_link_or_file(old / ".org.chromium.Chromium.dir"));
+    CHECK(fs::is_regular_file(dir / "elsewhere" / "inner" / "keep.txt"));
+    CHECK(fs::is_regular_file(dir / "elsewhere" / "file.txt"));
+}
+
+TEST_CASE("an old profile that's a symlink is deleted as a link, never followed") {
+    const TempCacheHome home;
+    const fs::path& dir = home.root();
+    REQUIRE(fs::create_directories(dir / "elsewhere"));
+    write_file(dir / "elsewhere" / "keep.txt", "keep");
+    fs::create_directory_symlink(dir / "elsewhere", dir / "profile");
+
+    CHECK(profile::remove_profile(dir / "profile").empty());
+
+    CHECK_FALSE(exists_as_link_or_file(dir / "profile"));
+    CHECK(fs::is_regular_file(dir / "elsewhere" / "keep.txt"));
 }
 
 TEST_CASE("the executable's folder is the one this test program is in") {
