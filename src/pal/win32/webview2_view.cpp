@@ -644,7 +644,9 @@ void Browser::on_environment(HRESULT result, ICoreWebView2Environment* environme
 HRESULT Browser::make_controller(HWND parent,
                                  ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* done) {
     // InPrivate, or not at all: a runtime too old for it would keep the
-    // sign-in on disk (see the top of this file).
+    // sign-in on disk (see the top of this file). Such a runtime (older than
+    // 101, which Edge's updater replaced long ago) fails create() with
+    // E_NOINTERFACE.
     if (!environment10_) {
         HRESULT hr = environment_.As(&environment10_);
         if (SUCCEEDED(hr)) {
@@ -1455,6 +1457,11 @@ std::error_code remove_tree(const std::filesystem::path& path) {
     if (status.type() == std::filesystem::file_type::not_found) {
         return {};
     }
+    if (status.type() == std::filesystem::file_type::none) {
+        return error;
+    }
+    // MSVC's remove_all() deletes a symlink or junction inside as the link
+    // itself too (test_webview2_view.cpp checks it).
     if (status.type() == std::filesystem::file_type::directory) {
         std::filesystem::remove_all(path, error);
     } else {
@@ -1499,9 +1506,12 @@ std::expected<OldProfile, std::error_code> remove_old(const std::filesystem::pat
     }
     // A browser that started after that check still can't lose files: the
     // rename fails while it has any open.
+    // (Access denied, too, is what Windows says for a file open inside; asked
+    // again so a folder we may not change isn't taken for one in use.)
     if (::MoveFileExW(old_dir.c_str(), aside.c_str(), 0) == FALSE) {
         const DWORD code = ::GetLastError();
-        if (code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION) {
+        if (code == ERROR_SHARING_VIOLATION ||
+            (code == ERROR_ACCESS_DENIED && browser_has_open(old_dir))) {
             return OldProfile::in_use;
         }
         return std::unexpected(os_error(code));

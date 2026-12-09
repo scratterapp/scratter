@@ -23,6 +23,8 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -874,13 +876,37 @@ std::vector<std::filesystem::path> files_holding(const std::filesystem::path& di
             continue;
         }
         std::ifstream file(it->path(), std::ios::binary);
+        CHECK(file.is_open()); // one it can't read could hold it
         const std::string bytes{std::istreambuf_iterator<char>(file),
                                 std::istreambuf_iterator<char>()};
         if (bytes.find(text) != std::string::npos || bytes.find(wide) != std::string::npos) {
             found.push_back(it->path());
         }
     }
+    CHECK(!error); // so a walk cut short can't pass for an empty folder
     return found;
+}
+
+// Makes `link` a junction to the folder `target`, the way an ordinary user
+// can (unlike a symlink). False where that can't be done here.
+bool make_junction(const std::filesystem::path& link, const std::filesystem::path& target) {
+    const std::string command =
+        "mklink /J \"" + link.string() + "\" \"" + target.string() + "\" >nul";
+    return std::system(command.c_str()) == 0;
+}
+
+// remove_old() until it stops saying in_use, for a few seconds: a browser's
+// helper processes can hold a file in its profile a moment after it exited.
+std::expected<am::pal::webview2_profile::OldProfile, std::error_code>
+remove_old_soon(const std::filesystem::path& old_dir) {
+    auto result = am::pal::webview2_profile::remove_old(old_dir);
+    for (int tries = 0;
+         tries < 50 && result && *result == am::pal::webview2_profile::OldProfile::in_use;
+         ++tries) {
+        std::this_thread::sleep_for(100ms);
+        result = am::pal::webview2_profile::remove_old(old_dir);
+    }
+    return result;
 }
 
 // Makes `path`'s folders and writes `text` into it.
@@ -956,6 +982,29 @@ TEST_CASE("the user data folder older builds kept is deleted once, and never whi
     CHECK(!std::filesystem::exists(aside));
     CHECK(std::filesystem::exists(kept));
 
+    // A junction inside, or the old folder itself as one, goes as the link:
+    // what it points at stays.
+    const std::filesystem::path elsewhere = app.path() / "elsewhere";
+    plant(elsewhere / "file", "someone else's");
+    plant(old_dir / "EBWebView" / "Local State", "{}");
+    if (make_junction(old_dir / "EBWebView" / "link", elsewhere)) {
+        auto linked = remove_old(old_dir);
+        REQUIRE(linked);
+        CHECK(*linked == OldProfile::removed);
+        CHECK(!std::filesystem::exists(old_dir));
+        CHECK(std::filesystem::exists(elsewhere / "file"));
+        REQUIRE(make_junction(old_dir, elsewhere));
+        auto top = remove_old(old_dir);
+        REQUIRE(top);
+        CHECK(*top == OldProfile::removed);
+        CHECK(!std::filesystem::exists(old_dir));
+        CHECK(std::filesystem::exists(elsewhere / "file"));
+    } else {
+        WARN("couldn't make a junction here, so following one isn't checked");
+        std::error_code ignored;
+        std::filesystem::remove_all(old_dir, ignored);
+    }
+
     // A browser running on it (an older build still running) keeps it whole.
     Seen seen;
     const Pages pages = test_pages();
@@ -975,7 +1024,7 @@ TEST_CASE("the user data folder older builds kept is deleted once, and never whi
         REQUIRE(next);
         CHECK(next->status == 200);
     }
-    auto closed = remove_old(old_dir);
+    auto closed = remove_old_soon(old_dir);
     REQUIRE(closed);
     CHECK(*closed == OldProfile::removed);
     CHECK(!std::filesystem::exists(old_dir));
