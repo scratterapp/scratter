@@ -82,10 +82,12 @@ set(AM_TESTS
 # MPRIS Raise doesn't reach in launch_ui(). test_flag_bits checks how the
 # Linux code tests and joins POSIX and PipeWire flags. test_loopback_peer_linux
 # reads /proc/net/tcp's lines and makes real loopback connections.
+# test_cef_logs checks the file modes CEF's logs get.
 if(LINUX)
     list(APPEND AM_TESTS test_epoll_reactor test_pipewire_sink test_alsa_sink test_device_reservation
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
-         test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux)
+         test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
+         test_cef_logs)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and

@@ -124,6 +124,30 @@ TEST_CASE("a profile left readable by an older build is made private") {
     CHECK(mode_of(*dir) == fs::perms::owner_all);
 }
 
+// The app's cache folder holds the profile, and whatever else goes there
+// (a launcher's log, say), so it's the owner's alone too (#294).
+TEST_CASE("only its owner can open the app's cache folder") {
+    TempCacheHome home;
+    auto dir = am::pal::browser_profile_dir();
+    REQUIRE(dir.has_value());
+    CHECK(mode_of(dir->parent_path()) == fs::perms::owner_all);
+}
+
+TEST_CASE("an app cache folder others could open is made private, and what's in it stays") {
+    TempCacheHome home;
+    const auto app_dir = home.root() / am::common::kAppName;
+    fs::create_directories(app_dir);
+    std::ofstream(app_dir / "launcher.log") << "a line\n";
+    fs::permissions(app_dir, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec |
+                                 fs::perms::others_read | fs::perms::others_exec);
+    REQUIRE(mode_of(app_dir) != fs::perms::owner_all);
+
+    auto dir = am::pal::browser_profile_dir();
+    REQUIRE(dir.has_value());
+    CHECK(mode_of(app_dir) == fs::perms::owner_all);
+    CHECK(fs::is_regular_file(app_dir / "launcher.log"));
+}
+
 TEST_CASE("without XDG_CACHE_HOME the browser profile goes under ~/.cache") {
     TempCacheHome home; // only for its folder, and to restore XDG_CACHE_HOME
     const ScopedEnv no_xdg("XDG_CACHE_HOME", std::nullopt);
