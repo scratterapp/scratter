@@ -32,6 +32,7 @@
 #include "browser_files.hpp"
 #include "cef_main_args.hpp"
 #include "common/app_name.hpp"
+#include "daemon/cef_host/cef_logs.hpp"
 #include "daemon/cef_host/page_log.hpp"
 #include "daemon/cef_host/page_policy.hpp"
 #include "daemon/cef_host/page_scripts.hpp"
@@ -1241,6 +1242,14 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
         return std::unexpected(pointed.error());
     }
     std::fprintf(stderr, "using the Widevine CDM in %s\n", cdm.string().c_str());
+    // Chromium creates its logs readable by everyone, so they're made
+    // owner-only first (cef_logs.hpp, #294).
+    for (const auto name : kCefLogNames) {
+        if (auto owned = make_owner_only(*profile / name); !owned) {
+            return std::unexpected("couldn't make " + (*profile / name).string() +
+                                   " owner-only: " + owned.error().message());
+        }
+    }
 
     CefSettings settings;
     // CEF runs its UI thread itself, so the daemon's reactor keeps the main
@@ -1257,7 +1266,7 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
     CefString(&settings.root_cache_path) = profile->string();
     CefString(&settings.cache_path) = profile->string();
     // CEF's own log, for when something goes wrong inside Chromium.
-    CefString(&settings.log_file) = (*profile / "cef.log").string();
+    CefString(&settings.log_file) = (*profile / kCefLogName).string();
     settings.log_severity = LOGSEVERITY_WARNING;
 
     auto impl = std::make_unique<Impl>();
@@ -1271,10 +1280,18 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
     const CefMainArgs main_args = pal::cef_main_args(1, argv);
 
     cef_initialize_called = true;
-    if (!CefInitialize(main_args, settings, new HostApp(impl->client, url_of(options.page), cdm),
-                       nullptr)) {
+    const bool started = CefInitialize(
+        main_args, settings, new HostApp(impl->client, url_of(options.page), cdm), nullptr);
+    // CefInitialize() deletes cef.log and opens a new one, readable by
+    // everyone again. CEF is up (or failed) by now, so this only warns.
+    const auto log = *profile / kCefLogName;
+    if (auto owned = make_owner_only(log); !owned) {
+        std::fprintf(stderr, "couldn't make %s owner-only: %s\n", log.string().c_str(),
+                     owned.error().message().c_str());
+    }
+    if (!started) {
         return std::unexpected("CEF didn't start (exit code " + std::to_string(CefGetExitCode()) +
-                               "). Its log is " + (*profile / "cef.log").string());
+                               "). Its log is " + log.string());
     }
     std::fprintf(stderr, "CEF %s started (sandbox %s)\n", CEF_VERSION,
                  options.sandbox ? "on" : "off");

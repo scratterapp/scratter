@@ -25,6 +25,7 @@
 #include "daemon_process.hpp"
 #include "common/ipc_messages.hpp"
 #include "common/telemetry_shm.hpp"
+#include "daemon/cef_host/cef_logs.hpp"
 #include "credential_vault.hpp"
 #include "ipc_channel.hpp"
 #include "pal/linux/browser_files_internal.hpp"
@@ -2054,6 +2055,41 @@ TEST_CASE("a song asked for while the keyring is read uses that one read", "[dae
     REQUIRE(telemetry_shows(page, PlaybackState::Stopped, 30s));
     CHECK(keyring.secret_reads() == 1);
 
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+// Chromium's logs can hold addresses and errors from the player page, so
+// only their owner may read them, whatever the profile folder's mode (#294).
+TEST_CASE("CEF's logs are owner-only", "[daemon][cef]") {
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    RuntimeDir dir;
+    const ScopedCache cache(dir);
+    const std::string name = unique_name() + "-cef-logs";
+    Daemon daemon(name, {"--clear-film"});
+    const auto shm = open_telemetry(name); // only once its CEF is up
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 60s));
+
+    // The test's environment is the daemon's, so this is the daemon's profile.
+    const auto profile = am::pal::browser_profile_dir();
+    REQUIRE(profile.has_value());
+    for (const auto log_name : am::daemon::kCefLogNames) {
+        const auto log = *profile / log_name;
+        INFO(log.string());
+        struct stat info{};
+        CHECK(::stat(log.c_str(), &info) == 0); // there, made before CEF's start
+        CHECK((info.st_mode & 07777U) == 0600);
+    }
+
+    // A SIGTERM within a moment of CEF's start sometimes leaves the daemon
+    // stuck shutting down (on main before #294 too), so the page settles
+    // first; this test is about the logs.
+    std::this_thread::sleep_for(2s);
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
 }

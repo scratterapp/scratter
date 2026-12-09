@@ -262,6 +262,10 @@ std::expected<std::filesystem::path, std::error_code> browser_profile_dir() {
     if (const std::error_code error = make_private_dir(on_disk)) {
         return std::unexpected(error);
     }
+    // The app's folder above it is ours alone too, whatever else goes in it (#294).
+    if (const std::error_code error = make_private_dir(on_disk.parent_path())) {
+        return std::unexpected(error);
+    }
     linux_profile::clean_old_profile(on_disk, false);
     return on_disk;
 }
