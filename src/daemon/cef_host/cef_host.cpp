@@ -299,8 +299,10 @@ class SignInHost final : public CefServerHandler {
         {
             const std::lock_guard lock(mutex_);
             const bool ours = is_ours(client_address.ToString());
-            if (ended_ || !page_) {
-                answer.status = 404; // ended a moment ago
+            // Once the sign-in has ended, page_ answers only its done page
+            // (SignInServer::end()), until it's gone.
+            if (!page_) {
+                answer.status = 404; // stopped a moment ago
             } else {
                 SignInServer::Result result = page_->answer({.method = method,
                                                              .path = path,
@@ -347,7 +349,8 @@ class SignInHost final : public CefServerHandler {
     // A few tabs at most: the page, the browser's favicon request.
     static constexpr int kBacklog = 8;
     // How long the server stays up after the sign-in ends, so the answer
-    // that ended it reaches the page first.
+    // that ended it reaches the page first, and the page can load the done
+    // page it leaves for (sign_in_server.hpp).
     static constexpr std::chrono::seconds kLinger{2};
 
     // UI thread, kBrowserSignInTimeout after start().
@@ -440,7 +443,9 @@ class SignInHost final : public CefServerHandler {
 
     [[nodiscard]] PageEvent end(PageEvent event) {
         ended_ = true;
-        page_.reset(); // wipes the secrets
+        if (page_) {
+            page_->end(); // wipes the secrets; the done page is still served
+        }
         net::wipe_secret(developer_token_);
         CefPostDelayedTask(TID_UI,
                            base::BindOnce(&SignInHost::linger_over, CefRefPtr<SignInHost>(this)),

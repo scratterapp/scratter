@@ -485,14 +485,18 @@ if(Python3_FOUND)
 endif()
 
 # Runs the player page's script under Node with a fake MusicKit and checks the
-# am: lines it prints (player_page.test.js). dump_player_page prints the page
-# as the daemon serves it. Without Node 18 or newer (node:test) the test isn't
-# added; CI's runners have it. The path is resolved through symlinks so a
-# version manager's per-shell link (fnm) doesn't go stale in the cache, and a
-# cached path that no longer exists is looked up again.
-add_executable(dump_player_page dump_player_page.cpp)
-target_link_libraries(dump_player_page PRIVATE am_common)
-am_enable_warnings(dump_player_page)
+# am: lines it prints (player_page.test.js), and the browser sign-in page's
+# scripts the same way (sign_in_page.test.js). dump_player_page and
+# dump_sign_in_page print the pages as the daemon serves them. Without Node 18
+# or newer (node:test) the tests aren't added; CI's runners have it. The path
+# is resolved through symlinks so a version manager's per-shell link (fnm)
+# doesn't go stale in the cache, and a cached path that no longer exists is
+# looked up again.
+foreach(dump dump_player_page dump_sign_in_page)
+    add_executable(${dump} ${dump}.cpp)
+    target_link_libraries(${dump} PRIVATE am_common)
+    am_enable_warnings(${dump})
+endforeach()
 if(AM_NODE_EXECUTABLE AND NOT EXISTS "${AM_NODE_EXECUTABLE}")
     unset(AM_NODE_EXECUTABLE CACHE)
 endif()
@@ -510,14 +514,19 @@ if(AM_NODE_EXECUTABLE)
     string(REGEX REPLACE "^v" "" am_node_version "${am_node_version}")
 endif()
 if(NOT AM_NODE_EXECUTABLE)
-    message(STATUS "Node.js not found: the player page script test (player_page_js) is left out")
+    message(STATUS "Node.js not found: the page script tests (player_page_js, sign_in_page_js) "
+                   "are left out")
 elseif(NOT am_node_version MATCHES "^[0-9]+\\." OR am_node_version VERSION_LESS 18)
     message(STATUS "Node.js at ${am_node_path} is version '${am_node_version}', older than 18 "
-                   "or unreadable: the player page script test (player_page_js) is left out")
+                   "or unreadable: the page script tests (player_page_js, sign_in_page_js) are "
+                   "left out")
 else()
     add_test(NAME player_page_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/player_page.test.js"
                      "$<TARGET_FILE:dump_player_page>")
+    add_test(NAME sign_in_page_js
+             COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/sign_in_page.test.js"
+                     "$<TARGET_FILE:dump_sign_in_page>")
 endif()
 
 # On Windows a debug build's failed REQUIRE (Catch2 runs without exceptions, so

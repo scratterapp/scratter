@@ -152,9 +152,10 @@ TEST_CASE("a sign-in from address to token", "[sign_in_server]") {
 TEST_CASE("every answer says not to keep it and not to send the address on", "[sign_in_server]") {
     SignInServer server(kPort);
     const auto cookie = load_page(server);
-    const std::array<SignInRequest, 6> requests{
+    const std::array<SignInRequest, 7> requests{
         get("/", cookie),
         get("/"),
+        get("/done"),
         get("/favicon.ico"),
         post_token(cookie),
         post_token(cookie, "not a token"),
@@ -329,6 +330,101 @@ TEST_CASE("anything else is not found", "[sign_in_server]") {
         CAPTURE(request.method, request.path);
         const auto result = server.answer(request, true, kDeveloperToken);
         CHECK(result.answer.status == 404);
+        CHECK_FALSE(result.ended);
+    }
+}
+
+// MusicKit's storage is replaced with one in memory before MusicKit loads, so
+// the user's browser never writes the Music-User-Token into its profile
+// (#297). sign_in_page.test.js checks what the stand-in does.
+TEST_CASE("the page's storage is in memory before MusicKit JS loads", "[sign_in_server]") {
+    const std::string page = am::daemon::sign_in_page_html(kDeveloperToken);
+    const auto shim = page.find("Object.defineProperty(window, name,");
+    const auto musickit = page.find("<script src=\"https://js-cdn.music.apple.com/");
+    REQUIRE(shim != std::string::npos);
+    REQUIRE(musickit != std::string::npos);
+    CHECK(shim < musickit);
+    CHECK(page.find("for (const name of ['localStorage', 'sessionStorage']) {") !=
+          std::string::npos);
+    // The only script before it is the stand-in's.
+    CHECK(page.find("<script") == page.rfind("<script>", shim));
+}
+
+// Once the token is handed over, the page leaves for one without MusicKit, in
+// its place in the tab's history, so MusicKit's copy in memory goes with it
+// and session restore can't bring it back (#297).
+TEST_CASE("the page leaves for /done once the token is taken", "[sign_in_server]") {
+    const std::string page = am::daemon::sign_in_page_html(kDeveloperToken);
+    CHECK(page.find("location.replace(\"/done\");") != std::string::npos);
+}
+
+TEST_CASE("the done page has no script and nothing secret", "[sign_in_server]") {
+    SignInServer server(kPort);
+    const auto cookie = load_page(server);
+    for (const auto& request : {get("/done"), get("/done", cookie)}) {
+        const auto done = server.answer(request, true, kDeveloperToken);
+        CHECK(done.answer.status == 200);
+        CHECK(done.answer.content_type == "text/html; charset=utf-8");
+        CHECK(done.answer.body.find("<script") == std::string::npos);
+        CHECK(done.answer.body.find("musickit") == std::string::npos);
+        CHECK(done.answer.body.find(kDeveloperToken) == std::string::npos);
+        CHECK(done.answer.body.find(am::common::kAppName) != std::string::npos);
+        CHECK_FALSE(header(done.answer, "Set-Cookie"));
+        CHECK_FALSE(done.ended);
+    }
+}
+
+TEST_CASE("once the token is taken, only the done page is served", "[sign_in_server]") {
+    SignInServer server(kPort);
+    const auto cookie = load_page(server);
+    REQUIRE(server.answer(post_token(cookie), true, kDeveloperToken).ended);
+
+    CHECK(server.answer(get("/done"), true, kDeveloperToken).answer.status == 200);
+    // Still only to this user's programs, at 127.0.0.1:PORT.
+    CHECK(server.answer(get("/done"), false, kDeveloperToken).answer.status == 403);
+    auto elsewhere = get("/done");
+    elsewhere.host = "localhost:8080";
+    CHECK(server.answer(elsewhere, true, kDeveloperToken).answer.status == 403);
+
+    // The page and its cookie are done with, and the sign-in doesn't end twice.
+    const auto page = server.answer(get("/", cookie), true, kDeveloperToken);
+    CHECK(page.answer.status == 404);
+    CHECK(page.answer.body.find(kDeveloperToken) == std::string::npos);
+    const auto again = server.answer(post_token(cookie), true, kDeveloperToken);
+    CHECK(again.answer.status == 404);
+    CHECK_FALSE(again.ended);
+}
+
+TEST_CASE("an address loaded twice leaves only the done page", "[sign_in_server]") {
+    SignInServer server(kPort);
+    const auto path = path_of(server.new_address(secret_of(1), secret_of(2)));
+    const auto cookie = cookie_from(server.answer(get(path), true, kDeveloperToken).answer);
+    REQUIRE(server.answer(get(path), true, kDeveloperToken).ended);
+
+    CHECK(server.answer(get("/", cookie), true, kDeveloperToken).answer.status == 404);
+    const auto third = server.answer(get(path), true, kDeveloperToken);
+    CHECK(third.answer.status == 404);
+    CHECK_FALSE(third.ended);
+    CHECK(server.answer(get("/done"), true, kDeveloperToken).answer.status == 200);
+}
+
+TEST_CASE("a sign-in the host ends serves only the done page", "[sign_in_server]") {
+    SignInServer server(kPort);
+    const auto path = path_of(server.new_address(secret_of(1), secret_of(2)));
+    const auto cookie = cookie_from(server.answer(get(path), true, kDeveloperToken).answer);
+    const auto waiting = path_of(server.new_address(secret_of(3), secret_of(4)));
+    server.end(); // timed out, say
+
+    CHECK(server.answer(get("/done"), true, kDeveloperToken).answer.status == 200);
+    CHECK(server.answer(get("/", cookie), true, kDeveloperToken).answer.status == 404);
+    const auto posted = server.answer(post_token(cookie), true, kDeveloperToken);
+    CHECK(posted.answer.status == 404);
+    CHECK_FALSE(posted.ended);
+    // Neither a reused address nor one not loaded yet does anything now.
+    for (const auto& again : {path, waiting}) {
+        const auto result = server.answer(get(again), true, kDeveloperToken);
+        CHECK(result.answer.status == 404);
+        CHECK_FALSE(header(result.answer, "Set-Cookie"));
         CHECK_FALSE(result.ended);
     }
 }
