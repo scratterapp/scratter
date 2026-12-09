@@ -15,6 +15,9 @@
 //   GET /                 the page, with the cookie
 //   POST /token           the Music-User-Token MusicKit got, with the cookie
 //                         and the page's own Origin: the sign-in ends SignedIn
+//   GET /done             where the page goes after that: no script, nothing
+//                         secret, and the only page served once the sign-in
+//                         has ended (end()), until the host stops serving
 //
 // The rules (spec 3.3.3, "Browser-page sign-in"):
 //
@@ -149,21 +152,31 @@ struct SignInAnswer {
     };
 }
 
+// The look both pages share.
+inline constexpr std::string_view kSignInPageStyle = R"css(
+body{font:16px/1.5 system-ui,sans-serif;max-width:32em;margin:4em auto;padding:0 1em;color:#222;background:#fff}
+@media (prefers-color-scheme:dark){body{color:#eee;background:#1c1c1e}}
+)css";
+
 // The sign-in page itself. MusicKit takes the developer token, the button
 // starts Apple's sign-in (a popup needs a click), and the token MusicKit
-// gets goes back with a POST. The browser keeps nothing afterwards: MusicKit
-// stores the token in the page's storage, which is cleared once it's sent.
-// The user can try again after a failure. `developer_token` must have passed
+// gets goes back with a POST. The browser keeps nothing afterwards (#297):
+// MusicKit stores the token in the page's localStorage and sessionStorage,
+// which are replaced, before MusicKit loads, with stand-ins in memory that
+// the browser never writes to its profile, and once the token is sent the
+// page leaves for /done in its own place in the tab's history, so the copy
+// in memory goes with it and session restore can't bring it back. The user
+// can try again after a failure. `developer_token` must have passed
 // configure_script(), so it can't end the string it sits in.
 [[nodiscard]] inline std::string sign_in_page_html(std::string_view developer_token) {
     std::string html = R"html(<!doctype html>
 <html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in to Apple Music</title>
-<style>
-body{font:16px/1.5 system-ui,sans-serif;max-width:32em;margin:4em auto;padding:0 1em;color:#222;background:#fff}
-@media (prefers-color-scheme:dark){body{color:#eee;background:#1c1c1e}}
-button{font:inherit;font-size:1.1em;padding:.5em 1.2em;border-radius:.5em;border:0;background:#fa2d48;color:#fff;cursor:pointer}
+<style>)html";
+    html += kSignInPageStyle;
+    html +=
+        R"html(button{font:inherit;font-size:1.1em;padding:.5em 1.2em;border-radius:.5em;border:0;background:#fa2d48;color:#fff;cursor:pointer}
 button:disabled{opacity:.5;cursor:default}
 #note{margin-top:1em;min-height:1.5em}
 </style>
@@ -173,6 +186,27 @@ button:disabled{opacity:.5;cursor:default}
     html += R"html( can play whole songs. Apple's sign-in opens in a new window.</p>
 <button id="go" disabled>Loading…</button>
 <p id="note" role="status"></p>
+<script>
+// Plain objects with Storage's methods, which keep everything in memory, gone
+// with the page; MusicKit uses no more.
+(() => {
+  const memoryStorage = () => {
+    const items = new Map();
+    return {
+      get length() { return items.size; },
+      key: (index) => [...items.keys()][index] ?? null,
+      getItem: (key) => items.get(String(key)) ?? null,
+      setItem: (key, value) => { items.set(String(key), String(value)); },
+      removeItem: (key) => { items.delete(String(key)); },
+      clear: () => { items.clear(); },
+    };
+  };
+  for (const name of ['localStorage', 'sessionStorage']) {
+    Object.defineProperty(window, name,
+                          { value: memoryStorage(), configurable: false, writable: false });
+  }
+})();
+</script>
 <script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js"></script>
 <script>
 "use strict";
@@ -202,6 +236,7 @@ go.onclick = async () => {
     if (!sent.ok) throw new Error("refused");
     go.hidden = true;
     note.textContent = "You're signed in. You can close this tab.";
+    location.replace("/done");
   } catch (e) {
     forget();
     go.textContent = "Try again"; go.disabled = false;
@@ -209,6 +244,24 @@ go.onclick = async () => {
   }
 };
 </script>
+</html>
+)html";
+    return html;
+}
+
+// Where the page goes once the token is sent: no script, nothing secret.
+[[nodiscard]] inline std::string sign_in_done_html() {
+    std::string html = R"html(<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signed in to Apple Music</title>
+<style>)html";
+    html += kSignInPageStyle;
+    html += R"html(</style>
+<h1>You're signed in</h1>
+<p>You can close this tab and go back to )html";
+    html += common::kAppName;
+    html += R"html(.</p>
 </html>
 )html";
     return html;
@@ -238,12 +291,51 @@ class SignInServer {
 
     // Answers `request`. `peer_is_ours`: it came from 127.0.0.1, from a
     // program running as this user (the host asks the PAL). The developer
-    // token goes into the page; it must have passed configure_script().
+    // token goes into the page; it must have passed configure_script(). An
+    // answer that ends the sign-in ends this too (end()).
     [[nodiscard]] Result answer(const SignInRequest& request, bool peer_is_ours,
                                 std::string_view developer_token) {
         if (!peer_is_ours || request.host != host_) {
             return {.answer = text(403, "Forbidden"), .ended = std::nullopt};
         }
+        if (request.method == "GET" && request.path == "/done") {
+            return {.answer = with_headers({.status = 200,
+                                            .content_type = "text/html; charset=utf-8",
+                                            .body = sign_in_done_html(),
+                                            .headers = {}}),
+                    .ended = std::nullopt};
+        }
+        if (ended_) {
+            return {.answer = text(404, "Not found"), .ended = std::nullopt};
+        }
+        Result result = answer_page(request, developer_token);
+        if (result.ended) {
+            end();
+        }
+        return result;
+    }
+
+    // Ends the sign-in, if answer() hasn't already: wipes the secrets and
+    // cookies, and from now on answers only GET /done.
+    void end() noexcept {
+        ended_ = true;
+        wipe();
+        waiting_.reset();
+        used_.clear();
+        sessions_.clear();
+    }
+
+    // Wipes what it holds.
+    ~SignInServer() { wipe(); }
+    SignInServer(const SignInServer&) = delete;
+    SignInServer& operator=(const SignInServer&) = delete;
+    SignInServer(SignInServer&&) = delete;
+    SignInServer& operator=(SignInServer&&) = delete;
+
+  private:
+    // answer(), for a sign-in that hasn't ended.
+    [[nodiscard]] Result answer_page(const SignInRequest& request,
+                                     std::string_view developer_token) {
         if (request.method == "GET" && request.path == "/") {
             if (!has_session(request.cookie)) {
                 return {.answer = text(403, "Forbidden"), .ended = std::nullopt};
@@ -263,14 +355,6 @@ class SignInServer {
         return {.answer = text(404, "Not found"), .ended = std::nullopt};
     }
 
-    // Wipes what it holds.
-    ~SignInServer() { wipe(); }
-    SignInServer(const SignInServer&) = delete;
-    SignInServer& operator=(const SignInServer&) = delete;
-    SignInServer(SignInServer&&) = delete;
-    SignInServer& operator=(SignInServer&&) = delete;
-
-  private:
     struct Waiting {
         std::string secret;
         std::string cookie;
@@ -376,6 +460,7 @@ class SignInServer {
     std::optional<Waiting> waiting_;
     std::vector<std::string> used_;     // secrets already loaded
     std::vector<std::string> sessions_; // the cookies they handed out
+    bool ended_ = false;
 };
 
 } // namespace am::daemon
