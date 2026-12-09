@@ -9,6 +9,7 @@
 // signing out (#261), and the Previous and Next buttons (#290).
 
 #include "client/daemon_link.hpp"
+#include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/views/now_playing.hpp"
@@ -19,6 +20,7 @@
 #include <imgui.h>
 
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -462,4 +464,90 @@ TEST_CASE("Sign out in the question still works on a later connection (#261)",
     if (answer) {
         CHECK(answer->command == Command::SignOut);
     }
+}
+
+// Space and up/down: the player's while nothing is up, not while the question
+// is, so space can't pause the song behind it and the arrows don't change the
+// volume, and the player's again once it closes.
+TEST_CASE("player keys go to the question while it's up", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    scene.frame();
+    CHECK(am::client::player_takes_keys());
+    if (!scene.open_question()) {
+        return;
+    }
+    CHECK_FALSE(am::client::player_takes_keys());
+    scene.press(ImGuiKey_Escape);
+    CHECK_FALSE(popup_open());
+    CHECK(am::client::player_takes_keys());
+}
+
+namespace {
+
+// Whether the last frame drew the question's shade: a see-through rectangle
+// of the background's colour reaching the window's bottom right corner,
+// at least half covering.
+[[nodiscard]] bool shaded(ImVec2 size) {
+    const ImDrawData* data = ImGui::GetDrawData();
+    for (const ImDrawList* list : data->CmdLists) {
+        for (const ImDrawVert& v : list->VtxBuffer) {
+            const ImVec4 col = ImGui::ColorConvertU32ToFloat4(v.col);
+            const bool background = std::abs(col.x - am::client::palette::kBackground.x) < 0.01f &&
+                                    std::abs(col.y - am::client::palette::kBackground.y) < 0.01f &&
+                                    std::abs(col.z - am::client::palette::kBackground.z) < 0.01f;
+            if (v.pos.x == size.x && v.pos.y == size.y && background && col.w >= 0.5f &&
+                col.w < 1.0f) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+// FramePacer draws two frames after a click, so the shade has to be all there
+// on them: ImGui's own fades in over about ten.
+TEST_CASE("the question shades the window fully from its first frames", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    scene.frame();
+    CHECK_FALSE(shaded(size));
+    if (!scene.open_question()) {
+        return;
+    }
+    scene.frame();
+    CHECK(shaded(size));
+    scene.press(ImGuiKey_Escape);
+    scene.frame();
+    CHECK_FALSE(shaded(size));
+}
+
+// Opened from the keyboard (Tab to the Signed in chip, then space), the
+// keyboard starts on Cancel: Enter straight away answers it with nothing sent.
+TEST_CASE("Enter in the question answers Cancel", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    Scene scene{size};
+    bool opened = false;
+    for (int i = 0; i < 40 && !opened; ++i) {
+        scene.press(ImGuiKey_Tab);
+        scene.press(ImGuiKey_Space);
+        scene.screen = Screen::NowPlaying; // the Library chip is on the way
+        opened = popup_open();
+    }
+    CHECK(opened);
+    if (!opened) {
+        return;
+    }
+    const RequestId before = scene.mark();
+    scene.press(ImGuiKey_Enter);
+    scene.frame();
+    CHECK_FALSE(popup_open());
+    CHECK(scene.link->stop() == before + 1);
 }

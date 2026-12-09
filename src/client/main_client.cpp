@@ -221,14 +221,14 @@ struct ImGuiSession {
 };
 
 // Space and up/down belong to the player (space plays or pauses, up and down
-// change the volume), except while the keyboard is moving between buttons:
-// after Tab, ImGui shows a highlight on the focused item and these keys work
-// it (space presses the button, arrows move or nudge the slider) like in any
-// other app. A mouse click or Escape hides the highlight again. Returns true
-// when the key was the player's, so ImGui doesn't see it too.
+// change the volume), except when player_takes_keys() says ImGui needs them:
+// while the keyboard is moving between buttons (after Tab, ImGui shows a
+// highlight on the focused item and these keys work it, like in any other
+// app; a mouse click or Escape hides the highlight again), or while a popup
+// such as the sign-out question is up. Returns true when the key was the
+// player's, so ImGui doesn't see it too.
 bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys) {
-    const ImGuiIO& io = ImGui::GetIO();
-    if (io.NavVisible || io.WantTextInput || (key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) != 0) {
+    if (!am::client::player_takes_keys() || (key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) != 0) {
         return false;
     }
     switch (key.key) {
