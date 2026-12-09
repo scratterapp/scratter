@@ -46,6 +46,16 @@
 // script issued just before that can still run in the next page. Our player
 // page never navigates by itself, so that gap is left open for now.
 //
+// Profile: both windows run InPrivate (ICoreWebView2ControllerOptions), so
+// the page's cookies, local storage, IndexedDB and HTTP cache stay in memory
+// and go when the browser does (#293). The Apple ID sign-in never reaches the
+// disk; the Music-User-Token lives in Credential Manager, and the browser host
+// hands it to the page at each load. The user data folder still holds what
+// WebView2 keeps for itself (its settings, crash reports, components). The
+// popup has to share the page's profile (put_NewWindow), so it's InPrivate
+// too. The folder older builds kept, with a normal profile, is deleted at
+// create() (webview2_profile.hpp).
+//
 // Shutting down: the destructor posts kQuit. The view thread closes the popup
 // and the controller, then keeps pumping messages until the browser's
 // processes have exited (BrowserProcessExited), or kBrowserExitWaitMs, so no
@@ -57,6 +67,7 @@
 
 #include "common/app_name.hpp"
 #include "pal/win32/secure_wipe.hpp"
+#include "pal/win32/webview2_profile.hpp"
 
 #include <windows.h>
 
@@ -73,8 +84,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cwchar>
 #include <expected>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -221,9 +234,10 @@ std::wstring browser_arguments(const WebView::Options& options) {
     return widen(line);
 }
 
-// %LOCALAPPDATA%\<app>\browser-wv2, the profile when Options leaves it empty.
-// Not CEF's (browser_profile_dir()): two browsers can't share one.
-std::expected<std::wstring, std::error_code> default_profile_dir() {
+// %LOCALAPPDATA%\<app>, which holds the user data folder when Options leaves
+// it empty (webview2_profile.hpp). Not CEF's profile (browser_profile_dir()):
+// two browsers can't share one.
+std::expected<std::filesystem::path, std::error_code> app_data_dir() {
     PWSTR raw = nullptr;
     const HRESULT hr =
         ::SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &raw);
@@ -231,11 +245,25 @@ std::expected<std::wstring, std::error_code> default_profile_dir() {
     if (FAILED(hr)) {
         return std::unexpected(hr_error(hr));
     }
-    std::wstring dir(owned.get());
-    dir += L'\\';
-    dir += widen(common::kAppName);
-    dir += L"\\browser-wv2";
-    return dir;
+    return std::filesystem::path(owned.get()) / widen(common::kAppName);
+}
+
+// Deletes the user data folder older builds kept in `app_dir`, with a warning
+// on stderr for whatever it leaves behind.
+void remove_old_profile(const std::filesystem::path& app_dir) {
+    const std::filesystem::path old_dir = app_dir / webview2_profile::kOldFolder;
+    const auto result = webview2_profile::remove_old(old_dir);
+    if (!result) {
+        std::fprintf(stderr,
+                     "browser: couldn't delete the old profile %s (%s); it's tried again at the "
+                     "next start\n",
+                     narrow(old_dir.native()).c_str(), result.error().message().c_str());
+    } else if (*result == webview2_profile::OldProfile::in_use) {
+        std::fprintf(stderr,
+                     "browser: %s is still open in another browser; its cookies and storage stay "
+                     "until a start after that one stops\n",
+                     narrow(old_dir.native()).c_str());
+    }
 }
 
 // A stream over a copy of `bytes`, for a response.
@@ -358,6 +386,9 @@ class Browser {
   private:
     void on_environment(HRESULT result, ICoreWebView2Environment* environment);
     void on_controller(HRESULT result, ICoreWebView2Controller* controller);
+    // Starts making an InPrivate controller in `parent`; `done` gets it.
+    [[nodiscard]] HRESULT
+    make_controller(HWND parent, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* done);
     [[nodiscard]] HRESULT set_up_page();
     void fail_start(HRESULT result);
 
@@ -405,6 +436,8 @@ class Browser {
 
     HWND window_ = nullptr;
     ComPtr<ICoreWebView2Environment> environment_;
+    ComPtr<ICoreWebView2Environment10> environment10_;          // made by make_controller()
+    ComPtr<ICoreWebView2ControllerOptions> controller_options_; // InPrivate, for both windows
     ComPtr<ICoreWebView2Controller> controller_;
     ComPtr<ICoreWebView2> webview_;
     bool started_ = false;      // create() has heard it worked
@@ -596,7 +629,7 @@ void Browser::on_environment(HRESULT result, ICoreWebView2Environment* environme
         return;
     }
 
-    const HRESULT hr = environment_->CreateCoreWebView2Controller(
+    HRESULT hr = make_controller(
         window_, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                      [this](HRESULT created, ICoreWebView2Controller* controller) -> HRESULT {
                          on_controller(created, controller);
@@ -606,6 +639,28 @@ void Browser::on_environment(HRESULT result, ICoreWebView2Environment* environme
     if (FAILED(hr)) {
         fail_start(hr);
     }
+}
+
+HRESULT Browser::make_controller(HWND parent,
+                                 ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* done) {
+    // InPrivate, or not at all: a runtime too old for it would keep the
+    // sign-in on disk (see the top of this file).
+    if (!environment10_) {
+        HRESULT hr = environment_.As(&environment10_);
+        if (SUCCEEDED(hr)) {
+            hr = environment10_->CreateCoreWebView2ControllerOptions(&controller_options_);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = controller_options_->put_IsInPrivateModeEnabled(TRUE);
+        }
+        if (FAILED(hr)) {
+            environment10_.Reset();
+            controller_options_.Reset();
+            return hr;
+        }
+    }
+    return environment10_->CreateCoreWebView2ControllerWithOptions(parent,
+                                                                   controller_options_.Get(), done);
 }
 
 void Browser::on_controller(HRESULT result, ICoreWebView2Controller* controller) {
@@ -1013,7 +1068,9 @@ void Browser::open_popup(ComPtr<ICoreWebView2NewWindowRequestedEventArgs> args) 
     if (SUCCEEDED(hr)) {
         ::SetWindowLongPtrW(popup_window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
         popup_pending_ = true;
-        hr = environment_->CreateCoreWebView2Controller(
+        // The same InPrivate profile as the page's: put_NewWindow() takes
+        // only a web view with the opener's profile.
+        hr = make_controller(
             popup_window_,
             Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                 [this, args, deferral](HRESULT created,
@@ -1386,6 +1443,77 @@ Shared::~Shared() {
 
 } // namespace
 
+namespace webview2_profile {
+
+namespace {
+
+// Deletes `path`: a symlink or junction as itself, never followed, and a real
+// folder with everything in it.
+std::error_code remove_tree(const std::filesystem::path& path) {
+    std::error_code error;
+    const std::filesystem::file_status status = std::filesystem::symlink_status(path, error);
+    if (status.type() == std::filesystem::file_type::not_found) {
+        return {};
+    }
+    if (status.type() == std::filesystem::file_type::directory) {
+        std::filesystem::remove_all(path, error);
+    } else {
+        std::filesystem::remove(path, error);
+    }
+    return error;
+}
+
+// Whether a browser has the user data folder `dir` open: while it runs,
+// Chromium keeps EBWebView\lockfile open without letting anyone delete it.
+bool browser_has_open(const std::filesystem::path& dir) {
+    const std::filesystem::path lock = dir / L"EBWebView" / L"lockfile";
+    const HANDLE file =
+        ::CreateFileW(lock.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                      nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return ::GetLastError() == ERROR_SHARING_VIOLATION;
+    }
+    ::CloseHandle(file);
+    return false;
+}
+
+} // namespace
+
+std::expected<OldProfile, std::error_code> remove_old(const std::filesystem::path& old_dir) {
+    std::filesystem::path aside = old_dir;
+    aside += L".deleting";
+    if (const std::error_code error = remove_tree(aside)) {
+        return std::unexpected(error);
+    }
+
+    std::error_code error;
+    const std::filesystem::file_status status = std::filesystem::symlink_status(old_dir, error);
+    if (status.type() == std::filesystem::file_type::not_found) {
+        return OldProfile::none;
+    }
+    if (status.type() == std::filesystem::file_type::none) {
+        return std::unexpected(error);
+    }
+    if (status.type() == std::filesystem::file_type::directory && browser_has_open(old_dir)) {
+        return OldProfile::in_use;
+    }
+    // A browser that started after that check still can't lose files: the
+    // rename fails while it has any open.
+    if (::MoveFileExW(old_dir.c_str(), aside.c_str(), 0) == FALSE) {
+        const DWORD code = ::GetLastError();
+        if (code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION) {
+            return OldProfile::in_use;
+        }
+        return std::unexpected(os_error(code));
+    }
+    if (const std::error_code removed = remove_tree(aside)) {
+        return std::unexpected(removed);
+    }
+    return OldProfile::removed;
+}
+
+} // namespace webview2_profile
+
 struct WebView::Impl : Shared {
     using Shared::Shared;
 };
@@ -1409,11 +1537,14 @@ std::expected<WebView, std::error_code> WebView::create(Options options) {
 
     auto impl = std::make_unique<Impl>(std::move(options));
     if (impl->options.user_data_dir.empty()) {
-        auto dir = default_profile_dir();
-        if (!dir) {
-            return std::unexpected(dir.error());
+        auto app_dir = app_data_dir();
+        if (!app_dir) {
+            return std::unexpected(app_dir.error());
         }
-        impl->profile_dir = std::move(*dir);
+        // Only the default folder's: a caller that names its own folder (a
+        // test) never touches the user's.
+        remove_old_profile(*app_dir);
+        impl->profile_dir = (*app_dir / webview2_profile::kFolder).native();
     } else {
         impl->profile_dir = impl->options.user_data_dir.native();
     }
