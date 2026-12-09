@@ -71,6 +71,7 @@ set(AM_TESTS
     test_theme
     test_web_view
     test_loopback_peer
+    test_web_audio_ring
     test_hot_path_allocations
 )
 
@@ -506,8 +507,11 @@ endif()
 # or newer (node:test) the tests aren't added; CI's runners have it. The path
 # is resolved through symlinks so a version manager's per-shell link (fnm)
 # doesn't go stale in the cache, and a cached path that no longer exists is
-# looked up again.
-foreach(dump dump_player_page dump_sign_in_page)
+# looked up again. dump_web_audio_bridge does the same for the Windows web
+# view's audio bridge script (src/pal/win32/web_audio_bridge.hpp, #200):
+# web_audio_bridge.test.js runs it with a fake WebView2 and Web Audio. Both
+# headers are free of Windows types, so it builds and runs everywhere.
+foreach(dump dump_player_page dump_sign_in_page dump_web_audio_bridge)
     add_executable(${dump} ${dump}.cpp)
     target_link_libraries(${dump} PRIVATE am_common)
     am_enable_warnings(${dump})
@@ -529,16 +533,19 @@ if(AM_NODE_EXECUTABLE)
     string(REGEX REPLACE "^v" "" am_node_version "${am_node_version}")
 endif()
 if(NOT AM_NODE_EXECUTABLE)
-    message(STATUS "Node.js not found: the page script tests (player_page_js, sign_in_page_js) "
+    message(STATUS "Node.js not found: the page script tests (player_page_js, sign_in_page_js, web_audio_bridge_js) "
                    "are left out")
 elseif(NOT am_node_version MATCHES "^[0-9]+\\." OR am_node_version VERSION_LESS 18)
     message(STATUS "Node.js at ${am_node_path} is version '${am_node_version}', older than 18 "
-                   "or unreadable: the page script tests (player_page_js, sign_in_page_js) are "
+                   "or unreadable: the page script tests (player_page_js, sign_in_page_js, web_audio_bridge_js) are "
                    "left out")
 else()
     add_test(NAME player_page_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/player_page.test.js"
                      "$<TARGET_FILE:dump_player_page>")
+    add_test(NAME web_audio_bridge_js
+             COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/web_audio_bridge.test.js"
+                     "$<TARGET_FILE:dump_web_audio_bridge>")
     add_test(NAME sign_in_page_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/sign_in_page.test.js"
                      "$<TARGET_FILE:dump_sign_in_page>")

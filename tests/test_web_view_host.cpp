@@ -169,7 +169,8 @@ TEST_CASE("the WebView2 host's web view refuses every popup") {
     BrowserHostOptions options;
     options.profile_dir = profile.path();
     options.offline = true;
-    auto view = am::pal::WebView::create(am::daemon::web_view_options(options, inbox, 1));
+    am::audio::AudioPath audio(48000);
+    auto view = am::pal::WebView::create(am::daemon::web_view_options(options, inbox, 1, audio));
     if (!view && view.error() == std::errc::no_such_file_or_directory) {
         std::printf("AM_TEST_SKIPPED: the WebView2 runtime isn't installed\n");
         return;

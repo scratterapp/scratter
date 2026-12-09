@@ -149,7 +149,8 @@ TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
     BrowserHostOptions options;
     options.sample_rate_hz = 44100;
     options.profile_dir = "profile";
-    auto view = am::daemon::web_view_options(options, host.inbox, 7);
+    auto audio = std::make_unique<am::audio::AudioPath>(44100);
+    auto view = am::daemon::web_view_options(options, host.inbox, 7, *audio);
     CHECK(view.page_origin == "https://player.invalid/");
     CHECK(kPlayer.starts_with(view.page_origin));
     CHECK(view.user_data_dir == "profile");
@@ -177,9 +178,6 @@ TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
     view.on_page_line(WebViewLoad{1}, "am:state playing");
     view.on_load_end(WebViewLoad{1}, kPlayerUrl, 200);
     view.on_process_gone(WebViewGone::Renderer, "renderer crashed");
-    const float left[1] = {0.0F};
-    const float* channels[1] = {left};
-    view.on_audio(channels, 1); // not wired yet: nothing happens
     CHECK(host.wakes == 4);
     auto news = host.inbox.take();
     REQUIRE(news.size() == 4);
@@ -198,9 +196,38 @@ TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
 
     // Offline (tests only) adds a switch that keeps it off the network.
     options.offline = true;
-    auto offline = am::daemon::web_view_options(options, host.inbox, 8);
+    auto offline = am::daemon::web_view_options(options, host.inbox, 8, *audio);
     REQUIRE(offline.browser_arguments.size() == 4);
     CHECK(offline.browser_arguments[3] == am::daemon::kOfflineSwitch);
+}
+
+TEST_CASE("the web view's audio goes into the audio path, as CEF's does") {
+    Host host;
+    const BrowserHostOptions options;
+    auto audio = std::make_unique<am::audio::AudioPath>(48000);
+    auto view = am::daemon::web_view_options(options, host.inbox, 1, *audio);
+    REQUIRE(view.on_audio);
+
+    // A whole ring buffer's worth and a packet more: the packet that doesn't
+    // fit is dropped and counted, so the rest went in.
+    constexpr std::size_t kPacket = am::audio::AudioPath::kPacketFrames;
+    const std::vector<float> left(kPacket, 0.25F);
+    const std::vector<float> right(kPacket, -0.25F);
+    const float* channels[2] = {left.data(), right.data()};
+    for (std::size_t written = 0; written <= am::audio::AudioPath::kCapacityFrames;
+         written += kPacket) {
+        view.on_audio(channels, kPacket);
+    }
+    CHECK(audio->dropped_frames() == kPacket);
+
+    // It's the audio, not the inbox: nothing posted, nobody woken.
+    CHECK(host.wakes == 0);
+    CHECK(host.inbox.take().empty());
+
+    // Paused, write_planar() drops it without counting (AudioPath).
+    audio->set_state(am::common::PlaybackState::Paused);
+    view.on_audio(channels, kPacket);
+    CHECK(audio->dropped_frames() == kPacket);
 }
 
 TEST_CASE("the web view's start errors say what to do") {
