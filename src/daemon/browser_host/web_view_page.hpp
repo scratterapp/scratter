@@ -1,0 +1,411 @@
+#pragma once
+
+// The WebView2 host's logic (#200), apart from WebView2: what the PAL web view
+// (src/pal/interfaces/web_view.hpp) is asked to do, and what its callbacks
+// mean for the page. web_view_host.cpp puts it together with the real
+// pal::WebView on Windows; the tests use a fake view, so this builds and runs
+// on Linux too.
+//
+//   web view's thread                   reactor thread
+//   -----------------                   --------------
+//   the Options callbacks     ->        WebViewPage::pump(), from
+//   (web_view_options())      inbox     BrowserHost::take_page_events() after
+//   post to WebViewInbox      wake()    every pass of the daemon's loop:
+//                                       PageSession, the view's calls, the
+//                                       reload's deadline
+//
+// What it adds to PageSession, for the web view:
+//
+//   - Lines and load ends are taken only from the load on show (the
+//     latest on_load_start()), and only from the view that exists now: a
+//     line from a page that has gone is dropped (and wiped).
+//   - The setup scripts run only after a load that worked
+//     (pal::load_succeeded()); a page that failed to load counts as gone,
+//     and is loaded again after the same wait as a renderer that died.
+//   - The renderer going: loaded again after ReloadBackoff's wait. The
+//     browser going: a new web view is made after that wait, then the page
+//     is loaded in it.
+//   - No windows: allow_popup is left unset, so the web view refuses every
+//     popup the page asks for.
+//   - No Apple ID sign-in yet: CEF's host serves the sign-in page on a
+//     CefServer, and there's no listener without CEF until #289. sign_in()
+//     ends at once with PageSignIn::Failed.
+//   - No test films: they need CEF (BrowserHost::plays_films()).
+//
+// `View` is pal::WebView, or a test's fake with the same two calls:
+// navigate(url) and run_script(load, script).
+
+#include "daemon/browser_host.hpp"
+#include "daemon/cef_host/page_events.hpp"
+#include "daemon/cef_host/page_log.hpp"
+#include "daemon/cef_host/page_policy.hpp"
+#include "daemon/cef_host/page_session.hpp"
+#include "daemon/cef_host/player_page.hpp"
+#include "net/developer_token.hpp"
+#include "web_view.hpp"
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <expected>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace am::daemon {
+
+// What the WebView2 host's sign_in() says, at once (see WebViewPage::sign_in()).
+inline constexpr std::string_view kWebViewNoSignIn = "sign-in isn't on WebView2 yet (#289)";
+
+// Our own pages' origin, as the web view wants it.
+inline constexpr std::string_view kWebViewPageOrigin = "https://player.invalid/";
+
+// The switches that keep a hidden page's timers at full rate (#200's probe).
+inline constexpr std::array<std::string_view, 3> kWebViewSwitches{
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+};
+
+// For BrowserHostOptions::offline: everything goes through a proxy on a
+// local port nothing listens on, so every request fails at once and nothing
+// leaves the machine. (Not --host-resolver-rules: the web view passes its own,
+// for page_origin's host, and Chromium keeps only the last.) Our own pages
+// still come from memory.
+inline constexpr std::string_view kOfflineSwitch = "--proxy-server=http://127.0.0.1:9";
+
+// The page the web view serves at `url`: the player page, or nothing. The
+// test films need CEF.
+[[nodiscard]] inline std::optional<std::string> web_view_page(std::string_view url) {
+    if (url == kPlayerUrl) {
+        return std::string(kPlayerPage);
+    }
+    return std::nullopt;
+}
+
+// Whether the web view may load `request`'s address (page_policy.hpp): the
+// player page's sites for the page, as in CEF's host. The page never gets a
+// popup, so nothing is allowed in one.
+[[nodiscard]] constexpr bool web_view_allows(const pal::UrlRequest& request) noexcept {
+    return request.window == pal::WebViewWindow::Page &&
+           is_allowed_url(request.url, PageSites::Player);
+}
+
+// What the web view said, on its thread, for the reactor. `text` can be an
+// am:sign-in line with a token in it, so it's wiped when the news goes.
+struct WebViewNews {
+    enum class Kind : std::uint8_t {
+        Line,      // on_page_line: text is the line
+        LoadStart, // on_load_start: text is the address
+        LoadEnd,   // on_load_end: text is the address, status the HTTP status
+        Gone,      // on_process_gone: text says why
+    };
+
+    WebViewNews(std::uint32_t news_view, Kind news_kind) : view(news_view), kind(news_kind) {}
+    ~WebViewNews() { net::wipe_secret(text); }
+    WebViewNews(WebViewNews&&) noexcept = default;
+    WebViewNews& operator=(WebViewNews&&) noexcept = default;
+    WebViewNews(const WebViewNews&) = delete;
+    WebViewNews& operator=(const WebViewNews&) = delete;
+
+    std::uint32_t view; // which web view said it (WebViewPage counts them)
+    Kind kind;
+    pal::WebViewLoad load{};
+    std::string text;
+    int status = 0;
+    pal::WebViewGone gone = pal::WebViewGone::Renderer;
+};
+
+// Where the web view's callbacks leave their news for the reactor. Its
+// calls are safe from any thread.
+class WebViewInbox {
+  public:
+    // `wake` tells the reactor there's news (BrowserHostOptions::on_page_event).
+    explicit WebViewInbox(std::function<void()> wake) : wake_(std::move(wake)) {}
+
+    // --- The web view's thread: the Options callbacks ------------------
+
+    void post(WebViewNews news) {
+        {
+            std::lock_guard guard(lock_);
+            news_.push_back(std::move(news));
+        }
+        wake();
+    }
+
+    // --- The reactor thread -------------------------------------------
+
+    [[nodiscard]] std::vector<WebViewNews> take() {
+        std::lock_guard guard(lock_);
+        return std::exchange(news_, {});
+    }
+
+    void wake() const {
+        if (wake_) {
+            wake_();
+        }
+    }
+
+  private:
+    const std::function<void()> wake_;
+    std::mutex lock_;
+    std::vector<WebViewNews> news_;
+};
+
+// The web view's options for the host: our pages, the policy, the switches,
+// and callbacks that post to `inbox`, tagged `view`. on_audio isn't wired
+// yet (#200 step 4). allow_popup is left unset, so every popup is refused.
+[[nodiscard]] inline pal::WebView::Options
+web_view_options(const BrowserHostOptions& host, WebViewInbox& inbox, std::uint32_t view) {
+    using Kind = WebViewNews::Kind;
+    pal::WebView::Options options;
+    options.page_origin = std::string(kWebViewPageOrigin);
+    options.page = [](std::string_view url) { return web_view_page(url); };
+    options.allows = [](const pal::UrlRequest& request) { return web_view_allows(request); };
+    options.user_data_dir = host.profile_dir;
+    for (const std::string_view argument : kWebViewSwitches) {
+        options.browser_arguments.emplace_back(argument);
+    }
+    if (host.offline) {
+        options.browser_arguments.emplace_back(kOfflineSwitch);
+    }
+    options.sample_rate_hz = host.sample_rate_hz;
+    options.on_page_line = [&inbox, view](pal::WebViewLoad load, std::string_view line) {
+        WebViewNews news(view, Kind::Line);
+        news.load = load;
+        news.text = std::string(line);
+        inbox.post(std::move(news));
+    };
+    // Step 4 of #200 hands these to AudioPath::write_planar(). The page
+    // doesn't send any yet.
+    options.on_audio = [](std::span<const float* const>, std::size_t) noexcept {};
+    options.on_load_start = [&inbox, view](pal::WebViewLoad load, std::string_view url) {
+        WebViewNews news(view, Kind::LoadStart);
+        news.load = load;
+        news.text = std::string(url);
+        inbox.post(std::move(news));
+    };
+    options.on_load_end = [&inbox, view](pal::WebViewLoad load, std::string_view url,
+                                         int http_status) {
+        WebViewNews news(view, Kind::LoadEnd);
+        news.load = load;
+        news.text = std::string(url);
+        news.status = http_status;
+        inbox.post(std::move(news));
+    };
+    options.on_process_gone = [&inbox, view](pal::WebViewGone gone, std::string_view why) {
+        WebViewNews news(view, Kind::Gone);
+        news.gone = gone;
+        news.text = std::string(why);
+        inbox.post(std::move(news));
+    };
+    return options;
+}
+
+// What start() says when the web view can't be created, for the user.
+[[nodiscard]] inline std::string web_view_start_error(std::error_code error) {
+    if (error == std::errc::no_such_file_or_directory) {
+        return "the WebView2 runtime isn't installed. Install Microsoft's Evergreen WebView2 "
+               "Runtime (Edge's), which plays the songs";
+    }
+    if (error == std::errc::timed_out) {
+        return "the WebView2 browser didn't start in time";
+    }
+    if (error == std::errc::function_not_supported) {
+        return "this platform has no web view";
+    }
+    return "the WebView2 browser didn't start: " + error.message();
+}
+
+template <typename View> class WebViewPage {
+  public:
+    using Clock = std::chrono::steady_clock;
+    // Makes a web view whose callbacks post to the inbox tagged with this
+    // number (web_view_options()).
+    using MakeView = std::move_only_function<std::expected<View, std::error_code>(std::uint32_t)>;
+
+    WebViewPage(WebViewInbox& inbox, MakeView make_view)
+        : inbox_(inbox), make_view_(std::move(make_view)) {}
+    ~WebViewPage() { close(); }
+    WebViewPage(const WebViewPage&) = delete;
+    WebViewPage& operator=(const WebViewPage&) = delete;
+    WebViewPage(WebViewPage&&) = delete;
+    WebViewPage& operator=(WebViewPage&&) = delete;
+
+    // Makes the web view and opens the player page.
+    [[nodiscard]] std::expected<void, std::error_code> start() {
+        auto made = make_view_(++view_number_);
+        if (!made) {
+            return std::unexpected(made.error());
+        }
+        view_.emplace(std::move(*made));
+        navigate(session_.opening(kPlayerUrl));
+        return {};
+    }
+
+    // --- BrowserHost's calls, on the reactor thread --------------------
+
+    void set_state_script(std::string script) { session_.set_state_script(std::move(script)); }
+    void set_setup(std::string script) { session_.set_setup(std::move(script)); }
+    void forget_setup() { session_.forget_setup(); }
+    void set_user_token(std::string script) { session_.set_user_token(std::move(script)); }
+    void show_player() { session_.show_player(); }
+    void load_song(std::string script) { session_.load_song(std::move(script)); }
+    void seek(std::string script) { session_.seek(std::move(script)); }
+
+    // The Apple ID sign-in ends at once, failed: CEF's host serves its page
+    // on a CefServer, and the WebView2 host has nothing to serve it with
+    // until #289. The event waits in take_events() like any other.
+    void sign_in() {
+        std::fprintf(stderr, "sign-in failed: %.*s\n", static_cast<int>(kWebViewNoSignIn.size()),
+                     kWebViewNoSignIn.data());
+        PageEvent event;
+        event.kind = PageEventKind::SignIn;
+        event.sign_in = PageSignIn::Failed;
+        event.text = std::string(kWebViewNoSignIn);
+        hand_over(std::move(event));
+    }
+    // Nothing to stop: sign_in() has already ended.
+    void cancel_sign_in() {}
+
+    // Takes the web view's news and acts on it, then on any deadline that has
+    // passed by `now`. The daemon calls it after every pass of its loop
+    // (take_page_events()), so a deadline is acted on at most one idle pass
+    // late.
+    void pump(Clock::time_point now) {
+        for (WebViewNews& news : inbox_.take()) {
+            if (news.view == view_number_ && view_) {
+                take(news, now);
+            }
+            // The rest is from a web view that has gone: dropped, and wiped.
+        }
+        if (reload_at_ && now >= *reload_at_) {
+            reload_at_.reset();
+            if (!view_ && !remake_view(now)) {
+                return;
+            }
+            session_.reload_due();
+        }
+    }
+
+    // The page's events since the last call, oldest first.
+    [[nodiscard]] std::vector<PageEvent> take_events() { return std::exchange(events_, {}); }
+
+    // Closes the web view and wipes what's left. Nothing is posted to the
+    // inbox after this.
+    void close() {
+        if (session_.closing() && !view_) {
+            return;
+        }
+        session_.close();
+        view_.reset();
+        for (PageEvent& event : events_) {
+            net::wipe_secret(event.user_token);
+        }
+        events_.clear();
+    }
+
+    // --- PageSession's Browser (see page_session.hpp) -------------------
+
+    void run(const std::string& script) {
+        if (view_ && on_show_ != pal::WebViewLoad{}) {
+            view_->run_script(on_show_, script);
+        }
+    }
+    void navigate(const std::string& url) {
+        if (view_) {
+            view_->navigate(url);
+        }
+    }
+    // The same address again starts a new page (web_view.hpp).
+    void reload(const std::string& url) { navigate(url); }
+    void hand_over(PageEvent event) {
+        events_.push_back(std::move(event));
+        inbox_.wake();
+    }
+
+  private:
+    void take(WebViewNews& news, Clock::time_point now) {
+        using Kind = WebViewNews::Kind;
+        switch (news.kind) {
+        case Kind::LoadStart:
+            on_show_ = news.load;
+            return;
+        case Kind::Line:
+            if (news.load == on_show_ && on_show_ != pal::WebViewLoad{}) {
+                session_.page_line(news.text);
+            }
+            return; // a line from a page that has gone is dropped
+        case Kind::LoadEnd:
+            if (news.load != on_show_ || on_show_ == pal::WebViewLoad{}) {
+                return;
+            }
+            if (!pal::load_succeeded(news.status)) {
+                std::fprintf(stderr, "the page %s didn't load (HTTP status %d)\n",
+                             origin_for_log(news.text).c_str(), news.status);
+                on_show_ = {}; // no scripts into an error page
+                page_gone("the player page didn't load", now);
+                return;
+            }
+            session_.page_loaded(news.text, now);
+            return;
+        case Kind::Gone:
+            on_show_ = {};
+            if (news.gone == pal::WebViewGone::Browser) {
+                std::fprintf(stderr, "the web view's %s\n", loggable(news.text).c_str());
+                // Every call does nothing from now on: a new web view is
+                // made when the wait is over (pump()).
+                view_.reset();
+                page_gone("the browser ended", now);
+            } else {
+                std::fprintf(stderr, "the page's %s\n", loggable(news.text).c_str());
+                page_gone("the player page's renderer ended", now);
+            }
+            return;
+        }
+    }
+
+    // The page went away (`why`, for the log): load it again (or make a new
+    // web view first) once the wait is over.
+    void page_gone(std::string_view why, Clock::time_point now) {
+        if (const auto delay = session_.page_gone(now)) {
+            std::fprintf(stderr, "%.*s; loading the page again in %lld s\n",
+                         static_cast<int>(why.size()), why.data(),
+                         static_cast<long long>(delay->count()));
+            reload_at_ = now + *delay;
+        }
+    }
+
+    // A new web view after the browser went away. On failure, tries again
+    // after the next wait.
+    [[nodiscard]] bool remake_view(Clock::time_point now) {
+        auto made = make_view_(++view_number_);
+        if (!made) {
+            std::fprintf(stderr, "couldn't start the browser again: %s\n",
+                         web_view_start_error(made.error()).c_str());
+            page_gone("the browser didn't start again", now);
+            return false;
+        }
+        on_show_ = {};
+        view_.emplace(std::move(*made));
+        return true;
+    }
+
+    WebViewInbox& inbox_;
+    MakeView make_view_;
+    std::optional<View> view_;
+    std::uint32_t view_number_ = 0; // the view that exists now, counting from 1
+    pal::WebViewLoad on_show_{};    // the load on show in it, or none
+    std::optional<Clock::time_point> reload_at_;
+    std::vector<PageEvent> events_;
+    PageSession<WebViewPage> session_{*this};
+};
+
+} // namespace am::daemon
