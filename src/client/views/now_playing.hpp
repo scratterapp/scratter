@@ -33,12 +33,12 @@ struct PlayerKeys {
     int volume_steps = 0; // +1 per press of up, -1 per press of down
 };
 
-// Whether space and up/down are the player's this frame rather than ImGui's.
-// Not while the keyboard is moving between buttons (after Tab, ImGui shows a
-// highlight and these keys work the focused item), while text is typed, or
-// while a popup such as the sign-out question is up, which has buttons of
-// its own and hides the player behind it. main_client.cpp asks before it
-// takes one of these keys.
+// Whether space, up/down and left/right are the player's this frame rather
+// than ImGui's. Not while the keyboard is moving between buttons (after Tab,
+// ImGui shows a highlight and these keys work the focused item), while text
+// is typed, or while a popup such as the sign-out question is up, which has
+// buttons of its own and hides the player behind it. main_client.cpp asks
+// before it takes one of these keys.
 [[nodiscard]] bool player_takes_keys();
 
 class NowPlayingView {

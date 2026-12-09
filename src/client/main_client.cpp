@@ -220,8 +220,9 @@ struct ImGuiSession {
     bool renderer_backend_started = false;
 };
 
-// Space and up/down belong to the player (space plays or pauses, up and down
-// change the volume), except when player_takes_keys() says ImGui needs them:
+// Space, up/down and left/right belong to the player (space plays or pauses,
+// up and down change the volume, left and right go back and skip ahead),
+// except when player_takes_keys() says ImGui needs them:
 // while the keyboard is moving between buttons (after Tab, ImGui shows a
 // highlight on the focused item and these keys work it, like in any other
 // app; a mouse click or Escape hides the highlight again), or while a popup
