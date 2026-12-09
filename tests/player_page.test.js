@@ -20,8 +20,11 @@ const vm = require('node:vm');
 
 const html = execFileSync(process.argv[2], { encoding: 'utf8' });
 const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-assert.equal(inline.length, 1, 'the page has one inline script');
-const script = new vm.Script(inline[0][1], { filename: 'player_page.hpp (kPlayerPage)' });
+// The storage stand-in (#266), before MusicKit JS, then the page's own script.
+assert.equal(inline.length, 2, 'the page has two inline scripts');
+assert.ok(inline[0].index < html.indexOf('musickit.js'), 'the stand-in comes before MusicKit JS');
+const storageScript = new vm.Script(inline[0][1], { filename: 'player_page.hpp (storage)' });
+const script = new vm.Script(inline[1][1], { filename: 'player_page.hpp (kPlayerPage)' });
 const appNameMatch = html.match(/const kAppName = '([^']*)';/);
 assert.ok(appNameMatch, 'the page names the app in kAppName');
 const appName = appNameMatch[1]; // AM_APP_NAME
@@ -154,6 +157,7 @@ function openPage({ musicKitLoads = true, webView = false } = {}) {
     };
     if (musicKitLoads) context.MusicKit = musicKit;
     vm.createContext(context);
+    storageScript.runInContext(context);
     script.runInContext(context);
     return {
         page: context,
@@ -207,6 +211,66 @@ async function load(music) {
     music.queues.at(-1).resolve(queueOf());
     await settle();
 }
+
+// The storage stand-in on its own, in a window whose storage is the
+// browser's: writes there would reach the profile on disk.
+function storageWindow() {
+    const written = [];
+    const browserStorage = (name) => ({
+        setItem: (key, value) => written.push(`${name} ${key}=${value}`),
+        getItem: () => null,
+    });
+    const context = {};
+    context.window = context;
+    Object.defineProperty(context, 'localStorage',
+                          { value: browserStorage('local'), configurable: true });
+    Object.defineProperty(context, 'sessionStorage',
+                          { value: browserStorage('session'), configurable: true });
+    vm.createContext(context);
+    storageScript.runInContext(context);
+    return { page: context, written };
+}
+
+test('what the page stores stays in memory, never in the browser\'s storage', () => {
+    const { page, written } = storageWindow();
+    for (const storage of [page.localStorage, page.sessionStorage]) {
+        storage.setItem('music.abc.u', 'user-token');
+        assert.equal(storage.getItem('music.abc.u'), 'user-token');
+    }
+    assert.equal(page.window.localStorage, page.localStorage);
+    assert.deepEqual(written, []);
+});
+
+test('the stand-ins do what Storage does', () => {
+    const { page } = storageWindow();
+    const storage = page.localStorage;
+    assert.equal(storage.length, 0);
+    assert.equal(storage.getItem('missing'), null);
+    assert.equal(storage.key(0), null);
+    storage.setItem('a', 1);
+    storage.setItem('b', 'two');
+    assert.equal(storage.getItem('a'), '1'); // values become strings, as in Storage
+    assert.equal(storage.length, 2);
+    assert.deepEqual([storage.key(0), storage.key(1), storage.key(2)], ['a', 'b', null]);
+    storage.setItem('a', 'one');
+    assert.equal(storage.length, 2);
+    storage.removeItem('a');
+    assert.equal(storage.getItem('a'), null);
+    assert.equal(storage.length, 1);
+    storage.clear();
+    assert.equal(storage.length, 0);
+    // Separate stores, like the real two.
+    page.sessionStorage.setItem('s', 'x');
+    assert.equal(page.localStorage.getItem('s'), null);
+});
+
+test('the stand-ins can\'t be swapped back for the browser\'s storage', () => {
+    const { page } = storageWindow();
+    const memory = page.localStorage;
+    assert.throws(() => Object.defineProperty(page, 'localStorage', { value: {} }));
+    assert.throws(() => { page.localStorage = {}; }); // read-only (this file is strict)
+    assert.equal(page.localStorage, memory);
+});
 
 test('amLoad on a configured page loads the song, and its am:error names its number', async () => {
     const p = openPage();

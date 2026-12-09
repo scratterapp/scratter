@@ -30,6 +30,20 @@ static_assert(kPlayerUrl.starts_with(kTestFilmOrigin));
 static_assert(kPlayerPage.starts_with("<!doctype html>"));
 static_assert(page_has("https://js-cdn.music.apple.com/musickit/v3/musickit.js"));
 
+// MusicKit's storage is replaced with one in memory before MusicKit loads, so
+// it never writes the Music-User-Token into the browser's profile (#266).
+// player_page.test.js checks what the stand-in does.
+TEST_CASE("the page's storage is in memory before MusicKit JS loads", "[player_page]") {
+    const auto shim = kPlayerPage.find("Object.defineProperty(window, name,");
+    const auto musickit = kPlayerPage.find("<script src=\"https://js-cdn.music.apple.com/");
+    REQUIRE(shim != std::string_view::npos);
+    REQUIRE(musickit != std::string_view::npos);
+    CHECK(shim < musickit);
+    CHECK(page_has("for (const name of ['localStorage', 'sessionStorage']) {"));
+    // The only script before it is the stand-in's.
+    CHECK(kPlayerPage.find("<script") == kPlayerPage.rfind("<script>", shim));
+}
+
 TEST_CASE("the page offers every function the daemon calls", "[player_page]") {
     constexpr std::array functions{"window.amConfigure =", "window.amLoad =", "window.amPlay =",
                                    "window.amPause =",     "window.amStop =", "window.amSeek ="};

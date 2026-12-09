@@ -1109,6 +1109,12 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
         command_line->AppendSwitchWithValue("widevine-cdm-dir", CefString(cdm_.native()));
         // Don't ask the desktop keyring for a password to encrypt cookies.
         command_line->AppendSwitchWithValue("password-store", "basic");
+        // At most 32 MB of HTTP cache. The profile is in memory when it can
+        // be (browser_profile_dir(), #266), and Chromium's default would let
+        // the cache grow to hundreds of MB of RAM there. Chromium reads the
+        // switch into the disk-cache-size pref and from that sets the
+        // profile's http_cache_max_size.
+        command_line->AppendSwitchWithValue("disk-cache-size", "33554432");
     }
 
     // UI thread, once CEF is up: serve the built-in page and open it.

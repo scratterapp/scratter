@@ -28,6 +28,7 @@
 #include "daemon/cef_host/cef_logs.hpp"
 #include "credential_vault.hpp"
 #include "ipc_channel.hpp"
+#include "pal/linux/browser_files_internal.hpp"
 #include "private_bus.hpp"
 #include "reactor.hpp"
 #include "shm_mapping.hpp"
@@ -57,6 +58,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -287,11 +289,13 @@ struct CefDisplay {
     }
 };
 
-// A browser profile of the test's own, under its RuntimeDir, while it lives:
-// the daemon keeps CEF's profile in $XDG_CACHE_HOME. Chromium lets only one
-// browser use a profile, so two CEF tests at once (ctest -j) would otherwise
-// stop each other's CEF starting, and none should touch the real profile,
-// which holds Apple Music's login.
+// A cache folder of the test's own, under its RuntimeDir, while it lives.
+// The daemon keeps CEF's profile in the RuntimeDir when that's a tmpfs, else
+// under $XDG_CACHE_HOME, and deletes what builds before #266 left under
+// $XDG_CACHE_HOME either way. Chromium lets only one browser use a profile,
+// so two CEF tests at once (ctest -j) would otherwise stop each other's CEF
+// starting, and none should touch the real profile, which holds Apple Music's
+// login.
 struct ScopedCache {
     am::test::ScopedEnv env;
     explicit ScopedCache(const RuntimeDir& dir)
@@ -2140,6 +2144,189 @@ TEST_CASE("after CEF fails to start, later loads fail too and the daemon plays o
     CHECK(daemon.wait_for_exit(10s) == 0);
     REQUIRE(::kill(holder.pid, SIGTERM) == 0);
     CHECK(holder.wait_for_exit(10s) == 0);
+}
+
+namespace {
+
+// Where a daemon started under a RuntimeDir and a ScopedCache keeps the
+// browser profile when its runtime folder is a tmpfs (#266), and where builds
+// before #266 kept it.
+std::filesystem::path memory_profile(const RuntimeDir& dir) {
+    return dir.path / kAppName / "browser";
+}
+std::filesystem::path disk_profile(const RuntimeDir& dir) {
+    return dir.path / "cache" / kAppName / "browser";
+}
+
+// Whether the daemon will keep its profile in `dir`: a RuntimeDir is under
+// the system temp folder, a tmpfs on most desktops but not on every machine.
+bool profile_in_memory(const RuntimeDir& dir) {
+    const auto facts = am::pal::linux_profile::folder_facts(dir.path);
+    return facts && facts->tmpfs;
+}
+
+// The files under `root` (its folders' too, without following symlinks) that
+// hold `needle`. Only their paths: what they hold is for the test to know.
+std::vector<std::filesystem::path> files_holding(const std::filesystem::path& root,
+                                                 std::string_view needle) {
+    std::vector<std::filesystem::path> found;
+    std::error_code error;
+    std::filesystem::recursive_directory_iterator it(root, error);
+    for (const std::filesystem::recursive_directory_iterator end; !error && it != end;
+         it.increment(error)) {
+        std::error_code type_error;
+        if (it->is_regular_file(type_error) &&
+            read_file(it->path()).find(needle) != std::string::npos) {
+            found.push_back(it->path());
+        }
+    }
+    CHECK_FALSE(error);
+    return found;
+}
+
+// What's at the top of `root`, by name, for the test's output.
+std::string top_entries(const std::filesystem::path& root) {
+    std::string names;
+    std::error_code error;
+    for (std::filesystem::directory_iterator it(root, error), end; !error && it != end;
+         it.increment(error)) {
+        names += it->path().filename().string() + "; ";
+    }
+    return names;
+}
+
+} // namespace
+
+TEST_CASE("the browser's profile is in memory, and the one left on disk goes (#266)",
+          "[daemon][cef]") {
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    // No session bus, so the keyring isn't read at all.
+    const am::test::ScopedEnv no_bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+    RuntimeDir dir;
+    if (!profile_in_memory(dir)) {
+        std::puts("AM_TEST_SKIPPED: the system temp folder isn't a tmpfs here");
+        return;
+    }
+    const ScopedCache cache(dir);
+    const am::test::ScopedEnv home("HOME", (dir.path / "home").string());
+
+    // A profile as builds before #266 left it under the cache folder:
+    // MusicKit's local storage with a token in it, a cookie, and one of
+    // Chromium's temporary files.
+    const std::string sentinel = "AmTestProfileSentinel" + std::to_string(::getpid());
+    const auto old = disk_profile(dir);
+    const auto leveldb = old / "Default" / "Local Storage" / "leveldb";
+    REQUIRE(std::filesystem::create_directories(leveldb));
+    std::ofstream(leveldb / "000003.log") << "media-user-token" << sentinel;
+    std::ofstream(old / "Default" / "Cookies") << sentinel;
+    std::ofstream(old / ".org.chromium.Chromium.Ab12Cd") << sentinel;
+    REQUIRE(files_holding(old, sentinel).size() == 3);
+
+    // The Widevine film, which also has the CDM store a license, if there's
+    // a CDM to play it with; otherwise the clear one.
+    const bool widevine = am::pal::find_widevine_cdm().has_value();
+    const std::string name = unique_name() + "-profile";
+    Daemon daemon(name, {widevine ? "--test-film" : "--clear-film"});
+    const auto shm = open_telemetry(name);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+
+    // Played for a few seconds: the page, its storage and the CDM in use.
+    // (With --no-audio the position stays at 0, so the play state it is.)
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 60s));
+    std::this_thread::sleep_for(5s);
+    CHECK(page.read().playback_state == PlaybackState::Playing);
+
+    // The browser's profile is in the runtime folder, with what CEF keeps.
+    const auto now = memory_profile(dir);
+    INFO("at the top of the profile in memory: " << top_entries(now));
+    CHECK(std::filesystem::is_directory(now / "Default"));
+    if (widevine) {
+        CHECK(std::filesystem::is_regular_file(now / "WidevineCdm" /
+                                               "latest-component-updated-widevine-cdm"));
+    }
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+
+    // The old profile is gone entirely, and no file anywhere holds what it
+    // did. In the home folder Chromium makes only its certificate database
+    // (NSS's, shared with every Chromium of this user's, and empty).
+    CHECK_FALSE(std::filesystem::exists(old));
+    CHECK(files_holding(dir.path, sentinel).empty());
+    const auto nss = dir.path / "home" / ".local" / "share" / "pki" / "nssdb";
+    std::error_code error;
+    for (std::filesystem::recursive_directory_iterator it(dir.path / "home", error), end;
+         !error && it != end; it.increment(error)) {
+        std::error_code type_error;
+        if (!it->is_directory(type_error)) {
+            INFO(it->path().string());
+            CHECK(it->path().parent_path() == nss);
+        }
+    }
+}
+
+TEST_CASE("a signed-in player page leaves the Music-User-Token nowhere on disk (#266)",
+          "[daemon][cef]") {
+    // MusicKit keeps the Music-User-Token in the page's local storage, which
+    // the browser keeps in its profile. It only gets that far with a
+    // developer token Apple takes, which a test can't make up.
+    const char* developer = std::getenv("AM_TEST_DEVELOPER_TOKEN");
+    if (developer == nullptr || *developer == '\0') {
+        std::puts("AM_TEST_SKIPPED: set AM_TEST_DEVELOPER_TOKEN to a real developer token");
+        return;
+    }
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    const am::test::PrivateBus bus("daemon-token-on-disk");
+    if (!bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    // The developer token, and a made-up sign-in, from a keyring of the
+    // test's own.
+    const std::string sentinel = "AmTestUserTokenSentinel" + std::to_string(::getpid());
+    am::test::KeyringBehavior behavior;
+    behavior.secret = developer;
+    behavior.only_name = am::pal::kDeveloperTokenSecret;
+    behavior.other_secret = sentinel;
+    const am::test::TestKeyring keyring(bus, std::move(behavior));
+    REQUIRE(keyring.running());
+    RuntimeDir dir;
+    const ScopedCache cache(dir);
+    const am::test::ScopedEnv home("HOME", (dir.path / "home").string());
+    const std::string name = unique_name() + "-token-on-disk";
+    Daemon daemon(name);
+    const auto shm = open_telemetry(name);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 10s));
+
+    // A song makes the daemon start CEF, configure MusicKit and hand it the
+    // token. Apple refuses the made-up one, so the song may stop; either way
+    // MusicKit has had it by then.
+    REQUIRE(run_amctl({"--name", name, "load", "song", "1440833098"}) == 0);
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (keyring.secret_reads() < 2 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(50ms);
+    }
+    CHECK(keyring.secret_reads() >= 2); // the sign-in and the developer token
+    std::this_thread::sleep_for(10s);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+
+    // Not in the page's storage, wherever the profile is, nor anywhere else
+    // the daemon could have written.
+    INFO("at the top of the profile in memory: " << top_entries(memory_profile(dir)));
+    INFO("at the top of the profile on disk: " << top_entries(disk_profile(dir)));
+    CHECK(files_holding(dir.path, sentinel).empty());
+    CHECK(files_holding(dir.path, developer).empty());
 }
 
 TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][amctl]") {
