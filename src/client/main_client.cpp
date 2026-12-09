@@ -242,6 +242,14 @@ bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys)
     case SDLK_DOWN:
         --keys.volume_steps;
         return true;
+    // Left and right go back and skip ahead. Holding one down moves once,
+    // not through the whole queue.
+    case SDLK_LEFT:
+        keys.previous_presses += key.repeat ? 0 : 1;
+        return true;
+    case SDLK_RIGHT:
+        keys.next_presses += key.repeat ? 0 : 1;
+        return true;
     default:
         return false;
     }

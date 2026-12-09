@@ -744,6 +744,32 @@ TEST_CASE("Next and Previous at the ends of the queue", "[playback][queue]") {
     }
 }
 
+// The Previous button and key (#290): one press well into a song starts it
+// over, and a second press soon after goes to the song before, whether the
+// first press's seek is still going or done.
+TEST_CASE("Previous twice quickly starts the song over, then goes back one", "[playback][queue]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    REQUIRE(f.playback->replace(list_of({tone(), tone(), tone()}, 2)) == CommandStatus::Ok);
+    f.finish();
+    f.move_to(20s);
+    CHECK(f.playback->previous() == CommandStatus::Ok);
+    CHECK(f.playback->seeking());
+    CHECK_FALSE(f.playback->switching());
+
+    SECTION("the second press during the first one's seek") {}
+    SECTION("the second press a second after the seek is done") {
+        f.finish();
+        CHECK(f.playback->current_track().queue_index == 2);
+        CHECK(f.position() == 0us);
+        f.move_to(1s);
+    }
+    CHECK(f.playback->previous() == CommandStatus::Ok);
+    CHECK(f.playback->switching());
+    f.finish();
+    CHECK(f.playback->current_track().queue_index == 1);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+}
+
 TEST_CASE("Stop during a seek, then Previous, stays stopped", "[playback][queue][seek]") {
     // The case #143 names: the Stop leaves the audio path Paused for the
     // seek and the seek's resume Stopped; Previous then has to go by the

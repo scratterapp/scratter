@@ -6,7 +6,7 @@
 // which commands the clicks asked for.
 //
 // Mostly about the Apple ID chip (#127) and the question it asks before
-// signing out (#261).
+// signing out (#261), and the Previous and Next buttons (#290).
 
 #include "client/daemon_link.hpp"
 #include "client/ui_state.hpp"
@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <vector>
 
 using am::client::Command;
 using am::client::CommandResult;
@@ -75,7 +76,8 @@ struct Scene {
     void frame() {
         ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
         ImGui::NewFrame();
-        view.draw(fonts, state, telemetry, *link, {}, screen);
+        view.draw(fonts, state, telemetry, *link, keys, screen);
+        keys = {}; // caught for one frame, as main_client.cpp does
         ImGui::Render();
     }
 
@@ -187,6 +189,33 @@ struct Scene {
         return std::nullopt;
     }
 
+    // The keyboard's way through the buttons: Tab then Space, `count` times.
+    // Returns what each press asked the daemon for, in order. Disabled
+    // buttons are skipped by Tab, so they never show up here.
+    [[nodiscard]] std::vector<Command> tab_through(int count) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+        std::vector<Command> asked;
+        RequestId seen = mark();
+        for (int i = 0; i < count; ++i) {
+            press(ImGuiKey_Tab);
+            press(ImGuiKey_Space);
+            screen = Screen::NowPlaying; // the Library chip is on the way
+            // Up to half a second: the link answers at once with no daemon,
+            // but a slow (sanitizer) run shouldn't lose an answer to the
+            // next press's.
+            for (int tries = 0; tries < 100; ++tries) {
+                if (const auto r = link->state().last_result; r && r->id > seen) {
+                    asked.push_back(r->command);
+                    seen = r->id;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
+        return asked;
+    }
+
     ImVec2 size;
     am::client::Fonts fonts; // all null: the built-in font at each size
     am::client::DaemonState state;
@@ -194,6 +223,7 @@ struct Scene {
     std::unique_ptr<am::client::DaemonLink> link;
     am::client::NowPlayingView view{"test"};
     Screen screen = Screen::NowPlaying;
+    am::client::PlayerKeys keys; // the player's keys for the next frame
 };
 
 } // namespace
@@ -217,6 +247,72 @@ TEST_CASE("the now-playing view draws every Apple ID state cleanly", "[now_playi
         scene.state.has_auth = false;
         scene.frame();
         CHECK(scene.screen == Screen::NowPlaying);
+    }
+}
+
+// Previous and Next sit either side of play/pause (#290). Tab reaches the
+// Library chip first (no Apple ID chip here), then the buttons in the order
+// they're drawn.
+TEST_CASE("the Previous and Next buttons ask the daemon to skip", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    scene.state.has_auth = false;
+    const std::vector<Command> asked = scene.tab_through(6);
+    CHECK(asked ==
+          std::vector<Command>{Command::Previous, Command::Pause, Command::Next, Command::Stop});
+}
+
+TEST_CASE("left and right ask for Previous and Next, one request a press", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    RequestId before = scene.mark();
+    scene.keys.previous_presses = 1;
+    scene.frame();
+    auto answer = scene.answer_to(before + 1);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::Previous);
+    }
+
+    before = scene.mark();
+    scene.keys.next_presses = 1;
+    scene.frame();
+    answer = scene.answer_to(before + 1);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::Next);
+    }
+
+    // Left twice before the next frame: two requests, so the daemon starts
+    // the song over and then goes back one.
+    before = scene.mark();
+    scene.keys.previous_presses = 2;
+    scene.frame();
+    CHECK(scene.link->stop() == before + 3);
+}
+
+// Like play/pause: with nothing loaded there's nothing to skip from.
+TEST_CASE("with nothing loaded Previous and Next are off", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    scene.state.has_auth = false;
+    scene.state.playback = am::common::PlaybackState::Stopped;
+    scene.state.track_source = am::common::TrackSource::None;
+    const RequestId before = scene.mark();
+    scene.keys.previous_presses = 1;
+    scene.keys.next_presses = 1;
+    scene.frame();
+    CHECK(scene.link->stop() == before + 1); // nothing asked since the mark
+
+    // Tab passes over every button that's off. What's left are the source
+    // chips, which ask to load.
+    const std::vector<Command> asked = scene.tab_through(12);
+    CHECK_FALSE(asked.empty());
+    for (const Command command : asked) {
+        CHECK(command == Command::LoadTrack);
     }
 }
 

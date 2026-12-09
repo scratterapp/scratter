@@ -559,6 +559,54 @@ TEST_CASE("the player bar draws cleanly when nothing is loaded (#181)", "[librar
     CHECK(scene.screen == Screen::Library);
 }
 
+// Left and right work here too (#290): Previous and Next while something is
+// loaded, nothing while nothing is.
+TEST_CASE("left and right skip from the library view", "[library][view]") {
+    const Headless imgui({960.0f, 640.0f});
+    auto draw_with = [](Scene& scene, am::client::PlayerKeys keys) {
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        scene.view.draw(scene.fonts, scene.state, scene.telemetry, *scene.link, keys, scene.screen);
+        ImGui::Render();
+    };
+    // The newest answer once it's for `id` or later, waiting up to 2.5 s.
+    auto answer_to = [](const Scene& scene, am::client::RequestId id) {
+        for (int i = 0; i < 500; ++i) {
+            if (const auto r = scene.link->state().last_result; r && r->id >= id) {
+                return r;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        }
+        return std::optional<am::client::CommandResult>{};
+    };
+
+    SECTION("something loaded") {
+        Scene scene;
+        const am::client::RequestId before = scene.link->stop();
+        draw_with(scene, {.previous_presses = 1});
+        auto answer = answer_to(scene, before + 1);
+        CHECK(answer.has_value());
+        if (answer) {
+            CHECK(answer->id == before + 1);
+            CHECK(answer->command == am::client::Command::Previous);
+        }
+        draw_with(scene, {.next_presses = 1});
+        answer = answer_to(scene, before + 2);
+        CHECK(answer.has_value());
+        if (answer) {
+            CHECK(answer->id == before + 2);
+            CHECK(answer->command == am::client::Command::Next);
+        }
+    }
+    SECTION("nothing loaded") {
+        Scene scene;
+        scene.state.track_source = am::common::TrackSource::None;
+        const am::client::RequestId before = scene.link->stop();
+        draw_with(scene, {.next_presses = 1, .previous_presses = 1});
+        CHECK(scene.link->stop() == before + 1); // nothing asked in between
+    }
+}
+
 TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (#258)",
           "[library][view]") {
     using am::client::Command;

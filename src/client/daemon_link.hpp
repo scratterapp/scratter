@@ -88,6 +88,13 @@ class DaemonLink {
     RequestId pause();
     RequestId stop();
     RequestId toggle();
+    // The next item in the play queue, and the item before (or this one from
+    // the start, once it's more than 3 s in or when it's the first). The
+    // daemon answers Failed when there's nothing to go to (Next on the last
+    // item, or either one on an empty queue), and like load_song when the item it
+    // goes to needs CEF: NotSupported without it, Failed if it won't start.
+    RequestId next();
+    RequestId previous();
     RequestId set_volume(std::uint8_t percent); // 0 to 100; more gets BadRequest
     // Switches to the tone or a test film. Ok once the switch has started;
     // DaemonState's track_* fields change when it's done. A daemon built

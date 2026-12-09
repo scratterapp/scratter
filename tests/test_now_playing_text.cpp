@@ -132,6 +132,27 @@ TEST_CASE("the position bar turns a mouse position into a point in the track", "
     CHECK(bar_position(150.0f, 100.0f, 0.0f, kLength) == 0); // no bar at all
 }
 
+// Next and Previous (#290): Failed when CEF won't start for the item they go
+// to, or for Next on the last item; NotSupported without CEF.
+TEST_CASE("a refused Next or Previous says why", "[now_playing]") {
+    CHECK(command_failure_text(
+              {.id = 1, .command = Command::Next, .outcome = CommandOutcome::Failed}) ==
+          "Couldn't skip ahead: there's nothing after this in the queue, or the daemon couldn't "
+          "start its browser (CEF).");
+    CHECK(command_failure_text(
+              {.id = 2, .command = Command::Previous, .outcome = CommandOutcome::Failed}) ==
+          "Couldn't go back: the daemon couldn't start its browser (CEF).");
+    CHECK(command_failure_text(
+              {.id = 3, .command = Command::Next, .outcome = CommandOutcome::NotSupported}) ==
+          "Couldn't skip ahead: this daemon was built without CEF, so it can't play Apple Music "
+          "songs.");
+    CHECK(command_failure_text(
+              {.id = 4, .command = Command::Previous, .outcome = CommandOutcome::NotConnected}) ==
+          "Couldn't go back: the daemon isn't running.");
+    CHECK(command_failure_text({.id = 5, .command = Command::Next, .outcome = CommandOutcome::Ok})
+              .empty());
+}
+
 TEST_CASE("a refused seek says the tone has no length", "[now_playing]") {
     CHECK(command_failure_text(
               {.id = 3, .command = Command::Seek, .outcome = CommandOutcome::NotSupported}) ==

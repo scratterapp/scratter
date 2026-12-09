@@ -119,6 +119,12 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     if (keys.toggle && loaded) {
         link.toggle();
     }
+    for (int i = 0; loaded && i < keys.previous_presses; ++i) {
+        link.previous();
+    }
+    for (int i = 0; loaded && i < keys.next_presses; ++i) {
+        link.next();
+    }
     if (keys.volume_steps != 0) {
         ask_volume(step_volume(volume, keys.volume_steps));
     }
@@ -270,12 +276,20 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         seek_held_ = false;
     }
 
-    // The controls: play/pause, stop, then the volume.
+    // The controls: previous, play/pause, next, stop, then the volume.
+    // Previous and Next work through the daemon's play queue (#290), and like
+    // play/pause they need something loaded.
     ImGui::Dummy({0.0f, em * 0.6f});
     ImGui::SetCursorPosX(margin);
     const float big = em * 1.7f;
     const float small = em * 1.2f;
     const float row_top = ImGui::GetCursorPosY();
+    ImGui::SetCursorPosY(row_top + big - small);
+    if (round_button("##previous", "Previous (Left)", Icon::Previous, small, false, loaded)) {
+        link.previous();
+    }
+    ImGui::SameLine(0.0f, em * 0.6f);
+    ImGui::SetCursorPosY(row_top);
     if (round_button("##playpause", playing ? "Pause (Space)" : "Play (Space)",
                      playing ? Icon::Pause : Icon::Play, big, true, loaded)) {
         if (playing) {
@@ -283,6 +297,11 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         } else {
             link.play();
         }
+    }
+    ImGui::SameLine(0.0f, em * 0.6f);
+    ImGui::SetCursorPosY(row_top + big - small);
+    if (round_button("##next", "Next (Right)", Icon::Next, small, false, loaded)) {
+        link.next();
     }
     ImGui::SameLine(0.0f, em * 0.9f);
     ImGui::SetCursorPosY(row_top + big - small);

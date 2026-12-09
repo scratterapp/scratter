@@ -53,10 +53,16 @@ bool side_bar_item(std::string_view label, bool open) {
 void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
                        const TelemetryReader& telemetry, DaemonLink& link, PlayerKeys keys,
                        Screen& screen) {
-    // The player's keys work here too: space plays or pauses, up and down
-    // change the volume.
+    // The player's keys work here too: space plays or pauses, left and right
+    // go back and skip ahead, up and down change the volume.
     if (keys.toggle && has_loaded_track(state)) {
         link.toggle();
+    }
+    for (int i = 0; has_loaded_track(state) && i < keys.previous_presses; ++i) {
+        link.previous();
+    }
+    for (int i = 0; has_loaded_track(state) && i < keys.next_presses; ++i) {
+        link.next();
     }
     if (keys.volume_steps != 0) {
         link.set_volume(step_volume(state.volume_percent, keys.volume_steps));
