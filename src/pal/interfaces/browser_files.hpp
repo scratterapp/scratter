@@ -5,16 +5,18 @@
 // CEF itself is cross-platform, but where things live isn't:
 //
 //   executable_dir()       Linux: from /proc/self/exe
-//                          Windows: GetModuleFileNameW (not written yet)
+//                          Windows: GetModuleFileNameW
 //   browser_profile_dir()  Linux: $XDG_RUNTIME_DIR/<app>/browser when that's
 //                          a tmpfs only we can open, so nothing the browser
 //                          keeps reaches the disk (#266); otherwise, with a
 //                          warning, $XDG_CACHE_HOME/<app>/browser or
 //                          ~/.cache/<app>/browser
-//                          Windows: under %LOCALAPPDATA% (not written yet)
+//                          Windows: %LOCALAPPDATA%\<app>\browser, on disk;
+//                          CEF only, WebView2 has its own (#293)
 //   find_widevine_cdm()    Linux: the WidevineCdm folder Chromium or Google
 //                          Chrome installed (see browser_files.cpp for the list)
-//                          Windows: not written yet
+//                          Windows: the same, from the Chrome, Chromium and
+//                          Edge folders (browser_files.cpp)
 //   check_browser_sandbox() Linux: user namespaces, or else a root-owned
 //                          setuid chrome-sandbox (browser_sandbox.cpp)
 //                          Windows: nothing to check, always fine
@@ -35,8 +37,9 @@ namespace am::pal {
 std::expected<std::filesystem::path, std::error_code> executable_dir();
 
 // Where the browser keeps its profile: cookies, local storage, its cache, and
-// the file that tells Chromium where the Widevine CDM is. Created if missing,
-// only its owner may open it. On Linux it also deletes what older builds left
+// the file that tells Chromium where the Widevine CDM is. Created if missing.
+// On Linux only its owner may open it (0700); on Windows it inherits
+// %LOCALAPPDATA%'s ACL. On Linux it also deletes what older builds left
 // on disk (#266): the whole old profile under the cache folder when the new
 // one is in memory, or the old profile's cookies and storage (Default/) when
 // it still has to be on disk; never while a browser still has it open.
