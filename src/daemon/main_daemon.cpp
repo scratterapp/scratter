@@ -136,6 +136,7 @@ using am::common::PlaybackState;
 using am::common::TelemetryPage;
 using am::common::TelemetrySnapshot;
 using am::common::TrackSource;
+using am::daemon::is_film;
 using am::daemon::uses_page;
 using std::chrono::microseconds;
 
@@ -282,6 +283,15 @@ int run_daemon(int argc, char** argv) {
         return kExitBadArguments;
     }
     const char* name = options->name.c_str();
+    // The WebView2 host (Windows, #200) doesn't play the test films: they're
+    // tools for debugging CEF's audio path. A daemon with no browser at all
+    // says so when it tries to start one, as before.
+    if (is_film(options->source) && am::daemon::BrowserHost::built_in() &&
+        !am::daemon::BrowserHost::plays_films()) {
+        std::fprintf(stderr, "this daemon plays through WebView2, and the test films need CEF. "
+                             "Build it with -DAM_WITH_CEF=ON for them (docs/CEF.md)\n");
+        return kExitBadArguments;
+    }
 
     // 1. The reactor.
     auto reactor = am::pal::Reactor::create();
@@ -589,6 +599,13 @@ int run_daemon(int argc, char** argv) {
             .prepare_page =
                 [&](TrackSource to) {
                     if (!am::daemon::BrowserHost::built_in()) {
+                        return CommandStatus::NotSupported;
+                    }
+                    if (is_film(to) && !am::daemon::BrowserHost::plays_films()) {
+                        std::fprintf(stderr,
+                                     "can't play the %s: it needs CEF, and this daemon plays "
+                                     "through WebView2\n",
+                                     title_of(to));
                         return CommandStatus::NotSupported;
                     }
                     if (!cef) {

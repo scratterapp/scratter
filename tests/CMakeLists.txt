@@ -60,6 +60,8 @@ set(AM_TESTS
     test_page_scripts
     test_page_log
     test_sign_in_server
+    test_page_session
+    test_web_view_page
     test_token_reader
     test_play_queue
     test_tick_deadline
@@ -97,10 +99,11 @@ endif()
 # test_quiet_crashes checks that a crashing test exits instead of waiting on a
 # dialog (see the end of this file). test_webview2_view drives the real
 # WebView2; Linux's web view stub defines only create(), so these cases can't
-# link there.
+# link there. test_web_view_host drives the daemon's WebView2 host (#200) on it,
+# offline.
 if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
-         test_quiet_crashes test_webview2_view)
+         test_quiet_crashes test_webview2_view test_web_view_host)
 endif()
 
 
@@ -184,6 +187,16 @@ endif()
 # browser may load (a header).
 target_link_libraries(test_page_events PRIVATE am_page_events)
 target_link_libraries(test_page_log PRIVATE am_page_events)
+# What the hidden browser's page is doing (page_session.hpp), and the
+# WebView2 host's part of it on a fake view (web_view_page.hpp).
+target_link_libraries(test_page_session PRIVATE am_page_events)
+target_link_libraries(test_web_view_page PRIVATE am_page_events)
+if(WIN32)
+    # The WebView2 host itself, built the way the daemon builds it.
+    target_sources(test_web_view_host PRIVATE
+                   "${PROJECT_SOURCE_DIR}/src/daemon/browser_host/web_view_host.cpp")
+    target_link_libraries(test_web_view_host PRIVATE am_page_events am_net)
+endif()
 
 # Zero allocations on the hot paths: allocation_counter.cpp replaces operator
 # new and delete for this one program, and counts.

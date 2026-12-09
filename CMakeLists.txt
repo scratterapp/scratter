@@ -111,8 +111,8 @@ if(AM_WITH_CEF)
     set_target_properties(${AM_CEF_HELPER_TARGET} PROPERTIES BUILD_RPATH "$ORIGIN")
 elseif(WIN32)
     # Windows without CEF: the WebView2 host (#200), on the PAL web view.
-    # Until the Windows PR for #200 fills it in, it stands in like
-    # cef_host_off.cpp.
+    # It plays the player page, without audio (step 4) or sign-in (#289) yet;
+    # the test films need CEF.
     target_sources(${AM_DAEMON_TARGET} PRIVATE src/daemon/browser_host/web_view_host.cpp)
 else()
     # Stands in for the CEF host and says how to turn CEF on.
