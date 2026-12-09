@@ -1275,6 +1275,20 @@ void Browser::on_popup_controller(HRESULT result, ICoreWebView2Controller* contr
         close_popup(true);
         return;
     }
+    // The controller was made while its window was hidden, so it thinks it's
+    // hidden too and draws nothing (the page says visibilityState "hidden").
+    // Telling it now, after the window shows, is what makes it paint. It
+    // already reads TRUE, so TRUE alone would change nothing: FALSE first
+    // makes it hear the change. (A held reference: a close during the first
+    // call mustn't leave a null one.)
+    if (const ComPtr<ICoreWebView2Controller> shown = popup_controller_) {
+        shown->put_IsVisible(FALSE);
+        shown->put_IsVisible(TRUE);
+    }
+    if (!popup_can_open()) {
+        close_popup(true);
+        return;
+    }
     ::SetForegroundWindow(popup_window_);
     if (!popup_can_open()) {
         close_popup(true);
@@ -1320,6 +1334,11 @@ LRESULT Browser::on_popup_message(UINT message, WPARAM wparam, LPARAM lparam) {
             RECT bounds{};
             ::GetClientRect(popup_window_, &bounds);
             popup_controller_->put_Bounds(bounds);
+            // Hidden while minimized, shown again when restored. Only once
+            // it's open: on_popup_controller() shows it the first time.
+            if (popup_opened_) {
+                popup_controller_->put_IsVisible(wparam == SIZE_MINIMIZED ? FALSE : TRUE);
+            }
         }
         return 0;
     case WM_CLOSE:

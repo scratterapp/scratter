@@ -197,6 +197,12 @@ Pages test_pages() {
         "if (can) { window.chrome.webview.postMessage('am:popup'); }"
         "window.opener.postMessage(can ? 'popup posted' : 'popup could-not-post', '*');"
         "</script>";
+    // A popup that tells its opener whether it is shown, now and on each change.
+    pages[origin + "visibility.html"] =
+        "<!doctype html><title>t</title><script>"
+        "const tell = () => window.opener.postMessage('shown ' + document.visibilityState, '*');"
+        "tell(); document.addEventListener('visibilitychange', tell);"
+        "</script>";
     // A popup that closes itself as soon as it has loaded.
     pages[origin + "closing.html"] = "<!doctype html><title>t</title><script>"
                                      "window.opener.postMessage('closing', '*');"
@@ -1005,4 +1011,35 @@ TEST_CASE("WebView says Opened then Closed, once each, for a popup that closes i
     REQUIRE(seen.popups.size() == 4);
     CHECK(seen.popups[2] == PopupState::Opened);
     CHECK(seen.popups[3] == PopupState::Closed);
+}
+
+// MusicKit opens its sign-in window blank and then posts a form into it. The
+// popup's controller is made while its window is still hidden, and on a real
+// desktop it stayed hidden (visibilityState "hidden", an empty window) until
+// on_popup_controller() told it the window shows (#285). Here the browser
+// sometimes gets there by itself, so this guards the flow, not that bug alone.
+TEST_CASE("WebView shows a popup opened blank and then posted into, as MusicKit's sign-in is") {
+    Seen seen;
+    const Pages pages = test_pages();
+    const TempProfile profile;
+    WebView::Options options = options_for(seen, pages, profile.path());
+    options.allow_popup = [](std::string_view) { return true; };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    auto page = load_page(*view, seen, "opener.html");
+    REQUIRE(page);
+    view->run_script(page->load,
+                     "window.open('', 'amsignin', 'width=500,height=600');"
+                     "const f = document.createElement('form');"
+                     "f.method = 'POST'; f.action = 'visibility.html'; f.target = 'amsignin';"
+                     "document.body.appendChild(f); f.submit();");
+    CHECK(seen.wait([&] { return seen.has_line("am:opener shown visible"); }));
+    view->close_popup();
+    CHECK(seen.wait([&] { return seen.popups.size() >= 2; }));
+    std::lock_guard guard(seen.lock);
+    REQUIRE(seen.popups.size() == 2);
+    CHECK(seen.popups[0] == PopupState::Opened);
+    CHECK(seen.popups[1] == PopupState::Closed);
 }

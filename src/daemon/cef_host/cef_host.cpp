@@ -32,6 +32,7 @@
 #include "browser_files.hpp"
 #include "cef_main_args.hpp"
 #include "common/app_name.hpp"
+#include "daemon/cef_host/cef_logs.hpp"
 #include "daemon/cef_host/page_log.hpp"
 #include "daemon/cef_host/page_policy.hpp"
 #include "daemon/cef_host/page_scripts.hpp"
@@ -293,8 +294,10 @@ class SignInHost final : public CefServerHandler {
         {
             const std::lock_guard lock(mutex_);
             const bool ours = is_ours(client_address.ToString());
-            if (ended_ || !page_) {
-                answer.status = 404; // ended a moment ago
+            // Once the sign-in has ended, page_ answers only its done page
+            // (SignInServer::end()), until it's gone.
+            if (!page_) {
+                answer.status = 404; // stopped a moment ago
             } else {
                 SignInServer::Result result = page_->answer({.method = method,
                                                              .path = path,
@@ -341,7 +344,8 @@ class SignInHost final : public CefServerHandler {
     // A few tabs at most: the page, the browser's favicon request.
     static constexpr int kBacklog = 8;
     // How long the server stays up after the sign-in ends, so the answer
-    // that ended it reaches the page first.
+    // that ended it reaches the page first, and the page can load the done
+    // page it leaves for (sign_in_server.hpp).
     static constexpr std::chrono::seconds kLinger{2};
 
     // UI thread, kBrowserSignInTimeout after start().
@@ -434,7 +438,9 @@ class SignInHost final : public CefServerHandler {
 
     [[nodiscard]] PageEvent end(PageEvent event) {
         ended_ = true;
-        page_.reset(); // wipes the secrets
+        if (page_) {
+            page_->end(); // wipes the secrets; the done page is still served
+        }
         net::wipe_secret(developer_token_);
         CefPostDelayedTask(TID_UI,
                            base::BindOnce(&SignInHost::linger_over, CefRefPtr<SignInHost>(this)),
@@ -975,6 +981,12 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
         command_line->AppendSwitchWithValue("widevine-cdm-dir", CefString(cdm_.native()));
         // Don't ask the desktop keyring for a password to encrypt cookies.
         command_line->AppendSwitchWithValue("password-store", "basic");
+        // At most 32 MB of HTTP cache. The profile is in memory when it can
+        // be (browser_profile_dir(), #266), and Chromium's default would let
+        // the cache grow to hundreds of MB of RAM there. Chromium reads the
+        // switch into the disk-cache-size pref and from that sets the
+        // profile's http_cache_max_size.
+        command_line->AppendSwitchWithValue("disk-cache-size", "33554432");
     }
 
     // UI thread, once CEF is up: serve the built-in page and open it.
@@ -1097,6 +1109,14 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
         return std::unexpected(pointed.error());
     }
     std::fprintf(stderr, "using the Widevine CDM in %s\n", cdm.string().c_str());
+    // Chromium creates its logs readable by everyone, so they're made
+    // owner-only first (cef_logs.hpp, #294).
+    for (const auto name : kCefLogNames) {
+        if (auto owned = make_owner_only(*profile / name); !owned) {
+            return std::unexpected("couldn't make " + (*profile / name).string() +
+                                   " owner-only: " + owned.error().message());
+        }
+    }
 
     CefSettings settings;
     // CEF runs its UI thread itself, so the daemon's reactor keeps the main
@@ -1113,7 +1133,7 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
     CefString(&settings.root_cache_path) = profile->string();
     CefString(&settings.cache_path) = profile->string();
     // CEF's own log, for when something goes wrong inside Chromium.
-    CefString(&settings.log_file) = (*profile / "cef.log").string();
+    CefString(&settings.log_file) = (*profile / kCefLogName).string();
     settings.log_severity = LOGSEVERITY_WARNING;
 
     auto impl = std::make_unique<Impl>();
@@ -1127,10 +1147,18 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
     const CefMainArgs main_args = pal::cef_main_args(1, argv);
 
     cef_initialize_called = true;
-    if (!CefInitialize(main_args, settings, new HostApp(impl->client, url_of(options.page), cdm),
-                       nullptr)) {
+    const bool started = CefInitialize(
+        main_args, settings, new HostApp(impl->client, url_of(options.page), cdm), nullptr);
+    // CefInitialize() deletes cef.log and opens a new one, readable by
+    // everyone again. CEF is up (or failed) by now, so this only warns.
+    const auto log = *profile / kCefLogName;
+    if (auto owned = make_owner_only(log); !owned) {
+        std::fprintf(stderr, "couldn't make %s owner-only: %s\n", log.string().c_str(),
+                     owned.error().message().c_str());
+    }
+    if (!started) {
         return std::unexpected("CEF didn't start (exit code " + std::to_string(CefGetExitCode()) +
-                               "). Its log is " + (*profile / "cef.log").string());
+                               "). Its log is " + log.string());
     }
     std::fprintf(stderr, "CEF %s started (sandbox %s)\n", CEF_VERSION,
                  options.sandbox ? "on" : "off");

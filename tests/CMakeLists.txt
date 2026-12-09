@@ -85,10 +85,12 @@ set(AM_TESTS
 # MPRIS Raise doesn't reach in launch_ui(). test_flag_bits checks how the
 # Linux code tests and joins POSIX and PipeWire flags. test_loopback_peer_linux
 # reads /proc/net/tcp's lines and makes real loopback connections.
+# test_cef_logs checks the file modes CEF's logs get.
 if(LINUX)
     list(APPEND AM_TESTS test_epoll_reactor test_pipewire_sink test_alsa_sink test_device_reservation
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
-         test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux)
+         test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
+         test_cef_logs)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -499,21 +501,21 @@ if(Python3_FOUND)
 endif()
 
 # Runs the player page's script under Node with a fake MusicKit and checks the
-# am: lines it prints (player_page.test.js). dump_player_page prints the page
-# as the daemon serves it. Without Node 18 or newer (node:test) the test isn't
-# added; CI's runners have it. The path is resolved through symlinks so a
-# version manager's per-shell link (fnm) doesn't go stale in the cache, and a
-# cached path that no longer exists is looked up again.
-add_executable(dump_player_page dump_player_page.cpp)
-target_link_libraries(dump_player_page PRIVATE am_common)
-am_enable_warnings(dump_player_page)
-# The same for the Windows web view's audio bridge script
-# (src/pal/win32/web_audio_bridge.hpp, #200): web_audio_bridge.test.js runs it
-# with a fake WebView2 and Web Audio. Both headers are free of Windows types,
-# so it builds and runs everywhere.
-add_executable(dump_web_audio_bridge dump_web_audio_bridge.cpp)
-target_link_libraries(dump_web_audio_bridge PRIVATE am_common)
-am_enable_warnings(dump_web_audio_bridge)
+# am: lines it prints (player_page.test.js), and the browser sign-in page's
+# scripts the same way (sign_in_page.test.js). dump_player_page and
+# dump_sign_in_page print the pages as the daemon serves them. Without Node 18
+# or newer (node:test) the tests aren't added; CI's runners have it. The path
+# is resolved through symlinks so a version manager's per-shell link (fnm)
+# doesn't go stale in the cache, and a cached path that no longer exists is
+# looked up again. dump_web_audio_bridge does the same for the Windows web
+# view's audio bridge script (src/pal/win32/web_audio_bridge.hpp, #200):
+# web_audio_bridge.test.js runs it with a fake WebView2 and Web Audio. Both
+# headers are free of Windows types, so it builds and runs everywhere.
+foreach(dump dump_player_page dump_sign_in_page dump_web_audio_bridge)
+    add_executable(${dump} ${dump}.cpp)
+    target_link_libraries(${dump} PRIVATE am_common)
+    am_enable_warnings(${dump})
+endforeach()
 if(AM_NODE_EXECUTABLE AND NOT EXISTS "${AM_NODE_EXECUTABLE}")
     unset(AM_NODE_EXECUTABLE CACHE)
 endif()
@@ -531,10 +533,12 @@ if(AM_NODE_EXECUTABLE)
     string(REGEX REPLACE "^v" "" am_node_version "${am_node_version}")
 endif()
 if(NOT AM_NODE_EXECUTABLE)
-    message(STATUS "Node.js not found: the player page script test (player_page_js) is left out")
+    message(STATUS "Node.js not found: the page script tests (player_page_js, sign_in_page_js, web_audio_bridge_js) "
+                   "are left out")
 elseif(NOT am_node_version MATCHES "^[0-9]+\\." OR am_node_version VERSION_LESS 18)
     message(STATUS "Node.js at ${am_node_path} is version '${am_node_version}', older than 18 "
-                   "or unreadable: the player page script test (player_page_js) is left out")
+                   "or unreadable: the page script tests (player_page_js, sign_in_page_js, web_audio_bridge_js) are "
+                   "left out")
 else()
     add_test(NAME player_page_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/player_page.test.js"
@@ -542,6 +546,9 @@ else()
     add_test(NAME web_audio_bridge_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/web_audio_bridge.test.js"
                      "$<TARGET_FILE:dump_web_audio_bridge>")
+    add_test(NAME sign_in_page_js
+             COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/sign_in_page.test.js"
+                     "$<TARGET_FILE:dump_sign_in_page>")
 endif()
 
 # On Windows a debug build's failed REQUIRE (Catch2 runs without exceptions, so
