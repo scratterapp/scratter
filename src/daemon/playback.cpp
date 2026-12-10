@@ -183,6 +183,15 @@ CommandStatus Playback::next() {
     return play_item(queue_.index() + 1);
 }
 
+Playback::NextPress Playback::press_next() {
+    if (!queue_.empty() && !queue_.has_next()) {
+        return {.status = CommandStatus::Ok,
+                .at_end = true,
+                .stopped = set_state(PlaybackState::Stopped)};
+    }
+    return {.status = next(), .at_end = false, .stopped = false}; // Failed with nothing loaded
+}
+
 // The item before, or this one again from the start
 // (PlayQueue::previous_index()). A restart is a seek to 0 where what plays
 // has a length, and loading it again where it hasn't (the tone, or a song
