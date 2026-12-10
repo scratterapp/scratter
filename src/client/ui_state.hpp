@@ -44,7 +44,8 @@ enum class LinkStatus : std::uint8_t {
 // song), ReplaceQueue loads a playlist or album into the play queue (#258),
 // and Seek jumps to a point in it. SignIn, SignOut and CheckSignIn are about
 // the Apple ID (#127); CheckSignIn is the Query that reads a keyring that
-// wouldn't open again.
+// wouldn't open again. Next and Previous move through the play queue (#290);
+// the daemon's Previous starts the item over instead once it's past 3 s.
 enum class Command : std::uint8_t {
     Play,
     Pause,
@@ -57,6 +58,8 @@ enum class Command : std::uint8_t {
     SignIn,
     SignOut,
     CheckSignIn,
+    Next,
+    Previous,
 };
 
 // How a command ended. The first four are the daemon's own answer

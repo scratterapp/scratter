@@ -4,8 +4,8 @@
 // Windows lists every program's media controls through
 // GlobalSystemMediaTransportControlsSessionManager, the API behind the media
 // flyout. The test finds its own session there by the title it set, checks
-// what the flyout would show, and then asks that one session to play, pause
-// and seek, which is what clicking the flyout's buttons does. It never touches
+// what the flyout would show, and then asks that one session to play, pause,
+// seek and skip, which is what clicking the flyout's buttons does. It never touches
 // another program's session, so a music player running on the same machine is
 // left alone.
 //
@@ -274,6 +274,31 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
     REQUIRE(request.has_value());
     CHECK(request->kind == MediaRequest::Kind::Seek);
     CHECK(request->position == 90s);
+
+    // Next and Previous are switched on (#290), so the flyout shows them and
+    // the keyboard's keys reach the daemon.
+    {
+        ComPtr<control::IGlobalSystemMediaTransportControlsSessionPlaybackInfo> info;
+        ComPtr<control::IGlobalSystemMediaTransportControlsSessionPlaybackControls> buttons;
+        boolean next_enabled = false;
+        boolean previous_enabled = false;
+        REQUIRE(SUCCEEDED(session->GetPlaybackInfo(&info)));
+        REQUIRE(SUCCEEDED(info->get_Controls(&buttons)));
+        REQUIRE(SUCCEEDED(buttons->get_IsNextEnabled(&next_enabled)));
+        REQUIRE(SUCCEEDED(buttons->get_IsPreviousEnabled(&previous_enabled)));
+        CHECK(next_enabled);
+        CHECK(previous_enabled);
+    }
+    REQUIRE(SUCCEEDED(session->TrySkipNextAsync(&asking)));
+    CHECK(wait_for(asking.Get(), &accepted));
+    request = next_request(*reactor, requests);
+    REQUIRE(request.has_value());
+    CHECK(request->kind == MediaRequest::Kind::Next);
+    REQUIRE(SUCCEEDED(session->TrySkipPreviousAsync(&asking)));
+    CHECK(wait_for(asking.Get(), &accepted));
+    request = next_request(*reactor, requests);
+    REQUIRE(request.has_value());
+    CHECK(request->kind == MediaRequest::Kind::Previous);
 
     CHECK(on_reactor_thread);
     CHECK(requests.empty());

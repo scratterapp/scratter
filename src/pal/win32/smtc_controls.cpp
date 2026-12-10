@@ -474,13 +474,15 @@ HRESULT MediaControls::Impl::set_up_smtc() {
         return hr;
     }
 
-    // Next and previous stay off until there's a queue to move through, as on
-    // Linux. Seeking is allowed whenever the track has a length (show_timeline).
+    // Next and previous are always on (#290): the daemon moves through its
+    // play queue, and decides what a press does when there's nothing to move
+    // to (Next on the last item stops, Previous starts the item over).
+    // Seeking is allowed whenever the track has a length (show_timeline).
     smtc->put_IsPlayEnabled(true);
     smtc->put_IsPauseEnabled(true);
     smtc->put_IsStopEnabled(true);
-    smtc->put_IsNextEnabled(false);
-    smtc->put_IsPreviousEnabled(false);
+    smtc->put_IsNextEnabled(true);
+    smtc->put_IsPreviousEnabled(true);
     smtc->put_PlaybackStatus(media::MediaPlaybackStatus_Stopped);
     display->put_Type(media::MediaPlaybackType_Music);
     display->Update();

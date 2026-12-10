@@ -103,6 +103,12 @@ inline std::string command_failure_text(const CommandResult& result) {
     case Command::CheckSignIn:
         verb = "check the sign-in";
         break;
+    case Command::Next:
+        verb = "skip ahead";
+        break;
+    case Command::Previous:
+        verb = "go back";
+        break;
     }
     const char* why = nullptr;
     switch (result.outcome) {
@@ -116,7 +122,8 @@ inline std::string command_failure_text(const CommandResult& result) {
         // alike, and the one seek it refuses is in something with no length.
         why = result.command == Command::LoadTrack
                   ? "this daemon was built without CEF, so it can only play the tone"
-              : result.command == Command::ReplaceQueue
+              : result.command == Command::ReplaceQueue || result.command == Command::Next ||
+                      result.command == Command::Previous
                   ? "this daemon was built without CEF, so it can't play Apple Music songs"
               : result.command == Command::Seek ? "the tone has no length to seek in"
               : result.command == Command::SignIn
@@ -127,13 +134,19 @@ inline std::string command_failure_text(const CommandResult& result) {
         // A sign-out (or sign-in) is refused while the daemon is still
         // reading the keyring, and when there's no keyring at all. A sign-in
         // also when CEF won't start, and a switch to a film or a song fails
-        // only when the daemon can't start CEF.
-        why = result.command == Command::SignIn
+        // only when the daemon can't start CEF. Next fails on the last item
+        // too; Previous only on an empty queue, which the window, asking only
+        // while something is loaded, doesn't meet.
+        why = result.command == Command::Next
+                  ? "there's nothing after this in the queue, or the daemon couldn't start its "
+                    "browser (CEF)"
+              : result.command == Command::SignIn
                   ? "the daemon is still reading the keyring, there's no keyring, or CEF "
                     "didn't start"
               : result.command == Command::SignOut || result.command == Command::CheckSignIn
                   ? "the daemon is still reading the keyring, or there's no keyring"
-              : result.command == Command::LoadTrack || result.command == Command::ReplaceQueue
+              : result.command == Command::LoadTrack || result.command == Command::ReplaceQueue ||
+                      result.command == Command::Previous
                   ? "the daemon couldn't start its browser (CEF)"
                   : "the daemon tried and it went wrong";
         break;

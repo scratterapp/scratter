@@ -98,6 +98,20 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
         draw.AddRectFilled({c.x - r * 0.30f, c.y - r * 0.30f}, {c.x + r * 0.30f, c.y + r * 0.30f},
                            ink, r * 0.06f);
         break;
+    case Icon::Previous:
+    case Icon::Next: {
+        // A bar and a triangle pointing at it: |< for Previous, >| for Next.
+        // The points go round the same way as Play's either way, which
+        // ImGui's anti-aliased edges expect, so Previous swaps top and bottom.
+        const float dir = icon == Icon::Next ? 1.0f : -1.0f;
+        const float back = c.x - dir * r * 0.30f;
+        draw.AddTriangleFilled({back, c.y - dir * r * 0.32f}, {back, c.y + dir * r * 0.32f},
+                               {c.x + dir * r * 0.18f, c.y}, ink);
+        const float bar = c.x + dir * r * 0.24f;
+        draw.AddRectFilled({bar - r * 0.06f, c.y - r * 0.32f}, {bar + r * 0.06f, c.y + r * 0.32f},
+                           ink, r * 0.03f);
+        break;
+    }
     }
     return pressed && enabled;
 }

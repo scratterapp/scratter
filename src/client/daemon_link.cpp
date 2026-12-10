@@ -475,6 +475,10 @@ struct DaemonLink::Impl {
         case Command::Toggle:
             // The play/pause media key's rule: pause if playing, else play.
             return transmit(encode_header(playback == PlaybackState::Playing ? pause : play));
+        case Command::Next:
+            return transmit(encode_header(make_header(Opcode::NextTrackReq, r.id)));
+        case Command::Previous:
+            return transmit(encode_header(make_header(Opcode::PreviousTrackReq, r.id)));
         case Command::SetVolume:
             return transmit(encode_message(make_header(Opcode::SetVolumeReq, r.id),
                                            SetVolumeBody{.volume_percent = r.volume_percent}));
@@ -563,6 +567,8 @@ RequestId DaemonLink::play() { return ask(Command::Play, 0); }
 RequestId DaemonLink::pause() { return ask(Command::Pause, 0); }
 RequestId DaemonLink::stop() { return ask(Command::Stop, 0); }
 RequestId DaemonLink::toggle() { return ask(Command::Toggle, 0); }
+RequestId DaemonLink::next() { return ask(Command::Next, 0); }
+RequestId DaemonLink::previous() { return ask(Command::Previous, 0); }
 RequestId DaemonLink::set_volume(std::uint8_t percent) { return ask(Command::SetVolume, percent); }
 RequestId DaemonLink::load_track(TrackSource source) { return ask(Command::LoadTrack, 0, source); }
 RequestId DaemonLink::load_song(std::uint64_t catalog_id) {

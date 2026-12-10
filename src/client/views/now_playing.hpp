@@ -1,8 +1,9 @@
 #pragma once
 
 // The now-playing view (issue #37): what's playing, where playback is, and
-// play/pause, stop and volume. Everything amctl can do, with buttons. A
-// Spectrum chip turns on the bars along the bottom (#40, views/spectrum.hpp).
+// play/pause, previous and next (#290), stop and volume. Everything amctl
+// can do, with buttons. A Spectrum chip turns on the bars along the bottom
+// (#40, views/spectrum.hpp).
 //
 // It never waits on the daemon. Buttons hand a command to the DaemonLink,
 // which returns at once, and the screen follows the daemon's own state the
@@ -21,18 +22,23 @@
 
 namespace am::client {
 
-// The keys main_client.cpp caught this frame for the player (space and up/down).
+// The keys main_client.cpp caught this frame for the player (space, up/down
+// and left/right).
 struct PlayerKeys {
     bool toggle = false;
+    // Presses of right and left. Each one is sent: Previous twice quickly
+    // starts the song over and then goes to the one before.
+    int next_presses = 0;
+    int previous_presses = 0;
     int volume_steps = 0; // +1 per press of up, -1 per press of down
 };
 
-// Whether space and up/down are the player's this frame rather than ImGui's.
-// Not while the keyboard is moving between buttons (after Tab, ImGui shows a
-// highlight and these keys work the focused item), while text is typed, or
-// while a popup such as the sign-out question is up, which has buttons of
-// its own and hides the player behind it. main_client.cpp asks before it
-// takes one of these keys.
+// Whether space, up/down and left/right are the player's this frame rather
+// than ImGui's. Not while the keyboard is moving between buttons (after Tab,
+// ImGui shows a highlight and these keys work the focused item), while text
+// is typed, or while a popup such as the sign-out question is up, which has
+// buttons of its own and hides the player behind it. main_client.cpp asks
+// before it takes one of these keys.
 [[nodiscard]] bool player_takes_keys();
 
 class NowPlayingView {

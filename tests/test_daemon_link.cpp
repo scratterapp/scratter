@@ -283,6 +283,46 @@ TEST_CASE("the window's link seeks, and the new position arrives", "[daemon_link
     CHECK(window.wait_for(l, [](const DaemonState& s) { return s.position_micros == 0; }));
 }
 
+TEST_CASE("the window's link skips through the play queue", "[daemon_link][queue]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-skip";
+    Daemon daemon(name, {"--tone-length", "60"}); // a length, so Previous can start it over
+
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(window.wait_for(l, connected, 10s));
+
+    const am::common::QueueItem tone{
+        .catalog_id = 0, .source = am::common::TrackSource::Tone, .reserved = {}};
+    REQUIRE(outcome_of(window, l, l.replace_queue({tone, tone, tone}, 1)) == CommandOutcome::Ok);
+    CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Ok);
+    // Nothing after the last item.
+    CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Failed);
+
+    // Well into the last item, Previous starts it over... The seek is
+    // refused (Failed) until the switch to that item is done.
+    bool sought = false;
+    for (int i = 0; i < 50 && !sought; ++i) {
+        sought = outcome_of(window, l, l.seek(30'000'000)) == CommandOutcome::Ok;
+        if (!sought) {
+            std::this_thread::sleep_for(20ms);
+        }
+    }
+    REQUIRE(sought);
+    REQUIRE(
+        window.wait_for(l, [](const DaemonState& s) { return s.position_micros == 30'000'000; }));
+    CHECK(outcome_of(window, l, l.previous()) == CommandOutcome::Ok);
+    CHECK(window.wait_for(l, [](const DaemonState& s) { return s.position_micros == 0; }));
+    // ...and pressed again goes back one, to the middle item: one Next has
+    // somewhere to go, and the one after it doesn't. Had the first press gone
+    // back instead of starting over, this would be the first item, with two.
+    CHECK(outcome_of(window, l, l.previous()) == CommandOutcome::Ok);
+    CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Ok);
+    CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Failed);
+}
+
 TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]") {
     using am::common::AuthState;
     RuntimeDir dir;

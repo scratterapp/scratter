@@ -25,7 +25,7 @@ void draw_record(ImDrawList& draw, ImVec2 window_pos, ImVec2 window_size,
 // "SCRATTER" in small bold capitals and the accent color, at the cursor.
 void draw_app_label(const Fonts& fonts);
 
-enum class Icon : std::uint8_t { Play, Pause, Stop };
+enum class Icon : std::uint8_t { Play, Pause, Stop, Previous, Next };
 
 // A round button with an icon drawn on it. ImGui's own buttons are text in a
 // box; a player wants big round ones. It's an InvisibleButton underneath, so
