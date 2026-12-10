@@ -194,8 +194,23 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         }
         // Like LoadTrackReq: main() broadcasts the TrackChangedEvent, with
         // the new queue_index, once the switch is done.
-        reply(client, header,
-              header.opcode == Opcode::NextTrackReq ? tracks_.next() : tracks_.previous());
+        if (header.opcode == Opcode::PreviousTrackReq) {
+            reply(client, header, tracks_.previous());
+            return;
+        }
+        // Next on the last item stops, published like a StopReq.
+        const TrackHooks::NextAnswer next = tracks_.next();
+        if (next.stopped) {
+            on_change_();
+        }
+        reply(client, header, next.status);
+        if (next.stopped) {
+            broadcast_state();
+        } else if (next.at_end) {
+            // Stopped already: nothing for everyone, but the asker waits for
+            // a state after its Next's ack, as after a switch (amctl does).
+            send_state(client);
+        }
         return;
     }
     case Opcode::QueueGetReq: {

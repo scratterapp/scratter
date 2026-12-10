@@ -25,8 +25,9 @@
 //   NextTrackReq/         CommandAck once the switch to the next item (or the
 //   PreviousTrackReq      one before) has started, then a TrackChangedEvent as
 //                         for LoadTrackReq; a Previous that restarts what plays
-//                         is a seek to 0 instead. A CommandNak with Failed for
-//                         Next on the last item
+//                         is a seek to 0 instead. Next on the last item stops,
+//                         as StopReq does (#290). Both are a CommandNak with
+//                         Failed while nothing is loaded
 //   QueueGetReq           CommandAck, then a QueueListEvent with the whole
 //                         queue, to this client only
 //   SeekReq               CommandAck once the seek has started, and a
@@ -108,8 +109,17 @@ struct TrackHooks {
     std::function<common::CommandStatus(const common::QueueList&)> replace;
     // QueueAppendReq. Failed if the queue would grow too long.
     std::function<common::CommandStatus(std::span<const common::QueueItem>)> append;
-    // NextTrackReq and PreviousTrackReq.
-    std::function<common::CommandStatus()> next;
+    // NextTrackReq (Playback::press_next()): the status, whether it was the
+    // last item and so a Stop, and whether that Stop changed the play state,
+    // which the server then publishes like a StopReq's. An asker whose Stop
+    // changed nothing still gets the state, as it would after a switch.
+    struct NextAnswer {
+        common::CommandStatus status = common::CommandStatus::Ok;
+        bool at_end = false;
+        bool stopped = false;
+    };
+    std::function<NextAnswer()> next;
+    // PreviousTrackReq.
     std::function<common::CommandStatus()> previous;
     // The queue, for the QueueChangedEvent after each HelloAck and change,
     // and the QueueListEvent a QueueGetReq asks for.

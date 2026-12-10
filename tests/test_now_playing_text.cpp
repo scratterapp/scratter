@@ -133,12 +133,11 @@ TEST_CASE("the position bar turns a mouse position into a point in the track", "
 }
 
 // Next and Previous (#290): Failed when CEF won't start for the item they go
-// to, or for Next on the last item; NotSupported without CEF.
+// to; NotSupported without CEF. Next on the last item stops, with an Ok.
 TEST_CASE("a refused Next or Previous says why", "[now_playing]") {
     CHECK(command_failure_text(
               {.id = 1, .command = Command::Next, .outcome = CommandOutcome::Failed}) ==
-          "Couldn't skip ahead: there's nothing after this in the queue, or the daemon couldn't "
-          "start its browser (CEF).");
+          "Couldn't skip ahead: the daemon couldn't start its browser (CEF).");
     CHECK(command_failure_text(
               {.id = 2, .command = Command::Previous, .outcome = CommandOutcome::Failed}) ==
           "Couldn't go back: the daemon couldn't start its browser (CEF).");
