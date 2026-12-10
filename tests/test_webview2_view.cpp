@@ -5,7 +5,10 @@
 //
 // The cases drive the real WebView2, offline: every page comes from memory
 // through page(), and allows() refuses every address outside it, so nothing
-// reaches the network. No page loads media, and the web view is muted anyway.
+// reaches the network. The web view is muted. The audio cases make their tone
+// in the page (an OscillatorNode, or a WAV the page builds in memory) and
+// check what on_audio() hands over, in memory: the bridge sends it nowhere
+// that plays, so nothing is heard, and nothing is saved.
 // A case skips (AM_TEST_SKIPPED) where the WebView2 runtime isn't installed.
 //
 // Each case gets a browser profile of its own in the temp folder, so cases
@@ -20,7 +23,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -700,6 +705,236 @@ TEST_CASE("WebView can be destroyed and created again") {
     }
     std::lock_guard guard(seen.lock);
     CHECK(seen.gone.empty());
+}
+
+namespace {
+
+// The audio on_audio() hands over, kept in memory only, never on disk. The
+// first kMax frames are kept; every frame is counted.
+struct Heard {
+    static constexpr std::size_t kMax = 48000 * 4;
+    std::vector<float> left = std::vector<float>(kMax);
+    std::vector<float> right = std::vector<float>(kMax);
+    std::atomic<std::size_t> frames = 0;
+    std::atomic<int> not_two_channels = 0;
+    std::atomic<std::size_t> biggest_block = 0;
+
+    // on_audio(): no lock, no allocation, as the contract asks.
+    void take(std::span<const float* const> channels, std::size_t count) noexcept {
+        if (channels.size() != 2) {
+            ++not_two_channels;
+            return;
+        }
+        const std::size_t at = frames.load(std::memory_order_relaxed);
+        for (std::size_t i = 0; i < count && at + i < kMax; ++i) {
+            left[at + i] = channels[0][i];
+            right[at + i] = channels[1][i];
+        }
+        if (count > biggest_block.load(std::memory_order_relaxed)) {
+            biggest_block.store(count, std::memory_order_relaxed);
+        }
+        frames.store(at + count, std::memory_order_release);
+    }
+
+    // Waits until at least `count` frames have come, or kWait.
+    [[nodiscard]] bool wait_for(std::size_t count) const {
+        const auto until = std::chrono::steady_clock::now() + kWait;
+        while (frames.load(std::memory_order_acquire) < count) {
+            if (std::chrono::steady_clock::now() > until) {
+                return false;
+            }
+            std::this_thread::sleep_for(20ms);
+        }
+        return true;
+    }
+
+    // Whether no frame comes for a while, `settle` after the audio should
+    // have stopped.
+    [[nodiscard]] bool stays_quiet(std::chrono::milliseconds settle = 500ms) const {
+        std::this_thread::sleep_for(settle);
+        const std::size_t before = frames.load(std::memory_order_acquire);
+        std::this_thread::sleep_for(700ms);
+        return frames.load(std::memory_order_acquire) == before;
+    }
+};
+
+// What a stretch of a channel sounds like: its pitch by upward zero
+// crossings, and its level (RMS).
+struct Tone {
+    double hz = 0;
+    double rms = 0;
+};
+
+Tone measure(const std::vector<float>& samples, std::size_t from, std::size_t count,
+             std::uint32_t rate) {
+    Tone tone;
+    std::size_t crossings = 0;
+    std::size_t first = 0;
+    std::size_t last = 0;
+    double sum = 0;
+    for (std::size_t i = from; i < from + count; ++i) {
+        sum += static_cast<double>(samples[i]) * samples[i];
+        if (i > from && samples[i - 1] < 0.0f && samples[i] >= 0.0f) {
+            if (crossings == 0) {
+                first = i;
+            }
+            last = i;
+            ++crossings;
+        }
+    }
+    if (crossings > 1) {
+        tone.hz = static_cast<double>(crossings - 1) * rate / static_cast<double>(last - first);
+    }
+    tone.rms = std::sqrt(sum / static_cast<double>(count));
+    return tone;
+}
+
+// Pages that make a known tone with no network and no media file.
+Pages audio_pages() {
+    Pages pages = test_pages();
+    const std::string origin(kOrigin);
+    // A 1 kHz sine at half scale, from an OscillatorNode, through the bridge.
+    pages[origin + "tone.html"] = "<!doctype html><title>t</title><script>"
+                                  "const say = (line) => window.chrome.webview.postMessage(line);"
+                                  "window.amAudioBridge.context().then((context) => {"
+                                  "  const tone = new OscillatorNode(context, { frequency: 1000 });"
+                                  "  const half = new GainNode(context, { gain: 0.5 });"
+                                  "  tone.connect(half);"
+                                  "  window.amAudioBridge.tap(half);"
+                                  "  tone.start();"
+                                  "  say(`am:tone ${context.sampleRate}`);"
+                                  "}, (e) => say(`am:no tone ${e}`));"
+                                  "</script>";
+    // A 750 Hz sine at half scale, 22050 Hz, made into a WAV in the page and
+    // played by an <audio> element, the way MusicKit plays: the bridge taps
+    // it when it plays. Looped, so it goes on until paused; 5 s long, since
+    // the browser skips a little where a loop starts again, and the second
+    // check_tone() measures mustn't have that in it.
+    pages[origin + "element.html"] =
+        "<!doctype html><title>t</title><script>"
+        "const say = (line) => window.chrome.webview.postMessage(line);"
+        "const rate = 22050, frames = rate * 5;"
+        "const wav = new DataView(new ArrayBuffer(44 + frames * 2));"
+        "const text = (at, s) => { for (let i = 0; i < 4; ++i) wav.setUint8(at + i, "
+        "  s.charCodeAt(i)); };"
+        "text(0, 'RIFF'); wav.setUint32(4, 36 + frames * 2, true); text(8, 'WAVE');"
+        "text(12, 'fmt '); wav.setUint32(16, 16, true); wav.setUint16(20, 1, true);"
+        "wav.setUint16(22, 1, true); wav.setUint32(24, rate, true);"
+        "wav.setUint32(28, rate * 2, true); wav.setUint16(32, 2, true);"
+        "wav.setUint16(34, 16, true); text(36, 'data'); wav.setUint32(40, frames * 2, true);"
+        "for (let i = 0; i < frames; ++i) {"
+        "  wav.setInt16(44 + i * 2, Math.round(16383 * Math.sin(2 * Math.PI * 750 * i / rate)),"
+        "               true);"
+        "}"
+        "const url = URL.createObjectURL(new Blob([wav.buffer], { type: 'audio/wav' }));"
+        "window.player = new Audio(url);"
+        "window.player.loop = true;"
+        // Only once the bridge is ready, so not a sample goes anywhere else
+        // (the web view is muted as well).
+        "window.amAudioBridge.context().then(() => window.player.play())"
+        "  .then(() => say('am:playing'), (e) => say(`am:not playing ${e}`));"
+        "</script>";
+    return pages;
+}
+
+// options_for(), with the audio going to `heard`, at `rate`, and the page's
+// own blob: and data: addresses allowed, as page_policy.hpp allows them.
+WebView::Options audio_options(Seen& seen, Heard& heard, const Pages& pages,
+                               const std::filesystem::path& profile, std::uint32_t rate) {
+    WebView::Options options = options_for(seen, pages, profile);
+    options.sample_rate_hz = rate;
+    options.on_audio = [&heard](std::span<const float* const> channels,
+                                std::size_t frames) noexcept { heard.take(channels, frames); };
+    options.allows = [](const UrlRequest& request) {
+        return request.url.starts_with(kOrigin) || request.url.starts_with("blob:") ||
+               request.url.starts_with("data:");
+    };
+    return options;
+}
+
+// Checks the second it measures (after the first fifth of a second, which
+// has the fade-in of the browser's own start) is a `hz` sine at `rms`, the
+// same on both sides.
+void check_tone(const Heard& heard, std::size_t start, std::uint32_t rate, double hz, double rms) {
+    const std::size_t skip = start + rate / 5;
+    REQUIRE(heard.frames.load() >= skip + rate);
+    REQUIRE(skip + rate <= Heard::kMax);
+    const Tone left = measure(heard.left, skip, rate, rate);
+    const Tone right = measure(heard.right, skip, rate, rate);
+    CHECK(left.hz > hz * 0.99);
+    CHECK(left.hz < hz * 1.01);
+    CHECK(left.rms > rms * 0.9);
+    CHECK(left.rms < rms * 1.1);
+    CHECK(right.hz == left.hz);
+    CHECK(right.rms == left.rms);
+    CHECK(heard.not_two_channels.load() == 0);
+}
+
+} // namespace
+
+TEST_CASE("WebView hands a page's Web Audio to on_audio() at the rate asked for") {
+    Seen seen;
+    Heard heard;
+    const Pages pages = audio_pages();
+    const TempProfile profile;
+    constexpr std::uint32_t kRate = 44100; // not the usual 48000, so it's the one asked for
+    auto view = start(audio_options(seen, heard, pages, profile.path(), kRate));
+    if (!view) {
+        return;
+    }
+
+    auto tone = load_page(*view, seen, "tone.html");
+    REQUIRE(tone);
+    CHECK(seen.wait([&] { return seen.has_line("am:tone 44100"); }));
+    REQUIRE(heard.wait_for(kRate * 3 / 2));
+    check_tone(heard, 0, kRate, 1000.0, 0.5 / std::sqrt(2.0));
+    CHECK(heard.biggest_block.load() <= 256);
+
+    // Another page: the tone's page has gone, and with it its audio.
+    auto other = load_page(*view, seen, "a.html");
+    REQUIRE(other);
+    CHECK(heard.stays_quiet());
+
+    // The tone again, in a page with a new ring: it comes through again.
+    const std::size_t before = heard.frames.load();
+    auto again = load_page(*view, seen, "tone.html");
+    REQUIRE(again);
+    CHECK(again->load > tone->load);
+    REQUIRE(heard.wait_for(before + kRate * 3 / 2));
+    check_tone(heard, before, kRate, 1000.0, 0.5 / std::sqrt(2.0));
+}
+
+TEST_CASE("WebView hands over a media element's audio while it plays, and nothing once paused") {
+    Seen seen;
+    Heard heard;
+    const Pages pages = audio_pages();
+    const TempProfile profile;
+    constexpr std::uint32_t kRate = 48000;
+    auto view = start(audio_options(seen, heard, pages, profile.path(), kRate));
+    if (!view) {
+        return;
+    }
+
+    auto page = load_page(*view, seen, "element.html");
+    REQUIRE(page);
+    CHECK(seen.wait([&] {
+        for (const Seen::Line& line : seen.lines) {
+            if (line.text.starts_with("am:playing") || line.text.starts_with("am:not playing")) {
+                return true;
+            }
+        }
+        return false;
+    }));
+    REQUIRE(seen.line("am:playing"));
+    REQUIRE(heard.wait_for(kRate * 3 / 2));
+    // 22050 Hz in the file, resampled by the browser to the rate asked for.
+    check_tone(heard, 0, kRate, 750.0, 0.5 / std::sqrt(2.0));
+
+    view->run_script(page->load, "window.player.pause()");
+    CHECK(heard.stays_quiet());
+    const std::size_t paused = heard.frames.load();
+    view->run_script(page->load, "window.player.play()");
+    REQUIRE(heard.wait_for(paused + kRate));
 }
 
 TEST_CASE("WebView opens one popup, refuses others and closes it") {

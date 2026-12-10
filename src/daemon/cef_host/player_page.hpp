@@ -63,6 +63,31 @@ inline constexpr std::string_view kPlayerUrl = "https://player.invalid/player.ht
 inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
 <meta charset="utf-8">
 <title>Apple Music player</title>
+<script>
+// MusicKit keeps the Music-User-Token, and more, in the page's localStorage
+// and sessionStorage, which the browser writes into its profile. The page
+// needs nothing kept: the daemon keeps the token in the keyring and hands it
+// over at every load (amSetUserToken). So before MusicKit loads, both are
+// replaced with stand-ins that keep everything in memory, gone with the page
+// (#266). Plain objects with Storage's methods; MusicKit uses no more.
+(() => {
+  const memoryStorage = () => {
+    const items = new Map();
+    return {
+      get length() { return items.size; },
+      key: (index) => [...items.keys()][index] ?? null,
+      getItem: (key) => items.get(String(key)) ?? null,
+      setItem: (key, value) => { items.set(String(key), String(value)); },
+      removeItem: (key) => { items.delete(String(key)); },
+      clear: () => { items.clear(); },
+    };
+  };
+  for (const name of ['localStorage', 'sessionStorage']) {
+    Object.defineProperty(window, name,
+                          { value: memoryStorage(), configurable: false, writable: false });
+  }
+})();
+</script>
 <script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" async></script>
 <script>
 const kAppName = ')html" AM_APP_NAME R"html(';

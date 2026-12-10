@@ -45,4 +45,6 @@ void BrowserHost::seek(std::chrono::microseconds) {}
 
 bool BrowserHost::built_in() noexcept { return false; }
 
+bool BrowserHost::plays_films() noexcept { return false; }
+
 } // namespace am::daemon

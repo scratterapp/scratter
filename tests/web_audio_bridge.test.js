@@ -1,0 +1,484 @@
+// Runs the Windows web view's audio bridge script (src/pal/win32/web_audio_bridge.hpp)
+// under Node with a fake WebView2, a fake Web Audio and fake media elements,
+// and checks what it writes into the ring against the ring's layout in
+// web_audio_ring.hpp (which the dump tool prints with --layout). The real
+// thing runs in tests/test_webview2_view.cpp, in WebView2. No sound anywhere.
+//
+//   node web_audio_bridge.test.js <dump_web_audio_bridge>
+
+'use strict';
+
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const dump = process.argv[2];
+const script = new vm.Script(execFileSync(dump, { encoding: 'utf8' }),
+                             { filename: 'web_audio_bridge.hpp (kBridgeScript)' });
+const L = JSON.parse(execFileSync(dump, ['--layout'], { encoding: 'utf8' }));
+
+async function settle() {
+    for (let i = 0; i < 5; ++i) await new Promise((done) => setImmediate(done));
+}
+
+// A page in a context of its own. `webView` false is CEF's page (no
+// chrome.webview), `top` false a frame in the page.
+function openPage({ webView = true, top = true, contextRate = null, contextState = 'running' } = {}) {
+    const posted = [];   // chrome.webview.postMessage()
+    const released = []; // chrome.webview.releaseBuffer()
+    const logs = [];
+    const contexts = [];
+    const nodes = [];
+    const blobs = [];
+    const plays = [];    // the original play() calls
+    let ringListener = null;
+    const captureListeners = [];
+
+    class HTMLMediaElement {
+        constructor() { this.paused = true; this.listeners = {}; }
+        addEventListener(name, listener) { (this.listeners[name] ??= []).push(listener); }
+        fire(name) { for (const listener of this.listeners[name] ?? []) listener({ target: this }); }
+        play() { plays.push(this); return Promise.resolve(); }
+    }
+    class AudioContext {
+        constructor(options) {
+            this.options = options;
+            this.sampleRate = contextRate ?? options.sampleRate;
+            this.state = contextState;
+            this.resumes = 0;
+            this.sources = [];
+            this.modules = [];
+            this.audioWorklet = { addModule: (url) => { this.modules.push(url); return Promise.resolve(); } };
+            contexts.push(this);
+        }
+        resume() { ++this.resumes; this.state = 'running'; return Promise.resolve(); }
+        close() { this.state = 'closed'; return Promise.resolve(); }
+        createMediaElementSource(element) {
+            if (this.sources.some((s) => s.element === element)) {
+                throw new Error('InvalidStateError: already has a source');
+            }
+            const source = { element, to: [], connect(node) { this.to.push(node); } };
+            this.sources.push(source);
+            return source;
+        }
+    }
+    class AudioWorkletNode {
+        constructor(context, name, options) {
+            this.context = context;
+            this.name = name;
+            this.options = options;
+            this.said = []; // what the page told the worklet
+            this.port = { postMessage: (value) => this.said.push(value), onmessage: null };
+            nodes.push(this);
+        }
+    }
+    class Blob {
+        constructor(parts, options) { this.text = parts.join(''); this.type = options?.type; blobs.push(this); }
+    }
+
+    const page = {
+        console: { log: (line) => logs.push(String(line)) },
+        document: {
+            addEventListener: (name, listener, capture) => {
+                if (name === 'play' && capture) captureListeners.push(listener);
+            },
+        },
+        HTMLMediaElement,
+        AudioContext,
+        AudioWorkletNode,
+        Blob,
+        URL: { createObjectURL: () => 'blob:https://player.invalid/1', revokeObjectURL: () => {} },
+    };
+    page.window = page;
+    page.top = top ? page : {};
+    if (webView) {
+        page.chrome = {
+            webview: {
+                postMessage: (message) => posted.push(message),
+                releaseBuffer: (buffer) => released.push(buffer),
+                addEventListener: (name, listener) => {
+                    if (name === 'sharedbufferreceived') ringListener = listener;
+                },
+            },
+        };
+    }
+    vm.createContext(page);
+    script.runInContext(page);
+
+    const inPage = (code) => vm.runInContext(code, page);
+    return {
+        page, posted, released, logs, contexts, nodes, blobs, plays, captureListeners,
+        hasRingListener: () => ringListener !== null,
+        element: () => new HTMLMediaElement(),
+        // A ring as web_audio_ring.hpp's RingReader::create() lays it out,
+        // in the page's own realm. `change` can spoil the header.
+        ring({ generation = 1, rate = 48000, capacity = L.capacityFrames, bytes = null,
+               change = () => {} } = {}) {
+            const buffer = inPage(`new ArrayBuffer(${bytes ?? L.headerBytes + 2 * capacity * 4})`);
+            const words = new Int32Array(buffer, 0, L.headerBytes / 4);
+            words[0] = L.magic | 0;
+            words[L.generation] = generation;
+            words[L.channels] = 2;
+            words[L.capacity] = capacity;
+            words[L.rate] = rate;
+            words[L.data] = L.headerBytes;
+            change(words);
+            const ring = {
+                buffer, words, generation, capacity,
+                left: new Float32Array(buffer, L.headerBytes, capacity),
+                right: new Float32Array(buffer, L.headerBytes + capacity * 4, capacity),
+            };
+            return ring;
+        },
+        // The web view posting the ring, as PostSharedBufferToScript does.
+        give(ring, additional = { amAudioRing: ring.generation }) {
+            ringListener({ additionalData: additional, getBuffer: () => ring.buffer });
+        },
+        // A planar block from the worklet: left = start + i, right = -(start + i).
+        block(frames, start) {
+            const block = inPage(`new Float32Array(${frames * 2})`);
+            for (let i = 0; i < frames; ++i) {
+                block[i] = start + i;
+                block[frames + i] = -(start + i);
+            }
+            return block;
+        },
+        // The worklet sending a block to the page's thread.
+        send(block) { nodes[0].port.onmessage({ data: block }); },
+    };
+}
+
+// What a RingReader (web_audio_ring.hpp) would read now: [left, right]
+// arrays, and it marks them read and clears the poke, as drain() does.
+function drain(ring) {
+    ring.words[L.poke] = 0;
+    const write = ring.words[L.write] >>> 0;
+    let read = ring.words[L.read] >>> 0;
+    const left = [];
+    const right = [];
+    while (read !== write) {
+        const slot = read & (ring.capacity - 1);
+        left.push(ring.left[slot]);
+        right.push(ring.right[slot]);
+        read = (read + 1) >>> 0;
+    }
+    ring.words[L.read] = read | 0;
+    return [left, right];
+}
+
+const range = (start, count) => Array.from({ length: count }, (_, i) => start + i);
+
+// A page with the ring given and the graph ready.
+async function ready(options) {
+    const p = openPage(options);
+    const ring = p.ring();
+    p.give(ring);
+    await settle();
+    return { p, ring };
+}
+
+test('the ring layout is web_audio_ring.hpp\'s', () => {
+    // The script's own numbers, read back through what it does in the tests
+    // below; these pin the ones it can't show.
+    assert.equal(L.headerBytes, 256);
+    assert.equal(L.channelCount, 2);
+    assert.equal(L.magic, 0x47524d41);
+    assert.deepEqual([L.generation, L.channels, L.capacity, L.rate, L.data], [1, 2, 3, 4, 5]);
+    assert.deepEqual([L.write, L.dropped, L.read, L.poke], [16, 17, 32, 48]);
+    assert.equal(L.ringBytes, L.headerBytes + 2 * L.capacityFrames * 4);
+});
+
+test('without WebView2 (CEF) the script does nothing', () => {
+    const p = openPage({ webView: false });
+    assert.equal(p.page.amAudioBridge, undefined);
+    assert.equal(p.page.HTMLMediaElement.prototype.play.name, 'play');
+    const element = p.element();
+    element.play();
+    assert.deepEqual(p.plays, [element]);
+    assert.equal(p.captureListeners.length, 0);
+    assert.equal(p.contexts.length, 0);
+});
+
+test('in a frame the script does nothing', () => {
+    const p = openPage({ top: false });
+    assert.equal(p.page.amAudioBridge, undefined);
+    assert.ok(!p.hasRingListener());
+    assert.equal(p.captureListeners.length, 0);
+});
+
+test('the ring makes the context at its rate, and a worklet that plays nowhere', async () => {
+    const p = openPage();
+    assert.equal(p.contexts.length, 0); // nothing until the ring comes
+    const ring = p.ring({ rate: 44100 });
+    p.give(ring);
+    await settle();
+    assert.equal(p.contexts.length, 1);
+    assert.equal(p.contexts[0].options.sampleRate, 44100);
+    assert.equal(p.blobs.length, 1);
+    assert.match(p.blobs[0].text, /registerProcessor\('am-tap'/);
+    assert.equal(p.nodes.length, 1);
+    assert.equal(p.nodes[0].name, 'am-tap');
+    assert.deepEqual({ ...p.nodes[0].options }, {
+        numberOfInputs: 1, numberOfOutputs: 0, channelCount: 2,
+        channelCountMode: 'explicit', channelInterpretation: 'speakers',
+    });
+    assert.equal(await p.page.amAudioBridge.context(), p.contexts[0]);
+    // Nothing tapped yet, so the worklet is off.
+    assert.deepEqual(p.nodes[0].said, [false]);
+});
+
+test('a ring that isn\'t one is given back and never written', async () => {
+    const spoilers = [
+        ['no magic', { change: (w) => { w[0] = 0; } }],
+        ['wrong generation', { change: (w) => { w[L.generation] = 9; } }],
+        ['one channel', { change: (w) => { w[L.channels] = 1; } }],
+        ['odd capacity', { change: (w) => { w[L.capacity] = 1000; } }],
+        ['no rate', { rate: 0 }],
+        ['samples past the end', { change: (w) => { w[L.data] = 1 << 20; } }],
+        ['too small', { bytes: 64 }],
+    ];
+    for (const [why, options] of spoilers) {
+        const p = openPage();
+        let ring = null;
+        if (options.bytes) {
+            ring = { buffer: vm.runInContext('new ArrayBuffer(64)', p.page), generation: 1 };
+        } else {
+            ring = p.ring(options);
+        }
+        p.give(ring);
+        await settle();
+        assert.equal(p.released.length, 1, why);
+        assert.equal(p.contexts.length, 0, why);
+    }
+    // A buffer posted for something else isn't the bridge's business.
+    const p = openPage();
+    p.give(p.ring(), { other: 1 });
+    p.give(p.ring(), null);
+    await settle();
+    assert.equal(p.released.length, 0);
+    assert.equal(p.contexts.length, 0);
+});
+
+test('a media element is tapped once, when it plays, and only while it plays is it on', async () => {
+    const { p } = await ready();
+    const element = p.element();
+    element.play();
+    element.play();
+    assert.deepEqual(p.plays, [element, element]); // play() still plays
+    const context = p.contexts[0];
+    assert.equal(context.sources.length, 1);
+    assert.deepEqual(context.sources[0].to, [p.nodes[0]]);
+    assert.deepEqual(p.nodes[0].said, [false, false]); // paused until it says playing
+
+    element.paused = false;
+    element.fire('playing');
+    assert.equal(p.nodes[0].said.at(-1), true);
+    element.paused = true;
+    element.fire('pause');
+    assert.equal(p.nodes[0].said.at(-1), false);
+    element.fire('playing');
+    element.fire('ended');
+    assert.equal(p.nodes[0].said.at(-1), false);
+    element.fire('playing');
+    element.fire('emptied');
+    assert.equal(p.nodes[0].said.at(-1), false);
+
+    // One that starts by itself (autoplay) is tapped from the play event.
+    const other = p.element();
+    p.captureListeners[0]({ target: other });
+    assert.equal(context.sources.length, 2);
+    p.captureListeners[0]({ target: {} }); // not a media element
+    assert.equal(context.sources.length, 2);
+});
+
+test('an element that played before the ring came is tapped once it has', async () => {
+    const p = openPage();
+    const element = p.element();
+    element.play();
+    element.paused = false;
+    element.fire('playing');
+    assert.equal(p.contexts.length, 0);
+    p.give(p.ring());
+    await settle();
+    assert.equal(p.contexts[0].sources.length, 1);
+    assert.equal(p.contexts[0].sources[0].element, element);
+    assert.equal(p.nodes[0].said.at(-1), true);
+});
+
+test('a suspended context is resumed when something plays', async () => {
+    const { p } = await ready({ contextState: 'suspended' });
+    const element = p.element();
+    element.play();
+    assert.equal(p.contexts[0].resumes, 1);
+    p.contexts[0].state = 'suspended';
+    element.fire('playing');
+    assert.equal(p.contexts[0].resumes, 2);
+});
+
+test('a context that can\'t run at the ring\'s rate taps nothing', async () => {
+    const p = openPage({ contextRate: 48000 });
+    p.give(p.ring({ rate: 44100 }));
+    await settle();
+    assert.equal(p.nodes.length, 0);
+    assert.equal(p.contexts[0].state, 'closed'); // not left running
+    await assert.rejects(p.page.amAudioBridge.context());
+    assert.ok(p.logs.some((line) => line.includes('no audio')));
+});
+
+test('amAudioBridge.tap() sends any node, and it\'s on while tapped', async () => {
+    const { p, ring } = await ready();
+    const node = { to: [], connect(to) { this.to.push(to); } };
+    p.page.amAudioBridge.tap(node);
+    assert.deepEqual(node.to, [p.nodes[0]]);
+    assert.equal(p.nodes[0].said.at(-1), true);
+    p.send(p.block(128, 0));
+    assert.deepEqual(drain(ring), [range(0, 128), range(0, 128).map((x) => -x)]);
+});
+
+test('blocks go into the ring in order, and each poke names the ring', async () => {
+    const { p, ring } = await ready();
+    p.send(p.block(128, 0));
+    assert.equal(ring.words[L.write], 128);
+    assert.deepEqual(p.posted, [1]);
+    assert.equal(ring.words[L.poke], 1);
+    p.send(p.block(128, 128)); // a poke is on its way already
+    assert.deepEqual(p.posted, [1]);
+    assert.deepEqual(drain(ring), [range(0, 256), range(0, 256).map((x) => -x)]);
+    p.send(p.block(128, 256)); // drained, so it pokes again
+    assert.deepEqual(p.posted, [1, 1]);
+    assert.deepEqual(drain(ring)[0], range(256, 128));
+    // Nothing that isn't a block is written.
+    p.send('hello');
+    p.send(null);
+    assert.deepEqual(drain(ring)[0], []);
+});
+
+test('blocks wrap around the end of the ring, and the indexes round 2^32', async () => {
+    const p = openPage();
+    const ring = p.ring({ capacity: 512 });
+    p.give(ring);
+    await settle();
+    // Both indexes just short of the end of the ring and of 2^32.
+    const start = 0xffffffff - 63;
+    ring.words[L.write] = start | 0;
+    ring.words[L.read] = start | 0;
+    p.send(p.block(128, 1000)); // slots 448..511, then 0..63; the index wraps too
+    assert.equal(ring.words[L.write] >>> 0, (start + 128) >>> 0);
+    assert.equal(ring.left[511], 1063);
+    assert.equal(ring.left[0], 1064);
+    assert.equal(ring.right[0], -1064);
+    assert.deepEqual(drain(ring), [range(1000, 128), range(1000, 128).map((x) => -x)]);
+});
+
+test('a block that doesn\'t fit is dropped and counted, and pokes', async () => {
+    const p = openPage();
+    const ring = p.ring({ capacity: 512 });
+    p.give(ring);
+    await settle();
+    for (let i = 0; i < 4; ++i) p.send(p.block(128, i * 128));
+    assert.equal(ring.words[L.write], 512);
+    const pokes = p.posted.length;
+    p.send(p.block(128, 512));
+    assert.equal(ring.words[L.write], 512);
+    assert.equal(ring.words[L.dropped], 128);
+    assert.equal(p.posted.length, pokes + 1); // pokes even though one is on its way
+    assert.deepEqual(drain(ring)[0], range(0, 512));
+    // A read index that makes no sense counts as full too.
+    ring.words[L.read] = 4000;
+    p.send(p.block(128, 0));
+    assert.equal(ring.words[L.dropped], 256);
+});
+
+test('over half full, every block pokes', async () => {
+    const p = openPage();
+    const ring = p.ring({ capacity: 1024 });
+    p.give(ring);
+    await settle();
+    for (let i = 0; i < 4; ++i) p.send(p.block(128, 0)); // half: one poke
+    assert.equal(p.posted.length, 1);
+    p.send(p.block(128, 0));
+    p.send(p.block(128, 0));
+    assert.equal(p.posted.length, 3);
+});
+
+test('a ring whose generation changed is not written any more', async () => {
+    const { p, ring } = await ready();
+    p.send(p.block(128, 0));
+    drain(ring);
+    ring.words[L.generation] = 2; // the web view's next ring, on this memory
+    p.send(p.block(128, 128));
+    assert.equal(ring.words[L.write], 128);
+    assert.deepEqual(drain(ring)[0], []);
+    p.send(p.block(128, 256));
+    assert.equal(ring.words[L.write], 128);
+});
+
+test('a retired ring (generation 0) is not written, and a generation past 2^31 is fine', async () => {
+    const { p, ring } = await ready();
+    ring.words[L.generation] = 0; // RingReader::retire()
+    ring.words[L.magic] = 0;
+    p.send(p.block(128, 0));
+    assert.equal(ring.words[L.write], 0);
+    assert.deepEqual(p.posted, []);
+
+    const q = openPage();
+    const big = q.ring({ generation: 0x80000001 | 0 });
+    q.give(big, { amAudioRing: 0x80000001 });
+    await settle();
+    assert.equal(q.released.length, 0);
+    q.send(q.block(128, 0));
+    assert.equal(big.words[L.write], 128);
+    assert.deepEqual(q.posted, [0x80000001]);
+});
+
+test('a second ring replaces the first, which is given back', async () => {
+    const { p, ring } = await ready();
+    const next = p.ring({ generation: 2 });
+    p.give(next);
+    await settle();
+    assert.deepEqual(p.released, [ring.buffer]);
+    assert.equal(p.contexts.length, 1); // the same context
+    p.send(p.block(128, 0));
+    assert.equal(ring.words[L.write], 0);
+    assert.equal(next.words[L.write], 128);
+    assert.deepEqual(p.posted, [2]);
+});
+
+test('the worklet sends 2-channel planar blocks while on, and keeps running', () => {
+    const p = openPage();
+    const sent = [];
+    let processor = null;
+    const worklet = {
+        AudioWorkletProcessor: class { constructor() { this.port = { postMessage: (b, t) => sent.push({ b, t }) }; } },
+        registerProcessor: (name, made) => { processor = { name, made }; },
+    };
+    vm.createContext(worklet);
+    p.give(p.ring());
+    return settle().then(() => {
+        vm.runInContext(p.blobs[0].text, worklet);
+        assert.equal(processor.name, 'am-tap');
+        const tap = new processor.made();
+        const left = new Float32Array(128).fill(0.25);
+        const right = new Float32Array(128).fill(-0.5);
+        assert.equal(tap.process([[left, right]]), true);
+        assert.equal(sent.length, 0); // off until the page says
+        tap.port.onmessage({ data: true });
+        assert.equal(tap.process([[left, right]]), true);
+        assert.equal(sent.length, 1);
+        assert.equal(sent[0].b.length, 256);
+        assert.equal(sent[0].b[0], 0.25);
+        assert.equal(sent[0].b[128], -0.5);
+        assert.equal(sent[0].t.length, 1);
+        assert.equal(sent[0].t[0], sent[0].b.buffer); // handed over, not copied
+        // Mono goes to both sides; no input at all sends nothing.
+        tap.process([[left]]);
+        assert.equal(sent[1].b[128], 0.25);
+        assert.equal(tap.process([[]]), true);
+        assert.equal(tap.process([]), true);
+        assert.equal(sent.length, 2);
+        tap.port.onmessage({ data: false });
+        tap.process([[left, right]]);
+        assert.equal(sent.length, 2);
+    });
+});

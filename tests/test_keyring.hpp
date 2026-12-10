@@ -5,7 +5,8 @@
 // It either answers every call with one D-Bus error, for the vault's error
 // paths (test_secret_vault.cpp), or holds one secret in memory, so a test
 // can hand the daemon a developer token or a sign-in without the real keyring
-// (test_daemon.cpp). It answers whatever item is asked for with that secret.
+// (test_daemon.cpp). It answers whatever item is asked for with that secret,
+// unless KeyringBehavior::only_name says which item holds it.
 //
 // Needs libsystemd's sd-bus, and dbus-daemon for the PrivateBus.
 
@@ -35,6 +36,10 @@ struct KeyringBehavior {
     // When set, only the item with this "name" attribute holds the secret
     // (pal::kDeveloperTokenSecret, say); a search for any other finds nothing.
     std::string only_name;
+    // With only_name, the secret every other item holds (a sign-in's
+    // Music-User-Token beside the developer token, say). Without it, a
+    // search for another item finds nothing.
+    std::optional<std::string> other_secret;
     // When set, deleting the item (a sign-out) fails with this D-Bus error,
     // like a keyring whose unlock prompt was dismissed; reads still work.
     std::string delete_error;
@@ -120,6 +125,19 @@ class TestKeyring {
         return name;
     }
 
+    // The first item a GetSecrets call asks for, or "".
+    static std::string asked_item(sd_bus_message* m) {
+        std::string item;
+        if (sd_bus_message_enter_container(m, SD_BUS_TYPE_ARRAY, "o") <= 0) {
+            return item;
+        }
+        const char* path = nullptr;
+        if (sd_bus_message_read(m, "o", &path) > 0 && path != nullptr) {
+            item = path;
+        }
+        return item;
+    }
+
     // Minimal Secret Service implementation in "plain" session mode: handles
     // OpenSession, CreateItem (either saving the secret or answering with a
     // prompt that gets dismissed), Prompt, SearchItems, GetSecrets and Delete.
@@ -162,23 +180,27 @@ class TestKeyring {
                                            "the test's broken keyring");
             } else if (!other_item && behavior_.secret.has_value()) {
                 sd_bus_reply_method_return(m, "aoao", 1, kItem, 0);
+            } else if (other_item && behavior_.other_secret.has_value()) {
+                sd_bus_reply_method_return(m, "aoao", 1, kOtherItem, 0);
             } else {
                 sd_bus_reply_method_return(m, "aoao", 0, 0);
             }
         } else if (member == "GetSecrets") {
             secret_reads_.fetch_add(1);
             std::this_thread::sleep_for(behavior_.secret_delay);
+            const bool other_item = asked_item(m) == kOtherItem;
+            const std::optional<std::string>& secret =
+                other_item ? behavior_.other_secret : behavior_.secret;
             sd_bus_message* reply = nullptr;
             if (sd_bus_message_new_method_return(m, &reply) >= 0) {
                 sd_bus_message_open_container(reply, SD_BUS_TYPE_ARRAY, "{o(oayays)}");
-                if (behavior_.secret.has_value()) {
+                if (secret.has_value()) {
                     sd_bus_message_open_container(reply, SD_BUS_TYPE_DICT_ENTRY, "o(oayays)");
-                    sd_bus_message_append(reply, "o", kItem);
+                    sd_bus_message_append(reply, "o", other_item ? kOtherItem : kItem);
                     sd_bus_message_open_container(reply, SD_BUS_TYPE_STRUCT, "oayays");
                     sd_bus_message_append(reply, "o", kSession);
                     sd_bus_message_append_array(reply, 'y', nullptr, 0);
-                    sd_bus_message_append_array(reply, 'y', behavior_.secret->data(),
-                                                behavior_.secret->size());
+                    sd_bus_message_append_array(reply, 'y', secret->data(), secret->size());
                     sd_bus_message_append(reply, "s", "text/plain");
                     sd_bus_message_close_container(reply);
                     sd_bus_message_close_container(reply);
@@ -206,6 +228,7 @@ class TestKeyring {
 
     static constexpr const char* kSession = "/org/freedesktop/secrets/session/s1";
     static constexpr const char* kItem = "/org/freedesktop/secrets/collection/login/1";
+    static constexpr const char* kOtherItem = "/org/freedesktop/secrets/collection/login/2";
     static constexpr const char* kPrompt = "/org/freedesktop/secrets/prompt/p1";
 
     std::string error_name_;

@@ -1,9 +1,10 @@
 #pragma once
 
 // The daemon's embedded browser: a hidden browser that plays a web page and
-// hands us the page's decoded audio (spec 3.1.1 and 3.1.2). Today that's a
-// headless CEF (cef_host/cef_host.cpp, docs/CEF.md); on Windows it's to become
-// WebView2 (#200).
+// hands us the page's decoded audio (spec 3.1.1 and 3.1.2): a headless CEF
+// (cef_host/cef_host.cpp, docs/CEF.md), or on Windows WebView2 (#200,
+// browser_host/web_view_host.cpp), whose page taps its own audio through Web
+// Audio for us (route 2, spec 3.1.2).
 //
 //   BrowserHost::start()      the browser's threads          its audio
 //   --------------------      ---------------------          ---------
@@ -15,8 +16,8 @@
 // cef_host/cef_host.cpp is the real thing. With it off (the default, and what
 // CI builds), cef_host/cef_host_off.cpp stands in on Linux and start() fails
 // with a message saying how to turn it on; on Windows it's
-// browser_host/web_view_host.cpp, the WebView2 host (#200), which stands in
-// the same way until it's written.
+// browser_host/web_view_host.cpp, the WebView2 host (#200). Both real hosts
+// share what the page is doing (cef_host/page_session.hpp).
 //
 // There are two built-in pages: one plays Google's public Widevine test
 // films (test_film_page.hpp), the other Apple Music songs through MusicKit JS
@@ -68,6 +69,14 @@ struct BrowserHostOptions {
     // so the daemon can wake its reactor (Reactor::wake() is safe from any
     // thread) and call take_page_events(). Must not block.
     std::function<void()> on_page_event;
+
+    // For tests of the WebView2 host (#200); the CEF host ignores both.
+    // The browser's profile folder instead of its own default, so a test
+    // never touches the real sign-in.
+    std::filesystem::path profile_dir;
+    // Keeps the browser off the network: every request fails at once, so
+    // MusicKit JS never loads and the page says so after its own wait.
+    bool offline = false;
 };
 
 class BrowserHost {
@@ -143,7 +152,8 @@ class BrowserHost {
     // MusicKit; without one it ends at once. It ends with a SignIn page
     // event: the token, cancelled (not finished within
     // kBrowserSignInTimeout) or failed (an address loaded twice, or no port
-    // to serve the page on).
+    // to serve the page on). The WebView2 host has nothing to serve it with
+    // yet (#289), so its sign-in ends at once, failed.
     void sign_in();
     // Stops serving the sign-in page. Nothing more is reported for it.
     void cancel_sign_in();
@@ -160,6 +170,12 @@ class BrowserHost {
     // Whether this daemon was built with a browser (CEF). Without one start()
     // always fails, so the daemon refuses the films up front.
     [[nodiscard]] static bool built_in() noexcept;
+
+    // Whether start() and load_film() can play the test films. Only the CEF
+    // host can; the WebView2 host (#200) refuses them for now, as they're
+    // tools for debugging CEF's audio path. Only means something when
+    // built_in().
+    [[nodiscard]] static bool plays_films() noexcept;
 
   private:
     struct Impl;
