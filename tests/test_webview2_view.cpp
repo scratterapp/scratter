@@ -16,6 +16,7 @@
 // waits for its browser to exit, so the folder can be removed after.
 
 #include "pal/win32/secure_wipe.hpp"
+#include "pal/win32/webview2_profile.hpp"
 #include "web_view.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -27,8 +28,12 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
+#include <expected>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -53,6 +58,10 @@ using namespace std::chrono_literals;
 namespace {
 
 constexpr std::string_view kOrigin = "https://player.invalid/";
+
+// What store.html keeps, standing in for a token: no file in the profile
+// should ever hold it.
+constexpr std::string_view kStorageMarker = "am-test-marker-5f2c9d";
 
 // How long a case waits for the browser to do something. Starting one can
 // take a few seconds the first time on a slow machine; on a good run every
@@ -208,6 +217,45 @@ Pages test_pages() {
                                      "window.opener.postMessage('closing', '*');"
                                      "window.close();"
                                      "</script>";
+    // Keeps kStorageMarker in a long-lived cookie, local storage and
+    // IndexedDB, then says so.
+    const std::string marker(kStorageMarker);
+    pages[origin + "store.html"] =
+        "<!doctype html><title>t</title><script>"
+        "const say = (line) => window.chrome.webview.postMessage(line);"
+        "localStorage.setItem('am', '" +
+        marker +
+        "');"
+        "document.cookie = 'am=" +
+        marker +
+        "; Secure; SameSite=Strict; Max-Age=86400';"
+        "const open = indexedDB.open('am', 1);"
+        "open.onupgradeneeded = () => open.result.createObjectStore('s');"
+        "open.onerror = () => say('am:stored failed');"
+        "open.onsuccess = () => {"
+        "  const tx = open.result.transaction('s', 'readwrite');"
+        "  tx.objectStore('s').put('" +
+        marker +
+        "', 'k');"
+        "  tx.oncomplete = () => { open.result.close(); say('am:stored'); };"
+        "  tx.onerror = () => say('am:stored failed');"
+        "};"
+        "</script>";
+    // Says which of the three still hold it.
+    pages[origin + "stored.html"] =
+        "<!doctype html><title>t</title><script>"
+        "const say = (line) => window.chrome.webview.postMessage(line);"
+        "const local = localStorage.getItem('am') === '" +
+        marker +
+        "' ? 1 : 0;"
+        "const cookie = document.cookie.includes('am=" +
+        marker +
+        "') ? 1 : 0;"
+        "indexedDB.databases().then("
+        "  (list) => say('am:seen local=' + local + ' cookie=' + cookie +"
+        "                ' idb=' + (list.some((db) => db.name === 'am') ? 1 : 0)),"
+        "  () => say('am:seen failed'));"
+        "</script>";
     return pages;
 }
 
@@ -1042,4 +1090,178 @@ TEST_CASE("WebView shows a popup opened blank and then posted into, as MusicKit'
     REQUIRE(seen.popups.size() == 2);
     CHECK(seen.popups[0] == PopupState::Opened);
     CHECK(seen.popups[1] == PopupState::Closed);
+}
+
+namespace {
+
+// The files under `dir` that hold `text`, as UTF-8 or as UTF-16 (Chromium
+// keeps local storage in either).
+std::vector<std::filesystem::path> files_holding(const std::filesystem::path& dir,
+                                                 std::string_view text) {
+    std::string wide;
+    for (const char c : text) {
+        wide += c;
+        wide += '\0';
+    }
+    std::vector<std::filesystem::path> found;
+    std::error_code error;
+    for (std::filesystem::recursive_directory_iterator it(dir, error), end; !error && it != end;
+         it.increment(error)) {
+        if (!it->is_regular_file(error)) {
+            continue;
+        }
+        std::ifstream file(it->path(), std::ios::binary);
+        CHECK(file.is_open()); // one it can't read could hold it
+        const std::string bytes{std::istreambuf_iterator<char>(file),
+                                std::istreambuf_iterator<char>()};
+        if (bytes.find(text) != std::string::npos || bytes.find(wide) != std::string::npos) {
+            found.push_back(it->path());
+        }
+    }
+    CHECK(!error); // so a walk cut short can't pass for an empty folder
+    return found;
+}
+
+// Makes `link` a junction to the folder `target`, the way an ordinary user
+// can (unlike a symlink). False where that can't be done here.
+bool make_junction(const std::filesystem::path& link, const std::filesystem::path& target) {
+    const std::string command =
+        "mklink /J \"" + link.string() + "\" \"" + target.string() + "\" >nul";
+    return std::system(command.c_str()) == 0;
+}
+
+// remove_old() until it stops saying in_use, for a few seconds: a browser's
+// helper processes can hold a file in its profile a moment after it exited.
+std::expected<am::pal::webview2_profile::OldProfile, std::error_code>
+remove_old_soon(const std::filesystem::path& old_dir) {
+    auto result = am::pal::webview2_profile::remove_old(old_dir);
+    for (int tries = 0;
+         tries < 50 && result && *result == am::pal::webview2_profile::OldProfile::in_use;
+         ++tries) {
+        std::this_thread::sleep_for(100ms);
+        result = am::pal::webview2_profile::remove_old(old_dir);
+    }
+    return result;
+}
+
+// Makes `path`'s folders and writes `text` into it.
+void plant(const std::filesystem::path& path, std::string_view text) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary) << text;
+}
+
+} // namespace
+
+// The page's cookies and storage are the Apple ID sign-in and MusicKit's copy
+// of the Music-User-Token (#293): they last as long as the browser, and never
+// reach the profile folder.
+TEST_CASE("WebView keeps no cookie, local storage or IndexedDB past its browser") {
+    Seen seen;
+    const Pages pages = test_pages();
+    const TempProfile profile;
+    {
+        auto view = start(options_for(seen, pages, profile.path()));
+        if (!view) {
+            return;
+        }
+        REQUIRE(load_page(*view, seen, "store.html"));
+        REQUIRE(seen.wait([&] { return seen.has_line("am:stored"); }));
+        // The page kept all three: the next page in the same browser sees them.
+        REQUIRE(load_page(*view, seen, "stored.html"));
+        CHECK(seen.wait([&] { return seen.has_line("am:seen local=1 cookie=1 idb=1"); }));
+    }
+    // The browser has exited, so whatever it would keep is on disk by now.
+    CHECK(files_holding(profile.path(), kStorageMarker).empty());
+
+    {
+        auto view = start(options_for(seen, pages, profile.path()));
+        REQUIRE(view);
+        REQUIRE(load_page(*view, seen, "stored.html"));
+        CHECK(seen.wait([&] { return seen.has_line("am:seen local=0 cookie=0 idb=0"); }));
+    }
+    std::lock_guard guard(seen.lock);
+    CHECK(!seen.has_line("am:seen failed"));
+}
+
+TEST_CASE("the user data folder older builds kept is deleted once, and never while it's open") {
+    using am::pal::webview2_profile::OldProfile;
+    using am::pal::webview2_profile::remove_old;
+    const TempProfile app;
+    const std::filesystem::path old_dir = app.path() / am::pal::webview2_profile::kOldFolder;
+    std::filesystem::path aside = old_dir;
+    aside += L".deleting";
+    const std::filesystem::path kept = app.path() / am::pal::webview2_profile::kFolder / "keep";
+    plant(kept, "the new folder's");
+
+    // An old profile with a token in its local storage.
+    plant(old_dir / "EBWebView" / "Default" / "Local Storage" / "leveldb" / "000003.log",
+          kStorageMarker);
+    plant(old_dir / "EBWebView" / "Local State", "{}");
+    auto removed = remove_old(old_dir);
+    REQUIRE(removed);
+    CHECK(*removed == OldProfile::removed);
+    CHECK(!std::filesystem::exists(old_dir));
+    CHECK(!std::filesystem::exists(aside));
+    CHECK(std::filesystem::exists(kept));
+
+    // Once: the next start finds nothing.
+    auto again = remove_old(old_dir);
+    REQUIRE(again);
+    CHECK(*again == OldProfile::none);
+
+    // What a delete left part way is deleted at the next start.
+    plant(aside / "EBWebView" / "Default" / "Cookies", kStorageMarker);
+    auto leftover = remove_old(old_dir);
+    REQUIRE(leftover);
+    CHECK(*leftover == OldProfile::none);
+    CHECK(!std::filesystem::exists(aside));
+    CHECK(std::filesystem::exists(kept));
+
+    // A junction inside, or the old folder itself as one, goes as the link:
+    // what it points at stays.
+    const std::filesystem::path elsewhere = app.path() / "elsewhere";
+    plant(elsewhere / "file", "someone else's");
+    plant(old_dir / "EBWebView" / "Local State", "{}");
+    if (make_junction(old_dir / "EBWebView" / "link", elsewhere)) {
+        auto linked = remove_old(old_dir);
+        REQUIRE(linked);
+        CHECK(*linked == OldProfile::removed);
+        CHECK(!std::filesystem::exists(old_dir));
+        CHECK(std::filesystem::exists(elsewhere / "file"));
+        REQUIRE(make_junction(old_dir, elsewhere));
+        auto top = remove_old(old_dir);
+        REQUIRE(top);
+        CHECK(*top == OldProfile::removed);
+        CHECK(!std::filesystem::exists(old_dir));
+        CHECK(std::filesystem::exists(elsewhere / "file"));
+    } else {
+        WARN("couldn't make a junction here, so following one isn't checked");
+        std::error_code ignored;
+        std::filesystem::remove_all(old_dir, ignored);
+    }
+
+    // A browser running on it (an older build still running) keeps it whole.
+    Seen seen;
+    const Pages pages = test_pages();
+    {
+        auto view = start(options_for(seen, pages, old_dir));
+        if (!view) {
+            return;
+        }
+        REQUIRE(load_page(*view, seen, "a.html"));
+        auto open = remove_old(old_dir);
+        REQUIRE(open);
+        CHECK(*open == OldProfile::in_use);
+        CHECK(std::filesystem::exists(old_dir / "EBWebView"));
+        CHECK(!std::filesystem::exists(aside));
+        // And it still works.
+        auto next = load_page(*view, seen, "b.html");
+        REQUIRE(next);
+        CHECK(next->status == 200);
+    }
+    auto closed = remove_old_soon(old_dir);
+    REQUIRE(closed);
+    CHECK(*closed == OldProfile::removed);
+    CHECK(!std::filesystem::exists(old_dir));
+    CHECK(!std::filesystem::exists(aside));
 }
