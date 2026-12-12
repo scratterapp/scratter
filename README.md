@@ -1,6 +1,11 @@
 <p align="center">
-  <img src="docs/assets/scratter-banner.png" alt="Scratter: a native Apple Music client for Linux and Windows" width="760">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/scratter-wordmark-dark.svg">
+    <img src="docs/assets/scratter-wordmark-light.svg" alt="Scratter" width="440">
+  </picture>
 </p>
+
+<p align="center">A native Apple Music client for Linux and Windows.</p>
 
 <p align="center">
   <a href="https://github.com/scratterapp/scratter/actions/workflows/ci.yml"><img src="https://github.com/scratterapp/scratter/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
