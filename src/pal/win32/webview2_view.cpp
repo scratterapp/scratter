@@ -91,6 +91,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstddef>
+#include <cstdio>
 #include <cwchar>
 #include <expected>
 #include <memory>
@@ -430,6 +431,10 @@ class Browser {
     void drop_ring() noexcept;
     // Hands what's in the ring to on_audio(); returns how many frames.
     std::size_t drain_ring();
+    // Logs the frames the page dropped with its ring full, when there are
+    // new ones (web_audio_ring.hpp's DropReport); `last` for a ring that's
+    // going, whose count is logged whatever the time.
+    void report_ring_drops(bool last = false) noexcept;
 
     // The callbacks don't run once shutting down: the reactor is waiting in
     // the destructor, and the contract says no callback runs after it.
@@ -460,6 +465,8 @@ class Browser {
     ComPtr<ICoreWebView2SharedBuffer> ring_buffer_;
     std::optional<web_audio::RingReader> ring_;
     std::uint32_t ring_generation_ = 0;
+    // The frames every ring's page dropped, added up.
+    web_audio::DropReport ring_drops_;
 
     // The popup: its window, and its controller once it has one. Each popup
     // allow_popup() let open gets at most one Opened, and then exactly one
@@ -977,6 +984,10 @@ void Browser::give_ring() {
 
 void Browser::drop_ring() noexcept {
     if (ring_) {
+        // Its last count goes into the total, and the log if it grew, before
+        // the next ring's starts from 0.
+        report_ring_drops(true);
+        ring_drops_.new_ring();
         // The page's writer sees this and stops: it may outlive the ring
         // (a page restored without a new load, say), and would otherwise
         // fill it and poke for nothing.
@@ -1088,10 +1099,24 @@ std::size_t Browser::drain_ring() {
     if (!ring_ || quiet()) {
         return 0;
     }
-    return ring_->drain(
-        [this](std::span<const float* const> channels, std::size_t frames) noexcept {
+    const std::size_t delivered =
+        ring_->drain([this](std::span<const float* const> channels, std::size_t frames) noexcept {
             options().on_audio(channels, frames);
         });
+    report_ring_drops();
+    return delivered;
+}
+
+void Browser::report_ring_drops(bool last) noexcept {
+    // Frames lost here never reach the audio path, so its "frames dropped"
+    // in the daemon's log doesn't count them: this line does.
+    const auto now = web_audio::DropReport::Clock::now();
+    const std::uint32_t dropped = ring_->dropped();
+    if (const auto total =
+            last ? ring_drops_.flush(dropped, now) : ring_drops_.update(dropped, now)) {
+        std::fprintf(stderr, "audio: %llu frames dropped in the page's ring so far\n",
+                     static_cast<unsigned long long>(*total));
+    }
 }
 
 void Browser::on_process_failed(ICoreWebView2ProcessFailedEventArgs* args) {
