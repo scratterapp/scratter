@@ -35,10 +35,11 @@ itself is plain C++ rather than a web page.
 > [!WARNING]
 > **Early development, for developers only.** On Linux, Scratter signs in with your
 > Apple ID and plays full songs from your library and from search. On Windows the
-> daemon plays through WebView2, but signing in isn't there yet
-> ([#289](https://github.com/scratterapp/scratter/issues/289)), so it plays 30-second
-> previews. You need your own build (on Linux, with our CEF build) and an Apple Music
-> developer token. Nothing is packaged or released. See [Where it stands](#where-it-stands).
+> daemon plays through WebView2, but it can't sign in yet
+> ([#289](https://github.com/scratterapp/scratter/issues/289)): a sign-in saved earlier
+> still plays full songs, otherwise it plays 30-second previews. You need your own
+> build (on Linux, with our CEF build) and an Apple Music developer token. Nothing
+> is packaged or released. See [Where it stands](#where-it-stands).
 
 <p align="center">
   <img src="docs/assets/now-playing.png" alt="The Scratter window playing the test tone: a square stand-in cover in the middle, the title under it, the position bar with times at both ends, previous, pause, next and stop buttons, and the volume" width="720">
@@ -61,8 +62,8 @@ work together, the same way `mpd` (a music daemon) and `ncmpcpp` (a window for i
 
 - **`scratterd`, the daemon.** A background program with no window. Inside it runs a
   hidden, stripped-down browser whose only job is to unlock the protected audio: CEF
-  (the Chromium Embedded Framework) on Linux, and on Windows the WebView2 runtime that
-  comes with Windows (see [Hidden browser](#hidden-browser-srcdaemoncef_host-srcdaemonbrowser_host)). The
+  (the Chromium Embedded Framework) on Linux, and on Windows the Edge WebView2 runtime
+  already on the system (see [Hidden browser](#hidden-browser-srcdaemoncef_host-srcdaemonbrowser_host)). The
   daemon takes the unlocked sound and plays it through the system's own audio
   (PipeWire on Linux, WASAPI on Windows). It also owns the play queue, the media keys
   and the desktop's media controls, and keeps your Apple Music sign-in in the system
@@ -145,8 +146,9 @@ and hands it to the same ring buffer, so nothing plays out loud from WebView2 it
 ([#200](https://github.com/scratterapp/scratter/issues/200)). Signing in there needs
 a sign-in page that doesn't run on CEF
 ([#289](https://github.com/scratterapp/scratter/issues/289)), so until then Windows
-plays previews. The WebView2 build doesn't play the Widevine test films; Windows
-builds with CEF (`AM_WITH_CEF`) still do, for debugging.
+can't sign in itself: a sign-in already in the keyring still plays full songs,
+otherwise it plays previews. The WebView2 build doesn't play the Widevine test
+films; Windows builds with CEF (`AM_WITH_CEF`) still do, for debugging.
 
 ### Ring buffer (`src/common/spsc_ring_buffer.hpp`)
 
@@ -256,7 +258,7 @@ hasn't been looked into yet.
 | Apple Music songs through MusicKit JS, a play queue | Yes | Yes (WebView2) |
 | Catalog search in the window | Yes | Yes |
 | Sign in with an Apple ID in your browser | Yes | Not yet ([#289](https://github.com/scratterapp/scratter/issues/289)) |
-| Full songs when signed in, not 30-second previews | Yes | Waits on sign-in; WebView2's audio already reaches our output ([#200](https://github.com/scratterapp/scratter/issues/200)) |
+| Full songs when signed in, not 30-second previews | Yes | With a sign-in saved earlier; signing in waits on [#289](https://github.com/scratterapp/scratter/issues/289). WebView2's audio already reaches our output ([#200](https://github.com/scratterapp/scratter/issues/200)) |
 | Your playlists in the window, played as a queue | Yes | Waits on sign-in |
 | Previous and next from the media keys and desktop widget | In review ([#309](https://github.com/scratterapp/scratter/issues/309)) | Yes (SMTC) |
 | Album artwork | In the desktop widget; the window shows a stand-in ([#320](https://github.com/scratterapp/scratter/issues/320)) | Same |
@@ -307,7 +309,8 @@ second terminal:
 ```
 
 On Windows, use the `windows-msvc-debug` preset from a Developer PowerShell for
-VS 2022.
+VS 2022. Windows work starts at
+[docs/windows/START_HERE.md](docs/windows/START_HERE.md).
 
 ### With Apple Music
 
@@ -335,7 +338,7 @@ Then the window shows search and your library, and `amctl` can do the same:
 | --- | --- |
 | Daemon | A program that runs in the background with no window. Ours is `scratterd`. |
 | CEF | Chromium Embedded Framework: the Chrome engine as a library. We run it hidden, inside the daemon. |
-| WebView2 | Microsoft's Edge engine, which comes with Windows. On Windows the daemon runs it hidden instead of CEF. |
+| WebView2 | Microsoft's Edge engine, as a runtime already on the system. On Windows the daemon runs it hidden instead of CEF. |
 | MusicKit JS | Apple's JavaScript library for playing Apple Music. It runs in our player page, inside the hidden browser. |
 | Music-User-Token | What Apple gives back after you sign in with your Apple ID. It's what turns previews into full songs. |
 | Widevine | Google's DRM system. Apple Music uses it on Linux and Windows. The browser engine talks to it; we never touch the keys. |
