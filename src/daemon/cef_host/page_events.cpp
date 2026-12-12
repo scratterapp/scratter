@@ -1,5 +1,6 @@
 #include "daemon/cef_host/page_events.hpp"
 
+#include "common/https_url.hpp"
 #include "common/ipc_messages.hpp"
 #include "daemon/cef_host/page_policy.hpp"
 #include "daemon/cef_host/page_scripts.hpp"
@@ -283,7 +284,7 @@ using Result = std::expected<PageEvent, std::string_view>;
     // Only a real link to Apple's covers reaches the desktop's media widget;
     // anything else (javascript:, file:, another site, a bare "https://",
     // spaces) is left out.
-    if (!is_cover_art_url(song.artwork_url)) {
+    if (!common::is_cover_art_url(song.artwork_url)) {
         song.artwork_url.clear();
     }
     return event;
