@@ -724,7 +724,12 @@ int run_daemon(int argc, char** argv) {
                 [&](std::span<const am::common::QueueItem> items) {
                     return playback->append(items);
                 },
-            .next = [&] { return playback->next(); },
+            .next =
+                [&] {
+                    const auto press = playback->press_next();
+                    return am::daemon::TrackHooks::NextAnswer{
+                        .status = press.status, .at_end = press.at_end, .stopped = press.stopped};
+                },
             .previous = [&] { return playback->previous(); },
             .queue =
                 [&] {
@@ -880,12 +885,13 @@ int run_daemon(int argc, char** argv) {
             (void)playback->seek(request.position); // `seeked` tells the widget and the clients
             return;
         case Kind::Next:
-            if (playback->queue().has_next()) {
-                (void)playback->next(); // `switched` tells the widget and the clients
-                return;
+            // A switch: `switched` tells the widget and the clients. On the
+            // last item, a Stop, published like the Stop key's.
+            if (playback->press_next().stopped) {
+                publish();
+                announce_state();
             }
-            state = PlaybackState::Stopped; // MPRIS asks a player with nothing next to stop
-            break;
+            return;
         case Kind::Previous:
             (void)playback->previous();
             return;

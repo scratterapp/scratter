@@ -864,16 +864,23 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     CHECK(queue->current_index == 1);
     CHECK(queue->items.size() == 3);
 
-    // Next, and Next again on the last item, which is refused.
+    // Next, and Next again on the last item, which stops (#290) and keeps
+    // the queue. Play starts it again.
     seq = client.send(Opcode::NextTrackReq);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     track = next_track();
     REQUIRE(track.has_value());
     CHECK(track->queue_index == 2);
     seq = client.send(Opcode::NextTrackReq);
-    auto nak = client.wait_for_result(Opcode::CommandNak, seq);
-    REQUIRE(nak.has_value());
-    CHECK(nak->status == CommandStatus::Failed);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    const auto stop_event = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(stop_event.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*stop_event)->state == PlaybackState::Stopped);
+    seq = client.send(Opcode::PlayReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    const auto play_event = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(play_event.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*play_event)->state == PlaybackState::Playing);
 
     // Previous near the start goes back one...
     seq = client.send(Opcode::PreviousTrackReq);
@@ -907,7 +914,7 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     seq = client.send_queue(Opcode::QueueReplaceReq, 0, three, [](std::vector<std::byte>& frame) {
         frame[kFrameHeaderBytes + offsetof(QueueListHead, current_index)] = std::byte{3};
     });
-    nak = client.wait_for_result(Opcode::CommandNak, seq);
+    auto nak = client.wait_for_result(Opcode::CommandNak, seq);
     REQUIRE(nak.has_value());
     CHECK(nak->status == CommandStatus::BadRequest);
 
@@ -965,7 +972,7 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     CHECK(run_amctl({"--name", name, "queue", "tone", "tone", "tone"}) == 0);
     CHECK(run_amctl({"--name", name, "next"}) == 0);
     CHECK(run_amctl({"--name", name, "next"}) == 0);
-    CHECK(run_amctl({"--name", name, "next"}) == 1); // nothing after the last
+    CHECK(run_amctl({"--name", name, "next"}) == 0); // nothing after the last: it stops
     CHECK(run_amctl({"--name", name, "previous"}) == 0);
     CHECK(run_amctl({"--name", name, "queue", "add", "tone"}) == 0);
     const auto queue_file = dir.path / "queue.txt";
@@ -1113,9 +1120,8 @@ TEST_CASE("Previous on the first item starts it again", "[daemon][queue]") {
 }
 
 // A stop someone asked for lasts: Next to another item, or a load, keeps it
-// stopped, and Next on the last item is refused without a sound. The media
-// keys' Next on the last item asks a player to stop, and a stopped one has
-// nothing to change.
+// stopped. Next on the last item, from a client or the media keys, asks the
+// player to stop (#290), and a stopped one has nothing to change.
 TEST_CASE("a stopped queue stays stopped as it moves", "[daemon][queue]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-stopped-queue";
@@ -1155,12 +1161,16 @@ TEST_CASE("a stopped queue stays stopped as it moves", "[daemon][queue]") {
     CHECK(decode_body<TrackChangedBody>(*track)->queue_index == 1);
     CHECK(page.read().playback_state == PlaybackState::Stopped);
 
-    // Next on the last item: refused, and still stopped.
+    // Next on the last item: a stop, which changes nothing here. The asker
+    // still gets the state after the ack, as after a switch (amctl waits for
+    // it), and it says Stopped.
     seq = client.send(Opcode::NextTrackReq);
-    const auto nak = client.wait_for_result(Opcode::CommandNak, seq);
-    REQUIRE(nak.has_value());
-    CHECK(nak->status == CommandStatus::Failed);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    state = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(state.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Stopped);
     CHECK(page.read().playback_state == PlaybackState::Stopped);
+    CHECK(run_amctl({"--name", name, "next"}) == 0); // the same from amctl
 
     // The media keys' Next on the last item, while stopped: nothing to say.
     sd_bus* bus = nullptr;

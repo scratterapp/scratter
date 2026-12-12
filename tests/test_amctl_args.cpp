@@ -187,7 +187,7 @@ TEST_CASE("other refusals keep their words", "[amctl]") {
     CHECK(answer_text(Command::Seek, CommandStatus::NotSupported) ==
           "nothing is loaded, or what plays has no length to seek in");
     CHECK(answer_text(Command::Next, CommandStatus::Failed) ==
-          "nothing comes after this in the queue");
+          "nothing is loaded, or the daemon couldn't start its browser (CEF)");
     CHECK(answer_text(Command::Previous, CommandStatus::Failed) ==
           "nothing is loaded, or the daemon couldn't start its browser (CEF)");
     CHECK(answer_text(Command::AppendToQueue, CommandStatus::Failed) ==
