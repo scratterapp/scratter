@@ -9,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -254,6 +255,88 @@ TEST_CASE("the web audio ring drops what doesn't fit, and counts it") {
     CHECK(reader->drain(got.deliver()) == 128);
     CHECK(got.matches(web_audio::kCapacityFrames, at + 128, 128));
     CHECK(reader->resets() == 0);
+}
+
+TEST_CASE("the web audio ring reads the page's dropped count, and a new ring starts at 0") {
+    const Memory memory;
+    auto reader = RingReader::create(memory.span(), 1, 48000);
+    REQUIRE(reader);
+    CHECK(reader->dropped() == 0);
+    Writer writer{memory, 1};
+    while (writer.write(128, 0)) {
+    }
+    CHECK(reader->dropped() == 128);
+    CHECK(!writer.write(256, 0));
+    CHECK(reader->dropped() == 384);
+    Got got;
+    CHECK(reader->drain(got.deliver()) == web_audio::kCapacityFrames);
+    CHECK(reader->dropped() == 384); // draining leaves the count alone
+
+    // The next page's ring, retired or not, counts from 0.
+    reader->retire();
+    auto next = RingReader::create(memory.span(), 2, 48000);
+    REQUIRE(next);
+    CHECK(next->dropped() == 0);
+    CHECK(memory.word(web_audio::kDroppedWord) == 0);
+}
+
+TEST_CASE(
+    "the page's dropped frames are added up across rings and reported at most once a second") {
+    using namespace std::chrono_literals;
+    using Clock = web_audio::DropReport::Clock;
+    const Clock::time_point start{};
+    web_audio::DropReport report;
+
+    // Nothing dropped: nothing to say.
+    CHECK(!report.update(0, start));
+    CHECK(report.total() == 0);
+
+    // The first drops are reported at once.
+    CHECK(report.update(128, start + 10ms) == 128u);
+    // More within the second wait; the same count says nothing.
+    CHECK(!report.update(256, start + 500ms));
+    CHECK(report.total() == 256);
+    // Grown since the last report, and a second on: reported, even with no
+    // new drops since.
+    CHECK(report.update(256, start + 2s) == 256u);
+    CHECK(!report.update(384, start + 2500ms));
+    CHECK(report.update(384, start + 3500ms) == 384u);
+    CHECK(!report.update(384, start + 5s));
+
+    // A new ring's count starts at 0 again; the total carries on.
+    report.new_ring();
+    CHECK(!report.update(0, start + 6s));
+    CHECK(report.total() == 384);
+    CHECK(report.update(100, start + 6s) == 484u);
+
+    // The page's count wraps at 2^32, and the total doesn't.
+    report.new_ring();
+    constexpr std::uint32_t kMax = std::numeric_limits<std::uint32_t>::max();
+    CHECK(report.update(kMax, start + 8s) == std::uint64_t{484} + kMax);
+    CHECK(report.update(9, start + 10s) == std::uint64_t{484} + (std::uint64_t{1} << 32) + 9u);
+}
+
+TEST_CASE("the page's drops on a real ring reach the report, and its next ring counts afresh") {
+    const Memory memory;
+    auto reader = RingReader::create(memory.span(), 1, 48000);
+    REQUIRE(reader);
+    Writer writer{memory, 1};
+    while (writer.write(128, 0)) {
+    }
+    web_audio::DropReport report;
+    const web_audio::DropReport::Clock::time_point start{};
+    CHECK(report.update(reader->dropped(), start) == 128u);
+
+    // What the web view does when a page goes: the last count is taken in,
+    // then the ring is retired and the next one starts from 0.
+    CHECK(!writer.write(64, 0));
+    CHECK(!report.update(reader->dropped(), start)); // too soon to say again
+    reader->retire();
+    report.new_ring();
+    auto next = RingReader::create(memory.span(), 2, 48000);
+    REQUIRE(next);
+    CHECK(next->dropped() == 0);
+    CHECK(report.update(next->dropped(), start + std::chrono::seconds(1)) == 192u);
 }
 
 TEST_CASE("the web audio ring pokes once until it's drained") {

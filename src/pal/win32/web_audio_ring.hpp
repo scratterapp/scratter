@@ -61,6 +61,12 @@
 // which retire() clears when the web view is done with a ring, and
 // webview2_view.cpp ignores a poke for any other number, so a page that has
 // gone can't feed the next one.
+//
+// Frames the page couldn't fit (word 17) are the page's count, so dropped()
+// is only ever logged, never trusted for anything else. DropReport adds them
+// up across rings and says when the daemon's log should hear about them, the
+// way the daemon reports late buffers: when there are new ones, at most once
+// a second.
 
 #include "common/nonblocking.hpp"
 
@@ -68,6 +74,7 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -215,6 +222,11 @@ class RingReader {
     [[nodiscard]] std::uint32_t generation() const noexcept { return generation_; }
     // How many times the write index made no sense and the ring started over.
     [[nodiscard]] std::uint64_t resets() const noexcept { return resets_; }
+    // How many frames the page says it dropped because the ring was full,
+    // since this ring was made (it wraps at 2^32, as the page's count does).
+    [[nodiscard]] std::uint32_t dropped() const noexcept {
+        return word(kDroppedWord).load(std::memory_order_relaxed);
+    }
 
   private:
     static constexpr std::uint32_t kMask = kCapacityFrames - 1;
@@ -243,6 +255,39 @@ class RingReader {
     std::uint32_t read_ = 0;
     std::uint64_t resets_ = 0;
     std::array<std::array<float, kChunkFrames>, kChannels> scratch_{};
+};
+
+// The page's dropped frames, added up across its rings, and when to log
+// them: when the total has grown, and at most once every kEvery.
+class DropReport {
+  public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr auto kEvery = std::chrono::seconds(1);
+
+    // Takes a ring's dropped() as it is now. Returns the total so far when
+    // it's time to log it, nullopt otherwise.
+    [[nodiscard]] std::optional<std::uint64_t> update(std::uint32_t ring_dropped,
+                                                      Clock::time_point now) noexcept {
+        total_ += ring_dropped - seen_; // wraps with the page's count
+        seen_ = ring_dropped;
+        if (total_ == reported_ || (reported_at_ && now - *reported_at_ < kEvery)) {
+            return std::nullopt;
+        }
+        reported_ = total_;
+        reported_at_ = now;
+        return total_;
+    }
+
+    // The next ring counts from 0 again; the total carries on.
+    void new_ring() noexcept { seen_ = 0; }
+
+    [[nodiscard]] std::uint64_t total() const noexcept { return total_; }
+
+  private:
+    std::uint64_t total_ = 0;
+    std::uint64_t reported_ = 0;
+    std::uint32_t seen_ = 0;
+    std::optional<Clock::time_point> reported_at_;
 };
 
 } // namespace am::pal::web_audio
