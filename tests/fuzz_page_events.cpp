@@ -1,5 +1,5 @@
 // libFuzzer target for the player page's am: lines (page_events.hpp) and the
-// browser's address list (page_policy.hpp). Both read what a web page hands
+// browser's address list (page_policy.hpp, common/https_url.hpp). Both read what a web page hands
 // the daemon, so nothing in them may crash or read out of bounds on any
 // input.
 //
@@ -12,6 +12,7 @@
 // ctest --preset linux-fuzz runs a short smoke version, starting from the
 // lines in docs/CEF.md (the -dict below).
 
+#include "common/https_url.hpp"
 #include "daemon/cef_host/page_events.hpp"
 #include "daemon/cef_host/page_policy.hpp"
 #include "daemon/cef_host/page_scripts.hpp"
@@ -30,7 +31,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         const am::daemon::PageTrack& song = event->track;
         if (event->kind == am::daemon::PageEventKind::Track &&
             (song.catalog_id == 0 || song.duration > am::daemon::kMaxSongDuration ||
-             (!song.artwork_url.empty() && !am::daemon::is_cover_art_url(song.artwork_url)))) {
+             (!song.artwork_url.empty() && !am::common::is_cover_art_url(song.artwork_url)))) {
             std::abort();
         }
         // Only a sign-in that worked carries a token, and only one that is one.
@@ -53,7 +54,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     }
     (void)am::daemon::is_allowed_url(line, am::daemon::PageSites::Player);
     (void)am::daemon::is_allowed_url(line, am::daemon::PageSites::Film);
-    (void)am::daemon::is_cover_art_url(line);
+    (void)am::common::is_cover_art_url(line);
     (void)am::daemon::printable_text(line, size / 2);
     return 0;
 }
