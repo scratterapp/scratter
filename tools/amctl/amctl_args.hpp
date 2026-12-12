@@ -442,9 +442,10 @@ struct Coverage {
     case Opcode::AuthEscalationReq:
         return {Kind::Command, "auth"};
 
-    // The audio mode, removing from and shuffling the queue: not in the
-    // daemon yet.
+    // The audio mode, repeat, removing from and shuffling the queue: not in
+    // the daemon yet.
     case Opcode::SetAudioModeReq:
+    case Opcode::SetRepeatModeReq:
     case Opcode::QueueRemoveReq:
     case Opcode::QueueShuffleReq:
         return {Kind::NotYet, {}};

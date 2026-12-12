@@ -25,7 +25,7 @@ inline common::TelemetrySnapshot stamped(std::uint64_t n) {
     s.playback_state = static_cast<common::PlaybackState>(n & 0xFFU);
     s.exclusive_mode_active = static_cast<std::uint8_t>(n);
     s.volume_percent = static_cast<std::uint8_t>(n);
-    s.reserved_pad = static_cast<std::uint8_t>(n);
+    s.repeat_mode = static_cast<common::RepeatMode>(n);
     for (float& band : s.fft_magnitude_db) {
         band = std::bit_cast<float>(n32);
     }

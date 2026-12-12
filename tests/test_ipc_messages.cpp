@@ -109,6 +109,26 @@ TEST_CASE("SetVolumeBody round-trips 0 to 100 and refuses more", "[ipc][messages
     CHECK(too_loud.error() == BodyError::BadValue);
 }
 
+TEST_CASE("SetRepeatModeBody round-trips Off, All and One and refuses any other byte",
+          "[ipc][messages]") {
+    for (const RepeatMode mode : {RepeatMode::Off, RepeatMode::All, RepeatMode::One}) {
+        const auto received = round_trip(Opcode::SetRepeatModeReq, SetRepeatModeBody{.mode = mode});
+        REQUIRE(received.has_value());
+        CHECK(received->mode == mode);
+    }
+
+    CHECK(static_cast<int>(RepeatMode::Off) == 0);
+    CHECK(static_cast<int>(RepeatMode::All) == 1);
+    CHECK(static_cast<int>(RepeatMode::One) == 2);
+
+    for (unsigned byte = 3; byte <= 0xFF; ++byte) {
+        const std::array payload{static_cast<std::byte>(byte)};
+        const auto result = decode_body<SetRepeatModeBody>(payload);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error() == BodyError::BadValue);
+    }
+}
+
 TEST_CASE("CommandResultBody round-trips and lands at the spec offsets", "[ipc][messages]") {
     const CommandResultBody sent{
         .request_seq_id = 0x0102030405060708,
@@ -556,6 +576,7 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     };
     check_sizes(std::type_identity<HelloBody>{});
     check_sizes(std::type_identity<SetVolumeBody>{});
+    check_sizes(std::type_identity<SetRepeatModeBody>{});
     check_sizes(std::type_identity<SeekBody>{});
     check_sizes(std::type_identity<CommandResultBody>{});
     check_sizes(std::type_identity<PlaybackStateBody>{});
