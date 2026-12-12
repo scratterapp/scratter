@@ -92,7 +92,7 @@ bool player_takes_keys() {
 
 void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
                           const TelemetryReader& telemetry, DaemonLink& link, PlayerKeys keys,
-                          Screen& screen) {
+                          Screen& screen, std::string_view playing_from) {
     using namespace palette;
     const std::string daemon =
         state.daemon_name.empty() ? std::string{am::common::kDaemonName} : state.daemon_name;
@@ -171,11 +171,20 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::Begin("now playing", nullptr, kFlags);
 
     const ImVec2 size = ImGui::GetWindowSize();
-    // The label is lit while music plays and dims when it doesn't.
-    draw_record(*ImGui::GetWindowDrawList(), ImGui::GetWindowPos(), size, playing ? 0.92f : 0.35f);
-
     const float em = ImGui::GetFontSize();
     const float margin = em * 3.0f;
+
+    // The cover on the right, a stand-in until am-ui loads real ones (#320),
+    // the same one as the library's player bar. Left out when the window is
+    // too narrow for it beside the controls (about 31 em wide).
+    const float cover = std::min(size.y * 0.56f, size.x * 0.34f);
+    const float cover_left = size.x - margin - cover;
+    if (cover >= em * 8.0f && cover_left >= margin + em * 31.0f) {
+        const ImVec2 origin = ImGui::GetWindowPos();
+        const float cover_top = std::max(em * 4.0f, (size.y - cover) * 0.5f);
+        draw_cover(*ImGui::GetWindowDrawList(), {origin.x + cover_left, origin.y + cover_top},
+                   cover, 0);
+    }
 
     // The way to the playlists (views/library_view.cpp), in the top corner
     // where it stays in view however small the window gets.
@@ -217,16 +226,32 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::SetItemTooltip("%s", tip.c_str());
     }
 
+    // Over the title: the playlist it's playing from, or the app's name
+    // when nothing from a playlist plays.
+    const float title_right = std::max(size.x * 0.52f, margin + em * 12.0f);
     ImGui::SetCursorPos({margin, size.y * 0.16f});
-    draw_app_label(fonts);
+    if (playing_from.empty()) {
+        draw_app_label(fonts);
+    } else {
+        small_caps(fonts, "PLAYING FROM", kTextDim);
+        ImGui::SameLine(0.0f, em * 0.6f);
+        ImGui::PushFont(fonts.body_bold, kBodySize * 0.82f);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float width = ImGui::GetWindowPos().x + title_right - at.x;
+        ImGui::Dummy({std::max(width, 1.0f), ImGui::GetTextLineHeight()});
+        if (draw_fitted(*ImGui::GetWindowDrawList(), at, playing_from, width, to_u32(kText))) {
+            ImGui::SetItemTooltip("%.*s", static_cast<int>(playing_from.size()),
+                                  playing_from.data());
+        }
+        ImGui::PopFont();
+    }
 
     // What's playing, from the daemon's TrackChangedEvent (#38). Until Apple
     // Music arrives it's one of the test sources.
-    // A title that doesn't fit on one line before the record on the right
+    // A title that doesn't fit on one line before the cover on the right
     // gets a smaller size, then wraps. Apple Music titles run long.
     ImGui::SetCursorPosX(margin);
     const std::string title(displayed_track_title(state));
-    const float title_right = std::max(size.x * 0.52f, margin + em * 12.0f);
     ImGui::PushFont(fonts.display, kBodySize * 3.6f);
     if (ImGui::CalcTextSize(title.c_str()).x > title_right - margin) {
         ImGui::PopFont();
@@ -264,7 +289,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     // Sit the word on the clock's baseline rather than its top.
     ImGui::SetCursorScreenPos(
         {ImGui::GetCursorScreenPos().x, clock_bottom - ImGui::GetTextLineHeight() * 1.45f});
-    small_caps(fonts, playback_word(state.playback), playing ? kAccent : kTextDim);
+    small_caps(fonts, playback_word(state.playback), playing ? kText : kTextDim);
 
     if (length > 0) {
         // A source with a length (the test films) gets a bar you can drag
@@ -396,7 +421,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         !keyring_refused(state.auth, state.auth_problem)) {
         const std::string problem = auth_problem_text(state.auth_problem);
         ImGui::SetCursorPosX(margin);
-        ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+        ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
         ImGui::TextUnformatted(problem.c_str());
         ImGui::PopStyleColor();
     }
@@ -407,7 +432,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         const std::string failure = command_failure_text(*state.last_result);
         if (!failure.empty()) {
             ImGui::SetCursorPosX(margin);
-            ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+            ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
             ImGui::TextUnformatted(failure.c_str());
             ImGui::PopStyleColor();
         }

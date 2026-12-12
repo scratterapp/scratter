@@ -1,9 +1,9 @@
 #pragma once
 
 // What the window shows while it isn't connected to the daemon: a title, a
-// line saying what the connection is doing and how to start the daemon, and a
-// record drawn in the background. The daemon link keeps retrying on its own
-// thread meanwhile, and the now-playing view takes over once it's connected.
+// line saying what the connection is doing and how to start the daemon. The
+// daemon link keeps retrying on its own thread meanwhile, and the now-playing
+// view takes over once it's connected.
 
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"

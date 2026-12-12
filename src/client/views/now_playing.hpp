@@ -1,7 +1,8 @@
 #pragma once
 
-// The now-playing view (issue #37): what's playing, where playback is, and
-// play/pause, previous and next (#290), stop and volume. Everything amctl
+// The now-playing view (issue #37): what's playing and the playlist it's
+// playing from, its cover, where playback is, and play/pause, previous and
+// next (#290), stop and volume. Everything amctl
 // can do, with buttons. A Spectrum chip turns on the bars along the bottom
 // (#40, views/spectrum.hpp).
 //
@@ -18,6 +19,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace am::client {
@@ -49,9 +51,12 @@ class NowPlayingView {
 
     // Fills the whole SDL window. Call between ImGui::NewFrame() and
     // ImGui::Render(), only while `state.status` is Connected. The Library
-    // chip sets `screen` to Screen::Library.
+    // chip sets `screen` to Screen::Library. `playing_from` names the
+    // playlist the daemon's queue came from (LibraryView::active_playlist_name()),
+    // or is empty when none did.
     void draw(const Fonts& fonts, const DaemonState& state, const TelemetryReader& telemetry,
-              DaemonLink& link, PlayerKeys keys, Screen& screen);
+              DaemonLink& link, PlayerKeys keys, Screen& screen,
+              std::string_view playing_from = {});
 
     // True while the spectrum is turned on, so main_client.cpp draws every
     // frame instead of only after events.

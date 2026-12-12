@@ -792,6 +792,8 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
         scene.state.playback = am::common::PlaybackState::Playing;
         scene.frame();
         CHECK(scene.view.active_playlist_id() == "p.1");
+        // The now-playing view says "Playing from" this name.
+        CHECK(scene.view.active_playlist_name() == "Late Night Drive");
 
         // TrackChangedEvent arrives on a later frame.
         scene.state.track_source = am::common::TrackSource::Catalog;
@@ -812,6 +814,40 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
         scene.state.queue_revision = 6;
         scene.frame();
         CHECK(scene.view.active_playlist_id().empty());
+        CHECK(scene.view.active_playlist_name().empty());
+    }
+
+    SECTION("follow() keeps the active playlist current while the now-playing view is shown") {
+        Scene scene;
+        scene.state.has_queue = true;
+        scene.state.queue_revision = 4;
+        scene.state.track_source = am::common::TrackSource::None;
+        scene.state.playback = am::common::PlaybackState::Stopped;
+        REQUIRE(scene.wait_until_loaded());
+
+        for (int y = 90; y < 260 && !scene.view.asked_queue_request(); y += 8) {
+            for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+            }
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        const am::client::RequestId req_id = *scene.view.asked_queue_request();
+
+        // The window goes to the now-playing view before the daemon answers,
+        // so the library isn't drawn: main_client.cpp calls follow() instead.
+        scene.state.last_result = am::client::CommandResult{
+            .id = req_id, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Ok};
+        scene.state.queue_revision = 5;
+        scene.view.follow(scene.state);
+        CHECK(scene.view.active_playlist_id() == "p.1");
+        CHECK(scene.view.active_playlist_name() == "Late Night Drive");
+
+        // Something else replaces the queue (amctl, say): no playlist plays
+        // any more, so the now-playing view has none to name.
+        scene.state.queue_revision = 6;
+        scene.view.follow(scene.state);
+        CHECK(scene.view.active_playlist_id().empty());
+        CHECK(scene.view.active_playlist_name().empty());
     }
 
     SECTION("switching playlists before a failed ReplaceQueue does not leave it active") {

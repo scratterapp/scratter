@@ -18,7 +18,7 @@ void draw_spectrum(ImDrawList& draw, ImVec2 min, ImVec2 max,
     // A sliver even at the floor, so the strip reads as a row of bars, not
     // as nothing, while it's quiet.
     const float sliver = std::max(1.0f, height * 0.02f);
-    const ImU32 color = to_u32(palette::kAccent, 0.85f * alpha);
+    const ImU32 color = to_u32(palette::kTextDim, 0.85f * alpha);
     for (std::size_t band = 0; band < common::kFftBandCount; ++band) {
         const float left = min.x + slot * static_cast<float>(band);
         const float top = max.y - std::max(sliver, height * bar_fraction(bands_db[band]));
