@@ -99,7 +99,10 @@ TEST_CASE("the setters take a whole track's life without sending requests", "[me
         .title = "Test Track",
         .artist = "Test Artist",
         .album = "Test Album",
-        .artwork_url = "https://example.com/cover.jpg",
+        // A file that isn't there rather than a web address. On Windows an
+        // image still downloading when the test ends likely hangs its exit
+        // now and then (#296).
+        .artwork_url = "file:///C:/nonexistent/cover.jpg",
         .length = 3min,
     });
     controls->set_playback_state(PlaybackState::Buffering);
