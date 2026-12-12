@@ -43,6 +43,15 @@ enum class PlaybackState : std::uint8_t {
     Buffering = 3,
 };
 
+// What happens when the play queue reaches an end (spec 3.2, "The play queue").
+// Off stops after the last item, All wraps to the first, One restarts a song
+// that ended on its own. Also the body of SetRepeatModeReq.
+enum class RepeatMode : std::uint8_t {
+    Off = 0,
+    All = 1,
+    One = 2,
+};
+
 struct alignas(64) TelemetrySnapshot {
     std::uint64_t track_catalog_id{0}; // Active Apple Music catalog ID
     std::uint64_t pts_micros{0};       // Playback cursor in microseconds
@@ -51,9 +60,9 @@ struct alignas(64) TelemetrySnapshot {
     float clock_drift_ppm{0.0f};       // PI resampler compensation in ppm
     std::uint32_t sample_rate_hz{0};   // Active sink rate, e.g. 48000
     PlaybackState playback_state{PlaybackState::Stopped};
-    std::uint8_t exclusive_mode_active{0}; // 1 if WASAPI exclusive / direct ALSA
-    std::uint8_t volume_percent{0};        // Output volume, 0 to 100
-    std::uint8_t reserved_pad{0};
+    std::uint8_t exclusive_mode_active{0};               // 1 if WASAPI exclusive / direct ALSA
+    std::uint8_t volume_percent{0};                      // Output volume, 0 to 100
+    RepeatMode repeat_mode{RepeatMode::Off};             // the queue's repeat mode
     std::array<float, kFftBandCount> fft_magnitude_db{}; // [-96.0, 0.0] dB per band
     // The fields above take 296 bytes. Spelling out the rest of the cache line
     // means the struct has no compiler-inserted padding, so every byte that
@@ -64,6 +73,8 @@ struct alignas(64) TelemetrySnapshot {
 static_assert(sizeof(TelemetrySnapshot) == 320, "TelemetrySnapshot layout changed");
 static_assert(offsetof(TelemetrySnapshot, fft_magnitude_db) == 40,
               "unexpected padding before fft_magnitude_db");
+static_assert(offsetof(TelemetrySnapshot, repeat_mode) == 39,
+              "unexpected padding before repeat_mode");
 static_assert(offsetof(TelemetrySnapshot, reserved_tail) == 296,
               "unexpected padding before reserved_tail");
 static_assert(std::is_trivially_copyable_v<TelemetrySnapshot>);

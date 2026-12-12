@@ -73,6 +73,7 @@ enum class Opcode : std::uint8_t {
     SetAudioModeReq = 0x16,
     NextTrackReq = 0x17,     // the next item in the play queue
     PreviousTrackReq = 0x18, // the item before, or the start of this one
+    SetRepeatModeReq = 0x19, // Off, All or One (RepeatMode)
 
     // Queue mutation (0x20 - 0x2F)
     QueueReplaceReq = 0x20,
@@ -112,6 +113,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::SetAudioModeReq:
     case Opcode::NextTrackReq:
     case Opcode::PreviousTrackReq:
+    case Opcode::SetRepeatModeReq:
     case Opcode::QueueReplaceReq:
     case Opcode::QueueAppendReq:
     case Opcode::QueueRemoveReq:

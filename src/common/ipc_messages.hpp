@@ -15,6 +15,7 @@
 //   PauseReq             (none)               client
 //   StopReq              (none)               client
 //   SetVolumeReq         SetVolumeBody        client
+//   SetRepeatModeReq     SetRepeatModeBody    client, to loop the queue or one song
 //   SeekReq              SeekBody             client, to jump to a point in the track
 //   CommandAck           CommandResultBody    daemon, when a request worked
 //   CommandNak           CommandResultBody    daemon, when it didn't
@@ -111,6 +112,12 @@ struct SetVolumeBody {
 };
 
 inline constexpr std::uint8_t kMaxVolumePercent = 100;
+
+// SetRepeatModeReq. What the play queue does at its end (RepeatMode, shared
+// with the telemetry page).
+struct SetRepeatModeBody {
+    RepeatMode mode;
+};
 
 // SeekReq. Jump to `position_micros` from the start of the track. Always an
 // absolute position: a relative jump ("+10 s") is worked out by the sender
@@ -457,6 +464,7 @@ concept WireBody = std::is_trivially_copyable_v<T> && std::has_unique_object_rep
 
 static_assert(WireBody<HelloBody> && sizeof(HelloBody) == 32);
 static_assert(WireBody<SetVolumeBody> && sizeof(SetVolumeBody) == 1);
+static_assert(WireBody<SetRepeatModeBody> && sizeof(SetRepeatModeBody) == 1);
 static_assert(WireBody<SeekBody> && sizeof(SeekBody) == 8);
 static_assert(WireBody<CommandResultBody> && sizeof(CommandResultBody) == 16);
 static_assert(offsetof(CommandResultBody, request_opcode) == 8);
@@ -496,6 +504,16 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
 
 [[nodiscard]] constexpr bool is_valid(const SetVolumeBody& body) noexcept {
     return body.volume_percent <= kMaxVolumePercent;
+}
+
+[[nodiscard]] constexpr bool is_valid(const SetRepeatModeBody& body) noexcept {
+    switch (body.mode) {
+    case RepeatMode::Off:
+    case RepeatMode::All:
+    case RepeatMode::One:
+        return true;
+    }
+    return false;
 }
 
 [[nodiscard]] constexpr bool is_valid(const SeekBody& body) noexcept {
