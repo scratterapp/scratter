@@ -379,10 +379,9 @@ parse_arguments(std::span<const std::string_view> args) {
     if (command == Command::Seek && status == CommandStatus::NotSupported) {
         return "nothing is loaded, or what plays has no length to seek in";
     }
-    if (command == Command::Next && status == CommandStatus::Failed) {
-        return "nothing comes after this in the queue";
-    }
-    if (command == Command::Previous && status == CommandStatus::Failed) {
+    // Next on the last item stops, with an Ok (#290).
+    if ((command == Command::Next || command == Command::Previous) &&
+        status == CommandStatus::Failed) {
         return "nothing is loaded, or the daemon couldn't start its browser (CEF)";
     }
     if (command == Command::AppendToQueue && status == CommandStatus::Failed) {

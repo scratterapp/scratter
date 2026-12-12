@@ -56,6 +56,7 @@ set(AM_TESTS
     test_catalog_search
     test_user_library
     test_page_events
+    test_https_url
     test_page_policy
     test_page_scripts
     test_page_log

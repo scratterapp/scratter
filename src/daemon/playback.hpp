@@ -155,6 +155,16 @@ class Playback {
     [[nodiscard]] CommandStatus append(std::span<const common::QueueItem> items);
     [[nodiscard]] CommandStatus next();
     [[nodiscard]] CommandStatus previous();
+    // Next pressed, by a client's NextTrackReq or the media keys (#290): the
+    // next item, or on the last item a Stop, as Apple Music, Spotify and
+    // MPRIS do, keeping the queue. Failed, as next(), with nothing loaded.
+    // Both paths use this, so they can't drift.
+    struct NextPress {
+        CommandStatus status = CommandStatus::Ok; // next()'s, or Ok for the Stop
+        bool at_end = false;                      // it was the last item, so a Stop
+        bool stopped = false; // the Stop changed state(); the daemon publishes it
+    };
+    [[nodiscard]] NextPress press_next();
     [[nodiscard]] CommandStatus seek(std::chrono::microseconds to);
 
     // A play, pause or stop from a client or a media key: what plays is in

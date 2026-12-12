@@ -254,16 +254,21 @@ TEST_CASE("MPRIS clients see what the daemon sets", "[mpris]") {
     std::string title;
     std::optional<int> can_seek;
     std::optional<int> can_go_next;
+    std::optional<int> can_go_previous;
     REQUIRE(h.run_client([&](const Client& c) {
         status = c.get_string("PlaybackStatus");
         title = c.title();
         can_seek = c.get<int>("CanSeek", 'b');
         can_go_next = c.get<int>("CanGoNext", 'b');
+        can_go_previous = c.get<int>("CanGoPrevious", 'b');
     }));
     CHECK(status == "Stopped");
     CHECK(title == "(none)");
     CHECK(can_seek == 0);
-    CHECK(can_go_next == 0); // no play queue yet
+    // Always on (#309), as on Windows: the daemon decides what a press does
+    // when there's nothing to move to.
+    CHECK(can_go_next == 1);
+    CHECK(can_go_previous == 1);
 
     h.controls->set_track({.title = "Tears of Steel",
                            .artist = "Blender Foundation",

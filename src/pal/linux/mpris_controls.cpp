@@ -404,8 +404,10 @@ const sd_bus_vtable kRootVtable[] = {
     SD_BUS_VTABLE_END,
 };
 
-// CanGoNext and CanGoPrevious stay false until there's a play queue to move
-// through; the interface gets a setter for them then.
+// CanGoNext and CanGoPrevious are always true (#309), as on Windows: the
+// daemon moves through its play queue and decides what a press does when
+// there's nothing to move to (Next on the last item stops, Previous starts
+// the item over).
 const sd_bus_vtable kPlayerVtable[] = {
     SD_BUS_VTABLE_START(0),
     SD_BUS_METHOD("Next", "", "", simple_request<Kind::Next>, 0),
@@ -425,8 +427,8 @@ const sd_bus_vtable kPlayerVtable[] = {
     SD_BUS_PROPERTY("Position", "x", get_position, 0, 0),
     SD_BUS_PROPERTY("MinimumRate", "d", get_rate, 0, kConst),
     SD_BUS_PROPERTY("MaximumRate", "d", get_rate, 0, kConst),
-    SD_BUS_PROPERTY("CanGoNext", "b", get_false, 0, kConst),
-    SD_BUS_PROPERTY("CanGoPrevious", "b", get_false, 0, kConst),
+    SD_BUS_PROPERTY("CanGoNext", "b", get_true, 0, kConst),
+    SD_BUS_PROPERTY("CanGoPrevious", "b", get_true, 0, kConst),
     SD_BUS_PROPERTY("CanPlay", "b", get_true, 0, kConst),
     SD_BUS_PROPERTY("CanPause", "b", get_true, 0, kConst),
     SD_BUS_PROPERTY("CanSeek", "b", get_can_seek, 0, kEmits),

@@ -8,7 +8,6 @@
 
 using am::daemon::is_allowed_host;
 using am::daemon::is_allowed_url;
-using am::daemon::is_cover_art_url;
 using am::daemon::PageSites;
 
 namespace {
@@ -36,8 +35,6 @@ static_assert(!is_allowed_url("https://example.com/", PageSites::Player));
 // The films' hosts aren't on the player page's list, and Apple isn't on the films'.
 static_assert(!is_allowed_url("https://storage.googleapis.com/bucket/x", PageSites::Player));
 static_assert(!is_allowed_url("https://api.music.apple.com/v1", PageSites::Film));
-static_assert(is_cover_art_url("https://is1-ssl.mzstatic.com/image/thumb/x/600x600bb.jpg"));
-static_assert(!is_cover_art_url("https://music.apple.com/x.jpg"));
 
 TEST_CASE("the player page may load our pages and Apple's sites", "[page]") {
     for (const char* url : {
@@ -163,27 +160,4 @@ TEST_CASE("host names are matched whole and without case", "[page]") {
     CHECK_FALSE(is_allowed_host("music..mzstatic.com", PageSites::Player));
     CHECK_FALSE(is_allowed_host(std::string_view("apple.com\0.evil", 15), PageSites::Player));
     CHECK_FALSE(is_allowed_host("xn--pple-43d.com", PageSites::Player));
-}
-
-TEST_CASE("cover art links go only to Apple's covers", "[page]") {
-    CHECK(is_cover_art_url("https://is1-ssl.mzstatic.com/image/thumb/x/600x600bb.jpg"));
-    CHECK(is_cover_art_url("https://mzstatic.com/x.jpg"));
-    for (const char* url : {
-             "",
-             "https://",
-             "https://apple.com/x.jpg", // the browser may load it, but it isn't a cover
-             "https://storage.googleapis.com/bucket/x.jpg",
-             "https://player.invalid/x.jpg",
-             "http://a.mzstatic.com/x.jpg",
-             "https://a.mzstatic.com.evil.example/x.jpg",
-             "https://a.mzstatic.com/x y.jpg",
-             "https://a.mzstatic.com/x\ty.jpg",
-             "https://a.mzstatic.com/x\x7fy.jpg",
-             "https://a.mzstatic.com/\xC3\xA9.jpg",
-             "data:image/png;base64,iVBORw0KGgo=",
-             "blob:https://a.mzstatic.com/1f0c",
-         }) {
-        INFO(url);
-        CHECK_FALSE(is_cover_art_url(url));
-    }
 }

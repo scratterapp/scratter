@@ -270,6 +270,9 @@ TEST_CASE("playback can start with nothing loaded (#181)", "[playback]") {
 
     // Next, Previous and Seek are refused cleanly.
     CHECK(f.playback->next() == CommandStatus::Failed);
+    const Playback::NextPress pressed = f.playback->press_next(); // no Stop to make
+    CHECK(pressed.status == CommandStatus::Failed);
+    CHECK_FALSE(pressed.stopped);
     CHECK(f.playback->previous() == CommandStatus::Failed);
     CHECK(f.playback->seek(10s) == CommandStatus::NotSupported);
 
@@ -694,6 +697,44 @@ TEST_CASE("Next and Previous at the ends of the queue", "[playback][queue]") {
         CHECK(f.playback->next() == CommandStatus::Failed);
         CHECK_FALSE(f.playback->switching());
         CHECK(f.calls.empty());
+    }
+    // Next pressed, from a client or the media keys (#290): on the last item
+    // it stops, as Apple Music and Spotify do, and keeps the queue.
+    SECTION("Next pressed on the last item stops") {
+        Playback::NextPress pressed = f.playback->press_next();
+        CHECK(pressed.status == CommandStatus::Ok);
+        CHECK(pressed.at_end);
+        CHECK(pressed.stopped);
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.playback->state() == PlaybackState::Stopped);
+        CHECK(f.playback->queue().size() == 1);
+        // Pressed again: still Ok, and nothing more to change.
+        pressed = f.playback->press_next();
+        CHECK(pressed.status == CommandStatus::Ok);
+        CHECK(pressed.at_end);
+        CHECK_FALSE(pressed.stopped);
+    }
+    SECTION("Next pressed on the last item during a switch to it: the switch ends stopped") {
+        REQUIRE(f.playback->replace(list_of({tone(), tone()}, 1)) == CommandStatus::Ok);
+        REQUIRE(f.playback->switching());
+        const Playback::NextPress pressed = f.playback->press_next();
+        CHECK(pressed.status == CommandStatus::Ok);
+        CHECK(pressed.stopped);
+        f.finish();
+        CHECK(f.playback->current_track().queue_index == 1);
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
+    SECTION("Next pressed with an item after it moves on") {
+        REQUIRE(f.playback->replace(list_of({tone(), tone()}, 0)) == CommandStatus::Ok);
+        f.finish();
+        const Playback::NextPress pressed = f.playback->press_next();
+        CHECK(pressed.status == CommandStatus::Ok);
+        CHECK_FALSE(pressed.at_end);
+        CHECK_FALSE(pressed.stopped);
+        CHECK(f.playback->switching());
+        f.finish();
+        CHECK(f.playback->current_track().queue_index == 1);
+        CHECK(f.audio->state() == PlaybackState::Playing);
     }
     SECTION("Previous on the first item, with a length, is a seek to 0") {
         f.move_to(1s); // even before kRestartAfter: there's nothing before it

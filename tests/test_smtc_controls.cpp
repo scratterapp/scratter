@@ -28,6 +28,7 @@
 #include <wrl/wrappers/corewrappers.h>
 
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -49,6 +50,11 @@ using namespace std::chrono_literals;
 
 constexpr auto kPaused = control::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Paused;
 constexpr auto kPlaying = control::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Playing;
+
+// How long each wait below gives the desktop. A wait ends as soon as what it
+// waits for is there, so this only costs time when the test fails. It's long
+// because a busy CI runner under AddressSanitizer is slow (#296).
+constexpr auto kPatience = 10s;
 
 // WinRT for this thread, ended after everything declared below it is gone.
 struct WinRt {
@@ -75,7 +81,7 @@ template <typename Operation, typename Result> bool wait_for(Operation* operatio
     if (FAILED(operation->QueryInterface(IID_PPV_ARGS(&info)))) {
         return false;
     }
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + kPatience;
     AsyncStatus status = AsyncStatus::Started;
     while (SUCCEEDED(info->get_Status(&status)) && status == AsyncStatus::Started &&
            std::chrono::steady_clock::now() < deadline) {
@@ -122,13 +128,13 @@ find_session(control::IGlobalSystemMediaTransportControlsSessionManager* manager
     return nullptr;
 }
 
-// The status the desktop sees for `session`, once it's `wanted` or after 3
-// seconds. Changes reach it a moment after set_playback_state().
+// The status the desktop sees for `session`, once it's `wanted` or after
+// kPatience. Changes reach it a moment after set_playback_state().
 control::GlobalSystemMediaTransportControlsSessionPlaybackStatus
 wait_for_status(control::IGlobalSystemMediaTransportControlsSession* session,
                 control::GlobalSystemMediaTransportControlsSessionPlaybackStatus wanted) {
     control::GlobalSystemMediaTransportControlsSessionPlaybackStatus status{};
-    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    const auto deadline = std::chrono::steady_clock::now() + kPatience;
     do {
         ComPtr<control::IGlobalSystemMediaTransportControlsSessionPlaybackInfo> playback;
         if (SUCCEEDED(session->GetPlaybackInfo(&playback))) {
@@ -142,9 +148,28 @@ wait_for_status(control::IGlobalSystemMediaTransportControlsSession* session,
     return status;
 }
 
-// Runs the reactor until a request arrives, for up to 3 seconds.
+// The track's end the desktop sees for `session`, in SMTC's 100 ns ticks,
+// once it's `wanted` or after kPatience. It can arrive after the status.
+std::int64_t wait_for_end(control::IGlobalSystemMediaTransportControlsSession* session,
+                          std::int64_t wanted) {
+    foundation::TimeSpan end{};
+    const auto deadline = std::chrono::steady_clock::now() + kPatience;
+    do {
+        ComPtr<control::IGlobalSystemMediaTransportControlsSessionTimelineProperties> timeline;
+        if (SUCCEEDED(session->GetTimelineProperties(&timeline))) {
+            timeline->get_EndTime(&end);
+        }
+        if (end.Duration == wanted) {
+            break;
+        }
+        std::this_thread::sleep_for(20ms);
+    } while (std::chrono::steady_clock::now() < deadline);
+    return end.Duration;
+}
+
+// Runs the reactor until a request arrives, for up to kPatience.
 std::optional<MediaRequest> next_request(Reactor& reactor, std::vector<MediaRequest>& requests) {
-    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    const auto deadline = std::chrono::steady_clock::now() + kPatience;
     while (requests.empty() && std::chrono::steady_clock::now() < deadline) {
         CHECK(reactor.run_once(50ms).has_value());
     }
@@ -184,12 +209,12 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
     controls->set_track({.title = title,
                          .artist = "Test Artist",
                          .album = "Test Album",
-                         // Windows fetches the image itself and leaves the thumbnail
-                         // out if it won't load, so this only runs the code path.
-                         .artwork_url = "https://example.com/cover.jpg",
+                         // Windows leaves the thumbnail out when the image won't
+                         // load. A file that isn't there rather than a web
+                         // address: an image still downloading when the test
+                         // ends likely hangs its exit now and then (#296).
+                         .artwork_url = "file:///C:/nonexistent/cover.jpg",
                          .length = 3min});
-    controls->set_position(30s);
-    controls->set_playback_state(PlaybackState::Paused);
 
     ComPtr<control::IGlobalSystemMediaTransportControlsSessionManagerStatics> statics;
     ComPtr<foundation::IAsyncOperation<control::GlobalSystemMediaTransportControlsSessionManager*>>
@@ -209,7 +234,7 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
     // The window thread shows the track a moment after set_track().
     const std::wstring wide_title(title.begin(), title.end());
     ComPtr<control::IGlobalSystemMediaTransportControlsSession> session;
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + kPatience;
     while (!session && std::chrono::steady_clock::now() < deadline) {
         CHECK(reactor->run_once(100ms).has_value());
         session = find_session(manager.Get(), wide_title);
@@ -219,15 +244,17 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
         return;
     }
 
+    // Pause only now that the desktop has our session. Windows can miss a
+    // status and timeline sent just after the track: CI saw Stopped and no
+    // length for seconds after the window thread had sent Paused, while the
+    // title (asked for afresh above) was there and later changes came
+    // through (#296).
+    controls->set_position(30s);
+    controls->set_playback_state(PlaybackState::Paused);
     CHECK(wait_for_status(session.Get(), kPaused) == kPaused);
-    {
-        ComPtr<control::IGlobalSystemMediaTransportControlsSessionTimelineProperties> timeline;
-        foundation::TimeSpan end{};
-        REQUIRE(SUCCEEDED(session->GetTimelineProperties(&timeline)));
-        REQUIRE(SUCCEEDED(timeline->get_EndTime(&end)));
-        CHECK(end.Duration ==
-              std::chrono::duration_cast<std::chrono::nanoseconds>(3min).count() / 100);
-    }
+    // 3 minutes, in SMTC's 100 ns ticks.
+    constexpr std::int64_t kThreeMinutes = 1'800'000'000;
+    CHECK(wait_for_end(session.Get(), kThreeMinutes) == kThreeMinutes);
     {
         // The artist and album lines (#106). The title already matched above.
         ComPtr<foundation::IAsyncOperation<

@@ -298,8 +298,14 @@ TEST_CASE("the window's link skips through the play queue", "[daemon_link][queue
         .catalog_id = 0, .source = am::common::TrackSource::Tone, .reserved = {}};
     REQUIRE(outcome_of(window, l, l.replace_queue({tone, tone, tone}, 1)) == CommandOutcome::Ok);
     CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Ok);
-    // Nothing after the last item.
-    CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Failed);
+    // Nothing after the last item: Next stops (#290), and Play starts it again.
+    auto is = [](PlaybackState wanted) {
+        return [wanted](const DaemonState& s) { return s.playback == wanted; };
+    };
+    CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Ok);
+    CHECK(window.wait_for(l, is(PlaybackState::Stopped)));
+    CHECK(outcome_of(window, l, l.play()) == CommandOutcome::Ok);
+    CHECK(window.wait_for(l, is(PlaybackState::Playing)));
 
     // Well into the last item, Previous starts it over... The seek is
     // refused (Failed) until the switch to that item is done.
@@ -315,12 +321,14 @@ TEST_CASE("the window's link skips through the play queue", "[daemon_link][queue
         window.wait_for(l, [](const DaemonState& s) { return s.position_micros == 30'000'000; }));
     CHECK(outcome_of(window, l, l.previous()) == CommandOutcome::Ok);
     CHECK(window.wait_for(l, [](const DaemonState& s) { return s.position_micros == 0; }));
-    // ...and pressed again goes back one, to the middle item: one Next has
-    // somewhere to go, and the one after it doesn't. Had the first press gone
-    // back instead of starting over, this would be the first item, with two.
+    // ...and pressed again goes back one, to the middle item: one Next moves
+    // on to the last, and the one after it stops. Had the first press gone
+    // back instead of starting over, this would be the first item, and the
+    // second Next would move on to the last instead of stopping.
     CHECK(outcome_of(window, l, l.previous()) == CommandOutcome::Ok);
     CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Ok);
-    CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Failed);
+    CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Ok);
+    CHECK(window.wait_for(l, is(PlaybackState::Stopped)));
 }
 
 TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]") {
