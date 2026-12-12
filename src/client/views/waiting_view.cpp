@@ -53,9 +53,7 @@ void draw_waiting_view(const Fonts& fonts, const DaemonState& state) {
               ImGuiWindowFlags_NoSavedSettings, ImGuiWindowFlags_NoBringToFrontOnFocus);
     ImGui::Begin("waiting", nullptr, kFlags);
 
-    const ImVec2 pos = ImGui::GetWindowPos();
     const ImVec2 size = ImGui::GetWindowSize();
-    draw_record(*ImGui::GetWindowDrawList(), pos, size);
 
     // Text sits on the left, a little above the middle. Sizes are in units of
     // the body font, so they grow with it on a high-DPI screen.

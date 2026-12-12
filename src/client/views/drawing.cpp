@@ -13,49 +13,13 @@ ImU32 to_u32(ImVec4 c, float alpha) {
     return ImGui::GetColorU32(ImVec4{c.x, c.y, c.z, c.w * alpha});
 }
 
-// It's drawn with circles only: about 50 shapes, redrawn only when the frame
-// is (see FramePacer), so it costs nothing while idle.
-void draw_record(ImDrawList& draw, ImVec2 window_pos, ImVec2 window_size, float label_alpha) {
-    using namespace palette;
-    const float radius = window_size.y * 0.62f;
-    const ImVec2 center{window_pos.x + window_size.x * 0.80f, window_pos.y + window_size.y * 0.56f};
-
-    // The vinyl, a shade darker than the background.
-    draw.AddCircleFilled(center, radius, to_u32({0.043f, 0.035f, 0.031f, 1.0f}), 128);
-
-    // Grooves: thin rings, every other one a touch brighter. Where light
-    // would catch them (two short arcs on opposite sides), each ring gets a
-    // brighter stretch on top.
-    constexpr float kPi = 3.14159265f;
-    const float groove_gap = std::max(4.0f, radius / 60.0f);
-    const float inner = radius * 0.40f;
-    const float outer = radius * 0.97f;
-    for (int ring = 0;; ++ring) {
-        const float r = inner + groove_gap * static_cast<float>(ring);
-        if (!(r < outer)) { // NaN too, so a broken size draws no grooves
-            break;
-        }
-        const float alpha = (ring % 2 == 0) ? 0.035f : 0.06f;
-        draw.AddCircle(center, r, to_u32(kText, alpha), 128, 1.0f);
-        for (const float start : {-0.78f * kPi, 0.22f * kPi}) {
-            draw.PathArcTo(center, r, start, start + 0.16f * kPi, 24);
-            draw.PathStroke(to_u32(kText, alpha * 1.6f), 1.0f);
-        }
-    }
-
-    // The label, in the accent color, and the spindle hole.
-    draw.AddCircleFilled(center, radius * 0.34f, to_u32(kAccent, label_alpha), 96);
-    draw.AddCircle(center, radius * 0.25f, to_u32(kBackground, 0.25f), 96, 1.5f);
-    draw.AddCircleFilled(center, std::max(3.0f, radius * 0.022f), to_u32(kBackground), 32);
-}
-
 void draw_app_label(const Fonts& fonts) {
     std::string label{am::common::kAppName};
     std::ranges::transform(label, label.begin(), [](char c) {
         return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
     });
     ImGui::PushFont(fonts.body_bold, kBodySize * 0.82f);
-    ImGui::PushStyleColor(ImGuiCol_Text, palette::kAccent);
+    ImGui::PushStyleColor(ImGuiCol_Text, palette::kTextDim);
     ImGui::TextUnformatted(label.c_str());
     ImGui::PopStyleColor();
     ImGui::PopFont();
@@ -73,15 +37,14 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
     ImGui::EndDisabled();
 
     const float alpha = enabled ? 1.0f : 0.35f;
-    ImVec4 fill = primary ? kAccent : kRaised;
-    if (hovered && enabled) {
-        fill = primary ? kAccentHover : kSurface;
-    }
-    const ImU32 ink = to_u32(primary ? kBackground : kText, alpha);
+    // The primary button is the text color: the accent is only for progress bars.
+    const ImVec4 fill = primary ? kText : (hovered && enabled ? kSurface : kRaised);
+    const float fill_alpha = primary && hovered && enabled ? 0.85f : 1.0f;
+    const ImU32 ink = to_u32(primary ? kDeep : kText, alpha);
     const ImVec2 c{corner.x + radius, corner.y + radius};
     const float r = radius;
     ImDrawList& draw = *ImGui::GetWindowDrawList();
-    draw.AddCircleFilled(c, r, to_u32(fill, alpha), 48);
+    draw.AddCircleFilled(c, r, to_u32(fill, alpha * fill_alpha), 48);
     switch (icon) {
     case Icon::Play:
         // Nudged right of center: a triangle's weight sits toward its flat side.
@@ -121,10 +84,12 @@ bool chip(const char* label, bool lit) {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ImGui::GetFrameHeight() * 0.5f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                         {ImGui::GetFontSize() * 0.9f, ImGui::GetStyle().FramePadding.y});
-    ImGui::PushStyleColor(ImGuiCol_Button, lit ? kAccent : kRaised);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, lit ? kAccentHover : kSurface);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, lit ? kAccentHover : kSurface);
-    ImGui::PushStyleColor(ImGuiCol_Text, lit ? kBackground : kText);
+    // Lit chips are the text color with dark ink, like the primary round button.
+    const ImVec4 dimmed{kText.x, kText.y, kText.z, 0.85f};
+    ImGui::PushStyleColor(ImGuiCol_Button, lit ? kText : kRaised);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, lit ? dimmed : kSurface);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, lit ? dimmed : kSurface);
+    ImGui::PushStyleColor(ImGuiCol_Text, lit ? kDeep : kText);
     const bool pressed = ImGui::Button(label);
     ImGui::PopStyleColor(4);
     ImGui::PopStyleVar(2);
@@ -154,28 +119,29 @@ void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which) 
         ImVec4 dark;
     };
     constexpr std::array kColors{
-        Colors{palette::kAccent, {0.12f, 0.05f, 0.04f, 1.0f}},
+        Colors{{0.40f, 0.42f, 0.40f, 1.0f}, {0.05f, 0.06f, 0.05f, 1.0f}},
         Colors{{0.85f, 0.62f, 0.32f, 1.0f}, {0.18f, 0.10f, 0.05f, 1.0f}},
         Colors{{0.42f, 0.56f, 0.48f, 1.0f}, {0.06f, 0.10f, 0.08f, 1.0f}},
         Colors{{0.28f, 0.42f, 0.56f, 1.0f}, {0.04f, 0.06f, 0.09f, 1.0f}},
         Colors{{0.62f, 0.38f, 0.58f, 1.0f}, {0.09f, 0.05f, 0.09f, 1.0f}},
     };
     const Colors& c = kColors[which % kColors.size()];
-    const ImVec2 far{corner.x + side, corner.y + side};
-    draw.AddRectFilledMultiColor(corner, far, to_u32(c.light), to_u32(c.dark, 0.9f), to_u32(c.dark),
-                                 to_u32(c.light, 0.85f));
-    const ImVec2 center{corner.x + side * 0.68f, corner.y + side * 0.62f};
-    const float inner = side * 0.12f;
-    const float outer = side * 0.36f;
-    const float gap = std::max(2.0f, side * 0.025f);
-    for (int ring = 0;; ++ring) {
-        const float r = inner + gap * static_cast<float>(ring);
-        if (!(r < outer)) { // NaN too, so a broken size draws no rings
-            break;
-        }
-        draw.AddCircle(center, r, to_u32(palette::kText, 0.10f), 48, 1.0f);
+    // ImGui's four-color rectangle can't round its corners, so this draws a
+    // rounded one in white and then colors each of its points along the
+    // fade: light at the left edge to dark at the right, a little darker
+    // lower down. The anti-aliased edge keeps its own alpha.
+    const int first = draw.VtxBuffer.Size;
+    draw.AddRectFilled(corner, {corner.x + side, corner.y + side}, IM_COL32_WHITE,
+                       std::clamp(side * 0.05f, 3.0f, 16.0f));
+    for (int i = first; i < draw.VtxBuffer.Size; ++i) {
+        ImDrawVert& v = draw.VtxBuffer[i];
+        const float t = std::clamp(
+            ((v.pos.x - corner.x) * 0.85f + (v.pos.y - corner.y) * 0.15f) / side, 0.0f, 1.0f);
+        const ImVec4 mixed{
+            c.light.x + (c.dark.x - c.light.x) * t, c.light.y + (c.dark.y - c.light.y) * t,
+            c.light.z + (c.dark.z - c.light.z) * t, ImGui::ColorConvertU32ToFloat4(v.col).w};
+        v.col = ImGui::ColorConvertFloat4ToU32(mixed);
     }
-    draw.AddCircleFilled(center, side * 0.08f, to_u32(palette::kBackground, 0.8f), 32);
 }
 
 } // namespace am::client

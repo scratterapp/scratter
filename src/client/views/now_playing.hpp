@@ -1,9 +1,11 @@
 #pragma once
 
-// The now-playing view (issue #37): what's playing, where playback is, and
-// play/pause, previous and next (#290), stop and volume. Everything amctl
-// can do, with buttons. A Spectrum chip turns on the bars along the bottom
-// (#40, views/spectrum.hpp).
+// The now-playing view (issue #37): the playlist it's playing from along
+// the top, then one column in the middle with the cover, what's playing,
+// where playback is, play/pause, previous and next (#290), stop and the
+// volume. Everything amctl can do, with buttons. Along the bottom, out of the
+// way, the test sources and the chips for the spectrum (#40,
+// views/spectrum.hpp) and the connection details.
 //
 // It never waits on the daemon. Buttons hand a command to the DaemonLink,
 // which returns at once, and the screen follows the daemon's own state the
@@ -18,6 +20,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace am::client {
@@ -49,9 +52,12 @@ class NowPlayingView {
 
     // Fills the whole SDL window. Call between ImGui::NewFrame() and
     // ImGui::Render(), only while `state.status` is Connected. The Library
-    // chip sets `screen` to Screen::Library.
+    // chip sets `screen` to Screen::Library. `playing_from` names the
+    // playlist the daemon's queue came from (LibraryView::active_playlist_name()),
+    // or is empty when none did.
     void draw(const Fonts& fonts, const DaemonState& state, const TelemetryReader& telemetry,
-              DaemonLink& link, PlayerKeys keys, Screen& screen);
+              DaemonLink& link, PlayerKeys keys, Screen& screen,
+              std::string_view playing_from = {});
 
     // True while the spectrum is turned on, so main_client.cpp draws every
     // frame instead of only after events.
@@ -88,6 +94,9 @@ class NowPlayingView {
     // The Spectrum chip. Off to begin with, so an idle window doesn't draw
     // 33 frames a second until asked to.
     bool spectrum_shown_ = false;
+
+    // The Details chip: the connection lines, for hand testing.
+    bool details_shown_ = false;
 };
 
 } // namespace am::client
