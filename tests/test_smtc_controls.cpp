@@ -212,7 +212,7 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
                          // Windows leaves the thumbnail out when the image won't
                          // load. A file that isn't there rather than a web
                          // address: an image still downloading when the test
-                         // ends can hang its exit (#296).
+                         // ends likely hangs its exit now and then (#296).
                          .artwork_url = "file:///C:/nonexistent/cover.jpg",
                          .length = 3min});
 

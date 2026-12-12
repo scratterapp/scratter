@@ -100,7 +100,8 @@ TEST_CASE("the setters take a whole track's life without sending requests", "[me
         .artist = "Test Artist",
         .album = "Test Album",
         // A file that isn't there rather than a web address. On Windows an
-        // image still downloading when the test ends can hang its exit (#296).
+        // image still downloading when the test ends likely hangs its exit
+        // now and then (#296).
         .artwork_url = "file:///C:/nonexistent/cover.jpg",
         .length = 3min,
     });
