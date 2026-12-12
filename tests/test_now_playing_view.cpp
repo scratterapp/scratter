@@ -11,6 +11,7 @@
 #include "client/daemon_link.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
+#include "client/views/drawing.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/views/now_playing.hpp"
 #include "client/views/screen.hpp"
@@ -19,6 +20,8 @@
 
 #include <imgui.h>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -578,4 +581,48 @@ TEST_CASE("Enter in the question answers Cancel", "[now_playing][view]") {
     scene.frame();
     CHECK_FALSE(popup_open());
     CHECK(scene.link->stop() == before + 1);
+}
+
+// The stand-in covers have rounded corners, like the buttons and chips around
+// them, and still fade from light on the left to dark on the right.
+TEST_CASE("stand-in covers have rounded corners and a light-to-dark fade", "[now_playing][view]") {
+    const Headless imgui{{400.0f, 400.0f}};
+    ImGui::NewFrame();
+    ImDrawList& draw = *ImGui::GetForegroundDrawList();
+    const int first = draw.VtxBuffer.Size;
+    const ImVec2 corner{100.0f, 100.0f};
+    const float side = 200.0f;
+    am::client::draw_cover(draw, corner, side, 0);
+
+    const std::array corners{corner, ImVec2{corner.x + side, corner.y},
+                             ImVec2{corner.x, corner.y + side},
+                             ImVec2{corner.x + side, corner.y + side}};
+    bool sharp = false;
+    bool inside = true;
+    float left_light = 0.0f;  // the lightest point along the left edge
+    float right_light = 3.0f; // the darkest along the right
+    for (int i = first; i < draw.VtxBuffer.Size; ++i) {
+        const ImDrawVert& v = draw.VtxBuffer[i];
+        for (const ImVec2 c : corners) {
+            sharp = sharp || (std::abs(v.pos.x - c.x) < 1.0f && std::abs(v.pos.y - c.y) < 1.0f);
+        }
+        inside = inside && v.pos.x > corner.x - 1.0f && v.pos.x < corner.x + side + 1.0f &&
+                 v.pos.y > corner.y - 1.0f && v.pos.y < corner.y + side + 1.0f;
+        const ImVec4 col = ImGui::ColorConvertU32ToFloat4(v.col);
+        if (col.w < 0.5f) {
+            continue; // the anti-aliased fringe
+        }
+        const float light = col.x + col.y + col.z;
+        if (v.pos.x < corner.x + side * 0.1f) {
+            left_light = std::max(left_light, light);
+        }
+        if (v.pos.x > corner.x + side * 0.9f) {
+            right_light = std::min(right_light, light);
+        }
+    }
+    CHECK(draw.VtxBuffer.Size > first);
+    CHECK_FALSE(sharp);
+    CHECK(inside);
+    CHECK(left_light > right_light + 0.5f);
+    ImGui::EndFrame();
 }

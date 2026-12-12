@@ -126,9 +126,22 @@ void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which) 
         Colors{{0.62f, 0.38f, 0.58f, 1.0f}, {0.09f, 0.05f, 0.09f, 1.0f}},
     };
     const Colors& c = kColors[which % kColors.size()];
-    const ImVec2 far{corner.x + side, corner.y + side};
-    draw.AddRectFilledMultiColor(corner, far, to_u32(c.light), to_u32(c.dark, 0.9f), to_u32(c.dark),
-                                 to_u32(c.light, 0.85f));
+    // ImGui's four-color rectangle can't round its corners, so this draws a
+    // rounded one in white and then colors each of its points along the
+    // fade: light at the left edge to dark at the right, a little darker
+    // lower down. The anti-aliased edge keeps its own alpha.
+    const int first = draw.VtxBuffer.Size;
+    draw.AddRectFilled(corner, {corner.x + side, corner.y + side}, IM_COL32_WHITE,
+                       std::clamp(side * 0.05f, 3.0f, 16.0f));
+    for (int i = first; i < draw.VtxBuffer.Size; ++i) {
+        ImDrawVert& v = draw.VtxBuffer[i];
+        const float t = std::clamp(
+            ((v.pos.x - corner.x) * 0.85f + (v.pos.y - corner.y) * 0.15f) / side, 0.0f, 1.0f);
+        const ImVec4 mixed{
+            c.light.x + (c.dark.x - c.light.x) * t, c.light.y + (c.dark.y - c.light.y) * t,
+            c.light.z + (c.dark.z - c.light.z) * t, ImGui::ColorConvertU32ToFloat4(v.col).w};
+        v.col = ImGui::ColorConvertFloat4ToU32(mixed);
+    }
 }
 
 } // namespace am::client

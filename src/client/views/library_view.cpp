@@ -15,6 +15,11 @@ namespace {
 using common::AuthState;
 using common::PlaybackState;
 
+// The player bar's height, and the gap around it and the side bar, which
+// float on the background as rounded panels; in em.
+constexpr float kBarEms = 4.6f;
+constexpr float kGapEms = 0.5f;
+
 void draw_library_heading(const Fonts& fonts, float em) {
     small_caps(fonts, "APPLE MUSIC", palette::kTextDim);
     ImGui::PushFont(fonts.display, kBodySize * 2.6f);
@@ -38,7 +43,9 @@ bool side_bar_item(std::string_view label, bool open) {
         draw.AddRectFilled(at, far, to_u32(kRaised, open ? 1.0f : 0.5f), em * 0.4f);
     }
     if (open) {
-        draw.AddRectFilled(at, {at.x + 3.0f, far.y}, to_u32(kText));
+        // Inside the highlight's rounded corners, with round ends of its own.
+        draw.AddRectFilled({at.x + em * 0.15f, at.y + em * 0.45f},
+                           {at.x + em * 0.15f + 3.0f, far.y - em * 0.45f}, to_u32(kText), 1.5f);
     }
     const float pad = em * 0.6f;
     if (draw_fitted(draw, {at.x + pad, at.y + (size.y - em) * 0.5f}, label, size.x - pad * 2.0f,
@@ -185,16 +192,19 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
 
     const float em = ImGui::GetFontSize();
     const ImVec2 size = ImGui::GetWindowSize();
-    const float bar_height = em * 4.6f;
+    const float gap = em * kGapEms;
     const float side_width = std::clamp(size.x * 0.24f, em * 10.0f, em * 15.0f);
-    const float upper_height = std::max(0.0f, size.y - bar_height);
+    // Above the player bar, with a gap over, under and beside it.
+    const float upper_height = std::max(0.0f, size.y - em * kBarEms - gap * 3.0f);
 
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, em * 0.8f);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {em * 0.6f, em * 0.25f});
 
-    // Side bar, in the raised surface color (ImGuiCol_ChildBg).
+    // Side bar, a rounded panel in the raised surface color (ImGuiCol_ChildBg).
+    ImGui::SetCursorPos({gap, gap});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 0.8f, em * 1.5f});
-    ImGui::BeginChild("##side", {side_width, upper_height}, ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::BeginChild("##side", {side_width - gap, upper_height},
+                      ImGuiChildFlags_AlwaysUseWindowPadding);
     draw_side_bar(fonts, state, lib, screen);
     ImGui::EndChild();
     ImGui::PopStyleVar();
@@ -713,12 +723,13 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     const float em = ImGui::GetFontSize();
     const ImVec2 window_at = ImGui::GetWindowPos();
     const ImVec2 size = ImGui::GetWindowSize();
-    const float bar_height = em * 4.6f;
-    const float top = window_at.y + size.y - bar_height;
+    const float bar_height = em * kBarEms;
+    const float gap = em * kGapEms;
+    // A rounded panel along the bottom, like the side bar over it.
+    const float top = window_at.y + size.y - gap - bar_height;
     ImDrawList& draw = *ImGui::GetWindowDrawList();
-    draw.AddRectFilled({window_at.x, top}, {window_at.x + size.x, window_at.y + size.y},
-                       to_u32(kDeep));
-    draw.AddLine({window_at.x, top}, {window_at.x + size.x, top}, to_u32(kRaised));
+    draw.AddRectFilled({window_at.x + gap, top}, {window_at.x + size.x - gap, top + bar_height},
+                       to_u32(kSurface), em * 0.8f);
 
     const bool playing =
         state.playback == PlaybackState::Playing || state.playback == PlaybackState::Buffering;
@@ -799,10 +810,18 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         }
         ImGui::SetCursorScreenPos({slider_x, middle_y - ImGui::GetFrameHeight() * 0.5f});
         ImGui::SetNextItemWidth(slider_width);
+        // A pill, with a round grab, like the chips; on the panel's color, a
+        // step lighter.
+        const float frame = ImGui::GetFrameHeight();
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, frame * 0.5f);
+        ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, frame * 0.5f);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, kRaised);
         if (ImGui::SliderInt("##volume", &slider_volume_, 0, 100, "%d%%",
                              ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
             link.set_volume(static_cast<std::uint8_t>(slider_volume_));
         }
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2);
         slider_held_ = ImGui::IsItemActive();
         ImGui::SetItemTooltip("Volume (Up and Down)");
     }

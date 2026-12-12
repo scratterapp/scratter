@@ -16,7 +16,7 @@ namespace am::client {
 // A theme color as ImGui's packed form, with its alpha multiplied by `alpha`.
 ImU32 to_u32(ImVec4 c, float alpha = 1.0f);
 
-// "SCRATTER" in small bold capitals and the accent color, at the cursor.
+// "SCRATTER" in small bold capitals and the dim text color, at the cursor.
 void draw_app_label(const Fonts& fonts);
 
 enum class Icon : std::uint8_t { Play, Pause, Stop, Previous, Next };
@@ -36,8 +36,8 @@ bool chip(const char* label, bool lit);
 // in a tooltip.
 bool draw_fitted(ImDrawList& draw, ImVec2 pos, std::string_view text, float width, ImU32 color);
 
-// Stand-in artwork until am-ui loads real covers (#320): a square in a
-// gradient, a different pair of colors for each `which`, so
+// Stand-in artwork until am-ui loads real covers (#320): a square with
+// rounded corners in a gradient, a different pair of colors for each `which`, so
 // playlists and search results are told apart at a glance.
 void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which);
 
