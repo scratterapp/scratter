@@ -679,7 +679,13 @@ void MediaControls::Impl::resend_status() {
     if (!shown_once) {
         return;
     }
-    smtc->put_PlaybackStatus(status_of(shown.state));
+    // Setting the status it already has does nothing (CI kept Stopped after a
+    // second Paused), so go through Stopped, which a new session starts at.
+    const media::MediaPlaybackStatus status = status_of(shown.state);
+    if (status != media::MediaPlaybackStatus_Stopped) {
+        smtc->put_PlaybackStatus(media::MediaPlaybackStatus_Stopped);
+    }
+    smtc->put_PlaybackStatus(status);
     show_timeline();
 }
 
