@@ -432,8 +432,9 @@ class Browser {
     // Hands what's in the ring to on_audio(); returns how many frames.
     std::size_t drain_ring();
     // Logs the frames the page dropped with its ring full, when there are
-    // new ones (web_audio_ring.hpp's DropReport).
-    void report_ring_drops() noexcept;
+    // new ones (web_audio_ring.hpp's DropReport); `last` for a ring that's
+    // going, whose count is logged whatever the time.
+    void report_ring_drops(bool last = false) noexcept;
 
     // The callbacks don't run once shutting down: the reactor is waiting in
     // the destructor, and the contract says no callback runs after it.
@@ -983,9 +984,9 @@ void Browser::give_ring() {
 
 void Browser::drop_ring() noexcept {
     if (ring_) {
-        // Its last count goes into the total before the next ring's starts
-        // from 0.
-        report_ring_drops();
+        // Its last count goes into the total, and the log if it grew, before
+        // the next ring's starts from 0.
+        report_ring_drops(true);
         ring_drops_.new_ring();
         // The page's writer sees this and stops: it may outlive the ring
         // (a page restored without a new load, say), and would otherwise
@@ -1106,11 +1107,13 @@ std::size_t Browser::drain_ring() {
     return delivered;
 }
 
-void Browser::report_ring_drops() noexcept {
+void Browser::report_ring_drops(bool last) noexcept {
     // Frames lost here never reach the audio path, so its "frames dropped"
     // in the daemon's log doesn't count them: this line does.
+    const auto now = web_audio::DropReport::Clock::now();
+    const std::uint32_t dropped = ring_->dropped();
     if (const auto total =
-            ring_drops_.update(ring_->dropped(), web_audio::DropReport::Clock::now())) {
+            last ? ring_drops_.flush(dropped, now) : ring_drops_.update(dropped, now)) {
         std::fprintf(stderr, "audio: %llu frames dropped in the page's ring so far\n",
                      static_cast<unsigned long long>(*total));
     }

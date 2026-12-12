@@ -66,7 +66,7 @@
 // is only ever logged, never trusted for anything else. DropReport adds them
 // up across rings and says when the daemon's log should hear about them, the
 // way the daemon reports late buffers: when there are new ones, at most once
-// a second.
+// a second, and a ring's last count as it goes, whatever the time.
 
 #include "common/nonblocking.hpp"
 
@@ -223,7 +223,7 @@ class RingReader {
     // How many times the write index made no sense and the ring started over.
     [[nodiscard]] std::uint64_t resets() const noexcept { return resets_; }
     // How many frames the page says it dropped because the ring was full,
-    // since this ring was made (it wraps at 2^32, as the page's count does).
+    // since this ring was made.
     [[nodiscard]] std::uint32_t dropped() const noexcept {
         return word(kDroppedWord).load(std::memory_order_relaxed);
     }
@@ -268,14 +268,19 @@ class DropReport {
     // it's time to log it, nullopt otherwise.
     [[nodiscard]] std::optional<std::uint64_t> update(std::uint32_t ring_dropped,
                                                       Clock::time_point now) noexcept {
-        total_ += ring_dropped - seen_; // wraps with the page's count
-        seen_ = ring_dropped;
-        if (total_ == reported_ || (reported_at_ && now - *reported_at_ < kEvery)) {
+        take(ring_dropped);
+        if (reported_at_ && now - *reported_at_ < kEvery) {
             return std::nullopt;
         }
-        reported_ = total_;
-        reported_at_ = now;
-        return total_;
+        return report(now);
+    }
+
+    // The same, but whatever the time: for a ring's last count, as it goes,
+    // which there's no later update() to say.
+    [[nodiscard]] std::optional<std::uint64_t> flush(std::uint32_t ring_dropped,
+                                                     Clock::time_point now) noexcept {
+        take(ring_dropped);
+        return report(now);
     }
 
     // The next ring counts from 0 again; the total carries on.
@@ -284,6 +289,26 @@ class DropReport {
     [[nodiscard]] std::uint64_t total() const noexcept { return total_; }
 
   private:
+    void take(std::uint32_t ring_dropped) noexcept {
+        // The count is the page's word, so it can go down. Wrapping past
+        // 2^32 honestly takes ~25 hours of nothing but drops at 48 kHz, so
+        // any decrease is taken as a restart: the new value is the baseline
+        // and nothing is added (rather than ~4.3 billion frames).
+        if (ring_dropped >= seen_) {
+            total_ += ring_dropped - seen_;
+        }
+        seen_ = ring_dropped;
+    }
+
+    [[nodiscard]] std::optional<std::uint64_t> report(Clock::time_point now) noexcept {
+        if (total_ == reported_) {
+            return std::nullopt;
+        }
+        reported_ = total_;
+        reported_at_ = now;
+        return total_;
+    }
+
     std::uint64_t total_ = 0;
     std::uint64_t reported_ = 0;
     std::uint32_t seen_ = 0;
