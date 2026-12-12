@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <string>
+#include <vector>
 
 namespace am::client {
 
@@ -171,26 +172,25 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::Begin("now playing", nullptr, kFlags);
 
     const ImVec2 size = ImGui::GetWindowSize();
+    const ImVec2 origin = ImGui::GetWindowPos();
     const float em = ImGui::GetFontSize();
-    const float margin = em * 3.0f;
+    const float edge = em * 1.5f;
+    const float frame = ImGui::GetFrameHeight();
+    const float row_y = em * 1.2f; // the chips along the top
+    ImDrawList& draw = *ImGui::GetWindowDrawList();
 
-    // The cover on the right, a stand-in until am-ui loads real ones (#320),
-    // the same one as the library's player bar. Left out when the window is
-    // too narrow for it beside the controls (about 31 em wide).
-    const float cover = std::min(size.y * 0.56f, size.x * 0.34f);
-    const float cover_left = size.x - margin - cover;
-    if (cover >= em * 8.0f && cover_left >= margin + em * 31.0f) {
-        const ImVec2 origin = ImGui::GetWindowPos();
-        const float cover_top = std::max(em * 4.0f, (size.y - cover) * 0.5f);
-        draw_cover(*ImGui::GetWindowDrawList(), {origin.x + cover_left, origin.y + cover_top},
-                   cover, 0);
-    }
+    // A soft light from the top that fades out before the bottom, so the
+    // window isn't one flat colour behind the cover.
+    draw.AddRectFilledMultiColor(origin, {origin.x + size.x, origin.y + size.y * 0.75f},
+                                 to_u32(kRaised, 0.9f), to_u32(kRaised, 0.9f),
+                                 to_u32(kRaised, 0.0f), to_u32(kRaised, 0.0f));
 
     // The way to the playlists (views/library_view.cpp), in the top corner
     // where it stays in view however small the window gets.
     const float library_width =
         ImGui::CalcTextSize("Library").x + em * 1.8f; // chip()'s padding on both sides
-    ImGui::SetCursorPos({size.x - em * 1.5f - library_width, em * 1.2f});
+    float chips_left = size.x - edge - library_width;
+    ImGui::SetCursorPos({chips_left, row_y});
     if (chip("Library", false)) {
         screen = Screen::Library;
     }
@@ -198,17 +198,15 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
 
     // The Apple ID, left of it (#127): "Sign in" while nobody is, lit
     // "Signed in" once someone is (a click asks, then signs out), and a word
-    // for the states in between. Signing in needs the daemon to open Apple's
-    // page, which it can't yet, so for now that click ends in the failure
-    // line.
+    // for the states in between.
     if (state.has_auth) {
         const bool signed_in = state.auth == common::AuthState::SignedIn;
         const bool signed_out = state.auth == common::AuthState::SignedOut;
         const bool refused = keyring_refused(state.auth, state.auth_problem);
         const char* label = signed_out ? "Sign in" : auth_label(state.auth, state.auth_problem);
         const float auth_width = ImGui::CalcTextSize(label).x + em * 1.8f;
-        ImGui::SetCursorPos(
-            {size.x - em * 1.5f - library_width - em * 0.7f - auth_width, em * 1.2f});
+        chips_left -= em * 0.7f + auth_width;
+        ImGui::SetCursorPos({chips_left, row_y});
         if (chip(label, signed_in)) {
             if (signed_out) {
                 link.sign_in();
@@ -226,83 +224,132 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::SetItemTooltip("%s", tip.c_str());
     }
 
-    // Over the title: the playlist it's playing from, or the app's name
-    // when nothing from a playlist plays.
-    const float title_right = std::max(size.x * 0.52f, margin + em * 12.0f);
-    ImGui::SetCursorPos({margin, size.y * 0.16f});
+    // Top left: the playlist it's playing from, or the app's name when
+    // nothing from a playlist plays.
+    const float header_width = std::max(chips_left - edge - em, em);
     if (playing_from.empty()) {
+        ImGui::SetCursorPos({edge, row_y + (frame - em * 0.82f) * 0.5f});
         draw_app_label(fonts);
     } else {
+        ImGui::SetCursorPos({edge, row_y - em * 0.35f});
         small_caps(fonts, "PLAYING FROM", kTextDim);
-        ImGui::SameLine(0.0f, em * 0.6f);
-        ImGui::PushFont(fonts.body_bold, kBodySize * 0.82f);
+        ImGui::SetCursorPosX(edge);
+        ImGui::PushFont(fonts.body_bold, kBodySize);
         const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float width = ImGui::GetWindowPos().x + title_right - at.x;
-        ImGui::Dummy({std::max(width, 1.0f), ImGui::GetTextLineHeight()});
-        if (draw_fitted(*ImGui::GetWindowDrawList(), at, playing_from, width, to_u32(kText))) {
+        ImGui::Dummy({header_width, ImGui::GetTextLineHeight()});
+        if (draw_fitted(draw, at, playing_from, header_width, to_u32(kText))) {
             ImGui::SetItemTooltip("%.*s", static_cast<int>(playing_from.size()),
                                   playing_from.data());
         }
         ImGui::PopFont();
     }
 
-    // What's playing, from the daemon's TrackChangedEvent (#38). Until Apple
-    // Music arrives it's one of the test sources.
-    // A title that doesn't fit on one line before the cover on the right
-    // gets a smaller size, then wraps. Apple Music titles run long.
-    ImGui::SetCursorPosX(margin);
-    const std::string title(displayed_track_title(state));
-    ImGui::PushFont(fonts.display, kBodySize * 3.6f);
-    if (ImGui::CalcTextSize(title.c_str()).x > title_right - margin) {
-        ImGui::PopFont();
-        ImGui::PushFont(fonts.display, kBodySize * 2.4f);
+    // What goes under the player, along the bottom: the sources row, the
+    // Details lines over it when they're open, and the spectrum over those.
+    const std::vector<std::string> details = [&] {
+        std::vector<std::string> lines;
+        if (!details_shown_) {
+            return lines;
+        }
+        lines.push_back("Connected to " + daemon);
+        lines.push_back(telemetry.mapped() ? telemetry_line(snapshot) : "No telemetry page yet");
+        if (!renderer_.empty()) {
+            lines.push_back("Drawn with " + renderer_);
+        }
+        return lines;
+    }();
+    const float sources_y = size.y - em - frame;
+    const float details_y =
+        sources_y - em * 0.5f - static_cast<float>(details.size()) * ImGui::GetTextLineHeight();
+    const float spectrum_bottom = details_y - em * 0.6f;
+    const bool spectrum_drawn = spectrum_shown_ && size.y > em * 30.0f;
+    const float spectrum_top = spectrum_bottom - em * 3.5f;
+
+    // Anything to say under the player: a sign-out the keyring refused (the
+    // daemon says so after its ack, so it isn't a command's answer; a keyring
+    // that wouldn't be read at all has the chip to say so instead), and the
+    // newest answer when it's a no. A later command that works replaces the
+    // answer, so it doesn't stay around once things are fine again.
+    std::vector<std::string> problems;
+    if (state.has_auth && state.auth_problem != common::AuthProblem::None &&
+        !keyring_refused(state.auth, state.auth_problem)) {
+        problems.push_back(auth_problem_text(state.auth_problem));
     }
-    ImGui::PushTextWrapPos(title_right);
-    ImGui::TextUnformatted(title.c_str());
-    ImGui::PopTextWrapPos();
-    ImGui::PopFont();
-    ImGui::SetCursorPosX(margin);
-    ImGui::PushFont(fonts.display_italic, kBodySize * 1.4f);
-    ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
-    // Who it's by, and from what album, when the daemon says. The test films
-    // name which of the two films it is in the album line.
+    if (fresh_result) {
+        std::string failure = command_failure_text(*state.last_result);
+        if (!failure.empty()) {
+            problems.push_back(std::move(failure));
+        }
+    }
+
+    // The player: one column in the middle, the cover at the top and the
+    // song, the position and the controls under it, all as wide as the cover.
+    // The cover takes what height is left over, up to about 34 em, and is
+    // left out when that's under 6 em.
+    const float top = row_y + frame + em * 1.5f;
+    const float bottom = (spectrum_drawn ? spectrum_top : sources_y) - em * 1.2f;
+    const float title_size = kBodySize * 1.9f;
+    const float subtitle_size = kBodySize * 1.25f;
+    const float big = em * 1.9f;   // play/pause's radius
+    const float small = em * 1.3f; // the other buttons'
+    const float scale = em / kBodySize;
+    const float under_cover = title_size * scale + em * 0.2f + subtitle_size * scale + em * 1.0f +
+                              em + em * 0.3f + em + em * 0.9f + big * 2.0f + em * 0.9f + frame +
+                              static_cast<float>(problems.size()) * em * 1.4f;
+    const float widest = std::min(size.x - edge * 2.0f, em * 34.0f);
+    float cover = std::min(bottom - top - under_cover - em * 1.4f, widest);
+    if (cover < em * 6.0f) {
+        cover = 0.0f;
+    }
+    const float column = std::max(cover, std::min(widest, em * 22.0f));
+    const float left = (size.x - column) * 0.5f;
+    const float right = left + column;
+    const float block = (cover > 0.0f ? cover + em * 1.4f : 0.0f) + under_cover;
+    float y = top + std::max(0.0f, (bottom - top - block) * 0.5f);
+
+    // The cover, a stand-in until am-ui loads real ones (#320), the same one
+    // as the library's player bar.
+    if (cover > 0.0f) {
+        draw_cover(draw, {origin.x + left + (column - cover) * 0.5f, origin.y + y}, cover, 0);
+        y += cover + em * 1.4f;
+    }
+
+    // What's playing, from the daemon's TrackChangedEvent (#38), and who
+    // it's by and from what album. Each is cut to the column with "…", the
+    // whole of it in a tooltip. Apple Music titles run long.
+    auto fitted_line = [&](ImFont* font, float font_size, std::string_view text, ImVec4 color) {
+        ImGui::PushFont(font, font_size);
+        ImGui::SetCursorPos({left, y});
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::Dummy({column, ImGui::GetTextLineHeight()});
+        if (draw_fitted(draw, at, text, column, to_u32(color))) {
+            ImGui::SetItemTooltip("%.*s", static_cast<int>(text.size()), text.data());
+        }
+        ImGui::PopFont();
+    };
+    const std::string title(displayed_track_title(state));
+    fitted_line(fonts.display, title_size, title, kText);
+    y += title_size * scale + em * 0.2f;
+    // The test films name which of the two films it is in the album line.
     const std::string from = displayed_track_subtitle(state, daemon);
-    ImGui::TextUnformatted(from.c_str());
-    ImGui::PopStyleColor();
-    ImGui::PopFont();
+    fitted_line(fonts.display_italic, subtitle_size, from, kTextDim);
+    y += subtitle_size * scale + em * 1.0f;
 
     // Where playback is, from the telemetry page, which the daemon updates
     // many times a second. The window only redraws once a second while
     // playing (FramePacer), which is all an m:ss clock needs. Greyed out when
     // the page is stale.
-    ImGui::Dummy({0.0f, em * 0.8f});
-    ImGui::SetCursorPosX(margin);
     const std::uint64_t position = asked_seek_.value_or(daemon_position);
-    ImGui::PushFont(fonts.display, kBodySize * 2.6f);
-    ImGui::PushStyleColor(ImGuiCol_Text, telemetry.fresh() || asked_seek_ ? kText : kTextDim);
-    const std::string clock = format_clock(position);
-    ImGui::TextUnformatted(clock.c_str());
-    ImGui::PopStyleColor();
-    const float clock_bottom = ImGui::GetItemRectMax().y;
-    ImGui::PopFont();
-    ImGui::SameLine(0.0f, em * 0.8f);
-    // Sit the word on the clock's baseline rather than its top.
-    ImGui::SetCursorScreenPos(
-        {ImGui::GetCursorScreenPos().x, clock_bottom - ImGui::GetTextLineHeight() * 1.45f});
-    small_caps(fonts, playback_word(state.playback), playing ? kText : kTextDim);
-
     if (length > 0) {
-        // A source with a length (the test films) gets a bar you can drag
-        // (#39). Dragging shows the new place on the clock; letting go sends
-        // one seek. The tone has no length, so no bar.
-        const float width = em * 20.0f;
-        ImGui::SetCursorPosX(margin);
+        // A source with a length gets a bar you can drag (#39). Dragging
+        // shows the new place on the clock; letting go sends one seek.
+        ImGui::SetCursorPos({left, y});
         const ImVec2 at = ImGui::GetCursorScreenPos();
-        ImGui::InvisibleButton("##position", {width, em});
+        ImGui::InvisibleButton("##position", {column, em});
         const bool hovered = ImGui::IsItemHovered();
         if (ImGui::IsItemActive()) {
             seek_held_ = true;
-            asked_seek_ = bar_position(ImGui::GetIO().MousePos.x, at.x, width, length);
+            asked_seek_ = bar_position(ImGui::GetIO().MousePos.x, at.x, column, length);
         }
         if (ImGui::IsItemDeactivated() && seek_held_) {
             seek_held_ = false;
@@ -313,40 +360,46 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         const std::uint64_t shown = asked_seek_.value_or(daemon_position);
         const float fraction =
             std::clamp(static_cast<float>(shown) / static_cast<float>(length), 0.0f, 1.0f);
-        const float thick = hovered || seek_held_ ? em * 0.25f : em * 0.15f;
+        const float thick = hovered || seek_held_ ? em * 0.3f : em * 0.2f;
         const float middle = at.y + em * 0.5f;
-        ImDrawList& draw = *ImGui::GetWindowDrawList();
-        draw.AddRectFilled({at.x, middle - thick * 0.5f}, {at.x + width, middle + thick * 0.5f},
-                           to_u32(kRaised), 2.0f);
+        draw.AddRectFilled({at.x, middle - thick * 0.5f}, {at.x + column, middle + thick * 0.5f},
+                           to_u32(kRaised), thick);
         draw.AddRectFilled({at.x, middle - thick * 0.5f},
-                           {at.x + width * fraction, middle + thick * 0.5f}, to_u32(kAccent), 2.0f);
+                           {at.x + column * fraction, middle + thick * 0.5f}, to_u32(kAccent),
+                           thick);
         if (hovered || seek_held_) {
-            draw.AddCircleFilled({at.x + width * fraction, middle}, em * 0.4f, to_u32(kAccent), 24);
+            draw.AddCircleFilled({at.x + column * fraction, middle}, em * 0.45f, to_u32(kAccent),
+                                 24);
         }
-        // The length, after the bar.
-        ImGui::SameLine(0.0f, em * 0.8f);
-        ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
-        const std::string total = format_clock(length);
-        ImGui::TextUnformatted(total.c_str());
-        ImGui::PopStyleColor();
     } else {
         seek_held_ = false;
+        draw.AddRectFilled({origin.x + left, origin.y + y + em * 0.4f},
+                           {origin.x + right, origin.y + y + em * 0.6f}, to_u32(kRaised), em);
     }
+    y += em + em * 0.3f;
 
-    // The controls: previous, play/pause, next, stop, then the volume.
-    // Previous and Next work through the daemon's play queue (#290), and like
-    // play/pause they need something loaded.
-    ImGui::Dummy({0.0f, em * 0.6f});
-    ImGui::SetCursorPosX(margin);
-    const float big = em * 1.7f;
-    const float small = em * 1.2f;
-    const float row_top = ImGui::GetCursorPosY();
-    ImGui::SetCursorPosY(row_top + big - small);
+    // The clock under the bar's left end, and the length under its right
+    // end, or with no length (the tone) what the player is doing.
+    ImGui::PushFont(fonts.body, kBodySize * 0.82f);
+    const std::string clock = format_clock(position);
+    draw.AddText({origin.x + left, origin.y + y},
+                 to_u32(telemetry.fresh() || asked_seek_ ? kText : kTextDim), clock.c_str());
+    const std::string end = length > 0 ? format_clock(length) : playback_word(state.playback);
+    draw.AddText({origin.x + right - ImGui::CalcTextSize(end.c_str()).x, origin.y + y},
+                 to_u32(kTextDim), end.c_str());
+    ImGui::PopFont();
+    y += em + em * 0.9f;
+
+    // The controls: previous, play/pause and next in the middle, stop at the
+    // right end. Previous and Next work through the daemon's play queue
+    // (#290), and like play/pause they need something loaded.
+    const float middle_x = (left + right) * 0.5f;
+    const float gap = em * 1.2f;
+    ImGui::SetCursorPos({middle_x - big - gap - small * 2.0f, y + big - small});
     if (round_button("##previous", "Previous (Left)", Icon::Previous, small, false, loaded)) {
         link.previous();
     }
-    ImGui::SameLine(0.0f, em * 0.6f);
-    ImGui::SetCursorPosY(row_top);
+    ImGui::SetCursorPos({middle_x - big, y});
     if (round_button("##playpause", playing ? "Pause (Space)" : "Play (Space)",
                      playing ? Icon::Pause : Icon::Play, big, true, loaded)) {
         if (playing) {
@@ -355,126 +408,121 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
             link.play();
         }
     }
-    ImGui::SameLine(0.0f, em * 0.6f);
-    ImGui::SetCursorPosY(row_top + big - small);
+    const float next_left = middle_x + big + gap;
+    ImGui::SetCursorPos({next_left, y + big - small});
     if (round_button("##next", "Next (Right)", Icon::Next, small, false, loaded)) {
         link.next();
     }
-    ImGui::SameLine(0.0f, em * 0.9f);
-    ImGui::SetCursorPosY(row_top + big - small);
+    ImGui::SetCursorPos(
+        {std::max(next_left + small * 2.0f + em * 0.8f, right - small * 2.0f), y + big - small});
     if (round_button("##stop", "Stop", Icon::Stop, small, false,
                      state.playback != PlaybackState::Stopped)) {
         link.stop();
     }
+    y += big * 2.0f + em * 0.9f;
 
-    ImGui::SameLine(0.0f, em * 2.2f);
-    ImGui::SetCursorPosY(row_top + big - em * 0.45f);
-    small_caps(fonts, "VOL", kTextDim);
-    ImGui::SameLine(0.0f, em * 0.7f);
-    ImGui::SetCursorPosY(row_top + big - ImGui::GetFrameHeight() * 0.5f);
-    if (!slider_held_) {
-        slider_volume_ = volume;
+    // The volume: a thin bar across the column, between "VOL" and the
+    // percentage. Under it is ImGui's slider, with its own look turned off,
+    // so dragging and the keyboard (Tab, space, then the arrows) work as
+    // they always have. Each change is sent while dragging, so the sound
+    // follows; that's one small local request per whole percent at most.
+    {
+        ImGui::PushFont(fonts.body_bold, kBodySize * 0.72f);
+        const float label_width = ImGui::CalcTextSize("VOL").x;
+        ImGui::PopFont();
+        const std::string percent = std::to_string(volume) + "%";
+        const float percent_width = ImGui::CalcTextSize("100%").x;
+        ImGui::SetCursorPos({left, y + (frame - em * 0.72f) * 0.5f});
+        small_caps(fonts, "VOL", kTextDim);
+        const float bar_left = left + label_width + em * 0.8f;
+        const float bar_width = std::max(right - percent_width - em * 0.8f - bar_left, em);
+        ImGui::SetCursorPos({bar_left, y});
+        if (!slider_held_) {
+            slider_volume_ = volume;
+        }
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4{});
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4{});
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4{});
+        ImGui::PushStyleColor(ImGuiCol_SliderGrab, ImVec4{});
+        ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4{});
+        ImGui::SetNextItemWidth(bar_width);
+        if (ImGui::SliderInt("##volume", &slider_volume_, 0, 100, "",
+                             ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
+            ask_volume(static_cast<std::uint8_t>(slider_volume_));
+        }
+        ImGui::PopStyleColor(5);
+        slider_held_ = ImGui::IsItemActive();
+        const bool hovered = ImGui::IsItemHovered() || slider_held_;
+        ImGui::SetItemTooltip("Volume (Up and Down)");
+        const float shown = static_cast<float>(slider_held_ ? slider_volume_ : volume) / 100.0f;
+        const float middle = origin.y + y + frame * 0.5f;
+        const float x0 = origin.x + bar_left;
+        const float thick = em * 0.2f;
+        draw.AddRectFilled({x0, middle - thick * 0.5f}, {x0 + bar_width, middle + thick * 0.5f},
+                           to_u32(kRaised), thick);
+        draw.AddRectFilled({x0, middle - thick * 0.5f},
+                           {x0 + bar_width * shown, middle + thick * 0.5f},
+                           to_u32(kText, hovered ? 1.0f : 0.7f), thick);
+        draw.AddCircleFilled({x0 + bar_width * shown, middle}, em * (hovered ? 0.45f : 0.35f),
+                             to_u32(kText), 24);
+        draw.AddText({origin.x + right - ImGui::CalcTextSize(percent.c_str()).x,
+                      middle - ImGui::GetTextLineHeight() * 0.5f},
+                     to_u32(kTextDim), percent.c_str());
+        y += frame + em * 0.9f;
     }
-    ImGui::SetNextItemWidth(em * 9.0f);
-    // Sent on every change while dragging, so the sound follows the slider.
-    // That's one small local request per whole percent at most, about 100 for
-    // a drag from end to end.
-    if (ImGui::SliderInt("##volume", &slider_volume_, 0, 100, "%d%%",
-                         ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
-        ask_volume(static_cast<std::uint8_t>(slider_volume_));
-    }
-    slider_held_ = ImGui::IsItemActive();
-    ImGui::SetItemTooltip("Volume (Up and Down)");
-    ImGui::SetCursorPosY(row_top + big * 2.0f + em * 0.6f);
 
-    // What plays: the tone or one of the test films. The lit one is what the
-    // daemon says plays now; a click asks it to switch, and the light moves
-    // when its TrackChangedEvent arrives.
-    ImGui::SetCursorPosX(margin);
-    const float chips_top = ImGui::GetCursorPosY();
-    ImGui::SetCursorPosY(chips_top + (ImGui::GetFrameHeight() - em * 0.72f) * 0.5f);
+    for (const std::string& problem : problems) {
+        fitted_line(fonts.body, kBodySize, problem, kAlert);
+        y += em * 1.4f;
+    }
+
+    // The spectrum, when it's on and the window is tall enough for it.
+    if (spectrum_drawn) {
+        draw_spectrum(draw, {origin.x + edge, origin.y + spectrum_top},
+                      {origin.x + size.x - edge, origin.y + spectrum_bottom},
+                      snapshot.fft_magnitude_db, telemetry.fresh() ? 1.0f : 0.35f);
+    }
+
+    // The Details lines, for hand testing, over the row that opens them.
+    ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
+    float line_y = details_y;
+    for (const std::string& line : details) {
+        ImGui::SetCursorPos({edge, line_y});
+        ImGui::TextUnformatted(line.c_str());
+        line_y += ImGui::GetTextLineHeight();
+    }
+    ImGui::PopStyleColor();
+
+    // Along the bottom, out of the player's way: what plays (the tone or one
+    // of the test films; the lit one is what the daemon says plays now, a
+    // click asks it to switch, and the light moves when its TrackChangedEvent
+    // arrives), then the switches for the spectrum and Details, which change
+    // this window, not what plays.
+    ImGui::SetCursorPos({edge, sources_y + (frame - em * 0.72f) * 0.5f});
     small_caps(fonts, "SOURCE", kTextDim);
     for (const common::TrackSource source :
          {common::TrackSource::Tone, common::TrackSource::ClearFilm,
           common::TrackSource::WidevineFilm}) {
         ImGui::SameLine(0.0f, em * 0.7f);
-        ImGui::SetCursorPosY(chips_top);
+        ImGui::SetCursorPosY(sources_y);
         const bool lit = state.has_track && state.track_source == source;
         if (chip(source_label(source), lit)) {
             link.load_track(source);
         }
     }
-    // The spectrum's switch, apart from the sources: it changes this window,
-    // not what plays.
     ImGui::SameLine(0.0f, em * 2.2f);
-    ImGui::SetCursorPosY(chips_top);
+    ImGui::SetCursorPosY(sources_y);
     if (chip("Spectrum", spectrum_shown_)) {
         spectrum_shown_ = !spectrum_shown_;
     }
     ImGui::SetItemTooltip(spectrum_shown_ ? "Hide the spectrum" : "Show the spectrum");
-
-    // A sign-out the keyring refused: the daemon says so after its ack, so
-    // it isn't a command's answer. It stays until the next attempt. A
-    // keyring that wouldn't be read at all has the chip ("Keyring locked")
-    // to say so instead.
-    if (state.has_auth && state.auth_problem != common::AuthProblem::None &&
-        !keyring_refused(state.auth, state.auth_problem)) {
-        const std::string problem = auth_problem_text(state.auth_problem);
-        ImGui::SetCursorPosX(margin);
-        ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
-        ImGui::TextUnformatted(problem.c_str());
-        ImGui::PopStyleColor();
+    ImGui::SameLine(0.0f, em * 0.7f);
+    ImGui::SetCursorPosY(sources_y);
+    if (chip("Details", details_shown_)) {
+        details_shown_ = !details_shown_;
     }
-
-    // The newest answer, when it's a no. A later command that works replaces
-    // it, so it doesn't stay around once things are fine again.
-    if (fresh_result) {
-        const std::string failure = command_failure_text(*state.last_result);
-        if (!failure.empty()) {
-            ImGui::SetCursorPosX(margin);
-            ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
-            ImGui::TextUnformatted(failure.c_str());
-            ImGui::PopStyleColor();
-        }
-    }
-
-    // The fold-away status line, for hand testing.
-    ImGui::Dummy({0.0f, em * 0.4f});
-    ImGui::SetCursorPosX(margin);
-    ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
-    if (ImGui::TreeNodeEx("Details", ImGuiTreeNodeFlags_NoTreePushOnOpen |
-                                         ImGuiTreeNodeFlags_SpanLabelWidth)) {
-        ImGui::SetCursorPosX(margin + em);
-        const std::string connected = "Connected to " + daemon;
-        ImGui::TextUnformatted(connected.c_str());
-        ImGui::SetCursorPosX(margin + em);
-        if (telemetry.mapped()) {
-            const std::string line = telemetry_line(snapshot);
-            ImGui::TextUnformatted(line.c_str());
-        } else {
-            ImGui::TextUnformatted("No telemetry page yet");
-        }
-        if (!renderer_.empty()) {
-            ImGui::SetCursorPosX(margin + em);
-            const std::string drawn = "Drawn with " + renderer_;
-            ImGui::TextUnformatted(drawn.c_str());
-        }
-    }
-    ImGui::PopStyleColor();
-
-    // The spectrum along the bottom, under everything above it. It takes up
-    // to a fifth of the window, less if the window is short or Details is
-    // open, and none if there's no room left at all.
-    if (spectrum_shown_) {
-        const float bottom = size.y - em * 1.5f;
-        const float top = std::max(ImGui::GetCursorPosY() + em * 0.8f, bottom - size.y * 0.2f);
-        if (bottom - top >= em * 2.0f) {
-            const ImVec2 origin = ImGui::GetWindowPos();
-            draw_spectrum(*ImGui::GetWindowDrawList(), {origin.x + margin, origin.y + top},
-                          {origin.x + size.x - margin, origin.y + bottom},
-                          snapshot.fft_magnitude_db, telemetry.fresh() ? 1.0f : 0.35f);
-        }
-    }
+    ImGui::SetItemTooltip(details_shown_ ? "Hide the connection details"
+                                         : "Show the connection details");
 
     confirm_sign_out(state, link, new_connection);
     ImGui::End();

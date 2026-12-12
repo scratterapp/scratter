@@ -231,7 +231,9 @@ struct Scene {
 } // namespace
 
 TEST_CASE("the now-playing view draws every Apple ID state cleanly", "[now_playing][view]") {
-    for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{640.0f, 400.0f}}) {
+    // From a small window, where the cover is left out, to a big one.
+    for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{640.0f, 400.0f},
+                              ImVec2{320.0f, 240.0f}, ImVec2{1920.0f, 1080.0f}}) {
         const Headless imgui{size};
         Scene scene{size};
         using am::common::AuthState;
@@ -263,6 +265,32 @@ TEST_CASE("the Previous and Next buttons ask the daemon to skip", "[now_playing]
     const std::vector<Command> asked = scene.tab_through(6);
     CHECK(asked ==
           std::vector<Command>{Command::Previous, Command::Pause, Command::Next, Command::Stop});
+}
+
+// The volume comes after Stop for the keyboard too: Tab to it, space to
+// take it, and the arrows turn it.
+TEST_CASE("Tab reaches the volume after Stop, and the arrows change it", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    Scene scene{size};
+    scene.state.has_auth = false;
+    const RequestId before = scene.mark();
+    // The first press shows the keyboard's place; the next six go past Library,
+    // Previous, play/pause, Next and Stop to the volume.
+    for (int i = 0; i < 7; ++i) {
+        scene.press(ImGuiKey_Tab);
+    }
+    scene.press(ImGuiKey_Space);
+    CHECK(scene.link->stop() == before + 1); // nothing asked yet
+    scene.press(ImGuiKey_RightArrow);
+    const auto answer = scene.answer_to(before + 2);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::SetVolume);
+    }
+    CHECK(scene.screen == Screen::NowPlaying);
 }
 
 TEST_CASE("left and right ask for Previous and Next, one request a press", "[now_playing][view]") {

@@ -41,11 +41,11 @@ itself is plain C++ rather than a web page.
 > developer token. Nothing is packaged or released. See [Where it stands](#where-it-stands).
 
 <p align="center">
-  <img src="docs/assets/now-playing.png" alt="The Scratter window playing the test tone: the title, the position, previous, pause, next and stop buttons, volume, and a square stand-in cover on the right" width="720">
+  <img src="docs/assets/now-playing.png" alt="The Scratter window playing the test tone: a square stand-in cover in the middle, the title under it, the position bar with times at both ends, previous, pause, next and stop buttons, and the volume" width="720">
   <br>
   <sub>The now-playing view, playing the built-in test tone. The cover is a stand-in
   until the window loads real ones (<a href="https://github.com/scratterapp/scratter/issues/320">#320</a>).
-  Songs from a playlist say which playlist they're playing from over the title.</sub>
+  Songs from a playlist say which playlist they're playing from in the top corner.</sub>
 </p>
 
 ## Why two programs
