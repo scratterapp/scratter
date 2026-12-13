@@ -52,7 +52,10 @@ std::expected<TexturePtr, CoverRefusal> upload_cover(SDL_Renderer& renderer,
         return std::unexpected(surface.error());
     }
     TexturePtr texture{SDL_CreateTextureFromSurface(&renderer, surface->get())};
-    if (!texture) {
+    // SDL turns blending on only for pictures with alpha, and covers have
+    // none. Without it, the soft edge ImGui draws around a rounded corner
+    // comes out solid and the corner looks jagged.
+    if (!texture || !SDL_SetTextureBlendMode(texture.get(), SDL_BLENDMODE_BLEND)) {
         return std::unexpected(CoverRefusal::Undecodable);
     }
     return texture;

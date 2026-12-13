@@ -122,6 +122,11 @@ TEST_CASE("JPEGs and PNGs decode to textures of the size their headers say", "[c
         REQUIRE(SDL_GetTextureSize(texture->get(), &width, &height));
         CHECK(width == static_cast<float>(cover.info.width));
         CHECK(height == static_cast<float>(cover.info.height));
+        // A JPEG has no alpha, so SDL would leave blending off, and the soft
+        // edge ImGui draws around a rounded corner would come out solid.
+        SDL_BlendMode blend = SDL_BLENDMODE_NONE;
+        REQUIRE(SDL_GetTextureBlendMode(texture->get(), &blend));
+        CHECK(blend == SDL_BLENDMODE_BLEND);
     }
 }
 
