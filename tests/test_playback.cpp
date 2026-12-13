@@ -1584,3 +1584,58 @@ TEST_CASE("a sign-in or sign-out leaves non-catalog sources alone", "[playback][
         CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
     }
 }
+
+namespace {
+
+// Whether the page gets a packet of `level` into the ring buffer.
+bool page_writes(AudioPath& audio, float level) {
+    std::vector<float> packet(AudioPath::kPacketFrames, level);
+    const float* channels[] = {packet.data(), packet.data()};
+    return audio.write_planar(channels, packet.size()) > 0;
+}
+
+} // namespace
+
+// Chromium still sends the old song for a while after a switch, and playing
+// that tail cut off is a pop (#329): the page is let back in at its first
+// silent packet.
+TEST_CASE("after a switch from a song that played, the page waits for silence",
+          "[playback][switch]") {
+    SECTION("Next") {
+        SongFixture f({song(1), song(2)});
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.playback->tick();
+        REQUIRE(f.audio->state() == PlaybackState::Playing);
+        CHECK_FALSE(page_writes(*f.audio, 0.5f)); // song 1's tail
+        CHECK(page_writes(*f.audio, 0.0f));
+        CHECK(page_writes(*f.audio, 0.5f)); // song 2
+    }
+    SECTION("a second Next during the switch") {
+        SongFixture f({song(1), song(2), song(3)});
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.playback->tick();
+        REQUIRE(f.playback->song_id() == 3);
+        CHECK_FALSE(page_writes(*f.audio, 0.5f));
+    }
+}
+
+TEST_CASE("after a switch from what wasn't sending, the page is let in at once",
+          "[playback][switch]") {
+    SECTION("from a paused song") {
+        SongFixture f({song(1), song(2)});
+        f.command(PlaybackState::Paused);
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.playback->tick();
+        f.command(PlaybackState::Playing);
+        CHECK(page_writes(*f.audio, 0.5f));
+    }
+    SECTION("from the tone") {
+        Fixture f(
+            PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false});
+        REQUIRE(f.playback->load(song(1)) == CommandStatus::Ok);
+        f.playback->tick();
+        REQUIRE(f.audio->state() == PlaybackState::Playing);
+        CHECK(page_writes(*f.audio, 0.5f));
+    }
+}

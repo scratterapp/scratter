@@ -220,6 +220,9 @@ class Playback {
         std::size_t queue_index;  // which item of the queue it is
         PlaybackState resume;
         bool stopped_on_sign_out = false; // on_signed_out() stopped this catalog switch
+        // The page was playing when the switch began, so Chromium still
+        // sends the old source for a while (#329).
+        bool page_was_sending = false;
     };
     struct Seek {
         std::chrono::microseconds to;
@@ -230,6 +233,7 @@ class Playback {
         return song_.catalog_id == song_id_ && song_track_load_ == song_load_;
     }
     [[nodiscard]] std::chrono::microseconds length_of(TrackSource of) const noexcept;
+    void let_page_back_in(const Switch& done) noexcept;
     void set_audio_length() noexcept;
     [[nodiscard]] CommandStatus ready_for(TrackSource to) const;
     void start_switch(const common::QueueItem& item, std::size_t index);

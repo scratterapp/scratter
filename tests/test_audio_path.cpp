@@ -807,3 +807,131 @@ TEST_CASE("a tap nobody reads fills up, and the sound plays on", "[audio_path][s
     std::vector<float> taken(AudioPath::kTapFrames * 2);
     CHECK(page.audio->take_played(taken) == AudioPath::kTapFrames);
 }
+
+namespace {
+
+// A switch from one song to the next as the daemon makes it (Playback's
+// start_switch() and finish_switch()), with the page sending what Chromium
+// was measured to send (#329). Song one (a constant 0.5) plays. The switch
+// stops the page, but Chromium's stream still delivers about 80 ms of song
+// one (here 0.3) after the switch is done, then exact zeros while the next
+// song loads, then song two (0.2). Returns everything render() played from
+// the switch on.
+constexpr std::size_t kOldTailFrames = kRate * 80 / 1000;
+constexpr std::size_t kLoadingFrames = kRate * 300 / 1000;
+
+std::vector<float> play_switch() {
+    ConstantPage page;
+    page.render(kFadeBuffers + 8); // song one, at full volume
+
+    page.audio->let_page_write(false);
+    page.audio->set_state(PlaybackState::Stopped);
+    page.audio->discard();
+    for (int i = 0; i < 100 && !page.audio->quiet(); ++i) {
+        page.render(1); // the page's writes are shut out meanwhile
+    }
+    REQUIRE(page.audio->quiet());
+    page.audio->set_position_frames(0);
+    page.audio->let_page_write_after_silence();
+    page.audio->set_state(PlaybackState::Playing);
+
+    std::vector<float> heard;
+    std::vector<float> packet(kBufferFrames);
+    const float* channels[] = {packet.data(), packet.data()};
+    auto play = [&](float level, std::size_t frames) {
+        std::ranges::fill(packet, level);
+        for (std::size_t sent = 0; sent < frames; sent += kBufferFrames) {
+            page.audio->write_planar(channels, kBufferFrames);
+            page.audio->render(page.out);
+            heard.insert(heard.end(), page.out.begin(), page.out.end());
+        }
+    };
+    play(0.3f, kOldTailFrames);
+    play(0.0f, kLoadingFrames);
+    play(0.2f, kRate / 2);
+    CHECK(std::abs(heard.back() - 0.2f) < 1e-4f); // song two plays
+    return heard;
+}
+
+} // namespace
+
+TEST_CASE("a switch doesn't play the old song's last packets", "[audio_path]") {
+    const std::vector<float> heard = play_switch();
+    // Until song two: silence, without the old song's tail (0.3), and with
+    // no click where it would have been cut off. Not quite nothing: the
+    // resampler's history still holds the last of song one, a few samples
+    // below 0.01 as playback starts again.
+    const std::size_t before_song_two = (kOldTailFrames + kLoadingFrames) * AudioPath::kChannels;
+    const std::vector<float> silence(heard.begin(),
+                                     heard.begin() + static_cast<std::ptrdiff_t>(before_song_two));
+    CHECK(loudest(silence) < 0.01f);
+    CHECK(biggest_jump(silence) < 0.01f);
+}
+
+namespace {
+
+// Sends `level` a packet at a time until write_planar() writes one, and
+// returns how many frames it dropped first.
+std::size_t dropped_before_written(AudioPath& audio, float level) {
+    std::vector<float> packet(AudioPath::kPacketFrames, level);
+    const float* channels[] = {packet.data(), packet.data()};
+    std::size_t dropped = 0;
+    while (audio.write_planar(channels, packet.size()) == 0 && dropped < kRate) {
+        dropped += packet.size();
+    }
+    return dropped;
+}
+
+// The gate shut and opened again as a switch does, with the silence wait.
+std::unique_ptr<AudioPath> waiting_for_silence() {
+    auto audio = std::make_unique<AudioPath>(kRate);
+    audio->let_page_write(false);
+    audio->let_page_write_after_silence();
+    return audio;
+}
+
+constexpr std::size_t kSilenceWaitFrames = kRate * AudioPath::kSilenceWaitMillis / 1000;
+
+} // namespace
+
+TEST_CASE("after a switch, a page that's already silent is let in at once", "[audio_path]") {
+    auto audio = waiting_for_silence();
+    CHECK(dropped_before_written(*audio, 0.0f) == 0);
+    CHECK(dropped_before_written(*audio, 0.5f) == 0); // and sound after it too
+}
+
+TEST_CASE("after a switch, a quiet packet counts as silent", "[audio_path]") {
+    auto audio = waiting_for_silence();
+    CHECK(dropped_before_written(*audio, AudioPath::kSilentPeak / 2) == 0);
+}
+
+TEST_CASE("after a switch, a page that never goes silent is let in after the wait",
+          "[audio_path]") {
+    auto audio = waiting_for_silence();
+    const std::size_t dropped = dropped_before_written(*audio, 0.5f);
+    CHECK(dropped < kSilenceWaitFrames);
+    CHECK(dropped + AudioPath::kPacketFrames >= kSilenceWaitFrames);
+    CHECK(audio->dropped_frames() == 0); // waiting isn't dropping for lack of room
+}
+
+TEST_CASE("after a switch, a new audio stream is let in at once", "[audio_path]") {
+    auto audio = waiting_for_silence();
+    audio->page_stream_started();
+    CHECK(dropped_before_written(*audio, 0.5f) == 0);
+}
+
+TEST_CASE("let_page_write(true) lets a page in at once, whatever it sends", "[audio_path]") {
+    auto audio = waiting_for_silence();
+    audio->let_page_write(false);
+    audio->let_page_write(true);
+    CHECK(dropped_before_written(*audio, 0.5f) == 0);
+}
+
+TEST_CASE("a page shut out isn't let in by a new audio stream", "[audio_path]") {
+    auto audio = std::make_unique<AudioPath>(kRate);
+    audio->let_page_write(false);
+    audio->page_stream_started();
+    std::vector<float> packet(AudioPath::kPacketFrames, 0.5f);
+    const float* channels[] = {packet.data(), packet.data()};
+    CHECK(audio->write_planar(channels, packet.size()) == 0);
+}
