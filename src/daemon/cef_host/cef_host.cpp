@@ -825,10 +825,9 @@ class PageClient final : public CefClient,
             return; // closing
         }
         const std::string why = error_string.ToString();
-        std::fprintf(stderr,
-                     "the page's renderer %s (code %d%s%s); loading the page again in %lld s\n",
-                     termination_name(status), error_code, why.empty() ? "" : ", ", why.c_str(),
-                     static_cast<long long>(delay->count()));
+        log_line("the page's renderer %s (code %d%s%s); loading the page again in %lld s\n",
+                 termination_name(status), error_code, why.empty() ? "" : ", ", why.c_str(),
+                 static_cast<long long>(delay->count()));
         CefPostDelayedTask(TID_UI,
                            base::BindOnce(&PageClient::reload_due, CefRefPtr<PageClient>(this)),
                            std::chrono::duration_cast<std::chrono::milliseconds>(*delay).count());

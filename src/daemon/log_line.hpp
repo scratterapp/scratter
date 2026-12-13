@@ -1,7 +1,7 @@
 #pragma once
 
-// The daemon's log lines (#316): what it used to print with
-// log_line(...), with a clock time at the front so the page's
+// The daemon's log lines (#316): what it prints to stderr, with
+// a clock time at the front so the page's
 // "page: am:state buffering" lines and the "audio: N late audio buffers" lines
 // can be lined up.
 //
@@ -12,10 +12,10 @@
 // out in one write, so lines from different threads don't mix. Not for the
 // audio thread: it formats into a buffer and writes to a file.
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdarg>
-#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 
@@ -52,8 +52,12 @@ inline void log_line(const char* format, ...) {
     va_start(args, format);
     const int wrote = std::vsnprintf(line.data() + used, line.size() - used, format, args);
     va_end(args);
-    if (wrote > 0) {
+    if (wrote >= 0) {
         used += static_cast<std::size_t>(wrote);
+    } else {
+        // vsnprintf couldn't format it: still leave a whole line.
+        used += static_cast<std::size_t>(std::snprintf(line.data() + used, line.size() - used,
+                                                       "(log line couldn't be formatted)\n"));
     }
     if (used >= line.size()) {
         used = line.size() - 1;

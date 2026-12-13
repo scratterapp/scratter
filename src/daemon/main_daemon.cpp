@@ -277,6 +277,7 @@ std::expected<am::pal::AudioSink, std::error_code> open_sink(bool exclusive,
 int run_daemon(int argc, char** argv) {
     const auto options = parse_arguments(std::span(argv, static_cast<std::size_t>(argc)));
     if (!options) {
+        // Plain help output for a bad command line, so no time in front.
         std::fprintf(stderr,
                      "usage: %s [--name NAME] [--no-audio | --exclusive] [--tone-length SECONDS] "
                      "[--tone | --test-film | --clear-film] [--widevine-dir DIR] [--no-sandbox] "
@@ -339,9 +340,8 @@ int run_daemon(int argc, char** argv) {
     if (options->audio) {
         auto opened = open_sink(options->exclusive, audio);
         if (!opened) {
-            std::fprintf(stderr,
-                         "couldn't open the audio output: %s (--no-audio runs without it)\n",
-                         opened.error().message().c_str());
+            log_line("couldn't open the audio output: %s (--no-audio runs without it)\n",
+                     opened.error().message().c_str());
             return kExitSetupFailed;
         }
         if (opened->format().channels != AudioPath::kChannels) {
@@ -602,10 +602,9 @@ int run_daemon(int argc, char** argv) {
                         return CommandStatus::NotSupported;
                     }
                     if (is_film(to) && !am::daemon::BrowserHost::plays_films()) {
-                        std::fprintf(stderr,
-                                     "can't play the %s: it needs CEF, and this daemon plays "
-                                     "through WebView2\n",
-                                     title_of(to));
+                        log_line("can't play the %s: it needs CEF, and this daemon plays "
+                                 "through WebView2\n",
+                                 title_of(to));
                         return CommandStatus::NotSupported;
                     }
                     if (!cef) {
