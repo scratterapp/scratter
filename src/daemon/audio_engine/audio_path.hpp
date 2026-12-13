@@ -23,17 +23,27 @@
 // write_planar() never allocate, lock or make a syscall (spec section 6,
 // phase 2 gate).
 //
-// render() waits until the ring buffer holds kTargetFrames before it starts
-// playing, and again after it runs dry. That gives the drift controller its
-// cushion from the start. The tone fills the ring before playback starts so
-// it never waits; CEF's audio arrives in real time, so a page's first
-// ~85 ms are spent filling up.
+// render() waits until the ring buffer holds the target (kTargetFrames, or
+// what the constructor was given) before it starts playing, and again after
+// it runs dry. That gives the drift controller its cushion from the start,
+// and the drift controller keeps the ring at the target. The tone fills the
+// ring before playback starts so it never waits; CEF's audio arrives in real
+// time, so a page's first ~85 ms are spent filling up.
+//
+// The WebView2 host asks for twice that, 8192 frames (~170 ms at 48 kHz;
+// BrowserHost::audio_target_frames(), #316). Its page's audio comes through
+// on_audio() with holes of 90 to 135 ms, the backlog arriving all at once
+// after each, and 85 ms runs dry in every one. The cost is that start, seek
+// and resume wait ~170 ms instead of ~85 ms there. A target is at most half
+// the ring (kMaxTargetFrames), so a hole's backlog landing on top of a full
+// target, as it can while filling up, still fits: 8192 + 135 ms is about
+// 14700 frames at 48 kHz.
 //
 // That wait doesn't add a gap between songs. render() has no idea of tracks:
 // while the page keeps sending, one song runs into the next untouched, and a
 // break shorter than the cushion is never heard. A longer break empties the
-// ring, and the 85 ms spent refilling are the 85 ms the cushion covered at
-// the start of the break, so the silence lasts as long as the break did.
+// ring, and the time spent refilling is the time the cushion covered at the
+// start of the break, so the silence lasts as long as the break did.
 //
 // While paused or stopped, the page's audio is thrown away: write_planar()
 // drops it, and render() empties the ring buffer once it has faded out, then
@@ -105,10 +115,12 @@ class AudioPath {
   public:
     static constexpr std::size_t kChannels = 2;
     static constexpr std::size_t kCapacityFrames = 16384; // spec 3.1.4: ~341 ms at 48 kHz
-    static constexpr std::size_t kTargetFrames = 4096;    // ~85 ms, the drift controller's target
+    static constexpr std::size_t kTargetFrames = 4096;    // ~85 ms, the default target
     static constexpr std::size_t kPacketFrames = 512;     // what CEF delivers per packet
     static constexpr std::uint32_t kFadeMillis = 10;      // fade in on play, out on pause
     static constexpr std::size_t kTapFrames = 4096;       // ~85 ms of mono for the spectrum
+    // The deepest target: half the ring, so a burst on top of it still fits.
+    static constexpr std::size_t kMaxTargetFrames = kCapacityFrames / 2;
     // How quickly the gain follows a volume change: it closes about 63% of
     // the gap in this time, whatever the size of the change.
     static constexpr std::uint32_t kVolumeMillis = 15;
@@ -119,16 +131,20 @@ class AudioPath {
     static_assert(kChannels == PolyphaseResampler::kChannels);
 
     // Allocates the resampler's table, so do it at setup, not on the audio thread.
-    explicit AudioPath(std::uint32_t sample_rate_hz)
+    // `target_frames` is how full render() keeps the ring buffer (see the
+    // top), at most kMaxTargetFrames.
+    explicit AudioPath(std::uint32_t sample_rate_hz, std::size_t target_frames = kTargetFrames)
         : sample_rate_hz_(sample_rate_hz),
           fade_frames_(std::max<std::size_t>(1, sample_rate_hz * kFadeMillis / 1000)),
           fade_step_(1.0f / static_cast<float>(fade_frames_)),
           gain_coeff_(static_cast<float>(
-              1.0 - std::exp(-1000.0 / (static_cast<double>(kVolumeMillis) * sample_rate_hz)))) {}
+              1.0 - std::exp(-1000.0 / (static_cast<double>(kVolumeMillis) * sample_rate_hz)))),
+          target_frames_(std::min(target_frames, kMaxTargetFrames)),
+          drift_(drift_config(target_frames_)) {}
 
     // --- Producer: the reactor thread (tone) --------------------------------
 
-    // Writes the tone until the ring buffer holds kTargetFrames, kPacketFrames
+    // Writes the tone until the ring buffer holds the target, kPacketFrames
     // at a time like CEF would. Returns how many frames it wrote. For filling
     // up before playback starts; while it plays, use write_tone() (below).
     std::size_t top_up(SineGenerator& sine) noexcept {
@@ -138,10 +154,10 @@ class AudioPath {
             // what's needed to reach the target gets committed.
             auto space = ring_.reserve_write(kCapacityFrames);
             const std::size_t filled = kCapacityFrames - space.frames_reserved;
-            if (filled >= kTargetFrames) {
+            if (filled >= target_frames_) {
                 return written;
             }
-            written += write_sine(sine, space, std::min(kTargetFrames - filled, kPacketFrames));
+            written += write_sine(sine, space, std::min(target_frames_ - filled, kPacketFrames));
         }
     }
 
@@ -312,6 +328,8 @@ class AudioPath {
     [[nodiscard]] std::uint32_t sample_rate_hz() const noexcept { return sample_rate_hz_; }
     // How many frames a fade lasts: 480 at 48 kHz.
     [[nodiscard]] std::size_t fade_frames() const noexcept { return fade_frames_; }
+    // How full render() fills the ring buffer before playing, and keeps it.
+    [[nodiscard]] std::size_t target_frames() const noexcept { return target_frames_; }
 
     // Where playback is, in frames: played since the last Stop or seek (Pause
     // keeps the place), going round to 0 at the end of a source with a length
@@ -380,7 +398,7 @@ class AudioPath {
         const std::size_t fill = ring_.available_read_frames();
         fill_frames_.store(fill, std::memory_order_relaxed);
         if (filling_up_) {
-            if (fill < kTargetFrames) {
+            if (fill < target_frames_) {
                 std::ranges::fill(out, 0.0f); // still filling: silence, nothing consumed
                 return;
             }
@@ -459,6 +477,12 @@ class AudioPath {
     }
 
   private:
+    [[nodiscard]] static DriftController::Config drift_config(std::size_t target_frames) noexcept {
+        DriftController::Config config;
+        config.target_fill_frames = static_cast<double>(target_frames);
+        return config;
+    }
+
     // Fills the first `frames` frames of `space` with the tone and commits
     // them. `space` must hold at least that many.
     std::size_t write_sine(SineGenerator& sine, const RingBuffer::WriteReservation& space,
@@ -487,10 +511,13 @@ class AudioPath {
     // state_changes_ when render() last went quiet (0: not yet). See quiet().
     std::atomic<std::uint64_t> quiet_after_{0};
 
+    // Set once at construction; the producer and the audio thread read it.
+    std::size_t target_frames_;
+
     // Only the audio thread touches these.
     DriftController drift_;
     PolyphaseResampler resampler_;
-    bool filling_up_ = true; // waiting for kTargetFrames before playing
+    bool filling_up_ = true; // waiting for target_frames_ before playing
     float fade_ = 0.0f;      // 0 is silent, 1 is full volume; see render()
     float gain_ = 1.0f;      // the volume as heard, ramping towards volume_percent_
 

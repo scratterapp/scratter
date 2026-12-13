@@ -1286,4 +1286,6 @@ bool BrowserHost::built_in() noexcept { return true; }
 
 bool BrowserHost::plays_films() noexcept { return true; }
 
+std::size_t BrowserHost::audio_target_frames() noexcept { return audio::AudioPath::kTargetFrames; }
+
 } // namespace am::daemon
