@@ -3,6 +3,7 @@
 // and fetched from the local HTTP server in http_test_server.hpp.
 
 #include "client/views/cover_art.hpp"
+#include "client/views/imgui_flags.hpp"
 
 #include "http_test_server.hpp"
 
@@ -53,6 +54,23 @@ CoverBytes checked(std::string_view text) {
 // With no display (a headless Linux runner) it fails, which is fine: nothing
 // here needs video.
 [[maybe_unused]] const bool kSdlVideo = SDL_Init(SDL_INIT_VIDEO);
+
+// An ImGui context for one test, at a window size of `size`, drawing nothing
+// (the same as test_library_view.cpp's).
+class Headless {
+  public:
+    explicit Headless(ImVec2 size) {
+        ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = size;
+        io.BackendFlags = am::client::flags(io.BackendFlags, ImGuiBackendFlags_RendererHasTextures);
+        io.Fonts->AddFontDefault();
+    }
+    Headless(const Headless&) = delete;
+    Headless& operator=(const Headless&) = delete;
+    ~Headless() { ImGui::DestroyContext(); }
+};
 
 // SDL's software renderer, drawing into a surface in memory.
 struct SoftwareRenderer {
@@ -194,4 +212,37 @@ TEST_CASE("past the memory cap, the covers used longest ago go first", "[cover]"
         return covers.texture(old_url) != ImTextureID{} && covers.texture(new_url) != ImTextureID{};
     });
     CHECK(covers.texture_bytes() == std::size_t{4} * 22);
+}
+
+// What the views call. Nothing here runs update(), so nothing is fetched.
+TEST_CASE("a cover is asked for only while its square is on screen", "[cover]") {
+    const Headless imgui{{400.0f, 400.0f}};
+    CoverArt covers{{}, {}};
+    constexpr std::string_view kTemplate =
+        "https://is1-ssl.mzstatic.com/image/thumb/Music/a/b.jpg/{w}x{h}bb.jpg";
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos({0.0f, 0.0f});
+    ImGui::SetNextWindowSize({400.0f, 400.0f});
+    ImGui::Begin("covers");
+    ImDrawList& draw = *ImGui::GetWindowDrawList();
+
+    // Off screen: nothing asked for.
+    am::client::draw_cover(draw, {1000.0f, 1000.0f}, 64.0f, 0, &covers, kTemplate);
+    CHECK(covers.entries() == 0);
+
+    // No link, or no CoverArt: the stand-in, and nothing asked for.
+    am::client::draw_cover(draw, {10.0f, 10.0f}, 64.0f, 0, &covers, "");
+    am::client::draw_cover(draw, {10.0f, 10.0f}, 64.0f, 0, nullptr, kTemplate);
+    CHECK(covers.entries() == 0);
+
+    // On screen it's asked for once however often it's drawn, and the
+    // stand-in is drawn until it's there.
+    const int before = draw.VtxBuffer.Size;
+    am::client::draw_cover(draw, {10.0f, 10.0f}, 64.0f, 0, &covers, kTemplate);
+    am::client::draw_cover(draw, {80.0f, 10.0f}, 64.0f, 1, &covers, kTemplate);
+    CHECK(covers.entries() == 1);
+    CHECK(draw.VtxBuffer.Size > before);
+
+    ImGui::End();
+    ImGui::EndFrame();
 }

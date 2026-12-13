@@ -365,7 +365,6 @@ int run_window(int argc, char** argv) {
         return 1;
     }
     am::client::TelemetryReader telemetry{options->daemon_name};
-    am::client::NowPlayingView now_playing{renderer_name};
     // The catalog search and user library wake the window the same way when
     // their results come in. Neither starts anything (no keyring, no curl, no
     // thread) until used, so they cost the window's start-up nothing.
@@ -374,6 +373,7 @@ int run_window(int argc, char** argv) {
     // The covers wake it too, when one has been fetched or decoded. No curl
     // and no thread until the first cover is on screen.
     am::client::CoverArt covers{{}, wake};
+    am::client::NowPlayingView now_playing{renderer_name, &covers};
     am::client::SearchView search_view{catalog_search, &covers};
     am::client::LibraryView library{user_library, &search_view, &covers};
     am::client::Screen screen = am::client::Screen::NowPlaying;

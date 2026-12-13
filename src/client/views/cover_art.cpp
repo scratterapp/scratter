@@ -183,7 +183,8 @@ void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which, 
         const float pixels = side * ImGui::GetIO().DisplayFramebufferScale.x;
         if (const auto url = artwork_url(url_template, cover_pixels(pixels), original_width)) {
             if (const ImTextureID texture = covers->texture(*url); texture != ImTextureID{}) {
-                draw.AddImage(texture, corner, far);
+                draw.AddImageRounded(texture, corner, far, {0, 0}, {1, 1}, IM_COL32_WHITE,
+                                     cover_rounding(side));
                 return;
             }
         }

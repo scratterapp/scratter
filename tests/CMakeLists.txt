@@ -517,8 +517,13 @@ catch_discover_tests(test_cover_art)
 add_executable(test_now_playing_view test_now_playing_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
-target_link_libraries(test_now_playing_view PRIVATE am_client_core am_imgui Catch2::Catch2WithMain)
+target_link_libraries(test_now_playing_view PRIVATE am_client_core am_client_covers am_imgui
+                                                    SDL3_image::SDL3_image Catch2::Catch2WithMain)
+if(WIN32)
+    target_link_libraries(test_now_playing_view PRIVATE ws2_32)
+endif()
 am_enable_warnings(test_now_playing_view)
 catch_discover_tests(test_now_playing_view)
 
