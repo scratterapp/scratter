@@ -32,6 +32,14 @@ TEST_CASE("amLoad gets the catalog id and the load's number as strings", "[page]
           "amLoad(\"18446744073709551615\", \"18446744073709551615\")");
 }
 
+TEST_CASE("amLoad gets the next song's catalog id too, when there is one (#329)", "[page]") {
+    CHECK(load_song_script(617154366, 1, 617154367) ==
+          "amLoad(\"617154366\", \"1\", \"617154367\")");
+    CHECK(load_song_script(617154366, 1, 0) == "amLoad(\"617154366\", \"1\")"); // none
+    constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+    CHECK(load_song_script(1, 2, kMax) == "amLoad(\"1\", \"2\", \"18446744073709551615\")");
+}
+
 TEST_CASE("amSeek gets seconds without a decimal point", "[page]") {
     CHECK(seek_script(0us) == "amSeek(0 + 0 / 1000)");
     CHECK(seek_script(83'250'000us) == "amSeek(83 + 250 / 1000)");

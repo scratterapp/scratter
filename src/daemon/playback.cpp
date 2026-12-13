@@ -403,6 +403,14 @@ void Playback::finish_seek() {
     call(hooks_.seeked);
 }
 
+std::uint64_t Playback::next_song_id() const noexcept {
+    if (!queue_.has_next()) {
+        return 0;
+    }
+    const common::QueueItem& next = queue_.at(queue_.index() + 1);
+    return next.source == TrackSource::Catalog ? next.catalog_id : 0;
+}
+
 void Playback::request_song(bool again) {
     ++song_load_;
     set_audio_length();

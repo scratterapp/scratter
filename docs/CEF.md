@@ -337,7 +337,7 @@ reaches clients as a `TrackChangedEvent` or a `PlaybackStateEvent`.
 | Function | What it does |
 | --- | --- |
 | `amConfigure(developerToken)` | Sets up MusicKit with the developer token. Called once after each page load, before anything else, and again on the same page when a new token arrives after `am:error token`. If it fails it prints one `am:error` (`token` when MusicKit won't take the token, `network` when MusicKit JS didn't load). |
-| `amLoad(catalogId, load)` | Loads the song and starts it in the play state last asked for. `load` is the daemon's number for this request (`Playback::song_load()`), counting from 1 and new for every `amLoad`, the same song's again too; the page's `am:track`, `am:ended` and `am:error` name it. Both are strings (`"1440833098"`, `"12"`): they can be bigger than a JavaScript number holds exactly. On a page whose `amConfigure()` failed, it answers with that same `am:error` again, naming this load. A page loaded again after its renderer died gets the same `amLoad`, number and all: it's still the load the daemon waits on. |
+| `amLoad(catalogId, load, next)` | Loads the song and starts it in the play state last asked for. `load` is the daemon's number for this request (`Playback::song_load()`), counting from 1 and new for every `amLoad`, the same song's again too; the page's `am:track`, `am:ended` and `am:error` name it. `next` is the song after it in the daemon's play queue (`Playback::next_song_id()`), left out when the next item isn't a song or there is none; see "The next song" below. All three are strings (`"1440833098"`, `"12"`): they can be bigger than a JavaScript number holds exactly. On a page whose `amConfigure()` failed, it answers with that same `am:error` again, naming this load. A page loaded again after its renderer died gets the same `amLoad`, number and all: it's still the load the daemon waits on. |
 | `amPlay()`, `amPause()`, `amStop()` | As for the film page. |
 | `amSeek(seconds)` | Jumps to `seconds` from the start of the song. |
 | `amSetUserToken(token)` | Signs MusicKit in with the saved Music-User-Token, so songs play in full, or out with `""`, so they play as previews. Called after `amConfigure()` on every load, and again when the keyring's sign-in changes. The keyring decides; MusicKit's own copy lives only in the page's in-memory storage (#266). MusicKit keeps playing a song it has already loaded as it was, so after a sign-in the daemon loads a preview again from the start, in the same play state, to play it in full (`Playback::on_signed_in`, #163), and after a sign-out it stops active full-song playback instead of letting it play on (`Playback::on_signed_out`, #263); an `amLoad` waits for a sign-out to finish. A sign-out whose `unauthorize()` fails, or hasn't finished in 5 seconds, drops MusicKit's token instead, so songs still play as previews (#242) and `am:ready`, loads and sign-ins don't wait forever (#243). |
@@ -350,6 +350,31 @@ The daemon sends `amLoad()` and then the play state (`amPlay()` and the
 others) straight after it, without waiting. So while a song is still loading,
 `amPlay()` and `amPause()` only note what's wanted: playing the old queue then
 would replay the song before for a moment.
+
+#### The next song (#329)
+
+Looking a song up (`setQueue({ song })`) takes about 200 ms the first time,
+and starting it from there about 600 ms more before its first sound. So once a
+song has loaded, the page adds `next` to MusicKit's queue after it
+(`playLater`). An `amLoad` of that song then plays it from MusicKit's queue
+(`changeToMediaAtIndex`), which on the CEF build brought the median first
+sound after Next from 905 ms to 532 ms (16 Nexts each, to songs not played
+before). The daemon's queue still decides what plays, and MusicKit's only
+ever holds the songs the daemon named, in order:
+
+- An `amLoad` of any other song, a change that fails, an item MusicKit says it
+  can't play or moves past, and an `amLoad` after `amSetUserToken()` or
+  `amConfigure()` load the song with `setQueue` as before, which also starts
+  MusicKit's queue over, as does a queue that has reached 100 songs.
+- A `playLater` that fails is only logged; the song's own `amLoad` reports
+  the error.
+- `changeToMediaAtIndex` plays the song at once, and the play state comes
+  after the `amLoad`, so a song that should be paused is paused at its start
+  once it has started.
+- Signed in, MusicKit plays the queued song by itself when one ends. The page
+  says `am:ended` all the same, once, and also when MusicKit moved on to
+  another item without the ended state (a seamless transition); the daemon
+  then switches to that song as for any end, and its `amLoad` changes to it.
 
 ### What the page prints back
 
