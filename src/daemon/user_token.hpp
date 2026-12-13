@@ -40,6 +40,7 @@
 // token is kept for the page (token()) and wiped when the daemon quits.
 
 #include "common/ipc_messages.hpp"
+#include "daemon/log_line.hpp"
 #include "credential_vault.hpp"
 #include "net/developer_token.hpp"
 #include "reactor.hpp"
@@ -261,10 +262,9 @@ class UserToken {
         state_ = common::AuthState::SignedOut;
         problem_ = why;
         changed_ = true;
-        std::fprintf(stderr, "%s\n",
-                     why == common::AuthProblem::SignInCancelled
-                         ? "the Apple ID sign-in was closed before it finished"
-                         : "the Apple ID sign-in didn't work");
+        log_line("%s\n", why == common::AuthProblem::SignInCancelled
+                             ? "the Apple ID sign-in was closed before it finished"
+                             : "the Apple ID sign-in didn't work");
     }
 
     // Call on the reactor's thread when it wakes. True when a vault call has
@@ -293,14 +293,12 @@ class UserToken {
             net::wipe_secret(token_);
             token_ = std::move(done->read.token);
             if (state_ == common::AuthState::Unavailable) {
-                std::fprintf(stderr, "can't keep an Apple ID sign-in: %s\n",
-                             done->read.problem.c_str());
+                log_line("can't keep an Apple ID sign-in: %s\n", done->read.problem.c_str());
             } else {
-                std::fprintf(stderr, "%s\n",
-                             state_ == common::AuthState::SignedIn
-                                 ? "signed in with an Apple ID: songs play in full"
-                                 : "nobody has signed in with an Apple ID: songs play as "
-                                   "30-second previews");
+                log_line("%s\n", state_ == common::AuthState::SignedIn
+                                     ? "signed in with an Apple ID: songs play in full"
+                                     : "nobody has signed in with an Apple ID: songs play as "
+                                       "30-second previews");
             }
             return true;
         }
@@ -308,13 +306,13 @@ class UserToken {
             net::wipe_secret(token_);
             state_ = common::AuthState::SignedOut;
             problem_ = common::AuthProblem::None;
-            std::fprintf(stderr, "signed out of the Apple ID: songs play as 30-second previews\n");
+            log_line("signed out of the Apple ID: songs play as 30-second previews\n");
         } else {
             // Still saved, so still signed in, here and at the next start.
             // (A sign-out that came during the save gets here from SigningIn.)
             state_ = common::AuthState::SignedIn;
             problem_ = common::AuthProblem::VaultRefused;
-            std::fprintf(stderr, "couldn't sign out: %s\n", done->written.error().c_str());
+            log_line("couldn't sign out: %s\n", done->written.error().c_str());
         }
         return true;
     }
@@ -353,8 +351,8 @@ class UserToken {
             state_ = common::AuthState::SignedOut;
             problem_ = common::AuthProblem::VaultRefused;
             sign_out_after_save_ = false; // nothing was saved to take out
-            std::fprintf(stderr, "couldn't save the Apple ID sign-in in the keyring: %s\n",
-                         done.written.error().c_str());
+            log_line("couldn't save the Apple ID sign-in in the keyring: %s\n",
+                     done.written.error().c_str());
             return true;
         }
         net::wipe_secret(token_);
@@ -365,7 +363,7 @@ class UserToken {
         }
         state_ = common::AuthState::SignedIn;
         problem_ = common::AuthProblem::None;
-        std::fprintf(stderr, "signed in with an Apple ID: songs play in full\n");
+        log_line("signed in with an Apple ID: songs play in full\n");
         return true;
     }
 

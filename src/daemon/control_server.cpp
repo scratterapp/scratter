@@ -1,6 +1,7 @@
 #include "daemon/control_server.hpp"
 
 #include "common/app_name.hpp"
+#include "daemon/log_line.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -27,11 +28,10 @@ void ControlServer::accept_clients() {
         auto accepted = listener_.accept();
         if (!accepted) {
             if (accepted.error() == std::errc::permission_denied) {
-                std::fprintf(stderr, "turned away a client running as another user\n");
+                log_line("turned away a client running as another user\n");
                 continue; // others may be waiting
             }
-            std::fprintf(stderr, "accepting a client failed: %s\n",
-                         accepted.error().message().c_str());
+            log_line("accepting a client failed: %s\n", accepted.error().message().c_str());
             return;
         }
         if (!*accepted) {
@@ -53,8 +53,8 @@ void ControlServer::read_from(Client& client) {
     while (!client.closed) {
         auto received = client.channel.receive(receive_buffer_);
         if (!received) {
-            std::fprintf(stderr, "%s: receive failed: %s\n", client.name.c_str(),
-                         received.error().message().c_str());
+            log_line("%s: receive failed: %s\n", client.name.c_str(),
+                     received.error().message().c_str());
             client.closed = true;
             return;
         }
@@ -62,7 +62,7 @@ void ControlServer::read_from(Client& client) {
             return;
         }
         if (received->status == pal::IoStatus::PeerClosed) {
-            std::fprintf(stderr, "%s disconnected\n", client.name.c_str());
+            log_line("%s disconnected\n", client.name.c_str());
             client.closed = true;
             return;
         }
@@ -72,8 +72,8 @@ void ControlServer::read_from(Client& client) {
         if (!header) {
             // Not our protocol, a different version, or damaged. There's no
             // sensible answer, so hang up.
-            std::fprintf(stderr, "%s sent a broken frame (error %d), disconnecting\n",
-                         client.name.c_str(), static_cast<int>(header.error()));
+            log_line("%s sent a broken frame (error %d), disconnecting\n", client.name.c_str(),
+                     static_cast<int>(header.error()));
             client.closed = true;
             return;
         }
@@ -91,7 +91,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
             return;
         }
         client.name = common::peer_name(*hello);
-        std::fprintf(stderr, "%s connected\n", client.name.c_str());
+        log_line("%s connected\n", client.name.c_str());
         const auto ack = common::encode_message(
             next_header(Opcode::HelloAck),
             common::HelloBody{.name = common::make_peer_name(common::kDaemonName)});
@@ -298,8 +298,7 @@ void ControlServer::send_queue_list(Client& client) {
         next_header(Opcode::QueueListEvent), view.current_index, view.items, queue_revision_);
     if (!frame) {
         // main() keeps the queue valid, so this can't happen.
-        std::fprintf(stderr, "the play queue can't be sent (error %d)\n",
-                     static_cast<int>(frame.error()));
+        log_line("the play queue can't be sent (error %d)\n", static_cast<int>(frame.error()));
         return;
     }
     send(client, *frame);
@@ -359,7 +358,7 @@ int ControlServer::raise_windows() {
 bool ControlServer::send_sign_in_page(ClientId asker, std::string_view url) {
     const auto body = common::make_sign_in_page(url);
     if (!body) {
-        std::fprintf(stderr, "the sign-in page's address isn't one a client may open; not sent\n");
+        log_line("the sign-in page's address isn't one a client may open; not sent\n");
         return false;
     }
     const auto client = std::ranges::find_if(
@@ -383,11 +382,10 @@ void ControlServer::send(Client& client, std::span<const std::byte> frame) {
     }
     auto sent = client.channel.send(frame);
     if (!sent) {
-        std::fprintf(stderr, "%s: send failed: %s\n", client.name.c_str(),
-                     sent.error().message().c_str());
+        log_line("%s: send failed: %s\n", client.name.c_str(), sent.error().message().c_str());
         client.closed = true;
     } else if (*sent == pal::IoStatus::WouldBlock) {
-        std::fprintf(stderr, "%s isn't reading its messages, disconnecting\n", client.name.c_str());
+        log_line("%s isn't reading its messages, disconnecting\n", client.name.c_str());
         client.closed = true;
     } else if (*sent == pal::IoStatus::PeerClosed) {
         client.closed = true;

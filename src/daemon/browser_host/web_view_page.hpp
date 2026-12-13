@@ -37,6 +37,7 @@
 
 #include "daemon/browser_host.hpp"
 #include "daemon/cef_host/page_events.hpp"
+#include "daemon/log_line.hpp"
 #include "daemon/cef_host/page_log.hpp"
 #include "daemon/cef_host/page_policy.hpp"
 #include "daemon/cef_host/page_session.hpp"
@@ -271,8 +272,8 @@ template <typename View> class WebViewPage {
     // on a CefServer, and the WebView2 host has nothing to serve it with
     // until #289. The event waits in take_events() like any other.
     void sign_in() {
-        std::fprintf(stderr, "sign-in failed: %.*s\n", static_cast<int>(kWebViewNoSignIn.size()),
-                     kWebViewNoSignIn.data());
+        log_line("sign-in failed: %.*s\n", static_cast<int>(kWebViewNoSignIn.size()),
+                 kWebViewNoSignIn.data());
         PageEvent event;
         event.kind = PageEventKind::SignIn;
         event.sign_in = PageSignIn::Failed;
@@ -356,8 +357,8 @@ template <typename View> class WebViewPage {
                 return;
             }
             if (!pal::load_succeeded(news.status)) {
-                std::fprintf(stderr, "the page %s didn't load (HTTP status %d)\n",
-                             origin_for_log(news.text).c_str(), news.status);
+                log_line("the page %s didn't load (HTTP status %d)\n",
+                         origin_for_log(news.text).c_str(), news.status);
                 on_show_ = {}; // no scripts into an error page
                 page_gone("the player page didn't load", now);
                 return;
@@ -367,13 +368,13 @@ template <typename View> class WebViewPage {
         case Kind::Gone:
             on_show_ = {};
             if (news.gone == pal::WebViewGone::Browser) {
-                std::fprintf(stderr, "the web view's %s\n", loggable(news.text).c_str());
+                log_line("the web view's %s\n", loggable(news.text).c_str());
                 // Every call does nothing from now on: a new web view is
                 // made when the wait is over (pump()).
                 view_.reset();
                 page_gone("the browser ended", now);
             } else {
-                std::fprintf(stderr, "the page's %s\n", loggable(news.text).c_str());
+                log_line("the page's %s\n", loggable(news.text).c_str());
                 page_gone("the player page's renderer ended", now);
             }
             return;
@@ -384,9 +385,8 @@ template <typename View> class WebViewPage {
     // web view first) once the wait is over.
     void page_gone(std::string_view why, Clock::time_point now) {
         if (const auto delay = session_.page_gone(now)) {
-            std::fprintf(stderr, "%.*s; loading the page again in %lld s\n",
-                         static_cast<int>(why.size()), why.data(),
-                         static_cast<long long>(delay->count()));
+            log_line("%.*s; loading the page again in %lld s\n", static_cast<int>(why.size()),
+                     why.data(), static_cast<long long>(delay->count()));
             reload_at_ = now + *delay;
         }
     }
@@ -396,8 +396,8 @@ template <typename View> class WebViewPage {
     [[nodiscard]] bool remake_view(Clock::time_point now) {
         auto made = make_view_(++view_number_);
         if (!made) {
-            std::fprintf(stderr, "couldn't start the browser again: %s\n",
-                         web_view_start_error(made.error()).c_str());
+            log_line("couldn't start the browser again: %s\n",
+                     web_view_start_error(made.error()).c_str());
             page_gone("the browser didn't start again", now);
             return false;
         }

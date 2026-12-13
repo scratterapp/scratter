@@ -96,6 +96,7 @@
 #include "daemon/audio_engine/tone_pacer.hpp"
 #include "daemon/browser_host.hpp"
 #include "daemon/control_server.hpp"
+#include "daemon/log_line.hpp"
 #include "daemon/playback.hpp"
 #include "daemon/tick_deadline.hpp"
 #include "daemon/token_reader.hpp"
@@ -137,6 +138,7 @@ using am::common::TelemetryPage;
 using am::common::TelemetrySnapshot;
 using am::common::TrackSource;
 using am::daemon::is_film;
+using am::daemon::log_line;
 using am::daemon::uses_page;
 using std::chrono::microseconds;
 
@@ -263,11 +265,11 @@ std::expected<am::pal::AudioSink, std::error_code> open_sink(bool exclusive,
     }
     auto opened = am::pal::AudioSink::open(format, render, am::pal::OutputMode::Exclusive);
     if (opened) {
-        std::fprintf(stderr, "audio output: exclusive\n");
+        log_line("audio output: exclusive\n");
         return opened;
     }
-    std::fprintf(stderr, "no exclusive audio output (%s), sharing it instead\n",
-                 opened.error().message().c_str());
+    log_line("no exclusive audio output (%s), sharing it instead\n",
+             opened.error().message().c_str());
     return am::pal::AudioSink::open(format, render);
 }
 
@@ -288,16 +290,15 @@ int run_daemon(int argc, char** argv) {
     // says so when it tries to start one, as before.
     if (is_film(options->source) && am::daemon::BrowserHost::built_in() &&
         !am::daemon::BrowserHost::plays_films()) {
-        std::fprintf(stderr, "this daemon plays through WebView2, and the test films need CEF. "
-                             "Build it with -DAM_WITH_CEF=ON for them (docs/CEF.md)\n");
+        log_line("this daemon plays through WebView2, and the test films need CEF. "
+                 "Build it with -DAM_WITH_CEF=ON for them (docs/CEF.md)\n");
         return kExitBadArguments;
     }
 
     // 1. The reactor.
     auto reactor = am::pal::Reactor::create();
     if (!reactor) {
-        std::fprintf(stderr, "couldn't start the event loop: %s\n",
-                     reactor.error().message().c_str());
+        log_line("couldn't start the event loop: %s\n", reactor.error().message().c_str());
         return kExitSetupFailed;
     }
 
@@ -305,11 +306,11 @@ int run_daemon(int argc, char** argv) {
     // below unwinds.
     bool quitting = false;
     auto shutdown = am::pal::ShutdownSignal::watch(*reactor, [&] {
-        std::fprintf(stderr, "quitting\n");
+        log_line("quitting\n");
         quitting = true;
     });
     if (!shutdown) {
-        std::fprintf(stderr, "couldn't catch Ctrl-C: %s\n", shutdown.error().message().c_str());
+        log_line("couldn't catch Ctrl-C: %s\n", shutdown.error().message().c_str());
         return kExitSetupFailed;
     }
 
@@ -317,15 +318,14 @@ int run_daemon(int argc, char** argv) {
     auto listener = am::pal::IpcListener::listen(*reactor, options->name);
     if (!listener) {
         if (listener.error() == std::errc::address_in_use) {
-            std::fprintf(stderr, "%s is already running\n", name);
+            log_line("%s is already running\n", name);
             return kExitAlreadyRunning;
         }
-        std::fprintf(stderr, "couldn't listen on %s: %s\n", name,
-                     listener.error().message().c_str());
+        log_line("couldn't listen on %s: %s\n", name, listener.error().message().c_str());
         if (listener.error() == std::errc::permission_denied ||
             listener.error() == std::errc::not_a_directory) {
-            std::fprintf(stderr, "the folder for the socket ($XDG_RUNTIME_DIR on Linux) must "
-                                 "be yours and closed to everyone else (mode 0700)\n");
+            log_line("the folder for the socket ($XDG_RUNTIME_DIR on Linux) must "
+                     "be yours and closed to everyone else (mode 0700)\n");
         }
         return kExitSetupFailed;
     }
@@ -345,8 +345,8 @@ int run_daemon(int argc, char** argv) {
             return kExitSetupFailed;
         }
         if (opened->format().channels != AudioPath::kChannels) {
-            std::fprintf(stderr, "the audio output gave us %u channels, and only stereo works\n",
-                         opened->format().channels);
+            log_line("the audio output gave us %u channels, and only stereo works\n",
+                     opened->format().channels);
             return kExitSetupFailed;
         }
         sample_rate = opened->format().sample_rate_hz;
@@ -422,7 +422,7 @@ int run_daemon(int argc, char** argv) {
         options_cef.on_page_event = [&reactor] { reactor->wake(); };
         auto started = am::daemon::BrowserHost::start(options_cef, *audio);
         if (!started) {
-            std::fprintf(stderr, "couldn't start CEF: %s\n", started.error().c_str());
+            log_line("couldn't start CEF: %s\n", started.error().c_str());
             return false;
         }
         cef.emplace(std::move(*started));
@@ -432,8 +432,8 @@ int run_daemon(int argc, char** argv) {
         // On Windows, CEF has just put Chromium's own Ctrl-C handler in front
         // of ours, and it would end the process without the cleanup below.
         if (auto reclaimed = shutdown->reclaim(); !reclaimed) {
-            std::fprintf(stderr, "couldn't take Ctrl-C back from CEF: %s\n",
-                         reclaimed.error().message().c_str());
+            log_line("couldn't take Ctrl-C back from CEF: %s\n",
+                     reclaimed.error().message().c_str());
             return false;
         }
         return true;
@@ -447,8 +447,8 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         cef->forget_developer_token();
-        std::fprintf(stderr, "Apple refused the developer token; sign a new one and "
-                             "import it with `amapi token import`\n");
+        log_line("Apple refused the developer token; sign a new one and "
+                 "import it with `amapi token import`\n");
     };
 
     // How the Apple ID sign-in ended, as the page said (am:sign-in), or the
@@ -464,7 +464,7 @@ int run_daemon(int argc, char** argv) {
             // From the sign-in page in the browser: the player page hears
             // the token from sync_user_token() once the keyring has it.
             if (user_token.save_sign_in(std::move(event.user_token))) { // wipes it either way
-                std::fprintf(stderr, "saving the Apple ID sign-in in the keyring\n");
+                log_line("saving the Apple ID sign-in in the keyring\n");
             }
             return;
         case PageSignIn::Cancelled:
@@ -477,7 +477,7 @@ int run_daemon(int argc, char** argv) {
             [[fallthrough]];
         case PageSignIn::Failed:
             if (!event.text.empty()) {
-                std::fprintf(stderr, "the sign-in failed: %s\n", event.text.c_str());
+                log_line("the sign-in failed: %s\n", event.text.c_str());
             }
             user_token.end_sign_in(AuthProblem::SignInFailed);
             return;
@@ -503,13 +503,13 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         if (sign_in_askers.empty()) {
-            std::fprintf(stderr, "an address of the sign-in page nobody asked for; dropped\n");
+            log_line("an address of the sign-in page nobody asked for; dropped\n");
         } else {
             const am::daemon::ClientId asker = sign_in_askers.front();
             sign_in_askers.pop_front();
             if (!server->send_sign_in_page(asker, event.text)) {
-                std::fprintf(stderr, "the client that asked to sign in has gone; signing in "
-                                     "again gives a new address\n");
+                log_line("the client that asked to sign in has gone; signing in "
+                         "again gives a new address\n");
             }
         }
         am::net::wipe_secret(event.text); // the address holds the page's secret
@@ -576,14 +576,14 @@ int run_daemon(int argc, char** argv) {
     // first song reads the token from the keyring; the page keeps it.
     auto request_song = [&](std::uint64_t catalog_id, std::uint64_t load, bool again) {
         if (again) {
-            std::fprintf(stderr, "playing Apple Music song %llu again\n",
-                         static_cast<unsigned long long>(catalog_id));
+            log_line("playing Apple Music song %llu again\n",
+                     static_cast<unsigned long long>(catalog_id));
         }
         if (cef->has_developer_token()) {
             cef->load_song(catalog_id, load);
             return;
         }
-        std::fprintf(stderr, "reading the developer token from the keyring\n");
+        log_line("reading the developer token from the keyring\n");
         token_reader.start(load); // on_token() loads the song if this is still its load
     };
 
@@ -609,7 +609,7 @@ int run_daemon(int argc, char** argv) {
                         return CommandStatus::NotSupported;
                     }
                     if (!cef) {
-                        std::fprintf(stderr, "starting CEF for the %s\n", title_of(to));
+                        log_line("starting CEF for the %s\n", title_of(to));
                         if (!start_cef(to)) {
                             return CommandStatus::Failed;
                         }
@@ -655,10 +655,10 @@ int run_daemon(int argc, char** argv) {
             .switched =
                 [&] {
                     if (playback->source() == TrackSource::Catalog) {
-                        std::fprintf(stderr, "switched to Apple Music song %llu\n",
-                                     static_cast<unsigned long long>(playback->song_id()));
+                        log_line("switched to Apple Music song %llu\n",
+                                 static_cast<unsigned long long>(playback->song_id()));
                     } else {
-                        std::fprintf(stderr, "switched to the %s\n", title_of(playback->source()));
+                        log_line("switched to the %s\n", title_of(playback->source()));
                     }
                     show_track();
                     sync_outputs();
@@ -684,13 +684,12 @@ int run_daemon(int argc, char** argv) {
     // for the disk. Not fatal if the OS says no, just less safe.
     const bool locked = am::pal::lock_memory(audio->ring_bytes()).has_value();
     if (!locked) {
-        std::fprintf(stderr, "warning: couldn't lock the ring buffer in RAM\n");
+        log_line("warning: couldn't lock the ring buffer in RAM\n");
     }
 
     if (sink) {
         if (auto started = sink->start(); !started) {
-            std::fprintf(stderr, "couldn't start the audio output: %s\n",
-                         started.error().message().c_str());
+            log_line("couldn't start the audio output: %s\n", started.error().message().c_str());
             return kExitSetupFailed;
         }
     }
@@ -705,8 +704,8 @@ int run_daemon(int argc, char** argv) {
     const std::string shm_name = options->name + "_telemetry_v2";
     auto shm = am::pal::ShmMapping::create(shm_name, am::common::kTelemetryPageSize);
     if (!shm) {
-        std::fprintf(stderr, "couldn't create the telemetry page %s: %s\n", shm_name.c_str(),
-                     shm.error().message().c_str());
+        log_line("couldn't create the telemetry page %s: %s\n", shm_name.c_str(),
+                 shm.error().message().c_str());
         return kExitSetupFailed;
     }
     telemetry = std::construct_at(reinterpret_cast<TelemetryPage*>(shm->writable_bytes().data()));
@@ -792,7 +791,7 @@ int run_daemon(int argc, char** argv) {
                                           .answer_now = false};
                     }
                     if (!cef) {
-                        std::fprintf(stderr, "starting CEF for the Apple ID sign-in\n");
+                        log_line("starting CEF for the Apple ID sign-in\n");
                         if (!start_cef(TrackSource::Catalog)) {
                             return AuthAnswer{.status = CommandStatus::Failed, .answer_now = false};
                         }
@@ -806,7 +805,7 @@ int run_daemon(int argc, char** argv) {
                     if (cef->has_developer_token()) {
                         cef->sign_in();
                     } else {
-                        std::fprintf(stderr, "reading the developer token from the keyring\n");
+                        log_line("reading the developer token from the keyring\n");
                         sign_in_wants_token = true;
                         token_reader.start(playback->song_load()); // and for a song waiting on it
                     }
@@ -835,8 +834,7 @@ int run_daemon(int argc, char** argv) {
         if (program.empty()) {
             auto dir = am::pal::executable_dir();
             if (!dir) {
-                std::fprintf(stderr, "can't find the window program: %s\n",
-                             dir.error().message().c_str());
+                log_line("can't find the window program: %s\n", dir.error().message().c_str());
                 return;
             }
             program = *dir / AM_UI_NAME;
@@ -848,12 +846,12 @@ int run_daemon(int argc, char** argv) {
             args = {"--name", options->name};
         }
         if (auto started = am::pal::launch_ui(*reactor, program, args); !started) {
-            std::fprintf(stderr, "couldn't start the window (%s): %s\n", program.string().c_str(),
-                         started.error().message().c_str());
+            log_line("couldn't start the window (%s): %s\n", program.string().c_str(),
+                     started.error().message().c_str());
             return;
         }
         last_launch = now;
-        std::fprintf(stderr, "started the window: %s\n", program.string().c_str());
+        log_line("started the window: %s\n", program.string().c_str());
     };
 
     // 6. Media keys. A key press works like the same amctl command: change
@@ -913,7 +911,7 @@ int run_daemon(int argc, char** argv) {
         show_track();
         media->set_playback_state(audio->state());
     } else {
-        std::fprintf(stderr, "no media keys: %s\n", opened.error().message().c_str());
+        log_line("no media keys: %s\n", opened.error().message().c_str());
     }
 
     // 7. The tick. The reactor has one timer, and it fires once, so the tick
@@ -947,8 +945,8 @@ int run_daemon(int argc, char** argv) {
             sink_running = !sink_running;
             auto changed = sink_running ? sink->start() : sink->stop();
             if (!changed) {
-                std::fprintf(stderr, "couldn't %s the audio output: %s\n",
-                             sink_running ? "restart" : "pause", changed.error().message().c_str());
+                log_line("couldn't %s the audio output: %s\n", sink_running ? "restart" : "pause",
+                         changed.error().message().c_str());
             }
         }
         // The tone. While it plays through a sound card it's written at the
@@ -1001,9 +999,9 @@ int run_daemon(int argc, char** argv) {
         const std::uint64_t dropped = audio->dropped_frames();
         if ((late != late_reported || dropped != dropped_reported) &&
             now - glitch_reported_at >= 1s) {
-            std::fprintf(stderr, "audio: %llu late audio buffers, %llu frames dropped so far\n",
-                         static_cast<unsigned long long>(late),
-                         static_cast<unsigned long long>(dropped));
+            log_line("audio: %llu late audio buffers, %llu frames dropped so far\n",
+                     static_cast<unsigned long long>(late),
+                     static_cast<unsigned long long>(dropped));
             late_reported = late;
             dropped_reported = dropped;
             glitch_reported_at = now;
@@ -1058,8 +1056,8 @@ int run_daemon(int argc, char** argv) {
             }
         };
         if (!read.token) {
-            std::fprintf(stderr, "can't %s: %s\n", for_sign_in ? "sign in" : "play the song",
-                         read.token.error().c_str());
+            log_line("can't %s: %s\n", for_sign_in ? "sign in" : "play the song",
+                     read.token.error().c_str());
             if (wanted && for_this_song) {
                 playback->stop_song();
             }
@@ -1098,11 +1096,11 @@ int run_daemon(int argc, char** argv) {
         case PageVerdict::Ignore:
             return; // the host logged it
         case PageVerdict::TakeTrack:
-            std::fprintf(stderr, "playing \"%s\" by %s%s\n", event.track.title.c_str(),
-                         event.track.artist.c_str(),
-                         event.track.preview ? " (a 30-second preview: nobody has signed in "
-                                               "with an Apple ID yet)"
-                                             : "");
+            log_line("playing \"%s\" by %s%s\n", event.track.title.c_str(),
+                     event.track.artist.c_str(),
+                     event.track.preview ? " (a 30-second preview: nobody has signed in "
+                                           "with an Apple ID yet)"
+                                         : "");
             playback->take_song(std::move(event.track));
             show_track();
             server->broadcast_track();
@@ -1112,8 +1110,8 @@ int run_daemon(int argc, char** argv) {
             playback->next_or_stop();
             return;
         case PageVerdict::Skip:
-            std::fprintf(stderr, "skipping Apple Music song %llu: it can't play here\n",
-                         static_cast<unsigned long long>(playback->song_id()));
+            log_line("skipping Apple Music song %llu: it can't play here\n",
+                     static_cast<unsigned long long>(playback->song_id()));
             playback->next_or_stop();
             return;
         case PageVerdict::Stop:
@@ -1147,25 +1145,25 @@ int run_daemon(int argc, char** argv) {
         if (const PlaybackAction action = sync_user_token(); action == PlaybackAction::SignedIn) {
             const bool was_switching = playback->switching();
             if (playback->on_signed_in() != CommandStatus::Ok) {
-                std::fprintf(stderr, "couldn't load Apple Music song %llu again after signing in\n",
-                             static_cast<unsigned long long>(playback->song_id()));
+                log_line("couldn't load Apple Music song %llu again after signing in\n",
+                         static_cast<unsigned long long>(playback->song_id()));
             } else if (!was_switching && playback->switching()) {
-                std::fprintf(stderr, "loading Apple Music song %llu again to play it in full\n",
-                             static_cast<unsigned long long>(playback->song_id()));
+                log_line("loading Apple Music song %llu again to play it in full\n",
+                         static_cast<unsigned long long>(playback->song_id()));
             }
         } else if (action == PlaybackAction::SignedOut && playback->on_signed_out()) {
-            std::fprintf(stderr, "stopping Apple Music playback after sign-out\n");
+            log_line("stopping Apple Music playback after sign-out\n");
         }
     };
 
     if (playback->source() == TrackSource::None) {
-        std::fprintf(stderr, "%s: stopped, nothing loaded, listening as %s. Ctrl-C quits.\n",
-                     am::common::kDaemonName.data(), name);
+        log_line("%s: stopped, nothing loaded, listening as %s. Ctrl-C quits.\n",
+                 am::common::kDaemonName.data(), name);
     } else {
         const char* doing = sink ? "playing" : "pretending to play (--no-audio)";
-        std::fprintf(stderr, "%s: %s the %s at %u Hz, listening as %s. Ctrl-C quits.\n",
-                     am::common::kDaemonName.data(), doing, title_of(playback->source()),
-                     sample_rate, name);
+        log_line("%s: %s the %s at %u Hz, listening as %s. Ctrl-C quits.\n",
+                 am::common::kDaemonName.data(), doing, title_of(playback->source()), sample_rate,
+                 name);
     }
 
     // run() with a look at the other threads after each pass. The timeout
@@ -1194,12 +1192,12 @@ int run_daemon(int argc, char** argv) {
     playback.reset();
 
     if (!ran) {
-        std::fprintf(stderr, "the event loop failed: %s\n", ran.error().message().c_str());
+        log_line("the event loop failed: %s\n", ran.error().message().c_str());
         return kExitSetupFailed;
     }
-    std::fprintf(stderr, "stopped cleanly, %llu late audio buffers, %llu frames dropped\n",
-                 static_cast<unsigned long long>(audio->late_buffers()),
-                 static_cast<unsigned long long>(audio->dropped_frames()));
+    log_line("stopped cleanly, %llu late audio buffers, %llu frames dropped\n",
+             static_cast<unsigned long long>(audio->late_buffers()),
+             static_cast<unsigned long long>(audio->dropped_frames()));
     return kExitOk;
 }
 
@@ -1212,7 +1210,7 @@ int main(int argc, char** argv) {
     // the global destructors that would run under it (token_reader.hpp,
     // user_token.hpp).
     if (am::daemon::TokenReader::reads_under_way() || am::daemon::UserToken::calls_under_way()) {
-        std::fprintf(stderr, "not waiting for the keyring's password prompt\n");
+        log_line("not waiting for the keyring's password prompt\n");
         std::fflush(stderr);
         std::_Exit(code);
     }

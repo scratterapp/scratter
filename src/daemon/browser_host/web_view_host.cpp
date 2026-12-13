@@ -23,6 +23,7 @@
 #include "daemon/browser_host.hpp"
 
 #include "daemon/browser_host/web_view_page.hpp"
+#include "daemon/log_line.hpp"
 #include "daemon/cef_host/page_scripts.hpp"
 #include "net/developer_token.hpp"
 #include "web_view.hpp"
@@ -60,14 +61,14 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
                                "Build it with -DAM_WITH_CEF=ON for them (docs/CEF.md)");
     }
     if (!options.sandbox || !options.widevine_dir.empty()) {
-        std::fprintf(stderr, "--no-sandbox and --widevine-dir are for CEF; WebView2 uses Edge's "
-                             "own sandbox and Widevine\n");
+        log_line("--no-sandbox and --widevine-dir are for CEF; WebView2 uses Edge's "
+                 "own sandbox and Widevine\n");
     }
     auto impl = std::make_unique<Impl>(options, audio);
     if (auto started = impl->page.start(); !started) {
         return std::unexpected(web_view_start_error(started.error()));
     }
-    std::fprintf(stderr, "WebView2 started\n");
+    log_line("WebView2 started\n");
     return BrowserHost(std::move(impl));
 }
 
@@ -89,13 +90,13 @@ void BrowserHost::set_state(PlaybackState state) {
 }
 
 // The daemon refuses the films up front (plays_films()).
-void BrowserHost::load_film(bool) { std::fprintf(stderr, "the test films need CEF; not loaded\n"); }
+void BrowserHost::load_film(bool) { log_line("the test films need CEF; not loaded\n"); }
 
 bool BrowserHost::set_developer_token(std::string&& token) {
     auto script = configure_script(token);
     net::wipe_secret(token);
     if (!script) {
-        std::fprintf(stderr, "the developer token has characters a token can't have; not used\n");
+        log_line("the developer token has characters a token can't have; not used\n");
         return false;
     }
     impl_->has_token = true;
@@ -116,8 +117,8 @@ bool BrowserHost::set_user_token(std::string&& token) {
     auto script = user_token_script(token);
     net::wipe_secret(token);
     if (!script) {
-        std::fprintf(stderr, "the saved Apple ID sign-in has characters a token can't have; "
-                             "not used\n");
+        log_line("the saved Apple ID sign-in has characters a token can't have; "
+                 "not used\n");
         return false;
     }
     impl_->page.set_user_token(std::move(*script));

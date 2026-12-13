@@ -33,6 +33,7 @@
 #include "cef_main_args.hpp"
 #include "common/app_name.hpp"
 #include "daemon/cef_host/cef_logs.hpp"
+#include "daemon/log_line.hpp"
 #include "daemon/cef_host/page_log.hpp"
 #include "daemon/cef_host/page_policy.hpp"
 #include "daemon/cef_host/page_scripts.hpp"
@@ -420,18 +421,18 @@ class SignInHost final : public CefServerHandler {
     [[nodiscard]] bool is_ours(const std::string& client_address) const {
         const std::optional<std::uint16_t> peer = loopback_client_port(client_address);
         if (!peer) {
-            std::fprintf(stderr, "the sign-in page was asked for from outside 127.0.0.1; "
-                                 "refused\n");
+            log_line("the sign-in page was asked for from outside 127.0.0.1; "
+                     "refused\n");
             return false;
         }
         const auto ours = pal::loopback_peer_is_this_user(port_, *peer);
         if (!ours) {
-            std::fprintf(stderr, "couldn't tell who asked for the sign-in page (%s); refused\n",
-                         ours.error().message().c_str());
+            log_line("couldn't tell who asked for the sign-in page (%s); refused\n",
+                     ours.error().message().c_str());
             return false;
         }
         if (!*ours) {
-            std::fprintf(stderr, "another user's program asked for the sign-in page; refused\n");
+            log_line("another user's program asked for the sign-in page; refused\n");
         }
         return *ours;
     }
@@ -542,7 +543,7 @@ class PageClient final : public CefClient,
         creating_ =
             CefBrowserHost::CreateBrowser(window, this, first_url_, settings, nullptr, nullptr);
         if (!creating_) {
-            std::fprintf(stderr, "CEF couldn't create the browser\n");
+            log_line("CEF couldn't create the browser\n");
             mark_closed();
         }
     }
@@ -651,8 +652,8 @@ class PageClient final : public CefClient,
     void OnAudioStreamStarted(CefRefPtr<CefBrowser>, const CefAudioParameters& params,
                               int channels) override {
         channels_.store(channels, std::memory_order_relaxed);
-        std::fprintf(stderr, "page audio started: %d Hz, %d channels, %d frames per packet\n",
-                     params.sample_rate, channels, params.frames_per_buffer);
+        log_line("page audio started: %d Hz, %d channels, %d frames per packet\n",
+                 params.sample_rate, channels, params.frames_per_buffer);
     }
 
     // Audio thread, about every 10 ms while the page plays. `data` holds one
@@ -668,13 +669,11 @@ class PageClient final : public CefClient,
     }
 
     // UI thread.
-    void OnAudioStreamStopped(CefRefPtr<CefBrowser>) override {
-        std::fprintf(stderr, "page audio stopped\n");
-    }
+    void OnAudioStreamStopped(CefRefPtr<CefBrowser>) override { log_line("page audio stopped\n"); }
 
     // UI or audio thread. The stream is over after this.
     void OnAudioStreamError(CefRefPtr<CefBrowser>, const CefString& message) override {
-        std::fprintf(stderr, "page audio error: %s\n", message.ToString().c_str());
+        log_line("page audio error: %s\n", message.ToString().c_str());
     }
 
     // --- CefDisplayHandler: the page's console.log lines ------------------
@@ -711,8 +710,8 @@ class PageClient final : public CefClient,
                        const CefString&, CefLifeSpanHandler::WindowOpenDisposition, bool,
                        const CefPopupFeatures&, CefWindowInfo&, CefRefPtr<CefClient>&,
                        CefBrowserSettings&, CefRefPtr<CefDictionaryValue>&, bool*) override {
-        std::fprintf(stderr, "the page tried to open a window on %s; refused\n",
-                     origin_for_log(target_url.ToString()).c_str());
+        log_line("the page tried to open a window on %s; refused\n",
+                 origin_for_log(target_url.ToString()).c_str());
         return true;
     }
 
@@ -751,7 +750,7 @@ class PageClient final : public CefClient,
         if (is_allowed_url(url, sites_now())) {
             return false;
         }
-        std::fprintf(stderr, "the page tried to go to %s; refused\n", origin_for_log(url).c_str());
+        log_line("the page tried to go to %s; refused\n", origin_for_log(url).c_str());
         return true;
     }
 
@@ -807,8 +806,7 @@ class PageClient final : public CefClient,
                 }
             }
         }
-        std::fprintf(stderr, "the page asked for something from %s; refused\n",
-                     origin_for_log(url).c_str());
+        log_line("the page asked for something from %s; refused\n", origin_for_log(url).c_str());
         return RV_CANCEL;
     }
 
@@ -1001,7 +999,7 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
     // then holds up our shutdown. True means we've handled it: do nothing.
     bool OnAlreadyRunningAppRelaunch(CefRefPtr<CefCommandLine> /*command_line*/,
                                      const CefString& /*current_directory*/) override {
-        std::fprintf(stderr, "another CEF tried to start on this daemon's browser profile\n");
+        log_line("another CEF tried to start on this daemon's browser profile\n");
         return true;
     }
 
@@ -1108,7 +1106,7 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
     if (auto pointed = point_chromium_at_widevine(*profile, cdm); !pointed) {
         return std::unexpected(pointed.error());
     }
-    std::fprintf(stderr, "using the Widevine CDM in %s\n", cdm.string().c_str());
+    log_line("using the Widevine CDM in %s\n", cdm.string().c_str());
     // Chromium creates its logs readable by everyone, so they're made
     // owner-only first (cef_logs.hpp, #294).
     for (const auto name : kCefLogNames) {
@@ -1153,15 +1151,14 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
     // everyone again. CEF is up (or failed) by now, so this only warns.
     const auto log = *profile / kCefLogName;
     if (auto owned = make_owner_only(log); !owned) {
-        std::fprintf(stderr, "couldn't make %s owner-only: %s\n", log.string().c_str(),
-                     owned.error().message().c_str());
+        log_line("couldn't make %s owner-only: %s\n", log.string().c_str(),
+                 owned.error().message().c_str());
     }
     if (!started) {
         return std::unexpected("CEF didn't start (exit code " + std::to_string(CefGetExitCode()) +
                                "). Its log is " + log.string());
     }
-    std::fprintf(stderr, "CEF %s started (sandbox %s)\n", CEF_VERSION,
-                 options.sandbox ? "on" : "off");
+    log_line("CEF %s started (sandbox %s)\n", CEF_VERSION, options.sandbox ? "on" : "off");
     return BrowserHost(std::move(impl));
 }
 
@@ -1179,13 +1176,13 @@ BrowserHost::~BrowserHost() {
     impl_->stop_sign_in();
     CefPostTask(TID_UI, base::BindOnce(&PageClient::close, impl_->client));
     if (!impl_->client->wait_until_closed()) {
-        std::fprintf(stderr, "the page didn't close in time; shutting CEF down anyway\n");
+        log_line("the page didn't close in time; shutting CEF down anyway\n");
     }
     if (impl_->sign_in &&
         !impl_->sign_in->wait_until_gone(
             std::chrono::duration_cast<std::chrono::milliseconds>(kCloseTimeout))) {
-        std::fprintf(stderr, "the sign-in page's server didn't stop in time; shutting CEF down "
-                             "anyway\n");
+        log_line("the sign-in page's server didn't stop in time; shutting CEF down "
+                 "anyway\n");
     }
     impl_->sign_in = nullptr;
     impl_->client = nullptr;
@@ -1215,7 +1212,7 @@ bool BrowserHost::set_developer_token(std::string&& token) {
     net::wipe_secret(impl_->developer_token);
     if (!script) {
         net::wipe_secret(token);
-        std::fprintf(stderr, "the developer token has characters a token can't have; not used\n");
+        log_line("the developer token has characters a token can't have; not used\n");
         return false;
     }
     impl_->developer_token = std::move(token);
@@ -1240,8 +1237,8 @@ bool BrowserHost::set_user_token(std::string&& token) {
     auto script = user_token_script(token);
     net::wipe_secret(token);
     if (!script) {
-        std::fprintf(stderr, "the saved Apple ID sign-in has characters a token can't have; "
-                             "not used\n");
+        log_line("the saved Apple ID sign-in has characters a token can't have; "
+                 "not used\n");
         return false;
     }
     CefPostTask(TID_UI,

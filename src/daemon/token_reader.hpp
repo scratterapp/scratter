@@ -28,6 +28,7 @@
 // std::_Exit(), which runs no more destructors.
 
 #include "credential_vault.hpp"
+#include "daemon/log_line.hpp"
 #include "net/developer_token.hpp"
 #include "reactor.hpp"
 
@@ -79,10 +80,10 @@ namespace am::daemon {
     case net::Freshness::ExpiresSoon: {
         const auto days = std::chrono::floor<std::chrono::days>(token->expires_at - now).count();
         if (days == 0) {
-            std::fprintf(stderr, "warning: the developer token runs out in less than a day\n");
+            log_line("warning: the developer token runs out in less than a day\n");
         } else {
-            std::fprintf(stderr, "warning: the developer token runs out in %lld day%s\n",
-                         static_cast<long long>(days), days == 1 ? "" : "s");
+            log_line("warning: the developer token runs out in %lld day%s\n",
+                     static_cast<long long>(days), days == 1 ? "" : "s");
         }
         break;
     }

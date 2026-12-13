@@ -34,6 +34,7 @@
 // CEF, the daemon's reactor thread for WebView2.
 
 #include "daemon/cef_host/page_events.hpp"
+#include "daemon/log_line.hpp"
 #include "daemon/cef_host/page_log.hpp"
 #include "daemon/cef_host/page_policy.hpp"
 #include "daemon/cef_host/player_page.hpp"
@@ -265,22 +266,22 @@ template <typename Browser> class PageSession {
     void page_line(std::string& line) {
         if (is_secret_page_event(line)) {
             net::wipe_secret(line);
-            std::fprintf(stderr, "the page sent an am:sign-in line (not shown); dropped\n");
+            log_line("the page sent an am:sign-in line (not shown); dropped\n");
             return;
         }
         // Through loggable(): the page's code is Apple's, and a line could
         // hold terminal escapes.
         if (!is_page_event(line)) {
-            std::fprintf(stderr, "page: %s\n", loggable(line).c_str());
+            log_line("page: %s\n", loggable(line).c_str());
             return;
         }
         auto event = parse_page_event(line);
         if (!event) {
-            std::fprintf(stderr, "the page sent a bad am: line (%.*s)\n",
-                         static_cast<int>(event.error().size()), event.error().data());
+            log_line("the page sent a bad am: line (%.*s)\n",
+                     static_cast<int>(event.error().size()), event.error().data());
             return;
         }
-        std::fprintf(stderr, "page: %s\n", loggable(line, 300).c_str());
+        log_line("page: %s\n", loggable(line, 300).c_str());
         browser_.hand_over(std::move(*event));
     }
 
