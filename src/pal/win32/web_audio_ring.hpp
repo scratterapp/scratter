@@ -7,10 +7,18 @@
 //
 //   page (renderer)                         web view's thread (ours)
 //   ---------------                         ------------------------
-//   the audio bridge script                 webview2_view.cpp
-//   (web_audio_bridge.hpp) writes      ->   RingReader::drain() -> on_audio()
-//   planar blocks, then pokes with
-//   chrome.webview.postMessage(generation)
+//   the audio bridge's worklet              webview2_view.cpp
+//   (web_audio_bridge.hpp) writes      ->   RingReader::drain() -> on_audio(),
+//   planar blocks, then has the page        on every poke, and every
+//   poke with                               DrainSchedule::kEveryMs while
+//   chrome.webview.postMessage(generation)  audio is coming
+//
+// The writer is the page's AudioWorklet, on the renderer's audio thread, once
+// the page has handed it the buffer; if WebView2 won't let the buffer go, it's
+// the page's main thread, with the worklet's blocks sent to it. Either way
+// there's one writer at a time. The worklet can't post to the web view, so it
+// asks the page's main thread to poke; a main thread busy for a while (#316)
+// holds the poke up, but not the audio, which the timer drains.
 //
 // This file has no Windows types in it, so the tests check it on every
 // platform. The writer is JavaScript; web_audio_bridge.hpp follows the same
@@ -47,7 +55,7 @@
 // one across processes; V8 emits the same ordered instructions for both
 // today. So nothing hangs on it: the writer also pokes when the ring is over
 // half full, and webview2_view.cpp drains on a timer as well while audio is
-// coming.)
+// coming, DrainSchedule below.)
 //
 // The page is a renderer running Apple's script, so the reader trusts
 // nothing in the ring but its own copy of the layout: a write index more
@@ -313,6 +321,32 @@ class DropReport {
     std::uint64_t reported_ = 0;
     std::uint32_t seen_ = 0;
     std::optional<Clock::time_point> reported_at_;
+};
+
+// When webview2_view.cpp's drain timer runs. Every poke drains the ring and
+// (re)starts the timer, which then drains every kEveryMs, whether or not the
+// pokes keep coming: a page whose main thread is busy can't poke for a while,
+// while its worklet goes on writing (#316). The timer stops after kIdleTicks
+// drains in a row find nothing, a second or more without audio (a pause, a
+// page that has gone quiet), and the next poke starts it again.
+class DrainSchedule {
+  public:
+    // Windows' timers go no faster than 10 ms, and land on its ~15.6 ms
+    // tick: well inside the ~85 ms the daemon's ring keeps ahead.
+    static constexpr unsigned kEveryMs = 10;
+    static constexpr std::uint32_t kIdleTicks = 100;
+
+    // A poke came: the timer runs (again).
+    void poked() noexcept { idle_ticks_ = 0; }
+
+    // A timer drain found `frames`. Returns whether the timer keeps running.
+    [[nodiscard]] bool keep_running(std::size_t frames) noexcept {
+        idle_ticks_ = frames > 0 ? 0 : idle_ticks_ + 1;
+        return idle_ticks_ < kIdleTicks;
+    }
+
+  private:
+    std::uint32_t idle_ticks_ = 0;
 };
 
 } // namespace am::pal::web_audio

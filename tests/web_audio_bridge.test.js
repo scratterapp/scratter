@@ -22,9 +22,40 @@ async function settle() {
     for (let i = 0; i < 5; ++i) await new Promise((done) => setImmediate(done));
 }
 
+// The views a test reads a ring's buffer through.
+function views(buffer, capacity) {
+    return {
+        words: new Int32Array(buffer, 0, L.headerBytes / 4),
+        left: new Float32Array(buffer, L.headerBytes, capacity),
+        right: new Float32Array(buffer, L.headerBytes + capacity * 4, capacity),
+    };
+}
+
+// A ring as web_audio_ring.hpp's RingReader::create() lays it out, made in
+// the realm `context` (a page's or a worklet's). `change` can spoil the header.
+function ringIn(context, { generation = 1, rate = 48000, capacity = L.capacityFrames, bytes = null,
+                           change = () => {} } = {}) {
+    const buffer = vm.runInContext(`new ArrayBuffer(${bytes ?? L.headerBytes + 2 * capacity * 4})`,
+                                   context);
+    const ring = { buffer, generation, capacity, ...views(buffer, capacity) };
+    const words = ring.words;
+    words[0] = L.magic | 0;
+    words[L.generation] = generation;
+    words[L.channels] = 2;
+    words[L.capacity] = capacity;
+    words[L.rate] = rate;
+    words[L.data] = L.headerBytes;
+    change(words);
+    return ring;
+}
+
 // A page in a context of its own. `webView` false is CEF's page (no
-// chrome.webview), `top` false a frame in the page.
-function openPage({ webView = true, top = true, contextRate = null, contextState = 'running' } = {}) {
+// chrome.webview), `top` false a frame in the page. `canTransfer` says
+// whether the fake WebView2 lets the ring's buffer go to the worklet; when
+// it doesn't, the transfer throws and the page writes the ring itself, as
+// most of these tests have it.
+function openPage({ webView = true, top = true, contextRate = null, contextState = 'running',
+                    canTransfer = false } = {}) {
     const posted = [];   // chrome.webview.postMessage()
     const released = []; // chrome.webview.releaseBuffer()
     const logs = [];
@@ -69,7 +100,16 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
             this.name = name;
             this.options = options;
             this.said = []; // what the page told the worklet
-            this.port = { postMessage: (value) => this.said.push(value), onmessage: null };
+            this.port = {
+                postMessage: (value, transfer) => {
+                    if (transfer && transfer.length > 0) {
+                        if (!canTransfer) throw new Error('DataCloneError: not transferable');
+                        value = structuredClone(value, { transfer });
+                    }
+                    this.said.push(value);
+                },
+                onmessage: null,
+            };
             nodes.push(this);
         }
     }
@@ -113,24 +153,7 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
         element: () => new HTMLMediaElement(),
         // A ring as web_audio_ring.hpp's RingReader::create() lays it out,
         // in the page's own realm. `change` can spoil the header.
-        ring({ generation = 1, rate = 48000, capacity = L.capacityFrames, bytes = null,
-               change = () => {} } = {}) {
-            const buffer = inPage(`new ArrayBuffer(${bytes ?? L.headerBytes + 2 * capacity * 4})`);
-            const words = new Int32Array(buffer, 0, L.headerBytes / 4);
-            words[0] = L.magic | 0;
-            words[L.generation] = generation;
-            words[L.channels] = 2;
-            words[L.capacity] = capacity;
-            words[L.rate] = rate;
-            words[L.data] = L.headerBytes;
-            change(words);
-            const ring = {
-                buffer, words, generation, capacity,
-                left: new Float32Array(buffer, L.headerBytes, capacity),
-                right: new Float32Array(buffer, L.headerBytes + capacity * 4, capacity),
-            };
-            return ring;
-        },
+        ring: (options) => ringIn(page, options),
         // The web view posting the ring, as PostSharedBufferToScript does.
         give(ring, additional = { amAudioRing: ring.generation }) {
             ringListener({ additionalData: additional, getBuffer: () => ring.buffer });
@@ -481,4 +504,132 @@ test('the worklet sends 2-channel planar blocks while on, and keeps running', ()
         tap.process([[left, right]]);
         assert.equal(sent.length, 2);
     });
+});
+
+// The worklet's code from the page's blob, in a realm of its own, as the
+// audio thread runs it. `sent` gets what it posts to the page.
+function worklet(p) {
+    const sent = [];
+    let made = null;
+    const scope = {
+        AudioWorkletProcessor: class {
+            constructor() { this.port = { postMessage: (m, t) => sent.push({ m, t }) }; }
+        },
+        registerProcessor: (name, processor) => { made = processor; },
+    };
+    vm.createContext(scope);
+    vm.runInContext(p.blobs[0].text, scope);
+    return { scope, sent, tap: () => new made() };
+}
+
+test('the page hands the ring to the worklet when WebView2 lets it go, and stops writing it', async () => {
+    const { p, ring } = await ready({ canTransfer: true });
+    const handed = p.nodes[0].said[0];
+    assert.equal(handed.generation, 1);
+    assert.equal(handed.capacity, L.capacityFrames);
+    assert.equal(handed.data, L.headerBytes);
+    assert.equal(handed.ring.byteLength, L.ringBytes);
+    assert.equal(ring.buffer.byteLength, 0); // moved, not copied: the page's is gone
+    assert.equal(p.nodes[0].said.at(-1), false); // and the worklet is still off
+    assert.ok(!p.logs.some((line) => line.includes('can\'t have the ring')));
+
+    // A block the worklet sent before it had the ring has nowhere to go.
+    p.send(p.block(128, 0));
+    assert.deepEqual(p.posted, []);
+    // The worklet asks for each poke with the ring's generation.
+    p.send(1);
+    assert.deepEqual(p.posted, [1]);
+    p.send(2); // not this ring's
+    assert.deepEqual(p.posted, [1]);
+});
+
+test('if WebView2 won\'t let the ring go, the page writes it as before', async () => {
+    const { p, ring } = await ready();
+    assert.ok(p.logs.some((line) => line.includes('can\'t have the ring')));
+    assert.ok(!p.nodes[0].said.some((m) => typeof m === 'object' && m !== null));
+    p.send(p.block(128, 0));
+    assert.equal(ring.words[L.write], 128);
+    assert.deepEqual(p.posted, [1]);
+    drain(ring);
+    p.send(1); // only the worklet's ring is poked for on its say-so
+    assert.deepEqual(p.posted, [1]);
+});
+
+test('a second ring goes to the worklet too, and the first isn\'t the page\'s to give back', async () => {
+    const { p } = await ready({ canTransfer: true });
+    p.give(p.ring({ generation: 2 }));
+    await settle();
+    assert.deepEqual(p.released, []);
+    const rings = p.nodes[0].said.filter((m) => typeof m === 'object' && m !== null);
+    assert.deepEqual(rings.map((m) => m.generation), [1, 2]);
+    p.send(1); // the old one's
+    p.send(2);
+    assert.deepEqual(p.posted, [2]);
+});
+
+test('with the ring, the worklet writes into it itself and asks the page to poke', async () => {
+    const p = openPage();
+    p.give(p.ring());
+    await settle();
+    const w = worklet(p);
+    const tap = w.tap();
+    const ring = ringIn(w.scope, { capacity: 512 });
+    tap.port.onmessage({ data: { ring: ring.buffer, generation: 1, capacity: 512, data: L.headerBytes } });
+    const left = Float32Array.from(range(0, 128));
+    const right = left.map((x) => -x);
+    const pokes = () => w.sent.filter((s) => s.m === 1).length;
+
+    tap.process([[left, right]]);
+    assert.equal(ring.words[L.write], 0); // off until the page says
+    tap.port.onmessage({ data: true });
+    assert.equal(tap.process([[left, right]]), true);
+    assert.equal(ring.words[L.write], 128);
+    assert.equal(pokes(), 1);
+    assert.equal(ring.words[L.poke], 1);
+    tap.process([[left, right]]); // a poke is on its way already
+    assert.equal(pokes(), 1);
+    assert.deepEqual(drain(ring), [[...range(0, 128), ...range(0, 128)],
+                                   [...range(0, 128), ...range(0, 128)].map((x) => -x)]);
+    assert.equal(w.sent.length, 1); // no blocks to the page: only the poke
+
+    // Drained, so it asks again; over half full, every block asks; a block
+    // that doesn't fit is dropped, counted, and asks too. The ring wraps.
+    for (let i = 0; i < 5; ++i) tap.process([[left, right]]);
+    assert.equal(ring.words[L.write], 256 + 512);
+    assert.equal(ring.words[L.dropped], 128);
+    assert.equal(pokes(), 1 + 4);
+    assert.deepEqual(drain(ring)[0], [...range(0, 128), ...range(0, 128), ...range(0, 128),
+                                      ...range(0, 128)]);
+    // Mono goes to both sides.
+    tap.process([[left]]);
+    assert.deepEqual(drain(ring), [range(0, 128), range(0, 128)]);
+});
+
+test('the worklet lets go of a retired ring, and anything that isn\'t a ring', async () => {
+    const p = openPage();
+    p.give(p.ring());
+    await settle();
+    const w = worklet(p);
+    const tap = w.tap();
+    tap.port.onmessage({ data: true });
+    tap.port.onmessage({ data: { ring: 'nope' } });
+    tap.port.onmessage({ data: null });
+    const left = new Float32Array(128).fill(0.25);
+    tap.process([[left, left]]);
+    assert.equal(w.sent.length, 1);
+    assert.equal(w.sent[0].m.length, 256); // a block for the page, so no ring
+
+    const ring = ringIn(w.scope, { capacity: 512 });
+    tap.port.onmessage({ data: { ring: ring.buffer, generation: 1, capacity: 512, data: L.headerBytes } });
+    tap.process([[left, left]]);
+    assert.equal(ring.words[L.write], 128);
+    ring.words[L.generation] = 0; // RingReader::retire()
+    ring.words[L.magic] = 0;
+    const before = w.sent.length;
+    tap.process([[left, left]]);
+    assert.equal(ring.words[L.write], 128);
+    assert.equal(w.sent.length, before); // no poke for a retired ring
+    tap.process([[left, left]]); // and from now on blocks go to the page again
+    assert.equal(ring.words[L.write], 128);
+    assert.equal(w.sent.at(-1).m.length, 256);
 });
