@@ -433,6 +433,127 @@ TEST_CASE("a fade lasts 10 ms", "[audio_path]") {
     CHECK(std::make_unique<AudioPath>(44100)->fade_frames() == 441);
 }
 
+TEST_CASE("the target is 4096 frames unless the source asks for another", "[audio_path]") {
+    CHECK(std::make_unique<AudioPath>(kRate)->target_frames() == AudioPath::kTargetFrames);
+    CHECK(std::make_unique<AudioPath>(kRate, 8192)->target_frames() == 8192);
+    // Half the ring at most, so a burst on top of a full target still fits.
+    CHECK(std::make_unique<AudioPath>(kRate, AudioPath::kCapacityFrames)->target_frames() ==
+          AudioPath::kMaxTargetFrames);
+
+    auto deep = std::make_unique<AudioPath>(kRate, 8192);
+    SineGenerator sine(kRate);
+    CHECK(deep->top_up(sine) == 8192);
+}
+
+TEST_CASE("a deeper target waits for that much before playing", "[audio_path]") {
+    auto audio = std::make_unique<AudioPath>(kRate, 8192);
+    std::vector<float> page(8192, 0.5f);
+    const float* channels[] = {page.data(), page.data()};
+    std::vector<float> out(kBufferFrames * AudioPath::kChannels);
+
+    audio->write_planar(channels, 8191);
+    audio->render(out);
+    CHECK(audio->position_frames() == 0); // 4096 isn't enough any more
+
+    audio->write_planar(channels, 1);
+    audio->render(out);
+    CHECK(audio->position_frames() == kBufferFrames);
+}
+
+namespace {
+
+// What WebView2's on_audio() deliveries look like (#316). The page's worklet
+// makes sound in real time on its own clock, measured 375 ppm faster than the
+// sound card's, and the web view hands it over every 10 ms or so. But every
+// so often nothing comes for 90 to 135 ms, even playing a file with no
+// network, and then the whole backlog arrives at once.
+//
+// This plays `seconds` of that, a millisecond at a time, against a sound
+// card that takes 480 frames every 10 ms (a shared WASAPI stream), and
+// reports what render() made of it. With `hole_while_filling` the first
+// hole starts just before the ring reaches the target, so its backlog lands
+// on top of an almost full target: the most the ring ever has to hold.
+struct WebViewRun {
+    std::uint64_t late_buffers = 0;   // buffers render() padded with silence
+    std::uint64_t dropped_frames = 0; // frames that didn't fit in the ring
+    float fullest = 0.0f;             // the most ring_fill() saw, 0 to 1
+    double mean_ppm = 0.0;            // the drift over the last 10 seconds
+};
+
+WebViewRun play_webview_shaped(std::size_t target, int seconds, bool hole_while_filling) {
+    constexpr double kSourcePpm = 375.0;
+    constexpr std::size_t kCallbackFrames = 480;
+    constexpr int kHoleMillis[] = {135, 90, 112}; // the longest first
+    constexpr int kHoleEveryMillis = 1500;
+
+    auto audio = std::make_unique<AudioPath>(kRate, target);
+    const std::vector<float> page(AudioPath::kCapacityFrames, 0.5f);
+    const float* channels[] = {page.data(), page.data()};
+    std::vector<float> out(kCallbackFrames * AudioPath::kChannels);
+
+    WebViewRun run;
+    double made = 0.0;   // frames the worklet has made and not handed over yet
+    int hole_until = -1; // nothing is handed over before this millisecond
+    int next_hole = hole_while_filling ? 160 : 1000;
+    std::size_t holes = 0;
+    double ppm_sum = 0.0;
+    int ppm_samples = 0;
+
+    for (int ms = 0; ms < seconds * 1000; ++ms) {
+        made += kRate / 1000.0 * (1.0 + kSourcePpm * 1e-6);
+        if (ms == next_hole) {
+            hole_until = ms + kHoleMillis[holes++ % std::size(kHoleMillis)];
+            next_hole += kHoleEveryMillis;
+        }
+        // Handed over halfway between the sound card's callbacks, or all at
+        // once when a hole ends.
+        if ((ms % 10 == 5 && ms >= hole_until) || ms == hole_until) {
+            const auto frames = static_cast<std::size_t>(made);
+            made -= static_cast<double>(frames);
+            audio->write_planar(channels, frames);
+        }
+        if (ms % 10 == 0) {
+            audio->render(out);
+            run.fullest = std::max(run.fullest, audio->ring_fill());
+            if (ms >= (seconds - 10) * 1000) {
+                ppm_sum += audio->drift_ppm();
+                ++ppm_samples;
+            }
+        }
+    }
+    run.late_buffers = audio->late_buffers();
+    run.dropped_frames = audio->dropped_frames();
+    run.mean_ppm = ppm_sum / ppm_samples;
+    return run;
+}
+
+} // namespace
+
+TEST_CASE("WebView2's 135 ms holes run the ring dry at the 4096 target", "[audio_path]") {
+    // Why the WebView2 host asks for more (#316): 85 ms can't cover a hole
+    // that long, and each one is heard as a gap.
+    const WebViewRun run = play_webview_shaped(AudioPath::kTargetFrames, 30, false);
+    CHECK(run.late_buffers > 0);
+    CHECK(run.dropped_frames == 0);
+}
+
+TEST_CASE("the 8192 target rides out WebView2's holes without a gap", "[audio_path]") {
+    const WebViewRun run = play_webview_shaped(8192, 60, false);
+    CHECK(run.late_buffers == 0);
+    CHECK(run.dropped_frames == 0);
+    // The drift controller still finds the source's clock through the holes.
+    INFO("mean drift " << run.mean_ppm << " ppm");
+    CHECK(std::abs(run.mean_ppm - 375.0) < 50.0);
+}
+
+TEST_CASE("a hole's backlog on top of the 8192 target still fits in the ring", "[audio_path]") {
+    const WebViewRun run = play_webview_shaped(8192, 30, true);
+    INFO("fullest " << run.fullest * AudioPath::kCapacityFrames << " frames");
+    CHECK(run.dropped_frames == 0);
+    CHECK(run.late_buffers == 0);
+    CHECK(run.fullest < 1.0f);
+}
+
 namespace {
 
 // A page that sends a constant 0.5 on both channels. Without the fade, play
@@ -806,125 +927,4 @@ TEST_CASE("a tap nobody reads fills up, and the sound plays on", "[audio_path][s
 
     std::vector<float> taken(AudioPath::kTapFrames * 2);
     CHECK(page.audio->take_played(taken) == AudioPath::kTapFrames);
-}
-
-TEST_CASE("the target is 4096 frames unless the source asks for another", "[audio_path]") {
-    CHECK(std::make_unique<AudioPath>(kRate)->target_frames() == AudioPath::kTargetFrames);
-    CHECK(std::make_unique<AudioPath>(kRate, 8192)->target_frames() == 8192);
-    // Half the ring at most, so a burst on top of a full target still fits.
-    CHECK(std::make_unique<AudioPath>(kRate, AudioPath::kCapacityFrames)->target_frames() ==
-          AudioPath::kMaxTargetFrames);
-
-    auto deep = std::make_unique<AudioPath>(kRate, 8192);
-    SineGenerator sine(kRate);
-    CHECK(deep->top_up(sine) == 8192);
-}
-
-TEST_CASE("a deeper target waits for that much before playing", "[audio_path]") {
-    auto audio = std::make_unique<AudioPath>(kRate, 8192);
-    std::vector<float> page(8192, 0.5f);
-    const float* channels[] = {page.data(), page.data()};
-    std::vector<float> out(kBufferFrames * AudioPath::kChannels);
-
-    audio->write_planar(channels, 8191);
-    audio->render(out);
-    CHECK(audio->position_frames() == 0); // 4096 isn't enough any more
-
-    audio->write_planar(channels, 1);
-    audio->render(out);
-    CHECK(audio->position_frames() == kBufferFrames);
-}
-
-namespace {
-
-// What WebView2's on_audio() deliveries look like (#316). The page's worklet
-// makes sound in real time on its own clock, measured 375 ppm faster than the
-// sound card's, and the web view hands it over every 10 ms or so. But every
-// so often nothing comes for 90 to 135 ms, even playing a file with no
-// network, and then the whole backlog arrives at once.
-//
-// This plays `seconds` of that, a millisecond at a time, against a sound
-// card that takes 480 frames every 10 ms (a shared WASAPI stream), and
-// reports what render() made of it. With `hole_while_filling` the first
-// hole starts just before the ring reaches the target, so its backlog lands
-// on top of an almost full target: the most the ring ever has to hold.
-struct WebViewRun {
-    std::uint64_t late_buffers = 0;   // buffers render() padded with silence
-    std::uint64_t dropped_frames = 0; // frames that didn't fit in the ring
-    float fullest = 0.0f;             // the most ring_fill() saw, 0 to 1
-    double mean_ppm = 0.0;            // the drift over the last 10 seconds
-};
-
-WebViewRun play_webview_shaped(std::size_t target, int seconds, bool hole_while_filling) {
-    constexpr double kSourcePpm = 375.0;
-    constexpr std::size_t kCallbackFrames = 480;
-    constexpr int kHoleMillis[] = {135, 90, 112}; // the longest first
-    constexpr int kHoleEveryMillis = 1500;
-
-    auto audio = std::make_unique<AudioPath>(kRate, target);
-    const std::vector<float> page(AudioPath::kCapacityFrames, 0.5f);
-    const float* channels[] = {page.data(), page.data()};
-    std::vector<float> out(kCallbackFrames * AudioPath::kChannels);
-
-    WebViewRun run;
-    double made = 0.0;   // frames the worklet has made and not handed over yet
-    int hole_until = -1; // nothing is handed over before this millisecond
-    int next_hole = hole_while_filling ? 160 : 1000;
-    std::size_t holes = 0;
-    double ppm_sum = 0.0;
-    int ppm_samples = 0;
-
-    for (int ms = 0; ms < seconds * 1000; ++ms) {
-        made += kRate / 1000.0 * (1.0 + kSourcePpm * 1e-6);
-        if (ms == next_hole) {
-            hole_until = ms + kHoleMillis[holes++ % std::size(kHoleMillis)];
-            next_hole += kHoleEveryMillis;
-        }
-        // Handed over halfway between the sound card's callbacks, or all at
-        // once when a hole ends.
-        if ((ms % 10 == 5 && ms >= hole_until) || ms == hole_until) {
-            const auto frames = static_cast<std::size_t>(made);
-            made -= static_cast<double>(frames);
-            audio->write_planar(channels, frames);
-        }
-        if (ms % 10 == 0) {
-            audio->render(out);
-            run.fullest = std::max(run.fullest, audio->ring_fill());
-            if (ms >= (seconds - 10) * 1000) {
-                ppm_sum += audio->drift_ppm();
-                ++ppm_samples;
-            }
-        }
-    }
-    run.late_buffers = audio->late_buffers();
-    run.dropped_frames = audio->dropped_frames();
-    run.mean_ppm = ppm_sum / ppm_samples;
-    return run;
-}
-
-} // namespace
-
-TEST_CASE("WebView2's 135 ms holes run the ring dry at the 4096 target", "[audio_path]") {
-    // Why the WebView2 host asks for more (#316): 85 ms can't cover a hole
-    // that long, and each one is heard as a gap.
-    const WebViewRun run = play_webview_shaped(AudioPath::kTargetFrames, 30, false);
-    CHECK(run.late_buffers > 0);
-    CHECK(run.dropped_frames == 0);
-}
-
-TEST_CASE("the 8192 target rides out WebView2's holes without a gap", "[audio_path]") {
-    const WebViewRun run = play_webview_shaped(8192, 60, false);
-    CHECK(run.late_buffers == 0);
-    CHECK(run.dropped_frames == 0);
-    // The drift controller still finds the source's clock through the holes.
-    INFO("mean drift " << run.mean_ppm << " ppm");
-    CHECK(std::abs(run.mean_ppm - 375.0) < 50.0);
-}
-
-TEST_CASE("a hole's backlog on top of the 8192 target still fits in the ring", "[audio_path]") {
-    const WebViewRun run = play_webview_shaped(8192, 30, true);
-    INFO("fullest " << run.fullest * AudioPath::kCapacityFrames << " frames");
-    CHECK(run.dropped_frames == 0);
-    CHECK(run.late_buffers == 0);
-    CHECK(run.fullest < 1.0f);
 }
