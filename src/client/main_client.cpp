@@ -479,7 +479,11 @@ int run_window(int argc, char** argv) {
         if (connected && screen == am::client::Screen::Library) {
             library.draw(fonts, state, telemetry, **link, keys, screen);
         } else if (connected) {
-            now_playing.draw(fonts, state, telemetry, **link, keys, screen);
+            // The library isn't drawn, so it follows the queue from here: the
+            // playlist the now-playing view names goes when the queue changes.
+            library.follow(state);
+            now_playing.draw(fonts, state, telemetry, **link, keys, screen,
+                             library.active_playlist_name());
         } else {
             am::client::draw_waiting_view(fonts, state);
         }

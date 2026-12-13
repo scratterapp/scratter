@@ -13,8 +13,8 @@ section 3.4.2.
   the Apple Music catalog has (`../catalog_search.hpp` does the searching).
   Clicking a song asks the daemon to play it by its catalog id.
 - `screen.hpp`: which of the two fills the window; each view can switch to the other.
-- `drawing.cpp`: what they share: the background record, the app label, round
-  buttons, chips, small capitals, the made-up covers and text cut to fit.
+- `drawing.cpp`: what they share: the app label, round buttons, chips, small
+  capitals, the made-up covers and text cut to fit.
 
 Each view draws with the colors and fonts in `../theme.hpp` instead of its own.
 Owners: @cocoa55 @kerelosgayed

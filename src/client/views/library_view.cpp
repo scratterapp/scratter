@@ -15,6 +15,11 @@ namespace {
 using common::AuthState;
 using common::PlaybackState;
 
+// The player bar's height, and the gap around it and the side bar, which
+// float on the background as rounded panels; in em.
+constexpr float kBarEms = 4.6f;
+constexpr float kGapEms = 0.5f;
+
 void draw_library_heading(const Fonts& fonts, float em) {
     small_caps(fonts, "APPLE MUSIC", palette::kTextDim);
     ImGui::PushFont(fonts.display, kBodySize * 2.6f);
@@ -38,7 +43,9 @@ bool side_bar_item(std::string_view label, bool open) {
         draw.AddRectFilled(at, far, to_u32(kRaised, open ? 1.0f : 0.5f), em * 0.4f);
     }
     if (open) {
-        draw.AddRectFilled(at, {at.x + 3.0f, far.y}, to_u32(kAccent));
+        // Inside the highlight's rounded corners, with round ends of its own.
+        draw.AddRectFilled({at.x + em * 0.15f, at.y + em * 0.45f},
+                           {at.x + em * 0.15f + 3.0f, far.y - em * 0.45f}, to_u32(kText), 1.5f);
     }
     const float pad = em * 0.6f;
     if (draw_fitted(draw, {at.x + pad, at.y + (size.y - em) * 0.5f}, label, size.x - pad * 2.0f,
@@ -50,24 +57,7 @@ bool side_bar_item(std::string_view label, bool open) {
 
 } // namespace
 
-void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
-                       const TelemetryReader& telemetry, DaemonLink& link, PlayerKeys keys,
-                       Screen& screen) {
-    // The player's keys work here too: space plays or pauses, left and right
-    // go back and skip ahead, up and down change the volume.
-    if (keys.toggle && has_loaded_track(state)) {
-        link.toggle();
-    }
-    for (int i = 0; has_loaded_track(state) && i < keys.previous_presses; ++i) {
-        link.previous();
-    }
-    for (int i = 0; has_loaded_track(state) && i < keys.next_presses; ++i) {
-        link.next();
-    }
-    if (keys.volume_steps != 0) {
-        link.set_volume(step_volume(state.volume_percent, keys.volume_steps));
-    }
-
+void LibraryView::follow(const DaemonState& state) {
     // A new daemon connection: any queue feedback from before it no longer applies.
     if (state.connection_count != seen_connection_) {
         seen_connection_ = state.connection_count;
@@ -104,6 +94,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
             // arrived before this newer command's ack.
             if (queue_moved(pending_before_revision_)) {
                 active_playlist_id_ = std::move(pending_playlist_id_);
+                active_playlist_name_ = std::move(pending_playlist_name_);
                 active_playlist_revision_ = state.queue_revision;
             }
             clear_pending_playlist();
@@ -112,10 +103,12 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     if (pending_playlist_confirmed_) {
         if (queue_moved(pending_before_revision_)) {
             active_playlist_id_ = std::move(pending_playlist_id_);
+            active_playlist_name_ = std::move(pending_playlist_name_);
             active_playlist_revision_ = state.queue_revision;
             clear_pending_playlist();
         } else if (!state.has_queue) {
             active_playlist_id_ = std::move(pending_playlist_id_);
+            active_playlist_name_ = std::move(pending_playlist_name_);
             active_playlist_revision_.reset();
             clear_pending_playlist();
         }
@@ -123,6 +116,27 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
                state.queue_revision != *active_playlist_revision_) {
         clear_active_playlist();
     }
+}
+
+void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
+                       const TelemetryReader& telemetry, DaemonLink& link, PlayerKeys keys,
+                       Screen& screen) {
+    // The player's keys work here too: space plays or pauses, left and right
+    // go back and skip ahead, up and down change the volume.
+    if (keys.toggle && has_loaded_track(state)) {
+        link.toggle();
+    }
+    for (int i = 0; has_loaded_track(state) && i < keys.previous_presses; ++i) {
+        link.previous();
+    }
+    for (int i = 0; has_loaded_track(state) && i < keys.next_presses; ++i) {
+        link.next();
+    }
+    if (keys.volume_steps != 0) {
+        link.set_volume(step_volume(state.volume_percent, keys.volume_steps));
+    }
+
+    follow(state);
 
     // Keep the user library in sync with the daemon's sign-in state.
     if (state.has_auth) {
@@ -178,16 +192,19 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
 
     const float em = ImGui::GetFontSize();
     const ImVec2 size = ImGui::GetWindowSize();
-    const float bar_height = em * 4.6f;
+    const float gap = em * kGapEms;
     const float side_width = std::clamp(size.x * 0.24f, em * 10.0f, em * 15.0f);
-    const float upper_height = std::max(0.0f, size.y - bar_height);
+    // Above the player bar, with a gap over, under and beside it.
+    const float upper_height = std::max(0.0f, size.y - em * kBarEms - gap * 3.0f);
 
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, em * 0.8f);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {em * 0.6f, em * 0.25f});
 
-    // Side bar, in the raised surface color (ImGuiCol_ChildBg).
+    // Side bar, a rounded panel in the raised surface color (ImGuiCol_ChildBg).
+    ImGui::SetCursorPos({gap, gap});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 0.8f, em * 1.5f});
-    ImGui::BeginChild("##side", {side_width, upper_height}, ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::BeginChild("##side", {side_width - gap, upper_height},
+                      ImGuiChildFlags_AlwaysUseWindowPadding);
     draw_side_bar(fonts, state, lib, screen);
     ImGui::EndChild();
     ImGui::PopStyleVar();
@@ -343,7 +360,7 @@ void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
 
     // AuthState::Unavailable
     const std::string_view reason = auth_explanation(state.auth, state.auth_problem);
-    ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+    ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(reason.data(), reason.data() + reason.size());
     ImGui::PopTextWrapPos();
@@ -365,6 +382,7 @@ void LibraryView::clear_asked_queue() {
 
 void LibraryView::clear_pending_playlist() {
     pending_playlist_id_.clear();
+    pending_playlist_name_.clear();
     pending_playlist_request_ = 0;
     pending_playlist_confirmed_ = false;
     pending_before_revision_.reset();
@@ -373,11 +391,13 @@ void LibraryView::clear_pending_playlist() {
 void LibraryView::clear_active_playlist() {
     clear_pending_playlist();
     active_playlist_id_.clear();
+    active_playlist_name_.clear();
     active_playlist_revision_.reset();
 }
 
 void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
-                                 const DaemonState& state, DaemonLink& link) {
+                                 std::string_view playlist_name, const DaemonState& state,
+                                 DaemonLink& link) {
     if (queue.items.empty()) {
         return;
     }
@@ -387,6 +407,7 @@ void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
         link.replace_queue(std::move(queue.items), queue.start_index, /*play_if_paused=*/true);
     asked_outcome_.reset();
     pending_playlist_id_ = open_id_;
+    pending_playlist_name_ = std::string{playlist_name};
     pending_playlist_request_ = asked_request_;
     pending_playlist_confirmed_ = false;
     pending_before_revision_ =
@@ -412,7 +433,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
 
     if (lib.status == LibraryStatus::NoToken || lib.status == LibraryStatus::Failed) {
         draw_library_heading(fonts, em);
-        ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+        ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(lib.message.c_str());
         ImGui::PopTextWrapPos();
@@ -518,7 +539,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         } else if (playlist_active && state.playback == PlaybackState::Paused) {
             link.play();
         } else {
-            queue_and_play(build_playlist_queue(tracks), name, state, link);
+            queue_and_play(build_playlist_queue(tracks), name, name, state, link);
         }
     }
     const bool play_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
@@ -529,7 +550,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     ImGui::SameLine(0.0f, em * 0.7f);
     ImGui::BeginDisabled(!can_play);
     if (chip("Shuffle", false)) {
-        queue_and_play(build_shuffled_queue(tracks, rng_), name, state, link);
+        queue_and_play(build_shuffled_queue(tracks, rng_), name, name, state, link);
     }
     const bool shuffle_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
     ImGui::EndDisabled();
@@ -555,7 +576,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
             ImGui::Dummy({0.0f, em * 0.25f});
             const std::string line =
                 "\xE2\x80\x9C" + asked_label_ + "\xE2\x80\x9D: " + std::string{answer};
-            ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+            ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
             ImGui::PushTextWrapPos(name_right - ImGui::GetWindowPos().x);
             ImGui::TextUnformatted(line.c_str());
             ImGui::PopTextWrapPos();
@@ -598,7 +619,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         return;
     }
     if (tracks_failed) {
-        ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+        ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(lib.tracks_message.c_str());
         ImGui::PopTextWrapPos();
@@ -643,8 +664,8 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
             }
             if ((double_clicked || activated_key) && song.catalog_id != 0) {
                 queue_and_play(build_playlist_queue(tracks, index),
-                               song.title.empty() ? std::string_view{name} : song.title, state,
-                               link);
+                               song.title.empty() ? std::string_view{name} : song.title, name,
+                               state, link);
             }
             const bool picked = picked_ == index;
             if (picked || hovered) {
@@ -655,10 +676,10 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
 
             const float middle_y = at.y + (row_height - em) * 0.5f;
             const std::string number = std::to_string(index + 1);
-            draw.AddText({left, middle_y}, to_u32(picked ? kAccent : kTextDim), number.c_str());
+            draw.AddText({left, middle_y}, to_u32(picked ? kText : kTextDim), number.c_str());
 
             const float title_y = at.y + row_height * 0.5f - em * 1.0f;
-            const ImVec4 title_color = picked ? kAccent : (song.catalog_id == 0 ? kTextDim : kText);
+            const ImVec4 title_color = (picked || song.catalog_id != 0) ? kText : kTextDim;
             bool cut =
                 draw_fitted(draw, {title_x, title_y}, song.title, title_width, to_u32(title_color));
             ImGui::PushFont(nullptr, kBodySize * 0.82f);
@@ -702,12 +723,13 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     const float em = ImGui::GetFontSize();
     const ImVec2 window_at = ImGui::GetWindowPos();
     const ImVec2 size = ImGui::GetWindowSize();
-    const float bar_height = em * 4.6f;
-    const float top = window_at.y + size.y - bar_height;
+    const float bar_height = em * kBarEms;
+    const float gap = em * kGapEms;
+    // A rounded panel along the bottom, like the side bar over it.
+    const float top = window_at.y + size.y - gap - bar_height;
     ImDrawList& draw = *ImGui::GetWindowDrawList();
-    draw.AddRectFilled({window_at.x, top}, {window_at.x + size.x, window_at.y + size.y},
-                       to_u32({0.055f, 0.047f, 0.043f, 1.0f}));
-    draw.AddLine({window_at.x, top}, {window_at.x + size.x, top}, to_u32(kRaised));
+    draw.AddRectFilled({window_at.x + gap, top}, {window_at.x + size.x - gap, top + bar_height},
+                       to_u32(kSurface), em * 0.8f);
 
     const bool playing =
         state.playback == PlaybackState::Playing || state.playback == PlaybackState::Buffering;
@@ -721,7 +743,7 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         screen = Screen::NowPlaying;
     }
     ImGui::SetItemTooltip("Open the player");
-    draw_cover(draw, mini_at, mini, 3);
+    draw_cover(draw, mini_at, mini, 0);
     const float text_x = mini_at.x + mini + em * 0.9f;
     const float text_width = mini_at.x + info_width - text_x;
     const bool loaded = has_loaded_track(state);
@@ -788,10 +810,18 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         }
         ImGui::SetCursorScreenPos({slider_x, middle_y - ImGui::GetFrameHeight() * 0.5f});
         ImGui::SetNextItemWidth(slider_width);
+        // A pill, with a round grab, like the chips; on the panel's color, a
+        // step lighter.
+        const float frame = ImGui::GetFrameHeight();
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, frame * 0.5f);
+        ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, frame * 0.5f);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, kRaised);
         if (ImGui::SliderInt("##volume", &slider_volume_, 0, 100, "%d%%",
                              ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
             link.set_volume(static_cast<std::uint8_t>(slider_volume_));
         }
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2);
         slider_held_ = ImGui::IsItemActive();
         ImGui::SetItemTooltip("Volume (Up and Down)");
     }

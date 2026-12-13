@@ -44,7 +44,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         ImGui::PushStyleColor(ImGuiCol_Text, found.status == SearchStatus::Searching ||
                                                      found.status == SearchStatus::Done
                                                  ? kTextDim
-                                                 : kAccent);
+                                                 : kAlert);
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(status.c_str());
         ImGui::PopTextWrapPos();
@@ -71,7 +71,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
                 "\xE2\x80\x9C" + asked_title_ + "\xE2\x80\x9D: " + std::string{answer};
             const bool is_error =
                 asked_outcome_.has_value() && *asked_outcome_ != CommandOutcome::Ok;
-            ImGui::PushStyleColor(ImGuiCol_Text, is_error ? kAccent : kTextDim);
+            ImGui::PushStyleColor(ImGuiCol_Text, is_error ? kAlert : kTextDim);
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextUnformatted(line.c_str());
             ImGui::PopTextWrapPos();
@@ -142,8 +142,7 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
 
         const float middle_y = at.y + (row_height - em) * 0.5f;
         const float title_y = at.y + row_height * 0.5f - em * 1.0f;
-        bool cut = draw_fitted(draw, {title_x, title_y}, song.title, title_width,
-                               to_u32(picked ? kAccent : kText));
+        bool cut = draw_fitted(draw, {title_x, title_y}, song.title, title_width, to_u32(kText));
         ImGui::PushFont(nullptr, kBodySize * 0.82f);
         cut = draw_fitted(draw, {title_x, title_y + em * 1.15f}, song.artist, title_width,
                           to_u32(kTextDim)) ||
