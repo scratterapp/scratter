@@ -651,6 +651,7 @@ class PageClient final : public CefClient,
     void OnAudioStreamStarted(CefRefPtr<CefBrowser>, const CefAudioParameters& params,
                               int channels) override {
         channels_.store(channels, std::memory_order_relaxed);
+        audio_.page_stream_started(); // a new stream holds none of the old song (#329)
         std::fprintf(stderr, "page audio started: %d Hz, %d channels, %d frames per packet\n",
                      params.sample_rate, channels, params.frames_per_buffer);
     }

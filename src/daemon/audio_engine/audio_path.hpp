@@ -60,6 +60,15 @@
 // the page back in. In between, the daemon stops the audio path and waits for
 // quiet(), so render() has faded out and thrown away the old source's audio.
 //
+// Chromium doesn't stop a song the moment it's told to: its audio stream
+// still delivers about 80 ms of the old song after a switch is done, then
+// exact zeros while the next one loads (#329). Let into the ring, that tail
+// fades in and is then cut off mid-sound, a pop before every new song. So a
+// switch from a song that was playing lets the page back in with
+// let_page_write_after_silence(): write_planar() drops what the page sends
+// until a packet is silent, or until kSilenceWaitMillis of sound has gone by,
+// or a new stream starts (page_stream_started()).
+//
 // Seeking (SeekReq) works like a short switch: the daemon pauses the audio
 // path, waits for quiet() so the old audio has faded out and been thrown
 // away, then moves the position with set_position_frames() and plays on.
@@ -112,6 +121,12 @@ class AudioPath {
     // How quickly the gain follows a volume change: it closes about 63% of
     // the gap in this time, whatever the size of the change.
     static constexpr std::uint32_t kVolumeMillis = 15;
+    // How much sound let_page_write_after_silence() drops at most, waiting
+    // for a silent packet: about three times the old tail measured in #329.
+    static constexpr std::uint32_t kSilenceWaitMillis = 250;
+    // A packet whose samples all stay below this (-60 dBFS) is silent: a cut
+    // from there to nothing can't be heard.
+    static constexpr float kSilentPeak = 1e-3f;
 
     using RingBuffer = common::LockFreeSpscAudioBuffer<float, kCapacityFrames, kChannels>;
     using TapBuffer = common::LockFreeSpscAudioBuffer<float, kTapFrames, 1>;
@@ -122,6 +137,7 @@ class AudioPath {
     explicit AudioPath(std::uint32_t sample_rate_hz)
         : sample_rate_hz_(sample_rate_hz),
           fade_frames_(std::max<std::size_t>(1, sample_rate_hz * kFadeMillis / 1000)),
+          silence_wait_frames_(std::size_t{sample_rate_hz} * kSilenceWaitMillis / 1000),
           fade_step_(1.0f / static_cast<float>(fade_frames_)),
           gain_coeff_(static_cast<float>(
               1.0 - std::exp(-1000.0 / (static_cast<double>(kVolumeMillis) * sample_rate_hz)))) {}
@@ -187,7 +203,31 @@ class AudioPath {
         return written;
     }
 
+    // Says a new audio stream has started (CefAudioHandler's
+    // OnAudioStreamStarted()), on the same thread as write_planar(). A new
+    // stream holds nothing of an old song, so let_page_write_after_silence()
+    // stops waiting.
+    void page_stream_started() noexcept {
+        page_writers_.fetch_add(1, std::memory_order_seq_cst);
+        if (page_may_write_.load(std::memory_order_seq_cst)) {
+            silence_wait_left_.store(0, std::memory_order_relaxed);
+        }
+        page_writers_.fetch_sub(1, std::memory_order_release);
+    }
+
   private:
+    // True if every sample of the first `frames` of each channel is silent
+    // (kSilentPeak).
+    [[nodiscard]] static bool silent(const float* left, const float* right,
+                                     std::size_t frames) noexcept {
+        for (std::size_t i = 0; i < frames; ++i) {
+            if (std::abs(left[i]) >= kSilentPeak || std::abs(right[i]) >= kSilentPeak) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     std::size_t write_planar_inside(std::span<const float* const> channels,
                                     std::size_t frames) noexcept {
         if (!page_may_write_.load(std::memory_order_seq_cst) || channels.empty() ||
@@ -196,6 +236,17 @@ class AudioPath {
         }
         const float* left = channels[0];
         const float* right = channels.size() > 1 ? channels[1] : channels[0];
+
+        // After let_page_write_after_silence(): the old song's tail is
+        // dropped, not counted, until a silent packet. This thread is the only
+        // one that writes the count while the gate is open.
+        if (const std::size_t wait = silence_wait_left_.load(std::memory_order_relaxed); wait > 0) {
+            if (!silent(left, right, frames) && wait > frames) {
+                silence_wait_left_.store(wait - frames, std::memory_order_relaxed);
+                return 0;
+            }
+            silence_wait_left_.store(0, std::memory_order_relaxed);
+        }
 
         auto space = ring_.reserve_write(frames);
         std::size_t frame = 0;
@@ -229,7 +280,14 @@ class AudioPath {
     // closed gate and goes without touching the ring. The count's release
     // decrement and the acquire read below also make the page's last write
     // visible to the reactor thread.
+    //
+    // Only the reactor thread writes the silence wait while the gate is shut
+    // (let_page_write_after_silence() below), and only write_planar() while
+    // it's open: the gate's seq_cst store and load hand it over.
     void let_page_write(bool allowed) noexcept {
+        if (allowed) {
+            silence_wait_left_.store(0, std::memory_order_relaxed);
+        }
         page_may_write_.store(allowed, std::memory_order_seq_cst);
         if (allowed) {
             return;
@@ -237,6 +295,14 @@ class AudioPath {
         while (page_writers_.load(std::memory_order_seq_cst) != 0) {
             std::this_thread::yield();
         }
+    }
+
+    // Like let_page_write(true), after a switch from a song that was playing:
+    // write_planar() drops the old song's last packets first (see the top).
+    // Call it only while the page is shut out.
+    void let_page_write_after_silence() noexcept {
+        silence_wait_left_.store(silence_wait_frames_, std::memory_order_relaxed);
+        page_may_write_.store(true, std::memory_order_seq_cst);
     }
 
     void set_state(PlaybackState state) noexcept {
@@ -473,8 +539,9 @@ class AudioPath {
     RingBuffer ring_;
     std::uint32_t sample_rate_hz_;
     std::size_t fade_frames_;
-    float fade_step_;  // 1 / fade_frames_
-    float gain_coeff_; // how much of the gap to the volume the gain closes per frame
+    std::size_t silence_wait_frames_; // kSilenceWaitMillis in frames
+    float fade_step_;                 // 1 / fade_frames_
+    float gain_coeff_;                // how much of the gap to the volume the gain closes per frame
 
     // Written by the reactor thread, read by the audio thread.
     std::atomic<PlaybackState> state_{PlaybackState::Playing};
@@ -510,6 +577,9 @@ class AudioPath {
     // The handover between producers; see let_page_write().
     std::atomic<bool> page_may_write_{true};     // written by the reactor thread
     std::atomic<std::uint32_t> page_writers_{0}; // write_planar() calls inside right now
+    // Frames of sound write_planar() may still drop waiting for a silent
+    // packet (let_page_write_after_silence()); 0 when it isn't waiting.
+    std::atomic<std::size_t> silence_wait_left_{0};
 };
 
 } // namespace am::audio
