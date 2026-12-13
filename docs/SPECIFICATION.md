@@ -164,6 +164,8 @@ The buffer is `LockFreeSpscAudioBuffer` in `src/common/spsc_ring_buffer.hpp`: po
 Because Chromium pushes packets on the system monotonic clock (`CLOCK_MONOTONIC` / `QueryPerformanceCounter`) while the OS audio callback pulls samples timed by the physical audio interface's crystal oscillator, `scratterd` implements a closed-loop adaptive resampler on the consumer side:
 
 1. **Target Watermark:** With a capacity of $2^{14} = 16,384$ frames (~341 ms at 48 kHz), the consumer pre-buffers until fill reaches $W_{\text{target}} = 4,096$ frames (~85.3 ms).
+
+   **The WebView2 source (3.1.2, #316) uses $W_{\text{target}} = 8,192$ frames (~170.7 ms) instead.** Its `on_audio()` deliveries have holes of 90 to 135 ms, measured even playing a file with no network and more often under load, and after each one the backlog arrives at once. 85 ms runs dry in every such hole; replaying the measured deliveries against 8,192 frames gave no underruns. The daemon picks the target from the browser host it was built with, and CEF keeps 4,096. A target is at most half the capacity, so a hole's backlog landing on top of a full target (as it can while filling up) still fits: about 14,700 frames at 48 kHz, under 16,384, so the capacity stays the same. The cost is latency on that source only: start, seek and resume wait ~170 ms for the ring to fill instead of ~85 ms.
     
 2. **Error Signal Filtering:** On every hardware audio callback, the instantaneous fill error $e[n] = \text{fill}[n] - W_{\text{target}}$ is passed through a single-pole Exponential Moving Average (EMA) low-pass filter ($\alpha = 0.005$) to strip packet arrival jitter while isolating secular clock drift.
     
@@ -386,7 +388,7 @@ These are out of scope on purpose, to keep the project a player. Don't add them,
     
 - **Verification Gate:**
     
-    - Inject a synthetic $+150\text{ ppm}$ producer clock skew into the SPSC ring buffer over a simulated 60-minute run; verify that the PI controller stabilizes the ring buffer fill level within $\pm 3\%$ of the 85 ms target watermark with zero underruns or overruns.
+    - Inject a synthetic $+150\text{ ppm}$ producer clock skew into the SPSC ring buffer over a simulated 60-minute run; verify that the PI controller stabilizes the ring buffer fill level within $\pm 3\%$ of the 85 ms target watermark with zero underruns or overruns. The WebView2 source's 170 ms target (3.1.4) is held to the same limit, with the $+375\text{ ppm}$ skew measured on that source.
         
     - Verify via `strace -f -e trace=all` (Linux) or ETW (Windows) that **our audio callback code** makes no system calls, takes no locks, allocates no memory and incurs **zero page faults** (`minflt=0, majflt=0`) after stream initialization. The OS audio thread that calls it is not ours and still makes its own syscalls to sleep and wake each cycle (PipeWire's data thread does `epoll_wait`, `read` and `write`); the rule covers only what our callback adds on top.
         
