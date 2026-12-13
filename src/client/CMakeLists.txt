@@ -73,6 +73,11 @@ set(am_shared_libs_before "${BUILD_SHARED_LIBS}")
 set(BUILD_SHARED_LIBS OFF)
 FetchContent_MakeAvailable(SDL3_image)
 set(BUILD_SHARED_LIBS "${am_shared_libs_before}")
+if(WIN32)
+    # IMG_WIC.c needs IID_IWICImagingFactory, which lives in windowscodecs; a
+    # static SDL_image doesn't pass that on to whatever links it.
+    target_link_libraries(SDL3_image-static INTERFACE windowscodecs)
+endif()
 
 # ImGui and its two SDL3 backends. Built without am_enable_warnings(): ImGui's
 # code doesn't pass -Wconversion -Werror, and it isn't ours to change. It does

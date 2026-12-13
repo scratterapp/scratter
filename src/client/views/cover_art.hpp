@@ -48,10 +48,11 @@ struct SurfaceDeleter {
 };
 using SurfacePtr = std::unique_ptr<SDL_Surface, SurfaceDeleter>;
 
-// Decodes a checked cover with the decoder for the format its header named.
-// Fails with Undecodable when SDL_image says no, or when what it decoded
-// isn't the size the header said. Any thread on Linux; on Windows, one with
-// COM set up (WIC), as the window's is.
+// Decodes a checked cover with the decoder for the format its header named
+// (on Windows, WIC, which goes by the bytes instead). Fails with Undecodable
+// when SDL_image says no, or when what it decoded isn't the size the header
+// said. Any thread on Linux; on Windows, one with COM set up, as the window's
+// is.
 [[nodiscard]] std::expected<SurfacePtr, CoverRefusal> decode_cover(const CoverBytes& cover);
 
 // decode_cover(), then a texture on `renderer`.

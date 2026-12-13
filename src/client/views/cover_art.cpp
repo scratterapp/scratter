@@ -28,7 +28,14 @@ std::expected<SurfacePtr, CoverRefusal> decode_cover(const CoverBytes& cover) {
         return std::unexpected(CoverRefusal::Undecodable);
     }
     // The decoder for the format the header named, not IMG_Load_IO(), which
-    // would try every format SDL_image was built with.
+    // would try every format SDL_image was built with. On Linux that's libjpeg
+    // or libpng and nothing else. On Windows both are WIC, which sniffs the
+    // bytes and takes any format the system has a codec for (BMP, GIF, TIFF,
+    // ICO...), so there check_cover_bytes()'s signature check is what keeps
+    // those out.
+    //
+    // Call this on the window's thread: WIC needs COM, SDL_image never sets it
+    // up, and SDL_Init(SDL_INIT_VIDEO) does so only on the thread that ran it.
     SurfacePtr surface{cover.info.format == ImageFormat::Png ? IMG_LoadPNG_IO(stream.get())
                                                              : IMG_LoadJPG_IO(stream.get())};
     if (!surface || surface->w != static_cast<int>(cover.info.width) ||
