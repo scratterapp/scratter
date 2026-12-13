@@ -25,14 +25,18 @@
 //   4. Hands the ring over to the worklet (postMessage with the buffer in
 //      its transfer list), so the worklet writes each 128-frame block, two
 //      channels, straight into the ring from the audio thread, while
-//      something tapped is playing. The page's own thread is out of the way:
-//      MusicKit keeps it busy for 250 ms at a time now and then, and blocks
-//      that went through it waited that long (#316). The worklet can't reach
-//      the web view, so when it wants to poke it asks this thread, which
-//      pokes with postMessage(<generation>), a number, so it's never taken
-//      for a page's am: line. The web view's thread drains the ring into
-//      on_audio(), on every poke and on a timer while audio is coming, so a
-//      poke held up by a busy page doesn't hold up the audio.
+//      something tapped is playing. The blocks no longer go through the
+//      page's own thread: MusicKit keeps it busy for 250 ms at a time now
+//      and then, and blocks that went through it waited that long (#316).
+//      The worklet can't reach the web view, so when it wants to poke it
+//      asks this thread, which pokes with postMessage(<generation>), a
+//      number, so it's never taken for a page's am: line. The web view's
+//      thread drains the ring into on_audio(), on every poke and on a timer
+//      while audio is coming, so a poke held up by a busy page doesn't hold
+//      up the audio. The timer does stop after ~1.5 s with nothing in the
+//      ring, and only a poke starts it again, so the first poke after a
+//      pause still goes through this thread: a busy page can delay the
+//      restart, and the blocks wait in the ring (~680 ms of room) until then.
 //
 //      If WebView2 won't hand the buffer over (the transfer throws), it
 //      stays with this thread, and the worklet sends its blocks here through
@@ -124,12 +128,14 @@ class AmTap extends AudioWorkletProcessor {
     super();
     this.on = false;
     this.ring = null; // once the page has handed it over
+    this.handedOver = false; // had a ring: blocks never go to the page again
     this.port.onmessage = (e) => {
       const m = e.data;
       if (typeof m === 'boolean') {
         this.on = m;
       } else if (m && m.ring instanceof ArrayBuffer) {
         this.ring = ringViews(m.ring, m.generation, m.capacity, m.data);
+        this.handedOver = true;
       }
     };
   }
@@ -142,12 +148,17 @@ class AmTap extends AudioWorkletProcessor {
     if (r) {
       const held = writeRing(r, left, right);
       if (held === -2) {
-        this.ring = null; // the web view is done with it
+        // The web view is done with it. Letting go of the views lets the
+        // mapping go (the worklet can't call releaseBuffer()).
+        this.ring = null;
       } else if (shouldPoke(r, held)) {
         this.port.postMessage(r.generation); // the page pokes for us
       }
       return true;
     }
+    // A retired ring: the page has no ring to write either, so drop the
+    // block here, with nothing made or posted, until the next ring comes.
+    if (this.handedOver) return true;
     const frames = left.length;
     const block = new Float32Array(frames * 2);
     block.set(left, 0);

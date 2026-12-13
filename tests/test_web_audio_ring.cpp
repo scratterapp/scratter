@@ -565,7 +565,8 @@ TEST_CASE(
     // Windows' ~15.6 ms timer tick.
     STATIC_REQUIRE(DrainSchedule::kEveryMs >= 10);
     STATIC_REQUIRE(DrainSchedule::kEveryMs <= 20);
-    // Stops only after a second or more of nothing, so a page busy for a
+    // Stops only after a second or more of nothing (~1.5 s on Windows' timer
+    // tick), so a page busy for a
     // quarter of a second (#316) never stops it.
     STATIC_REQUIRE(DrainSchedule::kIdleTicks * DrainSchedule::kEveryMs >= 1000);
 

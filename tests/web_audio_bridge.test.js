@@ -629,7 +629,16 @@ test('the worklet lets go of a retired ring, and anything that isn\'t a ring', a
     tap.process([[left, left]]);
     assert.equal(ring.words[L.write], 128);
     assert.equal(w.sent.length, before); // no poke for a retired ring
-    tap.process([[left, left]]); // and from now on blocks go to the page again
+    // From now on blocks are dropped in the worklet: the page has no ring to
+    // write either, so nothing is made or posted for it.
+    for (let i = 0; i < 10; ++i) tap.process([[left, left]]);
     assert.equal(ring.words[L.write], 128);
-    assert.equal(w.sent.at(-1).m.length, 256);
+    assert.equal(w.sent.length, before);
+
+    // The next ring is written again.
+    const next = ringIn(w.scope, { generation: 2, capacity: 512 });
+    tap.port.onmessage({ data: { ring: next.buffer, generation: 2, capacity: 512, data: L.headerBytes } });
+    tap.process([[left, left]]);
+    assert.equal(next.words[L.write], 128);
+    assert.equal(w.sent.at(-1).m, 2); // and pokes for it
 });

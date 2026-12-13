@@ -18,7 +18,9 @@
 // the page's main thread, with the worklet's blocks sent to it. Either way
 // there's one writer at a time. The worklet can't post to the web view, so it
 // asks the page's main thread to poke; a main thread busy for a while (#316)
-// holds the poke up, but not the audio, which the timer drains.
+// holds the poke up, but while the drain timer runs, not the audio. Once the
+// timer has stopped (DrainSchedule), the first poke restarts it, so a busy
+// main thread can delay that restart; the blocks wait in this ring meanwhile.
 //
 // This file has no Windows types in it, so the tests check it on every
 // platform. The writer is JavaScript; web_audio_bridge.hpp follows the same
@@ -327,8 +329,9 @@ class DropReport {
 // (re)starts the timer, which then drains every kEveryMs, whether or not the
 // pokes keep coming: a page whose main thread is busy can't poke for a while,
 // while its worklet goes on writing (#316). The timer stops after kIdleTicks
-// drains in a row find nothing, a second or more without audio (a pause, a
-// page that has gone quiet), and the next poke starts it again.
+// drains in a row find nothing (a pause, a page that has gone quiet): at
+// least 1 s, and ~1.5 s on Windows' ~15.6 ms timer tick. The next poke
+// starts it again, and that poke comes through the page's main thread.
 class DrainSchedule {
   public:
     // Windows' timers go no faster than 10 ms, and land on its ~15.6 ms
