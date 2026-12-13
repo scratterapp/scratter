@@ -24,6 +24,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -625,4 +626,50 @@ TEST_CASE("stand-in covers have rounded corners and a light-to-dark fade", "[now
     CHECK(inside);
     CHECK(left_light > right_light + 0.5f);
     ImGui::EndFrame();
+}
+
+namespace {
+
+// Where everything the last frame drew is, vertex by vertex.
+[[nodiscard]] std::vector<ImVec2> drawn_positions() {
+    std::vector<ImVec2> positions;
+    const ImDrawData& data = *ImGui::GetDrawData();
+    for (const ImDrawList* list : data.CmdLists) {
+        for (const ImDrawVert& v : list->VtxBuffer) {
+            positions.push_back(v.pos);
+        }
+    }
+    return positions;
+}
+
+} // namespace
+
+TEST_CASE("the mouse wheel doesn't scroll the now-playing view (#343)", "[now_playing][view]") {
+    // Short enough that the view's content runs past the bottom, which is
+    // what let the wheel scroll it: the widgets moved and what's drawn
+    // straight onto the window (the volume bar, the dashed lines) didn't.
+    // With the test's small font that takes a short window; am-ui's bigger
+    // fonts overflow at everyday sizes.
+    const ImVec2 size{640.0f, 200.0f};
+    const Headless context{size};
+    Scene scene{size};
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(size.x * 0.5f, size.y * 0.5f);
+    scene.frame();
+    scene.frame();
+    const std::vector<ImVec2> before = drawn_positions();
+    REQUIRE_FALSE(before.empty());
+
+    for (int i = 0; i < 5; ++i) {
+        io.AddMouseWheelEvent(0.0f, -3.0f);
+        scene.frame();
+    }
+    scene.frame();
+    const std::vector<ImVec2> after = drawn_positions();
+    CHECK(after.size() == before.size()); // scrolled, some of it is clipped away
+    bool moved = false;
+    for (std::size_t i = 0; i < std::min(before.size(), after.size()); ++i) {
+        moved = moved || before[i].x != after[i].x || before[i].y != after[i].y;
+    }
+    CHECK_FALSE(moved);
 }
