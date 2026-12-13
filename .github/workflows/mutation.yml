@@ -34,7 +34,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y clang-20 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev dbus
-          sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev
+          sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
       - name: Install Mull
         # Pinned by version and checksum. Mull-20 is the compiler plugin for
         # LLVM 20.1.2, which is Ubuntu 24.04's clang-20; the other package is

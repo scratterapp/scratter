@@ -25,6 +25,7 @@
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
+#include "client/views/cover_art.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/views/library_view.hpp"
 #include "client/views/now_playing.hpp"
@@ -370,8 +371,11 @@ int run_window(int argc, char** argv) {
     // thread) until used, so they cost the window's start-up nothing.
     am::client::CatalogSearch catalog_search{{}, &am::client::developer_token_from_keyring, wake};
     am::client::UserLibrary user_library{{}, &am::client::library_tokens_from_keyring, wake};
-    am::client::SearchView search_view{catalog_search};
-    am::client::LibraryView library{user_library, &search_view};
+    // The covers wake it too, when one has been fetched or decoded. No curl
+    // and no thread until the first cover is on screen.
+    am::client::CoverArt covers{{}, wake};
+    am::client::SearchView search_view{catalog_search, &covers};
+    am::client::LibraryView library{user_library, &search_view, &covers};
     am::client::Screen screen = am::client::Screen::NowPlaying;
 
     // The daemon's raise_count when the window last came to the front, and
@@ -487,6 +491,9 @@ int run_window(int argc, char** argv) {
         } else {
             am::client::draw_waiting_view(fonts, state);
         }
+        // After the views asked for their covers, and before the frame is
+        // rendered, so no texture it draws is let go of.
+        covers.update(*renderer);
         ImGui::Render();
 
         SDL_SetRenderScale(renderer.get(), io.DisplayFramebufferScale.x,

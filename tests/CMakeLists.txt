@@ -57,6 +57,8 @@ set(AM_TESTS
     test_user_library
     test_page_events
     test_https_url
+    test_cover_image
+    test_cover_fetcher
     test_page_policy
     test_page_scripts
     test_page_log
@@ -177,6 +179,17 @@ target_compile_definitions(test_catalog_search PRIVATE
     AM_CATALOG_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/catalog")
 if(WIN32)
     target_link_libraries(test_catalog_search PRIVATE ws2_32)
+endif()
+
+# The checks on a cover and fetching one (#320), with the pictures in
+# tests/data/covers/.
+target_compile_definitions(test_cover_image PRIVATE
+    AM_COVER_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/covers")
+target_link_libraries(test_cover_fetcher PRIVATE am_client_covers)
+target_compile_definitions(test_cover_fetcher PRIVATE
+    AM_COVER_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/covers")
+if(WIN32)
+    target_link_libraries(test_cover_fetcher PRIVATE ws2_32)
 endif()
 
 # am-ui's user library loader, against the local HTTP server.
@@ -446,6 +459,24 @@ if(AM_BUILD_FUZZERS)
     add_test(NAME fuzz_page_events
              COMMAND fuzz_page_events -runs=100000
                      "-dict=${CMAKE_CURRENT_SOURCE_DIR}/data/page_events.dict")
+
+    # A fetched cover's header checks and, past them, SDL_image's decoder,
+    # starting from the pictures in data/covers/. SDL_image gets libFuzzer's
+    # coverage counters too; the system's libjpeg and libpng don't.
+    add_executable(fuzz_cover_image fuzz_cover_image.cpp
+        ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
+        ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
+    target_link_libraries(fuzz_cover_image PRIVATE am_client_covers am_imgui SDL3_image::SDL3_image)
+    target_compile_options(fuzz_cover_image PRIVATE -fsanitize=fuzzer)
+    target_link_options(fuzz_cover_image PRIVATE -fsanitize=fuzzer)
+    get_target_property(sdl_image_target SDL3_image::SDL3_image ALIASED_TARGET)
+    target_compile_options(${sdl_image_target} PRIVATE -fsanitize=fuzzer-no-link)
+    am_enable_warnings(fuzz_cover_image)
+    set(cover_corpus "${CMAKE_CURRENT_BINARY_DIR}/fuzz_cover_corpus")
+    file(MAKE_DIRECTORY "${cover_corpus}")
+    add_test(NAME fuzz_cover_image
+             COMMAND fuzz_cover_image -runs=100000 "${cover_corpus}"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/data/covers")
 endif()
 
 # The library view drawn by Dear ImGui with no window (see the file), so it
@@ -454,9 +485,11 @@ endif()
 add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/search_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_client_library
-                                                am_imgui Catch2::Catch2WithMain)
+                                                am_client_covers am_imgui SDL3_image::SDL3_image
+                                                Catch2::Catch2WithMain)
 target_compile_definitions(test_library_view PRIVATE
     AM_CATALOG_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/catalog")
 if(WIN32)
@@ -464,6 +497,21 @@ if(WIN32)
 endif()
 am_enable_warnings(test_library_view)
 catch_discover_tests(test_library_view)
+
+# Covers decoded into textures on SDL's software renderer, so no window is
+# needed. Built from the view's own sources, like the library view.
+add_executable(test_cover_art test_cover_art.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
+target_link_libraries(test_cover_art PRIVATE am_client_covers am_imgui SDL3_image::SDL3_image
+                                             Catch2::Catch2WithMain)
+target_compile_definitions(test_cover_art PRIVATE
+    AM_COVER_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/covers")
+if(WIN32)
+    target_link_libraries(test_cover_art PRIVATE ws2_32)
+endif()
+am_enable_warnings(test_cover_art)
+catch_discover_tests(test_cover_art)
 
 # The now-playing view, drawn the same way.
 add_executable(test_now_playing_view test_now_playing_view.cpp

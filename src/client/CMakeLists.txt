@@ -35,6 +35,45 @@ FetchContent_Declare(
 # ImGui has no CMakeLists.txt of its own, so this only downloads it.
 FetchContent_MakeAvailable(SDL3 imgui)
 
+# SDL_image decodes the covers (#320, views/cover_art.hpp), JPEG and PNG only,
+# with the system's decoders rather than the stb_image copy SDL_image carries:
+# libjpeg-turbo and libpng on Linux, linked in (not loaded at run time), and on
+# Windows its own WIC. Nothing is vendored or installed, and no other format is
+# built, so a picture that claims to be a GIF or a TIFF has no decoder to reach.
+set(SDLIMAGE_VENDORED OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_DEPS_SHARED OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_BACKEND_STB OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_INSTALL OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_SAMPLES OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_TESTS OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_STRICT ON CACHE BOOL "" FORCE)
+foreach(format ANI AVIF BMP GIF JXL LBM PCX PNM QOI SVG TGA TIF WEBP XCF XPM XV)
+    set(SDLIMAGE_${format} OFF CACHE BOOL "" FORCE)
+endforeach()
+foreach(format AVIF GIF JPG PNG TIF WEBP)
+    set(SDLIMAGE_${format}_SAVE OFF CACHE BOOL "" FORCE)
+endforeach()
+set(SDLIMAGE_JPG ON CACHE BOOL "" FORCE)
+set(SDLIMAGE_PNG ON CACHE BOOL "" FORCE)
+if(WIN32)
+    set(SDLIMAGE_BACKEND_WIC ON CACHE BOOL "" FORCE)
+    set(SDLIMAGE_PNG_LIBPNG OFF CACHE BOOL "" FORCE)
+else()
+    set(SDLIMAGE_PNG_LIBPNG ON CACHE BOOL "" FORCE)
+endif()
+FetchContent_Declare(
+    SDL3_image
+    GIT_REPOSITORY https://github.com/libsdl-org/SDL_image.git
+    # release-3.4.10, by commit.
+    GIT_TAG 9c8724d8d375b5576571ab1da7dd4ae384406308
+    SYSTEM
+)
+# Static, like SDL: BUILD_SHARED_LIBS is ours to set only for this.
+set(am_shared_libs_before "${BUILD_SHARED_LIBS}")
+set(BUILD_SHARED_LIBS OFF)
+FetchContent_MakeAvailable(SDL3_image)
+set(BUILD_SHARED_LIBS "${am_shared_libs_before}")
+
 # ImGui and its two SDL3 backends. Built without am_enable_warnings(): ImGui's
 # code doesn't pass -Wconversion -Werror, and it isn't ours to change. It does
 # build without exceptions and RTTI, like everything else.
@@ -112,6 +151,12 @@ target_link_libraries(am_client_library PUBLIC am_client_search am_net am_pal am
                                                Threads::Threads)
 am_enable_warnings(am_client_library)
 
+# Fetching the covers (cover_fetcher.hpp), apart from am-ui so the tests can
+# run it against a server on this machine.
+add_library(am_client_covers STATIC cover_fetcher.cpp)
+target_link_libraries(am_client_covers PUBLIC am_net am_common Threads::Threads)
+am_enable_warnings(am_client_covers)
+
 # The colors, spacing and embedded fonts (theme.hpp), apart from am-ui so the
 # tests can verify font loading and glyph coverage without a window.
 add_library(am_client_theme STATIC theme.cpp)
@@ -131,6 +176,7 @@ am_embed_file(am_client_theme ${CMAKE_CURRENT_SOURCE_DIR}/fonts/TwemojiMozilla.t
 
 add_executable(am-ui
     main_client.cpp
+    views/cover_art.cpp
     views/drawing.cpp
     views/library_view.cpp
     views/now_playing.cpp
@@ -139,7 +185,8 @@ add_executable(am-ui
     views/waiting_view.cpp
 )
 target_link_libraries(am-ui PRIVATE am_client_core am_client_search am_client_library
-                                    am_client_theme am_imgui am_net am_pal am_common)
+                                    am_client_covers am_client_theme am_imgui SDL3_image::SDL3_image
+                                    am_net am_pal am_common)
 am_enable_warnings(am-ui)
 # Built next to the daemon (the top of the build folder), not in src/client/:
 # the daemon starts the am-ui that sits beside it when the desktop asks to see

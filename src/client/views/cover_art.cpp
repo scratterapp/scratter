@@ -1,0 +1,187 @@
+#include "client/views/cover_art.hpp"
+
+#include "client/views/drawing.hpp"
+
+#include <SDL3/SDL_iostream.h>
+#include <SDL3_image/SDL_image.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <optional>
+#include <utility>
+#include <vector>
+
+namespace am::client {
+
+namespace {
+
+struct StreamDeleter {
+    void operator()(SDL_IOStream* stream) const noexcept { SDL_CloseIO(stream); }
+};
+
+} // namespace
+
+std::expected<SurfacePtr, CoverRefusal> decode_cover(const CoverBytes& cover) {
+    const std::unique_ptr<SDL_IOStream, StreamDeleter> stream{
+        SDL_IOFromConstMem(cover.bytes.data(), cover.bytes.size())};
+    if (!stream) {
+        return std::unexpected(CoverRefusal::Undecodable);
+    }
+    // The decoder for the format the header named, not IMG_Load_IO(), which
+    // would try every format SDL_image was built with.
+    SurfacePtr surface{cover.info.format == ImageFormat::Png ? IMG_LoadPNG_IO(stream.get())
+                                                             : IMG_LoadJPG_IO(stream.get())};
+    if (!surface || surface->w != static_cast<int>(cover.info.width) ||
+        surface->h != static_cast<int>(cover.info.height)) {
+        return std::unexpected(CoverRefusal::Undecodable);
+    }
+    return surface;
+}
+
+std::expected<TexturePtr, CoverRefusal> upload_cover(SDL_Renderer& renderer,
+                                                     const CoverBytes& cover) {
+    const auto surface = decode_cover(cover);
+    if (!surface) {
+        return std::unexpected(surface.error());
+    }
+    TexturePtr texture{SDL_CreateTextureFromSurface(&renderer, surface->get())};
+    if (!texture) {
+        return std::unexpected(CoverRefusal::Undecodable);
+    }
+    return texture;
+}
+
+CoverArt::CoverArt(CoverFetcherOptions options, std::function<void()> wake,
+                   std::size_t max_texture_bytes)
+    : wake_(wake), max_texture_bytes_(max_texture_bytes), fetcher_(options, std::move(wake)) {}
+
+ImTextureID CoverArt::texture(std::string_view url) {
+    auto it = entries_.find(url);
+    if (it == entries_.end()) {
+        it = entries_.emplace(std::string{url}, Entry{}).first;
+    }
+    Entry& entry = it->second;
+    entry.last_used = frame_;
+    if (entry.stage != Stage::Ready) {
+        return ImTextureID{};
+    }
+    // SDL_Renderer's ImGui backend takes the SDL_Texture* as the id.
+    return static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(entry.texture.get()));
+}
+
+bool CoverArt::failed(std::string_view url) const {
+    const auto it = entries_.find(url);
+    return it != entries_.end() && it->second.stage == Stage::Failed;
+}
+
+void CoverArt::update(SDL_Renderer& renderer) {
+    take_fetched();
+    decode(renderer);
+    start_fetches();
+    evict();
+    ++frame_;
+}
+
+void CoverArt::take_fetched() {
+    for (FetchedCover& done : fetcher_.take_finished()) {
+        const auto it = entries_.find(done.url);
+        if (it == entries_.end() || it->second.stage != Stage::Fetching) {
+            continue;
+        }
+        Entry& entry = it->second;
+        if (done.cover) {
+            entry.fetched = std::move(*done.cover);
+            entry.stage = Stage::Fetched;
+        } else {
+            entry.stage = Stage::Failed;
+        }
+    }
+}
+
+void CoverArt::decode(SDL_Renderer& renderer) {
+    std::size_t decoded = 0;
+    bool more = false;
+    for (auto& [url, entry] : entries_) {
+        if (entry.stage != Stage::Fetched) {
+            continue;
+        }
+        if (decoded == kDecodesPerUpdate) {
+            more = true;
+            break;
+        }
+        ++decoded;
+        auto texture = upload_cover(renderer, entry.fetched);
+        const ImageInfo info = entry.fetched.info;
+        entry.fetched = {};
+        if (!texture) {
+            entry.stage = Stage::Failed;
+            continue;
+        }
+        entry.texture = std::move(*texture);
+        entry.bytes = std::size_t{4} * info.width * info.height;
+        texture_bytes_ += entry.bytes;
+        entry.stage = Stage::Ready;
+    }
+    // A new texture shows from the next frame; covers still waiting to be
+    // decoded want one too.
+    if ((decoded != 0 || more) && wake_) {
+        wake_();
+    }
+}
+
+void CoverArt::start_fetches() {
+    for (auto it = entries_.begin(); it != entries_.end();) {
+        Entry& entry = it->second;
+        if (entry.stage != Stage::Wanted) {
+            ++it;
+            continue;
+        }
+        // Asked for in a frame before this one and not since: scrolled away.
+        if (entry.last_used != frame_) {
+            it = entries_.erase(it);
+            continue;
+        }
+        if (!fetcher_.has_room()) {
+            ++it;
+            continue; // asked for again next frame, when a fetch has finished
+        }
+        entry.stage = fetcher_.fetch(it->first) ? Stage::Fetching : Stage::Failed;
+        ++it;
+    }
+}
+
+void CoverArt::evict() {
+    while (texture_bytes_ > max_texture_bytes_ || entries_.size() > kMaxEntries) {
+        auto oldest = entries_.end();
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            const Entry& entry = it->second;
+            const bool settled = entry.stage == Stage::Ready || entry.stage == Stage::Failed;
+            if (settled && entry.last_used != frame_ &&
+                (oldest == entries_.end() || entry.last_used < oldest->second.last_used)) {
+                oldest = it;
+            }
+        }
+        if (oldest == entries_.end()) {
+            return; // everything left is drawn this frame or on its way
+        }
+        texture_bytes_ -= oldest->second.bytes;
+        entries_.erase(oldest);
+    }
+}
+
+void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which, CoverArt* covers,
+                std::string_view url_template, std::uint32_t original_width) {
+    const ImVec2 far{corner.x + side, corner.y + side};
+    if (covers != nullptr && !url_template.empty() && ImGui::IsRectVisible(corner, far)) {
+        const float pixels = side * ImGui::GetIO().DisplayFramebufferScale.x;
+        if (const auto url = artwork_url(url_template, cover_pixels(pixels), original_width)) {
+            if (const ImTextureID texture = covers->texture(*url); texture != ImTextureID{}) {
+                draw.AddImage(texture, corner, far);
+                return;
+            }
+        }
+    }
+    draw_cover(draw, corner, side, which);
+}
+
+} // namespace am::client

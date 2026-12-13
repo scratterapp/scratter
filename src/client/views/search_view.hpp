@@ -27,10 +27,14 @@
 
 namespace am::client {
 
+class CoverArt;
+
 class SearchView {
   public:
-    // `search` must outlive the view.
-    explicit SearchView(CatalogSearch& search) : search_(search) {}
+    // `search`, and `covers` when there are some, must outlive the view.
+    // Without covers every row gets the gradient stand-in.
+    explicit SearchView(CatalogSearch& search, CoverArt* covers = nullptr)
+        : search_(search), covers_(covers) {}
 
     // Draws into the current ImGui window, from the cursor down. Call between
     // ImGui::NewFrame() and ImGui::Render().
@@ -49,6 +53,7 @@ class SearchView {
     void draw_albums(const SearchPage& page);
 
     CatalogSearch& search_;
+    CoverArt* covers_ = nullptr;
     std::array<char, 256> box_{}; // the search box's words, as ImGui wants them
     bool focus_box_ = false;
 
