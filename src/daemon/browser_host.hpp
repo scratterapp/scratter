@@ -134,7 +134,9 @@ class BrowserHost {
     // developer token first. The play state carries over, as for a film.
     // The page answers with am:track, or am:error; those and am:ended name
     // `load`, the daemon's number for this request (Playback::song_load()).
-    void load_song(std::uint64_t catalog_id, std::uint64_t load);
+    // `next` is the song after it in the play queue, or 0: the page gets it
+    // ready, so Next to it starts sooner (#329).
+    void load_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next);
 
     // The saved Music-User-Token (#127) the player page signs MusicKit in
     // with (amSetUserToken), so songs play in full; empty when signed out,

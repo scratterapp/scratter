@@ -580,7 +580,7 @@ int run_daemon(int argc, char** argv) {
                          static_cast<unsigned long long>(catalog_id));
         }
         if (cef->has_developer_token()) {
-            cef->load_song(catalog_id, load);
+            cef->load_song(catalog_id, load, playback->next_song_id());
             return;
         }
         std::fprintf(stderr, "reading the developer token from the keyring\n");
@@ -1080,7 +1080,7 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         if (for_this_song) {
-            cef->load_song(playback->song_id(), playback->song_load());
+            cef->load_song(playback->song_id(), playback->song_load(), playback->next_song_id());
         }
         go_on_with_sign_in();
     };

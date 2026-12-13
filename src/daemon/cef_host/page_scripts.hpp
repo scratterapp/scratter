@@ -85,8 +85,16 @@ static_assert(!is_user_token_text("a b"));
 // amLoad("1440833098", "12"): the catalog id and the load's number
 // (Playback::song_load(), which the page's am:ended and am:error name), as
 // strings, since a JavaScript number can't hold every 64-bit one exactly.
-[[nodiscard]] inline std::string load_song_script(std::uint64_t catalog_id, std::uint64_t load) {
-    return "amLoad(\"" + std::to_string(catalog_id) + "\", \"" + std::to_string(load) + "\")";
+// amLoad("1440833098", "12", "1440833099") names the next song in the queue
+// too, unless `next` is 0 (#329).
+[[nodiscard]] inline std::string load_song_script(std::uint64_t catalog_id, std::uint64_t load,
+                                                  std::uint64_t next = 0) {
+    std::string script =
+        "amLoad(\"" + std::to_string(catalog_id) + "\", \"" + std::to_string(load) + "\"";
+    if (next != 0) {
+        script += ", \"" + std::to_string(next) + "\"";
+    }
+    return script + ")";
 }
 
 // amSeek(<seconds>), written as a sum of whole numbers: %f would print a comma

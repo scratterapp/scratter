@@ -1639,3 +1639,36 @@ TEST_CASE("after a switch from what wasn't sending, the page is let in at once",
         CHECK(page_writes(*f.audio, 0.5f));
     }
 }
+
+// The player page queues the next song in MusicKit while this one plays, so
+// Next can start it without looking it up first (#329).
+TEST_CASE("next_song_id is the song after the one playing, if the next item is one",
+          "[playback][queue][song]") {
+    SECTION("a song next") {
+        SongFixture f({song(1), song(2), tone()});
+        CHECK(f.playback->next_song_id() == 2);
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.playback->next_song_id() == 0); // the tone isn't a song
+    }
+    SECTION("a film next") {
+        SongFixture f({song(1), film()});
+        CHECK(f.playback->next_song_id() == 0);
+    }
+    SECTION("the last item") {
+        SongFixture f({song(1), song(2)}, 1);
+        CHECK(f.playback->next_song_id() == 0);
+    }
+    SECTION("a song added after the last one") {
+        SongFixture f({song(1)});
+        CHECK(f.playback->next_song_id() == 0);
+        const std::vector<QueueItem> more{song(3)};
+        REQUIRE(f.playback->append(more) == CommandStatus::Ok);
+        CHECK(f.playback->next_song_id() == 3);
+    }
+    SECTION("the same song twice in a row") {
+        SongFixture f({song(5), song(5)});
+        CHECK(f.playback->next_song_id() == 5);
+    }
+}

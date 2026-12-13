@@ -1271,9 +1271,9 @@ void BrowserHost::sign_in() {
 
 void BrowserHost::cancel_sign_in() { impl_->stop_sign_in(); }
 
-void BrowserHost::load_song(std::uint64_t catalog_id, std::uint64_t load) {
+void BrowserHost::load_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next) {
     CefPostTask(TID_UI, base::BindOnce(&PageClient::load_song, impl_->client,
-                                       load_song_script(catalog_id, load)));
+                                       load_song_script(catalog_id, load, next)));
 }
 
 std::vector<PageEvent> BrowserHost::take_page_events() { return impl_->client->take_events(); }

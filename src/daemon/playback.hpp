@@ -124,6 +124,10 @@ class Playback {
     [[nodiscard]] TrackSource source() const noexcept { return source_; }
     // The song, when source() is Catalog.
     [[nodiscard]] std::uint64_t song_id() const noexcept { return song_id_; }
+    // The song after the queue's current item, which the player page gets
+    // ready while this one plays (#329); 0 if the next item isn't a song, or
+    // there is none.
+    [[nodiscard]] std::uint64_t next_song_id() const noexcept;
     // The number of the last amLoad() asked for (request_song), from 1; 0
     // before the first. Every request gets a new one, the same song's too, so
     // what the page says about an earlier load can't touch this one (#139).
