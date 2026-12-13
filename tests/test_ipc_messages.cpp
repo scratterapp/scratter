@@ -163,11 +163,41 @@ TEST_CASE("PlaybackStateBody round-trips every state", "[ipc][messages]") {
             .position_micros = 83'500'000,
             .state = state,
             .volume_percent = 70,
+            .repeat_mode = RepeatMode::One,
             .reserved = {},
         };
         const auto received = round_trip(Opcode::PlaybackStateEvent, sent);
         REQUIRE(received.has_value());
         CHECK(same_bytes(*received, sent));
+    }
+}
+
+TEST_CASE("PlaybackStateBody carries the repeat mode at offset 10 and refuses unknown bytes",
+          "[ipc][messages]") {
+    for (const RepeatMode mode : {RepeatMode::Off, RepeatMode::All, RepeatMode::One}) {
+        const PlaybackStateBody sent{
+            .position_micros = 0,
+            .state = PlaybackState::Stopped,
+            .volume_percent = 0,
+            .repeat_mode = mode,
+            .reserved = {},
+        };
+        const auto received = round_trip(Opcode::PlaybackStateEvent, sent);
+        REQUIRE(received.has_value());
+        CHECK(received->repeat_mode == mode);
+    }
+
+    // An older daemon sends zero here, which reads as Off.
+    std::array<std::byte, sizeof(PlaybackStateBody)> payload{};
+    const auto old_daemon = decode_body<PlaybackStateBody>(payload);
+    REQUIRE(old_daemon.has_value());
+    CHECK(old_daemon->repeat_mode == RepeatMode::Off);
+
+    for (unsigned byte = 3; byte <= 0xFF; ++byte) {
+        payload[10] = static_cast<std::byte>(byte);
+        const auto result = decode_body<PlaybackStateBody>(payload);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error() == BodyError::BadValue);
     }
 }
 

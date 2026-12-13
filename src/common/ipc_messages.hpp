@@ -19,8 +19,8 @@
 //   SeekReq              SeekBody             client, to jump to a point in the track
 //   CommandAck           CommandResultBody    daemon, when a request worked
 //   CommandNak           CommandResultBody    daemon, when it didn't
-//   PlaybackStateEvent   PlaybackStateBody    daemon, whenever play state or volume changes
-//   LoadTrackReq         LoadTrackBody        client, to switch what plays
+//   PlaybackStateEvent   PlaybackStateBody    daemon, whenever play state, volume or repeat mode
+//   changes LoadTrackReq         LoadTrackBody        client, to switch what plays
 //   TrackChangedEvent    TrackChangedBody     daemon, after each switch and right after
 //                                             HelloAck, so a new client knows what plays
 //   RaiseWindowEvent     (none)               daemon, to every connected window, when the
@@ -150,14 +150,16 @@ struct CommandResultBody {
     std::array<std::uint8_t, 6> reserved; // sent as zero; makes the size 16 with no padding
 };
 
-// PlaybackStateEvent. Sent when the play state or volume changes, so a client
+// PlaybackStateEvent. Sent when the play state, volume or repeat mode changes, so a client
 // doesn't have to poll. The smoothly moving position is in the telemetry page;
-// the one here is just where playback was when the event was sent.
+// the one here is just where playback was when the event was sent. The repeat
+// mode is here too, so a client that sleeps while idle hears it change.
 struct PlaybackStateBody {
     std::uint64_t position_micros;
     PlaybackState state; // shared with the telemetry page (telemetry_shm.hpp)
     std::uint8_t volume_percent;
-    std::array<std::uint8_t, 6> reserved; // sent as zero; makes the size 16 with no padding
+    RepeatMode repeat_mode; // shared with the telemetry page; an older daemon sends 0, Off
+    std::array<std::uint8_t, 5> reserved; // sent as zero; makes the size 16 with no padding
 };
 
 // Where the audio comes from: the daemon's own test sources, a song from the
@@ -472,6 +474,7 @@ static_assert(offsetof(CommandResultBody, status) == 9);
 static_assert(WireBody<PlaybackStateBody> && sizeof(PlaybackStateBody) == 16);
 static_assert(offsetof(PlaybackStateBody, state) == 8);
 static_assert(offsetof(PlaybackStateBody, volume_percent) == 9);
+static_assert(offsetof(PlaybackStateBody, repeat_mode) == 10);
 static_assert(WireBody<LoadTrackBody> && sizeof(LoadTrackBody) == 16);
 static_assert(offsetof(LoadTrackBody, source) == 8);
 static_assert(WireBody<AuthEscalationBody> && sizeof(AuthEscalationBody) == 8);
@@ -506,14 +509,18 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
     return body.volume_percent <= kMaxVolumePercent;
 }
 
-[[nodiscard]] constexpr bool is_valid(const SetRepeatModeBody& body) noexcept {
-    switch (body.mode) {
+[[nodiscard]] constexpr bool is_known(RepeatMode mode) noexcept {
+    switch (mode) {
     case RepeatMode::Off:
     case RepeatMode::All:
     case RepeatMode::One:
         return true;
     }
     return false;
+}
+
+[[nodiscard]] constexpr bool is_valid(const SetRepeatModeBody& body) noexcept {
+    return is_known(body.mode);
 }
 
 [[nodiscard]] constexpr bool is_valid(const SeekBody& body) noexcept {
@@ -532,7 +539,7 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
 }
 
 [[nodiscard]] constexpr bool is_valid(const PlaybackStateBody& body) noexcept {
-    if (body.volume_percent > kMaxVolumePercent) {
+    if (body.volume_percent > kMaxVolumePercent || !is_known(body.repeat_mode)) {
         return false;
     }
     switch (body.state) {
