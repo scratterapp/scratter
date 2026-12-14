@@ -57,6 +57,10 @@ class NowPlayingView {
     // frame instead of only after events.
     [[nodiscard]] bool spectrum_shown() const { return spectrum_shown_; }
 
+    // The repeat mode the button showed last frame: what it asked for until
+    // the daemon answers, then the daemon's own (#318).
+    [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_shown_; }
+
   private:
     std::string renderer_;
 
@@ -65,6 +69,13 @@ class NowPlayingView {
     // one step from the old value the daemon hasn't changed yet.
     std::optional<std::uint8_t> asked_volume_;
     RequestId asked_volume_id_ = 0;
+
+    // The same for the repeat button: the mode it asked for, until the daemon
+    // shows it, refuses, or a newer answer arrives. A click cycles from what
+    // is shown, so two quick clicks go two steps.
+    std::optional<common::RepeatMode> asked_repeat_;
+    RequestId asked_repeat_id_ = 0;
+    common::RepeatMode repeat_shown_ = common::RepeatMode::Off;
 
     // The connection the view last drew, and the newest answer from before
     // it. Answers up to that id are hidden.

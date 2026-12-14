@@ -130,6 +130,21 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         asked_volume_id_ = link.set_volume(percent);
     };
 
+    // The repeat mode to show, the same way as the volume (#318): what this
+    // window asked for until the daemon's state shows it, the daemon refuses
+    // (a daemon from before repeat answers NotSupported, and the button falls
+    // back to its mode), or a newer answer arrives.
+    if (asked_repeat_) {
+        const bool answered = fresh_result && state.last_result->id >= asked_repeat_id_;
+        const bool failed = answered && state.last_result->id == asked_repeat_id_ &&
+                            state.last_result->outcome != CommandOutcome::Ok;
+        const bool newer = answered && state.last_result->id > asked_repeat_id_;
+        if (state.repeat_mode == *asked_repeat_ || failed || newer) {
+            asked_repeat_.reset();
+        }
+    }
+    repeat_shown_ = asked_repeat_.value_or(state.repeat_mode);
+
     // The position to show, the same way: what this window seeked to, until
     // the daemon's position is there (it's within a second of it), the seek
     // failed, or two seconds went by without either.
@@ -340,6 +355,19 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     if (round_button("##stop", "Stop", Icon::Stop, small, false,
                      state.playback != PlaybackState::Stopped)) {
         link.stop();
+    }
+    // Repeat, after Stop: Off is dim, All is lit, One is lit with a "1". It
+    // works with nothing loaded, so it is never disabled.
+    ImGui::SameLine(0.0f, em * 0.9f);
+    ImGui::SetCursorPosY(row_top + big - small);
+    const Icon repeat_icon = repeat_shown_ == common::RepeatMode::One   ? Icon::RepeatOne
+                             : repeat_shown_ == common::RepeatMode::All ? Icon::RepeatAll
+                                                                        : Icon::RepeatOff;
+    if (round_button("##repeat", repeat_tooltip(repeat_shown_), repeat_icon, small,
+                     repeat_shown_ != common::RepeatMode::Off, true)) {
+        asked_repeat_ = next_repeat_mode(repeat_shown_);
+        asked_repeat_id_ = link.set_repeat_mode(*asked_repeat_);
+        repeat_shown_ = *asked_repeat_;
     }
 
     ImGui::SameLine(0.0f, em * 2.2f);

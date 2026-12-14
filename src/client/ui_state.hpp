@@ -60,6 +60,7 @@ enum class Command : std::uint8_t {
     CheckSignIn,
     Next,
     Previous,
+    SetRepeatMode,
 };
 
 // How a command ended. The first four are the daemon's own answer
@@ -108,6 +109,8 @@ struct DaemonState {
     std::chrono::steady_clock::time_point state_arrived_at{};
     common::PlaybackState playback = common::PlaybackState::Stopped;
     std::uint8_t volume_percent = 0;
+    // From the same event; Off from a daemon that does not know repeat yet (#318).
+    common::RepeatMode repeat_mode = common::RepeatMode::Off;
     std::uint64_t position_micros = 0; // where playback was when the event was sent
 
     // From the newest TrackChangedEvent: what plays. has_track works like

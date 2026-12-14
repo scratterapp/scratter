@@ -1,4 +1,4 @@
-// The now-playing view (src/client/views/now_playing.cpp) drawn without a
+﻿// The now-playing view (src/client/views/now_playing.cpp) drawn without a
 // window, the way tests/test_library_view.cpp draws the library: Dear ImGui
 // runs headless with its built-in font, the mouse is moved and clicked by
 // hand, and nothing is rendered. The link points at a daemon that isn't
@@ -27,6 +27,7 @@
 #include <vector>
 
 using am::client::Command;
+using am::client::CommandOutcome;
 using am::client::CommandResult;
 using am::client::RequestId;
 using am::client::Screen;
@@ -260,9 +261,9 @@ TEST_CASE("the Previous and Next buttons ask the daemon to skip", "[now_playing]
     const Headless imgui{size};
     Scene scene{size};
     scene.state.has_auth = false;
-    const std::vector<Command> asked = scene.tab_through(6);
-    CHECK(asked ==
-          std::vector<Command>{Command::Previous, Command::Pause, Command::Next, Command::Stop});
+    const std::vector<Command> asked = scene.tab_through(7);
+    CHECK(asked == std::vector<Command>{Command::Previous, Command::Pause, Command::Next,
+                                        Command::Stop, Command::SetRepeatMode});
 }
 
 TEST_CASE("left and right ask for Previous and Next, one request a press", "[now_playing][view]") {
@@ -309,12 +310,12 @@ TEST_CASE("with nothing loaded Previous and Next are off", "[now_playing][view]"
     scene.frame();
     CHECK(scene.link->stop() == before + 1); // nothing asked since the mark
 
-    // Tab passes over every button that's off. What's left are the source
-    // chips, which ask to load.
+    // Tab passes over every button that is off. What is left are the source
+    // chips, which ask to load, and the repeat button, which never is off.
     const std::vector<Command> asked = scene.tab_through(12);
     CHECK_FALSE(asked.empty());
     for (const Command command : asked) {
-        CHECK(command == Command::LoadTrack);
+        CHECK((command == Command::LoadTrack || command == Command::SetRepeatMode));
     }
 }
 
@@ -550,4 +551,146 @@ TEST_CASE("Enter in the question answers Cancel", "[now_playing][view]") {
     scene.frame();
     CHECK_FALSE(popup_open());
     CHECK(scene.link->stop() == before + 1);
+}
+
+// The repeat button (#318) sits after Stop, so with no Apple ID chip Tab
+// reaches it on the sixth press after a first frame: Library, Previous, Play, Next, Stop, then
+// repeat. Space then clicks it, as many times as asked.
+namespace {
+
+using am::common::RepeatMode;
+
+// Moves the keyboard focus to the repeat button. Returns false when it's
+// somewhere else (a check fails).
+[[nodiscard]] bool focus_repeat(Scene& scene) {
+    scene.state.has_auth = false;
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    scene.frame();
+    for (int i = 0; i < 6; ++i) {
+        scene.press(ImGuiKey_Tab);
+    }
+    scene.screen = Screen::NowPlaying;
+    return true;
+}
+
+// What the link says it was last asked for, once `id` has been answered.
+[[nodiscard]] std::optional<Command> command_of(const Scene& scene, RequestId id) {
+    const auto r = scene.answer_to(id);
+    return r ? std::optional{r->command} : std::nullopt;
+}
+
+} // namespace
+
+TEST_CASE("the repeat button asks for the next mode, one request a click",
+          "[now_playing][repeat]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    if (!focus_repeat(scene)) {
+        return;
+    }
+    CHECK(scene.view.repeat_shown() == RepeatMode::Off);
+    const RequestId before = scene.mark();
+    scene.press(ImGuiKey_Space);
+    CHECK(command_of(scene, before + 1) == Command::SetRepeatMode);
+    // The mode asked for shows at once, before the daemon says anything.
+    CHECK(scene.view.repeat_shown() == RepeatMode::All);
+    scene.press(ImGuiKey_Space);
+    CHECK(scene.view.repeat_shown() == RepeatMode::One);
+    scene.press(ImGuiKey_Space);
+    CHECK(scene.view.repeat_shown() == RepeatMode::Off);
+    // Three clicks, three requests, and nothing else.
+    CHECK(command_of(scene, before + 3) == Command::SetRepeatMode);
+    CHECK(scene.link->stop() == before + 4);
+}
+
+TEST_CASE("the repeat button shows the daemon's mode", "[now_playing][repeat]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    scene.frame();
+    CHECK(scene.view.repeat_shown() == RepeatMode::Off);
+    scene.state.repeat_mode = RepeatMode::One;
+    scene.frame();
+    CHECK(scene.view.repeat_shown() == RepeatMode::One);
+    scene.state.repeat_mode = RepeatMode::All;
+    scene.frame();
+    CHECK(scene.view.repeat_shown() == RepeatMode::All);
+    // A click goes on from the daemon's mode: All, then One.
+    if (focus_repeat(scene)) {
+        scene.press(ImGuiKey_Space);
+        CHECK(scene.view.repeat_shown() == RepeatMode::One);
+    }
+}
+
+// The daemon acks a request before it sends the state, so the button holds
+// the mode it asked for through the ack, and lets go once the state shows it.
+TEST_CASE("the repeat button keeps the asked mode until the daemon answers",
+          "[now_playing][repeat]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    if (!focus_repeat(scene)) {
+        return;
+    }
+    const RequestId asked = scene.mark() + 1;
+    scene.press(ImGuiKey_Space);
+    REQUIRE(scene.view.repeat_shown() == RepeatMode::All);
+
+    // An answer to something older changes nothing.
+    scene.state.last_result = {.id = asked - 1, .command = Command::Stop};
+    scene.frame();
+    CHECK(scene.view.repeat_shown() == RepeatMode::All);
+    // The ack arrives before the state: still All, and not flicking back.
+    scene.state.last_result = {.id = asked, .command = Command::SetRepeatMode};
+    scene.frame();
+    CHECK(scene.view.repeat_shown() == RepeatMode::All);
+    // The state follows, and the daemon has the say from then on.
+    scene.state.repeat_mode = RepeatMode::All;
+    scene.frame();
+    CHECK(scene.view.repeat_shown() == RepeatMode::All);
+    scene.state.repeat_mode = RepeatMode::Off; // changed by amctl, say
+    scene.frame();
+    CHECK(scene.view.repeat_shown() == RepeatMode::Off);
+}
+
+// A daemon from before repeat answers NotSupported (and a refused request
+// could be anything else): the button falls back to the daemon's mode.
+TEST_CASE("the repeat button goes back to the daemon's mode when the request fails",
+          "[now_playing][repeat]") {
+    for (const CommandOutcome outcome :
+         {CommandOutcome::NotSupported, CommandOutcome::Failed, CommandOutcome::BadRequest,
+          CommandOutcome::NotConnected, CommandOutcome::TimedOut}) {
+        const ImVec2 size{960.0f, 600.0f};
+        const Headless imgui{size};
+        Scene scene{size};
+        scene.state.repeat_mode = RepeatMode::One;
+        if (!focus_repeat(scene)) {
+            return;
+        }
+        const RequestId asked = scene.mark() + 1;
+        scene.press(ImGuiKey_Space);
+        CHECK(scene.view.repeat_shown() == RepeatMode::Off); // One, then round to Off
+        scene.state.last_result = {
+            .id = asked, .command = Command::SetRepeatMode, .outcome = outcome};
+        scene.frame();
+        CHECK(scene.view.repeat_shown() == RepeatMode::One);
+    }
+}
+
+TEST_CASE("a newer answer lets the repeat button go", "[now_playing][repeat]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    if (!focus_repeat(scene)) {
+        return;
+    }
+    const RequestId asked = scene.mark() + 1;
+    scene.press(ImGuiKey_Space);
+    REQUIRE(scene.view.repeat_shown() == RepeatMode::All);
+    // The state event for it never came, but something later was answered.
+    scene.state.last_result = {.id = asked + 1, .command = Command::Pause};
+    scene.frame();
+    CHECK(scene.view.repeat_shown() == RepeatMode::Off);
 }
