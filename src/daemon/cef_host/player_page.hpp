@@ -33,6 +33,16 @@
 // the length of what actually plays. That length can arrive late, so a
 // preview's am:track can come twice (sendTrack below).
 //
+// The daemon names the song after this one in its queue too, and the page adds
+// it to MusicKit's queue once this one has loaded (playLater), so a Next to it
+// starts it from there (changeToMediaAtIndex) without setQueue looking it up
+// first, which is a few hundred milliseconds sooner (#329). The daemon's queue
+// still decides: a Next to anything else, a failed change, or MusicKit moving
+// past the song loads it with setQueue as before. Signed in, MusicKit plays the
+// queued song by itself when one ends; the page says am:ended all the same, also
+// if MusicKit moved on without an end (a seamless transition), and the daemon
+// then asks for that song as usual (queueNext, changeToNext, onItemChanged).
+//
 // am:track carries the catalog id the daemon asked for, never MusicKit's id
 // for the item: Apple can play an equivalent song under another id, and the
 // daemon ignores an am:track that isn't for the song it loaded, or is for a
@@ -121,6 +131,9 @@ let songLoad = '-';       // the daemon's number for that amLoad, which am:track
 let waiting = false;      // an amLoad is waiting for amConfigure to finish
 let item = null;          // MusicKit's item for songId, once it has loaded
 let seekTo = null;        // an amSeek() from before the song had loaded
+let nextId = null;        // the song after songId in the daemon's queue, if there is one
+let queued = null;        // nextId in MusicKit's queue: { id, index, item }
+let endSent = false;      // am:ended has been printed for this load
 let ready = false;        // the song has loaded and can play, pause and seek
 let loads = 0;            // counts loads, so a superseded one gives up
 let lastState = null;     // the last am:state line, so each is printed once
@@ -208,6 +221,24 @@ function sendTrack(fallback = false) {
   })}`);
 }
 
+// Prints am:ended for the current load, once. Until the load's setQueue() has
+// finished, MusicKit is still on the previous song, and an end now is that one's.
+function sayEnded() {
+  if (!ready || endSent) return;
+  endSent = true;
+  lastState = 'ended';
+  say(`ended ${songLoad}`);
+}
+
+// MusicKit's song changed. Moving on to another item (the queued song) means
+// this one is over, even without the ended state: a seamless transition has
+// none.
+function onItemChanged() {
+  const now = nowPlaying();
+  if (ready && item && now && now.id !== item.id) sayEnded();
+  sendTrack();
+}
+
 // Turns MusicKit's play state into the contract's am:state and am:ended.
 function onPlaybackState(state) {
   const S = MusicKit.PlaybackStates;
@@ -218,15 +249,47 @@ function onPlaybackState(state) {
   } else if (state === S.stopped || state === S.none) {
     sayState('stopped');
   } else if (state === S.ended || state === S.completed) {
-    // Until the current load's setQueue() has finished, MusicKit is still on
-    // the previous song, and an end now is that one's.
-    if (!ready || lastState === 'ended') return;
-    lastState = 'ended';
-    say(`ended ${songLoad}`);
+    sayEnded();
   } else if (state === S.loading || state === S.waiting || state === S.stalled ||
              state === S.seeking) {
     sayState('buffering');
   }
+}
+
+// MusicKit's queue holds at most this many songs; at that, the page queues no
+// more, and the next song loads with setQueue, which starts the queue over.
+const kMostQueued = 100;
+
+// Adds nextId to MusicKit's queue after the song that plays. A failure is only
+// logged: the next song then loads with setQueue, which says why.
+function queueNext(mine) {
+  const id = nextId;
+  const instance = music;
+  if (!id || (instance.queue?.items?.length ?? kMostQueued) >= kMostQueued) return;
+  instance.playLater({ song: id }).then(() => {
+    if (mine !== loads || music !== instance) return; // the page has moved on
+    const items = instance.queue?.items ?? [];
+    queued = { id, index: items.length - 1, item: items.at(-1) };
+  }, (e) => console.log(`next song ${id}: ${clean(e?.errorCode ?? '')} ${clean(e?.message ?? e)}`));
+}
+
+// Plays the queued song from MusicKit's queue, if it's songId and still there.
+// True once MusicKit plays it; false if it can't, to load it with setQueue.
+async function changeToNext(mine, next) {
+  if (!next || next.id !== songId || !next.item || next.item.isPlayable === false ||
+      music.queue?.item?.(next.index) !== next.item) {
+    return false;
+  }
+  try {
+    await music.changeToMediaAtIndex(next.index);
+  } catch (e) {
+    console.log(`next song ${next.id}: ${clean(e?.message ?? e)}`);
+    return false;
+  }
+  // MusicKit moves past an item it can't play.
+  if (mine !== loads || music.nowPlayingItemIndex !== next.index) return false;
+  item = next.item;
+  return true;
 }
 
 // Loads songId and leaves it in the play state last asked for.
@@ -237,20 +300,35 @@ async function load() {
   trackSent = false;
   trackDone = false;
   lastState = null;
+  endSent = false;
+  const next = queued;
+  queued = null;
   // A sign-out finishes first, so the song doesn't load still signed in.
   await tokenApplied;
   if (mine !== loads) return;
-  let queue = null;
-  try {
-    queue = await music.setQueue({ song: songId });
-  } catch (e) {
-    songError(mine, e);
-    return;
+  // Changing to it plays it; the play state asked for comes after this amLoad
+  // (amStop came before it), so it's applied once it has started.
+  const started = await changeToNext(mine, next);
+  if (mine !== loads) return;
+  if (!started) {
+    let queue = null;
+    try {
+      queue = await music.setQueue({ song: songId });
+    } catch (e) {
+      songError(mine, e);
+      return;
+    }
+    if (mine !== loads) return; // a newer load took over
+    item = queue?.items?.[0] ?? music.queue?.items?.[0] ?? nowPlaying();
   }
-  if (mine !== loads) return; // a newer load took over
-  item = queue?.items?.[0] ?? music.queue?.items?.[0] ?? nowPlaying();
   ready = true;
+  queueNext(mine);
   setTimeout(() => { if (mine === loads) sendTrack(true); }, 2000);
+  if (started && wanted !== 'play') {
+    // Left where a load in this state leaves a song: at its start, not playing.
+    music.pause();
+    if (seekTo === null) seekTo = 0;
+  }
   if (seekTo !== null) {
     const at = seekTo;
     seekTo = null;
@@ -258,7 +336,7 @@ async function load() {
     if (mine !== loads) return;
   }
   if (wanted === 'play') {
-    play();
+    if (!started) play();
   } else {
     sayState(wanted === 'stop' ? 'stopped' : 'paused');
   }
@@ -452,6 +530,7 @@ function configureFailed(mine, kind, error) {
 window.amConfigure = async (developerToken) => {
   const mine = ++configures;
   music = null;
+  queued = null;
   unconfigured = null;
   ready = false;
   ++loads;
@@ -478,8 +557,12 @@ window.amConfigure = async (developerToken) => {
       if (music === configured) onPlaybackState(e?.state);
     });
     const itemChanged = () => { if (music === configured) sendTrack(); };
-    configured.addEventListener('nowPlayingItemDidChange', itemChanged);
-    configured.addEventListener('mediaItemDidChange', itemChanged);
+    configured.addEventListener('nowPlayingItemDidChange', () => {
+      if (music === configured) onItemChanged();
+    });
+    configured.addEventListener('mediaItemDidChange', () => {
+      if (music === configured) onItemChanged();
+    });
     configured.addEventListener('playbackDurationDidChange', itemChanged);
     configured.addEventListener('playbackTimeDidChange', itemChanged);
     configured.addEventListener('mediaPlaybackError', (e) => {
@@ -498,12 +581,14 @@ window.amConfigure = async (developerToken) => {
   if (songId !== null) load(); // an amLoad that came before amConfigure
 };
 
-// catalogId and number are strings: they can be bigger than a JavaScript
-// number holds. number is the daemon's for this amLoad, never reused. (Not
-// called load: that name is the function below, which this calls.)
-window.amLoad = (catalogId, number) => {
+// catalogId, number and next are strings: they can be bigger than a JavaScript
+// number holds. number is the daemon's for this amLoad, never reused. next is
+// the song after this one in the daemon's queue, or missing. (Not called load:
+// that name is the function below, which this calls.)
+window.amLoad = (catalogId, number, next) => {
   songId = String(catalogId);
   songLoad = String(number);
+  nextId = next ? String(next) : null;
   seekTo = null;
   waiting = false;
   if (music) {
@@ -538,6 +623,7 @@ window.amStop = () => {
 // active full-song playback (#263).
 window.amSetUserToken = (token) => {
   userToken = String(token ?? '');
+  queued = null; // queued under the sign-in before
   if (music) queueUserToken();
 };
 

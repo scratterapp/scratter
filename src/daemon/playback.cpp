@@ -99,6 +99,10 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
     // load during a seek the state from before the seek. The seek is
     // dropped: the new source starts at 0.
     PlaybackState resume = state();
+    // Read before the audio path stops. A second switch keeps what the
+    // first one found: the audio path is stopped by then.
+    const bool page_was_sending = (switching_ && switching_->page_was_sending) ||
+                                  (uses_page(source_) && audio_.state() == PlaybackState::Playing);
     // A song that stopped by itself (it ended, or the page couldn't play it)
     // wasn't stopped by anyone, and neither was a daemon that started
     // quiet: whatever comes next plays.
@@ -112,8 +116,11 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
     // or am:error still waiting must not stop the new one.
     call(hooks_.drop_page_events);
     seeking_.reset();
-    switching_ =
-        Switch{.to = to, .catalog_id = item.catalog_id, .queue_index = index, .resume = resume};
+    switching_ = Switch{.to = to,
+                        .catalog_id = item.catalog_id,
+                        .queue_index = index,
+                        .resume = resume,
+                        .page_was_sending = page_was_sending};
     audio_.let_page_write(false); // from here the page can't touch the ring
     audio_.set_state(PlaybackState::Stopped);
     audio_.discard();          // also empties what the tone left in the ring while stopped
@@ -357,10 +364,10 @@ void Playback::finish_switch() {
         } else {
             request_song(false);
         }
-        audio_.let_page_write(true);
+        let_page_back_in(done);
     } else if (is_film(done.to)) {
         call(hooks_.show_page, done.to);
-        audio_.let_page_write(true);
+        let_page_back_in(done);
     } else if (done.to == TrackSource::Tone) {
         audio_.top_up(sine_); // full before render() asks, like at startup
     }
@@ -370,6 +377,18 @@ void Playback::finish_switch() {
     set_audio_length();
     audio_.set_state(done.resume);
     call(hooks_.switched);
+}
+
+// Chromium doesn't stop the old source at once: for about 80 ms after the
+// switch its stream still delivers it, cut off mid-sound when it does stop,
+// a pop (#329). So after a page that was playing, the page's audio is let in
+// from its first silent packet (AudioPath::let_page_write_after_silence()).
+void Playback::let_page_back_in(const Switch& done) noexcept {
+    if (done.page_was_sending) {
+        audio_.let_page_write_after_silence();
+    } else {
+        audio_.let_page_write(true);
+    }
 }
 
 // Once a seek's fade-out is over.
@@ -382,6 +401,14 @@ void Playback::finish_seek() {
     }
     audio_.set_state(done.resume);
     call(hooks_.seeked);
+}
+
+std::uint64_t Playback::next_song_id() const noexcept {
+    if (!queue_.has_next()) {
+        return 0;
+    }
+    const common::QueueItem& next = queue_.at(queue_.index() + 1);
+    return next.source == TrackSource::Catalog ? next.catalog_id : 0;
 }
 
 void Playback::request_song(bool again) {

@@ -128,8 +128,8 @@ void BrowserHost::sign_in() { impl_->page.sign_in(); }
 
 void BrowserHost::cancel_sign_in() { impl_->page.cancel_sign_in(); }
 
-void BrowserHost::load_song(std::uint64_t catalog_id, std::uint64_t load) {
-    impl_->page.load_song(load_song_script(catalog_id, load));
+void BrowserHost::load_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next) {
+    impl_->page.load_song(load_song_script(catalog_id, load, next));
 }
 
 std::vector<PageEvent> BrowserHost::take_page_events() {

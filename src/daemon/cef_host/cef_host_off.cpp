@@ -37,7 +37,7 @@ void BrowserHost::sign_in() {}
 
 void BrowserHost::cancel_sign_in() {}
 
-void BrowserHost::load_song(std::uint64_t, std::uint64_t) {}
+void BrowserHost::load_song(std::uint64_t, std::uint64_t, std::uint64_t) {}
 
 std::vector<PageEvent> BrowserHost::take_page_events() { return {}; }
 

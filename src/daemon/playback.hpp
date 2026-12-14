@@ -124,6 +124,10 @@ class Playback {
     [[nodiscard]] TrackSource source() const noexcept { return source_; }
     // The song, when source() is Catalog.
     [[nodiscard]] std::uint64_t song_id() const noexcept { return song_id_; }
+    // The song after the queue's current item, which the player page gets
+    // ready while this one plays (#329); 0 if the next item isn't a song, or
+    // there is none.
+    [[nodiscard]] std::uint64_t next_song_id() const noexcept;
     // The number of the last amLoad() asked for (request_song), from 1; 0
     // before the first. Every request gets a new one, the same song's too, so
     // what the page says about an earlier load can't touch this one (#139).
@@ -220,6 +224,9 @@ class Playback {
         std::size_t queue_index;  // which item of the queue it is
         PlaybackState resume;
         bool stopped_on_sign_out = false; // on_signed_out() stopped this catalog switch
+        // The page was playing when the switch began, so Chromium still
+        // sends the old source for a while (#329).
+        bool page_was_sending = false;
     };
     struct Seek {
         std::chrono::microseconds to;
@@ -230,6 +237,7 @@ class Playback {
         return song_.catalog_id == song_id_ && song_track_load_ == song_load_;
     }
     [[nodiscard]] std::chrono::microseconds length_of(TrackSource of) const noexcept;
+    void let_page_back_in(const Switch& done) noexcept;
     void set_audio_length() noexcept;
     [[nodiscard]] CommandStatus ready_for(TrackSource to) const;
     void start_switch(const common::QueueItem& item, std::size_t index);
