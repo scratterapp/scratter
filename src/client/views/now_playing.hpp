@@ -15,8 +15,8 @@
 #include "client/daemon_link.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
-#include "client/views/drawing.hpp"
 #include "client/views/screen.hpp"
+#include "client/views/seek_bar.hpp"
 
 #include <cstdint>
 #include <optional>
