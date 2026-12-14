@@ -16,6 +16,7 @@
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
 #include "client/views/now_playing.hpp"
+#include "client/views/repeat_button.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/search_view.hpp"
 
@@ -45,13 +46,21 @@ class LibraryView {
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
     // True while the search is shown instead of a playlist.
     [[nodiscard]] bool search_open() const { return search_open_; }
+    // The mode the player bar's repeat button shows, for the tests.
+    [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
     // The newest ReplaceQueue request sent from this view (if still tracked),
     // for the tests.
     [[nodiscard]] std::optional<RequestId> asked_queue_request() const {
         return asked_request_ == 0 ? std::nullopt : std::optional<RequestId>{asked_request_};
     }
+    // Keeps track of which playlist owns the daemon's queue. draw() calls
+    // it; while another view is shown instead, call it once a frame so the
+    // playlist is still forgotten when something else replaces the queue.
+    void follow(const DaemonState& state);
     // Id of the playlist currently owning the daemon's queue, or empty.
     [[nodiscard]] std::string_view active_playlist_id() const { return active_playlist_id_; }
+    // Its name, for "Playing from" in the now-playing view, or empty.
+    [[nodiscard]] std::string_view active_playlist_name() const { return active_playlist_name_; }
 
   private:
     void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
@@ -61,8 +70,10 @@ class LibraryView {
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
                          const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
-    void queue_and_play(PlaylistQueue queue, std::string_view label, const DaemonState& state,
-                        DaemonLink& link);
+    // `label` names what was asked for in an error; `playlist_name` is the
+    // playlist the queue comes from.
+    void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_name,
+                        const DaemonState& state, DaemonLink& link);
     void clear_asked_queue();
     void clear_pending_playlist();
     void clear_active_playlist();
@@ -84,16 +95,21 @@ class LibraryView {
     RequestId asked_request_ = 0;
     std::optional<CommandOutcome> asked_outcome_;
     std::string pending_playlist_id_;
+    std::string pending_playlist_name_;
     RequestId pending_playlist_request_ = 0;
     bool pending_playlist_confirmed_ = false;
     std::optional<std::uint32_t> pending_before_revision_;
     std::string active_playlist_id_;
+    std::string active_playlist_name_;
     std::optional<std::uint32_t> active_playlist_revision_;
     std::mt19937_64 rng_;
 
     // The volume slider's value while it's dragged, as in NowPlayingView.
     int slider_volume_ = 0;
     bool slider_held_ = false;
+
+    // The player bar's repeat button, as in NowPlayingView.
+    RepeatButton repeat_;
 };
 
 } // namespace am::client

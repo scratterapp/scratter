@@ -88,12 +88,15 @@ void apply_style(float scale) {
     style.FramePadding = {14.0f, 8.0f};
     style.ItemSpacing = {12.0f, 10.0f};
     style.ItemInnerSpacing = {8.0f, 6.0f};
-    style.WindowRounding = 12.0f;
-    style.ChildRounding = 10.0f;
-    style.FrameRounding = 8.0f;
-    style.PopupRounding = 10.0f;
-    style.GrabRounding = 8.0f;
-    style.ScrollbarRounding = 8.0f;
+    // Fields are near pills (FramePadding.y * 2 plus a line is about 33),
+    // to sit with the round buttons and pill chips; popups and tooltips are
+    // as soft.
+    style.WindowRounding = 14.0f;
+    style.ChildRounding = 14.0f;
+    style.FrameRounding = 14.0f;
+    style.PopupRounding = 14.0f;
+    style.GrabRounding = 14.0f;
+    style.ScrollbarRounding = 14.0f;
     style.ScrollbarSize = 10.0f;
     style.WindowBorderSize = 0.0f;
     style.FrameBorderSize = 0.0f;
@@ -110,21 +113,21 @@ void apply_style(float scale) {
     colors[ImGuiCol_FrameBgHovered] = kRaised;
     colors[ImGuiCol_FrameBgActive] = kRaised;
     colors[ImGuiCol_Button] = kRaised;
-    colors[ImGuiCol_ButtonHovered] = kAccentHover;
-    colors[ImGuiCol_ButtonActive] = kAccent;
+    colors[ImGuiCol_ButtonHovered] = kSurface;
+    colors[ImGuiCol_ButtonActive] = kSurface;
     colors[ImGuiCol_Header] = kRaised;
     colors[ImGuiCol_HeaderHovered] = kRaised;
-    colors[ImGuiCol_HeaderActive] = kAccent;
-    colors[ImGuiCol_SliderGrab] = kAccent;
-    colors[ImGuiCol_SliderGrabActive] = kAccentHover;
-    colors[ImGuiCol_CheckMark] = kAccent;
+    colors[ImGuiCol_HeaderActive] = kRaised;
+    colors[ImGuiCol_SliderGrab] = kText;
+    colors[ImGuiCol_SliderGrabActive] = kTextDim;
+    colors[ImGuiCol_CheckMark] = kText;
     colors[ImGuiCol_PlotHistogram] = kAccent;
     colors[ImGuiCol_PlotHistogramHovered] = kAccentHover;
     colors[ImGuiCol_ScrollbarBg] = kBackground;
     colors[ImGuiCol_ScrollbarGrab] = kRaised;
     colors[ImGuiCol_Separator] = kRaised;
-    colors[ImGuiCol_NavCursor] = kAccent;
-    colors[ImGuiCol_TextSelectedBg] = {kAccent.x, kAccent.y, kAccent.z, 0.35f};
+    colors[ImGuiCol_NavCursor] = kText;
+    colors[ImGuiCol_TextSelectedBg] = {kText.x, kText.y, kText.z, 0.25f};
 
     style.ScaleAllSizes(scale);
     style.FontScaleDpi = scale;

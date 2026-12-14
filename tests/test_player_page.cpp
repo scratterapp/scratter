@@ -82,7 +82,11 @@ TEST_CASE("am:track carries the catalog id the daemon asked for", "[player_page]
     // MusicKit can play an equivalent song under another id, and the daemon
     // drops an am:track that isn't for the song it loaded.
     CHECK(page_has("id: songId,"));
-    CHECK_FALSE(page_has("item.id"));
+    CHECK_FALSE(page_has("id: item"));
+    CHECK_FALSE(page_has("id: now"));
+    // MusicKit's ids are only compared, to see it has moved on to the queued
+    // song (#329).
+    CHECK(page_has("now.id !== item.id) sayEnded();"));
 }
 
 TEST_CASE("a preview loaded while paused still gets an am:track", "[player_page]") {
@@ -94,7 +98,12 @@ TEST_CASE("a song loads after the sign-in or sign-out before it", "[player_page]
     // MusicKit's unauthorize() takes a while, and the next song load after a
     // sign-out (#163, #263) has to wait for it to finish, or the song loads in
     // full again.
-    CHECK(page_has("await tokenApplied;\n  if (mine !== loads) return;\n  let queue = null;"));
+    // Before either way of loading it: changing to the queued song (#329) or
+    // setQueue.
+    const auto waits = kPlayerPage.find("await tokenApplied;\n  if (mine !== loads) return;\n");
+    REQUIRE(waits != std::string_view::npos);
+    CHECK(waits < kPlayerPage.find("await changeToNext(mine, next);"));
+    CHECK(waits < kPlayerPage.find("await music.setQueue({ song: songId });"));
     // Sign-in changes go one after another: a sign-in that came while a
     // sign-out was still finishing would otherwise be undone by it.
     CHECK(page_has("tokenApplied = tokenApplied.then(applyUserToken);"));
@@ -120,7 +129,7 @@ TEST_CASE("am:track, am:error and am:ended name the amLoad they're about", "[pla
     // am:ended for one it has moved on from, even of the same song (#139,
     // #204; test_playback.cpp has the daemon's side). The page echoes the
     // number it was given.
-    CHECK(page_has("window.amLoad = (catalogId, number) => {"));
+    CHECK(page_has("window.amLoad = (catalogId, number, next) => {"));
     CHECK(page_has("songLoad = String(number);"));
     // Not a parameter called load: that would hide the load() function that
     // amLoad and songError's callers run, and every amLoad would throw.
@@ -136,7 +145,9 @@ TEST_CASE("am:track, am:error and am:ended name the amLoad they're about", "[pla
     CHECK(page_has("songError(loads, error, kind);"));
     CHECK(page_has("sayError('-', kind, error);"));
     // An end while the next load is still on its way is the last song's.
-    CHECK(page_has("if (!ready || lastState === 'ended') return;"));
+    // One am:ended per load, also when MusicKit moved on by itself (#329).
+    CHECK(page_has("if (!ready || endSent) return;"));
+    CHECK(kPlayerPage.find("say(`ended") == kPlayerPage.rfind("say(`ended"));
 }
 
 TEST_CASE("a song asked for after a failed amConfigure gets an am:error", "[player_page]") {

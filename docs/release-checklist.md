@@ -40,8 +40,9 @@ These have to be settled before the first public binary.
   (Apache 2.0 / CC BY 4.0): their license texts are in `src/client/fonts/` and go in the notices
   file.
 - [ ] **Images and icons are ours or licensed.** The logo and icons in
-  `docs/assets/` and the `.desktop` icon are our own work. No Apple logo, no
-  Apple Music icon, no album art bundled in the release.
+  `docs/assets/` and the `.desktop` icon are our own work, except the wordmark's
+  letters, outlined from Figtree (SIL OFL 1.1; see `docs/assets/README.md`). No
+  Apple logo, no Apple Music icon, no album art bundled in the release.
 
 ## What we say about it
 
