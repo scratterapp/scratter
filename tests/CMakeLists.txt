@@ -74,6 +74,7 @@ set(AM_TESTS
     test_loopback_peer
     test_web_audio_ring
     test_hot_path_allocations
+    test_tray_icon
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
