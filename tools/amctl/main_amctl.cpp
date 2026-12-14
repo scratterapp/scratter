@@ -8,6 +8,7 @@
 //   amctl load tone      sends LoadTrackReq
 //   amctl seek 1:23      sends SeekReq (seek +10 jumps from where it is)
 //   amctl next           sends NextTrackReq (previous: PreviousTrackReq)
+//   amctl repeat all     sends SetRepeatModeReq (off, all or one)
 //   amctl queue song 1 2 sends QueueReplaceReq (queue add: QueueAppendReq);
 //                        plain `amctl queue` sends QueueGetReq and prints the
 //                        play queue
@@ -122,13 +123,13 @@ int show_status(const Arguments& args) {
         // needs escaping. sample_rate_hz is 0 when there's no audio output.
         std::printf(
             "{\"state\":\"%s\",\"position_micros\":%llu,\"duration_micros\":%llu,"
-            "\"volume_percent\":%u,"
+            "\"volume_percent\":%u,\"repeat\":\"%s\","
             "\"sample_rate_hz\":%u,\"exclusive\":%s,\"ring_buffer_fill\":%.3f,"
             "\"clock_drift_ppm\":%.3f}\n",
             state_name(s.playback_state).data(), static_cast<unsigned long long>(s.pts_micros),
             static_cast<unsigned long long>(s.duration_micros),
-            static_cast<unsigned>(s.volume_percent), s.sample_rate_hz,
-            s.exclusive_mode_active != 0 ? "true" : "false",
+            static_cast<unsigned>(s.volume_percent), am::amctl::repeat_name(s.repeat_mode).data(),
+            s.sample_rate_hz, s.exclusive_mode_active != 0 ? "true" : "false",
             static_cast<double>(s.ring_buffer_fill_pct), static_cast<double>(s.clock_drift_ppm));
         return kExitOk;
     }
@@ -141,6 +142,7 @@ int show_status(const Arguments& args) {
         std::printf("position: %s\n", minutes_seconds(s.pts_micros).c_str());
     }
     std::printf("volume:   %u%%\n", static_cast<unsigned>(s.volume_percent));
+    std::printf("repeat:   %s\n", am::amctl::repeat_name(s.repeat_mode).data());
     if (s.sample_rate_hz == 0) {
         std::printf("output:   none (daemon started with --no-audio)\n");
     } else {
@@ -375,14 +377,17 @@ int ping(Connection& c) {
 
 void print_state(const PlaybackStateBody& state, bool json) {
     if (json) {
-        std::printf("{\"state\":\"%s\",\"position_micros\":%llu,\"volume_percent\":%u}\n",
+        std::printf("{\"state\":\"%s\",\"position_micros\":%llu,\"volume_percent\":%u,"
+                    "\"repeat\":\"%s\"}\n",
                     state_name(state.state).data(),
                     static_cast<unsigned long long>(state.position_micros),
-                    static_cast<unsigned>(state.volume_percent));
+                    static_cast<unsigned>(state.volume_percent),
+                    am::amctl::repeat_name(state.repeat_mode).data());
     } else {
-        std::printf("%-9s %s  volume %u%%\n", state_name(state.state).data(),
+        std::printf("%-9s %s  volume %u%%  repeat %s\n", state_name(state.state).data(),
                     minutes_seconds(state.position_micros).c_str(),
-                    static_cast<unsigned>(state.volume_percent));
+                    static_cast<unsigned>(state.volume_percent),
+                    am::amctl::repeat_name(state.repeat_mode).data());
     }
     std::fflush(stdout); // so a script reading the pipe sees each line at once
 }
@@ -809,6 +814,12 @@ int send_request(Connection& c, const Arguments& args) {
         sent = send_frame(*c.channel,
                           encode_message(make_header(Opcode::SetVolumeReq, kRequestSeqId),
                                          SetVolumeBody{.volume_percent = args.volume_percent}));
+        break;
+    case Command::Repeat:
+        what = "repeat " + std::string(am::amctl::repeat_name(args.repeat_mode));
+        sent = send_frame(*c.channel,
+                          encode_message(make_header(Opcode::SetRepeatModeReq, kRequestSeqId),
+                                         SetRepeatModeBody{.mode = args.repeat_mode}));
         break;
     case Command::Load:
         what = "load " + std::string(am::amctl::source_name(args.source));

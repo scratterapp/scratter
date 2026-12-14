@@ -40,6 +40,7 @@ enum class Command : std::uint8_t {
     Status,        // reads the telemetry page, no IPC
     Watch,         // prints every state change until the daemon quits
     Auth,          // needs auth_action: where the Apple ID sign-in stands, or a change to it
+    Repeat,        // needs repeat_mode
 };
 
 struct Arguments {
@@ -51,6 +52,7 @@ struct Arguments {
     int seek_direction = 0;           // Seek: 0 jumps to seek_seconds, +1 or -1 that far from here
     std::vector<am::common::QueueItem> queue_items; // ReplaceQueue and AppendToQueue
     am::common::AuthAction auth_action{};           // only for Command::Auth
+    am::common::RepeatMode repeat_mode{};           // only for Command::Repeat
     bool json = false;                              // only for Status and Watch
     std::string name{am::common::kDaemonName};      // the daemon's --name
 };
@@ -72,6 +74,7 @@ inline constexpr std::string_view kUsage =
     "  next             play the next item in the play queue\n"
     "  previous         go back one item, or to the start of this one if it's\n"
     "                   more than 3 seconds in\n"
+    "  repeat MODE      off, all (loop the queue) or one (loop the song)\n"
     "  queue            show the play queue, with what plays marked\n"
     "  queue ITEM...    play these, one after the other, from the first\n"
     "  queue add ITEM...\n"
@@ -79,9 +82,10 @@ inline constexpr std::string_view kUsage =
     "                   (an ITEM is tone, clear-film, widevine-film or song ID;\n"
     "                   song ID ID... is several songs)\n"
     "  ping             check the daemon is answering, and how fast\n"
-    "  status [--json]  show the play state, position and volume\n"
+    "  status [--json]  show the play state, position, volume and repeat mode\n"
     "  watch [--json]   print what's playing, then each change of track, play\n"
-    "                   state or volume until the daemon quits (Ctrl-C stops)\n"
+    "                   state, volume or repeat mode until the daemon quits\n"
+    "                   (Ctrl-C stops)\n"
     "  auth             say whether an Apple ID is signed in (full songs) or not\n"
     "                   (30-second previews)\n"
     "  auth sign-in     sign in with an Apple ID: prints a page to open in a browser\n"
@@ -104,6 +108,21 @@ inline constexpr std::string_view kUsage =
         return "song";
     case TrackSource::None:
         return "none";
+    }
+    return "unknown";
+}
+
+// The word amctl uses for each repeat mode, in `amctl repeat`, `status` and
+// `watch`.
+[[nodiscard]] constexpr std::string_view repeat_name(am::common::RepeatMode mode) noexcept {
+    using am::common::RepeatMode;
+    switch (mode) {
+    case RepeatMode::Off:
+        return "off";
+    case RepeatMode::All:
+        return "all";
+    case RepeatMode::One:
+        return "one";
     }
     return "unknown";
 }
@@ -317,6 +336,21 @@ parse_arguments(std::span<const std::string_view> args) {
                                        std::string(args[i]) + "\"");
             }
         }
+    } else if (command == "repeat") {
+        parsed.command = Command::Repeat;
+        operands = 1;
+        using am::common::RepeatMode;
+        const std::string_view text = i < args.size() ? args[i] : std::string_view{};
+        bool found = false;
+        for (const RepeatMode mode : {RepeatMode::Off, RepeatMode::All, RepeatMode::One}) {
+            if (text == repeat_name(mode)) {
+                parsed.repeat_mode = mode;
+                found = true;
+            }
+        }
+        if (!found) {
+            return std::unexpected("repeat needs off, all or one");
+        }
     } else if (command == "seek") {
         parsed.command = Command::Seek;
         operands = 1;
@@ -440,11 +474,12 @@ struct Coverage {
         return {Kind::Command, "queue show"};
     case Opcode::AuthEscalationReq:
         return {Kind::Command, "auth"};
-
-    // The audio mode, repeat, removing from and shuffling the queue: not in
-    // the daemon yet.
-    case Opcode::SetAudioModeReq:
     case Opcode::SetRepeatModeReq:
+        return {Kind::Command, "repeat"};
+
+    // The audio mode, removing from and shuffling the queue: not in the
+    // daemon yet.
+    case Opcode::SetAudioModeReq:
     case Opcode::QueueRemoveReq:
     case Opcode::QueueShuffleReq:
         return {Kind::NotYet, {}};
