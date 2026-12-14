@@ -166,9 +166,12 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
     ImGui::SetNextWindowSize(viewport->WorkSize);
-    constexpr ImGuiWindowFlags kFlags =
-        flags(ImGuiWindowFlags_NoDecoration, ImGuiWindowFlags_NoMove,
-              ImGuiWindowFlags_NoSavedSettings, ImGuiWindowFlags_NoBringToFrontOnFocus);
+    // Nothing here scrolls (#343): with the wheel on, a window whose content
+    // ran a little past the bottom moved its widgets but not what's drawn
+    // straight onto it, like the volume bar and the dashed lines.
+    constexpr ImGuiWindowFlags kFlags = flags(
+        ImGuiWindowFlags_NoDecoration, ImGuiWindowFlags_NoMove, ImGuiWindowFlags_NoSavedSettings,
+        ImGuiWindowFlags_NoBringToFrontOnFocus, ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::Begin("now playing", nullptr, kFlags);
 
     const ImVec2 size = ImGui::GetWindowSize();
