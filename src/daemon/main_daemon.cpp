@@ -78,7 +78,8 @@
 //      --test-film, CEF and the page that feeds the audio path instead
 //      (and, on a thread of its own, the Apple ID sign-in from the keyring)
 //   5. the telemetry page in shared memory, and the control server
-//   6. media keys, which carry on without if the desktop has none
+//   6. media keys and the tray icon, which carry on without if the desktop
+//      has none
 //   7. a timer that keeps the ring buffer topped up and publishes telemetry,
 //      every 10 ms while playing and every 250 ms while paused or stopped (a
 //      command that changes something publishes it at once), works out the
@@ -98,6 +99,7 @@
 #include "daemon/control_server.hpp"
 #include "daemon/playback.hpp"
 #include "daemon/tick_deadline.hpp"
+#include "daemon/tray_actions.hpp"
 #include "daemon/token_reader.hpp"
 #include "daemon/user_token.hpp"
 #include "ipc_channel.hpp"
@@ -108,6 +110,7 @@
 #include "realtime.hpp"
 #include "shm_mapping.hpp"
 #include "shutdown_signal.hpp"
+#include "tray_icon.hpp"
 
 #include <charconv>
 #include <chrono>
@@ -486,6 +489,7 @@ int run_daemon(int argc, char** argv) {
     TelemetryPage* telemetry = nullptr;              // step 5
     std::optional<am::daemon::ControlServer> server; // step 5
     std::optional<am::pal::MediaControls> media;     // step 6
+    std::optional<am::pal::TrayIcon> tray;           // step 6
     std::function<void()> tick;                      // step 7
     // The sign-in's events from the host: an address of the sign-in page,
     // which goes to the client that asked for it and nobody else, or how the
@@ -543,15 +547,29 @@ int run_daemon(int argc, char** argv) {
             media->set_playback_state(playback->state());
             media->set_volume(audio->volume());
         }
+        if (tray) {
+            tray->set_playback_state(audio->state());
+        }
     };
     auto show_track = [&] {
-        if (!media) {
+        if (playback->source() == TrackSource::None) {
+            if (media) {
+                media->clear_track();
+            }
+            if (tray) {
+                tray->clear_track();
+            }
             return;
         }
-        if (playback->source() == TrackSource::None) {
-            media->clear_track();
-        } else {
-            media->set_track(playback->media_track());
+        if (!media && !tray) {
+            return;
+        }
+        const am::pal::TrackInfo track = playback->media_track();
+        if (media) {
+            media->set_track(track);
+        }
+        if (tray) {
+            tray->set_track(track);
         }
     };
     // Every StateChangedEvent the daemon sends itself goes out through here:
@@ -916,6 +934,28 @@ int run_daemon(int argc, char** argv) {
         std::fprintf(stderr, "no media keys: %s\n", opened.error().message().c_str());
     }
 
+    // The tray icon (#319). Its menu goes through the media keys' code
+    // above; Quit ends the event loop like Ctrl-C. Shown by default; without
+    // one (no tray on this desktop, or Linux, which has none yet) the daemon
+    // carries on.
+    auto on_tray = [&](am::pal::TrayAction action) {
+        if (const auto kind = am::daemon::media_request_for(action)) {
+            on_media_key(am::pal::MediaRequest{.kind = *kind});
+            return;
+        }
+        std::fprintf(stderr, "quitting (from the tray icon)\n");
+        quitting = true;
+    };
+    if (auto opened = am::pal::TrayIcon::open(*reactor, on_tray)) {
+        tray.emplace(std::move(*opened));
+        if (playback->source() != TrackSource::None) {
+            tray->set_track(playback->media_track());
+        }
+        tray->set_playback_state(audio->state());
+    } else {
+        std::fprintf(stderr, "no tray icon: %s\n", opened.error().message().c_str());
+    }
+
     // 7. The tick. The reactor has one timer, and it fires once, so the tick
     // sets it again each time it runs (tick_in). An earlier deadline already
     // set is kept, which is how publish() brings the next tick forward when
@@ -1182,6 +1222,7 @@ int run_daemon(int argc, char** argv) {
     // socket file and the shared-memory name are removed).
     reactor->cancel_timer();
     media.reset(); // the player leaves the desktop's media widget
+    tray.reset();  // and the icon leaves the tray
     cef.reset();   // closes the page and shuts CEF down, so nothing writes to the ring
     if (sink) {
         (void)sink->stop();
