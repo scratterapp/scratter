@@ -21,6 +21,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -805,6 +806,28 @@ Pages audio_pages() {
                                   "  say(`am:tone ${context.sampleRate}`);"
                                   "}, (e) => say(`am:no tone ${e}`));"
                                   "</script>";
+    // The tone again, in a page whose main thread is busy for 250 ms once a
+    // second, three times, as MusicKit's is now and then (#316). It says
+    // each time it's done.
+    pages[origin + "busy.html"] = "<!doctype html><title>t</title><script>"
+                                  "const say = (line) => window.chrome.webview.postMessage(line);"
+                                  "const busy = (ms) => { const end = performance.now() + ms;"
+                                  "  while (performance.now() < end) {} };"
+                                  "window.amAudioBridge.context().then((context) => {"
+                                  "  const tone = new OscillatorNode(context, { frequency: 1000 });"
+                                  "  const half = new GainNode(context, { gain: 0.5 });"
+                                  "  tone.connect(half);"
+                                  "  window.amAudioBridge.tap(half);"
+                                  "  tone.start();"
+                                  "  say('am:tone');"
+                                  "  let times = 0;"
+                                  "  const timer = setInterval(() => {"
+                                  "    busy(250);"
+                                  "    say(`am:busy ${++times}`);"
+                                  "    if (times === 3) clearInterval(timer);"
+                                  "  }, 1000);"
+                                  "}, (e) => say(`am:no tone ${e}`));"
+                                  "</script>";
     // A 750 Hz sine at half scale, 22050 Hz, made into a WAV in the page and
     // played by an <audio> element, the way MusicKit plays: the bridge taps
     // it when it plays. Looped, so it goes on until paused; 5 s long, since
@@ -902,6 +925,75 @@ TEST_CASE("WebView hands a page's Web Audio to on_audio() at the rate asked for"
     CHECK(again->load > tone->load);
     REQUIRE(heard.wait_for(before + kRate * 3 / 2));
     check_tone(heard, before, kRate, 1000.0, 0.5 / std::sqrt(2.0));
+}
+
+namespace {
+
+// When each on_audio() call came, kept without a lock or an allocation.
+struct Arrivals {
+    static constexpr std::size_t kMax = 100000;
+    std::vector<std::chrono::steady_clock::time_point> at =
+        std::vector<std::chrono::steady_clock::time_point>(kMax);
+    std::atomic<std::size_t> count = 0;
+
+    void note() noexcept {
+        const std::size_t i = count.load(std::memory_order_relaxed);
+        if (i < kMax) {
+            at[i] = std::chrono::steady_clock::now();
+            count.store(i + 1, std::memory_order_release);
+        }
+    }
+
+    // The longest time between two calls from `from` on.
+    [[nodiscard]] std::chrono::milliseconds
+    longest_hole(std::chrono::steady_clock::time_point from) const {
+        const std::size_t n = count.load(std::memory_order_acquire);
+        std::chrono::steady_clock::duration longest{};
+        for (std::size_t i = 1; i < n; ++i) {
+            if (at[i - 1] >= from) {
+                longest = std::max(longest, at[i] - at[i - 1]);
+            }
+        }
+        return std::chrono::duration_cast<std::chrono::milliseconds>(longest);
+    }
+};
+
+} // namespace
+
+TEST_CASE("WebView's audio keeps coming while the page's main thread is busy") {
+    // The worklet writes the ring itself and the view thread drains it on a
+    // timer, so a page busy for 250 ms holds up nothing. Through the page's
+    // main thread, as before #316, each busy spell was a 250 ms hole. The
+    // bound is loose, for slow machines: the drain runs every ~16 ms.
+    Seen seen;
+    Heard heard;
+    Arrivals arrivals;
+    const Pages pages = audio_pages();
+    const TempProfile profile;
+    constexpr std::uint32_t kRate = 48000;
+    WebView::Options options = audio_options(seen, heard, pages, profile.path(), kRate);
+    options.on_audio = [&heard, &arrivals](std::span<const float* const> channels,
+                                           std::size_t frames) noexcept {
+        arrivals.note();
+        heard.take(channels, frames);
+    };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+
+    auto page = load_page(*view, seen, "busy.html");
+    REQUIRE(page);
+    CHECK(seen.wait([&] { return seen.has_line("am:tone"); }));
+    REQUIRE(heard.wait_for(kRate / 4));
+    const auto from = std::chrono::steady_clock::now();
+    REQUIRE(seen.wait([&] { return seen.has_line("am:busy 3"); }));
+    const auto longest = arrivals.longest_hole(from);
+    INFO("longest time without audio: " << longest.count() << " ms");
+    CHECK(longest < 150ms);
+    // And what came is the tone, unbroken, over the first busy spell.
+    REQUIRE(heard.wait_for(kRate * 3));
+    check_tone(heard, kRate, kRate, 1000.0, 0.5 / std::sqrt(2.0));
 }
 
 TEST_CASE("WebView hands over a media element's audio while it plays, and nothing once paused") {
