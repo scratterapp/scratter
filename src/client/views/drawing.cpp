@@ -58,10 +58,6 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
         draw.AddRectFilled({c.x + r * 0.10f, c.y - r * 0.38f}, {c.x + r * 0.32f, c.y + r * 0.38f},
                            ink, r * 0.04f);
         break;
-    case Icon::Stop:
-        draw.AddRectFilled({c.x - r * 0.30f, c.y - r * 0.30f}, {c.x + r * 0.30f, c.y + r * 0.30f},
-                           ink, r * 0.06f);
-        break;
     case Icon::RepeatOff:
     case Icon::RepeatAll:
     case Icon::RepeatOne: {
