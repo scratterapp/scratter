@@ -132,23 +132,12 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     };
 
     // The position to show, the same way: what this window seeked to, until
-    // the daemon's position is there (it's within a second of it), the seek
-    // failed, or two seconds went by without either.
+    // the daemon's position is there (SeekBar).
     const bool loaded = has_loaded_track(state);
     const std::uint64_t daemon_position =
         telemetry.mapped() ? snapshot.pts_micros : state.position_micros;
     const std::uint64_t length = loaded ? state.track_duration_micros : 0;
-    if (asked_seek_ && !seek_held_) {
-        const bool answered = fresh_result && state.last_result->id >= asked_seek_id_;
-        const bool failed = answered && state.last_result->id == asked_seek_id_ &&
-                            state.last_result->outcome != CommandOutcome::Ok;
-        const std::uint64_t apart = daemon_position > *asked_seek_ ? daemon_position - *asked_seek_
-                                                                   : *asked_seek_ - daemon_position;
-        const bool arrived = answered && apart < 1'000'000;
-        if (failed || arrived || ImGui::GetTime() - asked_seek_at_ > 2.0 || length == 0) {
-            asked_seek_.reset();
-        }
-    }
+    seek_.follow(state, daemon_position, length);
 
     if (keys.toggle && loaded) {
         link.toggle();
@@ -339,40 +328,14 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     // many times a second. The window only redraws once a second while
     // playing (FramePacer), which is all an m:ss clock needs. Greyed out when
     // the page is stale.
-    const std::uint64_t position = asked_seek_.value_or(daemon_position);
+    const std::uint64_t position = seek_.shown(daemon_position);
     if (length > 0) {
-        // A source with a length gets a bar you can drag (#39). Dragging
-        // shows the new place on the clock; letting go sends one seek.
+        // A source with a length gets a bar you can drag (#39).
         ImGui::SetCursorPos({left, y});
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        ImGui::InvisibleButton("##position", {column, em});
-        const bool hovered = ImGui::IsItemHovered();
-        if (ImGui::IsItemActive()) {
-            seek_held_ = true;
-            asked_seek_ = bar_position(ImGui::GetIO().MousePos.x, at.x, column, length);
-        }
-        if (ImGui::IsItemDeactivated() && seek_held_) {
-            seek_held_ = false;
-            asked_seek_id_ = link.seek(*asked_seek_);
-            asked_seek_at_ = ImGui::GetTime();
-        }
-        ImGui::SetItemTooltip("Drag to move through the track");
-        const std::uint64_t shown = asked_seek_.value_or(daemon_position);
-        const float fraction =
-            std::clamp(static_cast<float>(shown) / static_cast<float>(length), 0.0f, 1.0f);
-        const float thick = hovered || seek_held_ ? em * 0.3f : em * 0.2f;
-        const float middle = at.y + em * 0.5f;
-        draw.AddRectFilled({at.x, middle - thick * 0.5f}, {at.x + column, middle + thick * 0.5f},
-                           to_u32(kRaised), thick);
-        draw.AddRectFilled({at.x, middle - thick * 0.5f},
-                           {at.x + column * fraction, middle + thick * 0.5f}, to_u32(kAccent),
-                           thick);
-        if (hovered || seek_held_) {
-            draw.AddCircleFilled({at.x + column * fraction, middle}, em * 0.45f, to_u32(kAccent),
-                                 24);
-        }
+        seek_.draw("##position", draw, ImGui::GetCursorScreenPos(), column, em, daemon_position,
+                   length, link);
     } else {
-        seek_held_ = false;
+        seek_.hide();
         draw.AddRectFilled({origin.x + left, origin.y + y + em * 0.4f},
                            {origin.x + right, origin.y + y + em * 0.6f}, to_u32(kRaised), em);
     }
@@ -383,7 +346,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::PushFont(fonts.body, kBodySize * 0.82f);
     const std::string clock = format_clock(position);
     draw.AddText({origin.x + left, origin.y + y},
-                 to_u32(telemetry.fresh() || asked_seek_ ? kText : kTextDim), clock.c_str());
+                 to_u32(telemetry.fresh() || seek_.asked() ? kText : kTextDim), clock.c_str());
     const std::string end = length > 0 ? format_clock(length) : playback_word(state.playback);
     draw.AddText({origin.x + right - ImGui::CalcTextSize(end.c_str()).x, origin.y + y},
                  to_u32(kTextDim), end.c_str());

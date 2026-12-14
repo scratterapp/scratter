@@ -15,6 +15,7 @@
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
+#include "client/views/drawing.hpp"
 #include "client/views/now_playing.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/search_view.hpp"
@@ -104,6 +105,9 @@ class LibraryView {
     // The volume slider's value while it's dragged, as in NowPlayingView.
     int slider_volume_ = 0;
     bool slider_held_ = false;
+
+    // The player bar's position bar, as in NowPlayingView.
+    SeekBar seek_;
 };
 
 } // namespace am::client
