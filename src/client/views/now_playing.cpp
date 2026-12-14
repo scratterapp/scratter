@@ -392,8 +392,8 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::PopFont();
     y += em + em * 0.9f;
 
-    // The controls: previous, play/pause and next in the middle, repeat
-    // after them, stop at the right end. Previous and Next work through the
+    // The controls: previous, play/pause and next in the middle, repeat at
+    // the right end. Previous and Next work through the
     // daemon's play queue (#290), and like play/pause they need something
     // loaded.
     const float middle_x = (left + right) * 0.5f;
@@ -416,16 +416,11 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     if (round_button("##next", "Next (Right)", Icon::Next, small, false, loaded)) {
         link.next();
     }
-    // Repeat after Next (#318), then Stop at the right end.
-    const float repeat_left = next_left + small * 2.0f + em * 0.8f;
-    ImGui::SetCursorPos({repeat_left, y + big - small});
-    repeat_.draw("##repeat", small, link);
+    // Repeat at the right end (#318). No Stop button (#346): Play/Pause does
+    // what it was for, and keeps the place in the song.
     ImGui::SetCursorPos(
-        {std::max(repeat_left + small * 2.0f + em * 0.8f, right - small * 2.0f), y + big - small});
-    if (round_button("##stop", "Stop", Icon::Stop, small, false,
-                     state.playback != PlaybackState::Stopped)) {
-        link.stop();
-    }
+        {std::max(next_left + small * 2.0f + em * 0.8f, right - small * 2.0f), y + big - small});
+    repeat_.draw("##repeat", small, link);
     y += big * 2.0f + em * 0.9f;
 
     // The volume: a thin bar across the column, between "VOL" and the
