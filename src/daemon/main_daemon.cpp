@@ -237,7 +237,7 @@ const char* title_of(TrackSource source) {
 // which a switch or a seek holds at Stopped or Paused.
 TelemetrySnapshot make_snapshot(const AudioPath& audio, const SpectrumAnalyzer& spectrum,
                                 const std::optional<am::pal::AudioSink>& sink, microseconds length,
-                                PlaybackState state) {
+                                am::common::RepeatMode repeat, PlaybackState state) {
     TelemetrySnapshot s{};
     s.fft_magnitude_db = spectrum.bands();
     s.pts_micros = audio.position_micros();
@@ -248,6 +248,7 @@ TelemetrySnapshot make_snapshot(const AudioPath& audio, const SpectrumAnalyzer& 
     s.exclusive_mode_active = sink && sink->mode() == am::pal::OutputMode::Exclusive ? 1 : 0;
     s.playback_state = state;
     s.volume_percent = audio.volume();
+    s.repeat_mode = repeat;
     return s;
 }
 
@@ -556,8 +557,8 @@ int run_daemon(int argc, char** argv) {
     // the telemetry page first, so a client that reads it as soon as the
     // event arrives (`amctl seek` then `amctl status`) sees what changed.
     auto announce_state = [&] {
-        telemetry->write(
-            make_snapshot(*audio, *spectrum, sink, playback->length(), playback->state()));
+        telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(),
+                                       playback->repeat(), playback->state()));
         server->broadcast_state();
     };
     // Republish telemetry as soon as a command changes something, not just on
@@ -712,7 +713,8 @@ int run_daemon(int argc, char** argv) {
         return kExitSetupFailed;
     }
     telemetry = std::construct_at(reinterpret_cast<TelemetryPage*>(shm->writable_bytes().data()));
-    telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(), playback->state()));
+    telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(), playback->repeat(),
+                                   playback->state()));
 
     server.emplace(
         std::move(*listener), *audio, publish,
@@ -734,6 +736,8 @@ int run_daemon(int argc, char** argv) {
                         .status = press.status, .at_end = press.at_end, .stopped = press.stopped};
                 },
             .previous = [&] { return playback->previous(); },
+            .set_repeat = [&](am::common::RepeatMode mode) { return playback->set_repeat(mode); },
+            .repeat = [&] { return playback->repeat(); },
             .queue =
                 [&] {
                     return am::daemon::QueueView{.current_index = playback->queue().index(),
@@ -1008,8 +1012,8 @@ int run_daemon(int argc, char** argv) {
         } else if (!spectrum->at_floor()) {
             spectrum->reset();
         }
-        telemetry->write(
-            make_snapshot(*audio, *spectrum, sink, playback->length(), playback->state()));
+        telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(),
+                                       playback->repeat(), playback->state()));
         const std::uint64_t late = audio->late_buffers();
         const std::uint64_t dropped = audio->dropped_frames();
         if ((late != late_reported || dropped != dropped_reported) &&
@@ -1122,7 +1126,7 @@ int run_daemon(int argc, char** argv) {
             publish();
             return;
         case PageVerdict::PlayNext:
-            playback->next_or_stop();
+            playback->song_ended();
             return;
         case PageVerdict::Skip:
             std::fprintf(stderr, "skipping Apple Music song %llu: it can't play here\n",

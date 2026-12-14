@@ -115,6 +115,21 @@ TEST_CASE("previous goes back one, or restarts after 3 seconds", "[queue]") {
     CHECK(queue.previous_index(1min) == 0);
 }
 
+// Repeat All (#318): early on the first item Previous goes to the last.
+TEST_CASE("previous wraps to the last item when asked to", "[queue]") {
+    PlayQueue queue(kTone);
+    const auto songs = album(3);
+    queue.replace(songs, 0);
+    CHECK(queue.previous_index(0us, true) == 2);
+    CHECK(queue.previous_index(3s, true) == 2);
+    CHECK(queue.previous_index(3s + 1us, true) == 0); // restarts, as without wrapping
+    queue.move_to(2);
+    CHECK(queue.previous_index(0us, true) == 1); // only the first item wraps
+
+    PlayQueue one(kTone);
+    CHECK(one.previous_index(0us, true) == 0); // a queue of one restarts its item
+}
+
 TEST_CASE("append adds at the end and leaves what plays alone", "[queue]") {
     PlayQueue queue(kTone);
     const auto songs = album(2);
