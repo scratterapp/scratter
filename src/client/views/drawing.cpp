@@ -1,7 +1,6 @@
 #include "client/views/drawing.hpp"
 
 #include "client/library.hpp"
-#include "client/now_playing_text.hpp"
 #include "common/app_name.hpp"
 
 #include <algorithm>
@@ -144,52 +143,6 @@ void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which) 
             c.light.x + (c.dark.x - c.light.x) * t, c.light.y + (c.dark.y - c.light.y) * t,
             c.light.z + (c.dark.z - c.light.z) * t, ImGui::ColorConvertU32ToFloat4(v.col).w};
         v.col = ImGui::ColorConvertFloat4ToU32(mixed);
-    }
-}
-
-void SeekBar::follow(const DaemonState& state, std::uint64_t daemon_position,
-                     std::uint64_t length) {
-    if (!asked_ || held_) {
-        return;
-    }
-    const bool answered = state.last_result && state.last_result->id >= asked_id_;
-    const bool failed = answered && state.last_result->id == asked_id_ &&
-                        state.last_result->outcome != CommandOutcome::Ok;
-    const std::uint64_t apart =
-        daemon_position > *asked_ ? daemon_position - *asked_ : *asked_ - daemon_position;
-    const bool arrived = answered && apart < 1'000'000;
-    if (failed || arrived || ImGui::GetTime() - asked_at_ > 2.0 || length == 0) {
-        asked_.reset();
-    }
-}
-
-void SeekBar::draw(const char* id, ImDrawList& draw, ImVec2 at, float width, float height,
-                   std::uint64_t daemon_position, std::uint64_t length, DaemonLink& link) {
-    using namespace palette;
-    ImGui::SetCursorScreenPos(at);
-    ImGui::InvisibleButton(id, {width, height});
-    const bool hovered = ImGui::IsItemHovered();
-    if (ImGui::IsItemActive()) {
-        held_ = true;
-        asked_ = bar_position(ImGui::GetIO().MousePos.x, at.x, width, length);
-    }
-    if (ImGui::IsItemDeactivated() && held_) {
-        held_ = false;
-        asked_id_ = link.seek(*asked_);
-        asked_at_ = ImGui::GetTime();
-    }
-    ImGui::SetItemTooltip("Drag to move through the track");
-    const float fraction = std::clamp(
-        static_cast<float>(shown(daemon_position)) / static_cast<float>(length), 0.0f, 1.0f);
-    const float thick = hovered || held_ ? height * 0.3f : height * 0.2f;
-    const float middle = at.y + height * 0.5f;
-    draw.AddRectFilled({at.x, middle - thick * 0.5f}, {at.x + width, middle + thick * 0.5f},
-                       to_u32(kRaised), thick);
-    draw.AddRectFilled({at.x, middle - thick * 0.5f},
-                       {at.x + width * fraction, middle + thick * 0.5f}, to_u32(kAccent), thick);
-    if (hovered || held_) {
-        draw.AddCircleFilled({at.x + width * fraction, middle}, height * 0.45f, to_u32(kAccent),
-                             24);
     }
 }
 
