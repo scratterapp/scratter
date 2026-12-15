@@ -549,31 +549,9 @@ int run_daemon(int argc, char** argv) {
             media->set_playback_state(audio->state());
             media->set_volume(audio->volume());
         }
-        if (tray) {
-            tray->set_playback_state(audio->state());
-        }
+        am::daemon::show_state_on_tray(tray, audio->state());
     };
-    auto show_track = [&] {
-        if (playback->source() == TrackSource::None) {
-            if (media) {
-                media->clear_track();
-            }
-            if (tray) {
-                tray->clear_track();
-            }
-            return;
-        }
-        if (!media && !tray) {
-            return;
-        }
-        const am::pal::TrackInfo track = playback->media_track();
-        if (media) {
-            media->set_track(track);
-        }
-        if (tray) {
-            tray->set_track(track);
-        }
-    };
+    auto show_track = [&] { am::daemon::show_track_on(media, tray, *playback); };
     // Every StateChangedEvent the daemon sends itself goes out through here:
     // the telemetry page first, so a client that reads it as soon as the
     // event arrives (`amctl seek` then `amctl status`) sees what changed.
@@ -937,24 +915,11 @@ int run_daemon(int argc, char** argv) {
     // The tray icon (#319). Its menu goes through the media keys' code
     // above; Quit ends the event loop like Ctrl-C. Shown by default; without
     // one (no tray on this desktop, or Linux, which has none yet) the daemon
-    // carries on.
-    auto on_tray = [&](am::pal::TrayAction action) {
-        if (const auto kind = am::daemon::media_request_for(action)) {
-            on_media_key(am::pal::MediaRequest{.kind = *kind});
-            return;
-        }
-        std::fprintf(stderr, "quitting (from the tray icon)\n");
-        quitting = true;
-    };
-    if (auto opened = am::pal::TrayIcon::open(*reactor, on_tray)) {
-        tray.emplace(std::move(*opened));
-        if (playback->source() != TrackSource::None) {
-            tray->set_track(playback->media_track());
-        }
-        tray->set_playback_state(audio->state());
-    } else {
-        std::fprintf(stderr, "no tray icon: %s\n", opened.error().message().c_str());
-    }
+    // carries on (tray_actions.hpp).
+    am::daemon::keep_tray(
+        tray,
+        am::pal::TrayIcon::open(*reactor, am::daemon::tray_menu_callback(on_media_key, quitting)),
+        *playback, audio->state());
 
     // 7. The tick. The reactor has one timer, and it fires once, so the tick
     // sets it again each time it runs (tick_in). An earlier deadline already
