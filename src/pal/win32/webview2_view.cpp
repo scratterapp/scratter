@@ -17,9 +17,12 @@
 // The page's window is a top-level window that's never shown, with the
 // controller left visible (IsVisible TRUE). A controller hidden from the
 // start never starts playing, and an HWND_MESSAGE parent doesn't either
-// (#200's probe). Nothing it plays may be heard: the web view is muted
-// (ICoreWebView2_8::put_IsMuted), and its audio only ever comes out through
-// on_audio().
+// (#200's probe). Nothing it plays may be heard: the bridge takes every
+// media element into a worklet with no outputs, so the page window's own
+// output is only a constant far below anything audible, and its audio only
+// ever comes out through on_audio(). The page window isn't muted
+// (ICoreWebView2_8::put_IsMuted): Chromium plays a muted page into a fake,
+// timer-driven output that runs slow and stalls (#316). The popup is muted.
 //
 // Audio (step 4 of #200, spec 3.1.2, "route 2"): every page of the window
 // gets the audio bridge script (web_audio_bridge.hpp) before its own scripts
@@ -424,7 +427,8 @@ class Browser {
     void on_bridge_added(HRESULT result);
     void fail_start(HRESULT result);
 
-    // What both windows get: muted, no downloads, our pages from memory,
+    // What both windows get: no downloads, our pages from memory (and the popup
+    // is muted),
     // everything through allows().
     [[nodiscard]] HRESULT set_up_common(ICoreWebView2* webview, WebViewWindow which);
     void on_resource(WebViewWindow which, ICoreWebView2WebResourceRequestedEventArgs* args);
@@ -874,7 +878,13 @@ HRESULT Browser::set_up_common(ICoreWebView2* webview, WebViewWindow which) {
     ComPtr<ICoreWebView2_8> webview8;
     HRESULT hr = webview->QueryInterface(IID_PPV_ARGS(&webview8));
     if (SUCCEEDED(hr)) {
-        hr = webview8->put_IsMuted(TRUE);
+        // Not the page window (#316): Chromium plays a muted page into a
+        // fake, timer-driven output instead of the sound card, and the timer
+        // runs slow and stalls for up to half a second. The page's own output
+        // is silent anyway: the bridge takes every media element into a
+        // worklet with no outputs, and only adds a constant far below
+        // anything audible (web_audio_bridge.hpp).
+        hr = webview8->put_IsMuted(which == WebViewWindow::Page ? FALSE : TRUE);
     }
     if (FAILED(hr)) {
         return hr;

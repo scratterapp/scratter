@@ -5,7 +5,8 @@
 //
 // The cases drive the real WebView2, offline: every page comes from memory
 // through page(), and allows() refuses every address outside it, so nothing
-// reaches the network. The web view is muted. The audio cases make their tone
+// reaches the network. The page window isn't muted (#316), but nothing it
+// plays reaches its own output. The audio cases make their tone
 // in the page (an OscillatorNode, or a WAV the page builds in memory) and
 // check what on_audio() hands over, in memory: the bridge sends it nowhere
 // that plays, so nothing is heard, and nothing is saved.
@@ -853,7 +854,7 @@ Pages audio_pages() {
         "window.player = new Audio(url);"
         "window.player.loop = true;"
         // Only once the bridge is ready, so not a sample goes anywhere else
-        // (the web view is muted as well).
+        // (and nothing reaches the page's own output).
         "window.amAudioBridge.context().then(() => window.player.play())"
         "  .then(() => say('am:playing'), (e) => say(`am:not playing ${e}`));"
         "</script>";

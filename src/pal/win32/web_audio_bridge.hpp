@@ -14,7 +14,9 @@
 //      header carries the sink's rate.
 //   2. Makes `new AudioContext({ sampleRate: <that rate> })`, so the browser
 //      resamples, as CEF does, and an AudioWorkletNode with no outputs:
-//      nothing it gets plays out loud (and the web view is muted besides).
+//      nothing it gets plays out loud. The context's own output is a
+//      constant far below anything audible, so Chromium keeps it on the sound
+//      card's clock (#316).
 //   3. Taps every media element the page plays (HTMLMediaElement's play(),
 //      and the play event for one that starts by itself): its audio goes
 //      through createMediaElementSource into the worklet, and only there. An
@@ -285,6 +287,18 @@ async function start(rate) {
     channelInterpretation: 'speakers',
   });
   node.port.onmessage = (e) => fromWorklet(e.data);
+  // Chromium stops letting the sound card drive a context whose output has
+  // been all zeros for a while, and drives it from a plain timer instead,
+  // which runs late by up to half a second now and then: the worklet's blocks
+  // come in bursts and the ring runs dry (#316). A constant far below
+  // anything audible keeps the output from being all zeros. (The page window
+  // isn't muted either, for the same reason: webview2_view.cpp.)
+  if (typeof context.createConstantSource === 'function') {
+    const awake = context.createConstantSource();
+    awake.offset.value = 1e-20;
+    awake.connect(context.destination);
+    awake.start();
+  }
   return { context, node };
 }
 
