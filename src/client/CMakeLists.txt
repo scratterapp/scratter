@@ -152,5 +152,7 @@ set_target_properties(am-ui PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINAR
 # Debug keeps the console, where the "am-ui: ..." error messages go.
 if(WIN32)
     target_sources(am-ui PRIVATE "${PROJECT_SOURCE_DIR}/packaging/windows/am-ui.rc")
+    # Its AppUserModelID, to group with the Start Menu shortcut (#353).
+    target_link_libraries(am-ui PRIVATE am_pal_app_user_model_id)
     set_target_properties(am-ui PROPERTIES WIN32_EXECUTABLE $<NOT:$<CONFIG:Debug>>)
 endif()
