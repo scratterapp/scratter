@@ -59,9 +59,11 @@ struct Shown {
 // Stands in for am::pal::TrayIcon.
 struct FakeTray {
     Shown* shown;
-    void set_track(const TrackInfo& track) { shown->calls.push_back("tray track " + track.title); }
-    void clear_track() { shown->calls.emplace_back("tray clear"); }
-    void set_playback_state(PlaybackState state) {
+    void set_track(const TrackInfo& track) const {
+        shown->calls.push_back("tray track " + track.title);
+    }
+    void clear_track() const { shown->calls.emplace_back("tray clear"); }
+    void set_playback_state(PlaybackState state) const {
         shown->calls.push_back(state == PlaybackState::Playing ? "tray playing"
                                                                : "tray not playing");
     }
@@ -70,8 +72,10 @@ struct FakeTray {
 // Stands in for am::pal::MediaControls.
 struct FakeMedia {
     Shown* shown;
-    void set_track(const TrackInfo& track) { shown->calls.push_back("media track " + track.title); }
-    void clear_track() { shown->calls.emplace_back("media clear"); }
+    void set_track(const TrackInfo& track) const {
+        shown->calls.push_back("media track " + track.title);
+    }
+    void clear_track() const { shown->calls.emplace_back("media clear"); }
 };
 
 // Stands in for am::daemon::Playback, counting how often the track is worked out.
