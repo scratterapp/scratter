@@ -81,7 +81,9 @@ struct FakePlayback {
     [[nodiscard]] TrackSource source() const noexcept { return source_now; }
     [[nodiscard]] TrackInfo media_track() const {
         ++tracks_made;
-        return TrackInfo{.title = "Song"};
+        TrackInfo track;
+        track.title = "Song";
+        return track;
     }
 };
 
