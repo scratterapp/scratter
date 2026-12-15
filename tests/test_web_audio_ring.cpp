@@ -557,3 +557,36 @@ TEST_CASE("the web audio ring carries a stream from one thread to another intact
     CHECK(got.matches(0, 0, kTotal));
     CHECK(reader->resets() == 0);
 }
+
+TEST_CASE(
+    "the drain timer keeps running without pokes while audio comes, and stops when it doesn't") {
+    using web_audio::DrainSchedule;
+    // At most ~85 ms between drains, what the daemon's ring keeps ahead, on
+    // Windows' ~15.6 ms timer tick.
+    STATIC_REQUIRE(DrainSchedule::kEveryMs >= 10);
+    STATIC_REQUIRE(DrainSchedule::kEveryMs <= 20);
+    // Stops only after a second or more of nothing (~1.5 s on Windows' timer
+    // tick), so a page busy for a
+    // quarter of a second (#316) never stops it.
+    STATIC_REQUIRE(DrainSchedule::kIdleTicks * DrainSchedule::kEveryMs >= 1000);
+
+    DrainSchedule schedule;
+    schedule.poked();
+    // The page's main thread is busy, so no pokes; the worklet writes on.
+    for (int tick = 0; tick < 1000; ++tick) {
+        REQUIRE(schedule.keep_running(tick % 2 == 0 ? 480 : 0));
+    }
+    REQUIRE(schedule.keep_running(480)); // the last of it
+    // Nothing comes: it runs on for kIdleTicks drains, then stops.
+    for (std::uint32_t tick = 1; tick < DrainSchedule::kIdleTicks; ++tick) {
+        CHECK(schedule.keep_running(0));
+    }
+    CHECK_FALSE(schedule.keep_running(0));
+    // A poke starts it again, with the count from 0.
+    schedule.poked();
+    for (std::uint32_t tick = 1; tick < DrainSchedule::kIdleTicks; ++tick) {
+        CHECK(schedule.keep_running(0));
+    }
+    CHECK(schedule.keep_running(1)); // audio again
+    CHECK(schedule.keep_running(0));
+}
