@@ -62,6 +62,12 @@ am_enable_warnings(${AM_DAEMON_TARGET})
 # Raise, issue #41): its file name, with .exe on Windows. It sits next to the
 # daemon, in the build folder and once installed.
 target_compile_definitions(${AM_DAEMON_TARGET} PRIVATE AM_UI_NAME="$<TARGET_FILE_NAME:am-ui>")
+# On Windows the daemon gets am-ui's icon too: its tray icon (#319,
+# src/pal/interfaces/tray_icon.hpp) is the first icon in the exe, and Task
+# Manager shows it.
+if(WIN32)
+    target_sources(${AM_DAEMON_TARGET} PRIVATE packaging/windows/am-ui.rc)
+endif()
 
 if(AM_WITH_CEF)
     if(AM_ENABLE_ASAN OR AM_ENABLE_TSAN)
