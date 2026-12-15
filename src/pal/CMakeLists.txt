@@ -80,6 +80,13 @@ if(WIN32)
     add_library(am_pal_quiet_crashes OBJECT win32/quiet_crashes.cpp)
     target_link_libraries(am_pal_quiet_crashes PRIVATE am_win32_headers)
     am_enable_warnings(am_pal_quiet_crashes)
+
+    # For am-ui only (#353): sets its AppUserModelID before main(). An object
+    # library for the same reason as above. scratterd sets its own in
+    # win32/smtc_controls.cpp.
+    add_library(am_pal_app_user_model_id OBJECT win32/app_user_model_id_startup.cpp)
+    target_link_libraries(am_pal_app_user_model_id PRIVATE am_win32_headers am_common)
+    am_enable_warnings(am_pal_app_user_model_id)
 endif()
 
 if(LINUX)

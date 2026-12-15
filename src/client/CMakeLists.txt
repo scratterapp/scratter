@@ -161,5 +161,7 @@ if(WIN32)
     set_source_files_properties("${PROJECT_SOURCE_DIR}/packaging/windows/am-ui.rc" PROPERTIES
         COMPILE_DEFINITIONS "AM_DISPLAY_NAME=\"${first}${rest}\";AM_VERSION_MAJOR=${PROJECT_VERSION_MAJOR};AM_VERSION_MINOR=${PROJECT_VERSION_MINOR};AM_VERSION_PATCH=${PROJECT_VERSION_PATCH};AM_VERSION=\"${PROJECT_VERSION}\"")
     target_sources(am-ui PRIVATE "${PROJECT_SOURCE_DIR}/packaging/windows/am-ui.rc")
+    # Its AppUserModelID, to group with the Start Menu shortcut (#353).
+    target_link_libraries(am-ui PRIVATE am_pal_app_user_model_id)
     set_target_properties(am-ui PROPERTIES WIN32_EXECUTABLE $<NOT:$<CONFIG:Debug>>)
 endif()

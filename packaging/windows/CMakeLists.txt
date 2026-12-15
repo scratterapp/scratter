@@ -14,9 +14,11 @@
 # needs no admin rights. `cmake --install <build> --prefix <folder>` puts it
 # anywhere else.
 #
-# The window needs no AppUserModelID to share the shortcut's icon and name on
-# the taskbar: SDL doesn't set one, and without one Windows matches a window
-# with a shortcut by the program's path.
+# The shortcut carries an AppUserModelID, and both programs set the same one on
+# themselves (src/pal/win32/app_user_model_id.hpp). That is how Windows finds the
+# name and icon for the media flyout ("Scratter", not "Unknown app") and keeps
+# the window grouped with the shortcut on the taskbar. Run `cmake --install`
+# again to rewrite a shortcut made before this.
 #
 # Nothing here uninstalls. Delete the folder and the shortcut by hand.
 
@@ -26,6 +28,8 @@ string(SUBSTRING "${AM_APP_NAME}" 0 1 first)
 string(SUBSTRING "${AM_APP_NAME}" 1 -1 rest)
 string(TOUPPER "${first}" first)
 set(AM_DISPLAY_NAME "${first}${rest}")
+# The same as app_user_model_id.hpp's kAppUserModelId.
+set(AM_APP_USER_MODEL_ID "${AM_APP_NAME}.app")
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT AND DEFINED ENV{LOCALAPPDATA})
     file(TO_CMAKE_PATH "$ENV{LOCALAPPDATA}/Programs/${AM_DISPLAY_NAME}" default_prefix)
@@ -55,6 +59,7 @@ if(AM_START_MENU_DIR)
                     -File \"${CMAKE_CURRENT_SOURCE_DIR}/make-shortcut.ps1\"
                     -Shortcut \"\${shortcut}\" -Target \"\${target}\"
                     -Description \"${AM_DISPLAY_NAME}, an Apple Music player\"
+                    -AppUserModelId \"${AM_APP_USER_MODEL_ID}\"
             RESULT_VARIABLE failed)
         if(failed)
             message(FATAL_ERROR \"Couldn't create the Start Menu shortcut \${shortcut}\")

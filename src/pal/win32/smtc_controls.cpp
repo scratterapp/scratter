@@ -37,6 +37,7 @@
 // Callback() is spelled out in full below because MediaControls::Callback, our
 // request callback type, hides it inside the member functions.)
 
+#include "app_user_model_id.hpp"
 #include "media_controls.hpp"
 #include "reactor.hpp"
 
@@ -687,6 +688,9 @@ MediaControls::open(Reactor& reactor, Callback on_request, std::string_view name
     if (name.empty()) {
         return std::unexpected(make_error(std::errc::invalid_argument));
     }
+    // Before the SMTC session exists: the flyout names the app by this ID (#353). A
+    // failure only leaves it as "Unknown app", so the controls still open.
+    static_cast<void>(set_process_app_user_model_id());
     auto impl = std::make_unique<Impl>(reactor, std::move(on_request));
     auto started = impl->start();
     if (!started) {

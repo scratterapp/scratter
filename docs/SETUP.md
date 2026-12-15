@@ -170,7 +170,9 @@ cmake --install build\windows-msvc-release
 
 That puts `scratterd.exe` and `am-ui.exe` in `%LOCALAPPDATA%\Programs\Scratter`
 (no admin rights needed; `--prefix` puts them elsewhere) and a `Scratter`
-shortcut with the app icon in your Start Menu (`packaging/windows/`). Set
+shortcut with the app icon in your Start Menu (`packaging/windows/`). The shortcut also
+carries the app's AppUserModelID, which is how the media flyout shows "Scratter" and its
+icon; install again to refresh a shortcut made before that. Set
 `AM_START_MENU_DIR` to another folder for the shortcut, or to nothing for none.
 Delete the folder and the shortcut to uninstall. As on Linux, the install doesn't
 copy CEF's files yet, and the window waits until `scratterd` is running.
