@@ -352,7 +352,9 @@ int run_daemon(int argc, char** argv) {
         sample_rate = opened->format().sample_rate_hz;
         sink.emplace(std::move(*opened));
     }
-    audio = std::make_unique<AudioPath>(sample_rate);
+    // As full as the browser host's audio needs it (#316): deeper for WebView2.
+    audio =
+        std::make_unique<AudioPath>(sample_rate, am::daemon::BrowserHost::audio_target_frames());
     // The spectrum the window draws (#40), worked out by the tick (step 7)
     // from what render() played. `played` is where the tick empties
     // AudioPath's tap into, made once here so the tick doesn't allocate.
