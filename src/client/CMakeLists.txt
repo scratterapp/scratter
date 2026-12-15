@@ -146,11 +146,20 @@ am_enable_warnings(am-ui)
 # the player and no window is open (issue #41), as it does once installed.
 set_target_properties(am-ui PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 
-# On Windows: the icon, and in Release a GUI program (WIN32_EXECUTABLE), so
-# starting it from Explorer or the Start menu doesn't open a console window as
-# well. SDL_main.h, included in main_client.cpp, supplies the WinMain that needs.
-# Debug keeps the console, where the "am-ui: ..." error messages go.
+# On Windows: the icon and version resource, and in Release a GUI program
+# (WIN32_EXECUTABLE), so starting it from Explorer or the Start menu doesn't open
+# a console window as well. SDL_main.h, included in main_client.cpp, supplies the
+# WinMain that needs. Debug keeps the console, where the "am-ui: ..." error
+# messages go.
 if(WIN32)
+    # "scratter" -> "Scratter" (as in packaging/), the name Task Manager shows.
+    # The am_ui_names_itself test reads it from the AM_DISPLAY_NAME property.
+    string(SUBSTRING "${AM_APP_NAME}" 0 1 first)
+    string(SUBSTRING "${AM_APP_NAME}" 1 -1 rest)
+    string(TOUPPER "${first}" first)
+    set_target_properties(am-ui PROPERTIES AM_DISPLAY_NAME "${first}${rest}")
+    set_source_files_properties("${PROJECT_SOURCE_DIR}/packaging/windows/am-ui.rc" PROPERTIES
+        COMPILE_DEFINITIONS "AM_DISPLAY_NAME=\"${first}${rest}\";AM_VERSION_MAJOR=${PROJECT_VERSION_MAJOR};AM_VERSION_MINOR=${PROJECT_VERSION_MINOR};AM_VERSION_PATCH=${PROJECT_VERSION_PATCH};AM_VERSION=\"${PROJECT_VERSION}\"")
     target_sources(am-ui PRIVATE "${PROJECT_SOURCE_DIR}/packaging/windows/am-ui.rc")
     set_target_properties(am-ui PROPERTIES WIN32_EXECUTABLE $<NOT:$<CONFIG:Debug>>)
 endif()

@@ -483,6 +483,15 @@ add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5)
 set_tests_properties(am_ui_opens_and_closes PROPERTIES
                      ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
 
+# Task Manager names a process by the FileDescription in its exe's version
+# resource, and by the file name ("am-ui.exe") when there is none (#356). This
+# reads it back from the built exe; src/client/CMakeLists.txt sets the name.
+if(WIN32)
+    add_test(NAME am_ui_names_itself
+             COMMAND powershell -NoProfile -NonInteractive -Command
+                     "$d = (Get-Item -LiteralPath '$<TARGET_FILE:am-ui>').VersionInfo.FileDescription; if ($d -ne '$<TARGET_PROPERTY:am-ui,AM_DISPLAY_NAME>') { Write-Output \"FileDescription is '$d'\"; exit 1 }")
+endif()
+
 # tools/check_rules/check_rules.py checks the repo rules a compiler can't (no
 # OS checks or platform headers outside src/pal/, NOLINTs that say why, test
 # files registered here, no secrets tracked, doc paths that exist). CI's rules

@@ -3,3 +3,30 @@
 // title bar. scratter.ico comes from make-icon.ps1.
 
 1 ICON "scratter.ico"
+
+// The version resource. Task Manager names the process by FileDescription,
+// and by the file name ("am-ui.exe") without one (#356). src/client/CMakeLists.txt
+// defines AM_DISPLAY_NAME and the AM_VERSION* numbers from the project.
+
+1 VERSIONINFO
+FILEVERSION AM_VERSION_MAJOR, AM_VERSION_MINOR, AM_VERSION_PATCH, 0
+PRODUCTVERSION AM_VERSION_MAJOR, AM_VERSION_MINOR, AM_VERSION_PATCH, 0
+FILEOS 0x40004L // VOS_NT_WINDOWS32
+FILETYPE 0x1L   // VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0" // US English, Unicode
+        BEGIN
+            VALUE "FileDescription", AM_DISPLAY_NAME
+            VALUE "ProductName", AM_DISPLAY_NAME
+            VALUE "FileVersion", AM_VERSION
+            VALUE "ProductVersion", AM_VERSION
+            VALUE "OriginalFilename", "am-ui.exe"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
