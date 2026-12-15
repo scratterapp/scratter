@@ -580,7 +580,7 @@ class AudioPath {
     std::atomic<std::uint64_t> quiet_after_{0};
 
     // Set once at construction; the producer and the audio thread read it.
-    std::size_t target_frames_;
+    const std::size_t target_frames_;
 
     // Only the audio thread touches these.
     DriftController drift_;
