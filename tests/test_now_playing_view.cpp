@@ -688,8 +688,8 @@ TEST_CASE("a click on the position bar sends one seek", "[now_playing][view]") {
     scene.frame();
     const RequestId before = scene.mark();
     std::optional<CommandResult> asked;
-    for (float y = size.y * 0.3f; y < size.y && !asked; y += 3.0f) {
-        scene.click({size.x * 0.5f, y});
+    for (int step = 0; step * 3 < static_cast<int>(size.y * 0.7f) && !asked; ++step) {
+        scene.click({size.x * 0.5f, (size.y * 0.3f) + static_cast<float>(step * 3)});
         for (int i = 0; i < 4 && !asked; ++i) {
             if (const auto r = scene.link->state().last_result; r && r->id > before) {
                 asked = r;
