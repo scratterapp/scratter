@@ -93,7 +93,7 @@ if(LINUX)
     list(APPEND AM_TESTS test_epoll_reactor test_pipewire_sink test_alsa_sink test_device_reservation
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
-         test_cef_logs)
+         test_cef_logs test_tray_icon_none)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and

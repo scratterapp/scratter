@@ -89,3 +89,8 @@ TEST_CASE("the other menu items don't depend on the state", "[tray_icon]") {
         CHECK(tray_menu_label(TrayAction::Quit, state) == "Quit");
     }
 }
+
+TEST_CASE("an action the menu doesn't have has no label", "[tray_icon]") {
+    const auto unknown = static_cast<TrayAction>(99);
+    CHECK(tray_menu_label(unknown, PlaybackState::Playing).empty());
+}
