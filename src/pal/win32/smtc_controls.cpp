@@ -315,6 +315,8 @@ struct MediaControls::Impl {
     EventRegistrationToken seek_token{};
     Wanted shown;
     bool shown_once = false;
+    // The next resend_status() is for the session's first track (see there).
+    bool resend_is_first = false;
     bool timer_running = false;
 };
 
@@ -581,7 +583,8 @@ void MediaControls::Impl::show_wanted() {
         show_posted = false;
         now = wanted;
     }
-    const bool track_changed = !shown_once || now.track_version != shown.track_version;
+    const bool first = !shown_once;
+    const bool track_changed = first || now.track_version != shown.track_version;
     const bool state_changed = !shown_once || now.state != shown.state;
     const bool seeked = !shown_once || now.seek_version != shown.seek_version;
     shown = std::move(now);
@@ -597,6 +600,7 @@ void MediaControls::Impl::show_wanted() {
         show_timeline();
     }
     if (track_changed) {
+        resend_is_first = resend_is_first || first;
         ::SetTimer(window, kResendTimer, kResendDelayMs, nullptr); // restarts if running
     }
 
@@ -680,10 +684,15 @@ void MediaControls::Impl::resend_status() {
         return;
     }
     // Setting the status it already has does nothing (CI kept Stopped after a
-    // second Paused), so go through another one first. Changing ("between
-    // tracks") rather than Stopped, which the flyout showed as a flash to
-    // Stopped between songs.
-    smtc->put_PlaybackStatus(media::MediaPlaybackStatus_Changing);
+    // second Paused), so for a new session's first track go through another
+    // one first. Only then: the flyout draws any status in between, Stopped as
+    // a flash to Stopped and Changing as the app's name in place of the song,
+    // and later tracks don't need it (#323 was a session the desktop had only
+    // just found). Changing is the status for moving between tracks.
+    if (resend_is_first) {
+        smtc->put_PlaybackStatus(media::MediaPlaybackStatus_Changing);
+    }
+    resend_is_first = false;
     smtc->put_PlaybackStatus(status_of(shown.state));
     show_timeline();
 }
