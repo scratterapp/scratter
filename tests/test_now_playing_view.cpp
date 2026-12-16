@@ -268,14 +268,15 @@ TEST_CASE("the Previous and Next buttons ask the daemon to skip", "[now_playing]
     const Headless imgui{size};
     Scene scene{size};
     scene.state.has_auth = false;
-    const std::vector<Command> asked = scene.tab_through(7);
+    const std::vector<Command> asked = scene.tab_through(6);
+    // No Stop button (#346): Play/Pause does what it was for.
     CHECK(asked == std::vector<Command>{Command::Previous, Command::Pause, Command::Next,
-                                        Command::SetRepeatMode, Command::Stop});
+                                        Command::SetRepeatMode});
 }
 
 // The volume comes after Stop for the keyboard too: Tab to it, space to
 // take it, and the arrows turn it.
-TEST_CASE("Tab reaches the volume after Stop, and the arrows change it", "[now_playing][view]") {
+TEST_CASE("Tab reaches the volume after Repeat, and the arrows change it", "[now_playing][view]") {
     const ImVec2 size{960.0f, 600.0f};
     const Headless imgui{size};
     ImGuiIO& io = ImGui::GetIO();
@@ -283,9 +284,9 @@ TEST_CASE("Tab reaches the volume after Stop, and the arrows change it", "[now_p
     Scene scene{size};
     scene.state.has_auth = false;
     const RequestId before = scene.mark();
-    // The first press shows the keyboard's place; the next seven go past
-    // Library, Previous, play/pause, Next, Repeat and Stop to the volume.
-    for (int i = 0; i < 8; ++i) {
+    // The first press shows the keyboard's place; the next six go past
+    // Library, Previous, play/pause, Next and Repeat to the volume.
+    for (int i = 0; i < 7; ++i) {
         scene.press(ImGuiKey_Tab);
     }
     scene.press(ImGuiKey_Space);
