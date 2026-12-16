@@ -649,8 +649,8 @@ using am::common::RepeatMode;
         scene.press(ImGuiKey_Tab);
     }
     scene.screen = Screen::NowPlaying;
-    const ImGuiWindow* window = ImGui::FindWindowByName("now playing");
-    return window != nullptr && ImGui::GetNavID() == window->GetID("##repeat");
+    ImGuiWindow* window = ImGui::FindWindowByName("now playing");
+    return window != nullptr && ImGui::GetCurrentContext()->NavId == window->GetID("##repeat");
 }
 
 // What the link says it was last asked for, once `id` has been answered.
