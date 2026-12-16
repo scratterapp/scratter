@@ -82,11 +82,16 @@ class PlayQueue {
 
     // Where Previous goes when what plays is `position` in: the item before,
     // or this one again (from the start) if it's past kRestartAfter or the
-    // first. Returns the index; equal to index() means "restart this one".
+    // first. With `wrap` (repeat All, #318) the first goes to the last item
+    // instead. Returns the index; equal to index() means "restart this one".
     // Precondition: !empty().
-    [[nodiscard]] std::size_t previous_index(std::chrono::microseconds position) const noexcept {
-        if (position > kRestartAfter || index_ == 0) {
+    [[nodiscard]] std::size_t previous_index(std::chrono::microseconds position,
+                                             bool wrap = false) const noexcept {
+        if (position > kRestartAfter) {
             return index_;
+        }
+        if (index_ == 0) {
+            return wrap ? items_.size() - 1 : index_;
         }
         return index_ - 1;
     }
