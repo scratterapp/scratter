@@ -756,10 +756,18 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
                 to_u32(kTextDim));
     ImGui::PopFont();
 
-    // Play/pause in the middle, with where playback is under it.
+    // Previous, play/pause and next in the middle, as in the now-playing
+    // view (#345), with where playback is under them.
     const float center_x = window_at.x + size.x * 0.5f;
     const float radius = em * 1.05f;
-    ImGui::SetCursorScreenPos({center_x - radius, top + bar_height * 0.40f - radius});
+    const float small = em * 0.75f;
+    const float buttons_y = top + bar_height * 0.40f;
+    const float skip_apart = radius + em * 0.9f + small;
+    ImGui::SetCursorScreenPos({center_x - skip_apart - small, buttons_y - small});
+    if (round_button("##previous", "Previous (Left)", Icon::Previous, small, false, loaded)) {
+        link.previous();
+    }
+    ImGui::SetCursorScreenPos({center_x - radius, buttons_y - radius});
     if (round_button("##playpause", playing ? "Pause (Space)" : "Play (Space)",
                      playing ? Icon::Pause : Icon::Play, radius, true, loaded)) {
         if (playing) {
@@ -768,15 +776,21 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
             link.play();
         }
     }
+    ImGui::SetCursorScreenPos({center_x + skip_apart - small, buttons_y - small});
+    if (round_button("##next", "Next (Right)", Icon::Next, small, false, loaded)) {
+        link.next();
+    }
     // Repeat to the right of the middle (#318), where it stays clear of
     // Previous and Next (#345) on either side of play/pause.
     repeat_.follow(state);
     const float repeat_radius = em * 0.75f;
     ImGui::SetCursorScreenPos({center_x + em * 4.35f, top + bar_height * 0.40f - repeat_radius});
     repeat_.draw("##repeat", repeat_radius, link);
-    const std::uint64_t position =
+    const std::uint64_t daemon_position =
         telemetry.mapped() ? telemetry.snapshot().pts_micros : state.position_micros;
     const std::uint64_t length = loaded ? state.track_duration_micros : 0;
+    seek_.follow(state, daemon_position, length);
+    const std::uint64_t position = seek_.shown(daemon_position);
     const float line_y = top + bar_height * 0.80f;
     ImGui::PushFont(nullptr, kBodySize * 0.8f);
     const std::string clock = format_clock(position);
@@ -785,19 +799,19 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     const float width =
         std::min({size.x * 0.32f, em * 22.0f, (center_x - info_right - em * 3.6f) * 2.0f});
     if (length > 0 && width > em * 4.0f) {
+        // A bar you can drag to move through the track (#345), like the
+        // now-playing view's.
         const float bar_left = center_x - width * 0.5f;
-        const float fraction =
-            std::clamp(static_cast<float>(position) / static_cast<float>(length), 0.0f, 1.0f);
-        draw.AddRectFilled({bar_left, line_y - 1.5f}, {bar_left + width, line_y + 1.5f},
-                           to_u32(kRaised), 2.0f);
-        draw.AddRectFilled({bar_left, line_y - 1.5f}, {bar_left + width * fraction, line_y + 1.5f},
-                           to_u32(kAccent), 2.0f);
+        const float grab = em * 0.8f;
+        seek_.draw("##position", draw, {bar_left, line_y - grab * 0.5f}, width, grab,
+                   daemon_position, length, link);
         const float text_y = line_y - ImGui::GetFontSize() * 0.5f;
         const float clock_width = ImGui::CalcTextSize(clock.c_str()).x;
         draw.AddText({bar_left - em * 0.8f - clock_width, text_y}, to_u32(kTextDim), clock.c_str());
         const std::string total = format_clock(length);
         draw.AddText({bar_left + width + em * 0.8f, text_y}, to_u32(kTextDim), total.c_str());
     } else {
+        seek_.hide();
         const float clock_width = ImGui::CalcTextSize(clock.c_str()).x;
         draw.AddText({center_x - clock_width * 0.5f, line_y - ImGui::GetFontSize() * 0.5f},
                      to_u32(kTextDim), clock.c_str());

@@ -18,6 +18,7 @@
 #include "client/views/now_playing.hpp"
 #include "client/views/repeat_button.hpp"
 #include "client/views/screen.hpp"
+#include "client/views/seek_bar.hpp"
 #include "client/views/search_view.hpp"
 
 #include <cstddef>
@@ -110,6 +111,9 @@ class LibraryView {
 
     // The player bar's repeat button, as in NowPlayingView.
     RepeatButton repeat_;
+
+    // The player bar's position bar, as in NowPlayingView.
+    SeekBar seek_;
 };
 
 } // namespace am::client

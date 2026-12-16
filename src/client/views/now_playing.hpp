@@ -17,6 +17,7 @@
 #include "client/ui_state.hpp"
 #include "client/views/repeat_button.hpp"
 #include "client/views/screen.hpp"
+#include "client/views/seek_bar.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -85,13 +86,8 @@ class NowPlayingView {
     std::uint64_t seen_connection_ = 0;
     RequestId results_after_ = 0;
 
-    // Where the position bar was let go, until the daemon's position shows
-    // it: like the volume, so the bar doesn't jump back to the old place
-    // for the few frames the seek takes. Also shown while dragging.
-    std::optional<std::uint64_t> asked_seek_;
-    RequestId asked_seek_id_ = 0;
-    double asked_seek_at_ = 0.0; // ImGui::GetTime() when it was sent
-    bool seek_held_ = false;     // the bar is being dragged
+    // The position bar, and where it was dragged to until the daemon is there.
+    SeekBar seek_;
 
     // The slider's own value while it's being dragged. Each change is sent
     // as it happens; this keeps the slider under the mouse meanwhile, rather

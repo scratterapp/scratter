@@ -20,7 +20,8 @@
 //   CommandAck           CommandResultBody    daemon, when a request worked
 //   CommandNak           CommandResultBody    daemon, when it didn't
 //   PlaybackStateEvent   PlaybackStateBody    daemon, whenever play state, volume or repeat mode
-//   changes LoadTrackReq         LoadTrackBody        client, to switch what plays
+//                                             changes
+//   LoadTrackReq         LoadTrackBody        client, to switch what plays
 //   TrackChangedEvent    TrackChangedBody     daemon, after each switch and right after
 //                                             HelloAck, so a new client knows what plays
 //   RaiseWindowEvent     (none)               daemon, to every connected window, when the

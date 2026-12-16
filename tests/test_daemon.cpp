@@ -458,6 +458,37 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         CHECK(nak->status == CommandStatus::BadRequest);
     }
 
+    SECTION("repeat changes are announced, bad ones refused (#318)") {
+        CHECK(state_body->repeat_mode == RepeatMode::Off); // Off at start
+        CHECK(page.read().repeat_mode == RepeatMode::Off);
+        auto seq =
+            client.send(Opcode::SetRepeatModeReq, SetRepeatModeBody{.mode = RepeatMode::All});
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+        CHECK(page.read().repeat_mode == RepeatMode::All); // before the ack
+        auto event = client.wait_for(Opcode::PlaybackStateEvent);
+        REQUIRE(event.has_value());
+        CHECK(decode_body<PlaybackStateBody>(*event)->repeat_mode == RepeatMode::All);
+        CHECK(decode_body<PlaybackStateBody>(*event)->state == PlaybackState::Playing);
+
+        // The mode it has already: still an Ack.
+        seq = client.send(Opcode::SetRepeatModeReq, SetRepeatModeBody{.mode = RepeatMode::All});
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+
+        seq = client.send(Opcode::SetRepeatModeReq,
+                          SetRepeatModeBody{.mode = static_cast<RepeatMode>(3)});
+        auto nak = client.wait_for_result(Opcode::CommandNak, seq);
+        REQUIRE(nak.has_value());
+        CHECK(nak->status == CommandStatus::BadRequest);
+        CHECK(page.read().repeat_mode == RepeatMode::All);
+
+        seq = client.send(Opcode::SetRepeatModeReq, SetRepeatModeBody{.mode = RepeatMode::One});
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+        event = client.wait_for(Opcode::PlaybackStateEvent);
+        REQUIRE(event.has_value());
+        CHECK(decode_body<PlaybackStateBody>(*event)->repeat_mode == RepeatMode::One);
+        CHECK(page.read().repeat_mode == RepeatMode::One);
+    }
+
     SECTION("requests it can't handle yet get NotSupported") {
         auto seq = client.send(Opcode::QueueShuffleReq);
         auto nak = client.wait_for_result(Opcode::CommandNak, seq);
@@ -987,6 +1018,68 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
+// Repeat All (#318): Next on the last item goes to the first, and Previous
+// early on the first goes to the last. What happens when a song ends is in
+// test_playback.cpp: only an Apple Music song ends by itself.
+TEST_CASE("with repeat All the daemon's queue goes round", "[daemon][queue][repeat]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-repeat";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value());
+    REQUIRE(client.wait_for(Opcode::TrackChangedEvent).has_value());
+
+    auto next_index = [&] -> std::optional<std::uint32_t> {
+        auto payload = client.wait_for(Opcode::TrackChangedEvent);
+        if (!payload) {
+            return std::nullopt;
+        }
+        auto body = decode_body<TrackChangedBody>(*payload);
+        REQUIRE(body.has_value());
+        return body->queue_index;
+    };
+
+    auto seq = client.send(Opcode::SetRepeatModeReq, SetRepeatModeBody{.mode = RepeatMode::All});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    auto event = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(event.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*event)->repeat_mode == RepeatMode::All);
+
+    // The mode stays when the queue is replaced.
+    const QueueItem tone{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}};
+    const std::vector three(3, tone);
+    seq = client.send_queue(Opcode::QueueReplaceReq, 2, three);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(next_index() == 2u);
+
+    seq = client.send(Opcode::NextTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(next_index() == 0u);
+
+    seq = client.send(Opcode::PreviousTrackReq); // near the start of the first
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(next_index() == 2u);
+
+    // amctl: back to Off, and Next on the last item stops again.
+    CHECK(run_amctl({"--name", name, "repeat", "off"}) == 0);
+    event = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(event.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*event)->repeat_mode == RepeatMode::Off);
+    seq = client.send(Opcode::NextTrackReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    event = client.wait_for(Opcode::PlaybackStateEvent);
+    REQUIRE(event.has_value());
+    CHECK(decode_body<PlaybackStateBody>(*event)->state == PlaybackState::Stopped);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 // Previous on a stopped item with a length loads it again rather than
 // seeking to 0: a seek would turn Stopped into Paused. The first item always
 // restarts in place, so this needs no position.
@@ -1349,6 +1442,11 @@ TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", 
     CHECK(initial_queue->items.empty());
     CHECK(initial_queue->current_index == am::common::kNoQueueIndex);
 
+    // The repeat mode can be set with nothing loaded (#318).
+    CHECK(run_amctl({"--name", name, "repeat", "all"}) == 0);
+    CHECK(page.read().repeat_mode == RepeatMode::All);
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+
     // Play, Pause, Stop and toggle are no-ops; Next, Previous and Seek fail.
     CHECK(run_amctl({"--name", name, "play"}) == 0);
     CHECK(page.read().playback_state == PlaybackState::Stopped);
@@ -1473,6 +1571,9 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(page.read().playback_state == PlaybackState::Stopped);
     CHECK(run_amctl({"--name", name, "volume", "30"}) == 0);
     CHECK(page.read().volume_percent == 30);
+    CHECK(run_amctl({"--name", name, "repeat", "one"}) == 0);
+    CHECK(page.read().repeat_mode == RepeatMode::One);
+    CHECK(run_amctl({"--name", name, "repeat", "sometimes"}) == 2);
 
     // toggle plays when stopped or paused, and pauses when playing.
     CHECK(run_amctl({"--name", name, "toggle"}) == 0);
@@ -1502,6 +1603,7 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     const std::string json = read_file(json_file);
     CHECK(json.starts_with("{\"state\":\"paused\","));
     CHECK(json.find("\"volume_percent\":30,") != std::string::npos);
+    CHECK(json.find("\"repeat\":\"one\",") != std::string::npos);
 
     // Bad arguments never reach the daemon.
     CHECK(run_amctl({"--name", name, "volume", "101"}) == 2);
@@ -1526,6 +1628,7 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(wait_for_amctl(watcher) == 0);
     const std::string watched = read_file(watch_file);
     CHECK(watched.starts_with("{\"state\":\"paused\","));
+    CHECK(watched.find("\"repeat\":\"one\"}") != std::string::npos);
     CHECK(watched.find("{\"state\":\"playing\",") != std::string::npos);
     // And the track, with its metadata (#106).
     CHECK(watched.find("{\"track\":{\"source\":\"tone\",\"catalog_id\":0,") != std::string::npos);
