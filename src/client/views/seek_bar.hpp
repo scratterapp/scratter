@@ -46,6 +46,11 @@ class SeekBar {
     RequestId asked_id_ = 0;
     double asked_at_ = 0.0; // ImGui::GetTime() when the seek was sent
     bool held_ = false;     // the bar is being dragged
+
+    // The connection the bar last saw, and the newest answer from before it.
+    // Answers up to that id are not the answer to a seek.
+    std::uint64_t seen_connection_ = 0;
+    RequestId results_after_ = 0;
 };
 
 } // namespace am::client
