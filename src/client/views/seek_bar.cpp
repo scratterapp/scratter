@@ -10,10 +10,17 @@ namespace am::client {
 
 void SeekBar::follow(const DaemonState& state, std::uint64_t daemon_position,
                      std::uint64_t length) {
+    // A new connection: answers from before it no longer apply to a seek, so
+    // only a result newer than the one there was then can end it.
+    if (state.connection_count != seen_connection_) {
+        seen_connection_ = state.connection_count;
+        results_after_ = state.last_result ? state.last_result->id : 0;
+    }
     if (!asked_ || held_) {
         return;
     }
-    const bool answered = state.last_result && state.last_result->id >= asked_id_;
+    const bool fresh_result = state.last_result && state.last_result->id > results_after_;
+    const bool answered = fresh_result && state.last_result->id >= asked_id_;
     const bool failed = answered && state.last_result->id == asked_id_ &&
                         state.last_result->outcome != CommandOutcome::Ok;
     const std::uint64_t apart =
