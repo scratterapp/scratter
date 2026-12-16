@@ -215,6 +215,10 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
                          // ends likely hangs its exit now and then (#296).
                          .artwork_url = "file:///C:/nonexistent/cover.jpg",
                          .length = 3min});
+    // Right after the track, before the desktop has our session. Windows can
+    // miss these, so the controls send them again a moment later (#323).
+    controls->set_position(30s);
+    controls->set_playback_state(PlaybackState::Paused);
 
     ComPtr<control::IGlobalSystemMediaTransportControlsSessionManagerStatics> statics;
     ComPtr<foundation::IAsyncOperation<control::GlobalSystemMediaTransportControlsSessionManager*>>
@@ -244,13 +248,6 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
         return;
     }
 
-    // Pause only now that the desktop has our session. Windows can miss a
-    // status and timeline sent just after the track: CI saw Stopped and no
-    // length for seconds after the window thread had sent Paused, while the
-    // title (asked for afresh above) was there and later changes came
-    // through (#296).
-    controls->set_position(30s);
-    controls->set_playback_state(PlaybackState::Paused);
     CHECK(wait_for_status(session.Get(), kPaused) == kPaused);
     // 3 minutes, in SMTC's 100 ns ticks.
     constexpr std::int64_t kThreeMinutes = 1'800'000'000;

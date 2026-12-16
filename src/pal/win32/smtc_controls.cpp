@@ -94,6 +94,13 @@ constexpr UINT kQuit = WM_APP + 2;       // tear down and end the thread
 constexpr UINT kTimelineTimerMs = 5000;
 constexpr UINT_PTR kTimelineTimer = 1;
 
+// Windows can miss a status and timeline sent in the first moments after a new
+// track (#323: the flyout found the session by its title and kept showing
+// Stopped with no length). So once after each track change, this long
+// afterwards, the window thread sends the status and timeline again.
+constexpr UINT kResendDelayMs = 300;
+constexpr UINT_PTR kResendTimer = 2;
+
 std::error_code make_error(std::errc code) noexcept { return std::make_error_code(code); }
 
 std::error_code os_error(DWORD code) noexcept {
@@ -275,6 +282,7 @@ struct MediaControls::Impl {
     void show_wanted();
     void show_track(const std::optional<TrackInfo>& track);
     void show_timeline();
+    void resend_status();
     void tear_down_smtc();
 
     Reactor& reactor;
@@ -307,6 +315,8 @@ struct MediaControls::Impl {
     EventRegistrationToken seek_token{};
     Wanted shown;
     bool shown_once = false;
+    // The next resend_status() is for the session's first track (see there).
+    bool resend_is_first = false;
     bool timer_running = false;
 };
 
@@ -555,6 +565,10 @@ void MediaControls::Impl::run_window() {
         } else if (message.hwnd == window && message.message == WM_TIMER &&
                    message.wParam == kTimelineTimer) {
             show_timeline();
+        } else if (message.hwnd == window && message.message == WM_TIMER &&
+                   message.wParam == kResendTimer) {
+            ::KillTimer(window, kResendTimer);
+            resend_status();
         } else {
             ::TranslateMessage(&message);
             ::DispatchMessageW(&message);
@@ -569,7 +583,8 @@ void MediaControls::Impl::show_wanted() {
         show_posted = false;
         now = wanted;
     }
-    const bool track_changed = !shown_once || now.track_version != shown.track_version;
+    const bool first = !shown_once;
+    const bool track_changed = first || now.track_version != shown.track_version;
     const bool state_changed = !shown_once || now.state != shown.state;
     const bool seeked = !shown_once || now.seek_version != shown.seek_version;
     shown = std::move(now);
@@ -583,6 +598,10 @@ void MediaControls::Impl::show_wanted() {
     }
     if (track_changed || state_changed || seeked) {
         show_timeline();
+    }
+    if (track_changed) {
+        resend_is_first = resend_is_first || first;
+        ::SetTimer(window, kResendTimer, kResendDelayMs, nullptr); // restarts if running
     }
 
     const bool playing = shown.state == common::PlaybackState::Playing ||
@@ -656,6 +675,26 @@ void MediaControls::Impl::show_timeline() {
     timeline->put_MaxSeekTime(ticks(length));
     timeline->put_Position(ticks(position));
     smtc2->UpdateTimelineProperties(timeline.Get());
+}
+
+// Window thread: the status and timeline again, a moment after a track change
+// (see kResendDelayMs).
+void MediaControls::Impl::resend_status() {
+    if (!shown_once) {
+        return;
+    }
+    // Setting the status it already has does nothing (CI kept Stopped after a
+    // second Paused), so for a new session's first track go through another
+    // one first. Only then: the flyout draws any status in between, Stopped as
+    // a flash to Stopped and Changing as the app's name in place of the song,
+    // and later tracks don't need it (#323 was a session the desktop had only
+    // just found). Changing is the status for moving between tracks.
+    if (resend_is_first) {
+        smtc->put_PlaybackStatus(media::MediaPlaybackStatus_Changing);
+    }
+    resend_is_first = false;
+    smtc->put_PlaybackStatus(status_of(shown.state));
+    show_timeline();
 }
 
 void MediaControls::Impl::tear_down_smtc() {
