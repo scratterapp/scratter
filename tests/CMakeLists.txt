@@ -454,6 +454,7 @@ endif()
 add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/search_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_client_library
                                                 am_imgui Catch2::Catch2WithMain)
@@ -465,10 +466,19 @@ endif()
 am_enable_warnings(test_library_view)
 catch_discover_tests(test_library_view)
 
+# The position bar on its own.
+add_executable(test_seek_bar test_seek_bar.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
+target_link_libraries(test_seek_bar PRIVATE am_client_core am_imgui Catch2::Catch2WithMain)
+am_enable_warnings(test_seek_bar)
+catch_discover_tests(test_seek_bar)
+
 # The now-playing view, drawn the same way.
 add_executable(test_now_playing_view test_now_playing_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_now_playing_view PRIVATE am_client_core am_imgui Catch2::Catch2WithMain)
 am_enable_warnings(test_now_playing_view)
