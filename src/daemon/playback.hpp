@@ -161,9 +161,9 @@ class Playback {
     [[nodiscard]] CommandStatus previous();
     // Next pressed, by a client's NextTrackReq or the media keys (#290): the
     // next item, or on the last item a Stop, as Apple Music, Spotify and
-    // MPRIS do, keeping the queue. With repeat All the last item goes to the
-    // first instead (#318). Failed, as next(), with nothing loaded.
-    // Both paths use this, so they can't drift.
+    // MPRIS do, keeping the queue. With repeat All or One the last item goes to
+    // the first instead (#318): pressing Next means you want a song. Failed, as next(), with
+    // nothing loaded. Both paths use this, so they can't drift.
     struct NextPress {
         CommandStatus status = CommandStatus::Ok; // next()'s, or Ok for the Stop
         bool at_end = false;                      // it was the last item, so a Stop
