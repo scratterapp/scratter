@@ -858,14 +858,13 @@ std::vector<float> play_switch() {
 TEST_CASE("a switch doesn't play the old song's last packets", "[audio_path]") {
     const std::vector<float> heard = play_switch();
     // Until song two: silence, without the old song's tail (0.3), and with
-    // no click where it would have been cut off. Not quite nothing: the
-    // resampler's history still holds the last of song one, a few samples
-    // below 0.01 as playback starts again.
+    // no click where it would have been cut off. Exactly nothing: the
+    // resampler's history was cleared when the ring was thrown away (#334).
     const std::size_t before_song_two = (kOldTailFrames + kLoadingFrames) * AudioPath::kChannels;
     const std::vector<float> silence(heard.begin(),
                                      heard.begin() + static_cast<std::ptrdiff_t>(before_song_two));
-    CHECK(loudest(silence) < 0.01f);
-    CHECK(biggest_jump(silence) < 0.01f);
+    CHECK(loudest(silence) == 0.0f);
+    CHECK(biggest_jump(silence) == 0.0f);
 }
 
 namespace {

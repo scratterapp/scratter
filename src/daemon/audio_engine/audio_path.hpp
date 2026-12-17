@@ -435,6 +435,7 @@ class AudioPath {
             // afresh. Until the fade-out is done, play on below.
             std::ranges::fill(out, 0.0f);
             ring_.commit_read(ring_.available_read_frames());
+            resampler_.reset(); // its history is the old audio, not the next
             filling_up_ = true;
             if (state == PlaybackState::Stopped) {
                 position_frames_.store(0, std::memory_order_relaxed);
