@@ -42,19 +42,30 @@ struct Report {
     Report(const Report&) = delete;
     Report& operator=(const Report&) = delete;
 
-    // The child's report once it's there, or "" after five seconds.
+    // The child's report once it's there, or "" after thirty seconds.
+    //
+    // The report appears by rename, so it is whole the moment it exists, but
+    // that doesn't mean it can be opened yet: on a busy machine the virus
+    // scanner or search indexer often has the new file open for a moment, and
+    // the open fails with a sharing violation. Reading it once and giving up
+    // turned that into an empty report (issue #342), so this keeps trying
+    // until the file reads. Every report ends in "done", so empty means not
+    // read yet. It returns at the first good read, so the long limit costs
+    // nothing when all is well.
     [[nodiscard]] std::string wait() const {
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
-        while (!std::filesystem::exists(path)) {
-            if (std::chrono::steady_clock::now() > deadline) {
-                return {};
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
+        do {
+            std::ifstream in(path, std::ios::binary);
+            if (in.is_open()) {
+                std::stringstream text;
+                text << in.rdbuf();
+                if (!text.str().empty()) {
+                    return text.str();
+                }
             }
             std::this_thread::sleep_for(10ms);
-        }
-        std::ifstream in(path, std::ios::binary);
-        std::stringstream text;
-        text << in.rdbuf();
-        return text.str();
+        } while (std::chrono::steady_clock::now() < deadline);
+        return {};
     }
 };
 
