@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <string>
 
 namespace am::client {
@@ -61,6 +62,35 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
         draw.AddRectFilled({c.x - r * 0.30f, c.y - r * 0.30f}, {c.x + r * 0.30f, c.y + r * 0.30f},
                            ink, r * 0.06f);
         break;
+    case Icon::RepeatOff:
+    case Icon::RepeatAll:
+    case Icon::RepeatOne: {
+        // A loop with an arrowhead, a gap at the top where it points on. Off
+        // is drawn in a dimmer ink, and One has a "1" inside the loop.
+        constexpr float kPi = 3.14159265f;
+        const ImU32 loop = icon == Icon::RepeatOff ? to_u32(kText, alpha * 0.5f) : ink;
+        const float ring = r * 0.38f;
+        const float end = kPi * 1.62f;
+        draw.PathArcTo(c, ring, kPi * 0.05f, end, 24);
+        draw.PathStroke(loop, r * 0.11f);
+        // The arrowhead at the end of the arc, pointing along it.
+        const ImVec2 radial{std::cos(end), std::sin(end)};
+        const ImVec2 along{-radial.y, radial.x};
+        const ImVec2 tip{c.x + radial.x * ring + along.x * r * 0.22f,
+                         c.y + radial.y * ring + along.y * r * 0.22f};
+        const ImVec2 wing_a{c.x + radial.x * (ring + r * 0.17f) - along.x * r * 0.04f,
+                            c.y + radial.y * (ring + r * 0.17f) - along.y * r * 0.04f};
+        const ImVec2 wing_b{c.x + radial.x * (ring - r * 0.17f) - along.x * r * 0.04f,
+                            c.y + radial.y * (ring - r * 0.17f) - along.y * r * 0.04f};
+        draw.AddTriangleFilled(wing_a, tip, wing_b, loop);
+        if (icon == Icon::RepeatOne) {
+            const float stem = c.x + r * 0.04f;
+            draw.AddLine({stem, c.y - r * 0.17f}, {stem, c.y + r * 0.17f}, ink, r * 0.09f);
+            draw.AddLine({stem, c.y - r * 0.17f}, {stem - r * 0.1f, c.y - r * 0.09f}, ink,
+                         r * 0.09f);
+        }
+        break;
+    }
     case Icon::Previous:
     case Icon::Next: {
         // A bar and a triangle pointing at it: |< for Previous, >| for Next.

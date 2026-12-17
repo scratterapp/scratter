@@ -26,11 +26,14 @@
 // run. Once a page has loaded, this thread makes it a ring of its own
 // (web_audio_ring.hpp) in a shared buffer, numbered with the next generation,
 // and posts it to the page. The bridge taps what the page plays through Web
-// Audio, at Options::sample_rate_hz, writes it into the ring and pokes us with
-// postMessage(<generation>), a number, which is never a page line. A poke
-// for this ring drains it into on_audio(), here on the view thread; any other
-// is ignored. While audio is coming, a timer (kDrainTimer) drains it too, so
-// nothing hangs on a poke arriving. A page that goes (a new one, its renderer
+// Audio, at Options::sample_rate_hz, and its worklet writes it into the ring
+// from the renderer's audio thread (or the page's main thread, if WebView2
+// won't hand the buffer over); the page pokes us with postMessage(<generation>),
+// a number, which is never a page line. A poke for this ring drains it into
+// on_audio(), here on the view thread; any other is ignored. While audio is
+// coming, a timer (kDrainTimer, web_audio::DrainSchedule) drains it every
+// 10 ms too, so the audio doesn't wait for a poke that a busy page main thread
+// holds up (#316). A page that goes (a new one, its renderer
 // or the browser ending, shutting down) takes its ring with it: retired, so
 // the page's writer stops, and closed here, so whatever is left of the page
 // can't reach the next one. The drain doesn't allocate or
@@ -132,11 +135,11 @@ constexpr UINT kQuit = WM_APP + 2;     // shut down and end the thread
 constexpr UINT_PTR kBrowserExitTimer = 1;
 
 // While the page's audio is coming, the ring is drained on this timer too,
-// not only when the page pokes, so a poke that's lost or late only delays
-// the audio a little (web_audio_ring.hpp). Well inside the ring's 680 ms,
-// and stopped once a drain finds nothing.
+// not only when the page pokes, so a poke that's lost or late doesn't hold
+// up the audio (web_audio_ring.hpp). When it runs and stops is
+// web_audio::DrainSchedule's.
 constexpr UINT_PTR kDrainTimer = 2;
-constexpr UINT kDrainEveryMs = 40;
+constexpr UINT kDrainEveryMs = web_audio::DrainSchedule::kEveryMs;
 constexpr UINT kBrowserExitWaitMs = 10000;
 
 // How long create() waits for the browser to start. The first start on a
@@ -499,6 +502,7 @@ class Browser {
     std::uint32_t ring_generation_ = 0;
     // The frames every ring's page dropped, added up.
     web_audio::DropReport ring_drops_;
+    web_audio::DrainSchedule drain_schedule_;
 
     // The popup: its window, and its controller once it has one. Each popup
     // allow_popup() let open gets at most one Opened, and then exactly one
@@ -1144,11 +1148,11 @@ void Browser::on_poke(ICoreWebView2WebMessageReceivedEventArgs* args) {
     if (web_audio::poke_generation(std::wstring_view(raw)) != ring_->generation()) {
         return; // a ring that has gone, or not a poke
     }
-    if (drain_ring() > 0) {
-        // (Re)starts the backstop: it drains again unless the next poke
-        // comes first, which starts it over.
-        ::SetTimer(window_, kDrainTimer, kDrainEveryMs, nullptr);
-    }
+    drain_ring();
+    // (Re)starts the timer: it drains again unless the next poke comes
+    // first, which starts it over.
+    drain_schedule_.poked();
+    ::SetTimer(window_, kDrainTimer, kDrainEveryMs, nullptr);
 }
 
 std::size_t Browser::drain_ring() {
@@ -1447,8 +1451,8 @@ LRESULT Browser::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         if (wparam == kBrowserExitTimer) {
             ::KillTimer(window_, kBrowserExitTimer);
             ::PostQuitMessage(0); // waited long enough for the browser
-        } else if (wparam == kDrainTimer && drain_ring() == 0) {
-            ::KillTimer(window_, kDrainTimer); // nothing coming: pokes start it again
+        } else if (wparam == kDrainTimer && !drain_schedule_.keep_running(drain_ring())) {
+            ::KillTimer(window_, kDrainTimer); // nothing for a while: pokes start it again
         }
         return 0;
     case WM_CLOSE:

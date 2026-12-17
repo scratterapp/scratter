@@ -16,7 +16,9 @@
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
 #include "client/views/now_playing.hpp"
+#include "client/views/repeat_button.hpp"
 #include "client/views/screen.hpp"
+#include "client/views/seek_bar.hpp"
 #include "client/views/search_view.hpp"
 
 #include <cstddef>
@@ -45,6 +47,8 @@ class LibraryView {
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
     // True while the search is shown instead of a playlist.
     [[nodiscard]] bool search_open() const { return search_open_; }
+    // The mode the player bar's repeat button shows, for the tests.
+    [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
     // The newest ReplaceQueue request sent from this view (if still tracked),
     // for the tests.
     [[nodiscard]] std::optional<RequestId> asked_queue_request() const {
@@ -104,6 +108,12 @@ class LibraryView {
     // The volume slider's value while it's dragged, as in NowPlayingView.
     int slider_volume_ = 0;
     bool slider_held_ = false;
+
+    // The player bar's repeat button, as in NowPlayingView.
+    RepeatButton repeat_;
+
+    // The player bar's position bar, as in NowPlayingView.
+    SeekBar seek_;
 };
 
 } // namespace am::client

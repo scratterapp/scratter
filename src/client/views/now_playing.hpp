@@ -15,7 +15,9 @@
 #include "client/daemon_link.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
+#include "client/views/repeat_button.hpp"
 #include "client/views/screen.hpp"
+#include "client/views/seek_bar.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -63,6 +65,10 @@ class NowPlayingView {
     // frame instead of only after events.
     [[nodiscard]] bool spectrum_shown() const { return spectrum_shown_; }
 
+    // The repeat mode the button showed last frame: what it asked for until
+    // the daemon answers, then the daemon's own (#318).
+    [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+
   private:
     std::string renderer_;
 
@@ -72,18 +78,16 @@ class NowPlayingView {
     std::optional<std::uint8_t> asked_volume_;
     RequestId asked_volume_id_ = 0;
 
+    // The repeat button, which shows the mode it asked for the same way.
+    RepeatButton repeat_;
+
     // The connection the view last drew, and the newest answer from before
     // it. Answers up to that id are hidden.
     std::uint64_t seen_connection_ = 0;
     RequestId results_after_ = 0;
 
-    // Where the position bar was let go, until the daemon's position shows
-    // it: like the volume, so the bar doesn't jump back to the old place
-    // for the few frames the seek takes. Also shown while dragging.
-    std::optional<std::uint64_t> asked_seek_;
-    RequestId asked_seek_id_ = 0;
-    double asked_seek_at_ = 0.0; // ImGui::GetTime() when it was sent
-    bool seek_held_ = false;     // the bar is being dragged
+    // The position bar, and where it was dragged to until the daemon is there.
+    SeekBar seek_;
 
     // The slider's own value while it's being dragged. Each change is sent
     // as it happens; this keeps the slider under the mouse meanwhile, rather

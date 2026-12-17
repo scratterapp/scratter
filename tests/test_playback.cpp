@@ -33,6 +33,7 @@ using am::common::CommandStatus;
 using am::common::PlaybackState;
 using am::common::QueueItem;
 using am::common::QueueList;
+using am::common::RepeatMode;
 using am::common::TrackSource;
 using am::daemon::frames_in;
 using am::daemon::is_film;
@@ -1670,5 +1671,319 @@ TEST_CASE("next_song_id is the song after the one playing, if the next item is o
     SECTION("the same song twice in a row") {
         SongFixture f({song(5), song(5)});
         CHECK(f.playback->next_song_id() == 5);
+    }
+}
+
+// Repeat (#318). Off is what the tests above pin: after the last item, and on
+// Next from it, playback stops. song_ended() is what the daemon calls for the
+// page's am:ended (PageVerdict::PlayNext); next_or_stop() is for a song that
+// can't play here (PageVerdict::Skip).
+
+TEST_CASE("repeat starts Off and says whether it changed", "[playback][repeat]") {
+    Fixture f;
+    CHECK(f.playback->repeat() == RepeatMode::Off);
+    CHECK(f.playback->set_repeat(RepeatMode::All));
+    CHECK(f.playback->repeat() == RepeatMode::All);
+    CHECK_FALSE(f.playback->set_repeat(RepeatMode::All)); // the mode it has
+    CHECK(f.playback->set_repeat(RepeatMode::One));
+    CHECK(f.playback->set_repeat(RepeatMode::Off));
+    CHECK(f.playback->repeat() == RepeatMode::Off);
+    // Setting it changes nothing about what plays.
+    CHECK(f.calls.empty());
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.audio->state() == PlaybackState::Playing);
+}
+
+TEST_CASE("repeat can be set with nothing loaded", "[playback][repeat]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::None,
+                            .tone_length = 0s,
+                            .has_output = false,
+                            .state = PlaybackState::Stopped});
+    CHECK(f.playback->set_repeat(RepeatMode::All));
+    CHECK(f.playback->repeat() == RepeatMode::All);
+    CHECK(f.calls.empty());
+    CHECK(f.playback->queue().empty());
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    // Next and Previous still have nothing to move to.
+    const Playback::NextPress pressed = f.playback->press_next();
+    CHECK(pressed.status == CommandStatus::Failed);
+    CHECK_FALSE(pressed.at_end);
+    CHECK(f.playback->previous() == CommandStatus::Failed);
+    // What loads next plays under that mode.
+    REQUIRE(f.playback->load(song(7)) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.playback->repeat() == RepeatMode::All);
+}
+
+TEST_CASE("repeat Off: a song ending on the last item stops, a one-item queue too",
+          "[playback][repeat]") {
+    SECTION("the last of two") {
+        SongFixture f({song(1), song(2)}, 1);
+        f.playback->song_ended();
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+        CHECK(f.calls == std::vector<std::string>{"stopped_itself"});
+        CHECK(f.playback->queue().index() == 1);
+    }
+    SECTION("a queue of one") {
+        SongFixture f({song(7)});
+        f.playback->song_ended();
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+        CHECK(f.songs_requested.empty());
+    }
+    SECTION("one before the last plays the next") {
+        SongFixture f({song(1), song(2)});
+        f.playback->song_ended();
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+}
+
+TEST_CASE("repeat All: after the last item the first plays", "[playback][repeat]") {
+    SECTION("a song ending on the last item") {
+        SongFixture f({song(1), song(2), song(3)}, 2);
+        REQUIRE(f.playback->set_repeat(RepeatMode::All));
+        f.playback->song_ended();
+        CHECK(f.playback->switching());
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+        CHECK(f.playback->current_track().queue_index == 0);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{1, false}});
+    }
+    SECTION("before the last item it plays the next, as Off does") {
+        SongFixture f({song(1), song(2), song(3)});
+        REQUIRE(f.playback->set_repeat(RepeatMode::All));
+        f.playback->song_ended();
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+    }
+    SECTION("a queue of one plays its song again") {
+        SongFixture f({song(7)});
+        REQUIRE(f.playback->set_repeat(RepeatMode::All));
+        const std::uint64_t before = f.playback->song_load();
+        f.playback->song_ended();
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 7);
+        CHECK(f.playback->song_load() == before + 1); // a new amLoad
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("a first item that can't start stops instead") {
+        SongFixture f({song(1), song(2)}, 1);
+        REQUIRE(f.playback->set_repeat(RepeatMode::All));
+        f.page_answer = CommandStatus::Failed;
+        f.playback->song_ended();
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+        CHECK(f.called("stopped_itself"));
+        CHECK(f.playback->queue().index() == 1);
+    }
+}
+
+TEST_CASE("repeat All: Next on the last item goes to the first", "[playback][repeat]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    REQUIRE(f.playback->set_repeat(RepeatMode::All));
+
+    SECTION("a queue of three") {
+        REQUIRE(f.playback->replace(list_of({tone(), tone(), tone()}, 2)) == CommandStatus::Ok);
+        f.finish();
+        const Playback::NextPress pressed = f.playback->press_next();
+        CHECK(pressed.status == CommandStatus::Ok);
+        CHECK_FALSE(pressed.at_end);
+        CHECK_FALSE(pressed.stopped);
+        CHECK(f.playback->switching());
+        f.finish();
+        CHECK(f.playback->current_track().queue_index == 0);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("a queue of one starts its item again") {
+        const Playback::NextPress pressed = f.playback->press_next();
+        CHECK(pressed.status == CommandStatus::Ok);
+        CHECK_FALSE(pressed.at_end);
+        CHECK(f.playback->switching());
+        f.finish();
+        CHECK(f.playback->current_track().queue_index == 0);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("a first item that can't start changes nothing") {
+        REQUIRE(f.playback->replace(list_of({film(), tone()}, 1)) == CommandStatus::Ok);
+        f.finish();
+        f.page_answer = CommandStatus::NotSupported;
+        const Playback::NextPress pressed = f.playback->press_next();
+        CHECK(pressed.status == CommandStatus::NotSupported);
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.playback->queue().index() == 1);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+}
+
+TEST_CASE("repeat All: Previous early on the first item goes to the last", "[playback][repeat]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    REQUIRE(f.playback->replace(list_of({tone(), tone(), tone()}, 0)) == CommandStatus::Ok);
+    f.finish();
+    REQUIRE(f.playback->set_repeat(RepeatMode::All));
+
+    SECTION("3 s or less in, it wraps") {
+        f.move_to(3s);
+        CHECK(f.playback->previous() == CommandStatus::Ok);
+        CHECK(f.playback->switching());
+        f.finish();
+        CHECK(f.playback->current_track().queue_index == 2);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("further in, it restarts the first, as in every mode") {
+        f.move_to(10s);
+        CHECK(f.playback->previous() == CommandStatus::Ok);
+        CHECK(f.playback->seeking());
+        CHECK_FALSE(f.playback->switching());
+        f.finish();
+        CHECK(f.playback->current_track().queue_index == 0);
+        CHECK(f.position() == 0us);
+    }
+    SECTION("on a later item it goes back one, as Off does") {
+        REQUIRE(f.playback->replace(list_of({tone(), tone(), tone()}, 1)) == CommandStatus::Ok);
+        f.finish();
+        CHECK(f.playback->previous() == CommandStatus::Ok);
+        f.finish();
+        CHECK(f.playback->current_track().queue_index == 0);
+    }
+    SECTION("a queue of one restarts its item") {
+        REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
+        f.finish();
+        f.move_to(1s);
+        CHECK(f.playback->previous() == CommandStatus::Ok);
+        CHECK(f.playback->seeking());
+        f.finish();
+        CHECK(f.playback->current_track().queue_index == 0);
+        CHECK(f.position() == 0us);
+    }
+}
+
+TEST_CASE("repeat One: only a song that ends by itself plays again", "[playback][repeat]") {
+    SECTION("a song ending plays again, before the last item and on it") {
+        for (const std::uint32_t at : {0U, 1U}) {
+            SongFixture f({song(1), song(2)}, at);
+            REQUIRE(f.playback->set_repeat(RepeatMode::One));
+            const std::uint64_t before = f.playback->song_load();
+            f.playback->song_ended();
+            CHECK(f.playback->switching());
+            f.playback->tick();
+            CHECK(f.playback->song_id() == at + 1);
+            CHECK(f.playback->current_track().queue_index == at);
+            CHECK(f.playback->song_load() == before + 1); // a new amLoad, from 0
+            CHECK(f.position() == 0us);
+            CHECK(f.audio->state() == PlaybackState::Playing);
+        }
+    }
+    SECTION("a queue of one") {
+        SongFixture f({song(7)});
+        REQUIRE(f.playback->set_repeat(RepeatMode::One));
+        f.playback->song_ended();
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 7);
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, false}});
+    }
+    SECTION("Next moves on, and on the last item stops") {
+        SongFixture f({song(1), song(2)});
+        REQUIRE(f.playback->set_repeat(RepeatMode::One));
+        Playback::NextPress pressed = f.playback->press_next();
+        CHECK(pressed.status == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+        pressed = f.playback->press_next();
+        CHECK(pressed.at_end);
+        CHECK(pressed.stopped);
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
+    SECTION("Previous goes back one, and on the first item doesn't wrap") {
+        SongFixture f({song(1), song(2)}, 1);
+        REQUIRE(f.playback->set_repeat(RepeatMode::One));
+        REQUIRE(f.playback->previous() == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+        REQUIRE(f.playback->previous() == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+        CHECK(f.playback->current_track().queue_index == 0);
+    }
+    SECTION("a song that can't start again stops instead") {
+        SongFixture f({song(1)});
+        REQUIRE(f.playback->set_repeat(RepeatMode::One));
+        f.page_answer = CommandStatus::Failed;
+        f.playback->song_ended();
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+        CHECK(f.called("stopped_itself"));
+    }
+}
+
+// A song the page can't play (PageVerdict::Skip) isn't one that ended by
+// itself: playing it again, or wrapping round to it, could go on for ever.
+TEST_CASE("a song that can't play is skipped as with repeat Off", "[playback][repeat]") {
+    SECTION("One moves on to the next") {
+        SongFixture f({song(1), song(2)});
+        REQUIRE(f.playback->set_repeat(RepeatMode::One));
+        f.playback->next_or_stop();
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+    }
+    SECTION("All stops on the last item") {
+        SongFixture f({song(1), song(2)}, 1);
+        REQUIRE(f.playback->set_repeat(RepeatMode::All));
+        f.playback->next_or_stop();
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
+}
+
+TEST_CASE("the repeat mode stays when the queue changes", "[playback][repeat]") {
+    SongFixture f({song(1), song(2)}, 1);
+    REQUIRE(f.playback->set_repeat(RepeatMode::All));
+
+    SECTION("replaced: the new queue wraps") {
+        REQUIRE(f.playback->replace(list_of({song(5), song(6), song(7)}, 2)) == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.playback->repeat() == RepeatMode::All);
+        f.playback->song_ended();
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 5);
+        CHECK(f.playback->current_track().queue_index == 0);
+    }
+    SECTION("appended to while on the last item: the new items play first") {
+        const std::vector more{song(3)};
+        REQUIRE(f.playback->append(more) == CommandStatus::Ok);
+        f.playback->song_ended();
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 3);
+        f.playback->song_ended();
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+    }
+    SECTION("a load makes a queue of one, which plays again") {
+        REQUIRE(f.playback->load(song(9)) == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.playback->repeat() == RepeatMode::All);
+        f.playback->song_ended();
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 9);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("turned Off on the last item, the song ending stops") {
+        REQUIRE(f.playback->set_repeat(RepeatMode::Off));
+        f.playback->song_ended();
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
+}
+
+// The films and a tone with a length loop on their own: the page never says
+// one ended, so the repeat mode never comes into it.
+TEST_CASE("test sources loop whatever the repeat mode", "[playback][repeat]") {
+    Fixture f(
+        PlaybackSetup{.first = TrackSource::ClearFilm, .tone_length = 0s, .has_output = false});
+    for (const RepeatMode mode : {RepeatMode::All, RepeatMode::One}) {
+        (void)f.playback->set_repeat(mode);
+        CHECK(f.playback->judge(ended_of(1)) == PageVerdict::Ignore);
     }
 }
