@@ -220,6 +220,8 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::BeginChild("##playlist", {0.0f, upper_height}, ImGuiChildFlags_AlwaysUseWindowPadding);
     if (search_open_ && search_ != nullptr) {
         search_->draw(fonts, state, link);
+    } else if (queue_open_ && queue_ != nullptr) {
+        queue_->draw(fonts, state);
     } else {
         draw_playlist(fonts, state, lib, link);
     }
@@ -250,8 +252,18 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
         ImGui::PushID("search");
         if (side_bar_item("Search", search_open_) && !search_open_) {
             search_open_ = true;
+            queue_open_ = false;
             search_->focus_box();
             scroll_to_top_ = true;
+        }
+        ImGui::PopID();
+    }
+    if (queue_ != nullptr) {
+        ImGui::PushID("queue");
+        if (side_bar_item("Queue", queue_open_) && !queue_open_) {
+            queue_open_ = true;
+            search_open_ = false;
+            queue_->scroll_to_current();
         }
         ImGui::PopID();
     }
@@ -263,15 +275,15 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
 
     // When no playlists are listed (signed out, loading, failed, or empty),
     // still offer a clickable item so the user can always return from Search
-    // to the library pane.
+    // or the queue to the library pane.
+    const bool pane_open = search_open_ || queue_open_;
     if (!state.has_auth || state.auth != AuthState::SignedIn) {
         ImGui::PushID("library_signed_out");
         const std::string_view label = state.has_auth && state.auth == AuthState::SignedOut
                                            ? std::string_view{"Sign in to view"}
                                            : std::string_view{"Your Library"};
-        if (side_bar_item(label, !search_open_) && search_open_) {
-            search_open_ = false;
-            scroll_to_top_ = true;
+        if (side_bar_item(label, !pane_open) && pane_open) {
+            close_panes();
         }
         ImGui::PopID();
         return;
@@ -279,9 +291,8 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
 
     if (lib.status == LibraryStatus::Loading) {
         ImGui::PushID("library_loading");
-        if (side_bar_item("Loading\xE2\x80\xA6", !search_open_) && search_open_) {
-            search_open_ = false;
-            scroll_to_top_ = true;
+        if (side_bar_item("Loading\xE2\x80\xA6", !pane_open) && pane_open) {
+            close_panes();
         }
         ImGui::PopID();
         return;
@@ -289,9 +300,8 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
 
     if (!lib.playlists || lib.playlists->playlists.empty()) {
         ImGui::PushID("library_empty");
-        if (side_bar_item("Your Library", !search_open_) && search_open_) {
-            search_open_ = false;
-            scroll_to_top_ = true;
+        if (side_bar_item("Your Library", !pane_open) && pane_open) {
+            close_panes();
         }
         ImGui::PopID();
         return;
@@ -305,7 +315,7 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
         for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
             const auto i = static_cast<std::size_t>(row);
             ImGui::PushID(row);
-            const bool open = !search_open_ && i == open_;
+            const bool open = !search_open_ && !queue_open_ && i == open_;
             const std::string_view label = playlists[i].name.empty()
                                                ? std::string_view{"Untitled playlist"}
                                                : playlists[i].name;
@@ -315,8 +325,7 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
                 }
                 open_ = i;
                 open_id_ = std::string{playlists[i].id};
-                search_open_ = false;
-                scroll_to_top_ = true;
+                close_panes();
                 library_.open_playlist(open_id_);
                 // Refresh this frame's snapshot so draw_playlist() doesn't
                 // flash the previous playlist's track state for a frame.
@@ -371,6 +380,12 @@ void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
             link.check_sign_in();
         }
     }
+}
+
+void LibraryView::close_panes() {
+    search_open_ = false;
+    queue_open_ = false;
+    scroll_to_top_ = true;
 }
 
 void LibraryView::clear_asked_queue() {

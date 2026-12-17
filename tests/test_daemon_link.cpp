@@ -331,6 +331,54 @@ TEST_CASE("the window's link skips through the play queue", "[daemon_link][queue
     CHECK(window.wait_for(l, is(PlaybackState::Stopped)));
 }
 
+TEST_CASE("the window's link fetches the play queue when it changes, and follows its index",
+          "[daemon_link][queue]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-queue";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(window.wait_for(l, connected, 10s));
+    // The list the daemon has at the hello, fetched without anyone asking (#359).
+    auto list_is_newest = [](const DaemonState& s) {
+        return s.has_queue && s.queue_list && s.queue_list->revision == s.queue_revision;
+    };
+    REQUIRE(window.wait_for(l, list_is_newest));
+
+    const am::common::QueueItem tone{
+        .catalog_id = 0, .source = am::common::TrackSource::Tone, .reserved = {}};
+    REQUIRE(outcome_of(window, l, l.replace_queue({tone, tone, tone}, 1)) == CommandOutcome::Ok);
+    REQUIRE(window.wait_for(l, [&](const DaemonState& s) {
+        return list_is_newest(s) && s.queue_list->items.size() == 3;
+    }));
+    CHECK(l.state().queue_list->current_index == 1);
+    CHECK(window.wait_for(l, [](const DaemonState& s) { return s.track_queue_index == 1; }));
+
+    // Next moves the track's index; the queue itself is the same.
+    const std::uint32_t revision = l.state().queue_revision;
+    CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Ok);
+    CHECK(window.wait_for(l, [](const DaemonState& s) { return s.track_queue_index == 2; }));
+    CHECK(l.state().queue_revision == revision);
+    CHECK(list_is_newest(l.state()));
+
+    // Changes faster than the lists come: the link ends up with the newest.
+    RequestId last = 0;
+    for (std::size_t length = 1; length <= 5; ++length) {
+        last = l.replace_queue(std::vector<am::common::QueueItem>(length, tone), 0);
+    }
+    CHECK(outcome_of(window, l, last) == CommandOutcome::Ok);
+    CHECK(window.wait_for(l, [&](const DaemonState& s) {
+        return list_is_newest(s) && s.queue_list->items.size() == 5;
+    }));
+    // The link's own requests never show as the window's answers.
+    REQUIRE(l.state().last_result.has_value());
+    CHECK(l.state().last_result->command != Command::GetQueue);
+    CHECK(l.state().status == LinkStatus::Connected);
+}
+
 TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]") {
     using am::common::AuthState;
     RuntimeDir dir;

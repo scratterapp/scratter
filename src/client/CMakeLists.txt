@@ -134,6 +134,7 @@ add_executable(am-ui
     views/drawing.cpp
     views/library_view.cpp
     views/now_playing.cpp
+    views/queue_view.cpp
     views/search_view.cpp
     views/spectrum.cpp
     views/waiting_view.cpp
