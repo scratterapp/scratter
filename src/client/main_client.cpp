@@ -1,8 +1,8 @@
 // am-ui: the app window. It connects to the daemon in the background
 // (daemon_link.hpp) and shows what's playing, with play/pause, stop and volume
-// (views/now_playing.cpp), the signed-in user's playlists (views/library_view.cpp)
-// and a search of the Apple Music catalog (views/search_view.cpp), or
-// a waiting screen while the daemon isn't there.
+// (views/now_playing.cpp), the signed-in user's playlists (views/library_view.cpp),
+// a search of the Apple Music catalog (views/search_view.cpp) and the play queue
+// (views/queue_view.cpp), or a waiting screen while the daemon isn't there.
 // Closing it only disconnects: the music keeps playing in the daemon. SDL3
 // makes the window and reads input, Dear ImGui decides what goes in it, and
 // SDL_Renderer draws it with whatever the machine has (OpenGL or Vulkan on
@@ -29,6 +29,7 @@
 #include "client/views/imgui_flags.hpp"
 #include "client/views/library_view.hpp"
 #include "client/views/now_playing.hpp"
+#include "client/views/queue_view.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/search_view.hpp"
 #include "client/views/spectrum.hpp"
@@ -376,6 +377,9 @@ int run_window(int argc, char** argv) {
     am::client::NowPlayingView now_playing{renderer_name, &covers};
     am::client::SearchView search_view{catalog_search, &covers};
     am::client::LibraryView library{user_library, &search_view, &covers};
+    // The queue names its songs from what the library and the search loaded.
+    am::client::QueueView queue_view{&user_library, &catalog_search};
+    library.set_queue(&queue_view);
     am::client::Screen screen = am::client::Screen::NowPlaying;
 
     // The daemon's raise_count when the window last came to the front, and
@@ -425,6 +429,9 @@ int run_window(int argc, char** argv) {
             user_library.clear();
         }
         telemetry.update(state);
+        // Every frame, whichever view is shown: a playlist opened and left
+        // before the queue is looked at still names the queue's songs.
+        queue_view.follow(state);
         if (connected) {
             startup.connected(link_started, state, telemetry);
         }
