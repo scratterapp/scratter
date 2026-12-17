@@ -1,6 +1,7 @@
 #include "client/views/library_view.hpp"
 
 #include "client/now_playing_text.hpp"
+#include "client/views/cover_art.hpp"
 #include "client/views/drawing.hpp"
 #include "client/views/imgui_flags.hpp"
 
@@ -474,7 +475,8 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     // The header: cover, name, who made it and how long it is, Play, Shuffle and Refresh.
     const float cover = std::clamp((right - left) * 0.22f, em * 5.0f, em * 9.0f);
     const ImVec2 cover_at = ImGui::GetCursorScreenPos();
-    draw_cover(draw, cover_at, cover, open_);
+    draw_cover(draw, cover_at, cover, open_, covers_, playlist.artwork.url_template,
+               playlist.artwork.width);
     ImGui::Dummy({cover, cover});
     ImGui::SameLine(0.0f, em * 1.6f);
     ImGui::SetCursorScreenPos({ImGui::GetCursorScreenPos().x, cover_at.y + em * 0.4f});
@@ -743,7 +745,10 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         screen = Screen::NowPlaying;
     }
     ImGui::SetItemTooltip("Open the player");
-    draw_cover(draw, mini_at, mini, 0);
+    // The daemon sends the playing track's cover with its size filled in.
+    draw_cover(draw, mini_at, mini, 0, covers_,
+               has_loaded_track(state) ? std::string_view{state.track_artwork_url}
+                                       : std::string_view{});
     const float text_x = mini_at.x + mini + em * 0.9f;
     const float text_width = mini_at.x + info_width - text_x;
     const bool loaded = has_loaded_track(state);
