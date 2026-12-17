@@ -1883,7 +1883,7 @@ TEST_CASE("repeat One: only a song that ends by itself plays again", "[playback]
         CHECK(f.playback->song_id() == 7);
         CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, false}});
     }
-    SECTION("Next moves on, and on the last item stops") {
+    SECTION("Next moves on, and on the last item goes to the first, as All does") {
         SongFixture f({song(1), song(2)});
         REQUIRE(f.playback->set_repeat(RepeatMode::One));
         Playback::NextPress pressed = f.playback->press_next();
@@ -1891,9 +1891,25 @@ TEST_CASE("repeat One: only a song that ends by itself plays again", "[playback]
         f.playback->tick();
         CHECK(f.playback->song_id() == 2);
         pressed = f.playback->press_next();
-        CHECK(pressed.at_end);
-        CHECK(pressed.stopped);
-        CHECK(f.audio->state() == PlaybackState::Stopped);
+        CHECK(pressed.status == CommandStatus::Ok);
+        CHECK_FALSE(pressed.at_end);
+        CHECK_FALSE(pressed.stopped);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+        CHECK(f.playback->current_track().queue_index == 0);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("Next on a queue of one starts it again") {
+        SongFixture f({song(7)});
+        REQUIRE(f.playback->set_repeat(RepeatMode::One));
+        const std::uint64_t before = f.playback->song_load();
+        const Playback::NextPress pressed = f.playback->press_next();
+        CHECK(pressed.status == CommandStatus::Ok);
+        CHECK_FALSE(pressed.stopped);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 7);
+        CHECK(f.playback->song_load() == before + 1);
+        CHECK(f.audio->state() == PlaybackState::Playing);
     }
     SECTION("Previous goes back one, and on the first item doesn't wrap") {
         SongFixture f({song(1), song(2)}, 1);

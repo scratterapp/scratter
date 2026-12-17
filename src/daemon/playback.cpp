@@ -193,7 +193,7 @@ CommandStatus Playback::next() {
 
 Playback::NextPress Playback::press_next() {
     if (!queue_.empty() && !queue_.has_next()) {
-        if (repeat_ == common::RepeatMode::All) {
+        if (repeat_ != common::RepeatMode::Off) { // All, and One: Next means the next song
             return {.status = play_item(0), .at_end = false, .stopped = false};
         }
         return {.status = CommandStatus::Ok,
