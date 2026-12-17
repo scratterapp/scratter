@@ -126,6 +126,17 @@ float sine_at(double hz, double pos) {
     return static_cast<float>(std::sin(2.0 * std::numbers::pi * hz * pos / kSampleRate));
 }
 
+// Known limit, issue #341. With 480-frame callbacks the same size as the 480-frame
+// packets, the once-per-callback fill read aliases with the packets: the reading
+// walks through the packet sawtooth and jumps a whole packet every beat (about
+// 27 s at 375 ppm). The 3% fill gate and the ppm check in check_drift() are known
+// to fail here, so these cases only pin that nothing underruns or overruns. #341
+// has the planned fix; when it lands, switch these to check_drift().
+void check_no_loss(const DriftResult& r) {
+    CHECK(r.underruns == 0);
+    CHECK(r.overruns == 0);
+}
+
 } // namespace
 
 TEST_CASE("controller sits at 1.0 when the fill is on target", "[drift]") {
@@ -178,6 +189,21 @@ TEST_CASE("a producer 150 ppm fast stays within 3% for 60 minutes (1024-frame ca
 
 TEST_CASE("a producer 150 ppm slow stays within 3% for 60 minutes", "[drift]") {
     check_drift(simulate(-150.0, 256, 60.0), -150.0);
+}
+
+TEST_CASE("a producer 375 ppm fast loses no audio with 480-frame callbacks (known limit, #341)",
+          "[drift]") {
+    check_no_loss(simulate(375.0, 480, 60.0));
+}
+
+TEST_CASE("a producer 375 ppm slow loses no audio with 480-frame callbacks (known limit, #341)",
+          "[drift]") {
+    check_no_loss(simulate(-375.0, 480, 60.0));
+}
+
+TEST_CASE("a producer 150 ppm fast loses no audio with 480-frame callbacks (known limit, #341)",
+          "[drift]") {
+    check_no_loss(simulate(150.0, 480, 60.0));
 }
 
 TEST_CASE("resampler passes a constant through unchanged", "[resampler]") {
