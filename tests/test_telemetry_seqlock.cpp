@@ -22,6 +22,7 @@
 namespace {
 
 using am::common::PlaybackState;
+using am::common::RepeatMode;
 using am::common::TelemetryPage;
 using am::common::TelemetrySnapshot;
 
@@ -53,6 +54,7 @@ TEST_CASE("a written snapshot reads back unchanged", "[seqlock]") {
     in.playback_state = PlaybackState::Playing;
     in.exclusive_mode_active = 1;
     in.volume_percent = 65;
+    in.repeat_mode = RepeatMode::One;
     for (std::size_t i = 0; i < in.fft_magnitude_db.size(); ++i) {
         in.fft_magnitude_db[i] = -static_cast<float>(i);
     }
@@ -68,6 +70,8 @@ TEST_CASE("a written snapshot reads back unchanged", "[seqlock]") {
     CHECK(out.playback_state == in.playback_state);
     CHECK(out.exclusive_mode_active == in.exclusive_mode_active);
     CHECK(out.volume_percent == in.volume_percent);
+    CHECK(out.repeat_mode == RepeatMode::One);
+    CHECK(TelemetrySnapshot{}.repeat_mode == RepeatMode::Off);
     CHECK(out.fft_magnitude_db == in.fft_magnitude_db);
 }
 

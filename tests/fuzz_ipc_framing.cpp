@@ -103,6 +103,9 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
     case Opcode::SetVolumeReq:
         check_body<SetVolumeBody>(payload);
         break;
+    case Opcode::SetRepeatModeReq:
+        check_body<SetRepeatModeBody>(payload);
+        break;
     case Opcode::SeekReq:
         check_body<SeekBody>(payload);
         break;
