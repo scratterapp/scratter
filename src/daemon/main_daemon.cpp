@@ -230,9 +230,11 @@ const char* title_of(TrackSource source) {
     return "";
 }
 
+// `state` is what clients are shown (Playback::state()), not the audio path's,
+// which a switch or a seek holds at Stopped or Paused.
 TelemetrySnapshot make_snapshot(const AudioPath& audio, const SpectrumAnalyzer& spectrum,
-                                const std::optional<am::pal::AudioSink>& sink,
-                                microseconds length) {
+                                const std::optional<am::pal::AudioSink>& sink, microseconds length,
+                                PlaybackState state) {
     TelemetrySnapshot s{};
     s.fft_magnitude_db = spectrum.bands();
     s.pts_micros = audio.position_micros();
@@ -241,7 +243,7 @@ TelemetrySnapshot make_snapshot(const AudioPath& audio, const SpectrumAnalyzer& 
     s.clock_drift_ppm = audio.drift_ppm();
     s.sample_rate_hz = sink ? audio.sample_rate_hz() : 0;
     s.exclusive_mode_active = sink && sink->mode() == am::pal::OutputMode::Exclusive ? 1 : 0;
-    s.playback_state = audio.state();
+    s.playback_state = state;
     s.volume_percent = audio.volume();
     return s;
 }
@@ -534,15 +536,16 @@ int run_daemon(int argc, char** argv) {
     // What plays, and a switch or a seek on its way (playback.hpp, #143).
     std::optional<am::daemon::Playback> playback;
 
-    // The page and the media widget follow the audio path's state. The page
-    // only plays while a film or a song is the source; with the tone it stays
-    // stopped.
+    // The page follows the audio path's state, which a switch or a seek holds
+    // at Stopped or Paused. It only plays while a film or a song is the
+    // source; with the tone it stays stopped. The media widget shows what
+    // clients are shown, the state a switch or a seek ends in (#190).
     auto sync_outputs = [&] {
         if (cef) {
             cef->set_state(uses_page(playback->source()) ? audio->state() : PlaybackState::Stopped);
         }
         if (media) {
-            media->set_playback_state(audio->state());
+            media->set_playback_state(playback->state());
             media->set_volume(audio->volume());
         }
     };
@@ -560,7 +563,8 @@ int run_daemon(int argc, char** argv) {
     // the telemetry page first, so a client that reads it as soon as the
     // event arrives (`amctl seek` then `amctl status`) sees what changed.
     auto announce_state = [&] {
-        telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length()));
+        telemetry->write(
+            make_snapshot(*audio, *spectrum, sink, playback->length(), playback->state()));
         server->broadcast_state();
     };
     // Republish telemetry as soon as a command changes something, not just on
@@ -710,12 +714,13 @@ int run_daemon(int argc, char** argv) {
         return kExitSetupFailed;
     }
     telemetry = std::construct_at(reinterpret_cast<TelemetryPage*>(shm->writable_bytes().data()));
-    telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length()));
+    telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(), playback->state()));
 
     server.emplace(
         std::move(*listener), *audio, publish,
         am::daemon::TrackHooks{
             .set_state = [&](PlaybackState wanted) { return playback->set_state(wanted); },
+            .state = [&] { return playback->state(); },
             .load = [&](const am::common::LoadTrackBody& item) { return playback->load(item); },
             .current = [&] { return playback->current_track(); },
             .seek = [&](microseconds to) { return playback->seek(to); },
@@ -911,7 +916,7 @@ int run_daemon(int argc, char** argv) {
         media.emplace(std::move(*opened));
         media->set_volume(audio->volume());
         show_track();
-        media->set_playback_state(audio->state());
+        media->set_playback_state(playback->state());
     } else {
         std::fprintf(stderr, "no media keys: %s\n", opened.error().message().c_str());
     }
@@ -996,7 +1001,8 @@ int run_daemon(int argc, char** argv) {
         } else if (!spectrum->at_floor()) {
             spectrum->reset();
         }
-        telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length()));
+        telemetry->write(
+            make_snapshot(*audio, *spectrum, sink, playback->length(), playback->state()));
         const std::uint64_t late = audio->late_buffers();
         const std::uint64_t dropped = audio->dropped_frames();
         if ((late != late_reported || dropped != dropped_reported) &&

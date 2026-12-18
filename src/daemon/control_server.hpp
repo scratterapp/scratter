@@ -96,6 +96,10 @@ struct TrackHooks {
     // or a switch or a seek under way should end in (Playback::set_state()).
     // True if that's a change, which the server then publishes.
     std::function<bool(common::PlaybackState)> set_state;
+    // The play state every PlaybackStateEvent shows: the one set_state()
+    // changes, not the audio path's, which a switch or a seek holds at
+    // Stopped or Paused until it's done (Playback::state()).
+    std::function<common::PlaybackState()> state;
     // LoadTrackReq: the source, and for a song its catalog id. Ok means the
     // switch has started; NotSupported or Failed means nothing changed.
     std::function<common::CommandStatus(const common::LoadTrackBody&)> load;

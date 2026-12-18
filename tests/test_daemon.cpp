@@ -1302,6 +1302,73 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
+// #190: the audio path's own state is held at Stopped for a switch and at
+// Paused for a seek, but clients and the telemetry page show the state it
+// ends in, so a seek of a playing song never shows Paused, and a Play during
+// a switch is seen at once.
+TEST_CASE("clients and telemetry show the state a switch or a seek ends in (#190)",
+          "[daemon][queue][seek]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-shown-state";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    REQUIRE(client.wait_for(Opcode::QueueChangedEvent).has_value());
+
+    auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing));
+
+    SECTION("a seek of a playing song shows Playing throughout") {
+        constexpr std::uint64_t kTo = 30'000'000;
+        const auto seek = client.send(Opcode::SeekReq, SeekBody{.position_micros = kTo});
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, seek).has_value());
+        // Until the seek is done (a state at its position), every state
+        // event and every look at the page says Playing.
+        bool arrived = false;
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (!arrived) {
+            const auto message = client.next_message(deadline);
+            REQUIRE(message.has_value());
+            CHECK(page.read().playback_state == PlaybackState::Playing);
+            if (message->opcode == Opcode::PlaybackStateEvent) {
+                const auto state = decode_body<PlaybackStateBody>(message->payload);
+                REQUIRE(state.has_value());
+                CHECK(state->state == PlaybackState::Playing);
+                arrived = state->position_micros >= kTo;
+            }
+        }
+    }
+    SECTION("a play during a switch is acked and seen at once") {
+        const auto stop = client.send(Opcode::StopReq);
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, stop).has_value());
+        REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value());
+        REQUIRE(telemetry_shows(page, PlaybackState::Stopped));
+
+        const QueueItem tone{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}};
+        const auto load = client.send(Opcode::LoadTrackReq, tone);
+        const auto play = client.send(Opcode::PlayReq);
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, load).has_value());
+        REQUIRE(client.wait_for_result(Opcode::CommandAck, play).has_value());
+        // The event the Play caused: Playing, whether the switch is done or
+        // not, and the page agrees by then.
+        const auto event = client.wait_for(Opcode::PlaybackStateEvent);
+        REQUIRE(event.has_value());
+        const auto state = decode_body<PlaybackStateBody>(*event);
+        REQUIRE(state.has_value());
+        CHECK(state->state == PlaybackState::Playing);
+        CHECK(page.read().playback_state == PlaybackState::Playing);
+    }
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 // With no options the daemon starts quiet with nothing loaded (#166, #181).
 // --tone (which the other tests pass) plays the tone from the start.
 TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", "[daemon]") {
