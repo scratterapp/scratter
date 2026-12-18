@@ -446,6 +446,51 @@ TEST_CASE("Search in the side bar opens the search pane, and a playlist closes i
     CHECK_FALSE(s.scene.view.search_open());
 }
 
+// Enter searches and the box stays the one typing (#364): more words go on the
+// end, Ctrl+A then Backspace clears it, and Escape leaves it, which gives the
+// player its keys back (player_takes_keys() is false while WantTextInput is).
+TEST_CASE("the search box keeps the keyboard after Enter", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    s.open_search();
+    s.type_and_enter("hall");
+    ImGuiIO& io = ImGui::GetIO();
+    auto frames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            s.scene.frame();
+        }
+    };
+    auto press = [&](ImGuiKey key) {
+        io.AddKeyEvent(key, true);
+        frames(2);
+        io.AddKeyEvent(key, false);
+        frames(2);
+    };
+    frames(2);
+    CHECK(io.WantTextInput);
+
+    io.AddInputCharactersUTF8("way");
+    frames(2);
+    press(ImGuiKey_Enter);
+    CHECK(s.search.state().term == "hallway");
+
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    frames(2);
+    press(ImGuiKey_A);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    frames(2);
+    press(ImGuiKey_Backspace);
+    io.AddInputCharactersUTF8("x");
+    frames(2);
+    press(ImGuiKey_Enter);
+    CHECK(s.search.state().term == "x");
+
+    frames(2);
+    CHECK(io.WantTextInput);
+    press(ImGuiKey_Escape);
+    CHECK_FALSE(io.WantTextInput);
+}
+
 TEST_CASE("a search typed in the box shows its songs, and a click asks the daemon for one") {
     for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{640.0f, 400.0f}}) {
         const Headless imgui{size};
