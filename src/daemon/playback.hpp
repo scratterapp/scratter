@@ -89,7 +89,8 @@ struct PlaybackHooks {
     std::function<void(std::uint64_t catalog_id, std::uint64_t load, bool again)> request_song;
     // A seek in a film or a song: the page jumps there.
     std::function<void(std::chrono::microseconds to)> seek_page;
-    // The page and the media widget follow the audio path's state.
+    // The page follows the audio path's state, the media widget and the
+    // clients Playback::state().
     std::function<void()> sync_outputs;
     // Runs the daemon's tick as soon as the request being answered is done,
     // so its ack goes out before what the switch or seek announces.

@@ -269,10 +269,12 @@ void ControlServer::reply(Client& client, const FrameHeader& request, CommandSta
 }
 
 void ControlServer::send_state(Client& client) {
+    // The state a switch or a seek under way ends in, not the audio path's,
+    // which it holds at Stopped or Paused until it's done.
     const auto frame = common::encode_message(next_header(Opcode::PlaybackStateEvent),
                                               common::PlaybackStateBody{
                                                   .position_micros = audio_.position_micros(),
-                                                  .state = audio_.state(),
+                                                  .state = tracks_.state(),
                                                   .volume_percent = audio_.volume(),
                                                   .reserved = {},
                                               });
