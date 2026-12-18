@@ -36,6 +36,7 @@ using am::common::QueueList;
 using am::common::TrackSource;
 using am::daemon::frames_in;
 using am::daemon::is_film;
+using am::daemon::kEndOfSongGrace;
 using am::daemon::PageError;
 using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
@@ -122,6 +123,8 @@ struct Fixture {
     // ran: what the daemon tells everyone.
     PlaybackState state_when_done = PlaybackState::Stopped;
     std::optional<Playback> playback;
+    // What the end-of-song deadline sees as the time; advance() moves it.
+    std::chrono::steady_clock::time_point clock{};
 
     explicit Fixture(PlaybackSetup setup = {}) { playback.emplace(*audio, sine, setup, hooks()); }
 
@@ -162,8 +165,11 @@ struct Fixture {
                     calls.emplace_back("stopped_itself");
                     state_when_done = audio->state();
                 },
+            .now = [this] { return clock; },
         };
     }
+
+    void advance(std::chrono::milliseconds by) { clock += by; }
 
     // render() long enough for any fade to be over, as the sound card would.
     void fade_out() {
@@ -1082,6 +1088,146 @@ TEST_CASE("a song that ends plays the next one, and the last one stops", "[playb
     f.calls.clear();
     f.playback->stop_song();
     CHECK(f.calls.empty());
+}
+
+// #179: the song is at its end, Playing, and the page's am:ended hasn't come.
+TEST_CASE("a song held at its end moves on after the grace without am:ended (#179)",
+          "[playback][song][ended]") {
+    SongFixture f({song(1), song(2)});
+    const std::uint64_t first = f.playback->song_load();
+    f.playback->take_song(track_of(1, first).track); // 200 s
+    f.move_to(200s);
+    REQUIRE(f.audio->state() == PlaybackState::Playing);
+
+    // The first tick at the end only starts the wait.
+    f.playback->tick();
+    f.advance(kEndOfSongGrace - 1ms);
+    f.playback->tick();
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.playback->song_id() == 1);
+
+    f.advance(1ms);
+    f.playback->tick();
+    CHECK(f.playback->switching()); // the next song, as am:ended would
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 2);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+    CHECK(f.playback->queue().index() == 1);
+
+    SECTION("a late am:ended for the song it left is ignored") {
+        CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
+    }
+    SECTION("the new song doesn't count the old one's wait") {
+        f.advance(10s);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.playback->queue().index() == 1);
+    }
+}
+
+TEST_CASE("a song held at its end on the last item stops after the grace (#179)",
+          "[playback][song][ended]") {
+    SongFixture f({song(1)});
+    f.playback->take_song(track_of(1, f.playback->song_load()).track);
+    f.move_to(200s);
+    f.playback->tick();
+    f.advance(kEndOfSongGrace);
+    f.playback->tick();
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    CHECK(f.called("stopped_itself"));
+    CHECK(f.playback->queue().index() == 0); // the queue stays
+
+    // A late am:ended from that load changes nothing more.
+    CHECK(f.playback->judge(ended_of(f.playback->song_load())) == PageVerdict::Ignore);
+    f.calls.clear();
+    f.advance(10s);
+    f.playback->tick();
+    CHECK(f.calls.empty());
+}
+
+TEST_CASE("an am:ended inside the grace is the only advance (#179)", "[playback][song][ended]") {
+    SongFixture f({song(1), song(2), song(3)});
+    const std::uint64_t first = f.playback->song_load();
+    f.playback->take_song(track_of(1, first).track);
+    f.move_to(200s);
+    f.playback->tick();
+    f.advance(kEndOfSongGrace - 1ms);
+    f.playback->tick();
+
+    REQUIRE(f.playback->judge(ended_of(first)) == PageVerdict::PlayNext);
+    f.playback->next_or_stop();
+    f.playback->tick();
+    REQUIRE(f.playback->song_id() == 2);
+
+    f.advance(10s);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 2);
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.playback->queue().index() == 1);
+}
+
+TEST_CASE("a pause or a seek during the grace starts it over (#179)", "[playback][song][ended]") {
+    SongFixture f({song(1), song(2)});
+    f.playback->take_song(track_of(1, f.playback->song_load()).track);
+    f.move_to(200s);
+    f.playback->tick();
+    f.advance(kEndOfSongGrace - 1ms);
+
+    SECTION("a pause") {
+        f.command(PlaybackState::Paused);
+        f.advance(10s);
+        f.playback->tick();
+        CHECK(f.audio->state() == PlaybackState::Paused);
+        CHECK(f.playback->song_id() == 1);
+        CHECK_FALSE(f.playback->switching());
+
+        // Playing again at the end waits the whole grace once more.
+        f.command(PlaybackState::Playing);
+        f.playback->tick();
+        f.advance(kEndOfSongGrace - 1ms);
+        f.playback->tick();
+        CHECK_FALSE(f.playback->switching());
+        f.advance(1ms);
+        f.playback->tick();
+        CHECK(f.playback->switching());
+    }
+    SECTION("a seek") {
+        REQUIRE(f.playback->seek(100s) == CommandStatus::Ok);
+        f.playback->tick();
+        f.move_to(100s);
+        f.advance(10s);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+        CHECK_FALSE(f.playback->switching());
+    }
+    SECTION("a switch to another song") {
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.advance(10s);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.playback->queue().index() == 1);
+        CHECK_FALSE(f.playback->switching());
+    }
+}
+
+TEST_CASE("a song that isn't at its end, or isn't known yet, never times out (#179)",
+          "[playback][song][ended]") {
+    SongFixture f({song(1), song(2)});
+
+    // Before am:track the length is 0, so there's no end to be at.
+    f.advance(10s);
+    f.playback->tick();
+    f.advance(10s);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 1);
+
+    f.playback->take_song(track_of(1, f.playback->song_load()).track);
+    f.move_to(199s);
+    f.playback->tick();
+    f.advance(10s);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 1);
+    CHECK_FALSE(f.playback->switching());
 }
 
 TEST_CASE("a next song that can't start stops instead", "[playback][song]") {
