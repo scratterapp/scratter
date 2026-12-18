@@ -58,6 +58,7 @@ set(AM_TESTS
     test_page_events
     test_https_url
     test_page_policy
+    test_cover_cache
     test_page_scripts
     test_page_log
     test_sign_in_server
