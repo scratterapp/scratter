@@ -439,7 +439,12 @@ and a cut never splits a character.
     seeked yet. A preview's length is never more than 30 seconds, whatever
     `duration_ms` says, so a seek can't go past what the page can play
     (`song_length()` in `src/daemon/song_info.hpp`). A song doesn't loop the
-    way the films do: its position stays at the end until `am:ended`.
+    way the films do: its position stays at the end until `am:ended`. If that
+    never comes (MusicKit can swallow the end state, #179), a song that has
+    sat at its end, Playing, for `kEndOfSongGrace` (3 seconds) is treated as
+    ended: `Playback::tick()` does what `am:ended` does. A pause, seek or
+    switch starts the wait over, and a late `am:ended` for that load is
+    ignored.
   - `am:ended` moves the daemon's play queue on (#129, `play_queue.hpp`): the
     next item loads, in the play state the daemon had. So do `am:error
     not-found` and `am:error not-playable`, which skip the song, as Apple Music
