@@ -142,9 +142,12 @@ constexpr UINT_PTR kDrainTimer = 2;
 constexpr UINT kDrainEveryMs = web_audio::DrainSchedule::kEveryMs;
 constexpr UINT kBrowserExitWaitMs = 10000;
 
-// How long create() waits for the browser to start. The first start on a
-// machine, with a new profile, can take a few seconds.
-constexpr auto kStartTimeout = std::chrono::seconds(30);
+// How long create() waits for the browser to start. It is a limit for a
+// browser that never answers, not an expected wait: a start takes about half
+// a second here, and under ten times more load than cores still under ten
+// seconds. The first start on a fresh CI runner has taken over 30 s (#365),
+// and a caller that gives up early fails for nothing.
+constexpr auto kStartTimeout = std::chrono::seconds(120);
 
 // The page's window is never shown, but the page lays itself out to it.
 constexpr int kPageWidth = 1280;
