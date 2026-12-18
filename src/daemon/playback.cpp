@@ -331,6 +331,32 @@ void Playback::tick() {
     } else if (seeking_ && faded) {
         finish_seek();
     }
+    end_song_if_stuck();
+}
+
+// A song's position holds at its end until the page says am:ended. If that
+// never comes, the song sits there Playing for good (#179), so after a grace
+// the daemon takes it as ended. Anything that moves it off the end, or off
+// Playing, starts the wait over.
+void Playback::end_song_if_stuck() {
+    const std::uint64_t length = audio_.length_frames();
+    const bool at_end = source_ == TrackSource::Catalog && !switching_ && !seeking_ &&
+                        !song_needs_reload_ && song_known() && length != 0 &&
+                        audio_.state() == PlaybackState::Playing &&
+                        audio_.position_frames() >= length;
+    if (!at_end) {
+        at_end_since_.reset();
+        return;
+    }
+    const auto now = hooks_.now ? hooks_.now() : std::chrono::steady_clock::now();
+    if (!at_end_since_) {
+        at_end_since_ = now;
+        return;
+    }
+    if (now - *at_end_since_ >= kEndOfSongGrace) {
+        at_end_since_.reset();
+        next_or_stop(); // a late am:ended is for an old load, which judge() ignores
+    }
 }
 
 // Once the old source has faded out and render() has emptied the ring.

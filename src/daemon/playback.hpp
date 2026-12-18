@@ -100,7 +100,15 @@ struct PlaybackHooks {
     std::function<void()> seeked;
     // The song stopped by itself (stop_song()): tell everyone.
     std::function<void()> stopped_itself;
+    // The time for the end-of-song deadline (tick()); left empty, it's
+    // steady_clock::now(). A test sets it to move time by hand.
+    std::function<std::chrono::steady_clock::time_point()> now;
 };
+
+// How long a song may sit at its end, playing, before the daemon moves on
+// without the page's am:ended (#179). am:ended lands within a few ticks of
+// the position reaching the end; this is far past that.
+inline constexpr std::chrono::seconds kEndOfSongGrace{3};
 
 struct PlaybackSetup {
     TrackSource first = TrackSource::Tone;    // what's loaded when the daemon starts
@@ -183,6 +191,10 @@ class Playback {
     // daemon's timer does, after the request's ack (#191, #207).
     void after_state_change();
     // From every tick: finishes a switch or a seek once the audio is quiet.
+    // Also the safety net for a song whose am:ended never comes (#179): one
+    // that has sat at its end, playing, for kEndOfSongGrace moves on as
+    // next_or_stop() does. A pause, seek, switch or stop in between starts the
+    // wait over, and an am:ended inside it does the job first.
     void tick();
 
     // The song can't play on (the token is missing or refused, or the page
@@ -243,6 +255,7 @@ class Playback {
     [[nodiscard]] CommandStatus play_item(std::size_t index);
     void finish_switch();
     void finish_seek();
+    void end_song_if_stuck();
     void request_song(bool again);
 
     audio::AudioPath& audio_;
@@ -279,6 +292,8 @@ class Playback {
     // Set when the daemon started stopped (#166) and nothing has played
     // since: nobody asked for that Stop either, so the first load plays.
     bool started_quiet_ = false;
+    // When the song was first seen at its end, playing (end_song_if_stuck()).
+    std::optional<std::chrono::steady_clock::time_point> at_end_since_;
     std::optional<Switch> switching_;
     std::optional<Seek> seeking_;
 };
