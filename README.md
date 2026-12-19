@@ -33,11 +33,12 @@ background process, so closing the window doesn't stop the music, and the window
 itself is plain C++ rather than a web page.
 
 > [!WARNING]
-> **Early development, for developers only.** On Linux, Scratter signs in with your
-> Apple ID and plays full songs from your library and from search. On Windows the
-> daemon plays through WebView2, but it can't sign in yet
-> ([#289](https://github.com/scratterapp/scratter/issues/289)): a sign-in saved earlier
-> still plays full songs, otherwise it plays 30-second previews. You need your own
+> **Early development, for developers only.** Signed in, Scratter plays full songs
+> from your library, your playlists and search, on Linux and on Windows (through
+> WebView2). Signing in on Windows isn't there yet: the WebView2 build can't run
+> the sign-in page
+> ([#289](https://github.com/scratterapp/scratter/issues/289)), so it uses a sign-in saved
+> earlier, and without one it plays 30-second previews. You need your own
 > build (on Linux, with our CEF build) and an Apple Music developer token. Nothing
 > is packaged or released. See [Where it stands](#where-it-stands).
 
@@ -258,8 +259,8 @@ hasn't been looked into yet.
 | Apple Music songs through MusicKit JS, a play queue | Yes | Yes (WebView2) |
 | Catalog search in the window | Yes | Yes |
 | Sign in with an Apple ID in your browser | Yes | Not yet ([#289](https://github.com/scratterapp/scratter/issues/289)) |
-| Full songs when signed in, not 30-second previews | Yes | With a sign-in saved earlier; signing in waits on [#289](https://github.com/scratterapp/scratter/issues/289). WebView2's audio already reaches our output ([#200](https://github.com/scratterapp/scratter/issues/200)) |
-| Your playlists in the window, played as a queue | Yes | Waits on sign-in |
+| Full songs when signed in, not 30-second previews | Yes | Yes, through WebView2, with a sign-in saved earlier; signing in on Windows waits on [#289](https://github.com/scratterapp/scratter/issues/289) |
+| Your playlists in the window, played as a queue | Yes | Yes, with a sign-in saved earlier |
 | Previous and next from the media keys and desktop widget | In review ([#309](https://github.com/scratterapp/scratter/issues/309)) | Yes (SMTC) |
 | Album artwork | In the desktop widget; the window shows a stand-in ([#320](https://github.com/scratterapp/scratter/issues/320)) | Same |
 | Gapless albums | Not started | Not started |
@@ -276,8 +277,9 @@ Each phase ends in a test gate:
 | 4 | Network and catalog engine, media controls | Done on both, with Apple Music track info in MPRIS and SMTC |
 | 5 | The detachable window | Window, library, search, spectrum and the 50-relaunch gate done |
 
-The biggest open item is full songs on Windows: WebView2 already plays and hands
-its audio to our output, and what's left is signing in without CEF
+The biggest open item on Windows is signing in without CEF: full songs from your
+library, playlists and search already play through WebView2 with a saved sign-in.
+What's left is the sign-in page
 ([#289](https://github.com/scratterapp/scratter/issues/289)) and then the gate in
 [#200](https://github.com/scratterapp/scratter/issues/200). After that comes
 re-running the 4-hour soak and the 50-relaunch gate with Apple Music instead of the
