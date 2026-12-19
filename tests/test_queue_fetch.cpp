@@ -91,6 +91,21 @@ TEST_CASE("a refused request leaves nothing in flight, and the next change asks 
     CHECK(fetch.changed(5));
 }
 
+TEST_CASE("after a refusal, retry asks again once, and not while one is in flight") {
+    QueueFetch fetch;
+    CHECK_FALSE(fetch.retry()); // nothing known yet
+    REQUIRE(fetch.changed(4));
+    CHECK_FALSE(fetch.retry()); // in flight
+    fetch.refused();
+    CHECK(fetch.retry());
+    CHECK(fetch.asking());
+    CHECK_FALSE(fetch.retry());
+    fetch.refused();
+    CHECK(fetch.retry()); // one request per event, however often refused
+    REQUIRE_FALSE(fetch.listed(4));
+    CHECK_FALSE(fetch.retry()); // caught up
+}
+
 TEST_CASE("a new connection starts again from its first QueueChangedEvent") {
     QueueFetch fetch;
     REQUIRE(fetch.changed(9));

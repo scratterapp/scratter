@@ -130,12 +130,14 @@ struct QueueRowText {
 
 // The row of `list` that plays now. The track's queue_index (TrackChangedEvent)
 // is the live one, moved by Next, Previous and songs ending, but it counts in
-// the queue at the newest revision: on a list that's still a revision behind,
-// or while a switch is under way (kNoQueueIndex), the list's own
-// current_index stands in. Nothing for an empty queue.
+// the queue at the revision it arrived with (track_queue_revision): on a list
+// of another revision (still behind, or just replaced and ahead of the new
+// TrackChangedEvent), or while a switch is under way (kNoQueueIndex), the
+// list's own current_index stands in. Nothing for an empty queue.
 [[nodiscard]] inline std::optional<std::size_t> current_queue_row(const common::QueueList& list,
                                                                   const DaemonState& state) {
-    const bool list_is_newest = state.has_queue && list.revision == state.queue_revision;
+    const bool list_is_newest = state.has_queue && list.revision == state.queue_revision &&
+                                list.revision == state.track_queue_revision;
     if (list_is_newest && state.has_track && state.track_queue_index != common::kNoQueueIndex &&
         state.track_queue_index < list.items.size()) {
         return state.track_queue_index;
