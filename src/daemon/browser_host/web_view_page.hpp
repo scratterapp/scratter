@@ -264,6 +264,7 @@ template <typename View> class WebViewPage {
     void forget_setup() { session_.forget_setup(); }
     void set_user_token(std::string script) { session_.set_user_token(std::move(script)); }
     void show_player() { session_.show_player(); }
+    void reload_now() { session_.reload_now(); }
     void load_song(std::string script) { session_.load_song(std::move(script)); }
     void seek(std::string script) { session_.seek(std::move(script)); }
 

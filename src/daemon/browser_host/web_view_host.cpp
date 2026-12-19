@@ -112,6 +112,8 @@ void BrowserHost::forget_developer_token() {
 
 void BrowserHost::show_player() { impl_->page.show_player(); }
 
+void BrowserHost::reload_page() { impl_->page.reload_now(); }
+
 bool BrowserHost::set_user_token(std::string&& token) {
     auto script = user_token_script(token);
     net::wipe_secret(token);

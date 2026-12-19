@@ -304,6 +304,16 @@ template <typename Browser> class PageSession {
         }
     }
 
+    // Loads the page again now, the way reload_due() does after its renderer
+    // went, without waiting: for a page that's up but wedged (#373). What
+    // runs on each load (the tokens, the song) runs again once it has.
+    void reload_now() {
+        if (!closing_ && !url_.empty()) {
+            loaded_ = false;
+            browser_.reload(url_);
+        }
+    }
+
   private:
     // Goes to another of the built-in pages.
     void go_to(std::string_view url) {

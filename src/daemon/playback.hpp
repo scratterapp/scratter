@@ -68,6 +68,9 @@ enum class PageVerdict : std::uint8_t {
     PlayNext,  // the song is over: next_or_stop()
     Skip,      // the song can't play here: next_or_stop(), as Apple Music does
     Stop,      // nothing after it could play either: stop_song()
+    // The page couldn't reach Apple for this load, and hasn't been reloaded for
+    // it yet: retry_song() reloads the page and asks for the song once more.
+    Retry,
 };
 
 // What Playback asks of the daemon. Each is called on the reactor thread,
@@ -99,6 +102,12 @@ struct PlaybackHooks {
     std::function<void()> seeked;
     // The song stopped by itself (stop_song()): tell everyone.
     std::function<void()> stopped_itself;
+    // Loads the player page again, as when its renderer went (#373): a page
+    // MusicKit has wedged. The song asked for next runs once it's loaded.
+    std::function<void()> reload_page;
+    // The time, for settling Next and Previous presses. Without it nothing
+    // settles: every switch loads its song at once.
+    std::function<std::chrono::steady_clock::time_point()> now;
 };
 
 struct PlaybackSetup {
@@ -111,6 +120,11 @@ struct PlaybackSetup {
     // to play something (--tone, --test-film, --clear-film; #166).
     PlaybackState state = PlaybackState::Playing;
 };
+
+// Next and Previous pressed again within this long of the last press only
+// move the queue; the song's load goes to the page once presses have settled
+// (#373). A burst of loads wedges MusicKit.
+inline constexpr std::chrono::milliseconds kSettleTime{300};
 
 class Playback {
   public:
@@ -137,6 +151,9 @@ class Playback {
     [[nodiscard]] std::chrono::microseconds length() const noexcept;
     [[nodiscard]] bool switching() const noexcept { return switching_.has_value(); }
     [[nodiscard]] bool seeking() const noexcept { return seeking_.has_value(); }
+    // A song's load is held back until Next and Previous presses settle
+    // (kSettleTime); tick() sends it.
+    [[nodiscard]] bool settling() const noexcept { return settling_; }
     // What a switch under way is going to, or else what plays.
     [[nodiscard]] TrackSource heading_to() const noexcept {
         return switching_ ? switching_->to : source_;
@@ -169,6 +186,9 @@ class Playback {
         bool stopped = false; // the Stop changed state(); the daemon publishes it
     };
     [[nodiscard]] NextPress press_next();
+    // Previous pressed, by a client or the media keys: previous(), settled
+    // like press_next().
+    [[nodiscard]] CommandStatus press_previous();
     [[nodiscard]] CommandStatus seek(std::chrono::microseconds to);
 
     // A play, pause or stop from a client or a media key: what plays is in
@@ -189,6 +209,10 @@ class Playback {
     // The song can't play on (the token is missing or refused, or the page
     // can't play it): stop, as if by itself. A seek under way is dropped.
     void stop_song();
+    // judge() said Retry: the page is loaded again and the song asked for
+    // once more, under a new load number. Once per song: a second network
+    // error for it stops, so a real outage can't loop.
+    void retry_song();
     // The song is over, or can't play: the next item plays in the same
     // state, or after the last one the daemon stops and keeps the queue.
     void next_or_stop();
@@ -227,6 +251,8 @@ class Playback {
         // The page was playing when the switch began, so Chromium still
         // sends the old source for a while (#329).
         bool page_was_sending = false;
+        // A press in a burst of them: the song's load waits for it to settle.
+        bool settle = false;
     };
     struct Seek {
         std::chrono::microseconds to;
@@ -245,6 +271,8 @@ class Playback {
     void finish_switch();
     void finish_seek();
     void request_song(bool again);
+    // A press's time; true if it came within kSettleTime of the one before.
+    [[nodiscard]] bool note_press();
 
     audio::AudioPath& audio_;
     audio::SineGenerator& sine_;
@@ -284,6 +312,14 @@ class Playback {
     // next tick() is the one inside the request, before its ack, and leaves
     // the switch or the seek for the tick after.
     bool answering_ = false;
+    // Set while a press's switch has finished but its song's load hasn't gone
+    // to the page: song_load_ is already the new number, so what the page
+    // says about the old song is ignored. last_press_ is when presses settle from.
+    bool settling_ = false;
+    bool settle_next_ = false; // the press being handled is one in a burst
+    std::optional<std::chrono::steady_clock::time_point> last_press_;
+    // The song's page was reloaded for its load already (retry_song()).
+    bool song_retried_ = false;
     std::optional<Switch> switching_;
     std::optional<Seek> seeking_;
 };

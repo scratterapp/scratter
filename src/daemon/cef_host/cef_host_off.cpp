@@ -31,6 +31,8 @@ void BrowserHost::forget_developer_token() {}
 
 void BrowserHost::show_player() {}
 
+void BrowserHost::reload_page() {}
+
 bool BrowserHost::set_user_token(std::string&&) { return false; }
 
 void BrowserHost::sign_in() {}
