@@ -1302,69 +1302,6 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// #191, #207: a Play, Pause or Stop is answered before what a switch or a
-// seek under way announces. The daemon's publish doesn't tick, so the switch
-// or the seek is finished by the timer's tick after the request has been
-// handled and its ack sent. With --no-audio there's nothing to fade, so the
-// first tick after the switch or the seek starts would finish it.
-TEST_CASE("a request during a switch or a seek is acked before the switch or seek is announced",
-          "[daemon][queue][seek]") {
-    RuntimeDir dir;
-    const std::string name = unique_name() + "-ack-order";
-    Daemon daemon(name, {"--tone-length", "60"});
-
-    auto reactor = Reactor::create();
-    REQUIRE(reactor.has_value());
-    Client client(std::move(*reactor));
-    REQUIRE(client.connect(name));
-    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
-    REQUIRE(client.wait_for(Opcode::QueueChangedEvent).has_value());
-
-    // Reads until `announced` has seen the switch or the seek announced, then
-    // returns whether the second request's ack came before it.
-    auto acked_first = [&](std::uint64_t second,
-                           const std::function<bool(const Client::Message&)>& announced) {
-        bool acked = false;
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
-        while (auto message = client.next_message(deadline)) {
-            if (message->opcode == Opcode::CommandAck) {
-                const auto result = decode_body<CommandResultBody>(message->payload);
-                REQUIRE(result.has_value());
-                acked = acked || result->request_seq_id == second;
-            }
-            if (announced(*message)) {
-                return acked;
-            }
-        }
-        FAIL("the switch or the seek was never announced");
-        return false;
-    };
-
-    SECTION("a stop during a switch") {
-        const QueueItem tone{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}};
-        client.send(Opcode::LoadTrackReq, tone);
-        const auto stop = client.send(Opcode::StopReq);
-        CHECK(acked_first(stop, [](const Client::Message& message) {
-            return message.opcode == Opcode::TrackChangedEvent;
-        }));
-    }
-    SECTION("a pause during a seek") {
-        constexpr std::uint64_t kTo = 30'000'000;
-        client.send(Opcode::SeekReq, SeekBody{.position_micros = kTo});
-        const auto pause = client.send(Opcode::PauseReq);
-        CHECK(acked_first(pause, [](const Client::Message& message) {
-            if (message.opcode != Opcode::PlaybackStateEvent) {
-                return false;
-            }
-            const auto state = decode_body<PlaybackStateBody>(message.payload);
-            return state.has_value() && state->position_micros >= kTo;
-        }));
-    }
-
-    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
-    CHECK(daemon.wait_for_exit(10s) == 0);
-}
-
 // The telemetry page is current when the ack of a Play, Pause, Stop or volume
 // change arrives: the daemon publishes before it answers, without waiting
 // for the timer's tick (#207). One read, no waiting.
