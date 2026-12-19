@@ -24,7 +24,7 @@ TEST_CASE("The first tick sets the timer", "[tick_deadline]") {
 }
 
 TEST_CASE("A later tick keeps an earlier one that hasn't run", "[tick_deadline]") {
-    // tick_soon, then the tick publish() runs before the ack, which wants the
+    // tick_soon, then the tick that runs after it, which wants the
     // next one in 10 ms (#208).
     TickDeadline deadline;
     REQUIRE(deadline.want(kStart, 0ms) == std::optional{0ms});
