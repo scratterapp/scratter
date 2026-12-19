@@ -2,7 +2,6 @@
 // docs/CEF.md lists them.
 
 #include "daemon/cef_host/page_events.hpp"
-#include "daemon/cef_host/page_scripts.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -297,52 +296,11 @@ TEST_CASE("am:track only keeps a cover art link to Apple's covers", "[page]") {
     }
 }
 
-static_assert(is_secret_page_event("am:sign-in ok abc"));
-static_assert(is_secret_page_event("am:sign-in"));
-static_assert(!is_secret_page_event("am:error token"));
-
-TEST_CASE("am:sign-in says how the sign-in ended, with the token when it worked", "[page]") {
-    const PageEvent ok = parsed("am:sign-in ok AkUhd+0/ab.c_d-e==");
-    CHECK(ok.kind == PageEventKind::SignIn);
-    CHECK(ok.sign_in == PageSignIn::SignedIn);
-    CHECK(ok.user_token == "AkUhd+0/ab.c_d-e==");
-
-    const PageEvent cancelled = parsed("am:sign-in cancelled");
-    CHECK(cancelled.sign_in == PageSignIn::Cancelled);
-    CHECK(cancelled.user_token.empty());
-
-    const PageEvent failed = parsed("am:sign-in failed Unauthorized \x1b[0m");
-    CHECK(failed.sign_in == PageSignIn::Failed);
-    CHECK(failed.text == "Unauthorized ?[0m");
-    CHECK(parsed("am:sign-in failed").text.empty());
-
-    // A line that isn't a sign-in's end is refused whole.
-    for (const char* bad :
-         {"am:sign-in cancelled now", "am:sign-in", "am:sign-in OK abc", "am:sign-in yes"}) {
-        INFO(bad);
-        CHECK_FALSE(parse_page_event(bad).has_value());
-    }
-    CHECK(parsed("am:sign-in ok " + std::string(kMaxUserTokenBytes, 'a')).user_token.size() ==
-          kMaxUserTokenBytes);
-}
-
-TEST_CASE("am:sign-in ok with something that isn't a token is a refused sign-in", "[page]") {
-    // The page doesn't check the token (#153): the daemon does, and a sign-in
-    // it refused still has to end, or it would wait in SigningIn for good.
-    // Refused, not Failed: MusicKit signed in with it, so the daemon has to
-    // sign the page out again (#195).
-    for (const std::string& bad :
-         {std::string{"am:sign-in ok"}, std::string{"am:sign-in ok "},
-          std::string{"am:sign-in ok a b"}, std::string{"am:sign-in ok a\"b"},
-          std::string{"am:sign-in ok a\nb"}, std::string{"am:sign-in ok undefined!"},
-          "am:sign-in ok " + std::string(kMaxUserTokenBytes + 1, 'a'),
-          "am:sign-in ok " + std::string(kMaxPageEventBytes, 'a')}) {
-        INFO(bad.size());
-        const PageEvent event = parsed(bad);
-        CHECK(event.kind == PageEventKind::SignIn);
-        CHECK(event.sign_in == PageSignIn::Refused);
-        CHECK(event.user_token.empty());
-        // The text is logged, so none of what the page sent is in it.
-        CHECK(event.text == "MusicKit gave something that isn't a Music-User-Token");
+TEST_CASE("am:sign-in is no longer a line the page sends", "[page]") {
+    // The player page's own sign-in is gone (#284): the sign-in is a page in
+    // the user's browser. A line like it is an unknown event.
+    for (const char* line : {"am:sign-in ok abc", "am:sign-in cancelled", "am:sign-in failed x"}) {
+        INFO(line);
+        CHECK_FALSE(parse_page_event(line).has_value());
     }
 }

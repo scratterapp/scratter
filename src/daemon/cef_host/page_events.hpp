@@ -10,7 +10,6 @@
 //   am:state playing            (or paused, stopped, buffering)
 //   am:ended 12                 (the number the daemon gave the amLoad)
 //   am:error 12 not-playable This song isn't available in your country.
-//   am:sign-in ok <Music-User-Token>   (or cancelled, or failed <text>)
 //
 // CEF hands the daemon each console line (PageClient::OnConsoleMessage); this
 // turns one into a PageEvent. No CEF types here, so the tests and fuzzer run
@@ -25,14 +24,11 @@
 //
 // The page's lines come from JavaScript that loads code from Apple, so they
 // are treated as untrusted input: every field is checked, and a line that
-// isn't exactly right is refused whole rather than half used. The one
-// exception: an am:sign-in ok whose token isn't one (is_user_token_text())
-// is a Refused sign-in, so the sign-in still ends.
+// isn't exactly right is refused whole rather than half used.
 //
-// am:sign-in ok is the one line that carries a secret: the Music-User-Token
-// MusicKit got from Apple's sign-in (#127). It's never logged
-// (is_secret_page_event()), and whoever takes the event wipes
-// PageEvent::user_token once it's handed on.
+// No page line carries a secret: the sign-in is a page in the user's browser
+// (sign_in_server.hpp), which makes its own PageEvent, with the
+// Music-User-Token in PageEvent::user_token for whoever takes it to wipe.
 
 #include "common/telemetry_shm.hpp"
 
@@ -58,12 +54,11 @@ enum class PageEventKind : std::uint8_t {
     SignInPage,
 };
 
-// How am:sign-in ended.
+// How the sign-in ended.
 enum class PageSignIn : std::uint8_t {
     SignedIn,  // PageEvent::user_token holds the token
     Cancelled, // the sign-in window was closed, or the user declined
     Failed,    // MusicKit couldn't sign in; PageEvent::text may say why
-    Refused,   // MusicKit signed in, but the daemon refused its token (#195)
 };
 
 // am:error's KIND word.
@@ -118,13 +113,6 @@ inline constexpr std::chrono::milliseconds kMaxSongDuration = std::chrono::hours
 // log line from the page.
 [[nodiscard]] constexpr bool is_page_event(std::string_view line) noexcept {
     return line.starts_with("am:");
-}
-
-// Whether `line` may carry a secret, so the host logs only that it came.
-// Any am:sign-in counts, whether or not it parses: a broken one may still
-// hold the token.
-[[nodiscard]] constexpr bool is_secret_page_event(std::string_view line) noexcept {
-    return line.starts_with("am:sign-in");
 }
 
 // Reads one "am:" line. On failure the string says what was wrong with it,

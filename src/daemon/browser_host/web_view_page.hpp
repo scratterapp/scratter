@@ -98,8 +98,8 @@ inline constexpr std::string_view kOfflineSwitch = "--proxy-server=http://127.0.
            is_allowed_url(request.url, PageSites::Player);
 }
 
-// What the web view said, on its thread, for the reactor. `text` can be an
-// am:sign-in line with a token in it, so it's wiped when the news goes.
+// What the web view said, on its thread, for the reactor. `text` can be a
+// line a page sent, so it's wiped when the news goes.
 struct WebViewNews {
     enum class Kind : std::uint8_t {
         Line,      // on_page_line: text is the line

@@ -257,17 +257,8 @@ template <typename Browser> class PageSession {
 
     // A line the page on show sent: an am: line is parsed and handed to the
     // daemon (page_events.hpp), anything else only logged. The page never
-    // prints the developer token (docs/CEF.md), so the am: lines are logged
-    // too, except am:sign-in, which can carry a Music-User-Token. The
-    // sign-in is a page in the user's own browser now (sign_in_server.hpp),
-    // so one from the player page is wiped and dropped unread: whatever it
-    // says, the daemon didn't ask for it.
+    // prints a token (docs/CEF.md), so the am: lines are logged too.
     void page_line(std::string& line) {
-        if (is_secret_page_event(line)) {
-            net::wipe_secret(line);
-            std::fprintf(stderr, "the page sent an am:sign-in line (not shown); dropped\n");
-            return;
-        }
         // Through loggable(): the page's code is Apple's, and a line could
         // hold terminal escapes.
         if (!is_page_event(line)) {

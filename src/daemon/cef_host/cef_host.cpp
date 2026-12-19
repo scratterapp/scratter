@@ -680,9 +680,8 @@ class PageClient final : public CefClient,
 
     // --- CefDisplayHandler: the page's console.log lines ------------------
 
-    // The page's console lines (page_session.hpp says what they mean, and
-    // drops an am:sign-in unread: the sign-in is SignInHost's). Printed by
-    // session_, so CEF needn't log them too.
+    // The page's console lines (page_session.hpp says what they mean). Printed
+    // by session_, so CEF needn't log them too.
     bool OnConsoleMessage(CefRefPtr<CefBrowser>, cef_log_severity_t, const CefString& message,
                           const CefString&, int) override {
         std::string line = message.ToString();
