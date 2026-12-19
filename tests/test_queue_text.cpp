@@ -1,0 +1,244 @@
+// What the queue view says (src/client/queue_text.hpp, #359): the names it
+// knows for the catalog ids in the daemon's queue, which row plays, and the
+// line under the heading. The view itself is drawn by test_queue_view.cpp.
+
+#include "client/queue_text.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace am::client;
+using am::common::kMaxQueueItems;
+using am::common::kNoQueueIndex;
+using am::common::QueueItem;
+using am::common::QueueList;
+using am::common::TrackSource;
+using am::net::Song;
+
+namespace {
+
+Song song(std::uint64_t catalog_id, const char* title, const char* artist,
+          std::uint64_t micros = 0) {
+    Song s;
+    s.catalog_id = catalog_id;
+    s.title = title;
+    s.artist = artist;
+    s.album = "Album";
+    s.duration_micros = micros;
+    return s;
+}
+
+QueueItem catalog(std::uint64_t id) {
+    return QueueItem{.catalog_id = id, .source = TrackSource::Catalog, .reserved = {}};
+}
+
+QueueItem tone() { return QueueItem{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}}; }
+
+// A queue of `count` catalog songs, at `revision`, playing `current`.
+QueueList queue_of(std::size_t count, std::uint32_t current, std::uint32_t revision) {
+    QueueList list;
+    list.current_index = current;
+    list.revision = revision;
+    for (std::size_t i = 0; i < count; ++i) {
+        list.items.push_back(catalog(1000 + i));
+    }
+    return list;
+}
+
+// Connected, with the queue's newest revision and the track's queue index.
+DaemonState state_at(std::uint32_t revision, std::uint32_t queue_index) {
+    DaemonState s;
+    s.status = LinkStatus::Connected;
+    s.has_queue = true;
+    s.queue_revision = revision;
+    s.has_track = true;
+    s.track_source = TrackSource::Catalog;
+    s.track_queue_index = queue_index;
+    s.track_queue_revision = revision;
+    return s;
+}
+
+} // namespace
+
+TEST_CASE("known songs remember catalog songs by id, and skip ones without one", "[queue]") {
+    KnownSongs known;
+    const std::vector<Song> songs{song(11, "Sodium Lights", "The Quiet Hours", 252'000'000),
+                                  song(0, "An upload", "Me"), song(12, "Grid Paper", "Tessellate")};
+    known.remember(songs);
+    CHECK(known.size() == 2);
+    const KnownSong* found = known.find(11);
+    REQUIRE(found != nullptr);
+    CHECK(found->title == "Sodium Lights");
+    CHECK(found->artist == "The Quiet Hours");
+    CHECK(found->duration_micros == 252'000'000);
+    CHECK(known.find(0) == nullptr);
+    CHECK(known.find(13) == nullptr);
+}
+
+TEST_CASE("known songs keep their own copies of the words", "[queue]") {
+    KnownSongs known;
+    {
+        std::string title = "Short-lived";
+        Song s;
+        s.catalog_id = 5;
+        s.title = title;
+        known.remember(std::vector<Song>{s});
+        title.assign(title.size(), 'x'); // the page the view pointed into is gone
+    }
+    REQUIRE(known.find(5) != nullptr);
+    CHECK(known.find(5)->title == "Short-lived");
+}
+
+TEST_CASE("a song without a title doesn't wipe out the name already known", "[queue]") {
+    KnownSongs known;
+    known.remember(std::vector<Song>{song(7, "Named", "Artist")});
+    known.remember(std::vector<Song>{song(7, "", "")});
+    REQUIRE(known.find(7) != nullptr);
+    CHECK(known.find(7)->title == "Named");
+}
+
+TEST_CASE("known songs learn from the open playlist and the search, once per page", "[queue]") {
+    KnownSongs known;
+
+    auto tracks = std::make_shared<PlaylistTracksPage>();
+    tracks->playlist_id = "p.1";
+    tracks->tracks = {song(21, "First", "A"), song(22, "Second", "B")};
+    LibraryState library;
+    library.tracks = tracks;
+    known.learn(library);
+    CHECK(known.size() == 2);
+
+    auto arena = am::common::LinearArena::create(64);
+    REQUIRE(arena.has_value());
+    auto page = std::make_shared<SearchPage>(
+        SearchPage{.search = 1, .term = "found", .arena = std::move(*arena), .results = {}});
+    const std::vector<Song> found{song(31, "Found", "C")};
+    page->results.songs = found;
+    SearchState search;
+    search.page = page;
+    known.learn(search);
+    CHECK(known.size() == 3);
+    REQUIRE(known.find(31) != nullptr);
+    CHECK(known.find(31)->title == "Found");
+
+    // The same pages again add nothing new, and nothing breaks when there's
+    // no page at all (signed out, nothing searched).
+    known.learn(library);
+    known.learn(search);
+    known.learn(LibraryState{});
+    known.learn(SearchState{});
+    CHECK(known.size() == 3);
+}
+
+TEST_CASE("known songs learn what plays from the daemon's TrackChangedEvent", "[queue]") {
+    KnownSongs known;
+    DaemonState s = state_at(1, 0);
+    s.track_catalog_id = 41;
+    s.track_title = "Playing Now";
+    s.track_artist = "Someone";
+    s.track_duration_micros = 180'000'000;
+    known.learn(s);
+    REQUIRE(known.find(41) != nullptr);
+    CHECK(known.find(41)->title == "Playing Now");
+    CHECK(known.find(41)->duration_micros == 180'000'000);
+
+    // Not a catalog song, or no title (not known yet): nothing.
+    DaemonState tone_state = s;
+    tone_state.track_source = TrackSource::Tone;
+    tone_state.track_catalog_id = 0;
+    known.learn(tone_state);
+    DaemonState untitled = s;
+    untitled.track_catalog_id = 42;
+    untitled.track_title.clear();
+    known.learn(untitled);
+    CHECK(known.size() == 1);
+}
+
+TEST_CASE("a queue row shows the known name, or the id when it isn't known", "[queue]") {
+    KnownSongs known;
+    known.remember(std::vector<Song>{song(1440833098, "Hallway", "The Band", 200'000'000)});
+
+    const QueueRowText named = queue_row_text(catalog(1440833098), known);
+    CHECK(named.known);
+    CHECK(named.title == "Hallway");
+    CHECK(named.artist == "The Band");
+    CHECK(named.duration_micros == 200'000'000);
+
+    const QueueRowText unknown = queue_row_text(catalog(1440833099), known);
+    CHECK_FALSE(unknown.known);
+    CHECK(unknown.title == "Apple Music song 1440833099");
+    CHECK(unknown.artist.empty());
+    CHECK(unknown.duration_micros == 0);
+
+    // The daemon's test sources, which the tests and amctl queue.
+    const QueueRowText test_source = queue_row_text(tone(), known);
+    CHECK(test_source.known);
+    CHECK(test_source.title == "Tone");
+    CHECK(test_source.artist == "Test source");
+}
+
+TEST_CASE("the row that plays follows the track's queue index", "[queue]") {
+    const QueueList list = queue_of(5, 1, 8);
+    CHECK(current_queue_row(list, state_at(8, 3)) == std::optional<std::size_t>{3});
+    // Moved on with Next: the queue didn't change, the index did.
+    CHECK(current_queue_row(list, state_at(8, 4)) == std::optional<std::size_t>{4});
+}
+
+TEST_CASE("without a usable track index the list's own index counts", "[queue]") {
+    const QueueList list = queue_of(5, 1, 8);
+    // Switching (kNoQueueIndex), an index past the end, or no track yet.
+    CHECK(current_queue_row(list, state_at(8, kNoQueueIndex)) == std::optional<std::size_t>{1});
+    CHECK(current_queue_row(list, state_at(8, 5)) == std::optional<std::size_t>{1});
+    DaemonState no_track = state_at(8, 3);
+    no_track.has_track = false;
+    CHECK(current_queue_row(list, no_track) == std::optional<std::size_t>{1});
+}
+
+TEST_CASE("a track index for a newer queue than the list isn't used on it", "[queue]") {
+    // The queue was replaced (revision 9) and its list is still on its way:
+    // index 3 belongs to the new queue, not to this one.
+    const QueueList list = queue_of(5, 1, 8);
+    CHECK(current_queue_row(list, state_at(9, 3)) == std::optional<std::size_t>{1});
+}
+
+TEST_CASE("a list that beats the new track's event isn't lit by the old index", "[queue]") {
+    // After a Replace the list (revision 9) can arrive before the
+    // TrackChangedEvent: the index still seen is from revision 8's queue.
+    const QueueList list = queue_of(5, 1, 9);
+    DaemonState state = state_at(9, 3);
+    state.track_queue_revision = 8;
+    CHECK(current_queue_row(list, state) == std::optional<std::size_t>{1});
+    // Once the track's event arrives with the new revision, it is followed.
+    state.track_queue_revision = 9;
+    CHECK(current_queue_row(list, state) == std::optional<std::size_t>{3});
+}
+
+TEST_CASE("an empty queue has no row that plays", "[queue]") {
+    QueueList empty;
+    empty.current_index = kNoQueueIndex;
+    CHECK_FALSE(current_queue_row(empty, state_at(0, kNoQueueIndex)).has_value());
+    CHECK_FALSE(current_queue_row(empty, state_at(0, 0)).has_value());
+}
+
+TEST_CASE("the line under the heading counts the songs and says which plays", "[queue]") {
+    CHECK(queue_summary(0, std::nullopt) == "Nothing in the queue");
+    CHECK(queue_summary(1, std::nullopt) == "1 song");
+    CHECK(queue_summary(12, std::nullopt) == "12 songs");
+    CHECK(queue_summary(12, 2) == "Song 3 of 12");
+    CHECK(queue_summary(1, 0) == "Song 1 of 1");
+}
+
+TEST_CASE("a full queue says a longer playlist was cut to fit", "[queue]") {
+    CHECK(queue_cut_note(kMaxQueueItems - 1).empty());
+    CHECK(queue_cut_note(0).empty());
+    const std::string note = queue_cut_note(kMaxQueueItems);
+    CHECK_FALSE(note.empty());
+    CHECK(note.find("4095") != std::string::npos);
+}
