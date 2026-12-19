@@ -7,20 +7,30 @@
 // The pane draws into a scrolling window of the test's, as it does into the
 // library view's middle pane, so the test can see where the list scrolled to.
 
+#include "client/catalog_search.hpp"
+#include "client/queue_text.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/views/queue_view.hpp"
+#include "net/music_api.hpp"
+
+#include "http_test_server.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <imgui.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <thread>
+#include <vector>
 #include <utility>
 
 using am::client::QueueView;
@@ -65,7 +75,8 @@ std::shared_ptr<const QueueList> queue_of(std::size_t count, std::uint32_t curre
 
 // The pane with a daemon state as if connected and playing a catalog song.
 struct Scene {
-    explicit Scene(ImVec2 window) : size(window) {
+    explicit Scene(ImVec2 window, am::client::CatalogSearch* search = nullptr)
+        : size(window), view(nullptr, search) {
         state.status = am::client::LinkStatus::Connected;
         state.has_playback = true;
         state.playback = am::common::PlaybackState::Playing;
@@ -142,7 +153,8 @@ TEST_CASE("the queue pane draws a full queue at the usual and smallest sizes", "
     }
 }
 
-TEST_CASE("the queue pane names the song that plays and shows the id for others", "[queue]") {
+TEST_CASE("the queue pane names the song that plays and shows a placeholder for others",
+          "[queue]") {
     const Headless imgui{{960.0f, 600.0f}};
     Scene scene{{960.0f, 600.0f}};
     scene.state.queue_list = queue_of(3, 1);
@@ -206,4 +218,75 @@ TEST_CASE("a list a revision behind is drawn with its own index", "[queue]") {
     scene.play(4);
     scene.frame();
     CHECK(scene.view.current_row() == std::optional<std::size_t>{2});
+}
+
+TEST_CASE("the queue pane looks up the names it lacks, and never shows an id (#379)", "[queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    am::test::TestServer server;
+    REQUIRE(server.ok());
+
+    constexpr std::size_t kCount = 350;
+    constexpr std::size_t kMissing = 5; // the catalog doesn't know this row's song
+    std::vector<std::uint64_t> ids;
+    for (std::size_t i = 0; i < kCount; ++i) {
+        ids.push_back(kFirstId + i);
+    }
+    const auto answer_for = [&](std::size_t from, std::size_t to) {
+        const std::span<const std::uint64_t> batch = std::span{ids}.subspan(from, to - from);
+        std::string body = "{\"data\":[";
+        bool first = true;
+        for (const std::uint64_t id : batch) {
+            if (id == kFirstId + kMissing) {
+                continue;
+            }
+            body += first ? "" : ",";
+            first = false;
+            body += "{\"id\":\"" + std::to_string(id) +
+                    "\",\"type\":\"songs\",\"attributes\":{\"name\":\"Name " + std::to_string(id) +
+                    "\",\"artistName\":\"Band\",\"durationInMillis\":2000}}";
+        }
+        server.answer(am::net::catalog_songs_request("t", "us", batch, "").url,
+                      am::test::Answer{.body = body + "]}"});
+    };
+    answer_for(0, 300);
+    answer_for(300, kCount);
+
+    am::client::CatalogSearch search{{.storefront = "us", .limit = 25, .origin = server.url("")},
+                                     [] { return std::expected<std::string, std::string>{"t"}; },
+                                     {}};
+    Scene scene{{960.0f, 600.0f}, &search};
+    scene.state.queue_list = queue_of(kCount, 0);
+    scene.state.track_source = TrackSource::None;
+    scene.state.track_queue_index = kNoQueueIndex;
+
+    // Before the answers: a placeholder, not the id.
+    scene.frame();
+    for (const QueueItem& item : scene.state.queue_list->items) {
+        const am::client::QueueRowText text = am::client::queue_row_text(item, scene.view.known());
+        CHECK(text.title.find(std::to_string(item.catalog_id)) == std::string::npos);
+    }
+
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (scene.view.known().find(kFirstId + kCount - 1) == nullptr &&
+           std::chrono::steady_clock::now() < until) {
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    scene.frame();
+    CHECK(server.requests() == 2);
+    REQUIRE(scene.view.known().find(kFirstId) != nullptr);
+    CHECK(scene.view.known().find(kFirstId)->title == "Name " + std::to_string(kFirstId));
+    CHECK(scene.view.known().find(kFirstId + 7)->artist == "Band");
+    CHECK(scene.view.known().find(kFirstId + kMissing) == nullptr);
+    const auto missing =
+        am::client::queue_row_text(scene.state.queue_list->items[kMissing], scene.view.known());
+    CHECK(missing.title == "Unknown song");
+    CHECK(missing.title.find(std::to_string(kFirstId + kMissing)) == std::string::npos);
+
+    // More frames ask for nothing more.
+    for (int i = 0; i < 10; ++i) {
+        scene.frame();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(server.requests() == 2);
 }

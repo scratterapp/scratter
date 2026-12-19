@@ -161,7 +161,7 @@ TEST_CASE("known songs learn what plays from the daemon's TrackChangedEvent", "[
     CHECK(known.size() == 1);
 }
 
-TEST_CASE("a queue row shows the known name, or the id when it isn't known", "[queue]") {
+TEST_CASE("a queue row shows the known name, or a placeholder, never the id", "[queue]") {
     KnownSongs known;
     known.remember(std::vector<Song>{song(1440833098, "Hallway", "The Band", 200'000'000)});
 
@@ -173,15 +173,49 @@ TEST_CASE("a queue row shows the known name, or the id when it isn't known", "[q
 
     const QueueRowText unknown = queue_row_text(catalog(1440833099), known);
     CHECK_FALSE(unknown.known);
-    CHECK(unknown.title == "Apple Music song 1440833099");
+    CHECK(unknown.title == "\xE2\x80\xA6"); // on its way: "…"
     CHECK(unknown.artist.empty());
     CHECK(unknown.duration_micros == 0);
+    CHECK(needs_name_lookup(catalog(1440833099), known));
+    CHECK_FALSE(needs_name_lookup(catalog(1440833098), known));
 
     // The daemon's test sources, which the tests and amctl queue.
     const QueueRowText test_source = queue_row_text(tone(), known);
     CHECK(test_source.known);
     CHECK(test_source.title == "Tone");
     CHECK(test_source.artist == "Test source");
+}
+
+TEST_CASE("looked-up songs fill rows, and ones the catalog lacks say Unknown song (#379)",
+          "[queue]") {
+    KnownSongs known;
+    const std::vector<LookedUpSong> answers{
+        {.catalog_id = 7, .found = true, .title = "Found", .artist = "Them", .duration_micros = 5},
+        {.catalog_id = 8, .found = false},
+    };
+    known.learn(answers);
+
+    const QueueRowText found = queue_row_text(catalog(7), known);
+    CHECK(found.known);
+    CHECK(found.title == "Found");
+    CHECK(found.artist == "Them");
+    CHECK(found.duration_micros == 5);
+
+    const QueueRowText missing = queue_row_text(catalog(8), known);
+    CHECK_FALSE(missing.known);
+    CHECK(missing.title == "Unknown song");
+    CHECK_FALSE(needs_name_lookup(catalog(8), known)); // asked once
+    CHECK_FALSE(needs_name_lookup(catalog(7), known));
+
+    // An id of 0 can't be looked up, and isn't shown either.
+    CHECK(queue_row_text(catalog(0), known).title == "Unknown song");
+    CHECK_FALSE(needs_name_lookup(catalog(0), known));
+    // The daemon's test sources keep their names and need nothing.
+    CHECK_FALSE(needs_name_lookup(tone(), known));
+
+    // A name seen later (the playlist opens) beats "unknown".
+    known.remember(std::vector<Song>{song(8, "Late", "Them")});
+    CHECK(queue_row_text(catalog(8), known).title == "Late");
 }
 
 TEST_CASE("the row that plays follows the track's queue index", "[queue]") {
