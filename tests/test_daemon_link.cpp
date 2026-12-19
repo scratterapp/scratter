@@ -656,7 +656,10 @@ TEST_CASE("the window's link asks for the queue again after the daemon refused i
     auto link = DaemonLink::start(options, window.callback());
     REQUIRE(link.has_value());
     DaemonLink& l = **link;
-    REQUIRE(window.wait_for(l, connected, 10s));
+    // This daemon sends no playback state, so `connected` would never hold.
+    REQUIRE(window.wait_for(
+        l, [](const DaemonState& s) { return s.status == LinkStatus::Connected && s.has_queue; },
+        10s));
     // The TrackChangedEvent after the refusal makes it ask once more.
     CHECK(window.wait_for(l, [](const DaemonState& s) { return s.queue_list != nullptr; }, 10s));
     CHECK(daemon->queue_requests.load() == 2);
