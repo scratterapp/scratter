@@ -61,6 +61,7 @@ DaemonState state_at(std::uint32_t revision, std::uint32_t queue_index) {
     s.has_track = true;
     s.track_source = TrackSource::Catalog;
     s.track_queue_index = queue_index;
+    s.track_queue_revision = revision;
     return s;
 }
 
@@ -205,6 +206,18 @@ TEST_CASE("a track index for a newer queue than the list isn't used on it", "[qu
     // index 3 belongs to the new queue, not to this one.
     const QueueList list = queue_of(5, 1, 8);
     CHECK(current_queue_row(list, state_at(9, 3)) == std::optional<std::size_t>{1});
+}
+
+TEST_CASE("a list that beats the new track's event isn't lit by the old index", "[queue]") {
+    // After a Replace the list (revision 9) can arrive before the
+    // TrackChangedEvent: the index still seen is from revision 8's queue.
+    const QueueList list = queue_of(5, 1, 9);
+    DaemonState state = state_at(9, 3);
+    state.track_queue_revision = 8;
+    CHECK(current_queue_row(list, state) == std::optional<std::size_t>{1});
+    // Once the track's event arrives with the new revision, it is followed.
+    state.track_queue_revision = 9;
+    CHECK(current_queue_row(list, state) == std::optional<std::size_t>{3});
 }
 
 TEST_CASE("an empty queue has no row that plays", "[queue]") {

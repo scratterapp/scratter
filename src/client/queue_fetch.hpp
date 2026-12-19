@@ -38,9 +38,14 @@ class QueueFetch {
     }
 
     // The daemon answered the QueueGetReq with CommandNak, so no list is
-    // coming. Nothing is asked again until the queue changes: asking straight
-    // away would only be refused again.
+    // coming. Nothing is asked straight away, which would only be refused
+    // again; the next retry() or changed() asks.
     void refused() noexcept { asking_ = false; }
+
+    // Some other event arrived (a TrackChangedEvent, say). True when a
+    // QueueGetReq should go out now: the queue is behind and nothing is in
+    // flight, as after a refusal. At most one request per call.
+    [[nodiscard]] bool retry() noexcept { return ask_if_behind(); }
 
     // The connection is gone. The next one starts again from the
     // QueueChangedEvent after its HelloAck.

@@ -78,6 +78,7 @@ struct Scene {
     // Plays item `index` of the queue, as a TrackChangedEvent says it.
     void play(std::uint32_t index, std::string title = {}) {
         state.track_queue_index = index;
+        state.track_queue_revision = state.queue_revision;
         state.track_catalog_id = kFirstId + index;
         state.track_title = std::move(title);
         state.track_artist = state.track_title.empty() ? "" : "Someone";

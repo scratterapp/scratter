@@ -342,7 +342,13 @@ struct DaemonLink::Impl {
                 s.track_duration_micros = body->duration_micros;
                 s.track_catalog_id = body->catalog_id;
                 s.track_queue_index = body->queue_index;
+                s.track_queue_revision = s.queue_revision;
             });
+            // A refused QueueGetReq waits for an event like this one to ask
+            // again (once per event; nothing when nothing is behind).
+            if (queue_fetch.retry()) {
+                ask_for_queue();
+            }
             return true;
         }
         case Opcode::QueueChangedEvent: {

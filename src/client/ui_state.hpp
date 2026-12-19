@@ -129,6 +129,9 @@ struct DaemonState {
     // is loaded or a replace is still switching. It counts in the queue at
     // queue_revision, so check it against that list's length.
     std::uint32_t track_queue_index = common::kNoQueueIndex;
+    // The queue_revision that was newest when that index arrived. A list of
+    // another revision is not the queue the index counts in.
+    std::uint32_t track_queue_revision = 0;
 
     // From the newest QueueChangedEvent: the daemon's monotonic queue revision
     // (wraps at 2^32). has_queue is false until this connection's first
