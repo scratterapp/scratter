@@ -556,6 +556,8 @@ class PageClient final : public CefClient,
 
     void show_player() { session_.show_player(); }
 
+    void reload_now() { session_.reload_now(); }
+
     void set_setup(std::string script) { session_.set_setup(std::move(script)); }
 
     void forget_setup() { session_.forget_setup(); }
@@ -1235,6 +1237,10 @@ void BrowserHost::forget_developer_token() {
 
 void BrowserHost::show_player() {
     CefPostTask(TID_UI, base::BindOnce(&PageClient::show_player, impl_->client));
+}
+
+void BrowserHost::reload_page() {
+    CefPostTask(TID_UI, base::BindOnce(&PageClient::reload_now, impl_->client));
 }
 
 bool BrowserHost::set_user_token(std::string&& token) {
