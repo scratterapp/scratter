@@ -439,20 +439,13 @@ struct PageAuthStep {
 };
 
 // Tracks what sign-in state the player page was last given, distinguishing a
-// brand-new page (Unsynced) from one where MusicKit signed itself in
-// (NeedsSignOut). Cold-boot Checking -> SignedOut still tells the page "" so
-// any stale browser-profile state is cleared, without stopping a song the user
-// just started while signed out.
+// brand-new page (Unsynced) from one already told. Cold-boot Checking ->
+// SignedOut still tells the page "" so any stale browser-profile state is
+// cleared, without stopping a song the user just started while signed out.
 class PageAuthSync {
   public:
     // A brand-new browser page (start_cef()): nothing sent yet.
     void reset() noexcept { state_ = State::Unsynced; }
-
-    // MusicKit just signed itself in (PageSignIn::SignedIn or Refused): the
-    // page holds a token now even if the keyring won't keep it or the daemon
-    // refused it, so settling at SignedOut must sign the page out and stop any
-    // full song loaded in the meantime (#195, #263).
-    void page_signed_in_itself() noexcept { state_ = State::NeedsSignOut; }
 
     // Plans the next sync for the daemon's current `now` when a browser is
     // running. Ignores Checking and SigningIn so an in-progress check or
@@ -472,14 +465,14 @@ class PageAuthSync {
         PageAuthStep step{.send_token = true, .signed_in = want_signed_in, .playback = {}};
         if (want_signed_in) {
             step.playback = PageAuthStep::PlaybackAction::SignedIn;
-        } else if (previous == State::SignedIn || previous == State::NeedsSignOut) {
+        } else if (previous == State::SignedIn) {
             step.playback = PageAuthStep::PlaybackAction::SignedOut;
         }
         return step;
     }
 
   private:
-    enum class State : std::uint8_t { Unsynced, SignedOut, SignedIn, NeedsSignOut };
+    enum class State : std::uint8_t { Unsynced, SignedOut, SignedIn };
     State state_ = State::Unsynced;
 };
 

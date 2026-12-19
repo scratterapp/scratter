@@ -3,7 +3,6 @@
 #include "common/https_url.hpp"
 #include "common/ipc_messages.hpp"
 #include "daemon/cef_host/page_policy.hpp"
-#include "daemon/cef_host/page_scripts.hpp"
 
 #include <simdjson.h>
 
@@ -125,48 +124,6 @@ using Result = std::expected<PageEvent, std::string_view>;
         space == std::string_view::npos ? std::string_view{} : rest.substr(space + 1);
     event.text = printable_text(text, kMaxErrorTextBytes);
     return event;
-}
-
-// An am:sign-in ok whose token isn't one, which ends the sign-in all the same.
-// MusicKit holds it, though, so the daemon signs the page out again.
-[[nodiscard]] PageEvent not_a_token() {
-    PageEvent event = event_of(PageEventKind::SignIn);
-    event.sign_in = PageSignIn::Refused;
-    event.text = "MusicKit gave something that isn't a Music-User-Token";
-    return event;
-}
-
-// am:sign-in ok TOKEN, am:sign-in cancelled, am:sign-in failed [TEXT].
-// The page hands back whatever MusicKit gave, and this decides whether it's
-// a token (#153). One that isn't ends the sign-in as Refused, rather than
-// the line being dropped, which would leave the sign-in waiting for good.
-[[nodiscard]] Result sign_in(std::string_view rest) {
-    const std::size_t space = rest.find(' ');
-    const std::string_view word = rest.substr(0, space);
-    const std::string_view after =
-        space == std::string_view::npos ? std::string_view{} : rest.substr(space + 1);
-    PageEvent event = event_of(PageEventKind::SignIn);
-    if (word == "ok") {
-        if (!is_user_token_text(after)) {
-            return not_a_token();
-        }
-        event.sign_in = PageSignIn::SignedIn;
-        event.user_token = std::string(after);
-        return event;
-    }
-    if (word == "cancelled") {
-        if (space != std::string_view::npos) {
-            return bad("unexpected words after the event");
-        }
-        event.sign_in = PageSignIn::Cancelled;
-        return event;
-    }
-    if (word == "failed") {
-        event.sign_in = PageSignIn::Failed;
-        event.text = printable_text(after, kMaxErrorTextBytes);
-        return event;
-    }
-    return bad("am:sign-in needs ok, cancelled or failed");
 }
 
 // am:track LOAD {...}: what amLoad() number LOAD loaded.
@@ -366,9 +323,6 @@ std::expected<PageEvent, std::string_view> parse_page_event(std::string_view lin
         return bad("not an am: line");
     }
     if (line.size() > kMaxPageEventBytes) {
-        if (line.starts_with("am:sign-in ok ")) {
-            return not_a_token(); // far longer than any token
-        }
         return bad("the line is too long");
     }
     line.remove_prefix(3); // "am:"
@@ -392,9 +346,6 @@ std::expected<PageEvent, std::string_view> parse_page_event(std::string_view lin
     }
     if (name == "track") {
         return track(rest);
-    }
-    if (name == "sign-in") {
-        return sign_in(rest);
     }
     return bad("unknown event");
 }

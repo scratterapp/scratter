@@ -617,19 +617,9 @@ TEST_CASE("PageAuthSync distinguishes cold boot from sign-out and refused tokens
         CHECK_FALSE(sync.plan(AuthState::SignedOut).send_token);
     }
 
-    SECTION("MusicKit token that wasn't kept (VaultRefused / Refused) signs page out and stops") {
+    SECTION("a sign-in from the browser page that saved cleanly triggers a SignedIn reload") {
         REQUIRE(sync.plan(AuthState::SignedOut).send_token);
-        sync.page_signed_in_itself();
         CHECK_FALSE(sync.plan(AuthState::SigningIn).send_token);
-        const auto step = sync.plan(AuthState::SignedOut);
-        CHECK(step.send_token);
-        CHECK_FALSE(step.signed_in);
-        CHECK(step.playback == Action::SignedOut);
-    }
-
-    SECTION("MusicKit sign-in that saved cleanly triggers SignedIn reload") {
-        REQUIRE(sync.plan(AuthState::SignedOut).send_token);
-        sync.page_signed_in_itself();
         const auto step = sync.plan(AuthState::SignedIn);
         CHECK(step.send_token);
         CHECK(step.signed_in);

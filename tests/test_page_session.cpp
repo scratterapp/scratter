@@ -199,16 +199,14 @@ TEST_CASE("the page's am: lines are handed over, the rest only logged") {
     CHECK(on.browser.events[0].kind == PageEventKind::State);
 }
 
-TEST_CASE("an am:sign-in line from the page is dropped and wiped") {
+TEST_CASE("an am:sign-in line from the page is no event") {
     // The sign-in is a page in the user's own browser (sign_in_server.hpp),
-    // so the player page's answer is nobody's: dropped unread, token and all.
+    // and the player page no longer has one: a line like it is a bad am: line.
     OnPlayer on;
     std::string line = "am:sign-in ok abc.def";
     on.session.page_line(line);
-    CHECK(line.empty());
-    std::string bad = "am:sign-in whatever secret";
+    std::string bad = "am:sign-in whatever";
     on.session.page_line(bad);
-    CHECK(bad.empty());
     CHECK(on.browser.events.empty());
     CHECK(on.browser.take().empty());
 }
