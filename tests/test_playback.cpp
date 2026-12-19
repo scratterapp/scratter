@@ -4,8 +4,8 @@
 // a client's side, is in test_daemon.cpp.
 //
 // Like the daemon, the tests hand a Play, Pause or Stop to set_state(), and
-// when that changed something call after_state_change() and tick(), which is
-// what the daemon's publish() does.
+// when that changed something call after_state_change(), which is what the
+// daemon's publish() does. Ticking is the daemon's timer's, after the ack.
 
 #include "daemon/playback.hpp"
 
@@ -173,11 +173,10 @@ struct Fixture {
     }
 
     // A Play, Pause or Stop from a client: Playback takes it, then the
-    // daemon publishes it if it changed anything, which ticks.
+    // daemon publishes it if it changed anything. That doesn't tick.
     void command(PlaybackState state) {
         if (playback->set_state(state)) {
             playback->after_state_change();
-            playback->tick();
         }
     }
 
@@ -509,11 +508,11 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
     }
 }
 
-// #191: the control server answers a Play, Pause or Stop by publishing it,
-// which ticks, and then sending the ack. A switch or a seek under way whose
-// old audio has already faded out (or, as with --no-audio, had nothing to
-// fade) mustn't finish on that tick: what it announces would go out before
-// the ack, and the state again after it. It finishes on the tick after.
+// #191, #207: the control server answers a Play, Pause or Stop by publishing
+// it, which doesn't tick, and then sending the ack. A switch or a seek under
+// way whose old audio has already faded out (or, as with --no-audio, had
+// nothing to fade) finishes on the next tick, which is the daemon's timer's,
+// so what it announces goes out after the ack.
 TEST_CASE("a request during a switch or a seek is answered before it's done",
           "[playback][switch][seek]") {
     // The daemon's answer to a PlayReq, PauseReq or StopReq.
@@ -567,13 +566,12 @@ TEST_CASE("a request during a switch or a seek is answered before it's done",
         CHECK(f.state_when_done == PlaybackState::Playing);
     }
     SECTION("a volume change during a seek") {
-        // SetVolumeReq publishes too: after_state_change(), then the tick.
+        // SetVolumeReq publishes too: after_state_change(), no tick.
         Fixture f(
             PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = false});
         REQUIRE(f.playback->seek(5s) == CommandStatus::Ok);
         f.calls.clear();
         f.playback->after_state_change();
-        f.playback->tick();
         f.calls.emplace_back("ack");
         f.playback->tick();
         CHECK(f.calls == std::vector<std::string>{"ack", "seeked"});
@@ -1116,7 +1114,7 @@ TEST_CASE("after a song stopped by itself, what comes next plays", "[playback][s
         REQUIRE(f.playback->next() == CommandStatus::Ok);
         f.command(PlaybackState::Paused); // the switch was going to play
         CHECK(f.playback->state() == PlaybackState::Paused);
-        f.playback->tick(); // not on the request's own tick (#191)
+        f.playback->tick();
         CHECK_FALSE(f.playback->switching());
         CHECK(f.audio->state() == PlaybackState::Paused);
     }
