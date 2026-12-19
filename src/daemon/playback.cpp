@@ -111,6 +111,8 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
     }
     song_stopped_itself_ = false;
     song_needs_reload_ = false;
+    song_retried_ = false;
+    settling_ = false; // this switch's load, or the settled one's, replaces it
     started_quiet_ = false;
     // What the page said about the old source is old news now: an am:ended
     // or am:error still waiting must not stop the new one.
@@ -120,7 +122,8 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
                         .catalog_id = item.catalog_id,
                         .queue_index = index,
                         .resume = resume,
-                        .page_was_sending = page_was_sending};
+                        .page_was_sending = page_was_sending,
+                        .settle = settle_next_};
     audio_.let_page_write(false); // from here the page can't touch the ring
     audio_.set_state(PlaybackState::Stopped);
     audio_.discard();          // also empties what the tone left in the ring while stopped
@@ -183,6 +186,16 @@ CommandStatus Playback::play_item(std::size_t index) {
     return CommandStatus::Ok;
 }
 
+bool Playback::note_press() {
+    if (!hooks_.now) {
+        return false;
+    }
+    const auto now = hooks_.now();
+    const bool burst = last_press_ && now - *last_press_ < kSettleTime;
+    last_press_ = now;
+    return burst;
+}
+
 CommandStatus Playback::next() {
     if (!queue_.has_next()) {
         return CommandStatus::Failed;
@@ -191,12 +204,23 @@ CommandStatus Playback::next() {
 }
 
 Playback::NextPress Playback::press_next() {
+    const bool burst = note_press();
     if (!queue_.empty() && !queue_.has_next()) {
         return {.status = CommandStatus::Ok,
                 .at_end = true,
                 .stopped = set_state(PlaybackState::Stopped)};
     }
-    return {.status = next(), .at_end = false, .stopped = false}; // Failed with nothing loaded
+    settle_next_ = burst;
+    const CommandStatus status = next();
+    settle_next_ = false;
+    return {.status = status, .at_end = false, .stopped = false}; // Failed with nothing loaded
+}
+
+CommandStatus Playback::press_previous() {
+    settle_next_ = note_press();
+    const CommandStatus status = previous();
+    settle_next_ = false;
+    return status;
 }
 
 // The item before, or this one again from the start
@@ -288,6 +312,7 @@ void Playback::after_state_change() {
         song_needs_reload_ = false;
     }
     if (replay) {
+        song_retried_ = false;
         audio_.set_position_frames(0); // before the seek's Paused is let go
         if (seeking_) {
             seeking_.reset();
@@ -331,6 +356,14 @@ void Playback::tick() {
     } else if (seeking_ && faded) {
         finish_seek();
     }
+    // The presses have settled: the page gets the song the last one landed on.
+    if (settling_ && !switching_ && last_press_ && hooks_.now &&
+        hooks_.now() - *last_press_ >= kSettleTime) {
+        settling_ = false;
+        audio_.let_page_write(true);
+        call(hooks_.request_song, song_id_, song_load_, false);
+        call(hooks_.sync_outputs); // the page plays the song, if it's to play
+    }
 }
 
 // Once the old source has faded out and render() has emptied the ring.
@@ -349,10 +382,18 @@ void Playback::finish_switch() {
         if (done.stopped_on_sign_out) {
             song_stopped_itself_ = true;
             song_needs_reload_ = true;
+        } else if (done.settle) {
+            // The page isn't asked yet: tick() does once presses settle. The
+            // number moves on now, so the old song's events are old news.
+            ++song_load_;
+            set_audio_length();
+            settling_ = true;
         } else {
             request_song(false);
         }
-        let_page_back_in(done);
+        if (!settling_) {
+            let_page_back_in(done);
+        }
     } else if (is_film(done.to)) {
         call(hooks_.show_page, done.to);
         let_page_back_in(done);
@@ -403,6 +444,12 @@ void Playback::request_song(bool again) {
     ++song_load_;
     set_audio_length();
     call(hooks_.request_song, song_id_, song_load_, again);
+}
+
+void Playback::retry_song() {
+    song_retried_ = true;
+    call(hooks_.reload_page);
+    request_song(false);
 }
 
 void Playback::stop_song() {
@@ -517,6 +564,11 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
         }
         // A song that isn't there or can't play here is skipped, as Apple
         // Music does. The other errors would stop every song after it too.
+        // Except a network error once: MusicKit may be wedged, not the
+        // network down (#373).
+        if (event.error == PageError::Network && !song_retried_) {
+            return PageVerdict::Retry;
+        }
         return event.error == PageError::NotFound || event.error == PageError::NotPlayable
                    ? PageVerdict::Skip
                    : PageVerdict::Stop;

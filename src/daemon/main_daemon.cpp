@@ -543,7 +543,9 @@ int run_daemon(int argc, char** argv) {
     // clients are shown, the state a switch or a seek ends in (#190).
     auto sync_outputs = [&] {
         if (cef) {
-            cef->set_state(uses_page(playback->source()) ? audio->state() : PlaybackState::Stopped);
+            cef->set_state(uses_page(playback->source()) && !playback->settling()
+                               ? audio->state()
+                               : PlaybackState::Stopped);
         }
         if (media) {
             media->set_playback_state(playback->state());
@@ -680,7 +682,15 @@ int run_daemon(int argc, char** argv) {
                 [&] {
                     publish();
                     announce_state();
-                }});
+                },
+            .reload_page =
+                [&] {
+                    if (cef) {
+                        std::fprintf(stderr, "reloading the player page\n");
+                        cef->reload_page();
+                    }
+                },
+            .now = [] { return std::chrono::steady_clock::now(); }});
 
     // A swapped-out page of the ring buffer would make the audio thread wait
     // for the disk. Not fatal if the OS says no, just less safe.
@@ -733,7 +743,7 @@ int run_daemon(int argc, char** argv) {
                     return am::daemon::TrackHooks::NextAnswer{
                         .status = press.status, .at_end = press.at_end, .stopped = press.stopped};
                 },
-            .previous = [&] { return playback->previous(); },
+            .previous = [&] { return playback->press_previous(); },
             .queue =
                 [&] {
                     return am::daemon::QueueView{.current_index = playback->queue().index(),
@@ -896,7 +906,7 @@ int run_daemon(int argc, char** argv) {
             }
             return;
         case Kind::Previous:
-            (void)playback->previous();
+            (void)playback->press_previous();
             return;
         case Kind::Raise:
             raise_window();
@@ -1027,7 +1037,7 @@ int run_daemon(int argc, char** argv) {
         }
         // A switch or seek waits for render(), so it ticks fast like playing
         // does. So do the bars after a pause, until they've fallen all the way.
-        const bool waiting = playback->switching() || playback->seeking();
+        const bool waiting = playback->switching() || playback->seeking() || playback->settling();
         const bool bars_falling = window_open && !spectrum->at_floor();
         const auto next = audio->state() == PlaybackState::Playing || waiting || bars_falling
                               ? kTickInterval
@@ -1128,6 +1138,13 @@ int run_daemon(int argc, char** argv) {
             std::fprintf(stderr, "skipping Apple Music song %llu: it can't play here\n",
                          static_cast<unsigned long long>(playback->song_id()));
             playback->next_or_stop();
+            return;
+        case PageVerdict::Retry:
+            std::fprintf(stderr,
+                         "Apple Music song %llu failed on the network; loading the "
+                         "page again and trying once more\n",
+                         static_cast<unsigned long long>(playback->song_id()));
+            playback->retry_song();
             return;
         case PageVerdict::Stop:
             playback->stop_song();
