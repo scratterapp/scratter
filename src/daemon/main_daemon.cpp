@@ -512,8 +512,8 @@ int run_daemon(int argc, char** argv) {
         am::net::wipe_secret(event.text); // the address holds the page's secret
     };
     // The reactor's one timer runs the tick. Setting it keeps the earlier of
-    // the deadline already set and the new one, so the tick publish() runs
-    // can't push back the zero-ms tick tick_soon asked for (#208).
+    // the deadline already set and the new one, so a later tick can't push
+    // back the zero-ms tick tick_soon asked for (#208).
     am::daemon::TickDeadline tick_deadline;
     auto tick_in = [&](std::chrono::milliseconds delay) {
         const auto set = tick_deadline.want(am::daemon::TickDeadline::Clock::now(), delay);
@@ -566,10 +566,15 @@ int run_daemon(int argc, char** argv) {
     // the next tick, so `amctl pause; amctl status` shows the new state. The
     // media widget hears about it at the same time. Play after a song stopped
     // by itself asks the page for it again (Playback::after_state_change()).
+    // It doesn't tick: the timer does, once the request that called this has
+    // been answered, so a switch or a seek under way finishes after the ack
+    // and not before it (#191, #207).
     auto publish = [&] {
         playback->after_state_change();
         sync_outputs();
-        tick(); // publishes telemetry, and speeds up or slows down to match the new state
+        telemetry->write(
+            make_snapshot(*audio, *spectrum, sink, playback->length(), playback->state()));
+        tick_in(std::chrono::milliseconds::zero()); // speeds up or slows down to match
     };
     // Asks the player page for a song, once it has the developer token. The
     // first song reads the token from the keyring; the page keeps it.
@@ -919,13 +924,13 @@ int run_daemon(int argc, char** argv) {
     // 7. The tick. The reactor has one timer, and it fires once, so the tick
     // sets it again each time it runs (tick_in). An earlier deadline already
     // set is kept, which is how publish() brings the next tick forward when
-    // playback starts, and why it can't push back a tick_soon.
+    // playback starts, and why a later tick can't push back a tick_soon.
     //
     // The tick also stops the sink while nothing plays, so PipeWire's audio
     // thread (and the sound card, after a few seconds) can sleep too. It
     // waits until the audio path has faded out (AudioPath::quiet()), so the
     // last thing the sound card got was silence. Play starts it again at
-    // once, because publish() runs the tick.
+    // once, because publish() asks for a tick.
     bool sink_running = sink.has_value();
     am::audio::TonePacer tone_pacer(sample_rate);
     // Late buffers and dropped frames are glitches you can hear, so the tick

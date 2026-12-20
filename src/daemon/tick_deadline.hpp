@@ -2,8 +2,8 @@
 
 // When the daemon's next tick is due (#208). The reactor has one timer, and
 // setting it replaces the old deadline. The tick sets it again each time it
-// runs, so a zero-ms tick from Playback's tick_soon hook was pushed back by
-// the tick publish() runs right after it, before the ack goes out.
+// runs, so a zero-ms tick from Playback's tick_soon hook could be pushed back
+// by a later tick. It keeps the earlier deadline.
 //
 //   TickDeadline deadline;
 //   if (auto delay = deadline.want(Clock::now(), 10ms)) {

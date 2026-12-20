@@ -1302,6 +1302,48 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
+// The telemetry page is current when the ack of a Play, Pause, Stop or volume
+// change arrives: the daemon publishes before it answers, without waiting
+// for the timer's tick (#207). One read, no waiting.
+TEST_CASE("the telemetry page is current when a command's ack arrives", "[daemon]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-ack-telemetry";
+    Daemon daemon(name);
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    REQUIRE(client.wait_for(Opcode::QueueChangedEvent).has_value());
+
+    auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+    REQUIRE(telemetry_shows(page, PlaybackState::Playing));
+
+    auto seq = client.send(Opcode::PauseReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(page.read().playback_state == PlaybackState::Paused);
+
+    seq = client.send(Opcode::PlayReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(page.read().playback_state == PlaybackState::Playing);
+
+    seq = client.send(Opcode::SetVolumeReq, SetVolumeBody{.volume_percent = 40});
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(page.read().volume_percent == 40);
+
+    seq = client.send(Opcode::StopReq);
+    REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+// With no options the daemon starts quiet with nothing loaded (#166, #181).
+// --tone (which the other tests pass) plays the tone from the start.
 // #190: the audio path's own state is held at Stopped for a switch and at
 // Paused for a seek, but clients and the telemetry page show the state it
 // ends in, so a seek of a playing song never shows Paused, and a Play during
