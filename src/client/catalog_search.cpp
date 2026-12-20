@@ -285,7 +285,8 @@ struct CatalogSearch::Impl {
                 return;
             }
             for (const std::uint64_t id : ids) {
-                LookedUpSong result{.catalog_id = id};
+                LookedUpSong result;
+                result.catalog_id = id;
                 for (const net::Song& song : found) {
                     if (song.catalog_id == id && !song.title.empty()) {
                         result.found = true;

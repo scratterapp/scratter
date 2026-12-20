@@ -191,7 +191,7 @@ TEST_CASE("looked-up songs fill rows, and ones the catalog lacks say Unknown son
     KnownSongs known;
     const std::vector<LookedUpSong> answers{
         {.catalog_id = 7, .found = true, .title = "Found", .artist = "Them", .duration_micros = 5},
-        {.catalog_id = 8, .found = false},
+        {.catalog_id = 8, .found = false, .title = {}, .artist = {}, .duration_micros = 0},
     };
     known.learn(answers);
 
