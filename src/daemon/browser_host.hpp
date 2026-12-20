@@ -37,6 +37,7 @@
 #include "daemon/cef_host/page_events.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -178,6 +179,14 @@ class BrowserHost {
     // tools for debugging CEF's audio path. Only means something when
     // built_in().
     [[nodiscard]] static bool plays_films() noexcept;
+
+    // How full the daemon's AudioPath should keep its ring buffer for this
+    // host's audio (the AudioPath constructor's target_frames). CEF's packets
+    // come steadily, and AudioPath::kTargetFrames (~85 ms) covers them. The
+    // WebView2 host's come with holes of 90 to 135 ms, so it asks for 8192
+    // frames (~170 ms at 48 kHz, #316), and start, seek and resume take that
+    // much longer to be heard.
+    [[nodiscard]] static std::size_t audio_target_frames() noexcept;
 
   private:
     struct Impl;

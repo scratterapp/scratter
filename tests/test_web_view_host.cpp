@@ -108,6 +108,12 @@ TEST_CASE("the WebView2 host refuses the test films") {
     CHECK(!BrowserHost::plays_films());
 }
 
+TEST_CASE("the WebView2 host asks for a deeper audio target") {
+    // ~170 ms, to ride out the 90 to 135 ms holes in WebView2's audio (#316).
+    CHECK(BrowserHost::audio_target_frames() == 8192);
+    CHECK(BrowserHost::audio_target_frames() > am::audio::AudioPath::kTargetFrames);
+}
+
 TEST_CASE("the WebView2 host runs the player page offline, and hears it") {
     am::audio::AudioPath audio(48000);
     const TempProfile profile;

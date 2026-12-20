@@ -4,8 +4,10 @@
 // The drift tests are the issue #21 gate: a simulated producer runs 150 ppm
 // fast (or slow) against a simulated sound card for 60 simulated minutes, and
 // the controller has to hold the ring buffer within 3% of its 4096-frame
-// target with no underruns or overruns. No audio is copied, only frame counts,
-// so an hour of audio simulates in well under a second.
+// target with no underruns or overruns. The WebView2 host's deeper 8192-frame
+// target (#316) gets the same test, against the 375 ppm its source measured.
+// No audio is copied, only frame counts, so an hour of audio simulates in
+// well under a second.
 //
 // The resampler tests check the actual signal: a constant stays constant, a
 // sine comes out as the same sine at the new rate, and frames are consumed at
@@ -52,16 +54,17 @@ struct DriftResult {
 // starts up to half a packet plus half a callback away from the target, and the
 // controller needs some seconds to drain that at its 1000 ppm limit.
 DriftResult simulate(double skew_ppm, std::size_t quantum, double minutes,
-                     double settle_seconds = 60.0) {
+                     double settle_seconds = 60.0, double target = 4096.0) {
     constexpr std::size_t kPacket = 480;
-    constexpr double kTarget = 4096.0;
 
     auto ring = std::make_unique<am::common::LockFreeSpscAudioBuffer<float, 16384>>();
-    DriftController controller;
+    DriftController::Config config;
+    config.target_fill_frames = target;
+    DriftController controller(config);
     DriftResult result;
 
     // Pre-buffer to the target before playback starts (spec 3.1.4).
-    for (std::size_t filled = 0; filled < static_cast<std::size_t>(kTarget); filled += kPacket) {
+    for (std::size_t filled = 0; filled < static_cast<std::size_t>(target); filled += kPacket) {
         const auto w = ring->reserve_write(kPacket);
         ring->commit_write(w.frames_reserved);
     }
@@ -102,7 +105,7 @@ DriftResult simulate(double skew_ppm, std::size_t quantum, double minutes,
         ring->commit_read(wanted < fill ? wanted : fill);
 
         if (now > settle_seconds) {
-            const double pct = std::abs(controller.smoothed_error_frames()) / kTarget * 100.0;
+            const double pct = std::abs(controller.smoothed_error_frames()) / target * 100.0;
             result.worst_error_pct = pct > result.worst_error_pct ? pct : result.worst_error_pct;
         }
         if (i > last_minute_start) {
@@ -204,6 +207,16 @@ TEST_CASE("a producer 375 ppm slow loses no audio with 480-frame callbacks (know
 TEST_CASE("a producer 150 ppm fast loses no audio with 480-frame callbacks (known limit, #341)",
           "[drift]") {
     check_no_loss(simulate(150.0, 480, 60.0));
+}
+
+TEST_CASE("at the WebView2 target, a producer 375 ppm fast stays within 3% for 60 minutes",
+          "[drift]") {
+    check_drift(simulate(375.0, 256, 60.0, 60.0, 8192.0), 375.0);
+}
+
+TEST_CASE("at the WebView2 target, a producer 150 ppm slow stays within 3% for 60 minutes",
+          "[drift]") {
+    check_drift(simulate(-150.0, 1024, 60.0, 60.0, 8192.0), -150.0);
 }
 
 TEST_CASE("resampler passes a constant through unchanged", "[resampler]") {
