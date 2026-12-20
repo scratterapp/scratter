@@ -276,6 +276,7 @@ void ControlServer::send_state(Client& client) {
                                                   .position_micros = audio_.position_micros(),
                                                   .state = tracks_.state(),
                                                   .volume_percent = audio_.volume(),
+                                                  .repeat_mode = common::RepeatMode::Off,
                                                   .reserved = {},
                                               });
     send(client, frame);
