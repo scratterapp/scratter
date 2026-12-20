@@ -262,7 +262,7 @@ struct SearchScene {
 
     am::test::TestServer server;
     am::client::CatalogSearch search{
-        {.storefront = "us", .limit = 25, .origin = server.url("")},
+        {.storefront = "us", .limit = 25, .origin = server.url(""), .now = {}},
         [] { return std::expected<std::string, std::string>{"token"}; },
         {}};
     am::client::SearchView search_view{search};

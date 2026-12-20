@@ -111,7 +111,8 @@ bool finished(const SearchState& s) {
 }
 
 CatalogSearchOptions options_for(const TestServer& server) {
-    return CatalogSearchOptions{.storefront = "us", .limit = 25, .origin = server.url("")};
+    return CatalogSearchOptions{
+        .storefront = "us", .limit = 25, .origin = server.url(""), .now = {}};
 }
 
 TEST_CASE("a search shows what the catalog found, and wakes the window", "[search]") {
@@ -268,8 +269,9 @@ TEST_CASE("a search with no server to answer it fails", "[search]") {
     } // closed: nothing listens there now
     Keyring keyring;
     Wakes wakes;
-    CatalogSearch search{
-        {.storefront = "us", .limit = 25, .origin = origin}, keyring.source(), wakes.callback()};
+    CatalogSearch search{{.storefront = "us", .limit = 25, .origin = origin, .now = {}},
+                         keyring.source(),
+                         wakes.callback()};
     search.search("rooms");
     REQUIRE(wakes.wait_for(search, finished));
     CHECK(search.state().status == SearchStatus::Failed);
@@ -550,7 +552,8 @@ TEST_CASE("with no answer at all a lookup waits and reports nothing", "[search][
         origin = gone.url("");
     }
     Keyring keyring;
-    auto options = CatalogSearchOptions{.storefront = "us", .limit = 25, .origin = origin};
+    auto options =
+        CatalogSearchOptions{.storefront = "us", .limit = 25, .origin = origin, .now = {}};
     options.now = [] { return std::chrono::steady_clock::time_point{} + std::chrono::hours{1}; };
     CatalogSearch search{options, keyring.source(), {}};
     const std::vector<std::uint64_t> ids{5, 6};

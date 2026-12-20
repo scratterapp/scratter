@@ -253,9 +253,10 @@ TEST_CASE("the queue pane looks up the names it lacks, and never shows an id (#3
     answer_for(0, 300);
     answer_for(300, kCount);
 
-    am::client::CatalogSearch search{{.storefront = "us", .limit = 25, .origin = server.url("")},
-                                     [] { return std::expected<std::string, std::string>{"t"}; },
-                                     {}};
+    am::client::CatalogSearch search{
+        {.storefront = "us", .limit = 25, .origin = server.url(""), .now = {}},
+        [] { return std::expected<std::string, std::string>{"t"}; },
+        {}};
     Scene scene{{960.0f, 600.0f}, &search};
     scene.state.queue_list = queue_of(kCount, 0);
     scene.state.track_source = TrackSource::None;
