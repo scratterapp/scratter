@@ -67,11 +67,15 @@ inline constexpr std::string_view kWebViewNoSignIn = "sign-in isn't on WebView2 
 // Our own pages' origin, as the web view wants it.
 inline constexpr std::string_view kWebViewPageOrigin = "https://player.invalid/";
 
-// The switches that keep a hidden page's timers at full rate (#200's probe).
-inline constexpr std::array<std::string_view, 3> kWebViewSwitches{
+// The switches that keep a hidden page's timers at full rate (#200's probe),
+// and --disable-gpu: the page is never shown and only plays audio, so the GPU
+// has nothing to draw. Without it the GPU process commits about 15 MB instead
+// of 84 (#187). WebView2 still starts that process; it draws in software.
+inline constexpr std::array<std::string_view, 4> kWebViewSwitches{
     "--disable-background-timer-throttling",
     "--disable-renderer-backgrounding",
     "--disable-backgrounding-occluded-windows",
+    "--disable-gpu",
 };
 
 // For BrowserHostOptions::offline: everything goes through a proxy on a
