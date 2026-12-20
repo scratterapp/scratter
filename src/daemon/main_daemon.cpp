@@ -572,7 +572,8 @@ int run_daemon(int argc, char** argv) {
     auto publish = [&] {
         playback->after_state_change();
         sync_outputs();
-        telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length()));
+        telemetry->write(
+            make_snapshot(*audio, *spectrum, sink, playback->length(), playback->state()));
         tick_in(std::chrono::milliseconds::zero()); // speeds up or slows down to match
     };
     // Asks the player page for a song, once it has the developer token. The
