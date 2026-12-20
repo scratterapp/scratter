@@ -33,6 +33,7 @@ elseif(WIN32)
         win32/loopback_peer.cpp
         win32/process_launch.cpp
         win32/webview2_view.cpp
+        win32/notify_icon.cpp
     )
 else()
     message(FATAL_ERROR "Unsupported platform: only Linux and Windows are supported")
