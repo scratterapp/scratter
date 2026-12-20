@@ -472,7 +472,6 @@ TEST_CASE("the newest call's ids are sent first", "[search][lookup]") {
         first_batch.push_back(ids[i]);
     }
     server.answer(songs_path(first_batch), Answer{.body = songs_body(first_batch)});
-    Keyring keyring;
     // Hold the keyring so both calls land before the first batch is taken.
     std::mutex gate;
     gate.lock();
