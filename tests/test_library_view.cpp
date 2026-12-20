@@ -24,6 +24,7 @@
 
 #include <imgui.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <expected>
@@ -930,4 +931,111 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
         scene.frame();
         CHECK(scene.view.active_playlist_id().empty());
     }
+}
+
+namespace {
+
+// Where the player bar puts things (library_view.cpp's kBarEms and kGapEms),
+// in a `size` window, once a frame has set the font size.
+struct PlayerBarLayout {
+    explicit PlayerBarLayout(ImVec2 size) {
+        const float em = ImGui::GetFontSize();
+        const float top = size.y - em * 0.5f - em * 4.6f;
+        const float center_x = size.x * 0.5f;
+        buttons_y = top + em * 4.6f * 0.40f;
+        const float skip_apart = em * 1.05f + em * 0.9f + em * 0.75f;
+        previous = {center_x - skip_apart, buttons_y};
+        next = {center_x + skip_apart, buttons_y};
+        const float info_right = em * 1.2f + std::min(size.x * 0.28f, em * 16.0f);
+        const float width =
+            std::min({size.x * 0.32f, em * 22.0f, (center_x - info_right - em * 3.6f) * 2.0f});
+        seek_left = center_x - width * 0.5f;
+        seek_width = width;
+        seek_y = top + em * 4.6f * 0.80f;
+    }
+    float buttons_y = 0.0f;
+    ImVec2 previous;
+    ImVec2 next;
+    float seek_left = 0.0f;
+    float seek_width = 0.0f;
+    float seek_y = 0.0f;
+};
+
+// The newest answer once it's for `id` or later, waiting up to 2.5 s.
+std::optional<am::client::CommandResult> answer_from(am::client::DaemonLink& link,
+                                                     am::client::RequestId id) {
+    for (int i = 0; i < 500; ++i) {
+        if (const auto r = link.state().last_result; r && r->id >= id) {
+            return r;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+TEST_CASE("the player bar's Previous and Next buttons skip (#345)", "[library][view]") {
+    const ImVec2 size{960.0f, 640.0f};
+    const Headless imgui{size};
+
+    SECTION("something loaded") {
+        Scene scene;
+        scene.frame();
+        const PlayerBarLayout bar{size};
+        const am::client::RequestId before = scene.link->stop();
+        scene.click(bar.previous);
+        auto answer = answer_from(*scene.link, before + 1);
+        REQUIRE(answer.has_value());
+        CHECK(answer->id == before + 1);
+        CHECK(answer->command == am::client::Command::Previous);
+        scene.click(bar.next);
+        answer = answer_from(*scene.link, before + 2);
+        REQUIRE(answer.has_value());
+        CHECK(answer->id == before + 2);
+        CHECK(answer->command == am::client::Command::Next);
+        CHECK(scene.screen == Screen::Library);
+    }
+    SECTION("nothing loaded") {
+        Scene scene;
+        scene.state.track_source = am::common::TrackSource::None;
+        scene.state.playback = am::common::PlaybackState::Stopped;
+        scene.state.track_title.clear();
+        scene.state.track_duration_micros = 0;
+        scene.frame();
+        const PlayerBarLayout bar{size};
+        const am::client::RequestId before = scene.link->stop();
+        scene.click(bar.previous);
+        scene.click(bar.next);
+        CHECK(scene.link->stop() == before + 1); // nothing asked in between
+    }
+}
+
+TEST_CASE("dragging the player bar's position sends one seek (#345)", "[library][view]") {
+    const ImVec2 size{960.0f, 640.0f};
+    const Headless imgui{size};
+    Scene scene; // 1:23 into a 4:23 track
+    scene.frame();
+    const PlayerBarLayout bar{size};
+    REQUIRE(bar.seek_width > 0.0f);
+    const am::client::RequestId before = scene.link->stop();
+
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(bar.seek_left + bar.seek_width * 0.25f, bar.seek_y);
+    scene.frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    scene.frame();
+    io.AddMousePosEvent(bar.seek_left + bar.seek_width * 0.5f, bar.seek_y);
+    scene.frame();
+    scene.frame();
+    // Nothing is sent while the bar is held.
+    CHECK(scene.link->stop() == before + 1);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    scene.frame();
+
+    const auto answer = answer_from(*scene.link, before + 2);
+    REQUIRE(answer.has_value());
+    CHECK(answer->id == before + 2);
+    CHECK(answer->command == am::client::Command::Seek);
+    CHECK(scene.screen == Screen::Library);
 }

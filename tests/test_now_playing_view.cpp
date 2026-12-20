@@ -673,3 +673,31 @@ TEST_CASE("the mouse wheel doesn't scroll the now-playing view (#343)", "[now_pl
     }
     CHECK_FALSE(moved);
 }
+
+// The position bar (#39), now drawn by SeekBar, which the library's player
+// bar shares (#345): a click on it, going down the middle of the window from
+// under the cover, is the first thing that asks the daemon for anything, and
+// it asks for one seek.
+TEST_CASE("a click on the position bar sends one seek", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    scene.state.has_auth = false;
+    scene.state.track_duration_micros = 263'000'000;
+    scene.state.position_micros = 83'000'000;
+    scene.frame();
+    const RequestId before = scene.mark();
+    std::optional<CommandResult> asked;
+    for (int step = 0; step * 3 < static_cast<int>(size.y * 0.7f) && !asked; ++step) {
+        scene.click({size.x * 0.5f, (size.y * 0.3f) + static_cast<float>(step * 3)});
+        for (int i = 0; i < 4 && !asked; ++i) {
+            if (const auto r = scene.link->state().last_result; r && r->id > before) {
+                asked = r;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    REQUIRE(asked.has_value());
+    CHECK(asked->id == before + 1);
+    CHECK(asked->command == Command::Seek);
+}
