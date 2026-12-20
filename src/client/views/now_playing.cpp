@@ -1,6 +1,7 @@
 #include "client/views/now_playing.hpp"
 
 #include "client/now_playing_text.hpp"
+#include "client/views/cover_art.hpp"
 #include "client/views/drawing.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/views/spectrum.hpp"
@@ -310,10 +311,12 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     const float block = (cover > 0.0f ? cover + em * 1.4f : 0.0f) + under_cover;
     float y = top + std::max(0.0f, (bottom - top - block) * 0.5f);
 
-    // The cover, a stand-in until am-ui loads real ones (#320), the same one
-    // as the library's player bar.
+    // The playing track's cover (#320), the same one as the library's player
+    // bar, with the same stand-in while it loads or when nothing is loaded.
     if (cover > 0.0f) {
-        draw_cover(draw, {origin.x + left + (column - cover) * 0.5f, origin.y + y}, cover, 0);
+        draw_cover(draw, {origin.x + left + (column - cover) * 0.5f, origin.y + y}, cover, 0,
+                   covers_,
+                   loaded ? std::string_view{state.track_artwork_url} : std::string_view{});
         y += cover + em * 1.4f;
     }
 

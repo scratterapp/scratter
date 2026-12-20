@@ -27,12 +27,16 @@
 
 namespace am::client {
 
+class CoverArt;
+
 class LibraryView {
   public:
-    // `library`, and `search` when there is one, must outlive the view.
-    // Without a search the side bar has no Search entry.
-    explicit LibraryView(UserLibrary& library, SearchView* search = nullptr)
-        : library_(library), search_(search), rng_(std::random_device{}()) {}
+    // `library`, and `search` and `covers` when there are some, must outlive
+    // the view. Without a search the side bar has no Search entry; without
+    // covers the playlist and the player bar get the gradient stand-in.
+    explicit LibraryView(UserLibrary& library, SearchView* search = nullptr,
+                         CoverArt* covers = nullptr)
+        : library_(library), search_(search), covers_(covers), rng_(std::random_device{}()) {}
 
     // Fills the whole SDL window. Call between ImGui::NewFrame() and
     // ImGui::Render(), only while `state.status` is Connected. "Now playing"
@@ -77,6 +81,7 @@ class LibraryView {
 
     UserLibrary& library_;
     SearchView* search_ = nullptr;
+    CoverArt* covers_ = nullptr;
     bool search_open_ = false;          // the search is in the middle, not a playlist
     std::size_t open_ = 0;              // index of the playlist shown
     std::string open_id_;               // id of the playlist shown, preserved across refresh

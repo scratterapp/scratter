@@ -15,7 +15,7 @@ Needed now:
 
 ```sh
 sudo pacman -S --needed base-devel git cmake ninja clang pipewire alsa-lib libsecret systemd-libs curl
-sudo pacman -S --needed libx11 libxext libxrandr libxcursor libxi libxss libxtst libxkbcommon wayland wayland-protocols mesa libdecor freetype2
+sudo pacman -S --needed libx11 libxext libxrandr libxcursor libxi libxss libxtst libxkbcommon wayland wayland-protocols mesa libdecor freetype2 libjpeg-turbo libpng
 ```
 
 The second line is for the app window (`am-ui`): SDL3 is built from source with
@@ -24,10 +24,12 @@ Arch packages include their headers, so there are no separate `-dev` packages.
 `libdecor` draws the title bar on Wayland desktops that leave that to the app
 (GNOME); without it the window has no title bar there. `freetype2` draws the
 window's text with hinting, so small letters stay sharp; without it am-ui still
-builds and falls back to ImGui's own, softer rasterizer. On Ubuntu the equivalent
-is `libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev
-libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev
-libgl-dev libdecor-0-dev libfreetype-dev`.
+builds and falls back to ImGui's own, softer rasterizer. `libjpeg-turbo` and
+`libpng` decode the album covers (SDL_image, also built from source, uses them
+and no decoder of its own); the build stops without them. On Ubuntu the
+equivalent is `libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev
+libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols
+libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev`.
 
 Optional: `nodejs` (18 or newer; the same package name on Ubuntu, and from
 nodejs.org on Windows) lets ctest run the Apple Music player page's script with

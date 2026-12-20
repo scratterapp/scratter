@@ -17,6 +17,7 @@ static_assert(!https_host("https://apple.com@evil.example/").has_value());
 TEST_CASE("cover art links go only to Apple's covers", "[url]") {
     CHECK(is_cover_art_url("https://is1-ssl.mzstatic.com/image/thumb/x/600x600bb.jpg"));
     CHECK(is_cover_art_url("https://mzstatic.com/x.jpg"));
+    CHECK(is_cover_art_url("HTTPS://A.MZSTATIC.COM:443/x.jpg"));
     for (const char* url : {
              "",
              "https://",
@@ -25,6 +26,10 @@ TEST_CASE("cover art links go only to Apple's covers", "[url]") {
              "https://player.invalid/x.jpg",
              "http://a.mzstatic.com/x.jpg",
              "https://a.mzstatic.com.evil.example/x.jpg",
+             "https://is1-ssl.mzstatic.com@evil.example/x.jpg",
+             "https://a.mzstatic.com:8443/x.jpg",
+             "https://a.mzstatic.com./x.jpg",
+             "https://a.mzstatic.com%2eevil.example/x.jpg",
              "https://a.mzstatic.com/x y.jpg",
              "https://a.mzstatic.com/x\ty.jpg",
              "https://a.mzstatic.com/x\x7fy.jpg",

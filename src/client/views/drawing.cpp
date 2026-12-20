@@ -113,6 +113,8 @@ bool draw_fitted(ImDrawList& draw, ImVec2 pos, std::string_view text, float widt
     return shown.size() != text.size();
 }
 
+float cover_rounding(float side) { return std::clamp(side * 0.05f, 3.0f, 16.0f); }
+
 void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which) {
     struct Colors {
         ImVec4 light;
@@ -132,7 +134,7 @@ void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which) 
     // lower down. The anti-aliased edge keeps its own alpha.
     const int first = draw.VtxBuffer.Size;
     draw.AddRectFilled(corner, {corner.x + side, corner.y + side}, IM_COL32_WHITE,
-                       std::clamp(side * 0.05f, 3.0f, 16.0f));
+                       cover_rounding(side));
     for (int i = first; i < draw.VtxBuffer.Size; ++i) {
         ImDrawVert& v = draw.VtxBuffer[i];
         const float t = std::clamp(

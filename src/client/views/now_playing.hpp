@@ -44,11 +44,15 @@ struct PlayerKeys {
 // before it takes one of these keys.
 [[nodiscard]] bool player_takes_keys();
 
+class CoverArt;
+
 class NowPlayingView {
   public:
     // `renderer` is the name of what SDL draws with (SDL_GetRendererName:
-    // "direct3d11", "opengl", "vulkan"), shown in the Details line.
-    explicit NowPlayingView(std::string renderer) : renderer_(std::move(renderer)) {}
+    // "direct3d11", "opengl", "vulkan"), shown in the Details line. With
+    // `covers`, the playing track's cover is drawn; without, the stand-in.
+    explicit NowPlayingView(std::string renderer, CoverArt* covers = nullptr)
+        : renderer_(std::move(renderer)), covers_(covers) {}
 
     // Fills the whole SDL window. Call between ImGui::NewFrame() and
     // ImGui::Render(), only while `state.status` is Connected. The Library
@@ -65,6 +69,7 @@ class NowPlayingView {
 
   private:
     std::string renderer_;
+    CoverArt* covers_ = nullptr;
 
     // The volume this window last asked for, until the daemon answers. Up
     // pressed three times quickly should go up three steps, not three times

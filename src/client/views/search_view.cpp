@@ -1,6 +1,7 @@
 #include "client/views/search_view.hpp"
 
 #include "client/now_playing_text.hpp"
+#include "client/views/cover_art.hpp"
 #include "client/views/drawing.hpp"
 
 #include <imgui.h>
@@ -144,7 +145,8 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
                                {right + em * 0.6f, at.y + row_height - em * 0.1f},
                                to_u32(picked ? kRaised : kSurface), em * 0.4f);
         }
-        draw_cover(draw, {left, at.y + (row_height - cover) * 0.5f}, cover, index);
+        draw_cover(draw, {left, at.y + (row_height - cover) * 0.5f}, cover, index, covers_,
+                   song.artwork.url_template, song.artwork.width);
 
         const float middle_y = at.y + (row_height - em) * 0.5f;
         const float title_y = at.y + row_height * 0.5f - em * 1.0f;
@@ -205,7 +207,8 @@ void SearchView::draw_albums(const SearchPage& page) {
                                {right + em * 0.6f, at.y + row_height - em * 0.1f}, to_u32(kSurface),
                                em * 0.4f);
         }
-        draw_cover(draw, {left, at.y + (row_height - cover) * 0.5f}, cover, index + 2);
+        draw_cover(draw, {left, at.y + (row_height - cover) * 0.5f}, cover, index + 2, covers_,
+                   album.artwork.url_template, album.artwork.width);
         const float title_y = at.y + row_height * 0.5f - em * 1.0f;
         bool cut = draw_fitted(draw, {title_x, title_y}, album.title, title_width, to_u32(kText));
         ImGui::PushFont(nullptr, kBodySize * 0.82f);

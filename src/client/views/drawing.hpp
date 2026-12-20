@@ -36,9 +36,13 @@ bool chip(const char* label, bool lit);
 // in a tooltip.
 bool draw_fitted(ImDrawList& draw, ImVec2 pos, std::string_view text, float width, ImU32 color);
 
-// Stand-in artwork until am-ui loads real covers (#320): a square with
-// rounded corners in a gradient, a different pair of colors for each `which`, so
-// playlists and search results are told apart at a glance.
+// How round a cover's corners are for a square `side` across, the same for
+// real covers and the stand-in.
+[[nodiscard]] float cover_rounding(float side);
+
+// Stand-in artwork while a real cover loads, or when there's none (#320): a
+// square with rounded corners in a gradient, a different pair of colors for
+// each `which`, so playlists and search results are told apart at a glance.
 void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which);
 
 // A word in small bold capitals, like the "VOL" label beside the volume.
