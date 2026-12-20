@@ -294,6 +294,8 @@ Because `am-ui` can be closed at any time, OS media integration resides inside `
     
 - **Windows (`SMTC`):** Implemented via `Windows.Media.SystemMediaTransportControls` through the raw WinRT ABI with WRL (C++/WinRT throws, and the project builds without exceptions), attached to a hidden top-level window owned by `scratterd` on a thread of its own that pumps its messages (`GetForWindow` refuses a message-only `HWND_MESSAGE` window with `E_INVALIDARG`), providing native Windows 11 media flyout integration, thumbnail streaming via `RandomAccessStreamReference`, and hardware media key hooks.
     
+- **Tray icon (#319):** `scratterd` also puts an icon in the desktop's tray (`src/pal/interfaces/tray_icon.hpp`), so playback can be controlled with `am-ui` closed. Hovering shows the song and the artist, or "Nothing playing"; its menu has Play or Pause, Next, Previous, Open (start `am-ui`, or bring it forward, like MPRIS `Raise`) and Quit (stop the daemon cleanly, like Ctrl-C), and clicking the icon is Open too. The menu goes through the same playback commands as the media keys. It shows by default; if there's no tray, the daemon logs it and carries on. Windows uses `Shell_NotifyIconW` on a hidden top-level window of its own, which re-adds the icon when Explorer restarts (`TaskbarCreated`); Linux has none yet (a StatusNotifierItem would be the usual way).
+    
 
 #### 3.4.2 Stateless Immediate-Mode Frontend (`am-ui`)
 

@@ -17,6 +17,7 @@ if(LINUX)
         linux/loopback_peer.cpp
         linux/process_launch.cpp
         linux/web_view_none.cpp
+        linux/tray_icon_none.cpp
     )
 elseif(WIN32)
     list(APPEND AM_PAL_SOURCES
