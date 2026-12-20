@@ -104,10 +104,10 @@ endif()
 # dialog (see the end of this file). test_webview2_view drives the real
 # WebView2; Linux's web view stub defines only create(), so these cases can't
 # link there. test_web_view_host drives the daemon's WebView2 host (#200) on it,
-# offline.
+# offline. test_app_user_model_id checks the ID scratterd and am-ui give themselves.
 if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
-         test_quiet_crashes test_webview2_view test_web_view_host)
+         test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id)
 endif()
 
 
