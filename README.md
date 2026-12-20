@@ -154,8 +154,14 @@ films; Windows builds with CEF (`AM_WITH_CEF`) still do, for debugging.
 ### Ring buffer (`src/common/spsc_ring_buffer.hpp`)
 
 A lock-free single-producer, single-consumer queue between the browser and the
+<<<<<<< HEAD
 sound card: the browser's thread writes, the audio thread reads, and they only share two
 atomic counters. It aims to hold about 85 ms of audio (4096 frames at 48 kHz). The
+=======
+sound card: the CEF thread writes, the audio thread reads, and they only share two
+atomic counters. It aims to hold about 85 ms of audio (4096 frames at 48 kHz), or
+170 ms (8192 frames) for WebView2 on Windows, whose audio arrives with longer gaps. The
+>>>>>>> 32e25ee (Spec: the WebView2 source uses a ~170 ms audio target)
 Phase 1 gate pushed 100 million frames through it across two CPU cores under
 ThreadSanitizer.
 
