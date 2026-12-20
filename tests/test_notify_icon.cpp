@@ -162,7 +162,12 @@ TEST_CASE("the icon comes and goes, and a click on it is Open", "[notify_icon]")
 
         window = find_our_window();
         REQUIRE(window != nullptr);
-        CHECK(icon_exists(window));
+        if (!icon_exists(window)) {
+            // open() succeeds without an icon when there is no notification
+            // area yet (#384), as on a CI runner with no desktop.
+            std::printf("AM_TEST_SKIPPED: no tray here\n");
+            return;
+        }
 
         am::pal::TrackInfo track;
         track.title = std::string(300, 'x'); // longer than szTip holds
@@ -184,4 +189,37 @@ TEST_CASE("the icon comes and goes, and a click on it is Open", "[notify_icon]")
     // Gone from the tray, and the window with it.
     CHECK_FALSE(icon_exists(window));
     CHECK_FALSE(::IsWindow(window));
+}
+
+TEST_CASE("the icon is added again when TaskbarCreated arrives", "[notify_icon]") {
+    auto reactor = am::pal::Reactor::create();
+    REQUIRE(reactor);
+
+    auto tray = TrayIcon::open(*reactor, [](TrayAction) {});
+    REQUIRE(tray);
+    const HWND window = find_our_window();
+    REQUIRE(window != nullptr);
+    if (!icon_exists(window)) {
+        std::printf("AM_TEST_SKIPPED: no tray here\n");
+        return;
+    }
+
+    // Explorer restarting takes the icon with it...
+    NOTIFYICONDATAW data{};
+    data.cbSize = sizeof(data);
+    data.hWnd = window;
+    data.uID = 1;
+    REQUIRE(::Shell_NotifyIconW(NIM_DELETE, &data));
+    REQUIRE_FALSE(icon_exists(window));
+
+    // ...and then broadcasts TaskbarCreated. The window must still be there to
+    // get it, and puts the icon back.
+    const UINT taskbar_created = ::RegisterWindowMessageW(L"TaskbarCreated");
+    REQUIRE(taskbar_created != 0);
+    REQUIRE(::PostMessageW(window, taskbar_created, 0, 0));
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (!icon_exists(window) && std::chrono::steady_clock::now() < give_up) {
+        ::Sleep(20);
+    }
+    CHECK(icon_exists(window));
 }

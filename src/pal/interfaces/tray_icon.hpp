@@ -94,6 +94,7 @@ class TrayIcon {
 
     // Takes the icon out of the tray. Destroy it before the reactor, and not
     // from inside its own callback. Moving it is fine.
+    // A moved-from TrayIcon has no impl: don't call its setters.
     ~TrayIcon();
     TrayIcon(TrayIcon&&) noexcept;
     TrayIcon& operator=(TrayIcon&&) noexcept;
