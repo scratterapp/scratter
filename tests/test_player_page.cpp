@@ -167,12 +167,13 @@ TEST_CASE("everything the page prints from MusicKit goes through clean()", "[pla
     CHECK(page_has(R"(.replace(/eyJ[\w-]*\.[\w-]*\.[\w-]*/g, '[token]'))"));
 }
 
-TEST_CASE("the daemon, not the page, decides what a Music-User-Token looks like", "[player_page]") {
-    // The page hands back whatever MusicKit gave, and is_user_token_text()
-    // (page_scripts.hpp) checks it; the page gets it back through
-    // amSetUserToken once it's in the keyring (#153).
-    CHECK(page_has("endSignIn(`sign-in ok ${token}`);"));
-    CHECK(page_has("endSignIn('sign-in failed MusicKit gave no token');"));
-    CHECK_FALSE(page_has("/^[A-Za-z0-9+/=._-]+$/"));
-    CHECK_FALSE(page_has("userToken = token;"));
+TEST_CASE("the page has no sign-in of its own, so never prints a Music-User-Token",
+          "[player_page]") {
+    // The sign-in is a page in the user's browser (#165); the player page only
+    // takes the token back through amSetUserToken (#284).
+    CHECK_FALSE(page_has("amSignIn"));
+    CHECK_FALSE(page_has("amCancelSignIn"));
+    CHECK_FALSE(page_has(".authorize("));
+    CHECK_FALSE(page_has("am:sign-in"));
+    CHECK_FALSE(page_has("sign-in ok"));
 }

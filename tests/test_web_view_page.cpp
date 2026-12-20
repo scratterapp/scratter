@@ -284,7 +284,7 @@ TEST_CASE("setup scripts run only in the load on show, once it loaded") {
     CHECK(host.log.take() == Strings{"1 run 3 amSeek(1 + 0 / 1000)"});
 }
 
-TEST_CASE("only the load on show's lines are taken, and a stale am:sign-in is wiped") {
+TEST_CASE("only the load on show's lines are taken") {
     Host host;
     host.start_loaded();
     host.line(1, 1, "am:state paused");
@@ -391,7 +391,7 @@ TEST_CASE("sign-in fails at once: it isn't on WebView2 yet (#289)") {
     host.start_loaded();
     const int wakes = host.wakes;
     host.page.sign_in();
-    CHECK(host.log.take().empty()); // nothing runs in the page: no amSignIn()
+    CHECK(host.log.take().empty()); // nothing runs in the page
     CHECK(host.wakes > wakes);      // the daemon is woken to take the event
     auto events = host.page.take_events();
     REQUIRE(events.size() == 1);
@@ -415,7 +415,7 @@ TEST_CASE("sign-in fails at once: it isn't on WebView2 yet (#289)") {
     CHECK(events[1].sign_in == PageSignIn::Failed);
 }
 
-TEST_CASE("an am:sign-in from the page is dropped, even with a token") {
+TEST_CASE("an am:sign-in from the page is no event") {
     Host host;
     host.start_loaded();
     host.line(1, 1, "am:sign-in ok abc.def");
