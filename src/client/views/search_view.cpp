@@ -33,6 +33,12 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
                                  ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine(0.0f, em * 0.7f);
     const bool pressed = chip("Search", true);
+    // Enter deactivates the box; keep the keyboard in it so typing goes on.
+    // Escape or a click elsewhere still leaves it, and then the player has
+    // its keys back (player_takes_keys()).
+    if (entered) {
+        focus_box_ = true;
+    }
     if (entered || pressed) {
         search_.search(box_.data());
     }
