@@ -346,8 +346,9 @@ std::string songs_body(std::span<const std::uint64_t> ids) {
     for (std::size_t i = 0; i < ids.size(); ++i) {
         const std::string id = std::to_string(ids[i]);
         body += (i == 0 ? "" : ",");
-        body += "{\"id\":\"" + id + "\",\"type\":\"songs\",\"attributes\":{\"name\":\"Song " + id +
-                "\",\"artistName\":\"Band\",\"durationInMillis\":1000}}";
+        body.append("{\"id\":\"").append(id).append("\",\"type\":\"songs\",");
+        body.append("\"attributes\":{\"name\":\"Song ").append(id);
+        body.append("\",\"artistName\":\"Band\",\"durationInMillis\":1000}}");
     }
     return body + "]}";
 }
@@ -476,7 +477,7 @@ TEST_CASE("the newest call's ids are sent first", "[search][lookup]") {
     std::mutex gate;
     gate.lock();
     CatalogSearch search{options_for(server),
-                         [&]() -> std::expected<std::string, std::string> {
+                         [&] -> std::expected<std::string, std::string> {
                              const std::scoped_lock wait(gate);
                              return std::string{kToken};
                          },

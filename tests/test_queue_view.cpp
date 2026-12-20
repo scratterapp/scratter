@@ -228,6 +228,7 @@ TEST_CASE("the queue pane looks up the names it lacks, and never shows an id (#3
     constexpr std::size_t kCount = 350;
     constexpr std::size_t kMissing = 5; // the catalog doesn't know this row's song
     std::vector<std::uint64_t> ids;
+    ids.reserve(kCount);
     for (std::size_t i = 0; i < kCount; ++i) {
         ids.push_back(kFirstId + i);
     }
@@ -241,9 +242,10 @@ TEST_CASE("the queue pane looks up the names it lacks, and never shows an id (#3
             }
             body += first ? "" : ",";
             first = false;
-            body += "{\"id\":\"" + std::to_string(id) +
-                    "\",\"type\":\"songs\",\"attributes\":{\"name\":\"Name " + std::to_string(id) +
-                    "\",\"artistName\":\"Band\",\"durationInMillis\":2000}}";
+            const std::string text = std::to_string(id);
+            body.append("{\"id\":\"").append(text).append("\",\"type\":\"songs\",");
+            body.append("\"attributes\":{\"name\":\"Name ").append(text);
+            body.append("\",\"artistName\":\"Band\",\"durationInMillis\":2000}}");
         }
         server.answer(am::net::catalog_songs_request("t", "us", batch, "").url,
                       am::test::Answer{.body = body + "]}"});
@@ -267,7 +269,8 @@ TEST_CASE("the queue pane looks up the names it lacks, and never shows an id (#3
     }
 
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (scene.view.known().find(kFirstId + kCount - 1) == nullptr &&
+    while ((scene.view.known().find(kFirstId + kCount - 1) == nullptr ||
+            scene.view.known().find(kFirstId) == nullptr) &&
            std::chrono::steady_clock::now() < until) {
         scene.frame();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
