@@ -43,7 +43,7 @@ itself is plain C++ rather than a web page.
 > is packaged or released. See [Where it stands](#where-it-stands).
 
 <p align="center">
-  <img src="docs/assets/now-playing.png" alt="The Scratter window playing the test tone: a square stand-in cover in the middle, the title under it, the position bar with times at both ends, previous, pause, next and stop buttons, and the volume" width="720">
+  <img src="docs/assets/now-playing.png" alt="The Scratter window playing Sweet Nothing by Calvin Harris: the album cover in the middle, the title and artist under it, the position bar with times at both ends, previous, pause, next and stop buttons, and the volume" width="720">
   <br>
   <sub>The now-playing view, playing the built-in test tone. The cover is a stand-in
   until the window loads real ones (<a href="https://github.com/scratterapp/scratter/issues/320">#320</a>).
