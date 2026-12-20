@@ -785,6 +785,12 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     if (round_button("##next", "Next (Right)", Icon::Next, small, false, loaded)) {
         link.next();
     }
+    // Repeat to the right of the middle (#318), where it stays clear of
+    // Previous and Next (#345) on either side of play/pause.
+    repeat_.follow(state);
+    const float repeat_radius = em * 0.75f;
+    ImGui::SetCursorScreenPos({center_x + em * 4.35f, top + bar_height * 0.40f - repeat_radius});
+    repeat_.draw("##repeat", repeat_radius, link);
     const std::uint64_t daemon_position =
         telemetry.mapped() ? telemetry.snapshot().pts_micros : state.position_micros;
     const std::uint64_t length = loaded ? state.track_duration_micros : 0;

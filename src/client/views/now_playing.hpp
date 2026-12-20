@@ -15,6 +15,7 @@
 #include "client/daemon_link.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
+#include "client/views/repeat_button.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/seek_bar.hpp"
 
@@ -68,6 +69,10 @@ class NowPlayingView {
     // frame instead of only after events.
     [[nodiscard]] bool spectrum_shown() const { return spectrum_shown_; }
 
+    // The repeat mode the button showed last frame: what it asked for until
+    // the daemon answers, then the daemon's own (#318).
+    [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+
   private:
     std::string renderer_;
     CoverArt* covers_ = nullptr;
@@ -77,6 +82,9 @@ class NowPlayingView {
     // one step from the old value the daemon hasn't changed yet.
     std::optional<std::uint8_t> asked_volume_;
     RequestId asked_volume_id_ = 0;
+
+    // The repeat button, which shows the mode it asked for the same way.
+    RepeatButton repeat_;
 
     // The connection the view last drew, and the newest answer from before
     // it. Answers up to that id are hidden.

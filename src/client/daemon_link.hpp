@@ -96,6 +96,10 @@ class DaemonLink {
     RequestId next();
     RequestId previous();
     RequestId set_volume(std::uint8_t percent); // 0 to 100; more gets BadRequest
+    // What the play queue does at its end (#318): Off, All or One. Ok once the
+    // daemon has it; DaemonState::repeat_mode follows. A daemon from before
+    // repeat answers NotSupported.
+    RequestId set_repeat_mode(common::RepeatMode mode);
     // Switches to the tone or a test film. Ok once the switch has started;
     // DaemonState's track_* fields change when it's done. A daemon built
     // without CEF answers the films with NotSupported.
