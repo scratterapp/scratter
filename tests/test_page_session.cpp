@@ -247,3 +247,29 @@ TEST_CASE("after close() nothing reloads") {
     on.session.page_loaded(kPlayerUrl, on.now);
     CHECK(on.browser.take().empty());
 }
+
+TEST_CASE("reload_now() loads the page again at once, and the song with it (#373)") {
+    OnPlayer on;
+    on.session.set_setup("amConfigure()");
+    on.session.load_song("amLoad(1)");
+    on.session.page_loaded(kPlayerUrl, on.now);
+    on.browser.take();
+
+    on.session.reload_now();
+    CHECK(on.browser.take() == Strings{"reload " + kPlayer});
+    // Blank until it has loaded: scripts wait for the page.
+    on.session.set_state_script("amPlay()");
+    on.session.load_song("amLoad(2)");
+    CHECK(on.browser.take().empty());
+    on.session.page_loaded(kPlayerUrl, on.now + 1s);
+    CHECK(on.browser.take() == Strings{"run amConfigure()", "run amLoad(2)", "run amPlay()"});
+}
+
+TEST_CASE("reload_now() does nothing once closing") {
+    OnPlayer on;
+    on.session.page_loaded(kPlayerUrl, on.now);
+    on.browser.take();
+    on.session.close();
+    on.session.reload_now();
+    CHECK(on.browser.take().empty());
+}

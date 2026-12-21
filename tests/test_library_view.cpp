@@ -14,6 +14,7 @@
 #include "client/views/imgui_flags.hpp"
 #include "client/now_playing_text.hpp"
 #include "client/views/library_view.hpp"
+#include "client/views/queue_view.hpp"
 #include "client/views/search_view.hpp"
 #include "net/music_api.hpp"
 
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <memory>
 #include <optional>
@@ -34,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 using am::client::LibraryView;
 using am::client::Screen;
@@ -282,25 +285,24 @@ TEST_CASE("the library view draws loaded playlists at the usual and smallest siz
             }
             scene.click({40.0f, static_cast<float>(y)});
         }
-        CHECK(scene.screen != Screen::Library); // "Now playing" was clicked on the way
+        CHECK(scene.screen != Screen::Library); // the player bar's title was clicked on the way
     }
 }
 
-TEST_CASE("the side bar opens each playlist, and Now playing goes back") {
+TEST_CASE("the window starts on the library (#376)") {
+    CHECK(am::client::kStartScreen == Screen::Library);
+}
+
+TEST_CASE("the side bar opens each playlist and has no Now playing link (#376)") {
     const Headless imgui{{960.0f, 600.0f}};
     Scene scene;
     REQUIRE(scene.wait_until_loaded());
     std::set<std::size_t> opened;
-    bool went_back = false;
     for (int y = 0; y < 500; y += 6) {
         scene.click({80.0f, static_cast<float>(y)});
         opened.insert(scene.view.open_playlist());
-        if (scene.screen == Screen::NowPlaying) {
-            went_back = true;
-            scene.screen = Screen::Library;
-        }
     }
-    CHECK(went_back);
+    CHECK(scene.screen == Screen::Library);
     CHECK(opened.size() == 3);
 }
 
@@ -1000,6 +1002,54 @@ std::optional<am::client::CommandResult> answer_from(am::client::DaemonLink& lin
     return std::nullopt;
 }
 
+// Where library_view.cpp puts the player bar's two toggles in a window of
+// `window`: at the right end, in the middle of the bar. The full-screen button
+// is last, the queue button just left of it.
+ImVec2 toggle_at(ImVec2 window, bool queue) {
+    const float em = ImGui::GetFontSize();
+    const float radius = em * 0.95f;
+    float x = window.x - em * 1.5f - radius; // the full-screen button's middle
+    if (queue) {
+        x -= em * 0.5f + radius * 2.0f;
+    }
+    const float bar_top = window.y - em * 0.5f - em * 4.6f;
+    return {x, bar_top + em * 4.6f * 0.5f};
+}
+
+// Makes the daemon play `count` catalog songs (the ids of p.1's two first) at
+// `revision`, with item `current` playing; the state says the same.
+void set_queue_state(am::client::DaemonState& state, std::size_t count, std::uint32_t current,
+                     std::uint32_t revision) {
+    auto list = std::make_shared<am::common::QueueList>();
+    list->current_index = current;
+    list->revision = revision;
+    for (std::size_t i = 0; i < count; ++i) {
+        list->items.push_back(am::common::QueueItem{
+            .catalog_id = 1001 + i, .source = am::common::TrackSource::Catalog, .reserved = {}});
+    }
+    state.has_queue = true;
+    state.queue_revision = revision;
+    state.queue_list = list;
+}
+
+// Clicks down the middle of the queue panel (the right part of a 960 wide
+// window), each click a few pixels below the last, and returns the rows that
+// started a jump, in order and once each.
+std::vector<std::size_t> click_down_the_queue(Scene& scene) {
+    std::vector<std::size_t> jumped;
+    for (int y = 30; y < 480; y += 4) {
+        const auto before = scene.view.last_queue_jump();
+        scene.click({820.0f, static_cast<float>(y)});
+        const auto& after = scene.view.last_queue_jump();
+        if (after && (!before || after->request != before->request)) {
+            if (jumped.empty() || jumped.back() != after->index) {
+                jumped.push_back(after->index);
+            }
+        }
+    }
+    return jumped;
+}
+
 } // namespace
 
 TEST_CASE("the player bar's Previous and Next buttons skip (#345)", "[library][view]") {
@@ -1065,4 +1115,188 @@ TEST_CASE("dragging the player bar's position sends one seek (#345)", "[library]
     CHECK(answer->id == before + 2);
     CHECK(answer->command == am::client::Command::Seek);
     CHECK(scene.screen == Screen::Library);
+}
+
+TEST_CASE("the full-screen button on the player bar shows the now-playing view (#376)",
+          "[library][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    CHECK(scene.screen == Screen::Library);
+    scene.click(toggle_at(size, false));
+    CHECK(scene.screen == Screen::NowPlaying);
+}
+
+TEST_CASE("the queue button opens the queue as a panel on the right and closes it again (#376)",
+          "[library][view][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    SearchScene s;
+    am::client::QueueView queue{&s.scene.library, &s.search};
+    s.scene.view.set_queue(&queue);
+    REQUIRE(s.scene.wait_until_loaded());
+    set_queue_state(s.scene.state, 2, 1, 2);
+
+    CHECK_FALSE(s.scene.view.queue_open());
+    s.scene.frame();
+    CHECK_FALSE(queue.current_row().has_value()); // not drawn while closed
+
+    s.scene.click(toggle_at(size, true));
+    REQUIRE(s.scene.view.queue_open());
+    CHECK(s.scene.screen == Screen::Library);
+    s.scene.frame();
+    // The open playlist named the queue's songs, and the panel lit the one that plays.
+    REQUIRE(queue.known().find(1001) != nullptr);
+    CHECK(queue.known().find(1001)->title == "Sodium Lights");
+    CHECK(queue.current_row() == std::optional<std::size_t>{1});
+
+    // The playlist stays in the middle, and can still be switched.
+    CHECK(s.scene.view.open_playlist() == 0);
+    for (int y = 0; y < 400 && s.scene.view.open_playlist() != 1; y += 6) {
+        s.scene.click({80.0f, static_cast<float>(y)});
+    }
+    CHECK(s.scene.view.open_playlist() == 1);
+    CHECK(s.scene.view.queue_open());
+
+    // Search takes the middle and the panel stays beside it.
+    for (int y = 0; y < 300 && !s.scene.view.search_open(); y += 6) {
+        s.scene.click({80.0f, static_cast<float>(y)});
+    }
+    CHECK(s.scene.view.search_open());
+    CHECK(s.scene.view.queue_open());
+
+    // The same button closes it.
+    s.scene.click(toggle_at(size, true));
+    CHECK_FALSE(s.scene.view.queue_open());
+    CHECK(s.scene.view.search_open());
+}
+
+TEST_CASE("the queue panel and the player bar draw cleanly at the smallest size (#376)",
+          "[library][view][queue]") {
+    for (const ImVec2 size : {ImVec2{640.0f, 400.0f}, ImVec2{960.0f, 600.0f}}) {
+        const Headless imgui{size};
+        Scene scene;
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        REQUIRE(scene.wait_until_loaded());
+        set_queue_state(scene.state, 40, 3, 2);
+        scene.click(toggle_at(size, true));
+        REQUIRE(scene.view.queue_open());
+        for (int y = 4; static_cast<float>(y) < size.y; y += 23) {
+            for (int x = 4; static_cast<float>(x) < size.x; x += 61) {
+                ImGui::GetIO().AddMousePosEvent(static_cast<float>(x), static_cast<float>(y));
+                scene.frame();
+            }
+        }
+    }
+}
+
+TEST_CASE("clicking a queue row plays it now: ReplaceQueue with the same items (#376)",
+          "[library][view][queue]") {
+    using am::client::Command;
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 3, 1, 2);
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+    CHECK_FALSE(scene.view.last_queue_jump().has_value());
+
+    // Rows 0 and 2 each jump; row 1 plays already, and nothing is sent for it.
+    const std::vector<std::size_t> jumped = click_down_the_queue(scene);
+    CHECK(jumped == std::vector<std::size_t>{0, 2});
+    REQUIRE(scene.view.last_queue_jump().has_value());
+    CHECK(scene.view.last_queue_jump()->index == 2);
+    CHECK(scene.view.last_queue_jump()->items == 3);
+    const auto answer = scene.wait_for_command(Command::ReplaceQueue);
+    REQUIRE(answer);
+    CHECK(answer->id == scene.view.last_queue_jump()->request);
+}
+
+TEST_CASE("clicking the row that plays sends nothing (#376)", "[library][view][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 1, 0, 2);
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+    CHECK(click_down_the_queue(scene).empty());
+    CHECK_FALSE(scene.view.last_queue_jump().has_value());
+}
+
+TEST_CASE("a queue row only jumps on the newest list, and the list after a jump is again one "
+          "(#376)",
+          "[library][view][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 3, 0, 2);
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+
+    // The daemon's queue has moved on (revision 3) but its list hasn't come
+    // yet: the rows shown are not the queue to send back.
+    scene.state.queue_revision = 3;
+    CHECK(click_down_the_queue(scene).empty());
+
+    // The new list arrives with row 2 playing, as after a jump to it: clicking
+    // it sends nothing, and the ones above it do again.
+    set_queue_state(scene.state, 3, 2, 3);
+    scene.state.track_queue_index = 2;
+    scene.state.track_queue_revision = 3;
+    scene.frame();
+    CHECK(queue.current_row() == std::optional<std::size_t>{2});
+    CHECK(click_down_the_queue(scene) == std::vector<std::size_t>{0, 1});
+}
+
+TEST_CASE("a jump in the queue keeps naming the playlist it came from (#376)",
+          "[library][view][queue]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    scene.state.has_queue = true;
+    scene.state.queue_revision = 4;
+    REQUIRE(scene.wait_until_loaded());
+
+    // Play p.1, and the daemon takes the queue (revision 5).
+    for (int y = 90; y < 260 && !scene.view.asked_queue_request(); y += 8) {
+        for (int x = 350; x < 425 && !scene.view.asked_queue_request(); x += 12) {
+            scene.click({static_cast<float>(x), static_cast<float>(y)});
+        }
+    }
+    REQUIRE(scene.view.asked_queue_request());
+    REQUIRE(scene.wait_for_command(Command::ReplaceQueue).has_value());
+    scene.state.last_result = am::client::CommandResult{.id = *scene.view.asked_queue_request(),
+                                                        .command = Command::ReplaceQueue,
+                                                        .outcome = CommandOutcome::Ok};
+    set_queue_state(scene.state, 2, 0, 5);
+    scene.frame();
+    REQUIRE(scene.view.active_playlist_id() == "p.1");
+
+    // Jump to its second song; the daemon answers and the revision moves to 6.
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+    CHECK(click_down_the_queue(scene) == std::vector<std::size_t>{1});
+    REQUIRE(scene.view.last_queue_jump().has_value());
+    scene.state.last_result = am::client::CommandResult{.id = scene.view.last_queue_jump()->request,
+                                                        .command = Command::ReplaceQueue,
+                                                        .outcome = CommandOutcome::Ok};
+    set_queue_state(scene.state, 2, 1, 6);
+    scene.frame();
+    CHECK(scene.view.active_playlist_id() == "p.1");
+    CHECK(scene.view.active_playlist_name() == "Late Night Drive");
 }

@@ -405,7 +405,18 @@ and a cut never splits a character.
 
 ### How the daemon drives it
 
-- **Starting.** The first song starts CEF on the player page; a film open by
+- **Warming up (#390).** When a window (am-ui) first connects, the daemon
+  starts the browser on the player page ahead of the first song, once per run
+  (`src/daemon/browser_warm_up.hpp`). As it loads, the page asks for Widevine
+  with MusicKit's configuration and makes MediaKeys, which it keeps
+  (`warmUp` in `player_page.hpp`): that starts the CDM process, whose first
+  start can take seconds of CPU, before any song. It sends no license request
+  and doesn't configure MusicKit; the developer token is still read at the
+  first song. Its outcome is a `widevine warm-up` log line. A daemon no window
+  has connected to starts the browser at the first song, as below, and so does
+  one whose warm-up failed.
+- **Starting.** The first song starts CEF on the player page, unless it's up
+  already; a film open by
   then makes the browser go from the film page to `player.invalid/player.html`
   (`PageClient::go_to()`) as soon as the switch is done, before the token is
   read, so the film can't play on meanwhile and the page loads in parallel. Going back to a film goes back the same way. Both
@@ -436,7 +447,12 @@ and a cut never splits a character.
     seeked yet. A preview's length is never more than 30 seconds, whatever
     `duration_ms` says, so a seek can't go past what the page can play
     (`song_length()` in `src/daemon/song_info.hpp`). A song doesn't loop the
-    way the films do: its position stays at the end until `am:ended`.
+    way the films do: its position stays at the end until `am:ended`. If that
+    never comes (MusicKit can swallow the end state, #179), a song that has
+    sat at its end, Playing, for `kEndOfSongGrace` (3 seconds) is treated as
+    ended: `Playback::tick()` does what `am:ended` does. A pause, seek or
+    switch starts the wait over, and a late `am:ended` for that load is
+    ignored.
   - `am:ended` moves the daemon's play queue on (#129, `play_queue.hpp`): the
     next item loads, in the play state the daemon had. So do `am:error
     not-found` and `am:error not-playable`, which skip the song, as Apple Music

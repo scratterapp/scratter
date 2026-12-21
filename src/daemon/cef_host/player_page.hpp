@@ -119,6 +119,50 @@ const say = (line) => {
   }
 };
 
+// A line the daemon only logs, sent like say() sends: WebView2 doesn't pass on
+// the page's console lines.
+const note = (line) => {
+  if (window.chrome?.webview?.postMessage) {
+    window.chrome.webview.postMessage(line);
+  } else {
+    console.log(line);
+  }
+};
+
+// Widevine's CDM runs in a process of its own, which the browser starts the
+// first time a page makes MediaKeys, and its first start can take seconds of
+// CPU (#390). So the page makes some as soon as it loads, for the key system
+// and configuration MusicKit asks for, and keeps them while it's up: by the
+// time the first song plays, the CDM is ready. The daemon opens the page when
+// the window connects, before any song. This sends nothing anywhere (no
+// license request) and doesn't touch MusicKit or a token. A failure is only
+// logged; MusicKit then starts the CDM itself, as before.
+const kWidevineConfigs = [{
+  initDataTypes: ['keyids', 'cenc'],
+  distinctiveIdentifier: 'optional',
+  persistentState: 'required',
+  videoCapabilities: [{ contentType: 'video/mp4;codecs="avc1.42E01E"',
+                        robustness: 'SW_SECURE_CRYPTO' }],
+  audioCapabilities: [{ contentType: 'audio/mp4;codecs="mp4a.40.2"' }],
+}];
+let warmKeys = null; // the warm-up's MediaKeys, kept so the CDM stays up
+const warmUp = (async () => {
+  if (typeof globalThis.navigator?.requestMediaKeySystemAccess !== 'function') {
+    note('widevine warm-up: this browser has no EME');
+    return false;
+  }
+  try {
+    const access =
+      await navigator.requestMediaKeySystemAccess('com.widevine.alpha', kWidevineConfigs);
+    warmKeys = await access.createMediaKeys();
+  } catch (e) {
+    note(`widevine warm-up failed: ${clean(e?.message ?? e)}`);
+    return false;
+  }
+  note('widevine warm-up: ready');
+  return true;
+})();
+
 let music = null;         // the MusicKit instance, once amConfigure has worked
 let listening = null;     // the instance the page's listeners are on
 let configures = 0;       // counts amConfigure calls, so a superseded one gives up

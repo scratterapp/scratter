@@ -105,6 +105,35 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
                            ink, r * 0.03f);
         break;
     }
+    case Icon::Queue: {
+        // Three lines, the last one shorter and followed by a play mark: what's
+        // lined up to play.
+        const float thick = r * 0.12f;
+        for (const float y : {-0.30f, 0.0f}) {
+            draw.AddRectFilled({c.x - r * 0.38f, c.y + r * y - thick * 0.5f},
+                               {c.x + r * 0.38f, c.y + r * y + thick * 0.5f}, ink, thick * 0.5f);
+        }
+        draw.AddRectFilled({c.x - r * 0.38f, c.y + r * 0.30f - thick * 0.5f},
+                           {c.x + r * 0.02f, c.y + r * 0.30f + thick * 0.5f}, ink, thick * 0.5f);
+        draw.AddTriangleFilled({c.x + r * 0.14f, c.y + r * 0.14f},
+                               {c.x + r * 0.14f, c.y + r * 0.46f},
+                               {c.x + r * 0.40f, c.y + r * 0.30f}, ink);
+        break;
+    }
+    case Icon::Expand: {
+        // Four corner brackets, the usual "full screen" mark.
+        const float thick = r * 0.12f;
+        const float reach = r * 0.38f; // from the center to each corner
+        const float arm = r * 0.24f;
+        for (const float sx : {-1.0f, 1.0f}) {
+            for (const float sy : {-1.0f, 1.0f}) {
+                const ImVec2 bend{c.x + sx * reach, c.y + sy * reach};
+                draw.AddLine(bend, {bend.x - sx * arm, bend.y}, ink, thick);
+                draw.AddLine(bend, {bend.x, bend.y - sy * arm}, ink, thick);
+            }
+        }
+        break;
+    }
     }
     return pressed && enabled;
 }

@@ -96,6 +96,7 @@
 #include "daemon/audio_engine/spectrum.hpp"
 #include "daemon/audio_engine/tone_pacer.hpp"
 #include "daemon/browser_host.hpp"
+#include "daemon/browser_warm_up.hpp"
 #include "daemon/control_server.hpp"
 #include "daemon/playback.hpp"
 #include "daemon/tick_deadline.hpp"
@@ -370,10 +371,11 @@ int run_daemon(int argc, char** argv) {
 
     // While a film or a song plays, CEF's audio thread fills the ring buffer
     // instead of the tick. CEF starts with the daemon for --test-film or
-    // --clear-film, otherwise the first time a client loads a film or a song,
-    // and then stays up until the daemon quits (CEF can't start twice in one
-    // process). Declared after `audio` and the sink so it's destroyed before
-    // them.
+    // --clear-film, otherwise when a window first connects (warm_up_if_due(),
+    // #390) or the first time a client loads a film or a song, whichever
+    // comes first, and then stays up until the daemon quits (CEF can't start
+    // twice in one process). Declared after `audio` and the sink so it's
+    // destroyed before them.
     using Page = am::daemon::BrowserHostOptions::Page;
     std::optional<am::daemon::BrowserHost> cef;
     Page page_open = Page::WidevineFilm; // which page the browser has, or is going to
@@ -544,7 +546,9 @@ int run_daemon(int argc, char** argv) {
     // clients are shown, the state a switch or a seek ends in (#190).
     auto sync_outputs = [&] {
         if (cef) {
-            cef->set_state(uses_page(playback->source()) ? audio->state() : PlaybackState::Stopped);
+            cef->set_state(uses_page(playback->source()) && !playback->settling()
+                               ? audio->state()
+                               : PlaybackState::Stopped);
         }
         if (media) {
             media->set_playback_state(playback->state());
@@ -681,7 +685,15 @@ int run_daemon(int argc, char** argv) {
                 [&] {
                     publish();
                     announce_state();
-                }});
+                },
+            .reload_page =
+                [&] {
+                    if (cef) {
+                        std::fprintf(stderr, "reloading the player page\n");
+                        cef->reload_page();
+                    }
+                },
+            .now = [] { return std::chrono::steady_clock::now(); }});
 
     // A swapped-out page of the ring buffer would make the audio thread wait
     // for the disk. Not fatal if the OS says no, just less safe.
@@ -735,7 +747,7 @@ int run_daemon(int argc, char** argv) {
                     return am::daemon::TrackHooks::NextAnswer{
                         .status = press.status, .at_end = press.at_end, .stopped = press.stopped};
                 },
-            .previous = [&] { return playback->previous(); },
+            .previous = [&] { return playback->press_previous(); },
             .set_repeat = [&](am::common::RepeatMode mode) { return playback->set_repeat(mode); },
             .repeat = [&] { return playback->repeat(); },
             .queue =
@@ -900,7 +912,7 @@ int run_daemon(int argc, char** argv) {
             }
             return;
         case Kind::Previous:
-            (void)playback->previous();
+            (void)playback->press_previous();
             return;
         case Kind::Raise:
             raise_window();
@@ -1031,7 +1043,7 @@ int run_daemon(int argc, char** argv) {
         }
         // A switch or seek waits for render(), so it ticks fast like playing
         // does. So do the bars after a pause, until they've fallen all the way.
-        const bool waiting = playback->switching() || playback->seeking();
+        const bool waiting = playback->switching() || playback->seeking() || playback->settling();
         const bool bars_falling = window_open && !spectrum->at_floor();
         const auto next = audio->state() == PlaybackState::Playing || waiting || bars_falling
                               ? kTickInterval
@@ -1133,6 +1145,13 @@ int run_daemon(int argc, char** argv) {
                          static_cast<unsigned long long>(playback->song_id()));
             playback->next_or_stop();
             return;
+        case PageVerdict::Retry:
+            std::fprintf(stderr,
+                         "Apple Music song %llu failed on the network; loading the "
+                         "page again and trying once more\n",
+                         static_cast<unsigned long long>(playback->song_id()));
+            playback->retry_song();
+            return;
         case PageVerdict::Stop:
             playback->stop_song();
             return;
@@ -1175,6 +1194,22 @@ int run_daemon(int argc, char** argv) {
         }
     };
 
+    // Once a window connects, the browser starts on the player page ahead of
+    // the first song, and the page starts Widevine's CDM, so the first song
+    // waits for neither (browser_warm_up.hpp, #390). Nothing goes to Apple:
+    // the developer token is still read at the first song. Like the first
+    // song's start, it blocks this thread until the browser is up. If it
+    // fails, the first song starts the browser as before (prepare_page).
+    am::daemon::BrowserWarmUp warm_up;
+    auto warm_up_if_due = [&] {
+        const bool due = warm_up.due(am::daemon::BrowserHost::built_in() && !quitting,
+                                     server->window_count() > 0, cef.has_value());
+        if (due && !start_cef(TrackSource::Catalog)) {
+            std::fprintf(stderr, "couldn't start the browser ahead of the first song, which "
+                                 "starts it then\n");
+        }
+    };
+
     if (playback->source() == TrackSource::None) {
         std::fprintf(stderr, "%s: stopped, nothing loaded, listening as %s. Ctrl-C quits.\n",
                      am::common::kDaemonName.data(), name);
@@ -1191,6 +1226,7 @@ int run_daemon(int argc, char** argv) {
     while (!quitting && ran) {
         ran = reactor->run_once(kIdleTickInterval);
         take_from_other_threads();
+        warm_up_if_due();
     }
 
     // Shutdown. Stop the audio first so nothing touches the ring buffer

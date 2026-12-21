@@ -68,6 +68,9 @@ enum class PageVerdict : std::uint8_t {
     PlayNext,  // the song is over: song_ended()
     Skip,      // the song can't play here: next_or_stop(), as Apple Music does
     Stop,      // nothing after it could play either: stop_song()
+    // The page couldn't reach Apple for this load, and hasn't been reloaded for
+    // it yet: retry_song() reloads the page and asks for the song once more.
+    Retry,
 };
 
 // What Playback asks of the daemon. Each is called on the reactor thread,
@@ -100,7 +103,20 @@ struct PlaybackHooks {
     std::function<void()> seeked;
     // The song stopped by itself (stop_song()): tell everyone.
     std::function<void()> stopped_itself;
+    // Loads the player page again, as when its renderer went (#373): a page
+    // MusicKit has wedged. The song asked for next runs once it's loaded.
+    std::function<void()> reload_page;
+    // The time, for settling Next and Previous presses. Without it nothing
+    // settles (every switch loads its song at once), and the end-of-song
+    // deadline (tick()) uses steady_clock::now(). A test sets it to move time
+    // by hand.
+    std::function<std::chrono::steady_clock::time_point()> now;
 };
+
+// How long a song may sit at its end, playing, before the daemon moves on
+// without the page's am:ended (#179). am:ended lands within a few ticks of
+// the position reaching the end; this is far past that.
+inline constexpr std::chrono::seconds kEndOfSongGrace{3};
 
 struct PlaybackSetup {
     TrackSource first = TrackSource::Tone;    // what's loaded when the daemon starts
@@ -112,6 +128,11 @@ struct PlaybackSetup {
     // to play something (--tone, --test-film, --clear-film; #166).
     PlaybackState state = PlaybackState::Playing;
 };
+
+// Next and Previous pressed again within this long of the last press only
+// move the queue; the song's load goes to the page once presses have settled
+// (#373). A burst of loads wedges MusicKit.
+inline constexpr std::chrono::milliseconds kSettleTime{300};
 
 class Playback {
   public:
@@ -138,6 +159,9 @@ class Playback {
     [[nodiscard]] std::chrono::microseconds length() const noexcept;
     [[nodiscard]] bool switching() const noexcept { return switching_.has_value(); }
     [[nodiscard]] bool seeking() const noexcept { return seeking_.has_value(); }
+    // A song's load is held back until Next and Previous presses settle
+    // (kSettleTime); tick() sends it.
+    [[nodiscard]] bool settling() const noexcept { return settling_; }
     // What a switch under way is going to, or else what plays.
     [[nodiscard]] TrackSource heading_to() const noexcept {
         return switching_ ? switching_->to : source_;
@@ -171,6 +195,9 @@ class Playback {
         bool stopped = false; // the Stop changed state(); the daemon publishes it
     };
     [[nodiscard]] NextPress press_next();
+    // Previous pressed, by a client or the media keys: previous(), settled
+    // like press_next().
+    [[nodiscard]] CommandStatus press_previous();
     [[nodiscard]] CommandStatus seek(std::chrono::microseconds to);
 
     // A play, pause or stop from a client or a media key: what plays is in
@@ -184,11 +211,19 @@ class Playback {
     // daemon's timer does, after the request's ack (#191, #207).
     void after_state_change();
     // From every tick: finishes a switch or a seek once the audio is quiet.
+    // Also the safety net for a song whose am:ended never comes (#179): one
+    // that has sat at its end, playing, for kEndOfSongGrace moves on as
+    // next_or_stop() does. A pause, seek, switch or stop in between starts the
+    // wait over, and an am:ended inside it does the job first.
     void tick();
 
     // The song can't play on (the token is missing or refused, or the page
     // can't play it): stop, as if by itself. A seek under way is dropped.
     void stop_song();
+    // judge() said Retry: the page is loaded again and the song asked for
+    // once more, under a new load number. Once per song: a second network
+    // error for it stops, so a real outage can't loop.
+    void retry_song();
     // The song is over, or can't play: the next item plays in the same
     // state, or after the last one the daemon stops and keeps the queue.
     void next_or_stop();
@@ -239,6 +274,8 @@ class Playback {
         // The page was playing when the switch began, so Chromium still
         // sends the old source for a while (#329).
         bool page_was_sending = false;
+        // A press in a burst of them: the song's load waits for it to settle.
+        bool settle = false;
     };
     struct Seek {
         std::chrono::microseconds to;
@@ -256,7 +293,10 @@ class Playback {
     [[nodiscard]] CommandStatus play_item(std::size_t index);
     void finish_switch();
     void finish_seek();
+    void end_song_if_stuck();
     void request_song(bool again);
+    // A press's time; true if it came within kSettleTime of the one before.
+    [[nodiscard]] bool note_press();
 
     audio::AudioPath& audio_;
     audio::SineGenerator& sine_;
@@ -293,6 +333,16 @@ class Playback {
     // Set when the daemon started stopped (#166) and nothing has played
     // since: nobody asked for that Stop either, so the first load plays.
     bool started_quiet_ = false;
+    // Set while a press's switch has finished but its song's load hasn't gone
+    // to the page: song_load_ is already the new number, so what the page
+    // says about the old song is ignored. last_press_ is when presses settle from.
+    bool settling_ = false;
+    bool settle_next_ = false; // the press being handled is one in a burst
+    std::optional<std::chrono::steady_clock::time_point> last_press_;
+    // The song's page was reloaded for its load already (retry_song()).
+    bool song_retried_ = false;
+    // When the song was first seen at its end, playing (end_song_if_stuck()).
+    std::optional<std::chrono::steady_clock::time_point> at_end_since_;
     std::optional<Switch> switching_;
     std::optional<Seek> seeking_;
 };

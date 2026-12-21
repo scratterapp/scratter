@@ -27,7 +27,9 @@ enum class Icon : std::uint8_t {
     Next,
     RepeatOff,
     RepeatAll,
-    RepeatOne
+    RepeatOne,
+    Queue,
+    Expand
 };
 
 // A round button with an icon drawn on it. ImGui's own buttons are text in a

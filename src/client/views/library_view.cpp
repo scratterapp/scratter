@@ -206,7 +206,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 0.8f, em * 1.5f});
     ImGui::BeginChild("##side", {side_width - gap, upper_height},
                       ImGuiChildFlags_AlwaysUseWindowPadding);
-    draw_side_bar(fonts, state, lib, screen);
+    draw_side_bar(fonts, state, lib);
     ImGui::EndChild();
     ImGui::PopStyleVar();
 
@@ -218,7 +218,12 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::SetNextWindowScroll({0.0f, 0.0f});
         scroll_to_top_ = false;
     }
-    ImGui::BeginChild("##playlist", {0.0f, upper_height}, ImGuiChildFlags_AlwaysUseWindowPadding);
+    // With the queue panel open, the middle gives up its right-hand side to it.
+    const bool queue_panel = queue_open_ && queue_ != nullptr;
+    const float queue_width =
+        queue_panel ? std::clamp(size.x * 0.30f, em * 16.0f, em * 24.0f) : 0.0f;
+    ImGui::BeginChild("##playlist", {-queue_width, upper_height},
+                      ImGuiChildFlags_AlwaysUseWindowPadding);
     if (search_open_ && search_ != nullptr) {
         search_->draw(fonts, state, link);
     } else {
@@ -228,25 +233,32 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
 
+    // The queue, a rounded panel like the side bar, down the right.
+    if (queue_panel) {
+        ImGui::SameLine(0.0f, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, em * 1.5f});
+        ImGui::BeginChild("##queue", {queue_width - gap, upper_height},
+                          ImGuiChildFlags_AlwaysUseWindowPadding);
+        if (const std::optional<std::size_t> row = queue_->draw(fonts, state)) {
+            jump_to_queue_row(*row, state, link);
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+    }
+
     ImGui::PopStyleVar(2);
 
     draw_player_bar(fonts, state, telemetry, link, screen);
     ImGui::End();
 }
 
-void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
-                                Screen& screen) {
+void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + em * 0.6f);
     draw_app_label(fonts);
     ImGui::Dummy({0.0f, em * 0.8f});
 
-    ImGui::PushID("now playing");
-    if (side_bar_item("Now playing", false)) {
-        screen = Screen::NowPlaying;
-    }
-    ImGui::PopID();
     if (search_ != nullptr) {
         ImGui::PushID("search");
         if (side_bar_item("Search", search_open_) && !search_open_) {
@@ -265,14 +277,14 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     // When no playlists are listed (signed out, loading, failed, or empty),
     // still offer a clickable item so the user can always return from Search
     // to the library pane.
+    const bool pane_open = search_open_;
     if (!state.has_auth || state.auth != AuthState::SignedIn) {
         ImGui::PushID("library_signed_out");
         const std::string_view label = state.has_auth && state.auth == AuthState::SignedOut
                                            ? std::string_view{"Sign in to view"}
                                            : std::string_view{"Your Library"};
-        if (side_bar_item(label, !search_open_) && search_open_) {
-            search_open_ = false;
-            scroll_to_top_ = true;
+        if (side_bar_item(label, !pane_open) && pane_open) {
+            close_panes();
         }
         ImGui::PopID();
         return;
@@ -280,9 +292,8 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
 
     if (lib.status == LibraryStatus::Loading) {
         ImGui::PushID("library_loading");
-        if (side_bar_item("Loading\xE2\x80\xA6", !search_open_) && search_open_) {
-            search_open_ = false;
-            scroll_to_top_ = true;
+        if (side_bar_item("Loading\xE2\x80\xA6", !pane_open) && pane_open) {
+            close_panes();
         }
         ImGui::PopID();
         return;
@@ -290,9 +301,8 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
 
     if (!lib.playlists || lib.playlists->playlists.empty()) {
         ImGui::PushID("library_empty");
-        if (side_bar_item("Your Library", !search_open_) && search_open_) {
-            search_open_ = false;
-            scroll_to_top_ = true;
+        if (side_bar_item("Your Library", !pane_open) && pane_open) {
+            close_panes();
         }
         ImGui::PopID();
         return;
@@ -316,8 +326,7 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
                 }
                 open_ = i;
                 open_id_ = std::string{playlists[i].id};
-                search_open_ = false;
-                scroll_to_top_ = true;
+                close_panes();
                 library_.open_playlist(open_id_);
                 // Refresh this frame's snapshot so draw_playlist() doesn't
                 // flash the previous playlist's track state for a frame.
@@ -372,6 +381,29 @@ void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
             link.check_sign_in();
         }
     }
+}
+
+void LibraryView::jump_to_queue_row(std::size_t index, const DaemonState& state, DaemonLink& link) {
+    const common::QueueList* list = state.queue_list.get();
+    if (list == nullptr || index >= list->items.size()) {
+        return;
+    }
+    const RequestId request = link.replace_queue(list->items, index, /*play_if_paused=*/true);
+    last_queue_jump_ = QueueJump{.request = request, .index = index, .items = list->items.size()};
+    // The same songs, so the playlist they came from is still the one playing.
+    if (!active_playlist_id_.empty()) {
+        pending_playlist_id_ = active_playlist_id_;
+        pending_playlist_name_ = active_playlist_name_;
+        pending_playlist_request_ = request;
+        pending_playlist_confirmed_ = false;
+        pending_before_revision_ =
+            state.has_queue ? std::optional<std::uint32_t>{state.queue_revision} : std::nullopt;
+    }
+}
+
+void LibraryView::close_panes() {
+    search_open_ = false;
+    scroll_to_top_ = true;
 }
 
 void LibraryView::clear_asked_queue() {
@@ -823,11 +855,34 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     }
     ImGui::PopFont();
 
-    // The volume on the right, when there's room for it beside the middle.
+    // The two toggles at the right end (#376): the queue panel, then the
+    // now-playing view, lit while they're on. The volume sits left of them.
+    const float middle_y = top + bar_height * 0.5f;
+    const float toggle_radius = em * 0.95f;
+    const float toggle_gap = em * 0.5f;
+    float toggles_left = window_at.x + size.x - em * 1.5f;
+    toggles_left -= toggle_radius * 2.0f;
+    ImGui::SetCursorScreenPos({toggles_left, middle_y - toggle_radius});
+    if (round_button("##now playing toggle", "Now playing (Esc goes back)", Icon::Expand,
+                     toggle_radius, false, true)) {
+        screen = Screen::NowPlaying;
+    }
+    if (queue_ != nullptr) {
+        toggles_left -= toggle_gap + toggle_radius * 2.0f;
+        ImGui::SetCursorScreenPos({toggles_left, middle_y - toggle_radius});
+        if (round_button("##queue toggle", queue_open_ ? "Hide the queue" : "Show the queue",
+                         Icon::Queue, toggle_radius, queue_open_, true)) {
+            queue_open_ = !queue_open_;
+            if (queue_open_) {
+                queue_->scroll_to_current();
+            }
+        }
+    }
+
+    // The volume, when there's room for it beside the middle.
     const float slider_width = em * 6.5f;
-    const float slider_x = window_at.x + size.x - em * 1.5f - slider_width;
+    const float slider_x = toggles_left - em * 1.2f - slider_width;
     if (slider_x - em * 3.0f > center_x + em * 13.0f) {
-        const float middle_y = top + bar_height * 0.5f;
         ImGui::SetCursorScreenPos({slider_x - em * 2.6f, middle_y - em * 0.36f});
         small_caps(fonts, "VOL", kTextDim);
         if (!slider_held_) {
