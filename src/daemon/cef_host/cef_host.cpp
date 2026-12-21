@@ -977,14 +977,19 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
         // software) and an audio service process. Running both on threads of
         // the daemon instead saves about 75 MB (docs/BENCHMARKS.md).
         command_line->AppendSwitch("in-process-gpu");
-        // One switch for both features: a second --disable-features would
+        // One switch for all the features: a second --disable-features would
         // replace the first. PartitionAllocDanglingPtr is a check for
         // Chromium's own developers that aborts at exit when Chromium leaves a
         // dangling pointer behind during shutdown, which it does with the GPU
         // and audio in-process. Only unofficial builds of Chromium, like our
         // own CEF build, have that check; CEF's official builds don't.
-        command_line->AppendSwitchWithValue("disable-features",
-                                            "AudioServiceOutOfProcess,PartitionAllocDanglingPtr");
+        // HardwareMediaKeyHandling is Chromium's own media player on the
+        // desktop (MPRIS, or Windows' media controls), whose buttons would go
+        // to the page behind the daemon's back (#396); ours is
+        // media_controls.hpp. The page's navigator.mediaSession still works.
+        command_line->AppendSwitchWithValue(
+            "disable-features",
+            "AudioServiceOutOfProcess,PartitionAllocDanglingPtr,HardwareMediaKeyHandling");
         // No built-in extensions (the PDF viewer and the like), and none of
         // Chromium's own background requests (field trials, safe-browsing
         // lists). The page's own requests aren't affected.

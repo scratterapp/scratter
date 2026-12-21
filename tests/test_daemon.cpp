@@ -2334,6 +2334,77 @@ TEST_CASE("stopping the daemon right after CEF starts exits cleanly (#306)", "[d
     }
 }
 
+namespace {
+
+// The media players on the session bus `bus`: the names under
+// org.mpris.MediaPlayer2.
+std::vector<std::string> media_players(sd_bus* bus) {
+    char** names = nullptr;
+    REQUIRE(sd_bus_list_names(bus, &names, nullptr) >= 0);
+    std::vector<std::string> players;
+    for (char** name = names; name != nullptr && *name != nullptr; ++name) {
+        if (std::string_view(*name).starts_with("org.mpris.MediaPlayer2.")) {
+            players.emplace_back(*name);
+        }
+        std::free(*name); // sd-bus hands over the list and each name in it
+    }
+    std::free(static_cast<void*>(names));
+    return players;
+}
+
+} // namespace
+
+// Chromium registers a media player of its own once a page plays, whose
+// controls go around the daemon (#396).
+TEST_CASE("the daemon is the only media player on the bus while a page plays", "[daemon][cef]") {
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    // A bus of the test's own, so the desktop's players aren't on it.
+    const am::test::PrivateBus private_bus("daemon-one-player");
+    if (!private_bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    RuntimeDir dir;
+    const ScopedCache cache(dir);
+    const std::string name = unique_name() + "-one-player";
+    const std::filesystem::path log = dir.path / "daemon.log";
+    Daemon daemon(name, {"--clear-film"}, Start::Quiet, log);
+
+    // The film comes from the internet, and needs a CEF that decodes AAC.
+    const auto logged = [&log](std::string_view line) {
+        return read_file(log).find(line) != std::string::npos;
+    };
+    const auto film_deadline = std::chrono::steady_clock::now() + 60s;
+    while (!logged("page audio started") && std::chrono::steady_clock::now() < film_deadline) {
+        if (logged("Shaka Player did not load") || logged("cannot decode AAC")) {
+            std::puts("AM_TEST_SKIPPED: the film needs the internet and a CEF with AAC");
+            return;
+        }
+        std::this_thread::sleep_for(50ms);
+    }
+    INFO(read_file(log));
+    REQUIRE(logged("page audio started"));
+
+    // Chromium's shows up within a moment of the sound.
+    sd_bus* bus = nullptr;
+    REQUIRE(sd_bus_open_user(&bus) >= 0);
+    const std::vector<std::string> only_ours = {"org.mpris.MediaPlayer2." + name};
+    std::vector<std::string> players;
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    do {
+        players = media_players(bus);
+        std::this_thread::sleep_for(50ms);
+    } while (players == only_ours && std::chrono::steady_clock::now() < deadline);
+    CHECK(players == only_ours);
+    sd_bus_flush_close_unref(bus);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("after CEF fails to start, later loads fail too and the daemon plays on",
           "[daemon][cef]") {
     const CefDisplay display;
