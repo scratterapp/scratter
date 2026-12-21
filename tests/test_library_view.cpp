@@ -944,7 +944,7 @@ TEST_CASE("the player bar's repeat button asks for the next mode", "[library][re
     scene.frame();
     const float em = ImGui::GetFontSize();
     const float top = size.y - em * 0.5f - em * 4.6f;
-    const ImVec2 repeat{size.x * 0.5f + em * 4.35f + em * 0.75f, top + em * 4.6f * 0.40f};
+    const ImVec2 repeat{size.x * 0.5f + em * 4.05f + em * 0.75f, top + em * 4.6f * 0.40f};
     CHECK(scene.view.repeat_shown() == am::common::RepeatMode::Off);
     const am::client::RequestId before = scene.link->stop();
     scene.click(repeat);
@@ -1315,6 +1315,8 @@ TEST_CASE("the player bar keeps its volume at the default and the smallest windo
         CHECK(scene.view.volume_width() >= em * 3.0f);
         // Wider windows get the full slider, narrow ones a shorter one.
         CHECK(scene.view.volume_width() <= em * 6.5f);
+        // Its label starts right of the repeat button, not on top of it (#318).
+        CHECK(scene.view.volume_gap() >= em * 0.5f);
     }
     const ImVec2 wide{1024.0f, 600.0f};
     const Headless imgui{wide};

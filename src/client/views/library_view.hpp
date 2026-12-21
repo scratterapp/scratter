@@ -67,6 +67,9 @@ class LibraryView {
     [[nodiscard]] bool queue_open() const { return queue_open_; }
     // How wide the player bar's volume slider was last frame, 0 if it didn't fit.
     [[nodiscard]] float volume_width() const { return volume_width_; }
+    // The space between the repeat button and the volume's label last frame,
+    // for the tests; 0 if the volume didn't fit.
+    [[nodiscard]] float volume_gap() const { return volume_gap_; }
     // The newest "play this queue row now" sent from the queue panel, for the
     // tests: its ReplaceQueue request, the row, and how many items it carried.
     struct QueueJump {
@@ -153,6 +156,7 @@ class LibraryView {
     // The player bar's position bar, as in NowPlayingView.
     SeekBar seek_;
     float volume_width_ = 0.0f;
+    float volume_gap_ = 0.0f;
 };
 
 } // namespace am::client
