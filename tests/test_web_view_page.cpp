@@ -157,7 +157,8 @@ TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
     CHECK(view.sample_rate_hz == 44100);
     CHECK(view.browser_arguments ==
           Strings{"--disable-background-timer-throttling", "--disable-renderer-backgrounding",
-                  "--disable-backgrounding-occluded-windows", "--disable-gpu"});
+                  "--disable-backgrounding-occluded-windows", "--disable-gpu",
+                  "--disable-features=HardwareMediaKeyHandling"});
     REQUIRE(view.page);
     CHECK(view.page(kPlayerUrl).has_value());
     REQUIRE(view.allows);
@@ -197,8 +198,8 @@ TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
     // Offline (tests only) adds a switch that keeps it off the network.
     options.offline = true;
     auto offline = am::daemon::web_view_options(options, host.inbox, 8, *audio);
-    REQUIRE(offline.browser_arguments.size() == 5);
-    CHECK(offline.browser_arguments[4] == am::daemon::kOfflineSwitch);
+    REQUIRE(offline.browser_arguments.size() == 6);
+    CHECK(offline.browser_arguments[5] == am::daemon::kOfflineSwitch);
 }
 
 TEST_CASE("the web view's audio goes into the audio path, as CEF's does") {

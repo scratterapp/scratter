@@ -71,11 +71,13 @@ inline constexpr std::string_view kWebViewPageOrigin = "https://player.invalid/"
 // and --disable-gpu: the page is never shown and only plays audio, so the GPU
 // has nothing to draw. Without it the GPU process commits about 15 MB instead
 // of 84 (#187). WebView2 still starts that process; it draws in software.
-inline constexpr std::array<std::string_view, 4> kWebViewSwitches{
-    "--disable-background-timer-throttling",
-    "--disable-renderer-backgrounding",
-    "--disable-backgrounding-occluded-windows",
-    "--disable-gpu",
+// Also --disable-features=HardwareMediaKeyHandling, which keeps the page's
+// playback out of Windows' media controls: the page isn't muted (#316), and
+// without it Chromium shows it there as a second player beside the daemon's own.
+inline constexpr std::array<std::string_view, 5> kWebViewSwitches{
+    "--disable-background-timer-throttling",       "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",    "--disable-gpu",
+    "--disable-features=HardwareMediaKeyHandling",
 };
 
 // For BrowserHostOptions::offline: everything goes through a proxy on a

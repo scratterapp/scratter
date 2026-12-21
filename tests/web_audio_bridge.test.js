@@ -81,7 +81,18 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
             this.sources = [];
             this.modules = [];
             this.audioWorklet = { addModule: (url) => { this.modules.push(url); return Promise.resolve(); } };
+            this.destination = { name: 'destination' };
+            this.constants = [];
             contexts.push(this);
+        }
+        createConstantSource() {
+            const source = {
+                offset: { value: 1 }, to: [], started: false,
+                connect(node) { this.to.push(node); },
+                start() { this.started = true; },
+            };
+            this.constants.push(source);
+            return source;
         }
         resume() { ++this.resumes; this.state = 'running'; return Promise.resolve(); }
         close() { this.state = 'closed'; return Promise.resolve(); }
@@ -249,6 +260,22 @@ test('the ring makes the context at its rate, and a worklet that plays nowhere',
     assert.equal(await p.page.amAudioBridge.context(), p.contexts[0]);
     // Nothing tapped yet, so the worklet is off.
     assert.deepEqual(p.nodes[0].said, [false]);
+});
+
+// Chromium drives a context whose output is all zeros from a timer that runs
+// slow and stalls, so the worklet's blocks come in bursts (#316). The bridge
+// keeps a constant far below anything audible going to the destination.
+test('the context plays an inaudible constant, so its output is never all zeros', async () => {
+    const p = openPage();
+    p.give(p.ring({ rate: 48000 }));
+    await settle();
+    const context = p.contexts[0];
+    assert.equal(context.constants.length, 1);
+    const awake = context.constants[0];
+    assert.ok(awake.started);
+    assert.deepEqual(awake.to, [context.destination]);
+    assert.ok(awake.offset.value > 0);
+    assert.ok(awake.offset.value < 1e-10); // 200 dB under full scale
 });
 
 test('a ring that isn\'t one is given back and never written', async () => {
