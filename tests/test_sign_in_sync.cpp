@@ -39,7 +39,7 @@ struct VaultCalls {
     bool refuse_remove = false;
 };
 
-UserToken::Vault vault(AuthState found, std::shared_ptr<VaultCalls> calls) {
+UserToken::Vault vault(AuthState found, const std::shared_ptr<VaultCalls>& calls) {
     return {.read =
                 [found] {
                     return SavedUserToken{.state = found,
