@@ -96,6 +96,7 @@
 #include "daemon/audio_engine/spectrum.hpp"
 #include "daemon/audio_engine/tone_pacer.hpp"
 #include "daemon/browser_host.hpp"
+#include "daemon/browser_warm_up.hpp"
 #include "daemon/control_server.hpp"
 #include "daemon/playback.hpp"
 #include "daemon/tick_deadline.hpp"
@@ -370,10 +371,11 @@ int run_daemon(int argc, char** argv) {
 
     // While a film or a song plays, CEF's audio thread fills the ring buffer
     // instead of the tick. CEF starts with the daemon for --test-film or
-    // --clear-film, otherwise the first time a client loads a film or a song,
-    // and then stays up until the daemon quits (CEF can't start twice in one
-    // process). Declared after `audio` and the sink so it's destroyed before
-    // them.
+    // --clear-film, otherwise when a window first connects (warm_up_if_due(),
+    // #390) or the first time a client loads a film or a song, whichever
+    // comes first, and then stays up until the daemon quits (CEF can't start
+    // twice in one process). Declared after `audio` and the sink so it's
+    // destroyed before them.
     using Page = am::daemon::BrowserHostOptions::Page;
     std::optional<am::daemon::BrowserHost> cef;
     Page page_open = Page::WidevineFilm; // which page the browser has, or is going to
@@ -1176,6 +1178,22 @@ int run_daemon(int argc, char** argv) {
         }
     };
 
+    // Once a window connects, the browser starts on the player page ahead of
+    // the first song, and the page starts Widevine's CDM, so the first song
+    // waits for neither (browser_warm_up.hpp, #390). Nothing goes to Apple:
+    // the developer token is still read at the first song. Like the first
+    // song's start, it blocks this thread until the browser is up. If it
+    // fails, the first song starts the browser as before (prepare_page).
+    am::daemon::BrowserWarmUp warm_up;
+    auto warm_up_if_due = [&] {
+        const bool due = warm_up.due(am::daemon::BrowserHost::built_in() && !quitting,
+                                     server->window_count() > 0, cef.has_value());
+        if (due && !start_cef(TrackSource::Catalog)) {
+            std::fprintf(stderr, "couldn't start the browser ahead of the first song, which "
+                                 "starts it then\n");
+        }
+    };
+
     if (playback->source() == TrackSource::None) {
         std::fprintf(stderr, "%s: stopped, nothing loaded, listening as %s. Ctrl-C quits.\n",
                      am::common::kDaemonName.data(), name);
@@ -1192,6 +1210,7 @@ int run_daemon(int argc, char** argv) {
     while (!quitting && ran) {
         ran = reactor->run_once(kIdleTickInterval);
         take_from_other_threads();
+        warm_up_if_due();
     }
 
     // Shutdown. Stop the audio first so nothing touches the ring buffer

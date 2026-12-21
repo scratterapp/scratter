@@ -70,6 +70,7 @@ set(AM_TESTS
     test_token_reader
     test_play_queue
     test_tick_deadline
+    test_browser_warm_up
     test_playback
     test_user_token
     test_imgui_flags
