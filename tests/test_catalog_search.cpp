@@ -472,7 +472,9 @@ TEST_CASE("the newest call's ids are sent first", "[search][lookup]") {
     for (std::size_t i = 0; first_batch.size() < 300; ++i) {
         first_batch.push_back(ids[i]);
     }
-    server.answer(songs_path(first_batch), Answer{.body = songs_body(first_batch)});
+    // The other batch gets a 404, and gets it first: the answers' order doesn't matter.
+    server.answer(songs_path(first_batch),
+                  Answer{.body = songs_body(first_batch), .delay = std::chrono::milliseconds{100}});
     // Hold the keyring so both calls land before the first batch is taken.
     std::mutex gate;
     gate.lock();
@@ -485,8 +487,8 @@ TEST_CASE("the newest call's ids are sent first", "[search][lookup]") {
     search.lookup_songs(ids);
     search.lookup_songs(screen);
     gate.unlock();
-    const auto got = wait_for_lookups(search, 300);
-    REQUIRE(got.size() >= 300);
+    const auto got = wait_for_lookups(search, 600);
+    REQUIRE(got.size() == 600);
     std::set<std::uint64_t> found;
     for (const auto& song : got) {
         if (song.found) {
