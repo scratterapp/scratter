@@ -65,7 +65,7 @@ using common::TrackSource;
 enum class PageVerdict : std::uint8_t {
     Ignore,    // old news, or nothing for playback to do
     TakeTrack, // the song's details: take_song(), then tell everyone
-    PlayNext,  // the song is over: next_or_stop()
+    PlayNext,  // the song is over: song_ended()
     Skip,      // the song can't play here: next_or_stop(), as Apple Music does
     Stop,      // nothing after it could play either: stop_song()
 };
@@ -162,8 +162,9 @@ class Playback {
     [[nodiscard]] CommandStatus previous();
     // Next pressed, by a client's NextTrackReq or the media keys (#290): the
     // next item, or on the last item a Stop, as Apple Music, Spotify and
-    // MPRIS do, keeping the queue. Failed, as next(), with nothing loaded.
-    // Both paths use this, so they can't drift.
+    // MPRIS do, keeping the queue. With repeat All or One the last item goes to
+    // the first instead (#318): pressing Next means you want a song. Failed, as next(), with
+    // nothing loaded. Both paths use this, so they can't drift.
     struct NextPress {
         CommandStatus status = CommandStatus::Ok; // next()'s, or Ok for the Stop
         bool at_end = false;                      // it was the last item, so a Stop
@@ -191,6 +192,18 @@ class Playback {
     // The song is over, or can't play: the next item plays in the same
     // state, or after the last one the daemon stops and keeps the queue.
     void next_or_stop();
+    // The song ended by itself (am:ended): as next_or_stop(), except that
+    // repeat One plays it again, and repeat All plays the first item after
+    // the last (#318). A song that can't play (PageVerdict::Skip) goes to
+    // next_or_stop() instead, so a queue nothing in can play doesn't go round
+    // for ever.
+    void song_ended();
+
+    // The repeat mode (#318): Off, as at start, All or One. It's the
+    // daemon's, not the queue's, so replacing or loading the queue keeps it.
+    // It's kept in memory only, for now. True if that changed it.
+    [[nodiscard]] common::RepeatMode repeat() const noexcept { return repeat_; }
+    [[nodiscard]] bool set_repeat(common::RepeatMode mode) noexcept;
 
     // The player page has just been handed a new Apple ID sign-in (#163).
     // MusicKit keeps playing a song as it was loaded, so a preview (or a song
@@ -259,6 +272,7 @@ class Playback {
     // queue, and its old index could point past the new queue's end.
     PlayQueue queue_;
     std::optional<std::size_t> playing_index_ = 0;
+    common::RepeatMode repeat_ = common::RepeatMode::Off;
     // The song, when source_ is Catalog: its catalog id, and what the player
     // page said about it (am:track), once it has. Until then `song_` is for
     // another id, or empty (song_info.hpp).
