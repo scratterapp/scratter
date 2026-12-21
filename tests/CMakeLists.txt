@@ -80,6 +80,7 @@ set(AM_TESTS
     test_web_audio_ring
     test_hot_path_allocations
     test_tray_icon
+    test_daemon_launch
     test_tray_actions
 )
 
