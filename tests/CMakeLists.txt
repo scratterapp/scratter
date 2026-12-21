@@ -74,6 +74,7 @@ set(AM_TESTS
     test_browser_warm_up
     test_playback
     test_user_token
+    test_sign_in_sync
     test_imgui_flags
     test_theme
     test_web_view
@@ -240,6 +241,8 @@ endif()
 target_link_libraries(test_token_reader PRIVATE am_net)
 # The Music-User-Token's vault calls (user_token.hpp).
 target_link_libraries(test_user_token PRIVATE am_net)
+# What the player page is told about sign-in (sign_in_sync.hpp).
+target_link_libraries(test_sign_in_sync PRIVATE am_net)
 target_link_libraries(test_track_metadata PRIVATE am_page_events)
 # What plays, and the switches and seeks on their way (playback.hpp).
 target_link_libraries(test_playback PRIVATE am_playback)
