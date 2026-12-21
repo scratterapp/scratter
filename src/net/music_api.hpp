@@ -19,8 +19,10 @@
 
 #include "net/http_client.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -32,6 +34,8 @@ inline constexpr std::string_view kMusicApiOrigin = "https://api.music.apple.com
 // most 100 items.
 inline constexpr std::uint32_t kMaxSearchLimit = 25;
 inline constexpr std::uint32_t kMaxLibraryLimit = 100;
+// Apple answers /songs?ids= for at most this many ids at once.
+inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
 
 // A storefront is a country's store, named by its two-letter code in lower
 // case ("us", "gb", "jp"). The catalog differs between them.
@@ -58,6 +62,15 @@ inline constexpr std::uint32_t kMaxLibraryLimit = 100;
                                                  std::string_view storefront, std::string_view term,
                                                  std::uint32_t limit,
                                                  std::string_view origin = kMusicApiOrigin);
+
+// GET /v1/catalog/{storefront}/songs?ids=a,b,c for those songs' names, at most
+// kMaxSongIdsPerRequest of them (the rest of `ids` is left out). Ids Apple
+// doesn't know are missing from the answer, which goes to
+// CatalogParser::parse_songs().
+[[nodiscard]] HttpRequest catalog_songs_request(std::string_view developer_token,
+                                                std::string_view storefront,
+                                                std::span<const std::uint64_t> ids,
+                                                std::string_view origin = kMusicApiOrigin);
 
 // GET /v1/me/library/playlists for the signed-in user's playlists, up to
 // `limit` per page (1 to kMaxLibraryLimit; clamped). Needs both tokens. The

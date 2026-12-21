@@ -8,7 +8,9 @@
 //   SearchState s = search.state();      // once per frame: a copy
 //   for (const net::Song& song : s.page->results.songs) { ... }
 //
-// Nothing starts until the first search(), so a window that never searches
+// The same threads look up song names by id for the queue (lookup_songs()).
+//
+// Nothing starts until the first search() or lookup_songs(), so a window that never searches
 // costs nothing more to open (the relaunch gate times am-ui's start-up, #89):
 // no keyring, no curl, no thread. The first search starts two threads:
 //
@@ -36,8 +38,10 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace am::pal {
 class CredentialVault;
@@ -69,6 +73,17 @@ struct SearchState {
     SearchStatus status = SearchStatus::Idle;
     std::string message; // for NoToken and Failed: one line for the window
     std::shared_ptr<const SearchPage> page;
+};
+
+// What one song-name lookup (CatalogSearch::lookup_songs) came to for a catalog
+// id: the song's words, or `found` false when the catalog doesn't have it or
+// the request failed.
+struct LookedUpSong {
+    std::uint64_t catalog_id = 0;
+    bool found = false;
+    std::string title;
+    std::string artist;
+    std::uint64_t duration_micros = 0;
 };
 
 struct CatalogSearchOptions {
@@ -119,12 +134,29 @@ class CatalogSearch {
 
     [[nodiscard]] SearchState state() const;
 
+    // Looks up the names of songs by catalog id (the queue shows ids, #379),
+    // on the same threads and token as a search, in batches of
+    // net::kMaxSongIdsPerRequest to /v1/catalog/{storefront}/songs?ids=.
+    // Returns at once. Each id is asked once, ever: one already asked for,
+    // answered or failed, is skipped, so a failure isn't retried every frame.
+    // `ids` go before any still waiting from earlier calls (in the order
+    // given), so the caller passes the rows on screen last. An id of 0 is
+    // skipped. A lookup doesn't disturb a search, and the other way round.
+    void lookup_songs(std::span<const std::uint64_t> ids);
+
+    // The lookups answered since the last call, each id once, found or not
+    // (a failed request counts every id in it as not found). The wake callback
+    // runs when some arrive.
+    [[nodiscard]] std::vector<LookedUpSong> take_lookups();
+
     // Whether any search thread, even one let go when its CatalogSearch went,
     // is still reading the keyring. am-ui's main() leaves with std::_Exit()
     // when one is, so exit() doesn't tear libsecret down under it.
     [[nodiscard]] static bool token_reads_under_way() noexcept;
 
   private:
+    void start_thread();
+
     struct Impl;
     std::shared_ptr<Impl> impl_;
 };

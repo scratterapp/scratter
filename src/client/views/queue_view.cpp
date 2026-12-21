@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <string>
+#include <vector>
 
 namespace am::client {
 
@@ -16,6 +17,8 @@ void QueueView::follow(const DaemonState& state) {
     }
     if (search_ != nullptr) {
         known_.learn(search_->state());
+        const std::vector<LookedUpSong> looked_up = search_->take_lookups();
+        known_.learn(looked_up);
     }
     known_.learn(state);
 }
@@ -108,6 +111,7 @@ std::optional<std::size_t> QueueView::draw(const Fonts& fonts, const DaemonState
     // answering) would send the queue back to what it just left.
     const bool can_jump = state.has_queue && list->revision == state.queue_revision;
     std::optional<std::size_t> jump;
+    std::vector<std::uint64_t> visible_unnamed; // the rows drawn that still need a name
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     ImGuiListClipper clipper;
     clipper.Begin(static_cast<int>(list->items.size()), row_height);
@@ -115,6 +119,9 @@ std::optional<std::size_t> QueueView::draw(const Fonts& fonts, const DaemonState
         for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
             const auto index = static_cast<std::size_t>(row);
             const QueueRowText text = queue_row_text(list->items[index], known_);
+            if (needs_name_lookup(list->items[index], known_)) {
+                visible_unnamed.push_back(list->items[index].catalog_id);
+            }
             const bool playing = current == index;
             const bool played = current && index < *current;
             const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -177,6 +184,27 @@ std::optional<std::size_t> QueueView::draw(const Fonts& fonts, const DaemonState
     }
     ImGui::PopStyleVar();
     ImGui::Dummy({0.0f, em});
+
+    // Ask the catalog for the names missing. A new list asks for all of its
+    // unnamed songs, the rest of the queue behind the rows on screen (the
+    // later call goes first); after that only the rows on screen are asked
+    // again, so one scrolled to before its turn is moved up. Each id goes out
+    // once (CatalogSearch::lookup_songs).
+    if (search_ != nullptr) {
+        if (state.queue_list != asked_list_) {
+            asked_list_ = state.queue_list;
+            std::vector<std::uint64_t> rest;
+            for (const common::QueueItem& item : list->items) {
+                if (needs_name_lookup(item, known_)) {
+                    rest.push_back(item.catalog_id);
+                }
+            }
+            search_->lookup_songs(rest);
+        }
+        if (!visible_unnamed.empty()) {
+            search_->lookup_songs(visible_unnamed);
+        }
+    }
     return jump;
 }
 

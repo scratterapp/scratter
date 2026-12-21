@@ -97,6 +97,25 @@ HttpRequest catalog_search_request(std::string_view developer_token, std::string
     };
 }
 
+HttpRequest catalog_songs_request(std::string_view developer_token, std::string_view storefront,
+                                  std::span<const std::uint64_t> ids, std::string_view origin) {
+    std::string url(origin);
+    url += "/v1/catalog/";
+    url += query_escape(storefront);
+    url += "/songs?ids=";
+    const std::size_t count = std::min(ids.size(), kMaxSongIdsPerRequest);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (i != 0) {
+            url += ',';
+        }
+        url += std::to_string(ids[i]);
+    }
+    return HttpRequest{
+        .url = std::move(url),
+        .headers = auth_headers(developer_token),
+    };
+}
+
 HttpRequest library_playlists_request(std::string_view developer_token, std::string_view user_token,
                                       std::uint32_t limit, std::string_view origin) {
     const std::uint32_t clamped = std::clamp(limit, std::uint32_t{1}, kMaxLibraryLimit);
