@@ -1300,3 +1300,28 @@ TEST_CASE("a jump in the queue keeps naming the playlist it came from (#376)",
     CHECK(scene.view.active_playlist_id() == "p.1");
     CHECK(scene.view.active_playlist_name() == "Late Night Drive");
 }
+
+TEST_CASE("the player bar keeps its volume at the default and the smallest window (#388)",
+          "[library][view][queue]") {
+    // The window opens 1024 wide (main_client.cpp), and can shrink to 640.
+    for (const ImVec2 size : {ImVec2{1024.0f, 600.0f}, ImVec2{640.0f, 400.0f}}) {
+        const Headless imgui{size};
+        Scene scene;
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        REQUIRE(scene.wait_until_loaded());
+        scene.frame();
+        const float em = ImGui::GetFontSize();
+        CHECK(scene.view.volume_width() >= em * 3.0f);
+        // Wider windows get the full slider, narrow ones a shorter one.
+        CHECK(scene.view.volume_width() <= em * 6.5f);
+    }
+    const ImVec2 wide{1024.0f, 600.0f};
+    const Headless imgui{wide};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    scene.frame();
+    CHECK(scene.view.volume_width() == ImGui::GetFontSize() * 6.5f);
+}

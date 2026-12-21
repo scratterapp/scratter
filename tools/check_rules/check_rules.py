@@ -2,7 +2,7 @@
 """Checks the repo rules that would otherwise rest on people and agents remembering them.
 
     tools/check_rules/check_rules.py all
-    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | doc-paths | app-name | banned
+    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | doc-paths | app-name | banned
     tools/check_rules/check_rules.py commits BASE HEAD
     tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
 
@@ -28,6 +28,11 @@ and runs.
 
 tracked: git tracks no credentials, tokens, keys, CEF binaries or Widevine
 files (the CEF patches in third_party/cef-patches/ are allowed).
+
+conflict-markers: no text file git tracks has a line a merge or rebase left
+behind: "<<<<<<< ", "||||||| ", ">>>>>>> ", or "=======" alone. The compiler
+catches those in C++, but nothing else does in Markdown, CMake, JS or YAML.
+A Markdown heading underlined with exactly seven = counts too; use # instead.
 
 doc-paths: every repo path a Markdown file names in backticks or a relative
 link exists, so docs can't point at moved or deleted files.
@@ -307,6 +312,31 @@ def check_tracked(root: Path) -> list[str]:
     return tracked_problems_in([p for p in out.split("\0") if p])
 
 
+# At the start of a line, as git writes them. git ends "=======" there.
+CONFLICT_MARKER = re.compile(r"^(?:(?:<{7}|\|{7}|>{7})(?: |$)|={7}$)")
+
+
+def conflict_markers_in(text: str) -> list[tuple[int, str]]:
+    return [(number, line) for number, line in enumerate(text.splitlines(), 1)
+            if CONFLICT_MARKER.match(line)]
+
+
+def check_conflict_markers(root: Path) -> list[str]:
+    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], check=True,
+                         stdout=subprocess.PIPE, encoding="utf-8").stdout
+    problems = []
+    for name in sorted({p for p in out.split("\0") if p}):  # a file in conflict is listed three times
+        path = root / name
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if b"\0" in data:  # binary: an image or a font
+            continue
+        for number, line in conflict_markers_in(data.decode("utf-8", errors="replace")):
+            problems.append(f"{name}:{number}: a leftover merge conflict marker: {line}")
+    return problems
+
+
 TOP_DIRS = ("src", "tests", "tools", "bench", "cmake", "docs", "packaging", "third_party", ".github")
 BACKTICK_PATH = re.compile(r"`((?:" + "|".join(map(re.escape, TOP_DIRS)) + r")/[^`\s]*)`")
 LINK_PATH = re.compile(r"\]\(([^)#\s]+)(?:#[^)]*)?\)")
@@ -522,6 +552,7 @@ LOCAL_CHECKS = {
     "nolint": (check_nolint, "NOLINTs without check names or a reason"),
     "tests": (check_tests_registered, "test files missing from tests/CMakeLists.txt"),
     "tracked": (check_tracked, "files that must never be committed"),
+    "conflict-markers": (check_conflict_markers, "leftover merge conflict markers"),
     "doc-paths": (check_doc_paths, "Markdown paths that don't exist"),
     "app-name": (check_app_name, "hard-coded app names"),
     "banned": (check_banned, "banned APIs"),

@@ -830,6 +830,8 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     const std::uint64_t position = seek_.shown(daemon_position);
     const float line_y = top + bar_height * 0.80f;
     ImGui::PushFont(nullptr, kBodySize * 0.8f);
+    // How far right the middle controls reach; the volume stays clear of it.
+    float middle_right = center_x + skip_apart + small + em * 1.0f;
     const std::string clock = format_clock(position);
     // The bar keeps clear of the title on the left, times included.
     const float info_right = mini_at.x + info_width;
@@ -847,6 +849,8 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         draw.AddText({bar_left - em * 0.8f - clock_width, text_y}, to_u32(kTextDim), clock.c_str());
         const std::string total = format_clock(length);
         draw.AddText({bar_left + width + em * 0.8f, text_y}, to_u32(kTextDim), total.c_str());
+        middle_right = std::max(middle_right, bar_left + width + em * 0.8f +
+                                                  ImGui::CalcTextSize(total.c_str()).x + em * 1.0f);
     } else {
         seek_.hide();
         const float clock_width = ImGui::CalcTextSize(clock.c_str()).x;
@@ -879,10 +883,16 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         }
     }
 
-    // The volume, when there's room for it beside the middle.
-    const float slider_width = em * 6.5f;
-    const float slider_x = toggles_left - em * 1.2f - slider_width;
-    if (slider_x - em * 3.0f > center_x + em * 13.0f) {
+    // The volume, between the middle controls (Previous, play, Next and the
+    // position bar) and the toggles. It gets shorter
+    // as the window narrows and only goes when even a short one wouldn't fit.
+    const float label_width = em * 2.6f;
+    const float room = toggles_left - em * 1.2f - label_width - middle_right;
+    const float slider_width = std::min(em * 6.5f, room);
+    volume_width_ = 0.0f;
+    if (slider_width >= em * 3.0f) {
+        volume_width_ = slider_width;
+        const float slider_x = toggles_left - em * 1.2f - slider_width;
         ImGui::SetCursorScreenPos({slider_x - em * 2.6f, middle_y - em * 0.36f});
         small_caps(fonts, "VOL", kTextDim);
         if (!slider_held_) {

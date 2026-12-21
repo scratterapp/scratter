@@ -16,11 +16,15 @@
 #include <condition_variable>
 #include <expected>
 #include <functional>
+#include <cstdint>
 #include <memory>
 #include <mutex>
+#include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -328,6 +332,171 @@ TEST_CASE("closing with a search out doesn't wait for its answer", "[search]") {
         REQUIRE(server.wait_for_requests(1, 5s));
     }
     CHECK(std::chrono::steady_clock::now() - start < 2s);
+}
+
+// ---- Song-name lookups for the queue (#379) ---------------------------------
+
+std::string songs_path(std::span<const std::uint64_t> ids) {
+    return am::net::catalog_songs_request(kToken, "us", ids, "").url;
+}
+
+// A /songs?ids= answer naming each of `ids` "Song <id>".
+std::string songs_body(std::span<const std::uint64_t> ids) {
+    std::string body = "{\"data\":[";
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const std::string id = std::to_string(ids[i]);
+        body += (i == 0 ? "" : ",");
+        body.append("{\"id\":\"").append(id).append("\",\"type\":\"songs\",");
+        body.append("\"attributes\":{\"name\":\"Song ").append(id);
+        body.append("\",\"artistName\":\"Band\",\"durationInMillis\":1000}}");
+    }
+    return body + "]}";
+}
+
+std::vector<std::uint64_t> ids_from(std::uint64_t first, std::size_t count) {
+    std::vector<std::uint64_t> ids(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        ids[i] = first + i;
+    }
+    return ids;
+}
+
+// Collects lookups as they arrive, until `count` ids have answered.
+std::vector<am::client::LookedUpSong> wait_for_lookups(CatalogSearch& search, std::size_t count) {
+    std::vector<am::client::LookedUpSong> got;
+    const auto until = std::chrono::steady_clock::now() + 5s;
+    while (got.size() < count && std::chrono::steady_clock::now() < until) {
+        for (auto& one : search.take_lookups()) {
+            got.push_back(std::move(one));
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    return got;
+}
+
+TEST_CASE("350 unknown ids are looked up in two requests, each id once", "[search][lookup]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::vector<std::uint64_t> ids = ids_from(1'000'000, 350);
+    const std::span<const std::uint64_t> all{ids};
+    server.answer(songs_path(all.first(300)), Answer{.body = songs_body(all.first(300))});
+    server.answer(songs_path(all.subspan(300)), Answer{.body = songs_body(all.subspan(300))});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    search.lookup_songs(ids);
+    search.lookup_songs(ids); // the same ids again: nothing new to ask
+    const auto got = wait_for_lookups(search, 350);
+    REQUIRE(got.size() == 350);
+    CHECK(server.requests() == 2);
+    for (const auto& song : got) {
+        CHECK(song.found);
+        CHECK(song.title == "Song " + std::to_string(song.catalog_id));
+        CHECK(song.artist == "Band");
+        CHECK(song.duration_micros == 1'000'000);
+    }
+    CHECK(wakes.count() >= 1);
+
+    // Answered ids are never asked again.
+    search.lookup_songs(all.first(10));
+    std::this_thread::sleep_for(100ms);
+    CHECK(server.requests() == 2);
+    CHECK(search.take_lookups().empty());
+    CHECK(keyring.reads() == 1);
+}
+
+TEST_CASE("ids the catalog doesn't return come back not found", "[search][lookup]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::vector<std::uint64_t> ids{11, 22, 33};
+    const std::vector<std::uint64_t> returned{22};
+    server.answer(songs_path(ids), Answer{.body = songs_body(returned)});
+    Keyring keyring;
+    CatalogSearch search{options_for(server), keyring.source(), {}};
+
+    search.lookup_songs(ids);
+    const auto got = wait_for_lookups(search, 3);
+    REQUIRE(got.size() == 3);
+    for (const auto& song : got) {
+        CHECK(song.found == (song.catalog_id == 22));
+    }
+}
+
+TEST_CASE("a failed lookup request isn't retried, and its ids count as not found",
+          "[search][lookup]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::vector<std::uint64_t> ids{5, 6};
+    server.answer(songs_path(ids), Answer{.status = 500, .body = ""});
+    Keyring keyring;
+    CatalogSearch search{options_for(server), keyring.source(), {}};
+
+    for (int frame = 0; frame < 5; ++frame) {
+        search.lookup_songs(ids);
+    }
+    const auto got = wait_for_lookups(search, 2);
+    REQUIRE(got.size() == 2);
+    CHECK_FALSE(got[0].found);
+    CHECK_FALSE(got[1].found);
+    for (int frame = 0; frame < 5; ++frame) {
+        search.lookup_songs(ids);
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(server.requests() == 1);
+    CHECK(search.take_lookups().empty());
+}
+
+TEST_CASE("with no token every lookup comes back not found, once", "[search][lookup]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    keyring.set_has_token(false);
+    CatalogSearch search{options_for(server), keyring.source(), {}};
+    const std::vector<std::uint64_t> ids{1, 2, 3};
+    search.lookup_songs(ids);
+    const auto got = wait_for_lookups(search, 3);
+    REQUIRE(got.size() == 3);
+    CHECK_FALSE(got[0].found);
+    CHECK(server.requests() == 0);
+}
+
+TEST_CASE("the newest call's ids are sent first", "[search][lookup]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::vector<std::uint64_t> ids = ids_from(5'000'000, 600);
+    const std::span<const std::uint64_t> all{ids};
+    // The rows on screen are the last ones; they're asked for last, so first.
+    std::vector<std::uint64_t> screen(all.end() - 3, all.end());
+    std::vector<std::uint64_t> first_batch = screen;
+    for (std::size_t i = 0; first_batch.size() < 300; ++i) {
+        first_batch.push_back(ids[i]);
+    }
+    server.answer(songs_path(first_batch), Answer{.body = songs_body(first_batch)});
+    // Hold the keyring so both calls land before the first batch is taken.
+    std::mutex gate;
+    gate.lock();
+    CatalogSearch search{options_for(server),
+                         [&] -> std::expected<std::string, std::string> {
+                             const std::scoped_lock wait(gate);
+                             return std::string{kToken};
+                         },
+                         {}};
+    search.lookup_songs(ids);
+    search.lookup_songs(screen);
+    gate.unlock();
+    const auto got = wait_for_lookups(search, 300);
+    REQUIRE(got.size() >= 300);
+    std::set<std::uint64_t> found;
+    for (const auto& song : got) {
+        if (song.found) {
+            found.insert(song.catalog_id);
+        }
+    }
+    CHECK(found.size() == 300);
+    for (const std::uint64_t id : screen) {
+        CHECK(found.contains(id));
+    }
 }
 
 // A locked keyring's unlock prompt can wait as long as the person takes.

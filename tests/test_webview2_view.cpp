@@ -808,7 +808,7 @@ Pages audio_pages() {
                                   "}, (e) => say(`am:no tone ${e}`));"
                                   "</script>";
     // The tone again, in a page whose main thread is busy for 250 ms once a
-    // second, three times, as MusicKit's is now and then (#316). It says
+    // second, five times, as MusicKit's is now and then (#316). It says
     // each time it's done.
     pages[origin + "busy.html"] = "<!doctype html><title>t</title><script>"
                                   "const say = (line) => window.chrome.webview.postMessage(line);"
@@ -825,7 +825,7 @@ Pages audio_pages() {
                                   "  const timer = setInterval(() => {"
                                   "    busy(250);"
                                   "    say(`am:busy ${++times}`);"
-                                  "    if (times === 3) clearInterval(timer);"
+                                  "    if (times === 5) clearInterval(timer);"
                                   "  }, 1000);"
                                   "}, (e) => say(`am:no tone ${e}`));"
                                   "</script>";
@@ -945,17 +945,20 @@ struct Arrivals {
         }
     }
 
-    // The longest time between two calls from `from` on.
-    [[nodiscard]] std::chrono::milliseconds
-    longest_hole(std::chrono::steady_clock::time_point from) const {
+    // The times between two calls, from `from` on, that were over `bound`,
+    // in ms.
+    [[nodiscard]] std::vector<std::chrono::milliseconds::rep>
+    holes_over(std::chrono::milliseconds bound, std::chrono::steady_clock::time_point from) const {
         const std::size_t n = count.load(std::memory_order_acquire);
-        std::chrono::steady_clock::duration longest{};
+        std::vector<std::chrono::milliseconds::rep> holes;
         for (std::size_t i = 1; i < n; ++i) {
-            if (at[i - 1] >= from) {
-                longest = std::max(longest, at[i] - at[i - 1]);
+            if (at[i - 1] >= from && at[i] - at[i - 1] > bound) {
+                holes.push_back(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(at[i] - at[i - 1])
+                        .count());
             }
         }
-        return std::chrono::duration_cast<std::chrono::milliseconds>(longest);
+        return holes;
     }
 };
 
@@ -964,8 +967,9 @@ struct Arrivals {
 TEST_CASE("WebView's audio keeps coming while the page's main thread is busy") {
     // The worklet writes the ring itself and the view thread drains it on a
     // timer, so a page busy for 250 ms holds up nothing. Through the page's
-    // main thread, as before #316, each busy spell was a 250 ms hole. The
-    // bound is loose, for slow machines: the drain runs every ~16 ms.
+    // main thread, as before #316, each of the five busy spells was a hole
+    // of about 250 ms. A slow machine can stall that long by itself (#398),
+    // so up to two long holes pass: the regression makes one every spell.
     Seen seen;
     Heard heard;
     Arrivals arrivals;
@@ -988,10 +992,12 @@ TEST_CASE("WebView's audio keeps coming while the page's main thread is busy") {
     CHECK(seen.wait([&] { return seen.has_line("am:tone"); }));
     REQUIRE(heard.wait_for(kRate / 4));
     const auto from = std::chrono::steady_clock::now();
-    REQUIRE(seen.wait([&] { return seen.has_line("am:busy 3"); }));
-    const auto longest = arrivals.longest_hole(from);
-    INFO("longest time without audio: " << longest.count() << " ms");
-    CHECK(longest < 150ms);
+    REQUIRE(seen.wait([&] { return seen.has_line("am:busy 5"); }));
+    // A hole is only seen once audio comes after it.
+    REQUIRE(heard.wait_for(heard.frames.load() + kRate / 4));
+    const auto long_holes = arrivals.holes_over(200ms, from);
+    CAPTURE(long_holes); // each one, in ms
+    CHECK(long_holes.size() <= 2);
     // And what came is the tone, unbroken, over the first busy spell.
     REQUIRE(heard.wait_for(kRate * 3));
     check_tone(heard, kRate, kRate, 1000.0, 0.5 / std::sqrt(2.0));

@@ -9,7 +9,9 @@
 // DaemonState::queue_list; this only draws it. The queue holds catalog ids,
 // so the names come from the songs the window has seen in the library and
 // the search, and from what the daemon says plays (client/queue_text.hpp). A
-// song none of those named shows its catalog id.
+// song none of those named is looked up in the catalog, off the UI thread
+// (CatalogSearch::lookup_songs, #379): the rows on screen first, then the rest
+// of the queue, each id once. Until the answer it shows "…", never the id.
 //
 // Only the rows on screen are laid out (ImGuiListClipper), so a full queue of
 // 4095 costs the same per frame as one of ten. When the song that plays moves
@@ -23,6 +25,7 @@
 #include "client/user_library.hpp"
 
 #include <cstddef>
+#include <memory>
 #include <optional>
 
 namespace am::client {
@@ -31,7 +34,7 @@ class QueueView {
   public:
     // `library` and `search`, when there are some, must outlive the view:
     // the songs they've loaded give the queue its names.
-    explicit QueueView(const UserLibrary* library = nullptr, const CatalogSearch* search = nullptr)
+    explicit QueueView(const UserLibrary* library = nullptr, CatalogSearch* search = nullptr)
         : library_(library), search_(search) {}
 
     // Takes note of the names the library, the search and the daemon have now.
@@ -58,7 +61,8 @@ class QueueView {
 
   private:
     const UserLibrary* library_ = nullptr;
-    const CatalogSearch* search_ = nullptr;
+    CatalogSearch* search_ = nullptr;
+    std::shared_ptr<const common::QueueList> asked_list_; // the list whose names were all asked for
     KnownSongs known_;
     std::optional<std::size_t> shown_current_; // the row that played at the last draw()
     bool scroll_to_current_ = true;

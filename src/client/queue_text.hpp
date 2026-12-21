@@ -7,7 +7,9 @@
 // LoadTrackBody). The names come from what the window has already seen:
 // the playlist songs the library opened, the songs a search found, and the
 // song the daemon says plays now. KnownSongs keeps a copy of each by catalog
-// id; a song it hasn't seen shows its id instead. No lookups of its own.
+// id. A song it hasn't seen is looked up in the catalog (CatalogSearch::
+// lookup_songs, #379) and shows "…" until the answer, then "Unknown song" if
+// the catalog has none. The raw id is never shown.
 
 #include "client/catalog_search.hpp"
 #include "client/now_playing_text.hpp"
@@ -23,6 +25,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace am::client {
 
@@ -84,6 +87,27 @@ class KnownSongs {
                                           .duration_micros = state.track_duration_micros});
     }
 
+    // What the catalog lookups (CatalogSearch::lookup_songs) came to: a song
+    // found is remembered; one not found is noted as unknown, so the queue
+    // says "Unknown song" and nothing asks again.
+    void learn(std::span<const LookedUpSong> looked_up) {
+        for (const LookedUpSong& song : looked_up) {
+            if (song.found && !song.title.empty()) {
+                songs_.insert_or_assign(song.catalog_id,
+                                        KnownSong{.title = song.title,
+                                                  .artist = song.artist,
+                                                  .duration_micros = song.duration_micros});
+            } else if (song.catalog_id != 0) {
+                unknown_.insert(song.catalog_id);
+            }
+        }
+    }
+
+    // Whether a lookup came back without a name for this id.
+    [[nodiscard]] bool is_unknown(std::uint64_t catalog_id) const {
+        return unknown_.contains(catalog_id) && !songs_.contains(catalog_id);
+    }
+
     [[nodiscard]] const KnownSong* find(std::uint64_t catalog_id) const {
         const auto found = songs_.find(catalog_id);
         return found == songs_.end() ? nullptr : &found->second;
@@ -93,6 +117,7 @@ class KnownSongs {
 
   private:
     std::unordered_map<std::uint64_t, KnownSong> songs_;
+    std::unordered_set<std::uint64_t> unknown_;
     // The pages read last. Held, not just compared by address, so a new page
     // made where a freed one was can't be mistaken for it.
     std::shared_ptr<const PlaylistTracksPage> tracks_seen_;
@@ -104,7 +129,7 @@ struct QueueRowText {
     std::string title;
     std::string artist;                // may be empty
     std::uint64_t duration_micros = 0; // 0 when not known
-    bool known = false;                // false: `title` is the id, shown dimmed
+    bool known = false;                // false: `title` is a placeholder, shown dimmed
 };
 
 [[nodiscard]] inline QueueRowText queue_row_text(const common::QueueItem& item,
@@ -122,10 +147,21 @@ struct QueueRowText {
                 .duration_micros = song->duration_micros,
                 .known = true};
     }
-    return {.title = "Apple Music song " + std::to_string(item.catalog_id),
+    // Never the id: "…" while the name is on its way, "Unknown song" when the
+    // catalog had none (or the id can't be looked up).
+    const bool unknown = item.catalog_id == 0 || known.is_unknown(item.catalog_id);
+    return {.title = unknown ? "Unknown song" : "\xE2\x80\xA6",
             .artist = {},
             .duration_micros = 0,
             .known = false};
+}
+
+// Whether the queue should ask the catalog for this row's name: a catalog
+// song nothing has named yet, and no lookup has answered for.
+[[nodiscard]] inline bool needs_name_lookup(const common::QueueItem& item,
+                                            const KnownSongs& known) {
+    return item.source == common::TrackSource::Catalog && item.catalog_id != 0 &&
+           known.find(item.catalog_id) == nullptr && !known.is_unknown(item.catalog_id);
 }
 
 // The row of `list` that plays now. The track's queue_index (TrackChangedEvent)
