@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="#try-it">Try it</a> ·
-  <a href="#how-it-fits-together">How it works</a> ·
+  <a href="#why-two-programs">How it works</a> ·
   <a href="#under-the-hood">Under the hood</a> ·
   <a href="#where-it-stands">Status</a> ·
   <a href="#working-on-it">Contributing</a> ·
@@ -32,15 +32,12 @@ Scratter is a native Apple Music player for Linux and Windows. Playback runs in 
 background process, so closing the window doesn't stop the music, and the window
 itself is plain C++ rather than a web page.
 
-> [!WARNING]
-> **Early development, for developers only.** Signed in, Scratter plays full songs
-> from your library, your playlists and search, on Linux and on Windows (through
-> WebView2). Signing in on Windows isn't there yet: the WebView2 build can't run
-> the sign-in page
-> ([#289](https://github.com/scratterapp/scratter/issues/289)), so it uses a sign-in saved
-> earlier, and without one it plays 30-second previews. You need your own
-> build (on Linux, with our CEF build) and an Apple Music developer token. Nothing
-> is packaged or released. See [Where it stands](#where-it-stands).
+**Where it is today:**
+
+- **Linux:** full songs play when you're signed in, with our CEF build and a developer token.
+- **Windows:** full songs play with a sign-in saved earlier. Signing in on Windows
+  isn't finished yet ([#289](https://github.com/scratterapp/scratter/issues/289)).
+- **No packaged release yet.** For now you build it from source, which is for developers.
 
 <p align="center">
   <img src="docs/assets/now-playing.png" alt="The Scratter window playing Sweet Nothing by Calvin Harris: the album cover in the middle, the title and artist under it, the position bar with times at both ends, previous, pause, next and stop buttons, and the volume" width="720">
@@ -48,6 +45,60 @@ itself is plain C++ rather than a web page.
   <sub>The now-playing view, playing a song with its album cover.
   Songs from a playlist say which playlist they're playing from in the top corner.</sub>
 </p>
+
+## Try it
+
+You'll need CMake 3.25+, Ninja and Clang on Linux, or MSVC on Windows.
+[docs/SETUP.md](docs/SETUP.md) lists the exact packages for Arch, Ubuntu and Windows.
+
+```sh
+cmake --preset linux-debug
+cmake --build --preset linux-debug
+ctest --preset linux-debug
+```
+
+Start the daemon (`scratterd`, the background program that plays the sound) in one
+terminal. With `--tone` it plays a 440 Hz test tone, so
+turn your volume down first; without it the daemon starts stopped, and
+`amctl play` plays the tone. Then open the window or use the remote from a
+second terminal:
+
+```sh
+./build/linux-debug/scratterd --tone
+./build/linux-debug/am-ui
+./build/linux-debug/amctl pause
+./build/linux-debug/amctl volume 30
+./build/linux-debug/amctl status
+```
+
+On Windows, use the `windows-msvc-debug` preset from a Developer PowerShell for
+VS 2022. Windows work starts at
+[docs/windows/START_HERE.md](docs/windows/START_HERE.md).
+
+### With Apple Music
+
+Apple Music needs two more things:
+
+- **A daemon built with CEF** (the `linux-cef` preset). CEF, the Chromium Embedded
+  Framework, is the Chrome engine as a library; the daemon runs it hidden to unlock
+  Apple Music's protected audio. You need our CEF build with AAC, and the recipe is in
+  [docs/CEF.md](docs/CEF.md). The hidden browser also plays Google's Widevine test
+  film (`amctl load widevine-film`). Widevine is Google's DRM (copy protection) system,
+  which Apple Music uses on Linux and Windows.
+- **An Apple Music developer token** in your keyring. Anything that talks to the
+  Apple Music API needs one. Scratter doesn't come with one, and we don't distribute ours:
+  it's signed from the project's MusicKit key and passed on privately. If you have
+  one, [docs/SETUP.md](docs/SETUP.md#the-apple-music-developer-token) explains how to
+  import it.
+
+Then the window shows search and your library, and `amctl` can do the same:
+
+```sh
+./build/linux-cef/amctl auth sign-in        # prints a page to open in your browser
+./build/linux-cef/amctl auth                # signed in: songs play in full
+./build/linux-cef/amctl load song 617154366 # "Get Lucky", Daft Punk
+./build/linux-cef/amctl next
+```
 
 ## Why two programs
 
@@ -66,11 +117,12 @@ work together, the same way `mpd` (a music daemon) and `ncmpcpp` (a window for i
   already on the system (see [Hidden browser](#hidden-browser-srcdaemoncef_host-srcdaemonbrowser_host)). The
   daemon takes the unlocked sound and plays it through the system's own audio
   (PipeWire on Linux, WASAPI on Windows). It also owns the play queue, the media keys
-  and the desktop's media controls, and keeps your Apple Music sign-in in the system
-  keyring.
+  and the desktop's media controls (MPRIS on Linux, SMTC on Windows: the system
+  services that let media keys and a desktop media widget control a player), and keeps
+  your Apple Music sign-in in the system keyring.
 - **`am-ui`, the window.** A light native window (SDL3 + Dear ImGui) that only shows
   things and sends commands. Close it and the music keeps going. Open it again and it
-  reattaches to the daemon in under 100 ms.
+  reattaches to the daemon in under 100 ms on Linux.
 
 There's also **`amctl`**, a command-line remote for the daemon, which the tests and
 scripts use so nothing ever needs a window.
@@ -143,12 +195,9 @@ isn't signed for Widevine's Verified Media Path. So on Windows the daemon plays
 through WebView2 instead: Microsoft's Edge runtime, which is signed and already on
 the system, so we don't ship it. Our page taps its decoded audio through Web Audio
 and hands it to the same ring buffer, so nothing plays out loud from WebView2 itself
-([#200](https://github.com/scratterapp/scratter/issues/200)). Signing in there needs
-a sign-in page that doesn't run on CEF
-([#289](https://github.com/scratterapp/scratter/issues/289)), so until then Windows
-can't sign in itself: a sign-in already in the keyring still plays full songs,
-otherwise it plays previews. The WebView2 build doesn't play the Widevine test
-films; Windows builds with CEF (`AM_WITH_CEF`) still do, for debugging.
+([#200](https://github.com/scratterapp/scratter/issues/200)). The WebView2 build
+doesn't play the Widevine test films; Windows builds with CEF (`AM_WITH_CEF`) still
+do, for debugging.
 
 ### Ring buffer (`src/common/spsc_ring_buffer.hpp`)
 
@@ -208,13 +257,17 @@ media widget control the daemon even with the window closed.
 
 ### Sign-in
 
-You sign in with your Apple ID in your own web browser, not in a window of ours (on
-Linux for now; Windows waits on
-[#289](https://github.com/scratterapp/scratter/issues/289)). The
+You sign in with your Apple ID in your own web browser, not in a window of ours. The
 daemon serves a one-time page on `127.0.0.1`, answers only connections from your own
-user account, and saves the Music-User-Token Apple gives back. The token goes in the
+user account, and saves the Music-User-Token Apple gives back (the token that turns
+previews into full songs). The token goes in the
 Secret Service keyring (libsecret) on Linux and DPAPI on Windows, and never goes over
 the control channel. After a restart, full songs play with nothing to open.
+
+This works on Linux for now. On Windows, signing in needs a sign-in page that doesn't
+run on CEF ([#289](https://github.com/scratterapp/scratter/issues/289)), so until then
+Windows can't sign in itself: a sign-in already in the keyring still plays full songs,
+otherwise it plays 30-second previews.
 
 ### Catalog and library (`src/net/`, `src/client/`)
 
@@ -260,12 +313,11 @@ hasn't been looked into yet.
 | Apple Music songs through MusicKit JS, a play queue | Yes | Yes (WebView2) |
 | Catalog search in the window | Yes | Yes |
 | Sign in with an Apple ID in your browser | Yes | Not yet ([#289](https://github.com/scratterapp/scratter/issues/289)) |
-| Full songs when signed in, not 30-second previews | Yes | Yes, through WebView2, with a sign-in saved earlier; signing in on Windows waits on [#289](https://github.com/scratterapp/scratter/issues/289) |
+| Full songs when signed in, not 30-second previews | Yes | Yes, through WebView2, with a sign-in saved earlier |
 | Your playlists in the window, played as a queue | Yes | Yes, with a sign-in saved earlier |
 | Previous and next from the media keys and desktop widget | Yes (MPRIS) | Yes (SMTC) |
 | Album artwork | In the window and the desktop widget | Same |
 | Gapless albums | Not started | Not started |
-| Packaged releases | None | None |
 
 Progress through the roadmap phases in [the spec's section 6](docs/SPECIFICATION.md).
 Each phase ends in a test gate:
@@ -278,62 +330,12 @@ Each phase ends in a test gate:
 | 4 | Network and catalog engine, media controls | Done on both, with Apple Music track info in MPRIS and SMTC |
 | 5 | The detachable window | Window, library, search, spectrum and the 50-relaunch gate done |
 
-The biggest open item on Windows is signing in without CEF: full songs from your
-library, playlists and search already play through WebView2 with a saved sign-in.
-What's left is the sign-in page
+The biggest open item on Windows is signing in without CEF: the sign-in page
 ([#289](https://github.com/scratterapp/scratter/issues/289)) and then the gate in
 [#200](https://github.com/scratterapp/scratter/issues/200). After that comes
 re-running the 4-hour soak and the 50-relaunch gate with Apple Music instead of the
 test films. The live list of what's done and what's next is the pinned
 **[roadmap issue #6](https://github.com/scratterapp/scratter/issues/6)**.
-
-## Try it
-
-You'll need CMake 3.25+, Ninja and Clang on Linux, or MSVC on Windows.
-[docs/SETUP.md](docs/SETUP.md) lists the exact packages for Arch, Ubuntu and Windows.
-
-```sh
-cmake --preset linux-debug
-cmake --build --preset linux-debug
-ctest --preset linux-debug
-```
-
-Start the daemon in one terminal. With `--tone` it plays a 440 Hz test tone, so
-turn your volume down first; without it the daemon starts stopped, and
-`amctl play` plays the tone. Then open the window or use the remote from a
-second terminal:
-
-```sh
-./build/linux-debug/scratterd --tone
-./build/linux-debug/am-ui
-./build/linux-debug/amctl pause
-./build/linux-debug/amctl volume 30
-./build/linux-debug/amctl status
-```
-
-On Windows, use the `windows-msvc-debug` preset from a Developer PowerShell for
-VS 2022. Windows work starts at
-[docs/windows/START_HERE.md](docs/windows/START_HERE.md).
-
-### With Apple Music
-
-Apple Music needs two more things:
-
-- **A daemon built with CEF** (the `linux-cef` preset), using our CEF build with
-  AAC. The recipe is in [docs/CEF.md](docs/CEF.md). The hidden browser also plays
-  Google's Widevine test film (`amctl load widevine-film`).
-- **An Apple Music developer token** in your keyring. The project's MusicKit key
-  signs it, and we pass it on privately; [docs/SETUP.md](docs/SETUP.md#the-apple-music-developer-token)
-  explains how to import it.
-
-Then the window shows search and your library, and `amctl` can do the same:
-
-```sh
-./build/linux-cef/amctl auth sign-in        # prints a page to open in your browser
-./build/linux-cef/amctl auth                # signed in: songs play in full
-./build/linux-cef/amctl load song 617154366 # "Get Lucky", Daft Punk
-./build/linux-cef/amctl next
-```
 
 ## Glossary
 
