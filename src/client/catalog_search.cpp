@@ -27,6 +27,34 @@ namespace {
 // playlists come to about 40 KB of strings and structs.
 constexpr std::size_t kPageArenaBytes = std::size_t{512} * 1024;
 
+// A lookup that failed for a reason that may pass is asked again after 2 s,
+// then 4 s, 8 s, ... never more than 60 s apart.
+constexpr std::chrono::seconds kRetryFirst{2};
+constexpr std::chrono::seconds kRetryMost{60};
+// How often the search thread looks at its retries while any wait.
+constexpr std::chrono::milliseconds kRetryPoll{100};
+
+// The wait after the `failures`th failure in a row (1 for the first).
+std::chrono::seconds retry_delay(int failures) {
+    std::chrono::seconds delay = kRetryFirst;
+    for (int i = 1; i < failures && delay < kRetryMost; ++i) {
+        delay *= 2;
+    }
+    return std::min(delay, kRetryMost);
+}
+
+// Whether a lookup that got this answer may do better later: no answer at
+// all (offline, a timeout), Apple asking for less (429) or failing (5xx), or
+// refusing the token (401), which is read again before the next try. Anything
+// else, such as a 400 or 404, would come back the same.
+bool may_pass(const net::HttpResponse& response) {
+    if (response.error != net::HttpError::None) {
+        return true;
+    }
+    return response.status == 401 || response.status == 429 ||
+           (response.status >= 500 && response.status <= 599);
+}
+
 constexpr std::string_view kImportHint = "amapi token import <file> (docs/SETUP.md)";
 
 // "2027-05-28", in UTC.
@@ -143,6 +171,14 @@ struct CatalogSearch::Impl {
     std::unordered_set<std::uint64_t> lookup_seen;
     std::unordered_map<net::RequestId, std::vector<std::uint64_t>> lookup_requests;
     std::vector<LookedUpSong> lookup_results;
+    // Ids whose request failed in a way that may pass: when to send each
+    // again, and how many failures in a row it has had.
+    struct Retry {
+        std::uint64_t id = 0;
+        std::chrono::steady_clock::time_point due;
+    };
+    std::vector<Retry> lookup_retries;
+    std::unordered_map<std::uint64_t, int> lookup_failures;
 
     // Made on the search thread before the first request; then the parser is
     // used only on the HTTP thread, in its callback.
@@ -152,6 +188,48 @@ struct CatalogSearch::Impl {
 
     // Search threads, this one's or a let-go one's, still in token_source().
     static inline std::atomic<int> token_reads{0};
+
+    [[nodiscard]] std::chrono::steady_clock::time_point now() const {
+        return options.now ? options.now() : std::chrono::steady_clock::now();
+    }
+
+    // Puts the retries that have come due back among the ids to send, ahead
+    // of the rest. Under the lock.
+    void promote_due_retries() {
+        if (lookup_retries.empty()) {
+            return;
+        }
+        const auto current = now();
+        std::vector<std::uint64_t> due;
+        std::erase_if(lookup_retries, [&](const Retry& retry) {
+            if (retry.due > current) {
+                return false;
+            }
+            due.push_back(retry.id);
+            return true;
+        });
+        for (auto it = due.rbegin(); it != due.rend(); ++it) {
+            lookup_wanted.push_front(*it);
+            lookup_waiting.insert(*it);
+        }
+    }
+
+    // Holds `ids` back to be asked again after the wait their failures call
+    // for. Takes the lock itself.
+    void retry_later(const std::vector<std::uint64_t>& ids) {
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping) {
+                return;
+            }
+            const auto current = now();
+            for (const std::uint64_t id : ids) {
+                const int failures = ++lookup_failures[id];
+                lookup_retries.push_back({id, current + retry_delay(failures)});
+            }
+        }
+        work_changed.notify_one(); // the search thread, to start polling
+    }
 
     void wake() const {
         if (on_change) {
@@ -180,8 +258,17 @@ struct CatalogSearch::Impl {
     bool run() {
         std::unique_lock lock(mutex);
         for (;;) {
-            work_changed.wait(
-                lock, [&] { return stopping || pending.has_value() || !lookup_wanted.empty(); });
+            for (;;) {
+                promote_due_retries();
+                if (stopping || pending.has_value() || !lookup_wanted.empty()) {
+                    break;
+                }
+                if (lookup_retries.empty()) {
+                    work_changed.wait(lock);
+                } else {
+                    work_changed.wait_for(lock, kRetryPoll);
+                }
+            }
             if (stopping) {
                 return false;
             }
@@ -371,7 +458,8 @@ struct CatalogSearch::Impl {
     }
 
     // On the HTTP thread: the answer to a request for the names of `ids`. Any
-    // trouble leaves them all not found (and isn't asked again).
+    // trouble that may pass (may_pass) holds them back to be asked again; any
+    // other leaves them all not found (and isn't asked again).
     void on_lookup_response(const net::HttpResponse& response,
                             const std::vector<std::uint64_t>& ids) {
         if (response.status == 401) {
@@ -379,7 +467,11 @@ struct CatalogSearch::Impl {
             net::wipe_secret(token); // read the keyring again next time
         }
         if (response.error != net::HttpError::None || response.status != 200) {
-            finish_lookups(ids, {});
+            if (may_pass(response)) {
+                retry_later(ids);
+            } else {
+                finish_lookups(ids, {});
+            }
             return;
         }
         auto arena = common::LinearArena::create(kPageArenaBytes);

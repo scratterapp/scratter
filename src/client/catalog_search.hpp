@@ -34,6 +34,7 @@
 #include "net/catalog_parser.hpp"
 #include "net/music_api.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -76,8 +77,9 @@ struct SearchState {
 };
 
 // What one song-name lookup (CatalogSearch::lookup_songs) came to for a catalog
-// id: the song's words, or `found` false when the catalog doesn't have it or
-// the request failed.
+// id: the song's words, or `found` false when Apple answered without it (or
+// the request failed for a lasting reason). A failure that may pass is never
+// reported here: that id is asked again later (CatalogSearch::lookup_songs).
 struct LookedUpSong {
     std::uint64_t catalog_id = 0;
     bool found = false;
@@ -91,6 +93,10 @@ struct CatalogSearchOptions {
     std::uint32_t limit = 25; // of each kind; Apple's most is net::kMaxSearchLimit
     // Apple's, unless a test points it at a server on this machine.
     std::string origin{net::kMusicApiOrigin};
+    // The clock the lookup retries wait by (steady_clock::now() when empty).
+    // A test passes its own and moves it, so nothing sleeps. Called on both
+    // threads.
+    std::function<std::chrono::steady_clock::time_point()> now;
 };
 
 // The developer token, or the line the window shows when there's no usable
@@ -137,15 +143,20 @@ class CatalogSearch {
     // Looks up the names of songs by catalog id (the queue shows ids, #379),
     // on the same threads and token as a search, in batches of
     // net::kMaxSongIdsPerRequest to /v1/catalog/{storefront}/songs?ids=.
-    // Returns at once. Each id is asked once, ever: one already asked for,
+    // Returns at once. Each id is asked for once: one already asked for,
     // answered or failed, is skipped, so a failure isn't retried every frame.
+    // A request that failed for a reason that may pass (no answer at all, 429,
+    // 5xx, 401) is retried by CatalogSearch itself, its ids sent again after
+    // 2 s, then 4 s, 8 s, ... up to 60 s between tries, for as long as it keeps
+    // failing; until then the ids are neither answered nor asked by a new call.
     // `ids` go before any still waiting from earlier calls (in the order
     // given), so the caller passes the rows on screen last. An id of 0 is
     // skipped. A lookup doesn't disturb a search, and the other way round.
     void lookup_songs(std::span<const std::uint64_t> ids);
 
     // The lookups answered since the last call, each id once, found or not
-    // (a failed request counts every id in it as not found). The wake callback
+    // (a request refused for a lasting reason, or with no token, counts every id
+    // in it as not found; one that may pass gives nothing yet). The wake callback
     // runs when some arrive.
     [[nodiscard]] std::vector<LookedUpSong> take_lookups();
 
