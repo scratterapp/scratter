@@ -380,7 +380,7 @@ int run_window(int argc, char** argv) {
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
     library.set_queue(&queue_view);
-    am::client::Screen screen = am::client::Screen::NowPlaying;
+    am::client::Screen screen = am::client::kStartScreen;
 
     // The daemon's raise_count when the window last came to the front, and
     // its sign_in_page_count when the window last opened the sign-in page.

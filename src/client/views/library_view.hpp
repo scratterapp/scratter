@@ -4,7 +4,11 @@
 // (user_library.hpp, #257), the open one's songs in the middle, and a slim
 // player bar along the bottom with what the daemon plays now. "Search" at the
 // top of the side bar puts the catalog search (views/search_view.hpp) in the
-// middle instead, and "Queue" the daemon's play queue (views/queue_view.hpp).
+// middle instead. It's the window's main screen (#376). On the right of the
+// player bar are two toggles: the queue button opens the daemon's play queue
+// (views/queue_view.hpp) as a panel down the right of the window, beside
+// whatever is in the middle, and the full-screen button shows the
+// now-playing view (Screen::NowPlaying).
 //
 // Like the now-playing view, it never waits on the daemon: play/pause and the
 // volume hand a command to the DaemonLink and the bar follows the daemon's own
@@ -41,22 +45,33 @@ class LibraryView {
         : library_(library), search_(search), covers_(covers), rng_(std::random_device{}()) {}
 
     // Fills the whole SDL window. Call between ImGui::NewFrame() and
-    // ImGui::Render(), only while `state.status` is Connected. "Now playing"
-    // in the side bar, or a click on the player bar's title, sets `screen` to
+    // ImGui::Render(), only while `state.status` is Connected. The player
+    // bar's full-screen button, or a click on its title, sets `screen` to
     // Screen::NowPlaying.
     void draw(const Fonts& fonts, const DaemonState& state, const TelemetryReader& telemetry,
               DaemonLink& link, PlayerKeys keys, Screen& screen);
 
-    // Adds "Queue" to the side bar, which shows `queue` in the middle.
-    // `queue` must outlive the view. Without one there's no Queue entry.
+    // Adds the queue button to the player bar, which opens `queue` as a panel
+    // on the right. `queue` must outlive the view. Without one there's no
+    // queue button.
     void set_queue(QueueView* queue) { queue_ = queue; }
 
     // Which playlist is open (its index in the loaded list), for the tests.
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
     // True while the search is shown instead of a playlist.
     [[nodiscard]] bool search_open() const { return search_open_; }
-    // True while the queue is shown instead of a playlist.
+    // True while the queue panel is open on the right.
     [[nodiscard]] bool queue_open() const { return queue_open_; }
+    // The newest "play this queue row now" sent from the queue panel, for the
+    // tests: its ReplaceQueue request, the row, and how many items it carried.
+    struct QueueJump {
+        RequestId request = 0;
+        std::size_t index = 0;
+        std::size_t items = 0;
+    };
+    [[nodiscard]] const std::optional<QueueJump>& last_queue_jump() const {
+        return last_queue_jump_;
+    }
     // The newest ReplaceQueue request sent from this view (if still tracked),
     // for the tests.
     [[nodiscard]] std::optional<RequestId> asked_queue_request() const {
@@ -72,8 +87,7 @@ class LibraryView {
     [[nodiscard]] std::string_view active_playlist_name() const { return active_playlist_name_; }
 
   private:
-    void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
-                       Screen& screen);
+    void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib);
     void draw_playlist(const Fonts& fonts, const DaemonState& state, const LibraryState& lib,
                        DaemonLink& link);
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
@@ -83,7 +97,12 @@ class LibraryView {
     // playlist the queue comes from.
     void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_name,
                         const DaemonState& state, DaemonLink& link);
-    // Back to the open playlist from the search or the queue.
+    // Plays row `index` of the queue shown now: ReplaceQueue with the same
+    // items, that row as current. The daemon moves the queue's revision
+    // (QueueChangedEvent), the link fetches the list again, and the playlist
+    // the queue came from stays the one "Playing from" names.
+    void jump_to_queue_row(std::size_t index, const DaemonState& state, DaemonLink& link);
+    // Back to the open playlist from the search.
     void close_panes();
     void clear_asked_queue();
     void clear_pending_playlist();
@@ -93,8 +112,9 @@ class LibraryView {
     SearchView* search_ = nullptr;
     CoverArt* covers_ = nullptr;
     QueueView* queue_ = nullptr;
-    bool search_open_ = false;          // the search is in the middle, not a playlist
-    bool queue_open_ = false;           // the queue is in the middle, not a playlist
+    bool search_open_ = false; // the search is in the middle, not a playlist
+    bool queue_open_ = false;  // the queue panel is open on the right
+    std::optional<QueueJump> last_queue_jump_;
     std::size_t open_ = 0;              // index of the playlist shown
     std::string open_id_;               // id of the playlist shown, preserved across refresh
     std::optional<std::size_t> picked_; // the song row clicked last, in that playlist

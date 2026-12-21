@@ -1,8 +1,9 @@
 #pragma once
 
-// The queue pane (#359): the songs in the daemon's play queue, the one that
-// plays lit up, and what comes after it. The library view draws it in its
-// middle pane while "Queue" is open in the side bar, as it does the search.
+// The queue panel (#359): the songs in the daemon's play queue, the one that
+// plays lit up, and what comes after it. The library view draws it down the
+// right of the window, beside the playlist or search in the middle, while the
+// player bar's queue button is on (#376).
 //
 // The daemon link fetches the queue by itself (client/queue_fetch.hpp) into
 // DaemonState::queue_list; this only draws it. The queue holds catalog ids,
@@ -13,7 +14,7 @@
 // Only the rows on screen are laid out (ImGuiListClipper), so a full queue of
 // 4095 costs the same per frame as one of ten. When the song that plays moves
 // out of sight (Next, Previous, a song ending), the list scrolls to it.
-// Picking, reordering and removing songs come later.
+// Reordering and removing songs come later.
 
 #include "client/catalog_search.hpp"
 #include "client/queue_text.hpp"
@@ -40,8 +41,12 @@ class QueueView {
     void follow(const DaemonState& state);
 
     // Draws into the current ImGui window, from the cursor down. Call between
-    // ImGui::NewFrame() and ImGui::Render(), while connected.
-    void draw(const Fonts& fonts, const DaemonState& state);
+    // ImGui::NewFrame() and ImGui::Render(), while connected. Returns the row
+    // that was clicked to play now, for the caller to send (the library view
+    // sends ReplaceQueue with the same items, #376). Nothing for a click on the
+    // song that plays already, nor while the list shown is a revision behind
+    // the daemon's queue: it's not the queue the daemon has now.
+    [[nodiscard]] std::optional<std::size_t> draw(const Fonts& fonts, const DaemonState& state);
 
     // Scrolls to the song that plays at the next draw(): the library view
     // calls it when the pane is opened.

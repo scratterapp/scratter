@@ -20,7 +20,7 @@ void QueueView::follow(const DaemonState& state) {
     known_.learn(state);
 }
 
-void QueueView::draw(const Fonts& fonts, const DaemonState& state) {
+std::optional<std::size_t> QueueView::draw(const Fonts& fonts, const DaemonState& state) {
     using namespace palette;
     follow(state);
     const float em = ImGui::GetFontSize();
@@ -39,7 +39,7 @@ void QueueView::draw(const Fonts& fonts, const DaemonState& state) {
         ImGui::TextUnformatted("Loading the queue\xE2\x80\xA6");
         ImGui::PopStyleColor();
         shown_current_.reset();
-        return;
+        return std::nullopt;
     }
     const std::optional<std::size_t> current = current_queue_row(*list, state);
 
@@ -65,7 +65,7 @@ void QueueView::draw(const Fonts& fonts, const DaemonState& state) {
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
         shown_current_.reset();
-        return;
+        return std::nullopt;
     }
 
     // The column heads, as in a playlist.
@@ -103,6 +103,11 @@ void QueueView::draw(const Fonts& fonts, const DaemonState& state) {
     scroll_to_current_ = false;
     shown_current_ = current;
 
+    // A click on a song other than the one that plays asks to jump to it. Only
+    // on the newest list: one a revision behind (a replace the daemon is still
+    // answering) would send the queue back to what it just left.
+    const bool can_jump = state.has_queue && list->revision == state.queue_revision;
+    std::optional<std::size_t> jump;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     ImGuiListClipper clipper;
     clipper.Begin(static_cast<int>(list->items.size()), row_height);
@@ -114,9 +119,15 @@ void QueueView::draw(const Fonts& fonts, const DaemonState& state) {
             const bool played = current && index < *current;
             const ImVec2 at = ImGui::GetCursorScreenPos();
             ImGui::PushID(row);
-            // Rows only hover for now: jumping to a song comes later.
-            ImGui::Dummy({right - left, row_height});
+            const bool clicked = ImGui::InvisibleButton("##row", {right - left, row_height},
+                                                        ImGuiButtonFlags_EnableNav);
             const bool hovered = ImGui::IsItemHovered();
+            if (clicked && can_jump && !playing) {
+                jump = index;
+            }
+            if (hovered && can_jump && !playing) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            }
             ImGui::PopID();
             if (playing || hovered) {
                 draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
@@ -166,6 +177,7 @@ void QueueView::draw(const Fonts& fonts, const DaemonState& state) {
     }
     ImGui::PopStyleVar();
     ImGui::Dummy({0.0f, em});
+    return jump;
 }
 
 } // namespace am::client
