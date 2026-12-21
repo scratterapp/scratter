@@ -22,6 +22,7 @@
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
 #include "client/frame_pacer.hpp"
+#include "client/live_redraw.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
@@ -392,29 +393,8 @@ int run_window(int argc, char** argv) {
     int frames_drawn = 0;
     bool quit = false;
 
-    while (!quit) {
-        // Sleep in SDL_WaitEventTimeout until there is an event or the pacer
-        // wants a frame. This wait is why an idle window costs almost no CPU.
-        const std::int32_t wait = pacer.wait_ms(SDL_GetTicks());
-        SDL_Event event;
-        bool have_event = wait == 0 ? SDL_PollEvent(&event) : SDL_WaitEventTimeout(&event, wait);
-        am::client::PlayerKeys keys;
-        while (have_event) {
-            const bool players_key =
-                event.type == SDL_EVENT_KEY_DOWN && take_player_key(event.key, keys);
-            if (!players_key) {
-                ImGui_ImplSDL3_ProcessEvent(&event);
-            }
-            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
-                quit = true;
-            }
-            pacer.on_event();
-            have_event = SDL_PollEvent(&event);
-        }
-        if (quit) {
-            break;
-        }
-
+    // Brings the window up to date and draws a frame if the pacer wants one.
+    const auto update_window = [&](const am::client::PlayerKeys& keys) {
         // A copy, so the connection thread can carry on while this frame is
         // drawn from a state that doesn't change under it.
         const am::client::DaemonState state = (*link)->state();
@@ -482,7 +462,7 @@ int run_window(int argc, char** argv) {
             SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED;
         pacer.set_hidden((SDL_GetWindowFlags(window.get()) & kNotVisible) != 0);
         if (!pacer.should_draw(SDL_GetTicks())) {
-            continue;
+            return;
         }
 
         ImGui_ImplSDLRenderer3_NewFrame();
@@ -518,6 +498,39 @@ int run_window(int argc, char** argv) {
         if (options->frame_limit && frames_drawn >= *options->frame_limit) {
             quit = true;
         }
+    };
+
+    // While an edge of the window is dragged on Windows, the loop below is
+    // stuck in SDL's event call, so this draws instead.
+    const am::client::LiveRedraw live_redraw{[&] {
+        pacer.on_event();
+        update_window({});
+    }};
+
+    while (!quit) {
+        // Sleep in SDL_WaitEventTimeout until there is an event or the pacer
+        // wants a frame. This wait is why an idle window costs almost no CPU.
+        const std::int32_t wait = pacer.wait_ms(SDL_GetTicks());
+        SDL_Event event;
+        bool have_event = wait == 0 ? SDL_PollEvent(&event) : SDL_WaitEventTimeout(&event, wait);
+        am::client::PlayerKeys keys;
+        while (have_event) {
+            const bool players_key =
+                event.type == SDL_EVENT_KEY_DOWN && take_player_key(event.key, keys);
+            if (!players_key) {
+                ImGui_ImplSDL3_ProcessEvent(&event);
+            }
+            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+                quit = true;
+            }
+            pacer.on_event();
+            have_event = SDL_PollEvent(&event);
+        }
+        if (quit) {
+            break;
+        }
+
+        update_window(keys);
     }
     return 0;
 }
