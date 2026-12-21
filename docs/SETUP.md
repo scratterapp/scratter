@@ -186,8 +186,9 @@ JRSoftware.InnoSetup`), run the first command above again so CMake finds it, the
 cmake --build --preset windows-msvc-release --target installer
 ```
 
-That writes `Scratter-<version>-setup.exe` to `build\windows-msvc-release`. It installs to
-the same folder without admin rights, gets Microsoft's WebView2 runtime if the PC doesn't
+That writes `ScratterSetup.exe` to `build\windows-msvc-release`: one file, one Install
+button, and the window opens when it's done. It installs to the same folder without admin
+rights, gets Microsoft's WebView2 runtime if the PC doesn't
 have it, and adds an entry under Installed apps to uninstall, which asks before it removes
 the saved sign-in (`packaging/windows/installer.iss`). It isn't signed, so Windows warns
 about it.

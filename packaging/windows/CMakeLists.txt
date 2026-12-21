@@ -105,7 +105,7 @@ set(notices_file "${CMAKE_CURRENT_BINARY_DIR}/THIRD_PARTY_NOTICES.txt")
 file(WRITE "${notices_file}" "${notices}")
 
 # `cmake --build <build> --target installer` makes
-# <build>\Scratter-<version>-setup.exe (installer.iss) with Inno Setup 6, which
+# <build>\ScratterSetup.exe (installer.iss) with Inno Setup 6, which
 # is only a build tool: `winget install JRSoftware.InnoSetup`. Release only,
 # since a debug build needs Visual Studio's debug runtime, and not with CEF,
 # whose files the installer doesn't carry.

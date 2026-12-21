@@ -24,7 +24,12 @@ AppPublisher={#AppName}
 AppPublisherURL=https://github.com/scratterapp/scratter
 PrivilegesRequired=lowest
 DefaultDirName={userpf}\{#AppName}
+; One screen with an Install button, then the progress bar, then the app opens.
+; /DIR=<folder> on the command line still installs somewhere else.
+DisableWelcomePage=yes
+DisableDirPage=yes
 DisableProgramGroupPage=yes
+DisableFinishedPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -38,7 +43,8 @@ WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
 OutputDir={#OutputDir}
-OutputBaseFilename={#AppName}-{#AppVersion}-setup
+; No version in the name, so one download link always gets the newest release.
+OutputBaseFilename={#AppName}Setup
 
 [Files]
 Source: "{#DaemonFile}"; DestDir: "{app}"; Flags: ignoreversion
@@ -51,6 +57,9 @@ Source: "{#NoticesFile}"; DestDir: "{app}"; Flags: ignoreversion
 ; The AppUserModelID is how Windows finds the name and icon for the media
 ; flyout, as in make-shortcut.ps1.
 Name: "{userprograms}\{#AppName}"; Filename: "{app}\{#UiName}"; WorkingDir: "{app}"; Comment: "{#AppName}, an Apple Music player"; AppUserModelID: "{#AppUserModelId}"
+
+[Run]
+Filename: "{app}\{#UiName}"; WorkingDir: "{app}"; Flags: nowait skipifsilent
 
 [Code]
 const
