@@ -12,6 +12,9 @@ section 3.4.2.
 - `search_view.cpp`: the search pane: a search box, then the songs and albums
   the Apple Music catalog has (`../catalog_search.hpp` does the searching).
   Clicking a song asks the daemon to play it by its catalog id.
+- `queue_view.cpp`: the queue pane: the daemon's play queue, the song that
+  plays lit up, with names from what the library and search loaded
+  (`../queue_text.hpp`). "Queue" in the library's side bar opens it.
 - `screen.hpp`: which of the two fills the window; each view can switch to the other.
 - `drawing.cpp`: what they share: the app label, round buttons, chips, small
   capitals, the made-up covers and text cut to fit.

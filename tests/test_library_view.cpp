@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <memory>
 #include <optional>
@@ -1038,4 +1039,54 @@ TEST_CASE("dragging the player bar's position sends one seek (#345)", "[library]
     CHECK(answer->id == before + 2);
     CHECK(answer->command == am::client::Command::Seek);
     CHECK(scene.screen == Screen::Library);
+}
+
+TEST_CASE("Queue in the side bar opens the queue pane, and Search or a playlist closes it",
+          "[library][view][queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    am::client::QueueView queue{&s.scene.library, &s.search};
+    s.scene.view.set_queue(&queue);
+    REQUIRE(s.scene.wait_until_loaded());
+    // The daemon plays p.1's two songs, by their catalog ids.
+    auto list = std::make_shared<am::common::QueueList>();
+    list->current_index = 1;
+    list->revision = 2;
+    for (const std::uint64_t id : {1001U, 1002U}) {
+        list->items.push_back(am::common::QueueItem{
+            .catalog_id = id, .source = am::common::TrackSource::Catalog, .reserved = {}});
+    }
+    s.scene.state.has_queue = true;
+    s.scene.state.queue_revision = 2;
+    s.scene.state.queue_list = list;
+
+    // Down the side bar: Now playing, Search, then Queue.
+    auto click_until = [&](int from, auto done) {
+        int y = from;
+        for (; y < 400 && !done(); y += 6) {
+            s.scene.click({80.0f, static_cast<float>(y)});
+            s.scene.screen = Screen::Library;
+        }
+        return y;
+    };
+    const int queue_y = click_until(0, [&] { return s.scene.view.queue_open(); });
+    REQUIRE(s.scene.view.queue_open());
+    CHECK_FALSE(s.scene.view.search_open());
+    s.scene.frame();
+    // The open playlist named the queue's songs.
+    REQUIRE(queue.known().find(1001) != nullptr);
+    CHECK(queue.known().find(1001)->title == "Sodium Lights");
+    CHECK(queue.current_row() == std::optional<std::size_t>{1});
+
+    // Search, above it, takes the middle pane instead.
+    click_until(0, [&] { return s.scene.view.search_open(); });
+    CHECK(s.scene.view.search_open());
+    CHECK_FALSE(s.scene.view.queue_open());
+
+    // Back to the queue, then a playlist below it closes it.
+    s.scene.click({80.0f, static_cast<float>(queue_y - 6)});
+    REQUIRE(s.scene.view.queue_open());
+    click_until(queue_y, [&] { return !s.scene.view.queue_open(); });
+    CHECK_FALSE(s.scene.view.queue_open());
+    CHECK_FALSE(s.scene.view.search_open());
 }

@@ -43,10 +43,9 @@ itself is plain C++ rather than a web page.
 > is packaged or released. See [Where it stands](#where-it-stands).
 
 <p align="center">
-  <img src="docs/assets/now-playing.png" alt="The Scratter window playing the test tone: a square stand-in cover in the middle, the title under it, the position bar with times at both ends, previous, pause, next and stop buttons, and the volume" width="720">
+  <img src="docs/assets/now-playing.png" alt="The Scratter window playing Sweet Nothing by Calvin Harris: the album cover in the middle, the title and artist under it, the position bar with times at both ends, previous, pause, next and stop buttons, and the volume" width="720">
   <br>
-  <sub>The now-playing view, playing the built-in test tone. The cover is a stand-in
-  until the window loads real ones (<a href="https://github.com/scratterapp/scratter/issues/320">#320</a>).
+  <sub>The now-playing view, playing a song with its album cover.
   Songs from a playlist say which playlist they're playing from in the top corner.</sub>
 </p>
 
@@ -154,14 +153,9 @@ films; Windows builds with CEF (`AM_WITH_CEF`) still do, for debugging.
 ### Ring buffer (`src/common/spsc_ring_buffer.hpp`)
 
 A lock-free single-producer, single-consumer queue between the browser and the
-<<<<<<< HEAD
 sound card: the browser's thread writes, the audio thread reads, and they only share two
-atomic counters. It aims to hold about 85 ms of audio (4096 frames at 48 kHz). The
-=======
-sound card: the CEF thread writes, the audio thread reads, and they only share two
 atomic counters. It aims to hold about 85 ms of audio (4096 frames at 48 kHz), or
 170 ms (8192 frames) for WebView2 on Windows, whose audio arrives with longer gaps. The
->>>>>>> 32e25ee (Spec: the WebView2 source uses a ~170 ms audio target)
 Phase 1 gate pushed 100 million frames through it across two CPU cores under
 ThreadSanitizer.
 
@@ -261,14 +255,15 @@ hasn't been looked into yet.
 | Secure sign-in storage | Yes (Secret Service keyring) | Yes (DPAPI) |
 | App window: now playing, play/pause, previous/next, stop, volume, seek, spectrum | Yes | Yes |
 | Close and reopen the window 50 times without a skip in the sound | Yes | Yes |
-| Launcher entry and app icon | Yes | Icon only |
+| Launcher entry and app icon | Yes | Yes (Start Menu shortcut, named in the media flyout) |
+| Tray icon, to control playback with the window closed | Not yet | Yes |
 | Apple Music songs through MusicKit JS, a play queue | Yes | Yes (WebView2) |
 | Catalog search in the window | Yes | Yes |
 | Sign in with an Apple ID in your browser | Yes | Not yet ([#289](https://github.com/scratterapp/scratter/issues/289)) |
 | Full songs when signed in, not 30-second previews | Yes | Yes, through WebView2, with a sign-in saved earlier; signing in on Windows waits on [#289](https://github.com/scratterapp/scratter/issues/289) |
 | Your playlists in the window, played as a queue | Yes | Yes, with a sign-in saved earlier |
-| Previous and next from the media keys and desktop widget | In review ([#309](https://github.com/scratterapp/scratter/issues/309)) | Yes (SMTC) |
-| Album artwork | In the desktop widget; the window shows a stand-in ([#320](https://github.com/scratterapp/scratter/issues/320)) | Same |
+| Previous and next from the media keys and desktop widget | Yes (MPRIS) | Yes (SMTC) |
+| Album artwork | In the window and the desktop widget | Same |
 | Gapless albums | Not started | Not started |
 | Packaged releases | None | None |
 

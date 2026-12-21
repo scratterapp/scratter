@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <optional>
 #include <utility>
 
 namespace am::daemon {
@@ -206,6 +207,12 @@ CommandStatus Playback::next() {
 Playback::NextPress Playback::press_next() {
     const bool burst = note_press();
     if (!queue_.empty() && !queue_.has_next()) {
+        if (repeat_ != common::RepeatMode::Off) { // All, and One: Next means the next song
+            settle_next_ = burst;
+            const CommandStatus status = play_item(0);
+            settle_next_ = false;
+            return {.status = status, .at_end = false, .stopped = false};
+        }
         return {.status = CommandStatus::Ok,
                 .at_end = true,
                 .stopped = set_state(PlaybackState::Stopped)};
@@ -241,7 +248,7 @@ CommandStatus Playback::previous() {
         switching_ || stopped ? microseconds{0}
         : seeking_            ? seeking_->to
                               : microseconds{static_cast<std::int64_t>(audio_.position_micros())};
-    const std::size_t to = queue_.previous_index(position);
+    const std::size_t to = queue_.previous_index(position, repeat_ == common::RepeatMode::All);
     if (to == queue_.index() && !switching_ && !song_needs_reload_ && !stopped &&
         length() > microseconds{0}) {
         return seek(microseconds{0});
@@ -367,6 +374,32 @@ void Playback::tick() {
         call(hooks_.request_song, song_id_, song_load_, false);
         call(hooks_.sync_outputs); // the page plays the song, if it's to play
     }
+    end_song_if_stuck();
+}
+
+// A song's position holds at its end until the page says am:ended. If that
+// never comes, the song sits there Playing for good (#179), so after a grace
+// the daemon takes it as ended. Anything that moves it off the end, or off
+// Playing, starts the wait over.
+void Playback::end_song_if_stuck() {
+    const std::uint64_t length = audio_.length_frames();
+    const bool at_end = source_ == TrackSource::Catalog && !switching_ && !seeking_ &&
+                        !song_needs_reload_ && song_known() && length != 0 &&
+                        audio_.state() == PlaybackState::Playing &&
+                        audio_.position_frames() >= length;
+    if (!at_end) {
+        at_end_since_.reset();
+        return;
+    }
+    const auto now = hooks_.now ? hooks_.now() : std::chrono::steady_clock::now();
+    if (!at_end_since_) {
+        at_end_since_ = now;
+        return;
+    }
+    if (now - *at_end_since_ >= kEndOfSongGrace) {
+        at_end_since_.reset();
+        next_or_stop(); // a late am:ended is for an old load, which judge() ignores
+    }
 }
 
 // Once the old source has faded out and render() has emptied the ring.
@@ -484,6 +517,26 @@ void Playback::next_or_stop() {
     if (!queue_.has_next() || next() != CommandStatus::Ok) {
         stop_song();
     }
+}
+
+void Playback::song_ended() {
+    std::optional<std::size_t> to; // nothing: stop
+    if (repeat_ == common::RepeatMode::One && !queue_.empty()) {
+        to = queue_.index();
+    } else if (queue_.has_next()) {
+        to = queue_.index() + 1;
+    } else if (repeat_ == common::RepeatMode::All && !queue_.empty()) {
+        to = 0;
+    }
+    if (!to || play_item(*to) != CommandStatus::Ok) {
+        stop_song();
+    }
+}
+
+bool Playback::set_repeat(common::RepeatMode mode) noexcept {
+    const bool changed = repeat_ != mode;
+    repeat_ = mode;
+    return changed;
 }
 
 CommandStatus Playback::on_signed_in() {

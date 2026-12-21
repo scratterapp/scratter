@@ -116,6 +116,7 @@ TEST_CASE("every request amctl claims to send has a command that parses", "[amct
                       : c.command == "queue"      ? parse({c.command, "tone"})
                       : c.command == "queue add"  ? parse({"queue", "add", "tone"})
                       : c.command == "queue show" ? parse({"queue"})
+                      : c.command == "repeat"     ? parse({c.command, "all"})
                                                   : parse({c.command});
         CHECK(parsed.has_value());
     }
@@ -293,6 +294,23 @@ TEST_CASE("queue takes at most as many items as the daemon keeps", "[amctl][queu
     CHECK(parse_arguments(words).has_value());
     words.emplace_back("tone");
     CHECK_FALSE(parse_arguments(words).has_value());
+}
+
+TEST_CASE("repeat takes off, all or one (#318)", "[amctl]") {
+    using am::common::RepeatMode;
+    const auto all = parse({"repeat", "all"});
+    REQUIRE(all.has_value());
+    CHECK(all->command == Command::Repeat);
+    CHECK(all->repeat_mode == RepeatMode::All);
+    CHECK(parse({"repeat", "off"})->repeat_mode == RepeatMode::Off);
+    CHECK(parse({"repeat", "one"})->repeat_mode == RepeatMode::One);
+    CHECK(am::amctl::repeat_name(RepeatMode::One) == "one");
+
+    CHECK_FALSE(parse({"repeat"}).has_value());
+    CHECK_FALSE(parse({"repeat", "All"}).has_value());
+    CHECK_FALSE(parse({"repeat", "song"}).has_value());
+    CHECK_FALSE(parse({"repeat", ""}).has_value());
+    CHECK_FALSE(parse({"repeat", "all", "one"}).has_value());
 }
 
 TEST_CASE("auth asks where sign-in stands, or signs in or out", "[amctl]") {

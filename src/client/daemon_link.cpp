@@ -1,9 +1,11 @@
 #include "client/daemon_link.hpp"
 
+#include "client/queue_fetch.hpp"
 #include "common/ipc_messages.hpp"
 #include "reactor.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -95,6 +97,7 @@ struct DaemonLink::Impl {
     std::optional<Clock::time_point> hello_deadline; // set until the HelloAck arrives
     std::vector<Pending> pending;
     Clock::time_point next_connect_at{};
+    QueueFetch queue_fetch; // when to send the link's own QueueGetReq (#359)
 
     // The connection thread's whole life.
     void run() {
@@ -172,6 +175,7 @@ struct DaemonLink::Impl {
     void hang_up(LinkStatus status, std::error_code error = {}) {
         channel.reset(); // allowed from inside the channel's own callback
         hello_deadline.reset();
+        queue_fetch.reset();
         const CommandOutcome lost = error == std::errc::timed_out ? CommandOutcome::TimedOut
                                                                   : CommandOutcome::ConnectionLost;
         for (const Pending& p : pending) {
@@ -300,8 +304,10 @@ struct DaemonLink::Impl {
                 s.has_track = false;
                 s.has_queue = false;
                 s.queue_revision = 0;
+                s.queue_list.reset();
                 s.has_auth = false;
             });
+            queue_fetch.reset();
             arm_timer();
             return true;
         }
@@ -334,7 +340,15 @@ struct DaemonLink::Impl {
                 s.track_album = std::string(track_album(*body));
                 s.track_artwork_url = std::string(track_artwork_url(*body));
                 s.track_duration_micros = body->duration_micros;
+                s.track_catalog_id = body->catalog_id;
+                s.track_queue_index = body->queue_index;
+                s.track_queue_revision = s.queue_revision;
             });
+            // A refused QueueGetReq waits for an event like this one to ask
+            // again (once per event; nothing when nothing is behind).
+            if (queue_fetch.retry()) {
+                ask_for_queue();
+            }
             return true;
         }
         case Opcode::QueueChangedEvent: {
@@ -346,6 +360,23 @@ struct DaemonLink::Impl {
                 s.has_queue = true;
                 s.queue_revision = body->revision;
             });
+            if (queue_fetch.changed(body->revision)) {
+                ask_for_queue();
+            }
+            return true;
+        }
+        case Opcode::QueueListEvent: {
+            auto list = decode_queue_list(header.opcode, payload);
+            if (!list) {
+                return false;
+            }
+            const std::uint32_t revision = list->revision;
+            auto shared = std::make_shared<const QueueList>(std::move(*list));
+            publish([&](DaemonState& s) { s.queue_list = std::move(shared); });
+            // The queue changed again while this list was on its way.
+            if (queue_fetch.listed(revision)) {
+                ask_for_queue();
+            }
             return true;
         }
         case Opcode::AuthStatusEvent: {
@@ -396,6 +427,9 @@ struct DaemonLink::Impl {
                 if (!done.silent) {
                     finish(done.id, done.command, outcome);
                 }
+                if (done.command == Command::GetQueue && outcome != CommandOutcome::Ok) {
+                    queue_fetch.refused(); // no list is coming
+                }
                 if (done.play_if_paused && outcome == CommandOutcome::Ok && channel) {
                     PlaybackState current = PlaybackState::Stopped;
                     {
@@ -420,6 +454,22 @@ struct DaemonLink::Impl {
         default:
             return true; // nothing the window needs yet (a Pong, say)
         }
+    }
+
+    // The link's own QueueGetReq, when queue_fetch says the queue it has is
+    // behind. Its answer is waited for like a command's, without showing in
+    // last_result; the list that follows lands in DaemonState::queue_list.
+    void ask_for_queue() {
+        const RequestId id = take_seq_id();
+        if (!send_frame(encode_header(make_header(Opcode::QueueGetReq, id)))) {
+            return; // send_frame() already hung up
+        }
+        pending.push_back({.id = id,
+                           .command = Command::GetQueue,
+                           .deadline = Clock::now() + options.reply_timeout,
+                           .play_if_paused = false,
+                           .silent = true});
+        arm_timer();
     }
 
     // ---- Commands from the window ----
@@ -479,6 +529,8 @@ struct DaemonLink::Impl {
             return transmit(encode_header(make_header(Opcode::NextTrackReq, r.id)));
         case Command::Previous:
             return transmit(encode_header(make_header(Opcode::PreviousTrackReq, r.id)));
+        case Command::GetQueue:
+            return transmit(encode_header(make_header(Opcode::QueueGetReq, r.id)));
         case Command::SetVolume:
             return transmit(encode_message(make_header(Opcode::SetVolumeReq, r.id),
                                            SetVolumeBody{.volume_percent = r.volume_percent}));

@@ -1,9 +1,9 @@
 #pragma once
 
 // The daemon's side of the control IPC: accepts clients (am-ui, amctl, the
-// tests), answers their requests, and tells all of them when the play state
-// or volume changes. It also tells the windows among them to come to the
-// front when the desktop asks (raise_windows()).
+// tests), answers their requests, and tells all of them when the play state,
+// volume or repeat mode changes. It also tells the windows among them to come
+// to the front when the desktop asks (raise_windows()).
 //
 //   Client sends          Daemon answers
 //   HelloReq              HelloAck with its name, then a PlaybackStateEvent, a
@@ -12,7 +12,8 @@
 //                         AuthStatusEvent
 //   Ping                  Pong with the Ping's seq_id
 //   PlayReq/PauseReq/     CommandAck, then a PlaybackStateEvent to every
-//   StopReq/SetVolumeReq  client (this one too) if something changed
+//   StopReq/SetVolumeReq/ client (this one too) if something changed; the
+//   SetRepeatModeReq      repeat mode can be set with nothing loaded too
 //   LoadTrackReq          CommandAck once the switch has started, then a
 //                         QueueChangedEvent (the queue is now this one item),
 //                         and a TrackChangedEvent to every client once the new
@@ -53,8 +54,8 @@
 // only to clients that said hello as a window; send_sign_in_page() sends
 // the sign-in page's address only to the client that asked to sign in.
 //
-// When a request changes the play state or volume, the server calls
-// `on_change` before it sends the CommandAck. main() uses it to republish the
+// When a request changes the play state, volume or repeat mode, the server
+// calls `on_change` before it sends the CommandAck. main() uses it to republish the
 // telemetry page, so a client that reads the page as soon as its ack arrives
 // (`amctl pause` then `amctl status`) already sees the new state.
 //
@@ -125,6 +126,11 @@ struct TrackHooks {
     std::function<NextAnswer()> next;
     // PreviousTrackReq.
     std::function<common::CommandStatus()> previous;
+    // SetRepeatModeReq (Playback::set_repeat()): true if the mode changed,
+    // which the server then publishes like a volume change.
+    std::function<bool(common::RepeatMode)> set_repeat;
+    // The repeat mode, for every PlaybackStateEvent.
+    std::function<common::RepeatMode()> repeat;
     // The queue, for the QueueChangedEvent after each HelloAck and change,
     // and the QueueListEvent a QueueGetReq asks for.
     std::function<QueueView()> queue;
@@ -168,9 +174,9 @@ class ControlServer {
     ControlServer& operator=(const ControlServer&) = delete;
     ~ControlServer() = default;
 
-    // Sends every client a PlaybackStateEvent with the current state and
-    // volume. The server does this itself after its own commands; main()
-    // calls it when something else (a media key) changed them.
+    // Sends every client a PlaybackStateEvent with the current state, volume
+    // and repeat mode. The server does this itself after its own commands;
+    // main() calls it when something else (a media key) changed them.
     void broadcast_state();
 
     // Sends every client a TrackChangedEvent with what plays now. main()

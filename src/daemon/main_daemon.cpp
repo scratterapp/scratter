@@ -96,6 +96,7 @@
 #include "daemon/audio_engine/spectrum.hpp"
 #include "daemon/audio_engine/tone_pacer.hpp"
 #include "daemon/browser_host.hpp"
+#include "daemon/browser_warm_up.hpp"
 #include "daemon/control_server.hpp"
 #include "daemon/playback.hpp"
 #include "daemon/tick_deadline.hpp"
@@ -237,7 +238,7 @@ const char* title_of(TrackSource source) {
 // which a switch or a seek holds at Stopped or Paused.
 TelemetrySnapshot make_snapshot(const AudioPath& audio, const SpectrumAnalyzer& spectrum,
                                 const std::optional<am::pal::AudioSink>& sink, microseconds length,
-                                PlaybackState state) {
+                                am::common::RepeatMode repeat, PlaybackState state) {
     TelemetrySnapshot s{};
     s.fft_magnitude_db = spectrum.bands();
     s.pts_micros = audio.position_micros();
@@ -248,6 +249,7 @@ TelemetrySnapshot make_snapshot(const AudioPath& audio, const SpectrumAnalyzer& 
     s.exclusive_mode_active = sink && sink->mode() == am::pal::OutputMode::Exclusive ? 1 : 0;
     s.playback_state = state;
     s.volume_percent = audio.volume();
+    s.repeat_mode = repeat;
     return s;
 }
 
@@ -369,10 +371,11 @@ int run_daemon(int argc, char** argv) {
 
     // While a film or a song plays, CEF's audio thread fills the ring buffer
     // instead of the tick. CEF starts with the daemon for --test-film or
-    // --clear-film, otherwise the first time a client loads a film or a song,
-    // and then stays up until the daemon quits (CEF can't start twice in one
-    // process). Declared after `audio` and the sink so it's destroyed before
-    // them.
+    // --clear-film, otherwise when a window first connects (warm_up_if_due(),
+    // #390) or the first time a client loads a film or a song, whichever
+    // comes first, and then stays up until the daemon quits (CEF can't start
+    // twice in one process). Declared after `audio` and the sink so it's
+    // destroyed before them.
     using Page = am::daemon::BrowserHostOptions::Page;
     std::optional<am::daemon::BrowserHost> cef;
     Page page_open = Page::WidevineFilm; // which page the browser has, or is going to
@@ -558,8 +561,8 @@ int run_daemon(int argc, char** argv) {
     // the telemetry page first, so a client that reads it as soon as the
     // event arrives (`amctl seek` then `amctl status`) sees what changed.
     auto announce_state = [&] {
-        telemetry->write(
-            make_snapshot(*audio, *spectrum, sink, playback->length(), playback->state()));
+        telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(),
+                                       playback->repeat(), playback->state()));
         server->broadcast_state();
     };
     // Republish telemetry as soon as a command changes something, not just on
@@ -572,8 +575,8 @@ int run_daemon(int argc, char** argv) {
     auto publish = [&] {
         playback->after_state_change();
         sync_outputs();
-        telemetry->write(
-            make_snapshot(*audio, *spectrum, sink, playback->length(), playback->state()));
+        telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(),
+                                       playback->repeat(), playback->state()));
         tick_in(std::chrono::milliseconds::zero()); // speeds up or slows down to match
     };
     // Asks the player page for a song, once it has the developer token. The
@@ -722,7 +725,8 @@ int run_daemon(int argc, char** argv) {
         return kExitSetupFailed;
     }
     telemetry = std::construct_at(reinterpret_cast<TelemetryPage*>(shm->writable_bytes().data()));
-    telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(), playback->state()));
+    telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(), playback->repeat(),
+                                   playback->state()));
 
     server.emplace(
         std::move(*listener), *audio, publish,
@@ -744,6 +748,8 @@ int run_daemon(int argc, char** argv) {
                         .status = press.status, .at_end = press.at_end, .stopped = press.stopped};
                 },
             .previous = [&] { return playback->press_previous(); },
+            .set_repeat = [&](am::common::RepeatMode mode) { return playback->set_repeat(mode); },
+            .repeat = [&] { return playback->repeat(); },
             .queue =
                 [&] {
                     return am::daemon::QueueView{.current_index = playback->queue().index(),
@@ -1018,8 +1024,8 @@ int run_daemon(int argc, char** argv) {
         } else if (!spectrum->at_floor()) {
             spectrum->reset();
         }
-        telemetry->write(
-            make_snapshot(*audio, *spectrum, sink, playback->length(), playback->state()));
+        telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(),
+                                       playback->repeat(), playback->state()));
         const std::uint64_t late = audio->late_buffers();
         const std::uint64_t dropped = audio->dropped_frames();
         if ((late != late_reported || dropped != dropped_reported) &&
@@ -1132,7 +1138,7 @@ int run_daemon(int argc, char** argv) {
             publish();
             return;
         case PageVerdict::PlayNext:
-            playback->next_or_stop();
+            playback->song_ended();
             return;
         case PageVerdict::Skip:
             std::fprintf(stderr, "skipping Apple Music song %llu: it can't play here\n",
@@ -1188,6 +1194,22 @@ int run_daemon(int argc, char** argv) {
         }
     };
 
+    // Once a window connects, the browser starts on the player page ahead of
+    // the first song, and the page starts Widevine's CDM, so the first song
+    // waits for neither (browser_warm_up.hpp, #390). Nothing goes to Apple:
+    // the developer token is still read at the first song. Like the first
+    // song's start, it blocks this thread until the browser is up. If it
+    // fails, the first song starts the browser as before (prepare_page).
+    am::daemon::BrowserWarmUp warm_up;
+    auto warm_up_if_due = [&] {
+        const bool due = warm_up.due(am::daemon::BrowserHost::built_in() && !quitting,
+                                     server->window_count() > 0, cef.has_value());
+        if (due && !start_cef(TrackSource::Catalog)) {
+            std::fprintf(stderr, "couldn't start the browser ahead of the first song, which "
+                                 "starts it then\n");
+        }
+    };
+
     if (playback->source() == TrackSource::None) {
         std::fprintf(stderr, "%s: stopped, nothing loaded, listening as %s. Ctrl-C quits.\n",
                      am::common::kDaemonName.data(), name);
@@ -1204,6 +1226,7 @@ int run_daemon(int argc, char** argv) {
     while (!quitting && ran) {
         ran = reactor->run_once(kIdleTickInterval);
         take_from_other_threads();
+        warm_up_if_due();
     }
 
     // Shutdown. Stop the audio first so nothing touches the ring buffer
