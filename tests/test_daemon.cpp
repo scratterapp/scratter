@@ -2308,12 +2308,30 @@ TEST_CASE("CEF's logs are owner-only", "[daemon][cef]") {
         CHECK((info.st_mode & 07777U) == 0600);
     }
 
-    // A SIGTERM within a moment of CEF's start sometimes leaves the daemon
-    // stuck shutting down (on main before #294 too), so the page settles
-    // first; this test is about the logs.
-    std::this_thread::sleep_for(2s);
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+// Stopping the daemon right after CEF starts used to close the browser
+// synchronously inside OnAfterCreated(), crashing inside CEF's browser
+// creation while the core dump held the process past the shutdown wait (#306).
+TEST_CASE("stopping the daemon right after CEF starts exits cleanly (#306)", "[daemon][cef]") {
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    const am::test::ScopedEnv no_bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        CAPTURE(attempt);
+        RuntimeDir dir;
+        const ScopedCache cache(dir);
+        const std::string name = unique_name() + "-cef-early-stop-" + std::to_string(attempt);
+        Daemon daemon(name, {"--clear-film"});
+        const auto shm = open_telemetry(name); // appears right after CefInitialize()
+        REQUIRE(shm.has_value());
+        REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+        CHECK(daemon.wait_for_exit(10s) == 0);
+    }
 }
 
 TEST_CASE("after CEF fails to start, later loads fail too and the daemon plays on",
