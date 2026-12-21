@@ -154,6 +154,24 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         }
         return;
     }
+    case Opcode::SetRepeatModeReq: {
+        const auto body = common::decode_body<common::SetRepeatModeBody>(payload);
+        if (!body) {
+            reply(client, header, CommandStatus::BadRequest); // wrong size, or not a mode
+            return;
+        }
+        // Works with nothing loaded too: it says what the queue does at its
+        // end, whatever is in it.
+        const bool changed = tracks_.set_repeat(body->mode);
+        if (changed) {
+            on_change_();
+        }
+        reply(client, header, CommandStatus::Ok);
+        if (changed) {
+            broadcast_state();
+        }
+        return;
+    }
     case Opcode::LoadTrackReq: {
         const auto body = common::decode_body<common::LoadTrackBody>(payload);
         if (!body) {
@@ -276,7 +294,7 @@ void ControlServer::send_state(Client& client) {
                                                   .position_micros = audio_.position_micros(),
                                                   .state = tracks_.state(),
                                                   .volume_percent = audio_.volume(),
-                                                  .repeat_mode = common::RepeatMode::Off,
+                                                  .repeat_mode = tracks_.repeat(),
                                                   .reserved = {},
                                               });
     send(client, frame);

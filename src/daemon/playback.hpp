@@ -65,7 +65,7 @@ using common::TrackSource;
 enum class PageVerdict : std::uint8_t {
     Ignore,    // old news, or nothing for playback to do
     TakeTrack, // the song's details: take_song(), then tell everyone
-    PlayNext,  // the song is over: next_or_stop()
+    PlayNext,  // the song is over: song_ended()
     Skip,      // the song can't play here: next_or_stop(), as Apple Music does
     Stop,      // nothing after it could play either: stop_song()
     // The page couldn't reach Apple for this load, and hasn't been reloaded for
@@ -107,9 +107,16 @@ struct PlaybackHooks {
     // MusicKit has wedged. The song asked for next runs once it's loaded.
     std::function<void()> reload_page;
     // The time, for settling Next and Previous presses. Without it nothing
-    // settles: every switch loads its song at once.
+    // settles (every switch loads its song at once), and the end-of-song
+    // deadline (tick()) uses steady_clock::now(). A test sets it to move time
+    // by hand.
     std::function<std::chrono::steady_clock::time_point()> now;
 };
+
+// How long a song may sit at its end, playing, before the daemon moves on
+// without the page's am:ended (#179). am:ended lands within a few ticks of
+// the position reaching the end; this is far past that.
+inline constexpr std::chrono::seconds kEndOfSongGrace{3};
 
 struct PlaybackSetup {
     TrackSource first = TrackSource::Tone;    // what's loaded when the daemon starts
@@ -179,8 +186,9 @@ class Playback {
     [[nodiscard]] CommandStatus previous();
     // Next pressed, by a client's NextTrackReq or the media keys (#290): the
     // next item, or on the last item a Stop, as Apple Music, Spotify and
-    // MPRIS do, keeping the queue. Failed, as next(), with nothing loaded.
-    // Both paths use this, so they can't drift.
+    // MPRIS do, keeping the queue. With repeat All or One the last item goes to
+    // the first instead (#318): pressing Next means you want a song. Failed, as next(), with
+    // nothing loaded. Both paths use this, so they can't drift.
     struct NextPress {
         CommandStatus status = CommandStatus::Ok; // next()'s, or Ok for the Stop
         bool at_end = false;                      // it was the last item, so a Stop
@@ -203,6 +211,10 @@ class Playback {
     // daemon's timer does, after the request's ack (#191, #207).
     void after_state_change();
     // From every tick: finishes a switch or a seek once the audio is quiet.
+    // Also the safety net for a song whose am:ended never comes (#179): one
+    // that has sat at its end, playing, for kEndOfSongGrace moves on as
+    // next_or_stop() does. A pause, seek, switch or stop in between starts the
+    // wait over, and an am:ended inside it does the job first.
     void tick();
 
     // The song can't play on (the token is missing or refused, or the page
@@ -215,6 +227,18 @@ class Playback {
     // The song is over, or can't play: the next item plays in the same
     // state, or after the last one the daemon stops and keeps the queue.
     void next_or_stop();
+    // The song ended by itself (am:ended): as next_or_stop(), except that
+    // repeat One plays it again, and repeat All plays the first item after
+    // the last (#318). A song that can't play (PageVerdict::Skip) goes to
+    // next_or_stop() instead, so a queue nothing in can play doesn't go round
+    // for ever.
+    void song_ended();
+
+    // The repeat mode (#318): Off, as at start, All or One. It's the
+    // daemon's, not the queue's, so replacing or loading the queue keeps it.
+    // It's kept in memory only, for now. True if that changed it.
+    [[nodiscard]] common::RepeatMode repeat() const noexcept { return repeat_; }
+    [[nodiscard]] bool set_repeat(common::RepeatMode mode) noexcept;
 
     // The player page has just been handed a new Apple ID sign-in (#163).
     // MusicKit keeps playing a song as it was loaded, so a preview (or a song
@@ -269,6 +293,7 @@ class Playback {
     [[nodiscard]] CommandStatus play_item(std::size_t index);
     void finish_switch();
     void finish_seek();
+    void end_song_if_stuck();
     void request_song(bool again);
     // A press's time; true if it came within kSettleTime of the one before.
     [[nodiscard]] bool note_press();
@@ -287,6 +312,7 @@ class Playback {
     // queue, and its old index could point past the new queue's end.
     PlayQueue queue_;
     std::optional<std::size_t> playing_index_ = 0;
+    common::RepeatMode repeat_ = common::RepeatMode::Off;
     // The song, when source_ is Catalog: its catalog id, and what the player
     // page said about it (am:track), once it has. Until then `song_` is for
     // another id, or empty (song_info.hpp).
@@ -315,6 +341,8 @@ class Playback {
     std::optional<std::chrono::steady_clock::time_point> last_press_;
     // The song's page was reloaded for its load already (retry_song()).
     bool song_retried_ = false;
+    // When the song was first seen at its end, playing (end_song_if_stuck()).
+    std::optional<std::chrono::steady_clock::time_point> at_end_since_;
     std::optional<Switch> switching_;
     std::optional<Seek> seeking_;
 };

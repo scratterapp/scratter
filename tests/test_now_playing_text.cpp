@@ -178,6 +178,11 @@ TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_p
     CHECK(command_failure_text(
               {.id = 7, .command = Command::CheckSignIn, .outcome = CommandOutcome::TimedOut}) ==
           "Couldn't check the sign-in: the daemon didn't answer in time.");
+    // The link's own queue request (#359) never reaches last_result, but it
+    // has words all the same.
+    CHECK(command_failure_text(
+              {.id = 8, .command = Command::GetQueue, .outcome = CommandOutcome::TimedOut}) ==
+          "Couldn't read the queue: the daemon didn't answer in time.");
 
     using am::common::AuthProblem;
     for (const AuthState state : {AuthState::Checking, AuthState::SignedOut, AuthState::SigningIn,

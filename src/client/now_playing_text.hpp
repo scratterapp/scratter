@@ -109,6 +109,9 @@ inline std::string command_failure_text(const CommandResult& result) {
     case Command::Previous:
         verb = "go back";
         break;
+    case Command::GetQueue: // the link's own, never in last_result
+        verb = "read the queue";
+        break;
     }
     const char* why = nullptr;
     switch (result.outcome) {
