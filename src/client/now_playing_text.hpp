@@ -51,6 +51,33 @@ inline std::uint8_t step_volume(std::uint8_t current, int steps) {
     return static_cast<std::uint8_t>(std::clamp(current + steps * kVolumeStep, 0, 100));
 }
 
+// What a click on the repeat button asks for: Off, then All, then One, then
+// Off again (#318).
+inline common::RepeatMode next_repeat_mode(common::RepeatMode mode) {
+    switch (mode) {
+    case common::RepeatMode::Off:
+        return common::RepeatMode::All;
+    case common::RepeatMode::All:
+        return common::RepeatMode::One;
+    case common::RepeatMode::One:
+        break;
+    }
+    return common::RepeatMode::Off;
+}
+
+// The repeat button's tooltip: the mode now, and what a click does.
+inline const char* repeat_tooltip(common::RepeatMode mode) {
+    switch (mode) {
+    case common::RepeatMode::Off:
+        return "Repeat: off (click to repeat the queue)";
+    case common::RepeatMode::All:
+        return "Repeat: queue (click to repeat this song)";
+    case common::RepeatMode::One:
+        return "Repeat: this song (click to turn off)";
+    }
+    return "Repeat";
+}
+
 inline const char* playback_word(common::PlaybackState state) {
     switch (state) {
     case common::PlaybackState::Playing:
@@ -108,6 +135,9 @@ inline std::string command_failure_text(const CommandResult& result) {
         break;
     case Command::Previous:
         verb = "go back";
+        break;
+    case Command::SetRepeatMode:
+        verb = "change repeat";
         break;
     case Command::GetQueue: // the link's own, never in last_result
         verb = "read the queue";
