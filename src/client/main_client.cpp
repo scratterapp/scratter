@@ -55,7 +55,8 @@
 
 namespace {
 
-constexpr int kDefaultWidth = 960;
+// Wide enough to show the full-length volume slider in the player bar.
+constexpr int kDefaultWidth = 1024;
 constexpr int kDefaultHeight = 600;
 
 struct Options {
