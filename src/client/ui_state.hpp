@@ -24,6 +24,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -46,6 +47,9 @@ enum class LinkStatus : std::uint8_t {
 // the Apple ID (#127); CheckSignIn is the Query that reads a keyring that
 // wouldn't open again. Next and Previous move through the play queue (#290);
 // the daemon's Previous starts the item over instead once it's past 3 s.
+// GetQueue is the link's own QueueGetReq (#359), never the window's: its
+// answer doesn't show in DaemonState::last_result, the list does in
+// DaemonState::queue_list.
 enum class Command : std::uint8_t {
     Play,
     Pause,
@@ -60,6 +64,7 @@ enum class Command : std::uint8_t {
     CheckSignIn,
     Next,
     Previous,
+    GetQueue,
 };
 
 // How a command ended. The first four are the daemon's own answer
@@ -119,12 +124,28 @@ struct DaemonState {
     std::string track_album;
     std::string track_artwork_url;           // https:// link to the cover art
     std::uint64_t track_duration_micros = 0; // 0 when it has no end or isn't known
+    std::uint64_t track_catalog_id = 0;      // for TrackSource::Catalog, else 0
+    // Which item of the play queue plays (#359), or kNoQueueIndex when nothing
+    // is loaded or a replace is still switching. It counts in the queue at
+    // queue_revision, so check it against that list's length.
+    std::uint32_t track_queue_index = common::kNoQueueIndex;
+    // The queue_revision that was newest when that index arrived. A list of
+    // another revision is not the queue the index counts in.
+    std::uint32_t track_queue_revision = 0;
 
     // From the newest QueueChangedEvent: the daemon's monotonic queue revision
     // (wraps at 2^32). has_queue is false until this connection's first
     // QueueChangedEvent arrives.
     bool has_queue = false;
     std::uint32_t queue_revision = 0;
+    // From the newest QueueListEvent: the items, the index playing when it
+    // was sent, and its revision (#359). The connection thread asks for it
+    // whenever queue_revision moves past it (client/queue_fetch.hpp), so it
+    // can be a revision behind for a moment. Null until this connection's
+    // first list. Shared and never changed once made, so copying the state
+    // each frame doesn't copy up to 64 KiB of items, and comparing two states
+    // compares the pointer.
+    std::shared_ptr<const common::QueueList> queue_list;
 
     // From the newest AuthStatusEvent: whether an Apple ID is signed in, so
     // songs play in full (#127). has_auth works like has_playback.

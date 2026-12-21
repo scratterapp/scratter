@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -331,6 +332,54 @@ TEST_CASE("the window's link skips through the play queue", "[daemon_link][queue
     CHECK(window.wait_for(l, is(PlaybackState::Stopped)));
 }
 
+TEST_CASE("the window's link fetches the play queue when it changes, and follows its index",
+          "[daemon_link][queue]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-queue";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(window.wait_for(l, connected, 10s));
+    // The list the daemon has at the hello, fetched without anyone asking (#359).
+    auto list_is_newest = [](const DaemonState& s) {
+        return s.has_queue && s.queue_list && s.queue_list->revision == s.queue_revision;
+    };
+    REQUIRE(window.wait_for(l, list_is_newest));
+
+    const am::common::QueueItem tone{
+        .catalog_id = 0, .source = am::common::TrackSource::Tone, .reserved = {}};
+    REQUIRE(outcome_of(window, l, l.replace_queue({tone, tone, tone}, 1)) == CommandOutcome::Ok);
+    REQUIRE(window.wait_for(l, [&](const DaemonState& s) {
+        return list_is_newest(s) && s.queue_list->items.size() == 3;
+    }));
+    CHECK(l.state().queue_list->current_index == 1);
+    CHECK(window.wait_for(l, [](const DaemonState& s) { return s.track_queue_index == 1; }));
+
+    // Next moves the track's index; the queue itself is the same.
+    const std::uint32_t revision = l.state().queue_revision;
+    CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Ok);
+    CHECK(window.wait_for(l, [](const DaemonState& s) { return s.track_queue_index == 2; }));
+    CHECK(l.state().queue_revision == revision);
+    CHECK(list_is_newest(l.state()));
+
+    // Changes faster than the lists come: the link ends up with the newest.
+    RequestId last = 0;
+    for (std::size_t length = 1; length <= 5; ++length) {
+        last = l.replace_queue(std::vector<am::common::QueueItem>(length, tone), 0);
+    }
+    CHECK(outcome_of(window, l, last) == CommandOutcome::Ok);
+    CHECK(window.wait_for(l, [&](const DaemonState& s) {
+        return list_is_newest(s) && s.queue_list->items.size() == 5;
+    }));
+    // The link's own requests never show as the window's answers.
+    REQUIRE(l.state().last_result.has_value());
+    CHECK(l.state().last_result->command != Command::GetQueue);
+    CHECK(l.state().status == LinkStatus::Connected);
+}
+
 TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]") {
     using am::common::AuthState;
     RuntimeDir dir;
@@ -417,16 +466,24 @@ TEST_CASE("the window's link says when the daemon isn't running and reconnects",
     CHECK(telemetry_shows(
         reader, l, [](const auto& t) { return t.playback_state == PlaybackState::Playing; }));
     CHECK(reader.mapped());
+    // The new connection asks for its own queue again, even when the new
+    // daemon's revision is the one the old one had (QueueFetch::reset).
+    CHECK(window.wait_for(l, [](const DaemonState& s) {
+        return s.has_queue && s.queue_list && s.queue_list->revision == s.queue_revision;
+    }));
 }
 
 namespace {
 
 // Listens like the daemon but doesn't behave like it: says nothing at all,
-// answers the hello with 32 bytes of junk, or answers it and then sends a
-// SignInPageEvent with `page`, which no daemon sends unasked. Runs its own
+// answers the hello with 32 bytes of junk, answers it and then sends a
+// SignInPageEvent with `page`, which no daemon sends unasked, or answers it
+// and a QueueChangedEvent (revision 5) but refuses the first QueueGetReq,
+// sending a TrackChangedEvent after it, and lists the queue for the next
+// (`queue_requests` counts them). Runs its own
 // reactor thread. Made on the heap so the callbacks' `this` stays put.
 struct BrokenDaemon {
-    enum class Mode { Silent, Garbage, SignInPage };
+    enum class Mode { Silent, Garbage, SignInPage, NakFirstQueueGet };
 
     Reactor reactor;
     Mode mode;
@@ -435,6 +492,7 @@ struct BrokenDaemon {
     std::vector<std::byte> buffer = std::vector<std::byte>(am::common::kMaxFrameBytes);
     std::thread thread;
     am::common::SignInPageBody page{};
+    std::atomic<int> queue_requests = 0;
 
     BrokenDaemon(Reactor r, Mode m) : reactor(std::move(r)), mode(m) {}
     BrokenDaemon(const BrokenDaemon&) = delete;
@@ -484,6 +542,46 @@ struct BrokenDaemon {
                                        .header_crc32c = 0};
     }
 
+    // Mode::NakFirstQueueGet: hello, then the queue's revision; the first
+    // QueueGetReq is refused and a TrackChangedEvent follows; the next one
+    // gets an empty list at that revision.
+    void answer_queue_script(IpcChannel* channel, std::span<const std::byte> frame) {
+        using am::common::Opcode;
+        const auto request = am::common::validate_frame(frame);
+        if (!request) {
+            return;
+        }
+        if (request->opcode == Opcode::HelloReq) {
+            (void)channel->send(am::common::encode_message(
+                header(Opcode::HelloAck),
+                am::common::HelloBody{.name = am::common::make_peer_name("fake")}));
+            (void)channel->send(am::common::encode_message(
+                header(Opcode::QueueChangedEvent),
+                am::common::QueueStatusBody{.count = 0, .revision = 5, .reserved = {}}));
+        } else if (request->opcode == Opcode::QueueGetReq) {
+            if (queue_requests.fetch_add(1) == 0) {
+                (void)channel->send(am::common::encode_message(
+                    header(Opcode::CommandNak),
+                    am::common::CommandResultBody{.request_seq_id = request->seq_id,
+                                                  .request_opcode = Opcode::QueueGetReq,
+                                                  .status = am::common::CommandStatus::Failed,
+                                                  .reserved = {}}));
+                am::common::TrackChangedBody none{};
+                none.source = am::common::TrackSource::None;
+                none.queue_index = am::common::kNoQueueIndex;
+                (void)channel->send(
+                    am::common::encode_message(header(Opcode::TrackChangedEvent), none));
+            } else {
+                (void)channel->send(am::common::encode_message(
+                    header(Opcode::QueueListEvent),
+                    am::common::QueueListHead{.count = 0,
+                                              .current_index = am::common::kNoQueueIndex,
+                                              .revision = 5,
+                                              .reserved = {}}));
+            }
+        }
+    }
+
     void read(IpcChannel* channel) {
         for (;;) {
             auto r = channel->receive(buffer);
@@ -493,6 +591,10 @@ struct BrokenDaemon {
             }
             if (r->status == IoStatus::WouldBlock) {
                 return;
+            }
+            if (mode == Mode::NakFirstQueueGet) {
+                answer_queue_script(channel, std::span(buffer).first(r->bytes));
+                continue;
             }
             if (mode == Mode::Garbage) {
                 std::vector<std::byte> junk(am::common::kFrameHeaderBytes, std::byte{0xAB});
@@ -540,6 +642,30 @@ TEST_CASE("the window's link gives up on a daemon that misbehaves", "[daemon_lin
         }));
         CHECK((*link)->state().connection_count == 0);
     }
+}
+
+TEST_CASE("the window's link asks for the queue again after the daemon refused it",
+          "[daemon_link][queue]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-queue-nak";
+    Window window;
+    DaemonLinkOptions options = options_for(name);
+    options.reply_timeout = 2s;
+
+    auto daemon = BrokenDaemon::start(name, BrokenDaemon::Mode::NakFirstQueueGet);
+    auto link = DaemonLink::start(options, window.callback());
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    // This daemon sends no playback state, so `connected` would never hold.
+    REQUIRE(window.wait_for(
+        l, [](const DaemonState& s) { return s.status == LinkStatus::Connected && s.has_queue; },
+        10s));
+    // The TrackChangedEvent after the refusal makes it ask once more.
+    CHECK(window.wait_for(l, [](const DaemonState& s) { return s.queue_list != nullptr; }, 10s));
+    CHECK(daemon->queue_requests.load() == 2);
+    CHECK(l.state().queue_list->revision == 5);
+    CHECK_FALSE(l.state().last_result.has_value()); // the link's own request, not the window's
+    CHECK(l.state().status == LinkStatus::Connected);
 }
 
 TEST_CASE("the window's link takes the sign-in page's address, and no other",
