@@ -398,7 +398,7 @@ void Playback::end_song_if_stuck() {
     }
     if (now - *at_end_since_ >= kEndOfSongGrace) {
         at_end_since_.reset();
-        next_or_stop(); // a late am:ended is for an old load, which judge() ignores
+        song_ended(); // a late am:ended is for an old load, which judge() ignores
     }
 }
 
