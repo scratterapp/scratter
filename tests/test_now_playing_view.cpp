@@ -420,6 +420,29 @@ TEST_CASE("Escape closes the question and signs nothing out (#261)", "[now_playi
     scene.press(ImGuiKey_Escape);
     CHECK_FALSE(popup_open());
     CHECK(scene.link->stop() == before + 1);
+    CHECK(scene.screen == Screen::NowPlaying); // the question took the Escape (#376)
+}
+
+TEST_CASE("Escape goes back to the library (#376)", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    scene.frame();
+    CHECK(scene.screen == Screen::NowPlaying);
+    scene.press(ImGuiKey_Escape);
+    CHECK(scene.screen == Screen::Library);
+}
+
+TEST_CASE("the full-screen button in the top corner goes back to the library (#376)",
+          "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    const float y = scene.chip_row();
+    // now_playing.cpp: a round button as tall as a frame, 1.5 em from the edge.
+    const float radius = ImGui::GetFrameHeight() * 0.5f;
+    scene.click({size.x - ImGui::GetFontSize() * 1.5f - radius, y});
+    CHECK(scene.screen == Screen::Library);
 }
 
 TEST_CASE("Sign out in the question sends exactly one sign-out (#261)", "[now_playing][view]") {
