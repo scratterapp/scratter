@@ -221,8 +221,8 @@ class Playback {
     // can't play it): stop, as if by itself. A seek under way is dropped.
     void stop_song();
     // judge() said Retry: the page is loaded again and the song asked for
-    // once more, under a new load number. Once per song: a second network
-    // error for it stops, so a real outage can't loop.
+    // once more, under a new load number, and seeked to where the audio is (#382). Once per song: a
+    // second network error for it stops, so a real outage can't loop.
     void retry_song();
     // The song is over, or can't play: the next item plays in the same
     // state, or after the last one the daemon stops and keeps the queue.

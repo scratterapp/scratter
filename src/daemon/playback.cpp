@@ -262,6 +262,9 @@ CommandStatus Playback::previous() {
 // buffer's 85 ms of audio from before the jump would play first. The page is
 // paused first and jumps at once, so it has new audio ready when it plays
 // again.
+// A song whose load waits to settle has no length yet, so a seek in that
+// window is refused below: the page still holds the old song, and the
+// position stays at 0 for the song that lands (#382).
 CommandStatus Playback::seek(microseconds to) {
     const microseconds whole = length();
     if (whole == microseconds::zero()) {
@@ -479,10 +482,19 @@ void Playback::request_song(bool again) {
     call(hooks_.request_song, song_id_, song_load_, again);
 }
 
+// The reloaded page starts the song at 0, but the audio position stays where it
+// was (#382), so the page is asked to seek there too. The seek is sent after the
+// load, so the page runs it once the song has loaded. During a seek the
+// position is the seek's target.
 void Playback::retry_song() {
     song_retried_ = true;
+    const microseconds at =
+        seeking_ ? seeking_->to : microseconds{static_cast<std::int64_t>(audio_.position_micros())};
     call(hooks_.reload_page);
     request_song(false);
+    if (at > microseconds::zero() && uses_page(source_)) {
+        call(hooks_.seek_page, at);
+    }
 }
 
 void Playback::stop_song() {
