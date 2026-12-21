@@ -1158,6 +1158,46 @@ TEST_CASE("a song held at its end on the last item stops after the grace (#179)"
     CHECK(f.calls.empty());
 }
 
+// The deadline stands in for am:ended, so it follows the repeat mode too (#401).
+TEST_CASE("a song held at its end follows the repeat mode after the grace (#401)",
+          "[playback][song][ended][repeat]") {
+    auto wait_at_end = [](SongFixture& f) {
+        f.playback->take_song(track_of(f.playback->song_id(), f.playback->song_load()).track);
+        f.move_to(200s);
+        f.playback->tick();
+        f.advance(kEndOfSongGrace);
+        f.playback->tick(); // starts the switch, or stops
+        f.playback->tick(); // finishes the switch
+    };
+    SECTION("One plays the song again, under a new load") {
+        SongFixture f({song(1), song(2)}, 0, true);
+        REQUIRE(f.playback->set_repeat(RepeatMode::One));
+        const std::uint64_t before = f.playback->song_load();
+        wait_at_end(f);
+        CHECK(f.playback->song_id() == 1);
+        CHECK(f.playback->song_load() == before + 1);
+        CHECK(f.playback->queue().index() == 0);
+        CHECK(f.position() == 0us);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+        CHECK(f.playback->judge(ended_of(before)) == PageVerdict::Ignore); // a late one
+    }
+    SECTION("All goes from the last song to the first") {
+        SongFixture f({song(1), song(2)}, 1, true);
+        REQUIRE(f.playback->set_repeat(RepeatMode::All));
+        wait_at_end(f);
+        CHECK(f.playback->song_id() == 1);
+        CHECK(f.playback->queue().index() == 0);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("Off stops after the last song") {
+        SongFixture f({song(1), song(2)}, 1, true);
+        wait_at_end(f);
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+        CHECK(f.called("stopped_itself"));
+    }
+}
+
 TEST_CASE("an am:ended inside the grace is the only advance (#179)", "[playback][song][ended]") {
     SongFixture f({song(1), song(2), song(3)}, 0, true);
     const std::uint64_t first = f.playback->song_load();

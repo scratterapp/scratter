@@ -213,7 +213,7 @@ class Playback {
     // From every tick: finishes a switch or a seek once the audio is quiet.
     // Also the safety net for a song whose am:ended never comes (#179): one
     // that has sat at its end, playing, for kEndOfSongGrace moves on as
-    // next_or_stop() does. A pause, seek, switch or stop in between starts the
+    // song_ended() does. A pause, seek, switch or stop in between starts the
     // wait over, and an am:ended inside it does the job first.
     void tick();
 
