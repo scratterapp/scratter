@@ -144,15 +144,20 @@ const queueOf = () => ({
 // A fresh page in a context of its own, as CEF loads it, or as WebView2 does
 // with `webView`: then the page's WebView2 messages are kept apart from its
 // console lines. Without `musicKitLoads`, MusicKit JS arrives when the test
-// calls loadMusicKit().
-function openPage({ musicKitLoads = true, webView = false } = {}) {
+// calls loadMusicKit(). `eme` is a fakeEme() for the page's navigator; without
+// one the page has no EME, as in Node. The Widevine warm-up's lines (#390),
+// console or message, are kept apart in warmUp, so the other tests see only
+// what they did before.
+function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
+    const warmUp = [];
+    const isWarmUp = (line) => String(line).startsWith('widevine warm-up');
     const lines = [];
     const messages = [];
     const timers = [];
     const loadedListeners = []; // the page's musickitloaded listeners
     const configures = []; // each MusicKit.configure(): { options, resolve, reject }
     const context = {
-        console: { log: (line) => lines.push(String(line)) },
+        console: { log: (line) => (isWarmUp(line) ? warmUp : lines).push(String(line)) },
         document: {
             addEventListener: (name, listener) => {
                 if (name === 'musickitloaded') loadedListeners.push(listener);
@@ -163,8 +168,13 @@ function openPage({ musicKitLoads = true, webView = false } = {}) {
     };
     context.window = context;
     if (webView) {
-        context.chrome = { webview: { postMessage: (message) => messages.push(message) } };
+        context.chrome = {
+            webview: {
+                postMessage: (message) => (isWarmUp(message) ? warmUp : messages).push(message),
+            },
+        };
     }
+    if (eme) context.navigator = eme.navigator;
     const musicKit = {
         PlaybackStates: S,
         configure: (options) => {
@@ -181,6 +191,9 @@ function openPage({ musicKitLoads = true, webView = false } = {}) {
         page: context,
         configures,
         messages,
+        warmUp,
+        // A name in the page's own scope, such as a top-level let.
+        evaluate: (code) => vm.runInContext(code, context),
         // MusicKit JS arriving: it defines MusicKit, then fires musickitloaded.
         loadMusicKit() {
             context.MusicKit = musicKit;
@@ -208,6 +221,32 @@ function openPage({ musicKitLoads = true, webView = false } = {}) {
             }
         },
     };
+}
+
+// The browser's EME, for the Widevine warm-up (#390): it records each
+// requestMediaKeySystemAccess() and createMediaKeys(), and refuses the key
+// system without `access`, or the keys without `keys`.
+function fakeEme({ access = true, keys = true } = {}) {
+    const eme = { requests: [], created: 0, keys: null };
+    eme.navigator = {
+        requestMediaKeySystemAccess: (keySystem, configs) => {
+            // Through JSON: the page's objects come from another realm.
+            eme.requests.push(JSON.parse(JSON.stringify({ keySystem, configs })));
+            if (!access) {
+                return Promise.reject(new Error('Unsupported keySystem or supportedConfigurations.'));
+            }
+            return Promise.resolve({
+                keySystem,
+                createMediaKeys: () => {
+                    ++eme.created;
+                    if (!keys) return Promise.reject(new Error('the CDM failed to start'));
+                    eme.keys = { fake: 'MediaKeys' };
+                    return Promise.resolve(eme.keys);
+                },
+            });
+        },
+    };
+    return eme;
 }
 
 // amConfigure, answered with a new instance or the one given.
@@ -535,6 +574,79 @@ test('in WebView2 the am: lines go out as messages, not console lines (#200)', a
     assert.equal(p.messages.length, 3);
     assert.deepEqual([p.messages[0], p.messages[2]], ['am:ready', 'am:state playing']);
     assert.ok(p.messages[1].startsWith('am:track '));
+});
+
+// --- The Widevine warm-up (#390) -----------------------------------------
+
+// What MusicKit JS v3 asks requestMediaKeySystemAccess() for.
+const kMusicKitWidevine = {
+    keySystem: 'com.widevine.alpha',
+    configs: [{
+        initDataTypes: ['keyids', 'cenc'],
+        distinctiveIdentifier: 'optional',
+        persistentState: 'required',
+        videoCapabilities: [{ contentType: 'video/mp4;codecs="avc1.42E01E"',
+                              robustness: 'SW_SECURE_CRYPTO' }],
+        audioCapabilities: [{ contentType: 'audio/mp4;codecs="mp4a.40.2"' }],
+    }],
+};
+
+test('the page starts Widevine as it loads, before any song or token', async () => {
+    const eme = fakeEme();
+    const p = openPage({ webView: true, eme, musicKitLoads: false });
+    await settle();
+    assert.deepEqual(eme.requests, [kMusicKitWidevine]);
+    assert.equal(eme.created, 1);
+    // Kept for as long as the page is up, so the CDM stays up.
+    assert.equal(p.evaluate('warmKeys'), eme.keys);
+    assert.deepEqual(p.warmUp, ['widevine warm-up: ready']);
+    // Nothing for the daemon, nothing from MusicKit, and only once.
+    assert.deepEqual(p.messages, []);
+    assert.deepEqual(p.logs(), []);
+    p.loadMusicKit();
+    await settle();
+    assert.equal(p.configures.length, 0);
+    assert.equal(eme.requests.length, 1);
+});
+
+test('the warm-up doesn\'t wait for MusicKit, and MusicKit doesn\'t wait for it', async () => {
+    const eme = fakeEme();
+    const p = openPage({ eme });
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    assert.equal(eme.created, 1);
+    assert.equal(music.calls[0], 'setQueue');
+    assert.equal(music.played, 1);
+    assert.equal(p.configures[0].options.developerToken, 'developer-token');
+});
+
+for (const [what, options, line] of [
+    ['the key system', { access: false },
+     'widevine warm-up failed: Unsupported keySystem or supportedConfigurations.'],
+    ['the keys', { keys: false }, 'widevine warm-up failed: the CDM failed to start'],
+]) {
+    test(`a warm-up refused ${what} is only logged, and songs play as before`, async () => {
+        const eme = fakeEme(options);
+        const p = openPage({ webView: true, eme });
+        await settle();
+        assert.deepEqual(p.warmUp, [line]);
+        assert.equal(p.evaluate('warmKeys'), null);
+        const music = await configure(p);
+        music.isAuthorized = true;
+        p.page.amLoad('1', '1');
+        await load(music);
+        music.state(S.playing);
+        assert.equal(p.messages[0], 'am:ready');
+        assert.equal(p.messages.at(-1), 'am:state playing');
+    });
+}
+
+test('without EME the page only says so', async () => {
+    const p = openPage();
+    await settle();
+    assert.deepEqual(p.warmUp, ['widevine warm-up: this browser has no EME']);
+    assert.deepEqual(p.am(), []);
 });
 
 // --- Configuring --------------------------------------------------------

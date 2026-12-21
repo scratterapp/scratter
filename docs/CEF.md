@@ -405,7 +405,18 @@ and a cut never splits a character.
 
 ### How the daemon drives it
 
-- **Starting.** The first song starts CEF on the player page; a film open by
+- **Warming up (#390).** When a window (am-ui) first connects, the daemon
+  starts the browser on the player page ahead of the first song, once per run
+  (`src/daemon/browser_warm_up.hpp`). As it loads, the page asks for Widevine
+  with MusicKit's configuration and makes MediaKeys, which it keeps
+  (`warmUp` in `player_page.hpp`): that starts the CDM process, whose first
+  start can take seconds of CPU, before any song. It sends no license request
+  and doesn't configure MusicKit; the developer token is still read at the
+  first song. Its outcome is a `widevine warm-up` log line. A daemon no window
+  has connected to starts the browser at the first song, as below, and so does
+  one whose warm-up failed.
+- **Starting.** The first song starts CEF on the player page, unless it's up
+  already; a film open by
   then makes the browser go from the film page to `player.invalid/player.html`
   (`PageClient::go_to()`) as soon as the switch is done, before the token is
   read, so the film can't play on meanwhile and the page loads in parallel. Going back to a film goes back the same way. Both
