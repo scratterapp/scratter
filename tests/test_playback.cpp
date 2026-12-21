@@ -1890,3 +1890,59 @@ TEST_CASE("other errors are judged as before", "[playback][retry]") {
     CHECK(f.playback->judge(error_of(PageError::Other, load)) == PageVerdict::Stop);
     CHECK(f.page_reloads == 0);
 }
+
+// A seek in the settle window (#382). The song's am:track hasn't come, so the
+// song has no length and a seek is refused: nothing reaches the page, which
+// still holds the old song, and the audio position stays at 0.
+TEST_CASE("a seek while a load waits to settle is refused and goes nowhere",
+          "[playback][settle][seek]") {
+    SongFixture f(ten_songs(), 0, true);
+    f.advance(10s);
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    f.playback->take_song(track_of(f.playback->song_id()).track);
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    REQUIRE(f.playback->settling());
+    f.calls.clear();
+
+    CHECK(f.playback->seek(60s) == CommandStatus::NotSupported);
+    CHECK_FALSE(f.playback->seeking());
+    CHECK(f.page_seeks.empty());
+    CHECK(f.position() == 0us);
+
+    // The load goes out as before, with no seek behind it.
+    f.advance(1s);
+    f.playback->tick();
+    CHECK(f.songs_requested.back().first == 3);
+    CHECK(f.page_seeks.empty());
+}
+
+// The retry's reloaded page starts the song at 0 (#382), so it's asked to
+// seek to where the audio is.
+TEST_CASE("a retry asks the reloaded page to seek to the current position",
+          "[playback][retry][seek]") {
+    SongFixture f({song(7), song(8)});
+    f.move_to(40s);
+    f.playback->retry_song();
+    // The reload, the load, then the seek: it waits for the page, behind the load.
+    CHECK(f.calls == std::vector<std::string>{"reload_page", "request_song", "seek_page"});
+    CHECK(f.page_seeks == std::vector<microseconds>{40s});
+    CHECK(f.position() == 40s); // the audio position isn't touched
+}
+
+TEST_CASE("a retry at the start of the song doesn't seek", "[playback][retry][seek]") {
+    SongFixture f({song(7), song(8)});
+    f.playback->retry_song();
+    CHECK(f.page_seeks.empty());
+}
+
+TEST_CASE("a retry during a seek goes to the seek's target", "[playback][retry][seek]") {
+    SongFixture f({song(7), song(8)});
+    f.playback->take_song(track_of(7).track);
+    f.move_to(10s);
+    REQUIRE(f.playback->seek(90s) == CommandStatus::Ok);
+    f.page_seeks.clear();
+    f.playback->retry_song();
+    CHECK(f.page_seeks == std::vector<microseconds>{90s});
+}
