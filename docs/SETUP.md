@@ -178,3 +178,16 @@ icon; install again to refresh a shortcut made before that. Set
 `AM_START_MENU_DIR` to another folder for the shortcut, or to nothing for none.
 Delete the folder and the shortcut to uninstall. As on Linux, the install doesn't
 copy CEF's files yet, and the window waits until `scratterd` is running.
+
+To make an installer for someone else's PC, get Inno Setup 6 (`winget install
+JRSoftware.InnoSetup`), run the first command above again so CMake finds it, then:
+
+```powershell
+cmake --build --preset windows-msvc-release --target installer
+```
+
+That writes `Scratter-<version>-setup.exe` to `build\windows-msvc-release`. It installs to
+the same folder without admin rights, gets Microsoft's WebView2 runtime if the PC doesn't
+have it, and adds an entry under Installed apps to uninstall, which asks before it removes
+the saved sign-in (`packaging/windows/installer.iss`). It isn't signed, so Windows warns
+about it.

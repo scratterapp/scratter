@@ -364,7 +364,7 @@ src/net/          Apple Music web API client: libcurl, the catalog parser, devel
 tools/            amctl, the 50-relaunch test, soak and performance tools
 tests/            Catch2 tests, one executable per file, plus fuzzers
 docs/             the full documentation (list below)
-packaging/        Linux launcher entry and icons, Windows icon
+packaging/        Linux launcher entry and icons, Windows icon and installer
 ```
 
 ## Working on it
