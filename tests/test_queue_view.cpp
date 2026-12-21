@@ -94,7 +94,7 @@ struct Scene {
         ImGui::Begin("pane", nullptr,
                      am::client::flags(ImGuiWindowFlags_NoDecoration, ImGuiWindowFlags_NoMove,
                                        ImGuiWindowFlags_NoSavedSettings));
-        view.draw(fonts, state);
+        static_cast<void>(view.draw(fonts, state)); // no mouse here, so no jump
         const float scroll = ImGui::GetScrollY();
         ImGui::End();
         ImGui::Render();

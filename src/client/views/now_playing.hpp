@@ -56,10 +56,10 @@ class NowPlayingView {
         : renderer_(std::move(renderer)), covers_(covers) {}
 
     // Fills the whole SDL window. Call between ImGui::NewFrame() and
-    // ImGui::Render(), only while `state.status` is Connected. The Library
-    // chip sets `screen` to Screen::Library. `playing_from` names the
-    // playlist the daemon's queue came from (LibraryView::active_playlist_name()),
-    // or is empty when none did.
+    // ImGui::Render(), only while `state.status` is Connected. The full-screen
+    // button in the top corner, or Escape, sets `screen` to Screen::Library (#376). `playing_from`
+    // names the playlist the daemon's queue came from (LibraryView::active_playlist_name()), or is
+    // empty when none did.
     void draw(const Fonts& fonts, const DaemonState& state, const TelemetryReader& telemetry,
               DaemonLink& link, PlayerKeys keys, Screen& screen,
               std::string_view playing_from = {});
