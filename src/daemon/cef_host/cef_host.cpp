@@ -527,7 +527,12 @@ class PageClient final : public CefClient,
 
     // --- Called on CEF's UI thread by HostApp and BrowserHost -----------
 
+    [[nodiscard]] bool closing() const noexcept { return session_.closing(); }
+
     void open(const std::string& url) {
+        if (session_.closing()) {
+            return; // the daemon quit before CEF's context was ready (#306)
+        }
         // A song or film asked for before CEF's context was up has already
         // picked the page; opening() starts on that one rather than the one
         // the daemon started with.
@@ -581,7 +586,7 @@ class PageClient final : public CefClient,
         } else if (!creating_) {
             mark_closed(); // there was never a browser to close
         }
-        // Otherwise OnAfterCreated() closes it as soon as it exists.
+        // Otherwise OnAfterCreated() schedules its close once it exists.
     }
 
     // --- What session_ asks of the browser (page_session.hpp), UI thread ---
@@ -697,7 +702,12 @@ class PageClient final : public CefClient,
         browser_ = browser;
         creating_ = false;
         if (session_.closing()) {
-            browser_->GetHost()->CloseBrowser(true); // the daemon quit while it started
+            // Closing a windowless Alloy browser synchronously here destroys
+            // platform_delegate_ before CEF's CreateInternal() finishes
+            // NotifyBrowserCreated() on it (#306). Defer the close to the
+            // next turn of the UI loop so browser creation finishes first.
+            CefPostTask(TID_UI,
+                        base::BindOnce(&PageClient::close_browser, CefRefPtr<PageClient>(this)));
             return;
         }
         // A switch of page asked for while the browser was being created.
@@ -749,6 +759,9 @@ class PageClient final : public CefClient,
     // Returning true cancels it.
     bool OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest> request,
                         bool, bool) override {
+        if (session_.closing()) {
+            return true;
+        }
         const std::string url = request->GetURL().ToString();
         if (is_allowed_url(url, sites_now())) {
             return false;
@@ -884,6 +897,14 @@ class PageClient final : public CefClient,
         }
     }
 
+    // UI thread, deferred from OnAfterCreated() when close() ran while the
+    // browser was still being created.
+    void close_browser() {
+        if (browser_) {
+            browser_->GetHost()->CloseBrowser(true);
+        }
+    }
+
     // UI thread, the wait page_gone() gave after the renderer died.
     void reload_due() { session_.reload_due(); }
 
@@ -993,6 +1014,9 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
 
     // UI thread, once CEF is up: serve the built-in page and open it.
     void OnContextInitialized() override {
+        if (client_->closing()) {
+            return; // the daemon quit before CEF's context was ready (#306)
+        }
         CefRegisterSchemeHandlerFactory("https", "player.invalid", new PageSchemeHandlerFactory);
         client_->open(url_);
     }
