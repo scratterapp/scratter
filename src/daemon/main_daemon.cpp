@@ -418,6 +418,7 @@ int run_daemon(int argc, char** argv) {
         auto options_cef = options->cef;
         options_cef.sample_rate_hz = sample_rate;
         options_cef.page = page_for(to);
+        options_cef.daemon_name = options->name;
         options_cef.on_page_event = [&reactor] { reactor->wake(); };
         auto started = am::daemon::BrowserHost::start(options_cef, *audio);
         if (!started) {

@@ -2297,11 +2297,12 @@ TEST_CASE("CEF's logs are owner-only", "[daemon][cef]") {
     const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
     REQUIRE(telemetry_shows(page, PlaybackState::Playing, 60s));
 
-    // The test's environment is the daemon's, so this is the daemon's profile.
-    const auto profile = am::pal::browser_profile_dir();
-    REQUIRE(profile.has_value());
+    // The test's environment is the daemon's, so this is where its profile is.
+    const auto standard = am::pal::browser_profile_dir();
+    REQUIRE(standard.has_value());
+    const auto profile = standard->parent_path() / ("browser-" + name);
     for (const auto log_name : am::daemon::kCefLogNames) {
-        const auto log = *profile / log_name;
+        const auto log = profile / log_name;
         INFO(log.string());
         struct stat info{};
         CHECK(::stat(log.c_str(), &info) == 0); // there, made before CEF's start
@@ -2405,23 +2406,59 @@ TEST_CASE("the daemon is the only media player on the bus while a page plays", "
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
+// Chromium lets one browser use a profile at a time, so before each name had
+// its own the second daemon's CEF didn't start (#308).
+TEST_CASE("two daemons with their own names run CEF side by side (#308)", "[daemon][cef]") {
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    RuntimeDir dir;
+    const ScopedCache cache(dir);
+    const std::string first_name = unique_name() + "-cef-first";
+    const std::string second_name = unique_name() + "-cef-second";
+    Daemon first(first_name, {"--clear-film"});
+    const auto first_shm = open_telemetry(first_name); // only once its CEF is up
+    REQUIRE(first_shm.has_value());
+    Daemon second(second_name, {"--clear-film"});
+    const auto second_shm = open_telemetry(second_name);
+    REQUIRE(second_shm.has_value());
+
+    const auto& first_page = *reinterpret_cast<const TelemetryPage*>(first_shm->bytes().data());
+    const auto& second_page = *reinterpret_cast<const TelemetryPage*>(second_shm->bytes().data());
+    CHECK(telemetry_shows(second_page, PlaybackState::Playing, 60s));
+    CHECK(telemetry_shows(first_page, PlaybackState::Playing, 60s));
+
+    REQUIRE(::kill(second.pid, SIGTERM) == 0);
+    CHECK(second.wait_for_exit(10s) == 0);
+    REQUIRE(::kill(first.pid, SIGTERM) == 0);
+    CHECK(first.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("after CEF fails to start, later loads fail too and the daemon plays on",
           "[daemon][cef]") {
     const CefDisplay display;
     if (!display.available) {
         return;
     }
-    // Chromium lets one browser use a profile at a time, so with a first
-    // daemon's CEF holding it, the second daemon's CefInitialize() fails
-    // (#138, where an old daemon still had it).
+    // A keyring of the test's own, with nobody signed in.
+    const am::test::PrivateBus bus("daemon-cef-failed");
+    if (!bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    const am::test::TestKeyring keyring(bus, am::test::KeyringBehavior{});
+    REQUIRE(keyring.running());
     RuntimeDir dir;
     const ScopedCache cache(dir);
-    const std::string holder_name = unique_name() + "-cef-holder";
-    Daemon holder(holder_name, {"--clear-film"});
-    const auto holder_shm = open_telemetry(holder_name); // only once its CEF is up
-    REQUIRE(holder_shm.has_value());
-
     const std::string name = unique_name() + "-cef-failed";
+    // Chromium lets one browser use a profile at a time, by a lock in the
+    // profile. With one it can't take there, CefInitialize() fails, as it did
+    // when an old daemon still had the profile (#138).
+    const auto standard = am::pal::browser_profile_dir();
+    REQUIRE(standard.has_value());
+    REQUIRE(std::filesystem::create_directories(standard->parent_path() / ("browser-" + name) /
+                                                "SingletonLock" / "taken"));
     Daemon daemon(name);
     const auto shm = open_telemetry(name);
     REQUIRE(shm.has_value());
@@ -2447,23 +2484,32 @@ TEST_CASE("after CEF fails to start, later loads fail too and the daemon plays o
     REQUIRE(second.has_value());
     CHECK(second->status == CommandStatus::Failed);
 
+    // A sign-in needs CEF too, so it's refused while signed out, which the
+    // window has words for (command_failure_text(), #308).
+    client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
+    CHECK(settled_auth_status(client).state == AuthState::SignedOut);
+    const auto asked =
+        client.send(Opcode::AuthEscalationReq,
+                    AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}});
+    const auto sign_in = client.wait_for_result(Opcode::CommandNak, asked);
+    REQUIRE(sign_in.has_value());
+    CHECK(sign_in->status == CommandStatus::Failed);
+
     // Still up, still playing the tone, and still answering.
     CHECK(run_amctl({"--name", name, "status"}) == 0);
     CHECK(page.read().playback_state == PlaybackState::Playing);
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
-    REQUIRE(::kill(holder.pid, SIGTERM) == 0);
-    CHECK(holder.wait_for_exit(10s) == 0);
 }
 
 namespace {
 
-// Where a daemon started under a RuntimeDir and a ScopedCache keeps the
+// Where the daemon `name` started under a RuntimeDir and a ScopedCache keeps its
 // browser profile when its runtime folder is a tmpfs (#266), and where builds
 // before #266 kept it.
-std::filesystem::path memory_profile(const RuntimeDir& dir) {
-    return dir.path / kAppName / "browser";
+std::filesystem::path memory_profile(const RuntimeDir& dir, const std::string& name) {
+    return dir.path / kAppName / ("browser-" + name);
 }
 std::filesystem::path disk_profile(const RuntimeDir& dir) {
     return dir.path / "cache" / kAppName / "browser";
@@ -2552,7 +2598,7 @@ TEST_CASE("the browser's profile is in memory, and the one left on disk goes (#2
     CHECK(page.read().playback_state == PlaybackState::Playing);
 
     // The browser's profile is in the runtime folder, with what CEF keeps.
-    const auto now = memory_profile(dir);
+    const auto now = memory_profile(dir, name);
     INFO("at the top of the profile in memory: " << top_entries(now));
     CHECK(std::filesystem::is_directory(now / "Default"));
     if (widevine) {
@@ -2634,7 +2680,7 @@ TEST_CASE("a signed-in player page leaves the Music-User-Token nowhere on disk (
 
     // Not in the page's storage, wherever the profile is, nor anywhere else
     // the daemon could have written.
-    INFO("at the top of the profile in memory: " << top_entries(memory_profile(dir)));
+    INFO("at the top of the profile in memory: " << top_entries(memory_profile(dir, name)));
     INFO("at the top of the profile on disk: " << top_entries(disk_profile(dir)));
     CHECK(files_holding(dir.path, sentinel).empty());
     CHECK(files_holding(dir.path, developer).empty());
