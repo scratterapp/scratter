@@ -1181,15 +1181,11 @@ int run_daemon(int argc, char** argv) {
     // fails, the first song starts the browser as before (prepare_page).
     am::daemon::BrowserWarmUp warm_up;
     auto warm_up_if_due = [&] {
-        if (quitting || !am::daemon::BrowserHost::built_in() ||
-            !warm_up.due(server->window_count() > 0, cef.has_value())) {
-            return;
-        }
-        std::fprintf(stderr, "a window connected: starting the browser and the player page "
-                             "ahead of the first song\n");
-        if (!start_cef(TrackSource::Catalog)) {
-            std::fprintf(stderr, "couldn't start the browser ahead of time; the first song "
-                                 "starts it\n");
+        const bool due = warm_up.due(am::daemon::BrowserHost::built_in() && !quitting,
+                                     server->window_count() > 0, cef.has_value());
+        if (due && !start_cef(TrackSource::Catalog)) {
+            std::fprintf(stderr, "couldn't start the browser ahead of the first song, which "
+                                 "starts it then\n");
         }
     };
 

@@ -18,7 +18,8 @@
 //
 //   BrowserWarmUp warm_up;
 //   // after each pass of the event loop:
-//   if (BrowserHost::built_in() && warm_up.due(server.window_count() > 0, cef.has_value())) {
+//   if (warm_up.due(BrowserHost::built_in() && !quitting, server.window_count() > 0,
+//                   cef.has_value())) {
 //       start the browser on the player page, or log why it can't
 //   }
 //
@@ -28,10 +29,11 @@ namespace am::daemon {
 
 class BrowserWarmUp {
   public:
-    // Whether to start the browser now, given whether a window is connected
-    // and whether the browser is up already. True at most once.
-    [[nodiscard]] bool due(bool window_open, bool browser_up) noexcept {
-        if (done_ || !window_open) {
+    // Whether to start the browser now, given whether the daemon can start
+    // one at all (built with a browser, and not quitting), whether a window
+    // is connected and whether the browser is up already. True at most once.
+    [[nodiscard]] bool due(bool can_start, bool window_open, bool browser_up) noexcept {
+        if (done_ || !can_start || !window_open) {
             return false;
         }
         done_ = true;
