@@ -236,9 +236,8 @@ std::expected<void, std::error_code> TrayIcon::Impl::start() {
     const HANDLE waits[] = {ready, thread};
     ::WaitForMultipleObjects(2, waits, FALSE, INFINITE);
     if (setup_error != ERROR_SUCCESS) {
-        // The thread cleaned up after itself and is ending. No window, or no
-        // shell to take the icon (a service, a CI runner without a desktop),
-        // means there's no tray here.
+        // The thread cleaned up after itself and is ending. Without a window
+        // there is no tray here.
         ::WaitForSingleObject(thread, INFINITE);
         ::CloseHandle(thread);
         thread = nullptr;
@@ -367,9 +366,9 @@ DWORD TrayIcon::Impl::set_up() {
         icon = ::LoadIconW(nullptr, IDI_APPLICATION);
     }
 
-    if (!add_icon()) {
-        return ERROR_NOT_SUPPORTED;
-    }
+    // No icon yet is fine: at login, scratterd can start before Explorer has a
+    // notification area. The icon is added when TaskbarCreated arrives.
+    add_icon();
     return ERROR_SUCCESS;
 }
 
