@@ -681,7 +681,8 @@ int run_daemon(int argc, char** argv) {
                 [&] {
                     publish();
                     announce_state();
-                }});
+                },
+            .now = [] { return std::chrono::steady_clock::now(); }});
 
     // A swapped-out page of the ring buffer would make the audio thread wait
     // for the disk. Not fatal if the OS says no, just less safe.
