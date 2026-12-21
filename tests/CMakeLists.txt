@@ -45,6 +45,7 @@ set(AM_TESTS
     test_reactor
     test_realtime
     test_frame_pacer
+    test_live_redraw
     test_now_playing_text
     test_library
     test_queue_fetch
@@ -175,6 +176,8 @@ target_link_libraries(test_imgui_flags PRIVATE am_imgui)
 
 # Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
 target_link_libraries(test_theme PRIVATE am_client_theme)
+# SDL alone: LiveRedraw is an SDL event watcher.
+target_link_libraries(test_live_redraw PRIVATE SDL3::SDL3-static)
 
 # The catalog parser, over the saved responses in tests/data/catalog/.
 target_link_libraries(test_catalog_parser PRIVATE am_net)
