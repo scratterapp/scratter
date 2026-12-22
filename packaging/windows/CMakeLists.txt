@@ -5,9 +5,9 @@
 #   <Start Menu>\Programs\Scratter.lnk            the shortcut, with am-ui.exe's icon
 #
 # The programs share one folder because the daemon starts the window from next
-# to itself (AM_UI_NAME, launch_ui()). SDL3 is linked in statically, so neither
-# needs a DLL of ours; they use the Visual C++ runtime that Visual Studio and
-# most other programs install.
+# to itself (AM_UI_NAME, launch_ui()). SDL3 is linked in statically, and so is
+# the C++ runtime in a release build (cmake/MsvcRuntime.cmake), so they need
+# nothing but Windows. A debug build needs Visual Studio's debug runtime.
 #
 # The default prefix is %LOCALAPPDATA%\Programs\Scratter, the per-user programs
 # folder Windows itself suggests (FOLDERID_UserProgramFiles), so installing
