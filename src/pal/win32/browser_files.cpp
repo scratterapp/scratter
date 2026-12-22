@@ -11,6 +11,7 @@
 
 #include <array>
 #include <charconv>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -163,5 +164,19 @@ std::expected<std::filesystem::path, std::error_code> find_widevine_cdm() {
 // Chromium's sandbox on Windows needs nothing set up beforehand: it uses
 // restricted tokens and job objects every Windows version we run on has.
 std::expected<void, std::string> check_browser_sandbox(const std::filesystem::path&) { return {}; }
+
+std::expected<void, std::error_code> make_owner_only(const std::filesystem::path& file) {
+    // Opened to append, so a log that's there keeps its lines. A file that
+    // can't be created fails below, with the error permissions() gets.
+    std::ofstream(file, std::ios::app).close();
+    std::error_code error;
+    std::filesystem::permissions(
+        file, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+        std::filesystem::perm_options::replace, error);
+    if (error) {
+        return std::unexpected(error);
+    }
+    return {};
+}
 
 } // namespace am::pal

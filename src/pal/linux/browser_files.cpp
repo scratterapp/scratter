@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 
+#include <fcntl.h>
 #include <linux/magic.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -278,6 +279,48 @@ std::expected<std::filesystem::path, std::error_code> find_widevine_cdm() {
         }
     }
     return std::unexpected(std::make_error_code(std::errc::no_such_file_or_directory));
+}
+
+std::expected<void, std::error_code> make_owner_only(const std::filesystem::path& file) {
+    struct OwnedFd {
+        int fd;
+        explicit OwnedFd(int descriptor) noexcept : fd(descriptor) {}
+        OwnedFd(const OwnedFd&) = delete;
+        OwnedFd& operator=(const OwnedFd&) = delete;
+        ~OwnedFd() {
+            if (fd >= 0) {
+                ::close(fd);
+            }
+        }
+    };
+    // Read-only is enough for fchmod(). O_NONBLOCK so a FIFO there can't hold
+    // the daemon up; O_NOFOLLOW fails with ELOOP on a symlink.
+    const OwnedFd owned{
+        ::open(file.c_str(),
+               join_flags<int>(O_RDONLY, O_CREAT, O_NOFOLLOW, O_CLOEXEC, O_NONBLOCK, O_NOCTTY),
+               S_IRUSR | S_IWUSR)};
+    if (owned.fd < 0) {
+        return std::unexpected(errno_code());
+    }
+    struct stat info{};
+    if (::fstat(owned.fd, &info) < 0) {
+        return std::unexpected(errno_code());
+    }
+    if (!S_ISREG(info.st_mode)) {
+        return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+    }
+    if (info.st_uid != ::geteuid()) {
+        return std::unexpected(std::make_error_code(std::errc::operation_not_permitted));
+    }
+    if (info.st_nlink > 1) {
+        return std::unexpected(std::make_error_code(std::errc::too_many_links));
+    }
+    // Always: an older file may be looser, and the umask may have taken bits
+    // from a new one.
+    if (::fchmod(owned.fd, S_IRUSR | S_IWUSR) < 0) {
+        return std::unexpected(errno_code());
+    }
+    return {};
 }
 
 } // namespace am::pal
