@@ -51,19 +51,32 @@
 // The audio only ever goes to our own output: nothing here keeps, saves or
 // sends it anywhere else.
 //
+// Steps 2 (but for the rate) and 3 are common/web_audio_tap.hpp, which other
+// web views can use; what's here is the ring, the worklet that writes it and
+// WebView2's side of it.
+//
 // The worklet's code is a string here, loaded from a blob: address, since the
 // page has nowhere else to load it from. tests/web_audio_bridge.test.js runs
 // all of it under Node with fakes. Kept under MSVC's 16 KB per literal.
+
+#include "common/web_audio_tap.hpp"
 
 #include <string_view>
 
 namespace am::pal::web_audio {
 
-inline constexpr std::string_view kBridgeScript = R"js((() => {
+// Everything runs in one function of its own, so the shared tap's names and
+// these stay out of the page's way. This part comes first: with no WebView2,
+// or in a frame, nothing after it runs.
+inline constexpr std::string_view kBridgeStart = R"js((() => {
 'use strict';
 const webview = window.chrome && window.chrome.webview;
 if (window.top !== window || !webview || window.amAudioBridge) return;
+)js";
 
+// The ring and WebView2: after the shared tap, whose log(), graph and
+// startTap() it uses.
+inline constexpr std::string_view kBridgeRing = R"js(
 // The ring's header words (web_audio_ring.hpp).
 const kMagic = 0x47524d41;
 const W = {
@@ -174,20 +187,6 @@ registerProcessor('am-tap', AmTap);
 
 let ring = null;     // the ring the web view gave this page
 let starting = null; // the graph on its way: a promise
-let graph = null;    // { context, node }, once it's ready
-const waiting = [];  // taps from before the graph was ready
-const tapped = new WeakSet();
-const playing = new Set(); // tapped elements playing now
-let nodes = 0;       // tapped AudioNodes, which are on while tapped
-let contextReady = null;
-let contextFailed = null;
-const contextPromise = new Promise((resolve, reject) => {
-  contextReady = resolve;
-  contextFailed = reject;
-});
-contextPromise.catch(() => {});
-
-const log = (text) => console.log(`audio bridge: ${text}`);
 
 // What the worklet sends: a block to write, while it doesn't have the ring,
 // or the ring's generation, when it wants a poke.
@@ -223,85 +222,6 @@ function handOver() {
   r.inWorklet = true;
 }
 
-// Tells the worklet whether anything tapped is playing.
-function update() {
-  if (graph) graph.node.port.postMessage(playing.size > 0 || nodes > 0);
-}
-
-function connect(what) {
-  const { context, node } = graph;
-  try {
-    if (what instanceof HTMLMediaElement) {
-      context.createMediaElementSource(what).connect(node);
-      if (!what.paused) playing.add(what);
-    } else {
-      what.connect(node);
-      ++nodes;
-    }
-  } catch (e) {
-    log(`can't tap it: ${e && e.message}`);
-    return;
-  }
-  update();
-  if (context.state !== 'running') context.resume().catch(() => {});
-}
-
-function tap(what) {
-  if (tapped.has(what)) return;
-  tapped.add(what);
-  if (what instanceof HTMLMediaElement) {
-    what.addEventListener('playing', () => {
-      playing.add(what);
-      update();
-      if (graph && graph.context.state !== 'running') graph.context.resume().catch(() => {});
-    });
-    const stopped = () => { playing.delete(what); update(); };
-    what.addEventListener('pause', stopped);
-    what.addEventListener('ended', stopped);
-    what.addEventListener('emptied', stopped);
-  }
-  if (graph) {
-    connect(what);
-  } else {
-    waiting.push(what);
-  }
-}
-
-async function start(rate) {
-  const context = new AudioContext({ sampleRate: rate, latencyHint: 'playback' });
-  if (context.sampleRate !== rate) {
-    context.close().catch(() => {});
-    throw new Error(`the context runs at ${context.sampleRate} Hz`);
-  }
-  const url = URL.createObjectURL(new Blob([kWorklet], { type: 'text/javascript' }));
-  try {
-    await context.audioWorklet.addModule(url);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-  const node = new AudioWorkletNode(context, 'am-tap', {
-    numberOfInputs: 1,
-    numberOfOutputs: 0,
-    channelCount: 2,
-    channelCountMode: 'explicit',
-    channelInterpretation: 'speakers',
-  });
-  node.port.onmessage = (e) => fromWorklet(e.data);
-  // Chromium stops letting the sound card drive a context whose output has
-  // been all zeros for a while, and drives it from a plain timer instead,
-  // which runs late by up to half a second now and then: the worklet's blocks
-  // come in bursts and the ring runs dry (#316). A constant far below
-  // anything audible keeps the output from being all zeros. (The page window
-  // isn't muted either, for the same reason: webview2_view.cpp.)
-  if (typeof context.createConstantSource === 'function') {
-    const awake = context.createConstantSource();
-    awake.offset.value = 1e-20;
-    awake.connect(context.destination);
-    awake.start();
-  }
-  return { context, node };
-}
-
 webview.addEventListener('sharedbufferreceived', (e) => {
   const info = e.additionalData;
   if (!info || typeof info.amAudioRing !== 'number') return;
@@ -335,36 +255,17 @@ webview.addEventListener('sharedbufferreceived', (e) => {
     handOver(); // the context keeps the rate it started with
     return;
   }
-  starting = start(rate).then((made) => {
-    graph = made;
+  starting = startTap(rate, kWorklet, (node) => {
+    node.port.onmessage = (e) => fromWorklet(e.data);
     handOver();
-    for (const what of waiting.splice(0)) connect(what);
-    update();
-    contextReady(made.context);
-  }, (e) => {
-    log(`no audio: ${e && e.message}`);
-    contextFailed(e);
   });
 });
 
-const play = HTMLMediaElement.prototype.play;
-HTMLMediaElement.prototype.play = function (...args) {
-  tap(this);
-  return play.apply(this, args);
-};
-document.addEventListener('play', (e) => {
-  if (e.target instanceof HTMLMediaElement) tap(e.target);
-}, true);
-
-Object.defineProperty(window, 'amAudioBridge', {
-  value: Object.freeze({
-    // The AudioContext the bridge taps into, once the ring has come.
-    context: () => contextPromise,
-    // Sends an AudioNode of that context to the ring too.
-    tap: (node) => tap(node),
-  }),
-});
 })();
 )js";
+
+inline constexpr auto kBridgeText =
+    common::join_web_audio_tap<kBridgeStart.size(), kBridgeRing.size()>(kBridgeStart, kBridgeRing);
+inline constexpr std::string_view kBridgeScript{kBridgeText.data(), kBridgeText.size()};
 
 } // namespace am::pal::web_audio
