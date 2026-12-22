@@ -356,6 +356,25 @@ TEST_CASE("a full arena is an error at any point", "[catalog]") {
     CHECK(f.parser.parse_album(body.span(), *exact).has_value());
 }
 
+TEST_CASE("a library playlist says whether it can be edited", "[catalog]") {
+    Fixture f;
+    const auto can_edit = [&](std::string_view attributes) {
+        const PaddedBody body(R"({"data":[{"id":"p.a","type":"library-playlists","attributes":)" +
+                              std::string(attributes) + "}]}");
+        const auto page = f.parser.parse_playlist_list(body.span(), f.arena);
+        REQUIRE(page.has_value());
+        REQUIRE(page->playlists.size() == 1);
+        return page->playlists[0].can_edit;
+    };
+    CHECK(can_edit(R"({"name":"Mine","canEdit":true})"));
+    CHECK_FALSE(can_edit(R"({"name":"Theirs","canEdit":false})"));
+    CHECK_FALSE(can_edit(R"({"name":"Unsaid"})"));
+    CHECK_FALSE(can_edit(R"({"canEdit":null})"));
+
+    const PaddedBody bad(R"({"data":[{"id":"p.a","attributes":{"canEdit":"yes"}}]})");
+    CHECK(f.parser.parse_playlist_list(bad.span(), f.arena).error() == ParseError::WrongType);
+}
+
 TEST_CASE("a 500-track playlist comes out whole", "[catalog]") {
     Fixture f;
     const std::string json = make_playlist_json(500);
