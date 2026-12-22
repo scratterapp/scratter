@@ -26,6 +26,7 @@
 #include "client/daemon_starter.hpp"
 #include "client/frame_pacer.hpp"
 #include "client/live_redraw.hpp"
+#include "client/start_daemon.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
@@ -40,7 +41,6 @@
 #include "client/views/waiting_view.hpp"
 #include "browser_files.hpp"
 #include "common/app_name.hpp"
-#include "daemon_launch.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -60,7 +60,6 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
-#include <vector>
 
 namespace {
 
@@ -270,25 +269,12 @@ bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys)
 
 // Starts the daemon that sits next to this program, for DaemonStarter.
 std::expected<am::client::DaemonStarter::Started, std::error_code>
-start_daemon(const std::string& name) {
+start_daemon_beside_us(const std::string& name) {
     const auto dir = am::pal::executable_dir();
     if (!dir) {
         return std::unexpected(dir.error());
     }
-    // A window looking for a daemon under another name starts that one.
-    std::vector<std::string> args;
-    if (name != am::pal::kDaemonEndpoint) {
-        args = {"--name", name};
-    }
-    auto daemon = am::pal::launch_daemon(*dir / AM_DAEMON_FILE, args, name + ".log");
-    if (!daemon) {
-        return std::unexpected(daemon.error());
-    }
-    const std::u8string log = daemon->log_path().u8string();
-    std::string log_path{log.begin(), log.end()};
-    return am::client::DaemonStarter::Started{
-        .exit_code = [daemon = std::move(*daemon)]() mutable { return daemon.exit_code(); },
-        .log_path = std::move(log_path)};
+    return am::client::start_daemon(*dir / AM_DAEMON_FILE, name);
 }
 
 // The whole window, from its options to its last frame. main() below only
@@ -427,7 +413,7 @@ int run_window(int argc, char** argv) {
 
     am::client::DaemonStarter starter{
         options->frame_limit ? am::client::DaemonStarter::Launch{}
-                             : [&options] { return start_daemon(options->daemon_name); }};
+                             : [&options] { return start_daemon_beside_us(options->daemon_name); }};
 
     am::client::FramePacer pacer;
     int frames_drawn = 0;

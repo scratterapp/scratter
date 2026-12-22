@@ -2,11 +2,15 @@
 // a daemon, and what it says when that goes wrong. The launch is a stand-in.
 
 #include "client/daemon_starter.hpp"
+#include "client/start_daemon.hpp"
+#include "ipc_channel.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <expected>
+#include <filesystem>
 #include <optional>
+#include <string>
 #include <system_error>
 
 using am::client::DaemonStarter;
@@ -21,7 +25,7 @@ struct Fake {
     std::optional<int> exit_code;
     std::error_code error;
 
-    DaemonStarter starter{[this]() -> std::expected<DaemonStarter::Started, std::error_code> {
+    DaemonStarter starter{[this] -> std::expected<DaemonStarter::Started, std::error_code> {
         ++launches;
         if (error) {
             return std::unexpected(error);
@@ -121,6 +125,18 @@ TEST_CASE("a daemon that can't be started says why", "[daemon_starter]") {
     CHECK(fake.starter.status().phase == Phase::CouldntStart);
     CHECK(fake.starter.status().error == std::errc::no_such_file_or_directory);
     CHECK(fake.starter.can_start());
+}
+
+TEST_CASE("starting a daemon that isn't there fails, whatever its name", "[daemon_starter]") {
+    const auto program = std::filesystem::temp_directory_path() / "am-no-such-daemon";
+    const std::string usual{am::pal::kDaemonEndpoint};
+    for (const std::string& name : {usual, std::string{"am-test-daemon-starter"}}) {
+        const auto started = am::client::start_daemon(program, name);
+        REQUIRE_FALSE(started.has_value());
+        // Linux can't start one at all yet.
+        CHECK((started.error() == std::errc::no_such_file_or_directory ||
+               started.error() == std::errc::function_not_supported));
+    }
 }
 
 TEST_CASE("a platform that can't start one waits as before", "[daemon_starter]") {
