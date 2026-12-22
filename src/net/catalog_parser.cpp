@@ -184,6 +184,22 @@ Status read_u32(od::value value, std::uint32_t& out) {
     return {};
 }
 
+// true or false; null is false.
+Status read_bool(od::value value, bool& out) {
+    const auto null = is_null(value);
+    if (!null) {
+        return std::unexpected(null.error());
+    }
+    if (*null) {
+        out = false;
+        return {};
+    }
+    if (const auto error = value.get_bool().get(out)) {
+        return fail(error);
+    }
+    return {};
+}
+
 // "durationInMillis", into microseconds.
 Status read_duration(od::value value, std::uint64_t& micros) {
     constexpr std::uint64_t kMaxMillis = std::numeric_limits<std::uint64_t>::max() / 1000;
@@ -462,6 +478,9 @@ std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& aren
                 }
                 if (attribute == "artwork") {
                     return read_artwork(v, arena, playlist.artwork);
+                }
+                if (attribute == "canEdit") {
+                    return read_bool(v, playlist.can_edit);
                 }
                 return {};
             });

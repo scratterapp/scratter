@@ -1,8 +1,8 @@
 #pragma once
 
 // Requests to the Apple Music API (https://api.music.apple.com), ready for
-// HttpClient::get(): catalog search and the signed-in user's library playlists
-// and tracks.
+// HttpClient: catalog search and the signed-in user's library playlists and
+// tracks (get()), and adding tracks to a playlist (post()).
 //
 //   const auto token = read_developer_token(*saved);  // developer_token.hpp
 //   http->get(catalog_search_request(token->text, "us", "daft punk", 5));
@@ -96,5 +96,32 @@ inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
 library_next_request(std::string_view developer_token, std::string_view user_token,
                      std::string_view next_path, std::uint32_t limit = kMaxLibraryLimit,
                      std::string_view origin = kMusicApiOrigin);
+
+// What a track's id names: a catalog song's number, or a library song ("i.x").
+enum class TrackKind : std::uint8_t { CatalogSong, LibrarySong };
+
+struct TrackRef {
+    std::string_view id;
+    TrackKind kind = TrackKind::CatalogSong;
+};
+
+// POST /v1/me/library/playlists/{playlist_id}/tracks, adding `tracks` to the
+// end of a playlist the user can edit (Playlist::can_edit). Needs both tokens.
+// Send it with HttpClient::post(), which sends it once, and read the answer
+// with add_tracks_result(). Refuses (HttpError::BadRequest) an empty, "." or
+// ".." playlist_id, no tracks, or an empty track id.
+[[nodiscard]] std::expected<HttpRequest, HttpError>
+add_playlist_tracks_request(std::string_view developer_token, std::string_view user_token,
+                            std::string_view playlist_id, std::span<const TrackRef> tracks,
+                            std::string_view origin = kMusicApiOrigin);
+
+enum class AddTracksResult : std::uint8_t {
+    Added,    // Apple answered 2xx (204)
+    NotAdded, // never sent, or turned down with a 4xx
+    Unknown,  // may or may not have happened: look before adding again
+};
+
+// What an add_playlist_tracks_request() came to.
+[[nodiscard]] AddTracksResult add_tracks_result(const HttpResponse& response) noexcept;
 
 } // namespace am::net
