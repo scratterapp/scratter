@@ -9,6 +9,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/mman.h>
@@ -101,9 +102,10 @@ struct Daemon {
     // such as {"--tone-length", "60"}, so a --clear-film there plays the film
     // instead of the tone. The Apple ID sign-in is looked for under a keyring
     // service of the daemon's own, so a test never reads or signs out the
-    // real one.
+    // real one. What the daemon prints goes to `log` if one is given, else to
+    // the test's output.
     explicit Daemon(const std::string& name, const std::vector<std::string>& extra = {},
-                    Start start = Start::Tone)
+                    Start start = Start::Tone, const std::filesystem::path& log = {})
         : telemetry("/" + name + "_telemetry_v2." + std::to_string(::geteuid())) {
         std::vector<std::string> args = {AM_DAEMON_PATH, "--name",  name,
                                          "--no-audio",   "--vault", name + "-vault"};
@@ -117,7 +119,16 @@ struct Daemon {
             argv.push_back(arg.data());
         }
         argv.push_back(nullptr);
-        REQUIRE(::posix_spawn(&pid, AM_DAEMON_PATH, nullptr, nullptr, argv.data(), environ) == 0);
+        posix_spawn_file_actions_t actions;
+        ::posix_spawn_file_actions_init(&actions);
+        if (!log.empty()) {
+            ::posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, log.c_str(),
+                                               O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        }
+        const int spawned =
+            ::posix_spawn(&pid, AM_DAEMON_PATH, &actions, nullptr, argv.data(), environ);
+        ::posix_spawn_file_actions_destroy(&actions);
+        REQUIRE(spawned == 0);
         if (g_daemon_to_kill <= 0) { // the first one; a second exits on its own
             g_daemon_to_kill = pid;
             ::signal(SIGABRT, kill_daemon_on_abort);
