@@ -15,6 +15,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -2088,6 +2089,35 @@ TEST_CASE("a Replace while a load waits sends its own at once", "[playback][sett
     f.advance(1s);
     f.playback->tick();
     CHECK(f.songs_requested.size() == 1);
+}
+
+TEST_CASE("a sign-out while a load waits drops it, and Play loads the song once (#432)",
+          "[playback][settle][sign-in]") {
+    SongFixture f({song(7), song(8), song(9)}, 0, true);
+    f.advance(10s);
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    REQUIRE(f.playback->settling());
+
+    SECTION("playing") { REQUIRE(f.playback->on_signed_out()); }
+    SECTION("stopped by hand") {
+        f.command(PlaybackState::Stopped);
+        REQUIRE_FALSE(f.playback->on_signed_out());
+    }
+    CHECK_FALSE(f.playback->settling());
+    f.advance(1s);
+    f.playback->tick();
+    CHECK(f.songs_requested.empty());
+
+    f.command(PlaybackState::Playing);
+    f.advance(1s);
+    f.playback->tick();
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{9, true}});
+    // The page's audio is let in again.
+    const std::vector<float> page(480, 0.5f);
+    const std::array<const float*, 2> planar{page.data(), page.data()};
+    CHECK(f.audio->write_planar(planar, page.size()) == page.size());
 }
 
 TEST_CASE("presses without a clock load every song", "[playback][settle]") {

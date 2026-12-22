@@ -613,6 +613,12 @@ bool Playback::on_signed_out() {
     if (song_known() && song_.preview) {
         return false; // already a preview
     }
+    if (settling_) {
+        // The page hasn't been asked for this song yet. Play asks for it now,
+        // so tick() mustn't too. The page is let in again for that load.
+        settling_ = false;
+        audio_.let_page_write(true);
+    }
     if (state() != PlaybackState::Stopped) {
         stop_song();
         return true;

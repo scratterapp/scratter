@@ -170,7 +170,7 @@ class Playback {
     [[nodiscard]] bool switching() const noexcept { return switching_.has_value(); }
     [[nodiscard]] bool seeking() const noexcept { return seeking_.has_value(); }
     // A song's load is held back until Next and Previous presses settle
-    // (kSettleTime); tick() sends it.
+    // (kSettleTime); tick() sends it, unless a sign-out drops it first.
     [[nodiscard]] bool settling() const noexcept { return settling_; }
     // What a switch under way is going to, or else what plays.
     [[nodiscard]] TrackSource heading_to() const noexcept {
@@ -273,9 +273,10 @@ class Playback {
     // a full (or not-yet-known) catalog song instead of letting it play on, and
     // marks a stopped-by-hand catalog song so a later Play asks the page for it
     // again as a preview. A switch heading to a catalog song finishes Stopped
-    // without requesting the song. An already-loaded preview and non-catalog
-    // sources (Tone, ClearFilm, WidevineFilm) are left alone. True if active
-    // playback, a pending seek, or an active catalog switch was stopped.
+    // without requesting the song, and so does a song whose load waits for
+    // presses to settle. An already-loaded preview and non-catalog sources
+    // (Tone, ClearFilm, WidevineFilm) are left alone. True if active playback, a
+    // pending seek, or an active catalog switch was stopped.
     bool on_signed_out();
 
     // What the page's event means for what plays. The daemon reads it and
