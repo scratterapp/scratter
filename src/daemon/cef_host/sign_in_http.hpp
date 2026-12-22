@@ -278,7 +278,7 @@ class SignInHttpReader {
     // Whether `name` is made of what a method or a header name may be
     // (RFC 9110's token).
     [[nodiscard]] static bool is_name(std::string_view name) noexcept {
-        constexpr std::string_view kMarks = "!#$%&'*+-.^_`|~";
+        static constexpr std::string_view kMarks = "!#$%&'*+-.^_`|~";
         return !name.empty() && std::ranges::all_of(name, [](char c) {
             return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
                    kMarks.contains(c);
