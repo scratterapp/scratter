@@ -59,6 +59,7 @@ bool side_bar_item(std::string_view label, bool open) {
 } // namespace
 
 void LibraryView::follow(const DaemonState& state) {
+    song_menu_.follow(state);
     // A new daemon connection: any queue feedback from before it no longer applies.
     if (state.connection_count != seen_connection_) {
         seen_connection_ = state.connection_count;
@@ -226,7 +227,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::BeginChild("##playlist", {-queue_width, upper_height},
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     if (search_open_ && search_ != nullptr) {
-        search_->draw(fonts, state, link);
+        search_->draw(fonts, state, link, song_menu_);
     } else {
         draw_playlist(fonts, state, lib, link);
     }
@@ -249,7 +250,15 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
 
     ImGui::PopStyleVar(2);
 
+    // A song added to the end leaves the playlist that plays the one playing.
+    if (const std::optional<RequestId> added = song_menu_.take_added()) {
+        keep_active_playlist(*added, state);
+    }
+
     draw_player_bar(fonts, state, telemetry, link, screen);
+    const ImVec2 window_at = ImGui::GetWindowPos();
+    song_menu_.draw_note(window_at.x + size.x * 0.5f, window_at.y + gap + upper_height - em * 0.6f,
+                         size.x - gap * 4.0f);
     ImGui::End();
 }
 
@@ -406,14 +415,19 @@ void LibraryView::jump_to_queue_row(std::size_t index, const DaemonState& state,
     const RequestId request = link.replace_queue(list->items, index, /*play_if_paused=*/true);
     last_queue_jump_ = QueueJump{.request = request, .index = index, .items = list->items.size()};
     // The same songs, so the playlist they came from is still the one playing.
-    if (!active_playlist_id_.empty()) {
-        pending_playlist_id_ = active_playlist_id_;
-        pending_playlist_name_ = active_playlist_name_;
-        pending_playlist_request_ = request;
-        pending_playlist_confirmed_ = false;
-        pending_before_revision_ =
-            state.has_queue ? std::optional<std::uint32_t>{state.queue_revision} : std::nullopt;
+    keep_active_playlist(request, state);
+}
+
+void LibraryView::keep_active_playlist(RequestId request, const DaemonState& state) {
+    if (active_playlist_id_.empty()) {
+        return;
     }
+    pending_playlist_id_ = active_playlist_id_;
+    pending_playlist_name_ = active_playlist_name_;
+    pending_playlist_request_ = request;
+    pending_playlist_confirmed_ = false;
+    pending_before_revision_ =
+        state.has_queue ? std::optional<std::uint32_t>{state.queue_revision} : std::nullopt;
 }
 
 void LibraryView::close_panes() {
@@ -707,6 +721,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
             const bool activated_key =
                 ImGui::IsItemFocused() && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
                                            ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
+            const bool menu_open = song_menu_.draw(song, link);
             ImGui::PopID();
             if (clicked || double_clicked || activated_key) {
                 picked_ = index;
@@ -717,7 +732,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
                                state, link);
             }
             const bool picked = picked_ == index;
-            if (picked || hovered) {
+            if (picked || hovered || menu_open) {
                 draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
                                    {right + em * 0.6f, at.y + row_height - em * 0.1f},
                                    to_u32(picked ? kRaised : kSurface), em * 0.4f);

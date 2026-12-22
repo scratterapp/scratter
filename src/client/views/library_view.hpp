@@ -25,6 +25,7 @@
 #include "client/views/screen.hpp"
 #include "client/views/seek_bar.hpp"
 #include "client/views/search_view.hpp"
+#include "client/views/song_menu.hpp"
 
 #include <cstddef>
 #include <optional>
@@ -63,6 +64,8 @@ class LibraryView {
     [[nodiscard]] bool search_open() const { return search_open_; }
     // The mode the player bar's repeat button shows, for the tests.
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+    // The menu on a song, for the tests.
+    [[nodiscard]] const SongMenu& song_menu() const { return song_menu_; }
     // True while the queue panel is open on the right.
     [[nodiscard]] bool queue_open() const { return queue_open_; }
     // How wide the player bar's volume slider was last frame, 0 if it didn't fit.
@@ -110,6 +113,9 @@ class LibraryView {
     // (QueueChangedEvent), the link fetches the list again, and the playlist
     // the queue came from stays the one "Playing from" names.
     void jump_to_queue_row(std::size_t index, const DaemonState& state, DaemonLink& link);
+    // `request` changes the queue but not what it came from: when the daemon
+    // has done it, the playlist that plays now is still the one named.
+    void keep_active_playlist(RequestId request, const DaemonState& state);
     // Back to the open playlist from the search.
     void close_panes();
     void clear_asked_queue();
@@ -150,6 +156,9 @@ class LibraryView {
     // The volume slider's value while it's dragged, as in NowPlayingView.
     int slider_volume_ = 0;
     bool slider_held_ = false;
+
+    // The menu on a song, here and in the search (#466).
+    SongMenu song_menu_;
 
     // The player bar's repeat button, as in NowPlayingView.
     RepeatButton repeat_;

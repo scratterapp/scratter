@@ -11,12 +11,14 @@
 // search box (until a newer command's answer overtakes it): Ok once it starts
 // the song, NotSupported from a daemon built without CEF, Failed when it
 // couldn't start CEF. The page can still fail to play the song after the Ok;
-// that stops playback, not this answer.
+// that stops playback, not this answer. A right-click opens the song's menu
+// (views/song_menu.hpp).
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
+#include "client/views/song_menu.hpp"
 
 #include <array>
 #include <cstddef>
@@ -38,7 +40,8 @@ class SearchView {
 
     // Draws into the current ImGui window, from the cursor down. Call between
     // ImGui::NewFrame() and ImGui::Render().
-    void draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link);
+    // `menu` is the one a right-click on a song opens.
+    void draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link, SongMenu& menu);
 
     // Puts the keyboard in the search box at the next draw(): the library
     // view calls it when Search is opened.
@@ -49,7 +52,7 @@ class SearchView {
     [[nodiscard]] std::optional<std::uint64_t> asked_for() const { return asked_song_; }
 
   private:
-    void draw_songs(const SearchPage& page, DaemonLink& link);
+    void draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu);
     void draw_albums(const SearchPage& page);
 
     CatalogSearch& search_;

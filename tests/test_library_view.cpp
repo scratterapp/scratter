@@ -137,6 +137,31 @@ struct Scene {
         frame();
     }
 
+    void right_click(ImVec2 at) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(at.x, at.y);
+        frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+        frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+        frame();
+        frame(); // a new popup is only measured in its first frame
+    }
+
+    // Right-clicks down the column at `x` until a song's menu opens, and picks
+    // its one item, Add to queue. False when no menu opened.
+    bool add_to_queue(float x, float from_y, float to_y) {
+        for (float y = from_y; y < to_y; y += 8.0f) {
+            right_click({x, y});
+            if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+                const float em = ImGui::GetFontSize();
+                click({x + em * 1.5f, y + em * 1.2f});
+                return true;
+            }
+        }
+        return false;
+    }
+
     void double_click(ImVec2 at) {
         click(at);
         click(at);
@@ -1365,4 +1390,109 @@ TEST_CASE("the player bar keeps its volume at the default and the smallest windo
     REQUIRE(scene.wait_until_loaded());
     scene.frame();
     CHECK(scene.view.volume_width() == ImGui::GetFontSize() * 6.5f);
+}
+
+TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[library][queue]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    using am::client::CommandResult;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    REQUIRE(scene.add_to_queue(500.0f, 200.0f, 420.0f));
+    // Nothing else was asked for: not a play, not a jump.
+    CHECK_FALSE(scene.view.asked_queue_request());
+    const auto answer = scene.wait_for_command(Command::AppendQueue);
+    REQUIRE(answer);
+    CHECK(scene.view.song_menu().note().empty()); // no answer drawn yet
+
+    SECTION("added") {
+        scene.state.last_result = CommandResult{
+            .id = answer->id, .command = Command::AppendQueue, .outcome = CommandOutcome::Ok};
+        scene.frame();
+        CHECK(scene.view.song_menu().note() ==
+              "Added \xE2\x80\x9CSodium Lights\xE2\x80\x9D to the queue");
+        // Gone by itself after a few seconds.
+        for (int i = 0; i < 60 * 4; ++i) {
+            scene.frame();
+        }
+        CHECK(scene.view.song_menu().note().empty());
+    }
+    SECTION("refused") {
+        scene.state.last_result = CommandResult{
+            .id = answer->id, .command = Command::AppendQueue, .outcome = CommandOutcome::Failed};
+        scene.frame();
+        CHECK(scene.view.song_menu().note() ==
+              "Couldn't add to the queue: the queue is full, or the song couldn't start.");
+    }
+    SECTION("the answer went by unseen") {
+        scene.state.last_result = CommandResult{
+            .id = answer->id + 1, .command = Command::Toggle, .outcome = CommandOutcome::Ok};
+        scene.frame();
+        CHECK(scene.view.song_menu().note().empty());
+    }
+}
+
+TEST_CASE("Add to queue on a search result adds it and doesn't play it (#466)",
+          "[library][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    SearchScene s;
+    s.open_search();
+    s.type_and_enter("hallway");
+    REQUIRE(s.wait_until_done());
+    REQUIRE(s.scene.add_to_queue(size.x * 0.6f, 100.0f, size.y - 80.0f));
+    CHECK(s.scene.wait_for_command(am::client::Command::AppendQueue).has_value());
+    CHECK_FALSE(s.search_view.asked_for());
+}
+
+TEST_CASE("a song that can't be played has no menu (#466)", "[library][queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene{nullptr, false};
+    scene.server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
+                        am::test::Answer{.body = std::string{kPlaylistsJson}});
+    scene.server.answer(
+        am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "")->url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"i.up","type":"library-songs","attributes":{"name":"Upload","artistName":"Me","albumName":"Local","durationInMillis":120000}}]})"});
+    REQUIRE(scene.wait_until_loaded());
+    CHECK_FALSE(scene.add_to_queue(500.0f, 200.0f, 420.0f));
+}
+
+TEST_CASE("adding a song keeps naming the playlist that plays (#466)", "[library][queue]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    using am::client::CommandResult;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.state.has_queue = true;
+    scene.state.queue_revision = 4;
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 180; y < 380 && !scene.view.asked_queue_request(); y += 16) {
+        scene.double_click({500.0f, static_cast<float>(y)});
+    }
+    REQUIRE(scene.view.asked_queue_request());
+    scene.state.last_result = CommandResult{.id = *scene.view.asked_queue_request(),
+                                            .command = Command::ReplaceQueue,
+                                            .outcome = CommandOutcome::Ok};
+    scene.state.queue_revision = 5;
+    scene.frame();
+    REQUIRE(scene.view.active_playlist_name() == "Late Night Drive");
+
+    REQUIRE(scene.add_to_queue(500.0f, 200.0f, 420.0f));
+    const auto answer = scene.wait_for_command(Command::AppendQueue);
+    REQUIRE(answer);
+    // The answer comes before the queue's new revision, in either frame.
+    scene.state.last_result = CommandResult{
+        .id = answer->id, .command = Command::AppendQueue, .outcome = CommandOutcome::Ok};
+    scene.frame();
+    CHECK(scene.view.active_playlist_name() == "Late Night Drive");
+    scene.state.queue_revision = 6;
+    scene.frame();
+    CHECK(scene.view.active_playlist_name() == "Late Night Drive");
+    // Someone else's change still clears it.
+    scene.state.queue_revision = 7;
+    scene.frame();
+    CHECK(scene.view.active_playlist_name().empty());
 }
