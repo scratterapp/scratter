@@ -298,7 +298,7 @@ class SignInHost final : public CefServerHandler {
             // Once the sign-in has ended, page_ answers only its done page
             // (SignInServer::end()), until it's gone.
             if (!page_) {
-                answer.status = 404; // stopped a moment ago
+                answer = sign_in_text_answer(404, "Not found"); // stopped a moment ago
             } else {
                 SignInServer::Result result = page_->answer({.method = method,
                                                              .path = path,
