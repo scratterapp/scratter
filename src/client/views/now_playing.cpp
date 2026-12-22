@@ -18,10 +18,6 @@ namespace {
 using common::PlaybackState;
 
 constexpr const char* kConfirmSignOut = "##confirm sign out";
-// The shade over the window behind the question: the background's colour,
-// two thirds covering.
-constexpr ImVec4 kScrim{palette::kBackground.x, palette::kBackground.y, palette::kBackground.z,
-                        0.65f};
 
 // The question the Signed in chip asks first (#261): signing out removes the
 // saved sign-in and empties the library, too much for one stray click.
@@ -34,7 +30,8 @@ constexpr ImVec4 kScrim{palette::kBackground.x, palette::kBackground.y, palette:
 // in that window's draw list, over everything drawn there before it.
 void confirm_sign_out(const DaemonState& state, DaemonLink& link, bool new_connection) {
     using namespace palette;
-    // The shade behind the question, drawn at full strength at once. ImGui's
+    // The shade behind the question, the background's color two thirds
+    // covering, drawn at full strength at once. ImGui's
     // own (ModalWindowDimBg) fades in over about ten frames, and FramePacer
     // draws only two after the click, so it would stop part way until the
     // next event.
@@ -44,7 +41,7 @@ void confirm_sign_out(const DaemonState& state, DaemonLink& link, bool new_conne
         behind.PushClipRectFullScreen();
         behind.AddRectFilled(
             viewport->Pos, {viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y},
-            ImGui::ColorConvertFloat4ToU32(kScrim));
+            to_u32(kBackground, 0.65f));
         behind.PopClipRect();
     }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});

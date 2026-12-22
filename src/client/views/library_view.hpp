@@ -25,6 +25,7 @@
 #include "client/views/screen.hpp"
 #include "client/views/seek_bar.hpp"
 #include "client/views/search_view.hpp"
+#include "client/views/settings_view.hpp"
 
 #include <cstddef>
 #include <optional>
@@ -57,10 +58,16 @@ class LibraryView {
     // queue button.
     void set_queue(QueueView* queue) { queue_ = queue; }
 
+    // Adds Settings to the side bar, which opens `settings` in the middle.
+    // `settings` must outlive the view.
+    void set_settings(SettingsView* settings) { settings_ = settings; }
+
     // Which playlist is open (its index in the loaded list), for the tests.
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
     // True while the search is shown instead of a playlist.
     [[nodiscard]] bool search_open() const { return search_open_; }
+    // True while the settings are shown instead of a playlist.
+    [[nodiscard]] bool settings_open() const { return settings_open_; }
     // The mode the player bar's repeat button shows, for the tests.
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
     // True while the queue panel is open on the right.
@@ -110,7 +117,7 @@ class LibraryView {
     // (QueueChangedEvent), the link fetches the list again, and the playlist
     // the queue came from stays the one "Playing from" names.
     void jump_to_queue_row(std::size_t index, const DaemonState& state, DaemonLink& link);
-    // Back to the open playlist from the search.
+    // Back to the open playlist from the search or the settings.
     void close_panes();
     void clear_asked_queue();
     void clear_pending_playlist();
@@ -120,8 +127,10 @@ class LibraryView {
     SearchView* search_ = nullptr;
     CoverArt* covers_ = nullptr;
     QueueView* queue_ = nullptr;
-    bool search_open_ = false; // the search is in the middle, not a playlist
-    bool queue_open_ = false;  // the queue panel is open on the right
+    SettingsView* settings_ = nullptr;
+    bool search_open_ = false;   // the search is in the middle, not a playlist
+    bool settings_open_ = false; // the settings are; never both
+    bool queue_open_ = false;    // the queue panel is open on the right
     std::optional<QueueJump> last_queue_jump_;
     std::size_t open_ = 0;              // index of the playlist shown
     std::string open_id_;               // id of the playlist shown, preserved across refresh

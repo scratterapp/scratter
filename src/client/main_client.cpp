@@ -37,10 +37,13 @@
 #include "client/views/queue_view.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/search_view.hpp"
+#include "client/views/settings_view.hpp"
 #include "client/views/spectrum.hpp"
 #include "client/views/waiting_view.hpp"
+#include "client/window_settings.hpp"
 #include "browser_files.hpp"
 #include "common/app_name.hpp"
+#include "settings_files.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -350,6 +353,13 @@ int run_window(int argc, char** argv) {
     // A blinking caret in the search box would need a frame every half
     // second; a steady one needs none while nothing happens.
     io.ConfigInputTextCursorBlink = false;
+    // The theme picked last time (#470). Without a settings folder it's the usual
+    // one, and one picked is only for this run.
+    const auto settings_folder = am::pal::settings_dir();
+    am::client::WindowSettings settings = settings_folder
+                                              ? am::client::load_window_settings(*settings_folder)
+                                              : am::client::WindowSettings{};
+    am::client::use_theme(settings.theme);
     am::client::apply_style(scale);
     const am::client::Fonts fonts = am::client::load_fonts();
     imgui.platform_backend_started =
@@ -404,6 +414,8 @@ int run_window(int argc, char** argv) {
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
     library.set_queue(&queue_view);
+    am::client::SettingsView settings_view{settings.theme};
+    library.set_settings(&settings_view);
     am::client::Screen screen = am::client::kStartScreen;
 
     // The daemon's raise_count when the window last came to the front, and
@@ -498,6 +510,18 @@ int run_window(int argc, char** argv) {
             return;
         }
 
+        if (settings_view.theme() != settings.theme) {
+            settings.theme = settings_view.theme();
+            am::client::use_theme(settings.theme);
+            if (settings_folder) {
+                if (auto saved = am::client::save_window_settings(*settings_folder, settings);
+                    !saved) {
+                    std::fprintf(stderr, "am-ui: couldn't save the theme: %s\n",
+                                 saved.error().message().c_str());
+                }
+            }
+        }
+
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
@@ -519,8 +543,8 @@ int run_window(int argc, char** argv) {
 
         SDL_SetRenderScale(renderer.get(), io.DisplayFramebufferScale.x,
                            io.DisplayFramebufferScale.y);
-        constexpr ImVec4 kClear = am::client::palette::kBackground;
-        SDL_SetRenderDrawColorFloat(renderer.get(), kClear.x, kClear.y, kClear.z, kClear.w);
+        const ImVec4 clear = am::client::palette::kBackground;
+        SDL_SetRenderDrawColorFloat(renderer.get(), clear.x, clear.y, clear.z, clear.w);
         SDL_RenderClear(renderer.get());
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer.get());
         SDL_RenderPresent(renderer.get());

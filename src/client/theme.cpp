@@ -78,32 +78,12 @@ Fonts load_fonts() {
     return fonts;
 }
 
-void apply_style(float scale) {
+namespace {
+
+// ImGui's own colors, from the theme that's on.
+void apply_colors() {
     using namespace palette;
-    ImGuiStyle& style = ImGui::GetStyle();
-    ImGui::StyleColorsDark(&style);
-
-    // Roomy and soft: generous padding, rounded corners, no outlines.
-    style.WindowPadding = {24.0f, 24.0f};
-    style.FramePadding = {14.0f, 8.0f};
-    style.ItemSpacing = {12.0f, 10.0f};
-    style.ItemInnerSpacing = {8.0f, 6.0f};
-    // Fields are near pills (FramePadding.y * 2 plus a line is about 33),
-    // to sit with the round buttons and pill chips; popups and tooltips are
-    // as soft.
-    style.WindowRounding = 14.0f;
-    style.ChildRounding = 14.0f;
-    style.FrameRounding = 14.0f;
-    style.PopupRounding = 14.0f;
-    style.GrabRounding = 14.0f;
-    style.ScrollbarRounding = 14.0f;
-    style.ScrollbarSize = 10.0f;
-    style.WindowBorderSize = 0.0f;
-    style.FrameBorderSize = 0.0f;
-    style.PopupBorderSize = 0.0f;
-    style.FontSizeBase = kBodySize;
-
-    ImVec4* colors = style.Colors;
+    ImVec4* colors = ImGui::GetStyle().Colors;
     colors[ImGuiCol_Text] = kText;
     colors[ImGuiCol_TextDisabled] = kTextDim;
     colors[ImGuiCol_WindowBg] = kBackground;
@@ -128,6 +108,42 @@ void apply_style(float scale) {
     colors[ImGuiCol_Separator] = kRaised;
     colors[ImGuiCol_NavCursor] = kText;
     colors[ImGuiCol_TextSelectedBg] = {kText.x, kText.y, kText.z, 0.25f};
+}
+
+} // namespace
+
+void use_theme(ThemeId id) {
+    detail::current_colors = theme_of(id).colors;
+    if (ImGui::GetCurrentContext() != nullptr) {
+        apply_colors();
+    }
+}
+
+void apply_style(float scale) {
+    using namespace palette;
+    ImGuiStyle& style = ImGui::GetStyle();
+    ImGui::StyleColorsDark(&style);
+
+    // Roomy and soft: generous padding, rounded corners, no outlines.
+    style.WindowPadding = {24.0f, 24.0f};
+    style.FramePadding = {14.0f, 8.0f};
+    style.ItemSpacing = {12.0f, 10.0f};
+    style.ItemInnerSpacing = {8.0f, 6.0f};
+    // Fields are near pills (FramePadding.y * 2 plus a line is about 33),
+    // to sit with the round buttons and pill chips; popups and tooltips are
+    // as soft.
+    style.WindowRounding = 14.0f;
+    style.ChildRounding = 14.0f;
+    style.FrameRounding = 14.0f;
+    style.PopupRounding = 14.0f;
+    style.GrabRounding = 14.0f;
+    style.ScrollbarRounding = 14.0f;
+    style.ScrollbarSize = 10.0f;
+    style.WindowBorderSize = 0.0f;
+    style.FrameBorderSize = 0.0f;
+    style.PopupBorderSize = 0.0f;
+    style.FontSizeBase = kBodySize;
+    apply_colors();
 
     style.ScaleAllSizes(scale);
     style.FontScaleDpi = scale;

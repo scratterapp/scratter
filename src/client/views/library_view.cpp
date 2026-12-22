@@ -227,6 +227,8 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     if (search_open_ && search_ != nullptr) {
         search_->draw(fonts, state, link);
+    } else if (settings_open_ && settings_ != nullptr) {
+        settings_->draw(fonts);
     } else {
         draw_playlist(fonts, state, lib, link);
     }
@@ -263,9 +265,17 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     if (search_ != nullptr) {
         ImGui::PushID("search");
         if (side_bar_item("Search", search_open_) && !search_open_) {
+            close_panes();
             search_open_ = true;
             search_->focus_box();
-            scroll_to_top_ = true;
+        }
+        ImGui::PopID();
+    }
+    if (settings_ != nullptr) {
+        ImGui::PushID("settings");
+        if (side_bar_item("Settings", settings_open_) && !settings_open_) {
+            close_panes();
+            settings_open_ = true;
         }
         ImGui::PopID();
     }
@@ -277,8 +287,8 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
 
     // When no playlists are listed (signed out, loading, failed, or empty),
     // still offer a clickable item so the user can always return from Search
-    // to the library pane.
-    const bool pane_open = search_open_;
+    // or Settings to the library pane.
+    const bool pane_open = search_open_ || settings_open_;
     if (!state.has_auth || state.auth != AuthState::SignedIn) {
         ImGui::PushID("library_signed_out");
         const std::string_view label = state.has_auth && state.auth == AuthState::SignedOut
@@ -317,7 +327,7 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
         for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
             const auto i = static_cast<std::size_t>(row);
             ImGui::PushID(row);
-            const bool open = !search_open_ && i == open_;
+            const bool open = !pane_open && i == open_;
             const std::string_view label = playlists[i].name.empty()
                                                ? std::string_view{"Untitled playlist"}
                                                : playlists[i].name;
@@ -418,6 +428,7 @@ void LibraryView::jump_to_queue_row(std::size_t index, const DaemonState& state,
 
 void LibraryView::close_panes() {
     search_open_ = false;
+    settings_open_ = false;
     scroll_to_top_ = true;
 }
 
