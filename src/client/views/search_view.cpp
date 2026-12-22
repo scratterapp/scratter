@@ -137,8 +137,12 @@ void SearchView::draw_recent(const Fonts& fonts) {
     ImGui::Dummy({0.0f, em * 1.2f});
     const float left = ImGui::GetCursorScreenPos().x;
     const float right = left + ImGui::GetContentRegionAvail().x;
+    // The heading level with the middle of the taller button beside it.
+    const float top = ImGui::GetCursorPosY();
+    ImGui::SetCursorPosY(top + em * 0.65f);
     small_caps(fonts, "RECENT SEARCHES", kTextDim);
     ImGui::SameLine(0.0f, em * 1.2f);
+    ImGui::SetCursorPosY(top);
     const bool clear = chip("Clear", false);
     ImGui::Dummy({0.0f, em * 0.3f});
 

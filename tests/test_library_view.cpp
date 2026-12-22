@@ -606,15 +606,14 @@ TEST_CASE("Clear removes every recent search", "[library][view]") {
     s.search_view.set_recent(saved);
     s.open_search();
     s.scene.frame();
-    // Clear is beside the heading; a click below it would search instead.
-    for (int x = 230; x < 560 && !s.search_view.recent().terms().empty(); x += 24) {
-        for (int y = 100; y < 190 && !s.search_view.recent().terms().empty(); y += 6) {
+    // Along each line from the top: Clear is beside the heading, above the rows.
+    const auto cleared = [&] { return s.search_view.recent().terms().empty(); };
+    for (int y = 100; y < 300 && !cleared(); y += 6) {
+        for (int x = 230; x < 560 && !cleared(); x += 24) {
             s.scene.click({static_cast<float>(x), static_cast<float>(y)});
-            if (!s.search.state().term.empty()) {
-                break;
-            }
         }
     }
+    CHECK(s.search.state().term.empty()); // no row was clicked on the way
     CHECK(s.search_view.recent().terms().empty());
 }
 
