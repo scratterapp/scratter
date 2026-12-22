@@ -566,7 +566,7 @@ TEST_CASE("a search typed in the box shows its songs, and a click asks the daemo
 }
 
 // Clicks down the pane at `x`, from under the search box, until `done`.
-template <typename Done> void click_down(SearchScene& s, float x, Done done) {
+template <typename Done> static void click_down(SearchScene& s, float x, Done done) {
     for (int y = 130; y < 500 && !done(); y += 6) {
         s.scene.click({x, static_cast<float>(y)});
     }

@@ -412,23 +412,9 @@ int run_window(int argc, char** argv) {
     am::client::NowPlayingView now_playing{renderer_name, &covers};
     am::client::SearchView search_view{catalog_search, &covers};
     // Like the theme, only for this run when there's no settings folder.
-    if (settings_folder) {
-        search_view.set_recent(am::client::load_recent_searches(*settings_folder));
-    }
-    am::client::RecentSearches saved_searches = search_view.recent();
-    const auto save_searches = [&] {
-        if (search_view.recent() == saved_searches) {
-            return;
-        }
-        saved_searches = search_view.recent();
-        if (settings_folder) {
-            if (auto saved = am::client::save_recent_searches(*settings_folder, saved_searches);
-                !saved) {
-                std::fprintf(stderr, "am-ui: couldn't save the recent searches: %s\n",
-                             saved.error().message().c_str());
-            }
-        }
-    };
+    am::client::RecentSearchesKeeper searches_keeper{
+        settings_folder ? std::optional{*settings_folder} : std::nullopt};
+    search_view.set_recent(searches_keeper.load());
     am::client::LibraryView library{user_library, &search_view, &covers};
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
@@ -468,7 +454,7 @@ int run_window(int argc, char** argv) {
         }
         // Signing out clears them, also in a hidden window that draws nothing.
         search_view.follow_sign_in(state);
-        save_searches();
+        searches_keeper.update(search_view.recent());
         const am::client::StartStatus before = starter.status();
         starter.follow(state);
         if (starter.status() != before) {
@@ -558,7 +544,7 @@ int run_window(int argc, char** argv) {
         } else {
             am::client::draw_waiting_view(fonts, state, starter);
         }
-        save_searches();
+        searches_keeper.update(search_view.recent());
         // After the views asked for their covers, and before the frame is
         // rendered, so no texture it draws is let go of.
         covers.update(*renderer);
@@ -613,6 +599,7 @@ int run_window(int argc, char** argv) {
 
         update_window(keys);
     }
+    searches_keeper.flush(search_view.recent());
     return 0;
 }
 

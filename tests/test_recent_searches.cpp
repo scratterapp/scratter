@@ -5,7 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <filesystem>
-#include <fstream>
+#include <optional>
 #include <random>
 #include <string>
 #include <system_error>
@@ -16,6 +16,7 @@ namespace {
 using am::client::load_recent_searches;
 using am::client::recent_searches_file;
 using am::client::RecentSearches;
+using am::client::RecentSearchesKeeper;
 using am::client::save_recent_searches;
 using Terms = std::vector<std::string>;
 
@@ -90,4 +91,45 @@ TEST_CASE("recent searches survive being saved and read", "[recent_searches]") {
 
     CHECK_FALSE(save_recent_searches(folder / "gone", recent).has_value());
     std::filesystem::remove_all(folder, error);
+}
+
+TEST_CASE("a clear that couldn't be saved is saved at quit", "[recent_searches]") {
+    const std::filesystem::path folder =
+        std::filesystem::temp_directory_path() /
+        ("am-recent-searches-" + std::to_string(std::random_device{}()));
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    REQUIRE_FALSE(error);
+
+    RecentSearchesKeeper keeper{folder};
+    RecentSearches recent = keeper.load();
+    recent.add("hallway");
+    keeper.update(recent);
+    REQUIRE(load_recent_searches(folder) == recent);
+
+    // A folder where the new file goes, so it can't be written.
+    const std::filesystem::path in_the_way = folder / "recent-searches.txt.new";
+    std::filesystem::create_directories(in_the_way / "full", error);
+    REQUIRE_FALSE(error);
+    recent.clear();
+    keeper.update(recent);
+    CHECK(load_recent_searches(folder).terms() == Terms{"hallway"}); // it failed
+
+    std::filesystem::remove_all(in_the_way, error);
+    REQUIRE_FALSE(error);
+    keeper.update(recent); // not at every frame
+    CHECK(load_recent_searches(folder).terms() == Terms{"hallway"});
+    keeper.flush(recent);
+    CHECK(RecentSearchesKeeper{folder}.load().terms().empty());
+
+    std::filesystem::remove_all(folder, error);
+}
+
+TEST_CASE("without a settings folder nothing is kept", "[recent_searches]") {
+    RecentSearchesKeeper keeper{std::nullopt};
+    RecentSearches recent = keeper.load();
+    recent.add("hallway");
+    keeper.update(recent);
+    keeper.flush(recent);
+    CHECK(keeper.load().terms().empty());
 }

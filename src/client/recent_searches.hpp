@@ -9,8 +9,10 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
 #include <expected>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -112,5 +114,49 @@ recent_searches_file(const std::filesystem::path& folder) {
 save_recent_searches(const std::filesystem::path& folder, const RecentSearches& recent) {
     return replace_small_file(recent_searches_file(folder), recent.text());
 }
+
+// Saves the searches when they change. A clear that couldn't be written must
+// not come back at the next start, so quitting tries again what failed.
+class RecentSearchesKeeper {
+  public:
+    // Without a folder they last until the window closes.
+    explicit RecentSearchesKeeper(std::optional<std::filesystem::path> folder)
+        : folder_(std::move(folder)) {}
+
+    [[nodiscard]] RecentSearches load() {
+        if (folder_) {
+            saved_ = load_recent_searches(*folder_);
+        }
+        tried_ = saved_;
+        return saved_;
+    }
+
+    // Saves `now` if it changed. After a save that failed it's left at that
+    // until the next change, not tried at every frame.
+    void update(const RecentSearches& now) {
+        if (now != tried_) {
+            flush(now);
+        }
+    }
+
+    // Saves `now` if the file doesn't have it, also after a save of it failed.
+    void flush(const RecentSearches& now) {
+        if (!folder_ || now == saved_) {
+            return;
+        }
+        tried_ = now;
+        if (const auto saved = save_recent_searches(*folder_, now); saved) {
+            saved_ = now;
+        } else {
+            std::fprintf(stderr, "am-ui: couldn't save the recent searches: %s\n",
+                         saved.error().message().c_str());
+        }
+    }
+
+  private:
+    std::optional<std::filesystem::path> folder_;
+    RecentSearches saved_; // what the file has
+    RecentSearches tried_; // what the last save was given, whether it worked or not
+};
 
 } // namespace am::client
