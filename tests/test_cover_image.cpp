@@ -21,10 +21,12 @@ namespace {
 
 using am::client::artwork_url;
 using am::client::check_cover_bytes;
+using am::client::count_jpeg_scans;
 using am::client::cover_pixels;
 using am::client::CoverRefusal;
 using am::client::ImageFormat;
 using am::client::kMaxCoverBytes;
+using am::client::kMaxJpegScans;
 using am::client::may_fetch_cover;
 using am::client::read_image_info;
 
@@ -169,6 +171,30 @@ TEST_CASE("covers too big, too wide or not pictures are refused", "[cover]") {
     CHECK(check_cover_bytes(huge).has_value());
     huge.push_back(std::byte{0});
     CHECK(check_cover_bytes(huge).error() == CoverRefusal::TooManyBytes);
+}
+
+TEST_CASE("a JPEG with too many scans is refused before it's decoded", "[cover]") {
+    CHECK(count_jpeg_scans({}) == 0);
+    CHECK(count_jpeg_scans(read_cover("baseline_4x3.jpg")) == 1);
+    std::vector<std::byte> jpeg = read_cover("progressive_5x2.jpg");
+    const std::size_t scans = count_jpeg_scans(jpeg);
+    CHECK(scans > 1);
+    REQUIRE(scans < kMaxJpegScans);
+    const auto add_scan = [&jpeg] {
+        jpeg.push_back(std::byte{0xFF});
+        jpeg.push_back(std::byte{0xDA});
+    };
+    for (std::size_t i = scans; i < kMaxJpegScans; ++i) {
+        add_scan();
+    }
+    CHECK(check_cover_bytes(jpeg).has_value());
+    add_scan();
+    CHECK(check_cover_bytes(jpeg).error() == CoverRefusal::TooManyScans);
+
+    // Only a JPEG has scans: the same bytes in a PNG are just its data.
+    std::vector<std::byte> png = read_cover("rgb_3x4.png");
+    png.insert(png.end(), jpeg.begin(), jpeg.end());
+    CHECK(check_cover_bytes(png).has_value());
 }
 
 TEST_CASE("a playlist's own picture may be fetched from Apple's store of them", "[cover]") {

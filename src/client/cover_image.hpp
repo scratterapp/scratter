@@ -27,9 +27,14 @@ namespace am::client {
 // own playlist comes as they uploaded it (#460): 1904 x 3374 and 3.9 MB, for
 // one.
 inline constexpr std::size_t kMaxCoverBytes = std::size_t{10} * 1024 * 1024;
-// A side of a cover, as fetched. One this big each way takes 64 MB while it's
-// decoded; the texture kept is much smaller (kMaxTextureSide, cover_art.hpp).
+// A side of a cover, as fetched. One this big each way takes about
+// 130 MB for the moment it's decoded and shrunk; the texture kept is much smaller (kMaxTextureSide,
+// cover_art.hpp).
 inline constexpr std::uint32_t kMaxCoverSide = 4096;
+// A progressive JPEG draws the whole picture again for each scan, so a small
+// file with thousands of them keeps the decoder, and the window, busy for
+// minutes. Ordinary ones have about ten.
+inline constexpr std::size_t kMaxJpegScans = 100;
 
 enum class ImageFormat : std::uint8_t { Jpeg, Png };
 
@@ -45,6 +50,7 @@ enum class CoverRefusal : std::uint8_t {
     TooManyBytes, // over kMaxCoverBytes
     NotAnImage,   // not a JPEG or PNG we can read the size of
     BadSize,      // a side of 0 or over kMaxCoverSide
+    TooManyScans, // a JPEG with more than kMaxJpegScans, slow to decode
     Undecodable,  // the header was fine, the decoder still said no
 };
 
@@ -144,6 +150,19 @@ read_image_info(std::span<const std::byte> bytes) noexcept {
     return cover_detail::read_jpeg_info(bytes);
 }
 
+// How often a JPEG says a scan starts (the SOS marker, FF DA). The picture's own
+// data can't hold that pair; a thumbnail or other extra in the file can, so this
+// may count a few too many, never too few.
+[[nodiscard]] constexpr std::size_t count_jpeg_scans(std::span<const std::byte> bytes) noexcept {
+    std::size_t scans = 0;
+    for (std::size_t i = 1; i < bytes.size(); ++i) {
+        if (bytes[i] == std::byte{0xDA} && bytes[i - 1] == std::byte{0xFF}) {
+            ++scans;
+        }
+    }
+    return scans;
+}
+
 // Whether a fetched body may go to the decoder, and what it says it is.
 [[nodiscard]] constexpr std::expected<ImageInfo, CoverRefusal>
 check_cover_bytes(std::span<const std::byte> bytes) noexcept {
@@ -157,6 +176,9 @@ check_cover_bytes(std::span<const std::byte> bytes) noexcept {
     if (info->width == 0 || info->height == 0 || info->width > kMaxCoverSide ||
         info->height > kMaxCoverSide) {
         return std::unexpected(CoverRefusal::BadSize);
+    }
+    if (info->format == ImageFormat::Jpeg && count_jpeg_scans(bytes) > kMaxJpegScans) {
+        return std::unexpected(CoverRefusal::TooManyScans);
     }
     return *info;
 }
