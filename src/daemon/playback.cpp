@@ -105,9 +105,11 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
     const bool page_was_sending = (switching_ && switching_->page_was_sending) ||
                                   (uses_page(source_) && audio_.state() == PlaybackState::Playing);
     // A song that stopped by itself (it ended, or the page couldn't play it)
-    // wasn't stopped by anyone, and neither was a daemon that started
-    // quiet: whatever comes next plays.
-    if ((song_stopped_itself_ || started_quiet_) && resume == PlaybackState::Stopped) {
+    // wasn't stopped by anyone, and neither was a switch that a sign-out
+    // stopped or a daemon that started quiet: whatever comes next plays.
+    const bool switch_stopped_itself = switching_ && switching_->stopped_on_sign_out;
+    if ((song_stopped_itself_ || switch_stopped_itself || started_quiet_) &&
+        resume == PlaybackState::Stopped) {
         resume = PlaybackState::Playing;
     }
     song_stopped_itself_ = false;
