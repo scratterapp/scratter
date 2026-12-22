@@ -12,9 +12,14 @@
 // the song, NotSupported from a daemon built without CEF, Failed when it
 // couldn't start CEF. The page can still fail to play the song after the Ok;
 // that stops playback, not this answer.
+//
+// With the search box empty it lists the last searches instead (#483): a click
+// on one searches for it again, and each can be removed. main_client.cpp loads
+// and saves them (client/recent_searches.hpp).
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
+#include "client/recent_searches.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 
@@ -24,6 +29,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace am::client {
 
@@ -44,11 +50,22 @@ class SearchView {
     // view calls it when Search is opened.
     void focus_box() { focus_box_ = true; }
 
+    // The last searches: as saved, and as they are now.
+    void set_recent(RecentSearches recent) { recent_ = std::move(recent); }
+    [[nodiscard]] const RecentSearches& recent() const { return recent_; }
+
+    // Clears them once whoever was signed in signs out. Call with every new
+    // state, drawn or not. A daemon that starts out signed out clears nothing:
+    // searching works without a sign-in.
+    void follow_sign_in(const DaemonState& state);
+
     // The catalog id of the song clicked last, for the tests. Empty again
     // when a newer command's answer came before the song's was seen.
     [[nodiscard]] std::optional<std::uint64_t> asked_for() const { return asked_song_; }
 
   private:
+    void search_for(std::string_view term);
+    void draw_recent(const Fonts& fonts);
     void draw_songs(const SearchPage& page, DaemonLink& link);
     void draw_albums(const SearchPage& page);
 
@@ -56,6 +73,8 @@ class SearchView {
     CoverArt* covers_ = nullptr;
     std::array<char, 256> box_{}; // the search box's words, as ImGui wants them
     bool focus_box_ = false;
+    RecentSearches recent_;
+    bool was_signed_in_ = false;
 
     // The song clicked last: its row in the page of search number
     // `asked_search_` (lit while that page is shown), its title and catalog

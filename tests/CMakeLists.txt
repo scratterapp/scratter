@@ -82,6 +82,7 @@ set(AM_TESTS
     test_loopback_peer
     test_settings
     test_window_settings
+    test_recent_searches
     test_web_audio_ring
     test_hot_path_allocations
     test_tray_icon

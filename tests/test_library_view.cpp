@@ -565,6 +565,106 @@ TEST_CASE("a search typed in the box shows its songs, and a click asks the daemo
     }
 }
 
+// Clicks down the pane at `x`, from under the search box, until `done`.
+template <typename Done> void click_down(SearchScene& s, float x, Done done) {
+    for (int y = 130; y < 500 && !done(); y += 6) {
+        s.scene.click({x, static_cast<float>(y)});
+    }
+}
+
+TEST_CASE("an empty search box lists the recent searches", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    am::client::RecentSearches saved;
+    saved.add("hallway");
+    saved.add("daft punk");
+    s.search_view.set_recent(saved);
+    s.open_search();
+    s.scene.frame();
+
+    // The X at a row's end takes one out, without searching.
+    click_down(s, 960.0f - 45.0f, [&] { return s.search_view.recent().terms().size() < 2; });
+    REQUIRE(s.search_view.recent().terms().size() == 1);
+    CHECK(s.search_view.recent().terms()[0] == "hallway");
+    CHECK(s.search.state().term.empty());
+
+    // A click on the words searches for them, and shows what it finds.
+    click_down(s, 600.0f, [&] { return !s.search.state().term.empty(); });
+    CHECK(s.search.state().term == "hallway");
+    REQUIRE(s.wait_until_done());
+    click_down(s, 600.0f, [&] { return s.search_view.asked_for().has_value(); });
+    CHECK(s.search_view.asked_for());
+    CHECK(s.search_view.recent().terms() == std::vector<std::string>{"hallway"});
+}
+
+TEST_CASE("Clear removes every recent search", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    am::client::RecentSearches saved;
+    saved.add("one");
+    saved.add("two");
+    s.search_view.set_recent(saved);
+    s.open_search();
+    s.scene.frame();
+    // Clear is beside the heading; a click below it would search instead.
+    for (int x = 230; x < 560 && !s.search_view.recent().terms().empty(); x += 24) {
+        for (int y = 100; y < 190 && !s.search_view.recent().terms().empty(); y += 6) {
+            s.scene.click({static_cast<float>(x), static_cast<float>(y)});
+            if (!s.search.state().term.empty()) {
+                break;
+            }
+        }
+    }
+    CHECK(s.search_view.recent().terms().empty());
+}
+
+TEST_CASE("only a search made with Enter is a recent one", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    s.open_search();
+    s.scene.frame();
+    s.scene.frame();
+    ImGui::GetIO().AddInputCharactersUTF8("hall");
+    s.scene.frame();
+    s.scene.frame();
+    CHECK(s.search_view.recent().terms().empty());
+    s.type_and_enter("way");
+    CHECK(s.search_view.recent().terms() == std::vector<std::string>{"hallway"});
+}
+
+TEST_CASE("signing out clears the recent searches, starting signed out doesn't") {
+    am::test::TestServer server;
+    am::client::CatalogSearch search{
+        {.storefront = "us", .limit = 25, .origin = server.url(""), .now = {}},
+        [] { return std::expected<std::string, std::string>{"token"}; },
+        {}};
+    am::client::SearchView view{search};
+    am::client::RecentSearches saved;
+    saved.add("hallway");
+    view.set_recent(saved);
+
+    am::client::DaemonState state;
+    const auto says = [&](am::common::AuthState auth) {
+        state.has_auth = true;
+        state.auth = auth;
+        view.follow_sign_in(state);
+    };
+    view.follow_sign_in(state); // nothing heard yet
+    says(am::common::AuthState::Checking);
+    says(am::common::AuthState::SignedOut);
+    says(am::common::AuthState::SigningIn);
+    says(am::common::AuthState::SignedIn);
+    says(am::common::AuthState::Unavailable);
+    CHECK(view.recent() == saved);
+    says(am::common::AuthState::SignedOut);
+    CHECK(view.recent().terms().empty());
+
+    // Searching on while signed out keeps them.
+    view.set_recent(saved);
+    says(am::common::AuthState::SignedOut);
+    CHECK(view.recent() == saved);
+}
+
 TEST_CASE("the search pane words playback command answers cleanly") {
     using am::client::CommandOutcome;
     using am::client::song_answer_line;

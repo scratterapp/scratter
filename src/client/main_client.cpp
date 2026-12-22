@@ -40,6 +40,7 @@
 #include "client/views/settings_view.hpp"
 #include "client/views/spectrum.hpp"
 #include "client/views/waiting_view.hpp"
+#include "client/recent_searches.hpp"
 #include "client/window_settings.hpp"
 #include "browser_files.hpp"
 #include "common/app_name.hpp"
@@ -410,6 +411,24 @@ int run_window(int argc, char** argv) {
     am::client::CoverArt covers{{}, wake};
     am::client::NowPlayingView now_playing{renderer_name, &covers};
     am::client::SearchView search_view{catalog_search, &covers};
+    // Like the theme, only for this run when there's no settings folder.
+    if (settings_folder) {
+        search_view.set_recent(am::client::load_recent_searches(*settings_folder));
+    }
+    am::client::RecentSearches saved_searches = search_view.recent();
+    const auto save_searches = [&] {
+        if (search_view.recent() == saved_searches) {
+            return;
+        }
+        saved_searches = search_view.recent();
+        if (settings_folder) {
+            if (auto saved = am::client::save_recent_searches(*settings_folder, saved_searches);
+                !saved) {
+                std::fprintf(stderr, "am-ui: couldn't save the recent searches: %s\n",
+                             saved.error().message().c_str());
+            }
+        }
+    };
     am::client::LibraryView library{user_library, &search_view, &covers};
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
@@ -447,6 +466,9 @@ int run_window(int argc, char** argv) {
         if (!connected || !state.has_auth || state.auth != am::common::AuthState::SignedIn) {
             user_library.clear();
         }
+        // Signing out clears them, also in a hidden window that draws nothing.
+        search_view.follow_sign_in(state);
+        save_searches();
         const am::client::StartStatus before = starter.status();
         starter.follow(state);
         if (starter.status() != before) {
@@ -536,6 +558,7 @@ int run_window(int argc, char** argv) {
         } else {
             am::client::draw_waiting_view(fonts, state, starter);
         }
+        save_searches();
         // After the views asked for their covers, and before the frame is
         // rendered, so no texture it draws is let go of.
         covers.update(*renderer);
