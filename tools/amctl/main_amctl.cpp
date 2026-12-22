@@ -701,8 +701,8 @@ int auth(Connection& c, const Arguments& args) {
             sign_in && answer->status == CommandStatus::NotSupported
                 ? "this daemon was built without CEF, so it can't serve the sign-in page"
             : sign_in && answer->status == CommandStatus::Failed
-                ? "the daemon is still reading the keyring, there's no keyring, or CEF didn't "
-                  "start (the daemon's log says which)"
+                ? "the daemon is still reading the keyring, there's no keyring, or its "
+                  "browser didn't start (the daemon's log says which)"
             : answer->status == CommandStatus::Failed
                 ? "the daemon is still reading the keyring, or there's no keyring (`amctl auth` "
                   "says which)"

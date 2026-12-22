@@ -175,7 +175,7 @@ TEST_CASE("a refused load or queue says what CEF has to do with it", "[amctl]") 
         CHECK(answer_text(command, CommandStatus::NotSupported) ==
               "this daemon was built without CEF, so it can only play the tone");
         CHECK(answer_text(command, CommandStatus::Failed) ==
-              "the daemon couldn't start its browser (CEF)");
+              "the daemon couldn't start its browser");
         CHECK(answer_text(command, CommandStatus::Ok) == "ok");
         CHECK(answer_text(command, CommandStatus::BadRequest) ==
               "the daemon didn't understand the request");
@@ -188,11 +188,11 @@ TEST_CASE("other refusals keep their words", "[amctl]") {
     CHECK(answer_text(Command::Seek, CommandStatus::NotSupported) ==
           "nothing is loaded, or what plays has no length to seek in");
     CHECK(answer_text(Command::Next, CommandStatus::Failed) ==
-          "nothing is loaded, or the daemon couldn't start its browser (CEF)");
+          "nothing is loaded, or the daemon couldn't start its browser");
     CHECK(answer_text(Command::Previous, CommandStatus::Failed) ==
-          "nothing is loaded, or the daemon couldn't start its browser (CEF)");
+          "nothing is loaded, or the daemon couldn't start its browser");
     CHECK(answer_text(Command::AppendToQueue, CommandStatus::Failed) ==
-          "the queue would be too long, or the daemon couldn't start its browser (CEF)");
+          "the queue would be too long, or the daemon couldn't start its browser");
     CHECK(answer_text(Command::AppendToQueue, CommandStatus::NotSupported) ==
           "this daemon was built without CEF, so it can only play the tone");
     CHECK(answer_text(Command::Pause, CommandStatus::NotSupported) ==
@@ -201,7 +201,7 @@ TEST_CASE("other refusals keep their words", "[amctl]") {
 }
 
 static_assert(am::amctl::answer_text(Command::Load, am::common::CommandStatus::Failed) ==
-              "the daemon couldn't start its browser (CEF)");
+              "the daemon couldn't start its browser");
 static_assert(am::amctl::answer_text(Command::Play, am::common::CommandStatus::Failed) ==
               am::amctl::status_name(am::common::CommandStatus::Failed));
 

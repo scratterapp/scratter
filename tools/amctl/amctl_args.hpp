@@ -408,7 +408,7 @@ parse_arguments(std::span<const std::string_view> args) {
         return "this daemon was built without CEF, so it can only play the tone";
     }
     if (loads && status == CommandStatus::Failed) {
-        return "the daemon couldn't start its browser (CEF)";
+        return "the daemon couldn't start its browser";
     }
     if (command == Command::Seek && status == CommandStatus::NotSupported) {
         return "nothing is loaded, or what plays has no length to seek in";
@@ -416,10 +416,10 @@ parse_arguments(std::span<const std::string_view> args) {
     // Next on the last item stops, with an Ok (#290).
     if ((command == Command::Next || command == Command::Previous) &&
         status == CommandStatus::Failed) {
-        return "nothing is loaded, or the daemon couldn't start its browser (CEF)";
+        return "nothing is loaded, or the daemon couldn't start its browser";
     }
     if (command == Command::AppendToQueue && status == CommandStatus::Failed) {
-        return "the queue would be too long, or the daemon couldn't start its browser (CEF)";
+        return "the queue would be too long, or the daemon couldn't start its browser";
     }
     return status_name(status);
 }

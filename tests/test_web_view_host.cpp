@@ -141,7 +141,7 @@ TEST_CASE("the WebView2 host runs the player page offline, and hears it") {
     REQUIRE(events.size() == 1);
     CHECK(events[0].kind == PageEventKind::SignIn);
     CHECK(events[0].sign_in == PageSignIn::Failed);
-    CHECK(events[0].text.find("WebView2") != std::string::npos);
+    CHECK(events[0].text.find("web view") != std::string::npos);
     CHECK(events[0].text.find("#289") != std::string::npos);
     CHECK(events[0].user_token.empty());
     host->cancel_sign_in(); // nothing to stop

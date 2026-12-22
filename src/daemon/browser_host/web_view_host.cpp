@@ -56,18 +56,19 @@ struct BrowserHost::Impl {
 std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOptions& options,
                                                            audio::AudioPath& audio) {
     if (options.page != BrowserHostOptions::Page::Player) {
-        return std::unexpected("the test films need CEF, and this daemon plays through WebView2. "
-                               "Build it with -DAM_WITH_CEF=ON for them (docs/CEF.md)");
+        return std::unexpected(
+            "the test films need CEF, and this daemon plays through the "
+            "system's web view. Build it with -DAM_WITH_CEF=ON for them (docs/CEF.md)");
     }
     if (!options.sandbox || !options.widevine_dir.empty()) {
-        std::fprintf(stderr, "--no-sandbox and --widevine-dir are for CEF; WebView2 uses Edge's "
-                             "own sandbox and Widevine\n");
+        std::fprintf(stderr, "--no-sandbox and --widevine-dir are for CEF; the system's web view "
+                             "has its own sandbox and finds Widevine itself\n");
     }
     auto impl = std::make_unique<Impl>(options, audio);
     if (auto started = impl->page.start(); !started) {
         return std::unexpected(web_view_start_error(started.error()));
     }
-    std::fprintf(stderr, "WebView2 started\n");
+    std::fprintf(stderr, "web view started\n");
     return BrowserHost(std::move(impl));
 }
 
