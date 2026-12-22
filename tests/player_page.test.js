@@ -384,6 +384,95 @@ test('a load that a newer amLoad took over gives up', async () => {
     assert.deepEqual(p.events(), ['am:ready', 'am:error 2 not-found NOT_FOUND: No song.']);
 });
 
+const kLoadLimit = 15000; // the page's, in milliseconds
+const kTooSlow = 'MusicKit did not load the song in 15 seconds';
+
+test('a setQueue() that never answers is a network error after 15 s (#425)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await settle();
+    assert.deepEqual(p.events(), ['am:ready']);
+    p.runTimers(kLoadLimit);
+    assert.deepEqual(p.events(), ['am:ready', `am:error 1 network ${kTooSlow}`]);
+    // Its answer is too late: the daemon has been told the load failed.
+    await load(music);
+    p.runTimers(2000);
+    assert.equal(music.played, 0);
+    assert.deepEqual(p.tracks(), []);
+    assert.deepEqual(p.events(), ['am:ready', `am:error 1 network ${kTooSlow}`]);
+});
+
+test('a change to the queued song that never answers is a network error after 15 s (#425)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await load(music);
+    music.laters[0].resolve();
+    await settle();
+    p.page.amLoad('2', '2');
+    await settle();
+    assert.deepEqual(music.calls, ['setQueue', 'playLater', 'change 1']);
+    p.runTimers(kLoadLimit);
+    assert.deepEqual(p.events().filter((line) => line.startsWith('am:error')),
+                     [`am:error 2 network ${kTooSlow}`]);
+    music.changes[0].reject(new Error('late'));
+    await settle();
+    // No setQueue() after the limit: the daemon reloads the page instead.
+    assert.deepEqual(music.calls, ['setQueue', 'playLater', 'change 1']);
+});
+
+test('a setQueue() that answers without a song is a network error after 15 s (#425)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await settle();
+    music.queues[0].resolve({ items: [] });
+    await settle();
+    p.runTimers(2000);
+    p.runTimers(kLoadLimit);
+    assert.deepEqual(p.tracks(), []);
+    assert.deepEqual(p.events(), ['am:ready', `am:error 1 network ${kTooSlow}`]);
+});
+
+test('the 15 s say nothing about a load that finished, failed or was replaced (#425)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1'); // replaced
+    await settle();
+    p.page.amLoad('2', '2'); // failed
+    await settle();
+    music.queues[1].reject({ errorCode: 'NOT_FOUND', description: 'No song.' });
+    await settle();
+    p.runTimers(kLoadLimit);
+    p.page.amPause();
+    p.page.amLoad('3', '3'); // loaded, and left paused
+    await load(music);
+    p.runTimers(kLoadLimit);
+    assert.deepEqual(p.events(),
+                     ['am:ready', 'am:error 2 not-found NOT_FOUND: No song.', 'am:state paused']);
+});
+
+test('the 15 s start once a sign-out is done, and not before amConfigure (#425)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('user-token');
+    p.page.amLoad('1', '1');
+    await settle();
+    // MusicKit JS is there already, so no other 15 s timer is set.
+    assert.equal(p.pending(kLoadLimit), 0);
+    const music = await configure(p);
+    await load(music);
+    p.runTimers(kLoadLimit);
+    music.isAuthorized = true;
+    p.page.amSetUserToken('');
+    p.page.amLoad('2', '2');
+    await settle();
+    assert.equal(p.pending(kLoadLimit), 0);
+    music.unauthorizes[0].resolve();
+    await settle();
+    assert.equal(p.pending(kLoadLimit), 1);
+});
+
 test('MusicKit\'s playback errors give one am:error per load, for the current one', async () => {
     const p = openPage();
     const music = await configure(p);

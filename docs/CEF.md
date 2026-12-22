@@ -390,7 +390,7 @@ after `am:` saying which. Any other line is only logged, as today.
 | `am:track LOAD {"id":"…","title":"…","artist":"…","album":"…","artwork_url":"…","duration_ms":N,"preview":B}` | A song has loaded, the one amLoad number `LOAD` asked for. `id` is the catalog id passed to `amLoad`, even if Apple plays it under another. `artwork_url` has its `{w}` and `{h}` filled in. `preview` is `true` when only Apple's 30-second preview plays, because no one has signed in with an Apple ID yet. A preview's length can arrive late, often only once it plays, so its `am:track` can come twice: first with the whole song's `duration_ms`, then with the preview's. The daemon turns each into the `TrackChangedEvent`, unless `LOAD` isn't the load it waits on (#204). `LOAD` is never `-`. |
 | `am:state playing`, `paused`, `stopped`, `buffering` | MusicKit's play state changed. |
 | `am:ended LOAD` | The song amLoad number `LOAD` loaded played to its end. |
-| `am:error LOAD KIND text` | Something failed. `LOAD` is the number of the `amLoad` it's about, or `-` when it's about none (an `amConfigure` that failed with no `amLoad` waiting for it). `KIND` is one word: `token` (Apple refused the developer token, or it ran out), `not-found` (no such song), `not-playable` (the song exists but can't play here, for example in this country), `network`, `license` (the Widevine license request failed, which is the VMP question in spec 3.1.1), or `other`. `text` is MusicKit's own message, for the log. |
+| `am:error LOAD KIND text` | Something failed. `LOAD` is the number of the `amLoad` it's about, or `-` when it's about none (an `amConfigure` that failed with no `amLoad` waiting for it). `KIND` is one word: `token` (Apple refused the developer token, or it ran out), `not-found` (no such song), `not-playable` (the song exists but can't play here, for example in this country), `network` (also a load MusicKit hasn't given a song for in 15 seconds, #425; the daemon reloads the page and asks once more on the first one), `license` (the Widevine license request failed, which is the VMP question in spec 3.1.1), or `other`. `text` is MusicKit's own message, for the log. |
 
 The JSON after `am:track LOAD` is a single line. The page never prints the
 developer token or the Music-User-Token in any line.
@@ -461,7 +461,8 @@ and a cut never splits a character.
   - `am:ended` moves the daemon's play queue on (#129, `play_queue.hpp`): the
     next item loads, in the play state the daemon had. So do `am:error
     not-found` and `am:error not-playable`, which skip the song, as Apple Music
-    does. After the last item, and on any other `am:error` (which would fail
+    does. A first `am:error network` for a song reloads the page and asks for
+    it once more (#373). After the last item, and on any other `am:error` (which would fail
     for every song after it too), playback stops: clients see a
     `PlaybackStateEvent` with Stopped, and the queue stays. Whatever loads
     next plays, though, a song, the tone or a film: a Stopped the song came

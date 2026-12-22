@@ -329,6 +329,22 @@ async function changeToNext(mine, next) {
   return true;
 }
 
+// MusicKit can leave a load unanswered for good, and nothing else would tell
+// the daemon (#425). A load without its song by now fails as a network error,
+// so the daemon reloads the page and asks for the song once more. Bumping
+// `loads` makes an answer after that too late, like a superseded load's.
+const kLoadLimitSeconds = 15;
+
+function limitLoad(mine) {
+  setTimeout(() => {
+    if (mine !== loads || item || errorSent === mine) return;
+    songError(mine, new Error(`MusicKit did not load the song in ${kLoadLimitSeconds} seconds`),
+              'network');
+    ready = false;
+    ++loads;
+  }, kLoadLimitSeconds * 1000);
+}
+
 // Loads songId and leaves it in the play state last asked for.
 async function load() {
   const mine = ++loads;
@@ -343,6 +359,7 @@ async function load() {
   // A sign-out finishes first, so the song doesn't load still signed in.
   await tokenApplied;
   if (mine !== loads) return;
+  limitLoad(mine);
   // Changing to it plays it; the play state asked for comes after this amLoad
   // (amStop came before it), so it's applied once it has started.
   const started = await changeToNext(mine, next);
