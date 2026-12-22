@@ -106,10 +106,13 @@ struct PlaybackHooks {
     // Loads the player page again, as when its renderer went (#373): a page
     // MusicKit has wedged. The song asked for next runs once it's loaded.
     std::function<void()> reload_page;
+    // The page has been silent for kPageSilence with a song asked for
+    // (page_asked()). Only for the log: what Playback does about it follows.
+    std::function<void()> page_silent;
     // The time, for settling Next and Previous presses. Without it nothing
-    // settles (every switch loads its song at once), and the end-of-song
-    // deadline (tick()) uses steady_clock::now(). A test sets it to move time
-    // by hand.
+    // settles (every switch loads its song at once), and tick()'s deadlines
+    // (the end of a song, a silent page) use steady_clock::now(). A test sets
+    // it to move time by hand.
     std::function<std::chrono::steady_clock::time_point()> now;
 };
 
@@ -117,6 +120,13 @@ struct PlaybackHooks {
 // without the page's am:ended (#179). am:ended lands within a few ticks of
 // the position reaching the end; this is far past that.
 inline constexpr std::chrono::seconds kEndOfSongGrace{3};
+
+// How long the player page may say nothing at all while a song it was asked for
+// hasn't loaded, before the daemon takes it as hung (#425). The page reports a
+// stuck MusicKit call itself, after 15 seconds (player_page.hpp); this is for a
+// page that can't. Its longest healthy silence is a cold start: 15 seconds for
+// MusicKit JS to load, then MusicKit.configure().
+inline constexpr std::chrono::seconds kPageSilence{30};
 
 struct PlaybackSetup {
     TrackSource first = TrackSource::Tone;    // what's loaded when the daemon starts
@@ -215,7 +225,17 @@ class Playback {
     // that has sat at its end, playing, for kEndOfSongGrace moves on as
     // song_ended() does. A pause, seek, switch or stop in between starts the
     // wait over, and an am:ended inside it does the job first.
+    // And for a page that has hung (kPageSilence, #425): it's reloaded as for
+    // PageVerdict::Retry, and the second time for one song, the song stops.
     void tick();
+
+    // The page has been sent the song request_song asked for. Not the same
+    // moment: the first song waits for the developer token, and a locked
+    // keyring for its password. A page that was asked before and still hasn't
+    // answered keeps its first time, so skipping on doesn't start the wait over.
+    void page_asked();
+    // The page said something, whatever it was: it hasn't hung.
+    void page_heard();
 
     // The song can't play on (the token is missing or refused, or the page
     // can't play it): stop, as if by itself. A seek under way is dropped.
@@ -294,6 +314,8 @@ class Playback {
     void finish_switch();
     void finish_seek();
     void end_song_if_stuck();
+    void reload_page_if_silent();
+    [[nodiscard]] std::chrono::steady_clock::time_point now() const;
     void request_song(bool again);
     // A press's time; true if it came within kSettleTime of the one before.
     [[nodiscard]] bool note_press();
@@ -343,6 +365,9 @@ class Playback {
     bool song_retried_ = false;
     // When the song was first seen at its end, playing (end_song_if_stuck()).
     std::optional<std::chrono::steady_clock::time_point> at_end_since_;
+    // Since when the page has been silent with a song asked for and not loaded
+    // (reload_page_if_silent()). Empty when no song is waited for.
+    std::optional<std::chrono::steady_clock::time_point> silent_since_;
     std::optional<Switch> switching_;
     std::optional<Seek> seeking_;
 };
