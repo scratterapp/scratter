@@ -82,7 +82,7 @@ set(AM_TESTS
     test_web_audio_ring
     test_hot_path_allocations
     test_tray_icon
-    test_daemon_launch
+    test_daemon_starter
     test_tray_actions
 )
 
@@ -102,7 +102,7 @@ if(LINUX)
     list(APPEND AM_TESTS test_epoll_reactor test_pipewire_sink test_alsa_sink test_device_reservation
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
-         test_cef_logs test_profile_dir test_tray_icon_none)
+         test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -115,11 +115,12 @@ endif()
 # link there. test_web_view_host drives the daemon's WebView2 host (#200) on it,
 # offline. test_app_user_model_id checks the ID scratterd and am-ui give themselves.
 # test_notify_icon puts the tray icon (#319) in the real tray for a moment and
-# takes it out again.
+# takes it out again. test_daemon_launch_win32 starts cmd.exe as if it were the
+# daemon (#407).
 if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
          test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id
-         test_notify_icon)
+         test_notify_icon test_daemon_launch_win32)
 endif()
 
 
@@ -571,6 +572,17 @@ if(WIN32)
 endif()
 am_enable_warnings(test_queue_view)
 catch_discover_tests(test_queue_view)
+
+# The waiting view (#407), drawn the same way.
+add_executable(test_waiting_view test_waiting_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/waiting_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
+target_link_libraries(test_waiting_view PRIVATE am_client_core am_imgui Catch2::Catch2WithMain)
+if(WIN32)
+    target_link_libraries(test_waiting_view PRIVATE ws2_32)
+endif()
+am_enable_warnings(test_waiting_view)
+catch_discover_tests(test_waiting_view)
 
 # Opens the app window with SDL's offscreen video driver and software renderer
 # (no screen or GPU needed, so it runs in CI), draws a few frames and quits. Under

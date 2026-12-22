@@ -8,9 +8,11 @@
 // SDL_Renderer draws it with whatever the machine has (OpenGL or Vulkan on
 // Linux, Direct3D on Windows), so there is no platform code here.
 //
-//   am-ui              open the window
+//   am-ui              open the window, and start the daemon next to it if none
+//                      is running (daemon_starter.hpp; Windows only so far)
 //   am-ui --frames N   draw N frames as fast as possible, then quit. The tests
-//                      use it to check that start-up and shutdown are clean.
+//                      use it to check that start-up and shutdown are clean,
+//                      so it never starts a daemon.
 //   am-ui --name NAME  connect to the daemon started with --name NAME instead
 //                      of the usual one, like amctl --name.
 //   am-ui --print-startup-time
@@ -21,8 +23,10 @@
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
+#include "client/daemon_starter.hpp"
 #include "client/frame_pacer.hpp"
 #include "client/live_redraw.hpp"
+#include "client/start_daemon.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
@@ -35,6 +39,7 @@
 #include "client/views/search_view.hpp"
 #include "client/views/spectrum.hpp"
 #include "client/views/waiting_view.hpp"
+#include "browser_files.hpp"
 #include "common/app_name.hpp"
 
 #include <SDL3/SDL.h>
@@ -48,10 +53,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <expected>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace {
@@ -260,6 +267,16 @@ bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys)
     }
 }
 
+// Starts the daemon that sits next to this program, for DaemonStarter.
+std::expected<am::client::DaemonStarter::Started, std::error_code>
+start_daemon_beside_us(const std::string& name) {
+    const auto dir = am::pal::executable_dir();
+    if (!dir) {
+        return std::unexpected(dir.error());
+    }
+    return am::client::start_daemon(*dir / AM_DAEMON_FILE, name);
+}
+
 // The whole window, from its options to its last frame. main() below only
 // decides how to leave.
 int run_window(int argc, char** argv) {
@@ -394,6 +411,10 @@ int run_window(int argc, char** argv) {
     std::uint64_t raises_seen = 0;
     std::uint64_t sign_in_pages_seen = 0;
 
+    am::client::DaemonStarter starter{
+        options->frame_limit ? am::client::DaemonStarter::Launch{}
+                             : [&options] { return start_daemon_beside_us(options->daemon_name); }};
+
     am::client::FramePacer pacer;
     int frames_drawn = 0;
     bool quit = false;
@@ -413,6 +434,11 @@ int run_window(int argc, char** argv) {
         // lives), so switching accounts always reloads cleanly.
         if (!connected || !state.has_auth || state.auth != am::common::AuthState::SignedIn) {
             user_library.clear();
+        }
+        const am::client::StartStatus before = starter.status();
+        starter.follow(state);
+        if (starter.status() != before) {
+            pacer.on_event(); // a daemon that ended wakes nothing by itself
         }
         telemetry.update(state);
         // Every frame, whichever view is shown: a playlist opened and left
@@ -445,7 +471,9 @@ int run_window(int argc, char** argv) {
             }
         }
         // The clock on screen moves once a second while music plays.
-        pacer.set_ticking(connected && state.playback == am::common::PlaybackState::Playing);
+        // While a daemon starts, the same tick checks that it hasn't ended.
+        pacer.set_ticking((connected && state.playback == am::common::PlaybackState::Playing) ||
+                          starter.status().phase == am::client::StartStatus::Phase::Starting);
         // The spectrum's bars move on their own, so while they're shown the
         // window draws about 33 frames a second (FramePacer::kSpectrumFrameMs),
         // until nothing plays and they've fallen to rest. Play wakes the
@@ -482,7 +510,7 @@ int run_window(int argc, char** argv) {
             now_playing.draw(fonts, state, telemetry, **link, keys, screen,
                              library.active_playlist_name());
         } else {
-            am::client::draw_waiting_view(fonts, state);
+            am::client::draw_waiting_view(fonts, state, starter);
         }
         // After the views asked for their covers, and before the frame is
         // rendered, so no texture it draws is let go of.

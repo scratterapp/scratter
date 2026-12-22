@@ -130,6 +130,7 @@ struct DaemonLink::Impl {
         publish([&](DaemonState& s) {
             s.status = status;
             s.error = error;
+            s.looked = true;
         });
     }
 

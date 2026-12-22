@@ -177,7 +177,8 @@ carries the app's AppUserModelID, which is how the media flyout shows "Scratter"
 icon; install again to refresh a shortcut made before that. Set
 `AM_START_MENU_DIR` to another folder for the shortcut, or to nothing for none.
 Delete the folder and the shortcut to uninstall. As on Linux, the install doesn't
-copy CEF's files yet, and the window waits until `scratterd` is running.
+copy CEF's files yet, and opening the window starts
+`scratterd` if it isn't running, with its log in `%LOCALAPPDATA%\scratter\scratterd.log`.
 
 To make an installer for someone else's PC, get Inno Setup 6 (`winget install
 JRSoftware.InnoSetup`), run the first command above again so CMake finds it, then:

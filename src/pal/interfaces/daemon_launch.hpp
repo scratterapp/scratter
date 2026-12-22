@@ -24,9 +24,9 @@
 //             function_not_supported (src/pal/linux/daemon_launch_none.cpp),
 //             and the window waits for a daemon as it always has.
 //             A systemd user service may suit Linux better.
-//   Windows:  not written yet either
-//             (src/pal/win32/daemon_launch_none.cpp). CreateProcessW with no
-//             console is the plan.
+//   Windows:  CreateProcessW with a console nobody sees. While a daemon runs,
+//             its log can't be replaced, so a second one that loses the race
+//             logs nothing.
 //
 // Errors are std::error_code, like the other interfaces:
 //

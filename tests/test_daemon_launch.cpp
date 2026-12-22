@@ -1,7 +1,7 @@
 // Tests for starting the daemon from the window
-// (src/pal/interfaces/daemon_launch.hpp, #407). Neither platform has it yet, so
-// launch_daemon() has to say so, and the window keeps waiting as before. A
-// platform that gets it brings its own tests and takes this case off its list.
+// (src/pal/interfaces/daemon_launch.hpp, #407) on Linux, which doesn't have it
+// yet: launch_daemon() has to say so, and the window keeps waiting as before.
+// Windows has test_daemon_launch_win32.cpp.
 
 #include "daemon_launch.hpp"
 

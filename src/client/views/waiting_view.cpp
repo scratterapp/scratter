@@ -16,9 +16,10 @@ struct Message {
 };
 
 // What to say for each state of the connection. The link retries by itself in
-// every case, so none of them asks the user to do anything in this window.
-Message message_for(const DaemonState& state) {
+// every case.
+Message message_for(const DaemonState& state, const DaemonStarter& starter) {
     const std::string daemon{am::common::kDaemonName};
+    const StartStatus& start = starter.status();
     const std::string how_to_start = "Start it in a terminal with " + daemon + ", or " + daemon +
                                      " --clear-film for the test film. This window finds it "
                                      "by itself.";
@@ -32,6 +33,22 @@ Message message_for(const DaemonState& state) {
     case LinkStatus::NotRunning:
         break;
     }
+    switch (start.phase) {
+    case StartStatus::Phase::Starting:
+        return {"Starting " + daemon, "It plays the music, and keeps playing when this window "
+                                      "is closed."};
+    case StartStatus::Phase::CouldntStart:
+        return {"Couldn't start " + daemon, "The error was: " + start.error.message() + "."};
+    case StartStatus::Phase::Stopped:
+        return {daemon + " stopped as soon as it started",
+                "Exit code " + std::to_string(start.exit_code) + ". What went wrong is in " +
+                    start.log_path + "."};
+    case StartStatus::Phase::Idle:
+        break;
+    }
+    if (starter.can_start() && state.connection_count > 0) {
+        return {daemon + " stopped", "The music stopped with it."};
+    }
     if (state.connection_count > 0) {
         return {daemon + " stopped", "The music stopped with it. " + how_to_start};
     }
@@ -43,7 +60,7 @@ Message message_for(const DaemonState& state) {
 
 } // namespace
 
-void draw_waiting_view(const Fonts& fonts, const DaemonState& state) {
+void draw_waiting_view(const Fonts& fonts, const DaemonState& state, DaemonStarter& starter) {
     using namespace palette;
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -67,7 +84,7 @@ void draw_waiting_view(const Fonts& fonts, const DaemonState& state) {
     ImGui::TextUnformatted("Nothing playing");
     ImGui::PopFont();
 
-    const Message message = message_for(state);
+    const Message message = message_for(state, starter);
 
     // A hollow dot: not connected.
     ImGui::SetCursorPosX(margin);
@@ -90,6 +107,14 @@ void draw_waiting_view(const Fonts& fonts, const DaemonState& state) {
     ImGui::TextUnformatted(message.detail.c_str());
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
+
+    if (state.status == LinkStatus::NotRunning && state.looked && starter.can_start()) {
+        ImGui::Dummy({0.0f, em * 0.6f});
+        ImGui::SetCursorPosX(margin);
+        if (chip("Start it again", true)) {
+            starter.start();
+        }
+    }
 
     ImGui::End();
 }
