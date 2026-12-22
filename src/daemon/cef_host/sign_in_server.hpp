@@ -238,17 +238,25 @@ let music;
 })();
 go.onclick = async () => {
   go.disabled = true; note.textContent = "Waiting for Apple…";
+  let over = false; // the daemon has stopped waiting for this sign-in
   try {
     const token = await music.authorize();
     if (typeof token !== "string" || !token) throw new Error("no token");
-    const sent = await fetch("/token", {method: "POST", body: token, credentials: "same-origin"});
+    const sent = await fetch("/token", {method: "POST", body: token, credentials: "same-origin"})
+      .catch(() => ({ok: false, status: 404})); // nobody there any more
     forget();
+    over = sent.status === 404;
     if (!sent.ok) throw new Error("refused");
     go.hidden = true;
     note.textContent = "You're signed in. You can close this tab.";
     location.replace("/done");
   } catch (e) {
     forget();
+    if (over) {
+      go.hidden = true;
+      note.textContent = "This sign-in has ended. Start it again from the app.";
+      return;
+    }
     go.textContent = "Try again"; go.disabled = false;
     note.textContent = "The sign-in didn't finish. Try again, or close this tab.";
   }

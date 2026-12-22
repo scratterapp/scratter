@@ -74,10 +74,12 @@ These have to be settled before the first public binary.
 - [ ] **A short privacy section in the README** (or a `PRIVACY.md`) that says, in
   plain words: the Apple Music login token is kept in the system keyring on your
   own machine (the login keyring on Linux, Credential Manager on Windows), the app
-  talks to Apple and nobody else, there is no telemetry or analytics, and logging
+  talks to Apple and nobody else (on Windows, Microsoft's WebView2 may also send
+  Microsoft its own diagnostics), there is no telemetry or analytics, and logging
   out deletes the token.
 - [ ] **Check that it's true.** Logging out really deletes the token from the
-  vault, and a network capture of a normal session shows only Apple's servers.
+  vault, and a network capture of a normal session shows only Apple's servers (and,
+  on Windows, Microsoft's, from WebView2).
 
 ## Accessibility
 
