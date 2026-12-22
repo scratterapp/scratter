@@ -172,6 +172,41 @@ TEST_CASE("a refused seek says the tone has no length", "[now_playing]") {
           "Couldn't seek: the tone has no length to seek in.");
 }
 
+// On Windows the songs play in WebView2, which may not be there (#200).
+TEST_CASE("a song that can't play without WebView2 says what to do", "[now_playing]") {
+    using am::client::CommandResult;
+    using am::common::AuthState;
+    constexpr auto kWebView2 = SongBrowser::WebView2;
+    const std::string help{kWebView2Help};
+    const auto failed = [](Command command) {
+        return CommandResult{.id = 1, .command = command, .outcome = CommandOutcome::Failed};
+    };
+    CHECK(command_failure_text(failed(Command::LoadTrack), kWebView2) ==
+          "Couldn't switch sources: " + help);
+    CHECK(command_failure_text(failed(Command::ReplaceQueue), kWebView2) ==
+          "Couldn't play the queue: " + help);
+    CHECK(command_failure_text(failed(Command::Next), kWebView2) == "Couldn't skip ahead: " + help);
+    CHECK(command_failure_text(failed(Command::Previous), kWebView2) ==
+          "Couldn't go back: " + help);
+    CHECK(song_answer_line(CommandOutcome::Failed, kWebView2) == help);
+
+    // A sign-in while signed out fails only for that; in any other state the
+    // keyring may be why.
+    CHECK(command_failure_text(failed(Command::SignIn), AuthState::SignedOut, kWebView2) ==
+          "Couldn't sign in: " + help);
+    CHECK(command_failure_text(failed(Command::SignIn), AuthState::Checking, kWebView2) ==
+          "Couldn't sign in: the daemon is still reading the keyring, there's no keyring, or "
+          "WebView2 didn't start.");
+
+    // The rest has nothing to do with the browser.
+    for (const Command command : {Command::Seek, Command::SignOut, Command::SetVolume}) {
+        CHECK(command_failure_text(failed(command), kWebView2) ==
+              command_failure_text(failed(command), SongBrowser::Cef));
+    }
+    CHECK(song_answer_line(CommandOutcome::TimedOut, kWebView2) ==
+          song_answer_line(CommandOutcome::TimedOut, SongBrowser::Cef));
+}
+
 TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_playing]") {
     using am::common::AuthState;
     CHECK(command_failure_text(

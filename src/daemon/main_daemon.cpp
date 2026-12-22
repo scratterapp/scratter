@@ -422,7 +422,7 @@ int run_daemon(int argc, char** argv) {
         options_cef.on_page_event = [&reactor] { reactor->wake(); };
         auto started = am::daemon::BrowserHost::start(options_cef, *audio);
         if (!started) {
-            std::fprintf(stderr, "couldn't start CEF: %s\n", started.error().c_str());
+            std::fprintf(stderr, "couldn't start the browser: %s\n", started.error().c_str());
             return false;
         }
         cef.emplace(std::move(*started));
@@ -581,7 +581,7 @@ int run_daemon(int argc, char** argv) {
                         return CommandStatus::NotSupported;
                     }
                     if (!cef) {
-                        std::fprintf(stderr, "starting CEF for the %s\n", title_of(to));
+                        std::fprintf(stderr, "starting the browser for the %s\n", title_of(to));
                         if (!start_cef(to)) {
                             return CommandStatus::Failed;
                         }
@@ -776,7 +776,7 @@ int run_daemon(int argc, char** argv) {
                                           .answer_now = false};
                     }
                     if (!cef) {
-                        std::fprintf(stderr, "starting CEF for the Apple ID sign-in\n");
+                        std::fprintf(stderr, "starting the browser for the Apple ID sign-in\n");
                         if (!start_cef(TrackSource::Catalog)) {
                             return AuthAnswer{.status = CommandStatus::Failed, .answer_now = false};
                         }
