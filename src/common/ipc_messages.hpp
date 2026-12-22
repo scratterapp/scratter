@@ -286,10 +286,12 @@ struct QueueStatusBody {
 
 // The Apple ID sign-in (#127, spec 3.3.3). With only the developer token,
 // MusicKit plays Apple's 30-second previews; a full song needs the
-// Music-User-Token Apple hands out when someone signs in. The daemon keeps that
-// token in the credential vault and gives it only to the player page. It never
-// goes over IPC: these messages carry what to do, where sign-in stands and
-// (SignInPageEvent) where the sign-in page is, nothing else.
+// Music-User-Token Apple hands out when someone signs in. The credential vault
+// is the only place that token is stored. The daemon saves it there and gives it
+// to the player page; am-ui reads it from there itself, for the library view
+// (src/client/user_library.hpp). It never goes over IPC: these messages carry
+// what to do, where sign-in stands and (SignInPageEvent) where the sign-in page
+// is, nothing else.
 
 // AuthEscalationReq. What the client wants done about sign-in. The daemon
 // answers with CommandAck or CommandNak like any request. After the CommandAck:
