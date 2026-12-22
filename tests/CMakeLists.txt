@@ -124,6 +124,12 @@ if(WIN32)
          test_notify_icon test_daemon_launch_win32)
 endif()
 
+# The Linux web view on the system's QtWebEngine (#426), driven for real, and
+# the daemon's host on it.
+if(AM_WITH_QTWEBENGINE)
+    list(APPEND AM_TESTS test_qt_web_view test_web_view_host)
+endif()
+
 
 # ThreadSanitizer's runtime defines operator new itself, so the allocation
 # counter can't replace it there.
@@ -226,8 +232,8 @@ target_link_libraries(test_page_log PRIVATE am_page_events)
 # WebView2 host's part of it on a fake view (web_view_page.hpp).
 target_link_libraries(test_page_session PRIVATE am_page_events)
 target_link_libraries(test_web_view_page PRIVATE am_page_events)
-if(WIN32)
-    # The WebView2 host itself, built the way the daemon builds it.
+if(TARGET test_web_view_host)
+    # The web view host itself, built the way the daemon builds it.
     target_sources(test_web_view_host PRIVATE
                    "${PROJECT_SOURCE_DIR}/src/daemon/browser_host/web_view_host.cpp")
     target_link_libraries(test_web_view_host PRIVATE am_page_events am_net)
@@ -359,7 +365,9 @@ if(LINUX)
         AM_DAEMON_PATH="$<TARGET_FILE:${AM_DAEMON_TARGET}>"
         AM_AMCTL_PATH="$<TARGET_FILE:amctl>"
         # 1 when the daemon has CEF and can play the films, 0 when it refuses them.
-        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>)
+        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>
+        # 1 when it has a browser (CEF or QtWebEngine) for songs and sign-in.
+        AM_DAEMON_PLAYS_SONGS=$<OR:$<BOOL:${AM_WITH_CEF}>,$<BOOL:${AM_WITH_QTWEBENGINE}>>)
     add_dependencies(test_daemon ${AM_DAEMON_TARGET} amctl)
     target_include_directories(test_daemon PRIVATE "${PROJECT_SOURCE_DIR}/tools")
     am_enable_warnings(test_daemon)
@@ -373,7 +381,9 @@ if(LINUX)
     target_link_libraries(test_daemon_link PRIVATE am_client_core Catch2::Catch2WithMain)
     target_compile_definitions(test_daemon_link PRIVATE
         AM_DAEMON_PATH="$<TARGET_FILE:${AM_DAEMON_TARGET}>"
-        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>)
+        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>
+        # 1 when it has a browser (CEF or QtWebEngine) for songs and sign-in.
+        AM_DAEMON_PLAYS_SONGS=$<OR:$<BOOL:${AM_WITH_CEF}>,$<BOOL:${AM_WITH_QTWEBENGINE}>>)
     add_dependencies(test_daemon_link ${AM_DAEMON_TARGET})
     am_enable_warnings(test_daemon_link)
     catch_discover_tests(test_daemon_link DISCOVERY_MODE PRE_TEST)

@@ -211,10 +211,10 @@ TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[
 
     // A song needs a catalog id, so the daemon turns away one without it.
     CHECK(outcome_of(window, l, l.load_song(0)) == CommandOutcome::BadRequest);
-    // A daemon without CEF reads the request and refuses the song. One with CEF
-    // would start a browser for it, which needs a display; test_daemon.cpp
-    // plays songs through CEF.
-    if (!AM_DAEMON_HAS_CEF) {
+    // A daemon without a browser reads the request and refuses the song. One
+    // with CEF would start it, which needs a display; test_daemon.cpp plays
+    // songs through CEF.
+    if (!AM_DAEMON_PLAYS_SONGS) {
         CHECK(outcome_of(window, l, l.load_song(1440833098)) == CommandOutcome::NotSupported);
     }
     // Nothing changed: the tone still plays.
@@ -222,7 +222,7 @@ TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[
 
     // Replacing the queue (#258): invalid lists get BadRequest locally without
     // dropping the connection; valid tone items succeed; catalog items get
-    // NotSupported without CEF.
+    // NotSupported without a browser.
     CHECK(outcome_of(window, l, l.replace_queue({})) == CommandOutcome::BadRequest);
     const am::common::QueueItem tone{
         .catalog_id = 0, .source = am::common::TrackSource::Tone, .reserved = {}};
@@ -245,7 +245,7 @@ TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[
         l, [](const DaemonState& st) { return st.playback == PlaybackState::Playing; }));
     CHECK(l.state().last_result->id == resume_req);
 
-    if (!AM_DAEMON_HAS_CEF) {
+    if (!AM_DAEMON_PLAYS_SONGS) {
         REQUIRE(outcome_of(window, l, l.pause()) == CommandOutcome::Ok);
         REQUIRE(window.wait_for(
             l, [](const DaemonState& st) { return st.playback == PlaybackState::Paused; }));
@@ -418,10 +418,10 @@ TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]
     const AuthState settled = l.state().auth;
     CHECK((settled == AuthState::SignedOut || settled == AuthState::Unavailable));
 
-    // A daemon with CEF would start CEF and read the keyring for the
+    // A daemon with a browser would start it and read the keyring for the
     // developer token, so it's only asked when there's no keyring to keep the
     // sign-in in.
-    if (!AM_DAEMON_HAS_CEF || settled != AuthState::SignedOut) {
+    if (!AM_DAEMON_PLAYS_SONGS || settled != AuthState::SignedOut) {
         CHECK(outcome_of(window, l, l.sign_in()) == (settled == AuthState::SignedOut
                                                          ? CommandOutcome::NotSupported
                                                          : CommandOutcome::Failed));

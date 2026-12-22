@@ -17,9 +17,13 @@ if(LINUX)
         linux/loopback_peer.cpp
         linux/process_launch.cpp
         linux/daemon_launch_none.cpp
-        linux/web_view_none.cpp
         linux/tray_icon_none.cpp
     )
+    if(AM_WITH_QTWEBENGINE)
+        list(APPEND AM_PAL_SOURCES linux/qt_web_view.cpp)
+    else()
+        list(APPEND AM_PAL_SOURCES linux/web_view_none.cpp)
+    endif()
 elseif(WIN32)
     list(APPEND AM_PAL_SOURCES
         win32/wasapi_sink.cpp
@@ -47,6 +51,11 @@ target_include_directories(am_pal PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/interfaces"
 )
 target_link_libraries(am_pal PUBLIC am_common)
+if(AM_WITH_QTWEBENGINE)
+    # 6.7 is the first whose scheme handlers can read a request's body.
+    find_package(Qt6 6.7 REQUIRED COMPONENTS WebEngineCore)
+    target_link_libraries(am_pal PRIVATE Qt6::WebEngineCore)
+endif()
 
 if(WIN32)
     # One set of Windows header settings for every target that links am_pal, so

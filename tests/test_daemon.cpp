@@ -495,10 +495,10 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         REQUIRE(nak.has_value());
         CHECK(nak->status == CommandStatus::NotSupported);
 
-        // An Apple Music song plays through CEF, so a daemon without it
-        // refuses one, as it does the films. Nothing changes: the tone is
+        // An Apple Music song plays in a browser, so a daemon without one
+        // refuses it, as it does the films. Nothing changes: the tone is
         // still what plays.
-        if (!AM_DAEMON_HAS_CEF) {
+        if (!AM_DAEMON_PLAYS_SONGS) {
             seq = client.send(Opcode::LoadTrackReq, LoadTrackBody{.catalog_id = 1440833098,
                                                                   .source = TrackSource::Catalog,
                                                                   .reserved = {}});
@@ -1697,8 +1697,8 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     if (!AM_DAEMON_HAS_CEF) {
         CHECK(run_amctl({"--name", name, "load", "clear-film"}) == 1);
     }
-    if (!AM_DAEMON_HAS_CEF) {
-        // A song needs CEF, and amctl says that's why.
+    if (!AM_DAEMON_PLAYS_SONGS) {
+        // A song needs a browser, and amctl says that's why.
         const auto out = dir.path / "load-song.txt";
         CHECK(wait_for_amctl(start_amctl({"--name", name, "load", "song", "1440833098"}, out)) ==
               1);
@@ -1795,12 +1795,12 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     CHECK(next_auth_state(client) == settled);
 
-    // Signing in needs CEF to serve the sign-in page, which a daemon without
-    // CEF can't; with no keyring there'd be nowhere to keep it anyway. A
-    // daemon with CEF would start CEF and read the keyring for the developer
+    // Signing in needs a browser to serve the sign-in page, which a daemon
+    // without one can't; with no keyring there'd be nowhere to keep it anyway.
+    // A daemon with one would start it and read the keyring for the developer
     // token, so it isn't asked.
     std::optional<CommandResultBody> nak;
-    if (!AM_DAEMON_HAS_CEF || settled != AuthState::SignedOut) {
+    if (!AM_DAEMON_PLAYS_SONGS || settled != AuthState::SignedOut) {
         seq = client.send(Opcode::AuthEscalationReq,
                           AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}});
         nak = client.wait_for_result(Opcode::CommandNak, seq);
