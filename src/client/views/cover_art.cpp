@@ -45,13 +45,42 @@ std::expected<SurfacePtr, CoverRefusal> decode_cover(const CoverBytes& cover) {
     return surface;
 }
 
+SurfacePtr fit_cover(SurfacePtr picture) {
+    const int side = std::min(picture->w, picture->h);
+    if (picture->w == picture->h && side <= kMaxTextureSide) {
+        return picture;
+    }
+    SDL_Rect from{.x = (picture->w - side) / 2, .y = (picture->h - side) / 2, .w = side, .h = side};
+    // Halved until one more step does it: SDL's scaling looks at 2 x 2 pixels, so
+    // going further at once would skip some and look grainy.
+    while (true) {
+        const int to = std::max(from.w / 2, std::min(from.w, kMaxTextureSide));
+        SurfacePtr smaller{SDL_CreateSurface(to, to, SDL_PIXELFORMAT_RGBA32)};
+        // Copied as it is, see-through parts too, not blended onto nothing.
+        if (!smaller || !SDL_SetSurfaceBlendMode(picture.get(), SDL_BLENDMODE_NONE) ||
+            !SDL_BlitSurfaceScaled(picture.get(), &from, smaller.get(), nullptr,
+                                   SDL_SCALEMODE_LINEAR)) {
+            return nullptr;
+        }
+        picture = std::move(smaller);
+        if (to <= kMaxTextureSide) {
+            return picture;
+        }
+        from = {.x = 0, .y = 0, .w = to, .h = to};
+    }
+}
+
 std::expected<TexturePtr, CoverRefusal> upload_cover(SDL_Renderer& renderer,
                                                      const CoverBytes& cover) {
-    const auto surface = decode_cover(cover);
-    if (!surface) {
-        return std::unexpected(surface.error());
+    auto decoded = decode_cover(cover);
+    if (!decoded) {
+        return std::unexpected(decoded.error());
     }
-    TexturePtr texture{SDL_CreateTextureFromSurface(&renderer, surface->get())};
+    const SurfacePtr surface = fit_cover(std::move(*decoded));
+    if (!surface) {
+        return std::unexpected(CoverRefusal::Undecodable);
+    }
+    TexturePtr texture{SDL_CreateTextureFromSurface(&renderer, surface.get())};
     // SDL turns blending on only for pictures with alpha, and covers have
     // none. Without it, the soft edge ImGui draws around a rounded corner
     // comes out solid and the corner looks jagged.
@@ -110,25 +139,27 @@ void CoverArt::take_fetched() {
 
 void CoverArt::decode(SDL_Renderer& renderer) {
     std::size_t decoded = 0;
+    std::uint64_t pixels = 0;
     bool more = false;
     for (auto& [url, entry] : entries_) {
         if (entry.stage != Stage::Fetched) {
             continue;
         }
-        if (decoded == kDecodesPerUpdate) {
+        if (decoded == kDecodesPerUpdate || pixels >= kPixelsPerUpdate) {
             more = true;
             break;
         }
         ++decoded;
         auto texture = upload_cover(renderer, entry.fetched);
-        const ImageInfo info = entry.fetched.info;
+        pixels += std::uint64_t{entry.fetched.info.width} * entry.fetched.info.height;
         entry.fetched = {};
         if (!texture) {
             entry.stage = Stage::Failed;
             continue;
         }
         entry.texture = std::move(*texture);
-        entry.bytes = std::size_t{4} * info.width * info.height;
+        entry.bytes = std::size_t{4} * static_cast<std::size_t>(entry.texture->w) *
+                      static_cast<std::size_t>(entry.texture->h);
         texture_bytes_ += entry.bytes;
         entry.stage = Stage::Ready;
     }
