@@ -32,7 +32,9 @@
 //     working, as its cookie does;
 //   - the cookie is HttpOnly and SameSite=Strict, so another site's page
 //     can't send it, and the token is taken only from a POST that carries it
-//     and the page's Origin;
+//     and the page's Origin. Browsers send a cookie to every port of a host,
+//     so its name has the port in it, it runs out with the sign-in, and the
+//     answer that takes the token clears it;
 //   - every answer says Cache-Control: no-store and Referrer-Policy:
 //     strict-origin (Apple's sign-in needs the origin; no-referrer broke it),
 //     and the page can't be framed.
@@ -150,6 +152,14 @@ struct SignInAnswer {
         {"X-Content-Type-Options", "nosniff"},
         {"Content-Security-Policy", "frame-ancestors 'none'"},
     };
+}
+
+// An answer of one line of text, with those headers.
+[[nodiscard]] inline SignInAnswer sign_in_text_answer(int status, std::string_view body) {
+    return {.status = status,
+            .content_type = "text/plain; charset=utf-8",
+            .body = std::string(body),
+            .headers = sign_in_answer_headers()};
 }
 
 // The look both pages share.
@@ -273,7 +283,8 @@ class SignInServer {
   public:
     // A server on 127.0.0.1:`port`.
     explicit SignInServer(std::uint16_t port)
-        : host_("127.0.0.1:" + std::to_string(port)), origin_("http://" + host_) {}
+        : host_("127.0.0.1:" + std::to_string(port)), origin_("http://" + host_),
+          cookie_name_("sign_in_" + std::to_string(port)) {}
 
     // A new address to open, with `secret` in it, and the cookie its first
     // load hands out made from `cookie`; both random. Any earlier address not
@@ -360,8 +371,6 @@ class SignInServer {
         std::string cookie;
     };
 
-    static constexpr std::string_view kCookieName = "sign_in";
-
     [[nodiscard]] static SignInAnswer with_headers(SignInAnswer answer) {
         auto headers = sign_in_answer_headers();
         headers.insert(headers.end(), std::make_move_iterator(answer.headers.begin()),
@@ -371,10 +380,17 @@ class SignInServer {
     }
 
     [[nodiscard]] static SignInAnswer text(int status, std::string_view body) {
-        return with_headers({.status = status,
-                             .content_type = "text/plain; charset=utf-8",
-                             .body = std::string(body),
-                             .headers = {}});
+        return sign_in_text_answer(status, body);
+    }
+
+    // A Set-Cookie header that has the browser keep `value` for `age`; none
+    // at all makes it forget the cookie.
+    [[nodiscard]] std::pair<std::string, std::string> set_cookie(std::string_view value,
+                                                                 std::chrono::seconds age) const {
+        std::string cookie = cookie_name_ + "=";
+        cookie += value;
+        cookie += "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + std::to_string(age.count());
+        return {"Set-Cookie", std::move(cookie)};
     }
 
     [[nodiscard]] static PageEvent ending(PageSignIn how, std::string_view why = {}) {
@@ -393,9 +409,7 @@ class SignInServer {
             waiting_.reset();
             SignInAnswer answer = text(303, "See /");
             answer.headers.emplace_back("Location", "/");
-            answer.headers.emplace_back("Set-Cookie", std::string(kCookieName) + "=" +
-                                                          sessions_.back() +
-                                                          "; Path=/; HttpOnly; SameSite=Strict");
+            answer.headers.push_back(set_cookie(sessions_.back(), kBrowserSignInTimeout));
             return {.answer = std::move(answer), .ended = std::nullopt};
         }
         const bool reused = std::ranges::any_of(
@@ -419,12 +433,14 @@ class SignInServer {
         }
         PageEvent event = ending(PageSignIn::SignedIn);
         event.user_token = std::string(request.body);
-        return {.answer = text(200, "Signed in"), .ended = std::move(event)};
+        SignInAnswer answer = text(200, "Signed in");
+        answer.headers.push_back(set_cookie("", std::chrono::seconds{0}));
+        return {.answer = std::move(answer), .ended = std::move(event)};
     }
 
     // Whether `cookie_header` carries the cookie of a page that's been loaded.
     [[nodiscard]] bool has_session(std::string_view cookie_header) const {
-        // "a=1; sign_in=XYZ; b=2"
+        // "a=1; sign_in_54321=XYZ; b=2"
         while (!cookie_header.empty()) {
             const std::size_t end = std::min(cookie_header.find(';'), cookie_header.size());
             std::string_view pair = cookie_header.substr(0, end);
@@ -433,7 +449,7 @@ class SignInServer {
                 pair.remove_prefix(1);
             }
             const std::size_t equals = pair.find('=');
-            if (equals == std::string_view::npos || pair.substr(0, equals) != kCookieName) {
+            if (equals == std::string_view::npos || pair.substr(0, equals) != cookie_name_) {
                 continue;
             }
             const std::string_view value = pair.substr(equals + 1);
@@ -457,6 +473,7 @@ class SignInServer {
 
     std::string host_;
     std::string origin_;
+    std::string cookie_name_;
     std::optional<Waiting> waiting_;
     std::vector<std::string> used_;     // secrets already loaded
     std::vector<std::string> sessions_; // the cookies they handed out
