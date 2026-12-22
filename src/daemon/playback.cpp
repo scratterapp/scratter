@@ -318,7 +318,6 @@ void Playback::after_state_change() {
         started_quiet_ = false; // played or paused: a Stop from here on was asked for
     }
     if (playing) {
-        song_stopped_itself_ = false;
         song_needs_reload_ = false;
     }
     if (replay) {
@@ -346,6 +345,7 @@ bool Playback::set_state(PlaybackState wanted) noexcept {
     if (state() == wanted) {
         return false;
     }
+    song_stopped_itself_ = false; // someone asked for this state, a Stop too
     if (switching_) {
         switching_->resume = wanted;
         switching_->stopped_on_sign_out = false;

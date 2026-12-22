@@ -1340,6 +1340,23 @@ TEST_CASE("after a song stopped by itself, what comes next plays", "[playback][s
         f.playback->tick();
         CHECK(f.audio->state() == PlaybackState::Stopped);
     }
+    SECTION("nor is a stop by hand after a pause (#431)") {
+        f.command(PlaybackState::Paused);
+        f.command(PlaybackState::Stopped);
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
+    SECTION("nor is a stop by hand after a seek, which leaves it paused (#431)") {
+        f.playback->take_song(track_of(1).track); // it has a length
+        REQUIRE(f.playback->seek(60s) == CommandStatus::Ok);
+        f.playback->tick();
+        REQUIRE(f.playback->state() == PlaybackState::Paused);
+        f.command(PlaybackState::Stopped);
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
 }
 
 TEST_CASE("Play after a song stopped by itself asks the page for it again", "[playback][song]") {
