@@ -344,8 +344,8 @@ class Playback {
     PageTrack song_;
     // Set when a song stopped without the user asking (it ended, couldn't play,
     // or was stopped on sign-out). Loading the next song then plays it instead
-    // of carrying over that Stopped. Playing clears it (after_state_change()),
-    // as does loading something else.
+    // of carrying over that Stopped. A Play, Pause or Stop that changes the
+    // state clears it (set_state()), as does loading something else.
     bool song_stopped_itself_ = false;
     // Set whenever the page's current catalog load is gone or invalidated (the
     // song stopped by itself, or sign-out invalidated a stopped-by-hand full
