@@ -23,10 +23,13 @@
 
 namespace am::client {
 
-// Apple's 600 x 600 covers are 50 to 150 KB; 2 MB is far past any of them.
-inline constexpr std::size_t kMaxCoverBytes = std::size_t{2} * 1024 * 1024;
-// The biggest cover am-ui asks for is 640 px a side (kCoverSizes).
-inline constexpr std::uint32_t kMaxCoverSide = 1200;
+// Apple's 600 x 600 covers are 50 to 150 KB, but the picture someone gave their
+// own playlist comes as they uploaded it (#460): 1904 x 3374 and 3.9 MB, for
+// one.
+inline constexpr std::size_t kMaxCoverBytes = std::size_t{10} * 1024 * 1024;
+// A side of a cover, as fetched. One this big each way takes 64 MB while it's
+// decoded; the texture kept is much smaller (kMaxTextureSide, cover_art.hpp).
+inline constexpr std::uint32_t kMaxCoverSide = 4096;
 
 enum class ImageFormat : std::uint8_t { Jpeg, Png };
 
@@ -158,6 +161,27 @@ check_cover_bytes(std::span<const std::byte> bytes) noexcept {
     return *info;
 }
 
+// Whether the window may fetch a cover from `url`: Apple's covers
+// (common::is_cover_art_url), and the pictures people gave their own playlists,
+// which Apple keeps on numbered servers under blobstore.apple.com (#460).
+//
+// Only the window: such a link works for anyone who has it, so it isn't in the
+// common list, which decides what the daemon hands to the desktop's media
+// widget and so to other programs.
+[[nodiscard]] constexpr bool may_fetch_cover(std::string_view url) noexcept {
+    if (common::is_cover_art_url(url)) {
+        return true;
+    }
+    for (const char c : url) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte <= 0x20 || byte >= 0x7F) {
+            return false;
+        }
+    }
+    const std::optional<std::string_view> host = common::https_host(url);
+    return host.has_value() && common::is_under(*host, "blobstore.apple.com");
+}
+
 // The sizes covers are fetched at, so a window being resized asks for a few
 // pictures, not one per pixel of width. Rows are about 35 px, 70 on a 2x
 // screen; the playlist header is 80 to 150, twice that on a 2x screen.
@@ -177,8 +201,7 @@ inline constexpr std::array<std::uint32_t, 4> kCoverSizes{96, 192, 320, 640};
 // `pixels`, and {c} and {f}, which some templates have, become "bb" (the
 // plain square crop) and "jpg". `pixels` is cut down to the original's size
 // when that's known (`width`, 0 if not), as Apple asks. nullopt when the
-// result isn't one of Apple's cover addresses (common::is_cover_art_url) or
-// still has a brace in it.
+// result isn't an address may_fetch_cover() allows or still has a brace in it.
 [[nodiscard]] constexpr std::optional<std::string>
 artwork_url(std::string_view url_template, std::uint32_t pixels, std::uint32_t width = 0) {
     if (width != 0 && width < pixels) {
@@ -208,7 +231,7 @@ artwork_url(std::string_view url_template, std::uint32_t pixels, std::uint32_t w
             url += url_template[at];
         }
     }
-    if (url.find_first_of("{}") != std::string::npos || !common::is_cover_art_url(url)) {
+    if (url.find_first_of("{}") != std::string::npos || !may_fetch_cover(url)) {
         return std::nullopt;
     }
     return url;

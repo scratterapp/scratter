@@ -10,12 +10,12 @@
 //
 // A cover fetch is a plain GET with no headers of ours: never the developer
 // token or the Music-User-Token, which is why this has an HttpClient of its
-// own rather than going through net/music_api.hpp. Only Apple's cover
-// addresses are fetched (common::is_cover_art_url), and an answer is kept
-// only when it passes check_cover_bytes() (cover_image.hpp): the HttpClient
-// stops a body at kMaxCoverBytes, and a body that isn't a JPEG or PNG of at
-// most kMaxCoverSide a side is dropped on the HTTP thread, before the window
-// sees it.
+// own rather than going through net/music_api.hpp. Only the addresses
+// may_fetch_cover() (cover_image.hpp) allows are fetched, and an answer is
+// kept only when it passes check_cover_bytes() there: the HttpClient stops a
+// body at kMaxCoverBytes, and a body that isn't a JPEG or PNG of at most
+// kMaxCoverSide a side is dropped on the HTTP thread, before the window sees
+// it.
 //
 // Nothing starts until the first fetch(): no curl and no thread for a window
 // that never shows a cover.
@@ -35,9 +35,8 @@ namespace am::client {
 struct CoverFetcherOptions {
     // Fetches out at once; more wait for the window to ask again.
     std::size_t max_in_flight = 4;
-    // Which addresses may be fetched. Apple's covers; the tests add the
-    // local server.
-    bool (*allowed)(std::string_view url) = &common::is_cover_art_url;
+    // Which addresses may be fetched. The tests add the local server.
+    bool (*allowed)(std::string_view url) = &may_fetch_cover;
 };
 
 // A cover checked by check_cover_bytes(), and its bytes.

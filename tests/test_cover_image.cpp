@@ -25,6 +25,7 @@ using am::client::cover_pixels;
 using am::client::CoverRefusal;
 using am::client::ImageFormat;
 using am::client::kMaxCoverBytes;
+using am::client::may_fetch_cover;
 using am::client::read_image_info;
 
 std::vector<std::byte> bytes_of(std::initializer_list<int> values) {
@@ -98,7 +99,7 @@ TEST_CASE("the real pictures' sizes come from their headers", "[cover]") {
         INFO(name);
         CHECK(check_cover_bytes(read_cover(name)).has_value());
     }
-    CHECK(check_cover_bytes(read_cover("too_wide_1201x2.png")).error() == CoverRefusal::BadSize);
+    CHECK(check_cover_bytes(read_cover("too_wide_4097x2.png")).error() == CoverRefusal::BadSize);
 }
 
 TEST_CASE("every JPEG header cut short is refused, not read past its end", "[cover]") {
@@ -157,9 +158,9 @@ TEST_CASE("covers too big, too wide or not pictures are refused", "[cover]") {
     CHECK(check_cover_bytes({}).error() == CoverRefusal::NotAnImage);
     CHECK(check_cover_bytes(bytes_of({'G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0})).error() ==
           CoverRefusal::NotAnImage);
-    CHECK(check_cover_bytes(png_header(1200, 1200)).has_value());
-    CHECK(check_cover_bytes(png_header(1201, 10)).error() == CoverRefusal::BadSize);
-    CHECK(check_cover_bytes(png_header(10, 1201)).error() == CoverRefusal::BadSize);
+    CHECK(check_cover_bytes(png_header(4096, 4096)).has_value());
+    CHECK(check_cover_bytes(png_header(4097, 10)).error() == CoverRefusal::BadSize);
+    CHECK(check_cover_bytes(png_header(10, 4097)).error() == CoverRefusal::BadSize);
     CHECK(check_cover_bytes(png_header(0, 10)).error() == CoverRefusal::BadSize);
     CHECK(check_cover_bytes(png_header(0xFFFFFFFF, 0xFFFFFFFF)).error() == CoverRefusal::BadSize);
 
@@ -168,6 +169,31 @@ TEST_CASE("covers too big, too wide or not pictures are refused", "[cover]") {
     CHECK(check_cover_bytes(huge).has_value());
     huge.push_back(std::byte{0});
     CHECK(check_cover_bytes(huge).error() == CoverRefusal::TooManyBytes);
+}
+
+TEST_CASE("a playlist's own picture may be fetched from Apple's store of them", "[cover]") {
+    // As Apple sends it (#460): signed, and one size only.
+    constexpr std::string_view kOwn =
+        "https://store-037.blobstore.apple.com/a/b/image?x-sig=AbC%2F1%3D&e=1766400000";
+    CHECK(may_fetch_cover(kOwn));
+    CHECK(artwork_url(kOwn, 96, 1200) == kOwn);
+    CHECK(may_fetch_cover("https://is1-ssl.mzstatic.com/x.jpg"));
+    // The window only: the daemon doesn't hand it to other programs.
+    CHECK_FALSE(am::common::is_cover_art_url(kOwn));
+    for (const char* refused : {
+             "",
+             "http://store-037.blobstore.apple.com/x",
+             "https://store-037.blobstore.apple.com.evil.example/x",
+             "https://evilblobstore.apple.com/x",
+             "https://blobstore.apple.com@evil.example/x",
+             "https://store-037.blobstore.apple.com:8443/x",
+             "https://store-037.blobstore.apple.com/x y",
+             "https://store-037.blobstore.apple.com/\xC3\xA9",
+             "https://api.music.apple.com/x.jpg",
+         }) {
+        INFO(refused);
+        CHECK_FALSE(may_fetch_cover(refused));
+    }
 }
 
 TEST_CASE("artwork addresses get their size filled in, and only Apple's are kept", "[cover]") {
@@ -195,5 +221,5 @@ TEST_CASE("artwork addresses get their size filled in, and only Apple's are kept
         CHECK_FALSE(artwork_url(refused, 96).has_value());
     }
     CHECK_FALSE(artwork_url("https://a.mzstatic.com/{w}.jpg", 0).has_value());
-    CHECK_FALSE(artwork_url("https://a.mzstatic.com/{w}.jpg", 1201).has_value());
+    CHECK_FALSE(artwork_url("https://a.mzstatic.com/{w}.jpg", 4097).has_value());
 }
