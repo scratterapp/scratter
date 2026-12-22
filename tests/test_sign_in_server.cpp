@@ -47,7 +47,7 @@ std::optional<std::string> header(const SignInAnswer& answer, std::string_view n
     return std::nullopt;
 }
 
-// "sign_in=VALUE" from the Set-Cookie header, as a browser sends it back.
+// "sign_in_8080=VALUE" from the Set-Cookie header, as a browser sends it back.
 std::string cookie_from(const SignInAnswer& answer) {
     const auto set_cookie = header(answer, "Set-Cookie").value_or("");
     return set_cookie.substr(0, set_cookie.find(';'));
@@ -125,7 +125,8 @@ TEST_CASE("a sign-in from address to token", "[sign_in_server]") {
     CHECK(loaded.answer.status == 303);
     CHECK(header(loaded.answer, "Location") == "/");
     CHECK(header(loaded.answer, "Set-Cookie") ==
-          "sign_in=" + base64url(secret_of(2)) + "; Path=/; HttpOnly; SameSite=Strict");
+          "sign_in_8080=" + base64url(secret_of(2)) +
+              "; Path=/; HttpOnly; SameSite=Strict; Max-Age=600");
     CHECK_FALSE(loaded.ended);
     const auto cookie = cookie_from(loaded.answer);
 
@@ -147,6 +148,9 @@ TEST_CASE("a sign-in from address to token", "[sign_in_server]") {
     CHECK(posted.ended->kind == PageEventKind::SignIn);
     CHECK(posted.ended->sign_in == PageSignIn::SignedIn);
     CHECK(posted.ended->user_token == kUserToken);
+    // And the browser forgets the cookie.
+    CHECK(header(posted.answer, "Set-Cookie") ==
+          "sign_in_8080=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
 }
 
 TEST_CASE("every answer says not to keep it and not to send the address on", "[sign_in_server]") {
@@ -174,6 +178,23 @@ TEST_CASE("every answer says not to keep it and not to send the address on", "[s
         CHECK(header(result.answer, "X-Content-Type-Options") == "nosniff");
         CHECK(header(result.answer, "Content-Security-Policy") == "frame-ancestors 'none'");
     }
+}
+
+// The host answers with this once the page is gone.
+TEST_CASE("a text answer has the headers every answer carries", "[sign_in_server]") {
+    const auto answer = am::daemon::sign_in_text_answer(404, "Not found");
+    CHECK(answer.status == 404);
+    CHECK(answer.content_type == "text/plain; charset=utf-8");
+    CHECK(answer.body == "Not found");
+    CHECK(answer.headers == am::daemon::sign_in_answer_headers());
+}
+
+TEST_CASE("a refused token leaves the cookie alone", "[sign_in_server]") {
+    SignInServer server(kPort);
+    const auto cookie = load_page(server);
+    const auto refused = server.answer(post_token(cookie, "not a token"), true, kDeveloperToken);
+    CHECK(refused.answer.status == 400);
+    CHECK_FALSE(header(refused.answer, "Set-Cookie"));
 }
 
 TEST_CASE("another user's program gets nothing, and doesn't use the address up",
@@ -242,7 +263,7 @@ TEST_CASE("a new address replaces one not loaded yet, and loaded pages keep work
 
     const auto loaded = server.answer(get(third), true, kDeveloperToken);
     CHECK(loaded.answer.status == 303);
-    CHECK(cookie_from(loaded.answer) == "sign_in=" + base64url(secret_of(6)));
+    CHECK(cookie_from(loaded.answer) == "sign_in_8080=" + base64url(secret_of(6)));
 
     // Both pages still work.
     CHECK(server.answer(get("/", cookie), true, kDeveloperToken).answer.status == 200);
@@ -257,9 +278,14 @@ TEST_CASE("the page needs the cookie its address handed out", "[sign_in_server]"
     const auto value = cookie.substr(cookie.find('=') + 1);
 
     CHECK(server.answer(get("/"), true, kDeveloperToken).answer.status == 403);
-    CHECK(server.answer(get("/", "sign_in=wrong"), true, kDeveloperToken).answer.status == 403);
+    CHECK(server.answer(get("/", "sign_in_8080=wrong"), true, kDeveloperToken).answer.status ==
+          403);
     CHECK(server.answer(get("/", "other=" + value), true, kDeveloperToken).answer.status == 403);
-    CHECK(server.answer(get("/", "sign_in=" + value + "x"), true, kDeveloperToken).answer.status ==
+    CHECK(server.answer(get("/", "sign_in_8080=" + value + "x"), true, kDeveloperToken)
+              .answer.status == 403);
+    // The name has this server's port: another one's cookie isn't it.
+    CHECK(server.answer(get("/", "sign_in=" + value), true, kDeveloperToken).answer.status == 403);
+    CHECK(server.answer(get("/", "sign_in_8081=" + value), true, kDeveloperToken).answer.status ==
           403);
     // Among other cookies, as a browser may send it.
     CHECK(
