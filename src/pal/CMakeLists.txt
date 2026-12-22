@@ -73,8 +73,9 @@ if(WIN32)
     # Manager and the rest come from libraries MSVC links by default.
     target_link_libraries(am_pal PRIVATE avrt runtimeobject crypt32)
 
-    # A screen's DPI, for the tray menu (win32/tray_menu.hpp).
-    target_link_libraries(am_pal PRIVATE shcore)
+    # A screen's DPI and a menu's rounded corners, for the tray menu
+    # (win32/tray_menu.hpp).
+    target_link_libraries(am_pal PRIVATE shcore dwmapi)
 
     # The WebView2 SDK, fetched from NuGet (cmake/WebView2.cmake), for
     # win32/webview2_view.cpp (#200).

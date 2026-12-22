@@ -48,9 +48,10 @@ class TrayMenu {
     // Null when Windows wouldn't make one.
     [[nodiscard]] HMENU handle() const noexcept { return menu_.get(); }
 
-    // The answer to a message of ours (WM_MEASUREITEM, WM_DRAWITEM and
-    // WM_MENUCHAR, which stands in for the first-letter keys Windows only does
-    // for items it draws); nothing for any other.
+    // The answer to a message of ours: WM_MEASUREITEM and WM_DRAWITEM,
+    // WM_ENTERIDLE for the corners, and WM_MENUCHAR, which stands in for the
+    // first-letter keys Windows only does for items it draws. Nothing for any
+    // other.
     [[nodiscard]] std::optional<LRESULT> on_message(UINT message, WPARAM wparam, LPARAM lparam);
 
   private:
@@ -86,6 +87,7 @@ class TrayMenu {
     bool plain_;
     std::array<Row, 8> rows_{}; // the song, two lines and five items
     std::size_t count_ = 0;
+    bool softened_ = false; // soften_edges() has run on the menu's window
     // The menu goes first: it's drawn with the rest.
     Font text_font_;
     Font bold_font_;

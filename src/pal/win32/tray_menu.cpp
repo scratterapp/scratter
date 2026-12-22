@@ -2,6 +2,8 @@
 
 #include "notify_icon_internal.hpp"
 
+#include <dwmapi.h>
+
 #include <algorithm>
 #include <string_view>
 #include <utility>
@@ -47,6 +49,15 @@ HFONT make_font(const wchar_t* face, int height, int weight) {
     return ::CreateFontW(-height, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                          DEFAULT_PITCH | FF_DONTCARE, face);
+}
+
+// Rounds the menu's corners and gives it an edge in our colors. Windows 11 only:
+// Windows 10 doesn't know these and keeps its square menu.
+void soften_edges(HWND menu_window) {
+    const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
+    ::DwmSetWindowAttribute(menu_window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+    const COLORREF edge = kHighlight;
+    ::DwmSetWindowAttribute(menu_window, DWMWA_BORDER_COLOR, &edge, sizeof(edge));
 }
 
 } // namespace
@@ -128,6 +139,13 @@ std::optional<LRESULT> TrayMenu::on_message(UINT message, WPARAM wparam, LPARAM 
         draw(item);
         return TRUE;
     }
+    case WM_ENTERIDLE:
+        // The menu is up and waits: the one message that says which window it is.
+        if (wparam == MSGF_MENU && !softened_) {
+            softened_ = true;
+            soften_edges(reinterpret_cast<HWND>(lparam));
+        }
+        return 0;
     case WM_MENUCHAR:
         return letter(static_cast<wchar_t>(LOWORD(wparam)));
     default:
