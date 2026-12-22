@@ -615,6 +615,19 @@ if(WIN32)
                      "$d = (Get-Item -LiteralPath '$<TARGET_FILE:am-ui>').VersionInfo.FileDescription; if ($d -ne '$<TARGET_PROPERTY:am-ui,AM_DISPLAY_NAME>') { Write-Output \"FileDescription is '$d'\"; exit 1 }")
 endif()
 
+# A release build has to start on a PC without the Visual C++ runtime (#408), so
+# its programs mustn't ask for its DLLs. Only where they're linked statically
+# (cmake/MsvcRuntime.cmake), so not in a debug build. dumpbin sits next to link.exe.
+if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT AM_WITH_CEF)
+    cmake_path(GET CMAKE_LINKER PARENT_PATH am_msvc_bin)
+    foreach(program ${AM_DAEMON_TARGET} am-ui amctl amapi)
+        add_test(NAME ${program}_needs_no_vc_runtime
+                 COMMAND ${CMAKE_COMMAND} "-DDUMPBIN=${am_msvc_bin}/dumpbin.exe"
+                         "-DPROGRAM=$<TARGET_FILE:${program}>"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/needs_no_vc_runtime.cmake")
+    endforeach()
+endif()
+
 # tools/check_rules/check_rules.py checks the repo rules a compiler can't (no
 # OS checks or platform headers outside src/pal/, NOLINTs that say why, test
 # files registered here, no secrets tracked, doc paths that exist). CI's rules
