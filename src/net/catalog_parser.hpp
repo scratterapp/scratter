@@ -96,6 +96,9 @@ struct Playlist {
     Artwork artwork;
     std::span<const Song> tracks;
     std::string_view tracks_next;
+    // A library playlist the user can add to ("canEdit"); false when Apple
+    // doesn't say, as for catalog playlists.
+    bool can_edit = false;
 };
 
 // A search: up to three kinds, each in Apple's order of relevance.

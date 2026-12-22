@@ -23,10 +23,18 @@
 
 namespace am::client {
 
-// Apple's 600 x 600 covers are 50 to 150 KB; 2 MB is far past any of them.
-inline constexpr std::size_t kMaxCoverBytes = std::size_t{2} * 1024 * 1024;
-// The biggest cover am-ui asks for is 640 px a side (kCoverSizes).
-inline constexpr std::uint32_t kMaxCoverSide = 1200;
+// Apple's 600 x 600 covers are 50 to 150 KB, but the picture someone gave their
+// own playlist comes as they uploaded it (#460): 1904 x 3374 and 3.9 MB, for
+// one.
+inline constexpr std::size_t kMaxCoverBytes = std::size_t{10} * 1024 * 1024;
+// A side of a cover, as fetched. One this big each way takes about
+// 130 MB for the moment it's decoded and shrunk; the texture kept is much smaller (kMaxTextureSide,
+// cover_art.hpp).
+inline constexpr std::uint32_t kMaxCoverSide = 4096;
+// A progressive JPEG draws the whole picture again for each scan, so a small
+// file with thousands of them keeps the decoder, and the window, busy for
+// minutes. Ordinary ones have about ten.
+inline constexpr std::size_t kMaxJpegScans = 100;
 
 enum class ImageFormat : std::uint8_t { Jpeg, Png };
 
@@ -42,6 +50,7 @@ enum class CoverRefusal : std::uint8_t {
     TooManyBytes, // over kMaxCoverBytes
     NotAnImage,   // not a JPEG or PNG we can read the size of
     BadSize,      // a side of 0 or over kMaxCoverSide
+    TooManyScans, // a JPEG with more than kMaxJpegScans, slow to decode
     Undecodable,  // the header was fine, the decoder still said no
 };
 
@@ -141,6 +150,19 @@ read_image_info(std::span<const std::byte> bytes) noexcept {
     return cover_detail::read_jpeg_info(bytes);
 }
 
+// How often a JPEG says a scan starts (the SOS marker, FF DA). The picture's own
+// data can't hold that pair; a thumbnail or other extra in the file can, so this
+// may count a few too many, never too few.
+[[nodiscard]] constexpr std::size_t count_jpeg_scans(std::span<const std::byte> bytes) noexcept {
+    std::size_t scans = 0;
+    for (std::size_t i = 1; i < bytes.size(); ++i) {
+        if (bytes[i] == std::byte{0xDA} && bytes[i - 1] == std::byte{0xFF}) {
+            ++scans;
+        }
+    }
+    return scans;
+}
+
 // Whether a fetched body may go to the decoder, and what it says it is.
 [[nodiscard]] constexpr std::expected<ImageInfo, CoverRefusal>
 check_cover_bytes(std::span<const std::byte> bytes) noexcept {
@@ -155,7 +177,31 @@ check_cover_bytes(std::span<const std::byte> bytes) noexcept {
         info->height > kMaxCoverSide) {
         return std::unexpected(CoverRefusal::BadSize);
     }
+    if (info->format == ImageFormat::Jpeg && count_jpeg_scans(bytes) > kMaxJpegScans) {
+        return std::unexpected(CoverRefusal::TooManyScans);
+    }
     return *info;
+}
+
+// Whether the window may fetch a cover from `url`: Apple's covers
+// (common::is_cover_art_url), and the pictures people gave their own playlists,
+// which Apple keeps on numbered servers under blobstore.apple.com (#460).
+//
+// Only the window: such a link works for anyone who has it, so it isn't in the
+// common list, which decides what the daemon hands to the desktop's media
+// widget and so to other programs.
+[[nodiscard]] constexpr bool may_fetch_cover(std::string_view url) noexcept {
+    if (common::is_cover_art_url(url)) {
+        return true;
+    }
+    for (const char c : url) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte <= 0x20 || byte >= 0x7F) {
+            return false;
+        }
+    }
+    const std::optional<std::string_view> host = common::https_host(url);
+    return host.has_value() && common::is_under(*host, "blobstore.apple.com");
 }
 
 // The sizes covers are fetched at, so a window being resized asks for a few
@@ -177,8 +223,7 @@ inline constexpr std::array<std::uint32_t, 4> kCoverSizes{96, 192, 320, 640};
 // `pixels`, and {c} and {f}, which some templates have, become "bb" (the
 // plain square crop) and "jpg". `pixels` is cut down to the original's size
 // when that's known (`width`, 0 if not), as Apple asks. nullopt when the
-// result isn't one of Apple's cover addresses (common::is_cover_art_url) or
-// still has a brace in it.
+// result isn't an address may_fetch_cover() allows or still has a brace in it.
 [[nodiscard]] constexpr std::optional<std::string>
 artwork_url(std::string_view url_template, std::uint32_t pixels, std::uint32_t width = 0) {
     if (width != 0 && width < pixels) {
@@ -208,7 +253,7 @@ artwork_url(std::string_view url_template, std::uint32_t pixels, std::uint32_t w
             url += url_template[at];
         }
     }
-    if (url.find_first_of("{}") != std::string::npos || !common::is_cover_art_url(url)) {
+    if (url.find_first_of("{}") != std::string::npos || !may_fetch_cover(url)) {
         return std::nullopt;
     }
     return url;

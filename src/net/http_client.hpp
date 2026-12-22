@@ -3,7 +3,7 @@
 // HTTP for the Apple Music API (spec section 3.3.1, issue #104).
 //
 // One HttpClient runs one libcurl multi handle on a thread of its own. Any
-// thread can ask for a GET; the answer comes back through the callback, on
+// thread can ask for a GET or a POST; the answer comes back through the callback, on
 // the client's thread:
 //
 //   auto http = HttpClient::create([&](const HttpResponse& r) {
@@ -30,7 +30,7 @@
 // IOCP, which reports finished operations, not readiness, and am-ui's window
 // thread has no reactor, so that would be a new readiness API in src/pal/
 // first. curl_multi_poll() on a thread does the same job with no platform
-// code. Callers only see get(), cancel() and the callback, so this can move
+// code. Callers only see get(), post(), cancel() and the callback, so this can move
 // onto a reactor later without them changing. (Decided on the roadmap, #6.)
 //
 // What every request gets, with no way to turn it off:
@@ -44,10 +44,17 @@
 //     token and the Music-User-Token, so none of them are ever printed.
 //   - The request's header values, and curl's copy of each header line, are
 //     wiped (wipe_secret) before their memory is freed, however the request
-//     ends. Move the request into get(): a copy left with the caller is the
+//     ends. Move the request into get() or post(): a copy left with the caller is the
 //     caller's to wipe. libcurl's and nghttp2's own internal copies (the
 //     request text libcurl builds, nghttp2's HTTP/2 header table) are out of
 //     our reach and aren't wiped.
+//
+// A POST changes something on the server (a playlist, #467), so post() sends it
+// once and nothing sends it again: no retry here, no redirect, no "Expect:
+// 100-continue", and it gets a connection of its own, over HTTP/1.1, that is
+// closed afterwards. That keeps curl from retrying it, which it does by itself
+// when a reused connection dies or HTTP/2 refuses a stream. When it fails,
+// HttpResponse::maybe_sent says whether the server can have seen it.
 //
 // HTTP/2 is asked for and used where curl was built with it (the Linux system
 // libcurl). The Windows build has no nghttp2 yet, so there it's HTTP/1.1 with
@@ -87,11 +94,13 @@ struct HttpRequest {
     // in lower case). Empty for none.
     std::vector<std::string> want_headers{};
     std::chrono::milliseconds timeout{std::chrono::seconds{15}};
+    // For post() only; get() refuses a request that has one.
+    std::string body{};
 };
 
 enum class HttpError : std::uint8_t {
     None,       // an answer came; check `status`, a 404 is still an answer
-    BadRequest, // the URL isn't allowed (see the top), or a header has a line break
+    BadRequest, // the URL isn't allowed (see the top), a header has a line break, or a GET a body
     Network,    // no connection: DNS, refused, reset, TLS handshake or certificate
     TimedOut,   // HttpRequest::timeout passed first
     TooLarge,   // the body went over Options::max_body_bytes
@@ -104,6 +113,10 @@ struct HttpResponse {
     RequestId id = 0;
     HttpError error = HttpError::None;
     long status = 0; // the HTTP status, or 0 when no answer came
+    // False only when not one byte of the request went out (no connection, a
+    // failed TLS handshake, refused or cancelled before it started), so the
+    // server can't have acted on it. True doesn't mean it did.
+    bool maybe_sent = false;
     // The HTTP version the answer came over: 1 (1.0 or 1.1), 2 or 3, or 0 when
     // no answer came.
     int http_version = 0;
@@ -150,11 +163,16 @@ class HttpClient {
     // allowed still gets an id, and its callback says BadRequest.
     RequestId get(HttpRequest request);
 
+    // Starts a POST of request.body, sent once (see the top). Otherwise the
+    // same as get(). The destructor drops one in flight without a callback,
+    // and it may still reach the server.
+    RequestId post(HttpRequest request);
+
     // Ends a request early: its callback says Cancelled, unless it already
     // finished (then this does nothing). Any thread.
     void cancel(RequestId id);
 
-    // True for the URLs get() accepts (see the top of this file).
+    // True for the URLs get() and post() accept (see the top of this file).
     [[nodiscard]] static bool allowed_url(std::string_view url) noexcept;
 
     // Whether this libcurl was built with HTTP/2. On every platform it should
@@ -165,6 +183,7 @@ class HttpClient {
   private:
     struct Impl;
     explicit HttpClient(std::unique_ptr<Impl> impl) noexcept;
+    RequestId enqueue(HttpRequest request, bool post);
     std::unique_ptr<Impl> impl_;
 };
 

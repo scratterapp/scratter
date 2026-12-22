@@ -80,6 +80,7 @@ set(AM_TESTS
     test_theme
     test_web_view
     test_loopback_peer
+    test_loopback_listener
     test_web_audio_ring
     test_hot_path_allocations
     test_tray_icon
@@ -117,11 +118,12 @@ endif()
 # offline. test_app_user_model_id checks the ID scratterd and am-ui give themselves.
 # test_notify_icon puts the tray icon (#319) in the real tray for a moment and
 # takes it out again. test_daemon_launch_win32 starts cmd.exe as if it were the
-# daemon (#407).
+# daemon (#407). test_loopback_peer_win32 reads Windows's TCP tables and makes
+# real loopback connections.
 if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
          test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id
-         test_notify_icon test_daemon_launch_win32)
+         test_notify_icon test_daemon_launch_win32 test_loopback_peer_win32)
 endif()
 
 # The Linux web view on the system's QtWebEngine (#426), driven for real, and

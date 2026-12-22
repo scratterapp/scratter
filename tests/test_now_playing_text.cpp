@@ -111,7 +111,7 @@ TEST_CASE("now playing text distinguishes nothing loaded from a loaded track", "
     DaemonState state;
     CHECK_FALSE(has_loaded_track(state));
     CHECK(displayed_track_title(state) == "No song loaded");
-    CHECK(displayed_track_subtitle(state, "daemon") == "Pick a song in Library, or a source below");
+    CHECK(displayed_track_subtitle(state, "daemon") == "Pick a song in Library");
     CHECK(player_bar_subtitle(state) == "Stopped");
 
     state.has_track = true;

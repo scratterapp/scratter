@@ -151,6 +151,7 @@ TEST_CASE("the icon comes and goes, and a click on it is Open", "[notify_icon]")
     REQUIRE(reactor);
 
     std::vector<TrayAction> actions;
+    const DPI_AWARENESS_CONTEXT before = ::GetThreadDpiAwarenessContext();
     HWND window = nullptr;
     {
         auto tray = TrayIcon::open(*reactor, [&](TrayAction action) { actions.push_back(action); });
@@ -162,6 +163,11 @@ TEST_CASE("the icon comes and goes, and a click on it is Open", "[notify_icon]")
 
         window = find_our_window();
         REQUIRE(window != nullptr);
+        // It works in real pixels, like the spot the shell says to open the menu
+        // at (#465), and leaves the rest of the program as it was.
+        CHECK(::AreDpiAwarenessContextsEqual(::GetWindowDpiAwarenessContext(window),
+                                             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
+        CHECK(::AreDpiAwarenessContextsEqual(::GetThreadDpiAwarenessContext(), before));
         if (!icon_exists(window)) {
             // open() succeeds without an icon when there is no notification
             // area yet (#384), as on a CI runner with no desktop.
