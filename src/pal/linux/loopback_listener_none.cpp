@@ -20,7 +20,8 @@ LoopbackListener::LoopbackListener(LoopbackListener&&) noexcept = default;
 LoopbackListener& LoopbackListener::operator=(LoopbackListener&&) noexcept = default;
 
 std::uint16_t LoopbackListener::port() const noexcept { return 0; }
-std::expected<LoopbackConnection, std::error_code> LoopbackListener::accept() {
+std::expected<LoopbackConnection, std::error_code>
+LoopbackListener::accept(std::chrono::steady_clock::time_point) {
     return std::unexpected(std::make_error_code(std::errc::function_not_supported));
 }
 void LoopbackListener::stop() noexcept {}

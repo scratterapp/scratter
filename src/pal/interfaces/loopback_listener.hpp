@@ -9,8 +9,8 @@
 //   if (!listener) { no page: the sign-in ends SignInFailed }
 //   <listener->port() goes into the page's address>
 //
-//   // On a thread of its own, until stop():
-//   while (auto client = listener->accept()) {
+//   // On a thread of its own, until stop() or the sign-in's time is up:
+//   while (auto client = listener->accept(give_up)) {
 //       // Before reading a byte. False and an error both mean no.
 //       const auto ours = loopback_peer_is_this_user(listener->port(), client->peer_port());
 //       if (!ours || !*ours) { continue; }
@@ -38,7 +38,8 @@
 // serving thread can be joined without waiting for a slow client. The
 // deadline is a moment, not a length of time, so one deadline covers a whole
 // request however many reads it takes: a client sending a byte every few
-// seconds can't hold the connection.
+// seconds can't hold the connection. Once it has passed, a call fails at once,
+// even with bytes or a client waiting.
 //
 // Errors are std::error_code, like the other interfaces:
 //
@@ -117,10 +118,11 @@ class LoopbackListener {
 
     [[nodiscard]] std::uint16_t port() const noexcept;
 
-    // Waits for the next client, for as long as it takes. A client that has
-    // gone again before it's accepted isn't an error: this waits for the next.
-    // The connection may not outlive the listener.
-    [[nodiscard]] std::expected<LoopbackConnection, std::error_code> accept();
+    // Waits for the next client. One that has gone again before it's accepted
+    // isn't an error: this waits for the next. The connection may not outlive
+    // the listener.
+    [[nodiscard]] std::expected<LoopbackConnection, std::error_code>
+    accept(std::chrono::steady_clock::time_point deadline);
 
     // Ends the wait in accept(), and in the read() or write() of a connection
     // it returned, with std::errc::operation_canceled, now and from then on.
