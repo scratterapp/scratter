@@ -35,8 +35,8 @@ elseif(WIN32)
         win32/process_launch.cpp
         win32/daemon_launch.cpp
         win32/webview2_view.cpp
-        win32/notify_icon.cpp
         win32/tray_menu.cpp
+        win32/notify_icon.cpp
     )
 else()
     message(FATAL_ERROR "Unsupported platform: only Linux and Windows are supported")
@@ -70,9 +70,11 @@ if(WIN32)
 
     # thread, runtimeobject has WinRT activation for the media controls (SMTC),
     # and crypt32 has DPAPI (CryptProtectData) for the vault. COM, Credential
-    # Manager and the rest come from libraries MSVC links by default. shcore has
-    # a screen's DPI, for the tray menu.
-    target_link_libraries(am_pal PRIVATE avrt runtimeobject crypt32 shcore)
+    # Manager and the rest come from libraries MSVC links by default.
+    target_link_libraries(am_pal PRIVATE avrt runtimeobject crypt32)
+
+    # A screen's DPI, for the tray menu (win32/tray_menu.hpp).
+    target_link_libraries(am_pal PRIVATE shcore)
 
     # The WebView2 SDK, fetched from NuGet (cmake/WebView2.cmake), for
     # win32/webview2_view.cpp (#200).
