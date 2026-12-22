@@ -45,6 +45,8 @@ NOT_BUILT_HERE = {
     "src/pal/win32/": "Windows-only; the Windows CI job builds and tests it",
     "src/daemon/cef_host/": "needs CEF, which the coverage build doesn't download",
     "src/pal/linux/cef_main_args.cpp": "needs CEF, which the coverage build doesn't download",
+    "src/pal/linux/qt_web_view.cpp": "needs QtWebEngine 6.7 (#426), newer than CI's Ubuntu 24.04 has; "
+    "only a local build with AM_WITH_QTWEBENGINE tests it",
     "src/daemon/browser_host/web_view_host.cpp": "Windows-only (the WebView2 host, #200); the "
     "Windows CI job builds it",
 }
