@@ -9,7 +9,7 @@
 
 #include "client/daemon_link.hpp"
 #include "client/ui_state.hpp"
-#include "net/apple_music.hpp"
+#include "net/catalog_parser.hpp"
 
 #include <optional>
 #include <string>
