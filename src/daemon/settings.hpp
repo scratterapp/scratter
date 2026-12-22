@@ -1,0 +1,209 @@
+#pragma once
+
+// What the daemon remembers across restarts (#385): the volume and the repeat
+// mode. They're lines of key=value in settings.ini, in the folder
+// pal::settings_dir() gives:
+//
+//   volume=35
+//   repeat=all
+//
+//   SettingsKeeper keeper(folder);          // nullopt: remembers nothing
+//   const Settings settings = keeper.load();
+//   keeper.update(current, now);            // often, from the event loop
+//   keeper.flush();                         // before quitting
+//
+// Someone may have edited the file, or an older or newer daemon written it, so
+// nothing in it stops the daemon: a line it doesn't know is skipped, and a
+// value that makes no sense leaves that setting at its default.
+
+#include "common/telemetry_shm.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <expected>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+namespace am::daemon {
+
+struct Settings {
+    std::uint8_t volume_percent = 100;
+    common::RepeatMode repeat = common::RepeatMode::Off;
+
+    friend bool operator==(const Settings&, const Settings&) = default;
+};
+
+// Ours is two short lines; anything bigger isn't ours.
+inline constexpr std::size_t kMaxSettingsBytes = 4096;
+
+inline constexpr std::array<std::pair<std::string_view, common::RepeatMode>, 3> kRepeatNames{{
+    {"off", common::RepeatMode::Off},
+    {"all", common::RepeatMode::All},
+    {"one", common::RepeatMode::One},
+}};
+
+[[nodiscard]] inline std::string settings_text(const Settings& settings) {
+    std::string text = "volume=" + std::to_string(settings.volume_percent) + "\nrepeat=";
+    for (const auto& [name, mode] : kRepeatNames) {
+        if (mode == settings.repeat) {
+            text += name;
+        }
+    }
+    text += '\n';
+    return text;
+}
+
+[[nodiscard]] inline Settings read_settings_text(std::string_view text) {
+    Settings settings;
+    while (!text.empty()) {
+        const std::size_t end = std::min(text.find('\n'), text.size());
+        std::string_view line = text.substr(0, end);
+        text.remove_prefix(std::min(end + 1, text.size()));
+        if (line.ends_with('\r')) { // edited on Windows
+            line.remove_suffix(1);
+        }
+        const std::size_t equals = line.find('=');
+        if (equals == std::string_view::npos) {
+            continue;
+        }
+        const std::string_view key = line.substr(0, equals);
+        const std::string_view value = line.substr(equals + 1);
+        if (key == "volume") {
+            unsigned percent = 0;
+            const char* const last = value.data() + value.size();
+            const auto [stop, error] = std::from_chars(value.data(), last, percent);
+            if (error == std::errc{} && stop == last && percent <= 100) {
+                settings.volume_percent = static_cast<std::uint8_t>(percent);
+            }
+        } else if (key == "repeat") {
+            for (const auto& [name, mode] : kRepeatNames) {
+                if (name == value) {
+                    settings.repeat = mode;
+                }
+            }
+        }
+    }
+    return settings;
+}
+
+[[nodiscard]] inline std::filesystem::path settings_file(const std::filesystem::path& folder) {
+    return folder / "settings.ini";
+}
+
+// The settings in `folder`, or the defaults if there's no file yet.
+[[nodiscard]] inline std::expected<Settings, std::error_code>
+load_settings(const std::filesystem::path& folder) {
+    const std::filesystem::path file = settings_file(folder);
+    std::error_code error;
+    if (!std::filesystem::exists(file, error)) {
+        if (error) {
+            return std::unexpected(error);
+        }
+        return Settings{};
+    }
+    std::ifstream in(file, std::ios::binary);
+    std::string text(kMaxSettingsBytes + 1, '\0');
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    if (!in.is_open() || in.bad()) {
+        return std::unexpected(std::make_error_code(std::errc::io_error));
+    }
+    text.resize(static_cast<std::size_t>(in.gcount()));
+    if (text.size() > kMaxSettingsBytes) {
+        return std::unexpected(std::make_error_code(std::errc::file_too_large));
+    }
+    return read_settings_text(text);
+}
+
+// Writes a new file and puts it in the old one's place, so a crash halfway
+// leaves the old settings, not half a file.
+[[nodiscard]] inline std::expected<void, std::error_code>
+save_settings(const std::filesystem::path& folder, const Settings& settings) {
+    const std::filesystem::path file = settings_file(folder);
+    std::filesystem::path fresh = file;
+    fresh += ".new";
+    std::error_code error;
+    {
+        std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
+        out << settings_text(settings);
+        out.close();
+        if (!out) {
+            error = std::make_error_code(std::errc::io_error);
+        }
+    }
+    if (!error) {
+        std::filesystem::rename(fresh, file, error);
+    }
+    if (error) {
+        std::error_code ignored;
+        std::filesystem::remove(fresh, ignored);
+        return std::unexpected(error);
+    }
+    return {};
+}
+
+// Loads the settings once and saves them when they change. Not at every
+// change: dragging the volume slider makes dozens, so it waits until they've
+// stayed the same for kSettle. One thread.
+class SettingsKeeper {
+  public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr std::chrono::milliseconds kSettle{1000};
+
+    // Without a folder it remembers nothing.
+    explicit SettingsKeeper(std::optional<std::filesystem::path> folder)
+        : folder_(std::move(folder)) {}
+
+    [[nodiscard]] Settings load() {
+        if (folder_) {
+            if (const auto loaded = load_settings(*folder_)) {
+                saved_ = *loaded;
+            } else {
+                std::fprintf(stderr, "couldn't read the settings (%s); using the defaults\n",
+                             loaded.error().message().c_str());
+            }
+        }
+        latest_ = saved_;
+        return saved_;
+    }
+
+    void update(const Settings& current, Clock::time_point now) {
+        if (current != latest_) {
+            latest_ = current;
+            changed_at_ = now;
+        } else if (now - changed_at_ >= kSettle) {
+            flush();
+        }
+    }
+
+    // Saves what update() saw last, if it isn't saved yet.
+    void flush() {
+        if (!folder_ || latest_ == saved_) {
+            return;
+        }
+        if (const auto saved = save_settings(*folder_, latest_); !saved) {
+            std::fprintf(stderr, "couldn't save the settings: %s\n",
+                         saved.error().message().c_str());
+        }
+        // Saved or not: a folder that can't be written to is tried again at
+        // the next change, not four times a second.
+        saved_ = latest_;
+    }
+
+  private:
+    std::optional<std::filesystem::path> folder_;
+    Settings saved_;
+    Settings latest_;
+    Clock::time_point changed_at_{};
+};
+
+} // namespace am::daemon

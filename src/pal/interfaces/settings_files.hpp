@@ -8,9 +8,7 @@
 //             (src/pal/linux/settings_files_none.cpp). To be
 //             $XDG_CONFIG_HOME/<app> if that's an absolute path, else
 //             ~/.config/<app>.
-//   Windows:  not written yet, the same
-//             (src/pal/win32/settings_files_none.cpp). To be
-//             %LOCALAPPDATA%\<app>\settings.
+//   Windows:  %LOCALAPPDATA%\<app>\settings
 //
 // Not browser_profile_dir() (browser_files.hpp): on Linux that's in memory,
 // and gone after a logout. Nothing secret goes here; tokens go in the vault

@@ -37,7 +37,7 @@ elseif(WIN32)
         win32/daemon_launch.cpp
         win32/webview2_view.cpp
         win32/notify_icon.cpp
-        win32/settings_files_none.cpp
+        win32/settings_files.cpp
     )
 else()
     message(FATAL_ERROR "Unsupported platform: only Linux and Windows are supported")

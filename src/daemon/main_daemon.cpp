@@ -10,6 +10,7 @@
 //                 daemon of their own next to a real one. It also replaces
 //                 the product name in the media-keys bus name
 //                 (org.mpris.MediaPlayer2.NAME).
+//                 Such a daemon doesn't read or keep any settings (below).
 //   --no-audio    don't open the sound card. Everything else works; the play
 //                 position just doesn't move. For CI machines with no audio.
 //   --exclusive   take the sound card for ourselves (WASAPI exclusive mode on
@@ -68,6 +69,8 @@
 // the queue and the switches and seeks between items are kept by Playback
 // (playback.hpp, #143); run_daemon() wires it to everything else.
 //
+// The volume and the repeat mode are kept across restarts (#385, settings.hpp).
+//
 // Startup, in order:
 //
 //   1. the reactor, the event loop everything else hangs off
@@ -99,6 +102,7 @@
 #include "daemon/browser_warm_up.hpp"
 #include "daemon/control_server.hpp"
 #include "daemon/playback.hpp"
+#include "daemon/settings.hpp"
 #include "daemon/sign_in_sync.hpp"
 #include "daemon/tick_deadline.hpp"
 #include "daemon/tray_actions.hpp"
@@ -110,6 +114,7 @@
 #include "process_launch.hpp"
 #include "reactor.hpp"
 #include "realtime.hpp"
+#include "settings_files.hpp"
 #include "shm_mapping.hpp"
 #include "shutdown_signal.hpp"
 #include "tray_icon.hpp"
@@ -363,6 +368,23 @@ int run_daemon(int argc, char** argv) {
     // As full as the browser host's audio needs it (#316): deeper for WebView2.
     audio =
         std::make_unique<AudioPath>(sample_rate, am::daemon::BrowserHost::audio_target_frames());
+    // The volume and the repeat mode from last time (#385). Only for the real
+    // daemon: one under another name is a test's or a developer's, and starts
+    // the same every time.
+    std::optional<std::filesystem::path> settings_folder;
+    if (options->name == am::common::kDaemonName) {
+        if (auto dir = am::pal::settings_dir()) {
+            settings_folder = std::move(*dir);
+        } else {
+            std::fprintf(stderr,
+                         "no settings folder (%s); the volume and the repeat mode won't be "
+                         "remembered\n",
+                         dir.error().message().c_str());
+        }
+    }
+    am::daemon::SettingsKeeper settings_keeper(std::move(settings_folder));
+    const am::daemon::Settings settings = settings_keeper.load();
+    audio->set_volume(settings.volume_percent);
     // The spectrum the window draws (#40), worked out by the tick (step 7)
     // from what render() played. `played` is where the tick empties
     // AudioPath's tap into, made once here so the tick doesn't allocate.
@@ -686,6 +708,8 @@ int run_daemon(int argc, char** argv) {
     if (uses_page(playback->source()) && !start_cef(playback->source())) {
         return kExitSetupFailed;
     }
+
+    (void)playback->set_repeat(settings.repeat);
 
     // 5. Telemetry. The page is built in place at the start of the shared
     // region; readers map the same bytes read-only.
@@ -1184,6 +1208,11 @@ int run_daemon(int argc, char** argv) {
                      sample_rate, name);
     }
 
+    auto current_settings = [&] {
+        return am::daemon::Settings{.volume_percent = audio->volume(),
+                                    .repeat = playback->repeat()};
+    };
+
     // run() with a look at the other threads after each pass. The timeout
     // only bounds a pass: wake(), the tick's timer and Ctrl-C all end one.
     std::expected<void, std::error_code> ran;
@@ -1191,7 +1220,11 @@ int run_daemon(int argc, char** argv) {
         ran = reactor->run_once(kIdleTickInterval);
         take_from_other_threads();
         warm_up_if_due();
+        settings_keeper.update(current_settings(), am::daemon::SettingsKeeper::Clock::now());
     }
+    // A change made just before quitting.
+    settings_keeper.update(current_settings(), am::daemon::SettingsKeeper::Clock::now());
+    settings_keeper.flush();
 
     // Shutdown. Stop the audio first so nothing touches the ring buffer
     // while it's unlocked and freed; the destructors do the rest (the
