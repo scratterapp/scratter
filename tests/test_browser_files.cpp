@@ -15,7 +15,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <cerrno>
 #include <climits>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <expected>
@@ -26,6 +28,7 @@
 #include <string_view>
 #include <system_error>
 
+#include <spawn.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -296,6 +299,33 @@ pid_t gone_pid() {
     return child;
 }
 
+// A running process that isn't a browser (`sleep`), killed and reaped at the end.
+class UnrelatedProcess {
+  public:
+    UnrelatedProcess() {
+        std::string name = "sleep";
+        std::string seconds = "60";
+        std::array<char*, 3> argv = {name.data(), seconds.data(), nullptr};
+        // Returns once the child runs `sleep`, not this test program.
+        if (::posix_spawnp(&pid_, name.c_str(), nullptr, nullptr, argv.data(), environ) != 0) {
+            pid_ = -1;
+        }
+    }
+    ~UnrelatedProcess() {
+        if (pid_ > 0) {
+            ::kill(pid_, SIGKILL);
+            ::waitpid(pid_, nullptr, 0);
+        }
+    }
+    UnrelatedProcess(const UnrelatedProcess&) = delete;
+    UnrelatedProcess& operator=(const UnrelatedProcess&) = delete;
+
+    [[nodiscard]] pid_t pid() const { return pid_; }
+
+  private:
+    pid_t pid_ = -1;
+};
+
 // Facts for usable_runtime_dir(), without a real folder.
 template <bool Directory, bool Tmpfs, bool Ours, bool Private>
 std::expected<profile::FolderFacts, std::error_code> facts_of(const fs::path& /*dir*/) {
@@ -484,6 +514,44 @@ TEST_CASE("a SingletonLock says whether a browser still has the profile open") {
         CHECK(profile::profile_lock(dir) == profile::ProfileLock::live);
         fs::remove(dir / "SingletonLock");
     }
+}
+
+TEST_CASE("a stale SingletonLock naming an unrelated process doesn't keep the profile (#311)") {
+    const TempCacheHome home;
+    const auto old = plant_old_profile(home.root());
+    const UnrelatedProcess other;
+    REQUIRE(other.pid() > 0);
+    lock_profile(old, this_host() + "-" + std::to_string(other.pid()));
+    CHECK(profile::profile_lock(old) == profile::ProfileLock::dead);
+
+    REQUIRE(am::pal::browser_profile_dir().has_value());
+    CHECK_FALSE(exists_as_link_or_file(old / "Default"));
+}
+
+TEST_CASE("our SingletonLock naming another user's process is stale (#311)") {
+    if (::kill(1, 0) == 0 || errno != EPERM) {
+        std::puts("AM_TEST_SKIPPED: process 1 isn't another user's here");
+        return;
+    }
+    const TempCacheHome home;
+    lock_profile(home.root(), this_host() + "-1");
+    CHECK(profile::profile_lock(home.root()) == profile::ProfileLock::dead);
+}
+
+TEST_CASE("a SingletonLock naming a browser that exited but wasn't reaped is stale (#311)") {
+    const TempCacheHome home;
+    const pid_t child = ::fork();
+    if (child == 0) {
+        ::_exit(0);
+    }
+    REQUIRE(child > 0);
+    siginfo_t info{};
+    // WNOWAIT leaves it a zombie.
+    const int waited = ::waitid(P_PID, static_cast<id_t>(child), &info, WEXITED | WNOWAIT);
+    lock_profile(home.root(), this_host() + "-" + std::to_string(child));
+    CHECK(waited == 0);
+    CHECK(profile::profile_lock(home.root()) == profile::ProfileLock::dead);
+    CHECK(::waitpid(child, nullptr, 0) == child);
 }
 
 TEST_CASE("what happens to the old profile depends on the lock and where the new one is") {

@@ -71,6 +71,37 @@ void warn_failures(const std::vector<linux_profile::CleanupFailure>& failures) {
     }
 }
 
+// What `lock`, a SingletonLock naming `pid` on this machine, says. A crash or a
+// reboot leaves the lock behind, and its pid can be any process's by now
+// (#311). `dead` lets the profile be deleted, so any doubt is `live`.
+linux_profile::ProfileLock lock_from_process(const std::filesystem::path& lock, pid_t pid) {
+    using linux_profile::ProfileLock;
+    if (::kill(pid, 0) < 0) {
+        if (errno != EPERM) {
+            return ProfileLock::dead;
+        }
+        // Another user's process: it can't have made a lock that's ours.
+        struct stat info{};
+        return ::lstat(lock.c_str(), &info) == 0 && info.st_uid == ::geteuid() ? ProfileLock::dead
+                                                                               : ProfileLock::live;
+    }
+    std::error_code error;
+    const auto own_exe = std::filesystem::read_symlink("/proc/self/exe", error);
+    if (error) {
+        return ProfileLock::live; // no /proc to ask
+    }
+    const auto exe = std::filesystem::read_symlink("/proc/" + std::to_string(pid) + "/exe", error);
+    if (error) {
+        // Gone since, or exited and not reaped yet: neither has files open.
+        // Anything else, like not being allowed to look, says nothing.
+        return error == std::errc::no_such_file_or_directory || error == std::errc::no_such_process
+                   ? ProfileLock::dead
+                   : ProfileLock::live;
+    }
+    return linux_profile::may_hold_profile(exe.native(), own_exe.native()) ? ProfileLock::live
+                                                                           : ProfileLock::dead;
+}
+
 } // namespace
 
 namespace linux_profile {
@@ -142,11 +173,7 @@ ProfileLock profile_lock(const std::filesystem::path& profile) {
     if (parsed != std::errc{} || end != last || first == last || pid <= 0) {
         return ProfileLock::live;
     }
-    // EPERM: it's there, run by someone else.
-    if (::kill(pid, 0) == 0 || errno == EPERM) {
-        return ProfileLock::live;
-    }
-    return ProfileLock::dead;
+    return lock_from_process(profile / "SingletonLock", pid);
 }
 
 std::vector<CleanupFailure> remove_stale_entries(const std::filesystem::path& profile) {
