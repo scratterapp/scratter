@@ -66,6 +66,10 @@ class LibraryView {
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
     // The menu on a song, for the tests.
     [[nodiscard]] const SongMenu& song_menu() const { return song_menu_; }
+
+    // True while a note is shown that goes by itself after a few seconds: the
+    // window has to keep drawing now and then, also when nothing plays.
+    [[nodiscard]] bool note_shown() const { return !song_menu_.note().empty(); }
     // True while the queue panel is open on the right.
     [[nodiscard]] bool queue_open() const { return queue_open_; }
     // How wide the player bar's volume slider was last frame, 0 if it didn't fit.

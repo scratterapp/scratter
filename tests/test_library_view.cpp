@@ -8,6 +8,7 @@
 // (http_test_server.hpp).
 
 #include "client/catalog_search.hpp"
+#include "client/frame_pacer.hpp"
 #include "client/daemon_link.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
@@ -120,8 +121,8 @@ struct Scene {
         link = std::move(*started);
     }
 
-    void frame() {
-        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+    void frame(float seconds = 1.0f / 60.0f) {
+        ImGui::GetIO().DeltaTime = seconds;
         ImGui::NewFrame();
         view.draw(fonts, state, telemetry, *link, {}, screen);
         ImGui::Render();
@@ -1432,6 +1433,44 @@ TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[libr
         scene.frame();
         CHECK(scene.view.song_menu().note().empty());
     }
+}
+
+TEST_CASE("the note goes by itself while nothing plays (#466)", "[library][queue]") {
+    using am::client::Command;
+    using am::client::FramePacer;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.state.playback = am::common::PlaybackState::Paused;
+    REQUIRE(scene.wait_until_loaded());
+    REQUIRE(scene.add_to_queue(500.0f, 200, 420));
+    const auto answer = scene.wait_for_command(Command::AppendQueue);
+    REQUIRE(answer);
+    scene.state.last_result = am::client::CommandResult{.id = answer->id,
+                                                        .command = Command::AppendQueue,
+                                                        .outcome = am::client::CommandOutcome::Ok};
+
+    // The window's loop, with nothing happening after the answer: it sleeps as
+    // long as the pacer says, and draws when the pacer wants a frame.
+    FramePacer pacer;
+    std::uint64_t now_ms = 0;
+    std::uint64_t drawn_ms = 0;
+    bool shown = false;
+    std::int32_t wait = 0;
+    for (int i = 0; i < 100 && wait != FramePacer::kWaitForever; ++i) {
+        now_ms += static_cast<std::uint64_t>(wait);
+        pacer.set_ticking(scene.view.note_shown());
+        if (pacer.should_draw(now_ms)) {
+            scene.frame(static_cast<float>(now_ms - drawn_ms + 1) / 1000.0f);
+            drawn_ms = now_ms;
+            pacer.on_frame_drawn(now_ms);
+            shown = shown || scene.view.note_shown();
+        }
+        wait = pacer.wait_ms(now_ms);
+    }
+    CHECK(shown);
+    CHECK(wait == FramePacer::kWaitForever); // and then it sleeps again
+    CHECK_FALSE(scene.view.note_shown());
+    CHECK(now_ms < 6000);
 }
 
 TEST_CASE("Add to queue on a search result adds it and doesn't play it (#466)",
