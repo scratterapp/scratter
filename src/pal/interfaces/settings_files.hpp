@@ -6,8 +6,9 @@
 //
 //   Linux:    not written yet: fails with function_not_supported
 //             (src/pal/linux/settings_files_none.cpp). To be
-//             $XDG_CONFIG_HOME/<app> if that's an absolute path, else
-//             ~/.config/<app>.
+//             $XDG_STATE_HOME/<app> if that's an absolute path, else
+//             ~/.local/state/<app>: it's what the app remembers, not
+//             config someone edits or copies to another machine.
 //   Windows:  %LOCALAPPDATA%\<app>\settings
 //
 // Not browser_profile_dir() (browser_files.hpp): on Linux that's in memory,
@@ -24,9 +25,12 @@
 namespace am::pal {
 
 // The settings folder, on disk, created if missing. On Linux only its owner
-// may open it (0700); on Windows it inherits %LOCALAPPDATA%'s ACL. An error
-// means nothing can be remembered: the daemon says so once and runs with its
-// defaults.
+// may open it: it's made 0700, also when it was there already with wider
+// permissions. On Windows it inherits %LOCALAPPDATA%'s ACL.
+//
+// An error means nothing can be remembered: the daemon says so once and runs
+// with its defaults. When there's no usable place for it (on Linux, HOME
+// missing or not an absolute path) that's no_such_file_or_directory.
 [[nodiscard]] std::expected<std::filesystem::path, std::error_code> settings_dir();
 
 } // namespace am::pal

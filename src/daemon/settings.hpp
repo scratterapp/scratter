@@ -173,6 +173,7 @@ class SettingsKeeper {
             }
         }
         latest_ = saved_;
+        tried_ = saved_;
         return saved_;
     }
 
@@ -180,28 +181,31 @@ class SettingsKeeper {
         if (current != latest_) {
             latest_ = current;
             changed_at_ = now;
-        } else if (now - changed_at_ >= kSettle) {
+        } else if (latest_ != tried_ && now - changed_at_ >= kSettle) {
             flush();
         }
     }
 
-    // Saves what update() saw last, if it isn't saved yet.
+    // Saves what update() saw last, if it isn't saved yet. After a save that
+    // failed, update() leaves it at that until the next change, rather than try
+    // four times a second; calling this, as quitting does, tries again.
     void flush() {
         if (!folder_ || latest_ == saved_) {
             return;
         }
-        if (const auto saved = save_settings(*folder_, latest_); !saved) {
+        tried_ = latest_;
+        if (const auto saved = save_settings(*folder_, latest_); saved) {
+            saved_ = latest_;
+        } else {
             std::fprintf(stderr, "couldn't save the settings: %s\n",
                          saved.error().message().c_str());
         }
-        // Saved or not: a folder that can't be written to is tried again at
-        // the next change, not four times a second.
-        saved_ = latest_;
     }
 
   private:
     std::optional<std::filesystem::path> folder_;
-    Settings saved_;
+    Settings saved_; // what the file has
+    Settings tried_; // what the last save was given, whether it worked or not
     Settings latest_;
     Clock::time_point changed_at_{};
 };
