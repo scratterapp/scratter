@@ -150,8 +150,9 @@ struct Scene {
 
     // Right-clicks down the column at `x` until a song's menu opens, and picks
     // its one item, Add to queue. False when no menu opened.
-    bool add_to_queue(float x, float from_y, float to_y) {
-        for (float y = from_y; y < to_y; y += 8.0f) {
+    bool add_to_queue(float x, int from_y, int to_y) {
+        for (int row = from_y; row < to_y; row += 8) {
+            const auto y = static_cast<float>(row);
             right_click({x, y});
             if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
                 const float em = ImGui::GetFontSize();
@@ -1399,7 +1400,7 @@ TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[libr
     const Headless imgui{{960.0f, 600.0f}};
     Scene scene;
     REQUIRE(scene.wait_until_loaded());
-    REQUIRE(scene.add_to_queue(500.0f, 200.0f, 420.0f));
+    REQUIRE(scene.add_to_queue(500.0f, 200, 420));
     // Nothing else was asked for: not a play, not a jump.
     CHECK_FALSE(scene.view.asked_queue_request());
     const auto answer = scene.wait_for_command(Command::AppendQueue);
@@ -1441,7 +1442,7 @@ TEST_CASE("Add to queue on a search result adds it and doesn't play it (#466)",
     s.open_search();
     s.type_and_enter("hallway");
     REQUIRE(s.wait_until_done());
-    REQUIRE(s.scene.add_to_queue(size.x * 0.6f, 100.0f, size.y - 80.0f));
+    REQUIRE(s.scene.add_to_queue(size.x * 0.6f, 100, 520));
     CHECK(s.scene.wait_for_command(am::client::Command::AppendQueue).has_value());
     CHECK_FALSE(s.search_view.asked_for());
 }
@@ -1457,7 +1458,7 @@ TEST_CASE("a song that can't be played has no menu (#466)", "[library][queue]") 
             .body =
                 R"({"data":[{"id":"i.up","type":"library-songs","attributes":{"name":"Upload","artistName":"Me","albumName":"Local","durationInMillis":120000}}]})"});
     REQUIRE(scene.wait_until_loaded());
-    CHECK_FALSE(scene.add_to_queue(500.0f, 200.0f, 420.0f));
+    CHECK_FALSE(scene.add_to_queue(500.0f, 200, 420));
 }
 
 TEST_CASE("adding a song keeps naming the playlist that plays (#466)", "[library][queue]") {
@@ -1480,7 +1481,7 @@ TEST_CASE("adding a song keeps naming the playlist that plays (#466)", "[library
     scene.frame();
     REQUIRE(scene.view.active_playlist_name() == "Late Night Drive");
 
-    REQUIRE(scene.add_to_queue(500.0f, 200.0f, 420.0f));
+    REQUIRE(scene.add_to_queue(500.0f, 200, 420));
     const auto answer = scene.wait_for_command(Command::AppendQueue);
     REQUIRE(answer);
     // The answer comes before the queue's new revision, in either frame.
