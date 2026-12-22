@@ -407,5 +407,6 @@ for everyone, not just Claude.
   [docs/release-checklist.md](docs/release-checklist.md) lists everything that has to be
   true first.
 
+[PRIVACY.md](PRIVACY.md) says what Scratter keeps and who it talks to.
 [LEGAL.md](LEGAL.md) has the full notice, and [SECURITY.md](SECURITY.md) explains how to
 report a security problem. Scratter is released under the [MIT license](LICENSE).

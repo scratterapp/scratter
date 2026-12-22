@@ -1,0 +1,45 @@
+# Privacy
+
+Scratter has no accounts, ads, analytics or telemetry of its own, and nothing about you is
+sent to the people who make it.
+
+## What it keeps on your computer
+
+- **Your Apple Music sign-in**, a token Apple gives Scratter when you sign in. It's in your
+  system's keyring: Credential Manager on Windows, your login keyring on Linux. Scratter
+  never sees your Apple ID password: you type it on Apple's page in your own browser.
+- **An Apple Music developer token**, in the same place. It identifies the app to Apple, not
+  you.
+- **Logs**, for finding out what went wrong. They can include the Apple Music numbers of songs
+  you played. They're never sent anywhere, and no sign-in is written to them on purpose. Read
+  one before you post it in a bug report.
+
+The hidden browser that unlocks the songs runs in private mode on Windows, and keeps its
+profile in memory on most Linux systems, so its cookies aren't kept either.
+
+If Scratter crashes, your system may save a crash dump, and that can contain the sign-in.
+Don't share one publicly
+([#299](https://github.com/scratterapp/scratter/issues/299) is about preventing it).
+
+## Who it talks to
+
+- **Apple**, for the sign-in, search, your library, covers and the songs. Apple sees what you
+  search for and play, as it does with its own apps, under
+  [its privacy policy](https://www.apple.com/legal/privacy/).
+- **Microsoft, on Windows only.** Songs play through Microsoft's WebView2, which is part of
+  Windows 11 and keeps itself up to date. The installer downloads it if it's missing.
+  Scratter turns off its SmartScreen check, which would send Microsoft the addresses it
+  opens. WebView2 may still send Microsoft its own crash reports and diagnostics; Windows'
+  privacy settings and Microsoft's policy cover those.
+
+While something plays, your system's media controls show the song. Other programs on your
+computer can read that, such as one that shows it on Discord.
+
+## Removing it
+
+- **Sign out** in Scratter deletes the sign-in from your keyring. It may stay valid at Apple
+  for a while, and an old backup of your computer may still hold a copy.
+- **Uninstalling on Windows** asks whether to delete the sign-in and the logs too.
+
+Questions, or something here that isn't true? Open an issue, or see
+[SECURITY.md](SECURITY.md) if it's a security problem.
