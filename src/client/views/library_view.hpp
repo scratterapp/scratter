@@ -4,7 +4,11 @@
 // (user_library.hpp, #257), the open one's songs in the middle, and a slim
 // player bar along the bottom with what the daemon plays now. "Search" at the
 // top of the side bar puts the catalog search (views/search_view.hpp) in the
-// middle instead.
+// middle instead. It's the window's main screen (#376). On the right of the
+// player bar are two toggles: the queue button opens the daemon's play queue
+// (views/queue_view.hpp) as a panel down the right of the window, beside
+// whatever is in the middle, and the full-screen button shows the
+// now-playing view (Screen::NowPlaying).
 //
 // Like the now-playing view, it never waits on the daemon: play/pause and the
 // volume hand a command to the DaemonLink and the bar follows the daemon's own
@@ -16,6 +20,7 @@
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
 #include "client/views/now_playing.hpp"
+#include "client/views/queue_view.hpp"
 #include "client/views/repeat_button.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/seek_bar.hpp"
@@ -41,11 +46,16 @@ class LibraryView {
         : library_(library), search_(search), covers_(covers), rng_(std::random_device{}()) {}
 
     // Fills the whole SDL window. Call between ImGui::NewFrame() and
-    // ImGui::Render(), only while `state.status` is Connected. "Now playing"
-    // in the side bar, or a click on the player bar's title, sets `screen` to
+    // ImGui::Render(), only while `state.status` is Connected. The player
+    // bar's full-screen button, or a click on its title, sets `screen` to
     // Screen::NowPlaying.
     void draw(const Fonts& fonts, const DaemonState& state, const TelemetryReader& telemetry,
               DaemonLink& link, PlayerKeys keys, Screen& screen);
+
+    // Adds the queue button to the player bar, which opens `queue` as a panel
+    // on the right. `queue` must outlive the view. Without one there's no
+    // queue button.
+    void set_queue(QueueView* queue) { queue_ = queue; }
 
     // Which playlist is open (its index in the loaded list), for the tests.
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
@@ -53,6 +63,23 @@ class LibraryView {
     [[nodiscard]] bool search_open() const { return search_open_; }
     // The mode the player bar's repeat button shows, for the tests.
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+    // True while the queue panel is open on the right.
+    [[nodiscard]] bool queue_open() const { return queue_open_; }
+    // How wide the player bar's volume slider was last frame, 0 if it didn't fit.
+    [[nodiscard]] float volume_width() const { return volume_width_; }
+    // The space between the repeat button and the volume's label last frame,
+    // for the tests; 0 if the volume didn't fit.
+    [[nodiscard]] float volume_gap() const { return volume_gap_; }
+    // The newest "play this queue row now" sent from the queue panel, for the
+    // tests: its ReplaceQueue request, the row, and how many items it carried.
+    struct QueueJump {
+        RequestId request = 0;
+        std::size_t index = 0;
+        std::size_t items = 0;
+    };
+    [[nodiscard]] const std::optional<QueueJump>& last_queue_jump() const {
+        return last_queue_jump_;
+    }
     // The newest ReplaceQueue request sent from this view (if still tracked),
     // for the tests.
     [[nodiscard]] std::optional<RequestId> asked_queue_request() const {
@@ -68,8 +95,7 @@ class LibraryView {
     [[nodiscard]] std::string_view active_playlist_name() const { return active_playlist_name_; }
 
   private:
-    void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
-                       Screen& screen);
+    void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib);
     void draw_playlist(const Fonts& fonts, const DaemonState& state, const LibraryState& lib,
                        DaemonLink& link);
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
@@ -79,6 +105,13 @@ class LibraryView {
     // playlist the queue comes from.
     void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_name,
                         const DaemonState& state, DaemonLink& link);
+    // Plays row `index` of the queue shown now: ReplaceQueue with the same
+    // items, that row as current. The daemon moves the queue's revision
+    // (QueueChangedEvent), the link fetches the list again, and the playlist
+    // the queue came from stays the one "Playing from" names.
+    void jump_to_queue_row(std::size_t index, const DaemonState& state, DaemonLink& link);
+    // Back to the open playlist from the search.
+    void close_panes();
     void clear_asked_queue();
     void clear_pending_playlist();
     void clear_active_playlist();
@@ -86,12 +119,16 @@ class LibraryView {
     UserLibrary& library_;
     SearchView* search_ = nullptr;
     CoverArt* covers_ = nullptr;
-    bool search_open_ = false;          // the search is in the middle, not a playlist
+    QueueView* queue_ = nullptr;
+    bool search_open_ = false; // the search is in the middle, not a playlist
+    bool queue_open_ = false;  // the queue panel is open on the right
+    std::optional<QueueJump> last_queue_jump_;
     std::size_t open_ = 0;              // index of the playlist shown
     std::string open_id_;               // id of the playlist shown, preserved across refresh
     std::optional<std::size_t> picked_; // the song row clicked last, in that playlist
     bool scroll_to_top_ = false;        // a new playlist was opened
     std::uint64_t seen_connection_ = 0; // clears stale queue feedback on daemon reconnect
+    RequestId results_after_ = 0;       // the newest answer from before that connection
 
     // Tracks the newest Play/Shuffle/double-click queue request (for error
     // feedback on the open playlist) and independently tracks which playlist
@@ -119,6 +156,8 @@ class LibraryView {
 
     // The player bar's position bar, as in NowPlayingView.
     SeekBar seek_;
+    float volume_width_ = 0.0f;
+    float volume_gap_ = 0.0f;
 };
 
 } // namespace am::client

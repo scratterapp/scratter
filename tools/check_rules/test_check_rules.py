@@ -293,6 +293,42 @@ class Tracked(unittest.TestCase):
         self.assertEqual(check_rules.check_tracked(check_rules.REPO), [])
 
 
+class ConflictMarkers(unittest.TestCase):
+    def test_catches_each_marker(self):
+        # Built up, so this file has none at the start of a line itself.
+        for marker in ("<" * 7 + " HEAD", "|" * 7 + " 394e193", "=" * 7, ">" * 7 + " 32e25ee",
+                       "<" * 7, ">" * 7):
+            with self.subTest(marker):
+                self.assertEqual(check_rules.conflict_markers_in(f"# Title\n{marker}\ntext\n"),
+                                 [(2, marker)])
+                self.assertEqual(check_rules.conflict_markers_in(f"# Title\r\n{marker}\r\n"),
+                                 [(2, marker)])
+
+    def test_leaves_what_only_looks_like_one(self):
+        for line in ("=" * 6, "=" * 8, "=" * 7 + " text", "  " + "=" * 7, "<" * 8 + " HEAD",
+                     "a " + "<" * 7 + " HEAD", "| a | b |", "<<<<<<<HEAD"):
+            with self.subTest(line):
+                self.assertEqual(check_rules.conflict_markers_in(line + "\n"), [])
+
+    def test_reads_tracked_text_files_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            conflict = "<" * 7 + " HEAD\nours\n" + "=" * 7 + "\ntheirs\n" + ">" * 7 + " main\n"
+            for name in ("README.md", "CMakeLists.txt", "page.js", "ci.yml"):
+                (root / name).write_text(conflict, encoding="utf-8")
+            (root / "image.png").write_bytes(b"\0\n" + b"=" * 7 + b"\n")
+            subprocess.run(["git", "-C", tmp, "add", "."], check=True)
+            (root / "untracked.md").write_text(conflict, encoding="utf-8")
+            problems = check_rules.check_conflict_markers(root)
+        self.assertEqual([p.split(": ")[0] for p in problems],
+                         [f"{name}:{line}" for name in ("CMakeLists.txt", "README.md", "ci.yml", "page.js")
+                          for line in (1, 3, 5)])
+
+    def test_the_repo_has_none(self):
+        self.assertEqual(check_rules.check_conflict_markers(check_rules.REPO), [])
+
+
 class DocPaths(unittest.TestCase):
     def test_finds_backticked_paths_and_relative_links(self):
         text = ("See `src/common/crc32c.hpp`, `tests/test_*.cpp`, `src/pal/<os>/`, "

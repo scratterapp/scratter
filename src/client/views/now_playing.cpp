@@ -180,16 +180,20 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
                                  to_u32(kRaised, 0.9f), to_u32(kRaised, 0.9f),
                                  to_u32(kRaised, 0.0f), to_u32(kRaised, 0.0f));
 
-    // The way to the playlists (views/library_view.cpp), in the top corner
-    // where it stays in view however small the window gets.
-    const float library_width =
-        ImGui::CalcTextSize("Library").x + em * 1.8f; // chip()'s padding on both sides
-    float chips_left = size.x - edge - library_width;
+    // The way back to the library (views/library_view.cpp, #376): the same
+    // full-screen button as on its player bar, lit because this view is what's
+    // on, in the top corner where it stays in view however small the window
+    // gets. Escape does the same, unless a question is up: that one takes it.
+    const float back_radius = frame * 0.5f;
+    float chips_left = size.x - edge - back_radius * 2.0f;
     ImGui::SetCursorPos({chips_left, row_y});
-    if (chip("Library", false)) {
+    const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
+                         !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
+    if (round_button("##library toggle", "Back to the library (Esc)", Icon::Expand, back_radius,
+                     true, true) ||
+        escaped) {
         screen = Screen::Library;
     }
-    ImGui::SetItemTooltip("Browse the playlists");
 
     // The Apple ID, left of it (#127): "Sign in" while nobody is, lit
     // "Signed in" once someone is (a click asks, then signs out), and a word
@@ -271,7 +275,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         problems.push_back(auth_problem_text(state.auth_problem));
     }
     if (fresh_result) {
-        std::string failure = command_failure_text(*state.last_result);
+        std::string failure = command_failure_text(*state.last_result, state.auth);
         if (!failure.empty()) {
             problems.push_back(std::move(failure));
         }

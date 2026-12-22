@@ -251,6 +251,11 @@ class UserToken {
         return true;
     }
 
+    // Whether a sign-in is open and waiting to hear how it ended.
+    [[nodiscard]] bool awaiting_sign_in() const {
+        return job_ == Job::None && state_ == common::AuthState::SigningIn;
+    }
+
     // The sign-in ended without a token: `why` is SignInCancelled (the window
     // was closed) or SignInFailed. SignedOut, with that problem. Ignored
     // unless a sign-in is open and nothing is being saved yet.

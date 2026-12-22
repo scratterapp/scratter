@@ -119,6 +119,50 @@ const say = (line) => {
   }
 };
 
+// A line the daemon only logs, sent like say() sends: WebView2 doesn't pass on
+// the page's console lines.
+const note = (line) => {
+  if (window.chrome?.webview?.postMessage) {
+    window.chrome.webview.postMessage(line);
+  } else {
+    console.log(line);
+  }
+};
+
+// Widevine's CDM runs in a process of its own, which the browser starts the
+// first time a page makes MediaKeys, and its first start can take seconds of
+// CPU (#390). So the page makes some as soon as it loads, for the key system
+// and configuration MusicKit asks for, and keeps them while it's up: by the
+// time the first song plays, the CDM is ready. The daemon opens the page when
+// the window connects, before any song. This sends nothing anywhere (no
+// license request) and doesn't touch MusicKit or a token. A failure is only
+// logged; MusicKit then starts the CDM itself, as before.
+const kWidevineConfigs = [{
+  initDataTypes: ['keyids', 'cenc'],
+  distinctiveIdentifier: 'optional',
+  persistentState: 'required',
+  videoCapabilities: [{ contentType: 'video/mp4;codecs="avc1.42E01E"',
+                        robustness: 'SW_SECURE_CRYPTO' }],
+  audioCapabilities: [{ contentType: 'audio/mp4;codecs="mp4a.40.2"' }],
+}];
+let warmKeys = null; // the warm-up's MediaKeys, kept so the CDM stays up
+const warmUp = (async () => {
+  if (typeof globalThis.navigator?.requestMediaKeySystemAccess !== 'function') {
+    note('widevine warm-up: this browser has no EME');
+    return false;
+  }
+  try {
+    const access =
+      await navigator.requestMediaKeySystemAccess('com.widevine.alpha', kWidevineConfigs);
+    warmKeys = await access.createMediaKeys();
+  } catch (e) {
+    note(`widevine warm-up failed: ${clean(e?.message ?? e)}`);
+    return false;
+  }
+  note('widevine warm-up: ready');
+  return true;
+})();
+
 let music = null;         // the MusicKit instance, once amConfigure has worked
 let listening = null;     // the instance the page's listeners are on
 let configures = 0;       // counts amConfigure calls, so a superseded one gives up
@@ -139,6 +183,8 @@ let trackSent = false;    // am:track has been printed for this load
 let trackDone = false;    // ...with the length that actually plays
 let errorSent = 0;        // the load an am:error was last printed for
 let userToken = '';       // the Music-User-Token amSetUserToken() gave; '' signed out
+let turn = Promise.resolve(); // done once the MusicKit calls so far that stop or change the song are
+let stuck = 0;            // how many of those are past kCallLimitSeconds
 let tokenApplied = Promise.resolve(); // the sign-in changes queued so far; a load waits for them
 
 // Sorts a MusicKit error into one of the contract's kinds by its code.
@@ -285,6 +331,40 @@ async function changeToNext(mine, next) {
   return true;
 }
 
+// MusicKit's stop() waits for the song before to have started, and setQueue()
+// and changeToMediaAtIndex() stop first. So a start that never finishes hangs
+// each of them for good, and every one after it, and only loading the page again
+// ends that (#425). They also mix up each other's songs when they overlap. So
+// load() makes one of these calls at a time, after any stop, and one that takes
+// this long fails the load that waits, as a network error: the daemon then
+// reloads the page. The time is the call's, not the load's, so skipping on
+// doesn't start it over.
+const kCallLimitSeconds = 15;
+
+async function limited(call) {
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    ++stuck;
+    giveUp();
+  }, kCallLimitSeconds * 1000);
+  try {
+    return await call();
+  } finally {
+    clearTimeout(timer);
+    if (late) --stuck;
+  }
+}
+
+// Fails the load that waits for a stuck call, if one does. Bumping `loads`
+// makes an answer after all too late, like a superseded load's.
+function giveUp() {
+  if (!music || ready) return;
+  songError(loads, new Error(`MusicKit did not answer in ${kCallLimitSeconds} seconds`),
+            'network');
+  ++loads;
+}
+
 // Loads songId and leaves it in the play state last asked for.
 async function load() {
   const mine = ++loads;
@@ -299,21 +379,28 @@ async function load() {
   // A sign-out finishes first, so the song doesn't load still signed in.
   await tokenApplied;
   if (mine !== loads) return;
+  if (stuck) {
+    giveUp();
+    return;
+  }
   // Changing to it plays it; the play state asked for comes after this amLoad
   // (amStop came before it), so it's applied once it has started.
-  const started = await changeToNext(mine, next);
-  if (mine !== loads) return;
-  if (!started) {
-    let queue = null;
-    try {
-      queue = await music.setQueue({ song: songId });
-    } catch (e) {
-      songError(mine, e);
-      return;
-    }
-    if (mine !== loads) return; // a newer load took over
-    item = queue?.items?.[0] ?? music.queue?.items?.[0] ?? nowPlaying();
+  const change = turn.then(() => mine === loads && limited(async () => {
+    if (await changeToNext(mine, next)) return true;
+    if (mine !== loads) return false;
+    const queue = await music.setQueue({ song: songId });
+    if (mine === loads) item = queue?.items?.[0] ?? music.queue?.items?.[0] ?? nowPlaying();
+    return false;
+  }));
+  turn = change.catch(() => {});
+  let started = false;
+  try {
+    started = await change;
+  } catch (e) {
+    songError(mine, e);
+    return;
   }
+  if (mine !== loads) return; // a newer load took over
   ready = true;
   queueNext(mine);
   setTimeout(() => { if (mine === loads) sendTrack(true); }, 2000);
@@ -521,7 +608,11 @@ window.amPause = () => {
 window.amStop = () => {
   wanted = 'stop';
   seekTo = null;
-  if (music && ready) music.stop();
+  if (!music || !ready) return;
+  const instance = music;
+  const stopping = limited(() => instance.stop())
+    .catch((e) => console.log(`stop: ${clean(e?.message ?? e)}`));
+  turn = Promise.all([turn, stopping]); // neither rejects
 };
 
 // amSetUserToken("<token>") signs MusicKit in with a saved Music-User-Token;

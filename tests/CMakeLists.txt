@@ -45,8 +45,11 @@ set(AM_TESTS
     test_reactor
     test_realtime
     test_frame_pacer
+    test_live_redraw
     test_now_playing_text
     test_library
+    test_queue_fetch
+    test_queue_text
     test_http_client
     test_track_metadata
     test_catalog_parser
@@ -68,8 +71,10 @@ set(AM_TESTS
     test_token_reader
     test_play_queue
     test_tick_deadline
+    test_browser_warm_up
     test_playback
     test_user_token
+    test_sign_in_sync
     test_imgui_flags
     test_theme
     test_web_view
@@ -77,6 +82,7 @@ set(AM_TESTS
     test_web_audio_ring
     test_hot_path_allocations
     test_tray_icon
+    test_daemon_launch
     test_tray_actions
 )
 
@@ -90,12 +96,13 @@ set(AM_TESTS
 # MPRIS Raise doesn't reach in launch_ui(). test_flag_bits checks how the
 # Linux code tests and joins POSIX and PipeWire flags. test_loopback_peer_linux
 # reads /proc/net/tcp's lines and makes real loopback connections.
-# test_cef_logs checks the file modes CEF's logs get.
+# test_cef_logs checks the file modes CEF's logs get, and test_profile_dir the
+# browser profile folder each daemon name gets.
 if(LINUX)
     list(APPEND AM_TESTS test_epoll_reactor test_pipewire_sink test_alsa_sink test_device_reservation
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
-         test_cef_logs test_tray_icon_none)
+         test_cef_logs test_profile_dir test_tray_icon_none)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -162,12 +169,18 @@ if(WIN32)
     target_link_libraries(test_http_client PRIVATE ws2_32)
 endif()
 
+# The queue view's words read the library's and the search's pages
+# (src/client/queue_text.hpp), which are made of the parser's types.
+target_link_libraries(test_queue_text PRIVATE am_net)
+
 # Joining ImGui's flags (src/client/views/imgui_flags.hpp) needs only ImGui's
 # header.
 target_link_libraries(test_imgui_flags PRIVATE am_imgui)
 
 # Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
 target_link_libraries(test_theme PRIVATE am_client_theme)
+# SDL alone: LiveRedraw is an SDL event watcher.
+target_link_libraries(test_live_redraw PRIVATE SDL3::SDL3-static)
 
 # The catalog parser, over the saved responses in tests/data/catalog/.
 target_link_libraries(test_catalog_parser PRIVATE am_net)
@@ -230,6 +243,8 @@ endif()
 target_link_libraries(test_token_reader PRIVATE am_net)
 # The Music-User-Token's vault calls (user_token.hpp).
 target_link_libraries(test_user_token PRIVATE am_net)
+# What the player page is told about sign-in (sign_in_sync.hpp).
+target_link_libraries(test_sign_in_sync PRIVATE am_net)
 target_link_libraries(test_track_metadata PRIVATE am_page_events)
 # What plays, and the switches and seeks on their way (playback.hpp).
 target_link_libraries(test_playback PRIVATE am_playback)
@@ -489,6 +504,7 @@ endif()
 # a program, not a library.
 add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/queue_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/search_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
@@ -543,6 +559,18 @@ if(WIN32)
 endif()
 am_enable_warnings(test_now_playing_view)
 catch_discover_tests(test_now_playing_view)
+
+# The queue pane (#359), drawn the same way.
+add_executable(test_queue_view test_queue_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/queue_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
+target_link_libraries(test_queue_view PRIVATE am_client_core am_client_search am_client_library
+                                              am_imgui Catch2::Catch2WithMain)
+if(WIN32)
+    target_link_libraries(test_queue_view PRIVATE ws2_32)
+endif()
+am_enable_warnings(test_queue_view)
+catch_discover_tests(test_queue_view)
 
 # Opens the app window with SDL's offscreen video driver and software renderer
 # (no screen or GPU needed, so it runs in CI), draws a few frames and quits. Under

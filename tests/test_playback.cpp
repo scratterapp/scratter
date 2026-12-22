@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -37,6 +38,8 @@ using am::common::RepeatMode;
 using am::common::TrackSource;
 using am::daemon::frames_in;
 using am::daemon::is_film;
+using am::daemon::kEndOfSongGrace;
+using am::daemon::kPageSilence;
 using am::daemon::PageError;
 using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
@@ -122,9 +125,21 @@ struct Fixture {
     // What the audio path said when switched(), seeked() or stopped_itself()
     // ran: what the daemon tells everyone.
     PlaybackState state_when_done = PlaybackState::Stopped;
+    // The time Playback settles presses and times a song's end by; advance()
+    // moves it. Only given to it when `timed`,
+    // so a test that doesn't care about it sees every press load at once.
+    std::chrono::steady_clock::time_point clock{};
+    bool timed;
+    int page_reloads = 0;
+    // False: a song waits for the developer token, and the page isn't asked yet.
+    bool page_has_token = true;
     std::optional<Playback> playback;
 
-    explicit Fixture(PlaybackSetup setup = {}) { playback.emplace(*audio, sine, setup, hooks()); }
+    explicit Fixture(PlaybackSetup setup = {}, bool timed_ = false) : timed(timed_) {
+        playback.emplace(*audio, sine, setup, hooks());
+    }
+
+    void advance(std::chrono::milliseconds by) { clock += by; }
 
     PlaybackHooks hooks() {
         return PlaybackHooks{
@@ -140,6 +155,9 @@ struct Fixture {
                     calls.emplace_back("request_song");
                     songs_requested.emplace_back(id, again);
                     loads_requested.push_back(load);
+                    if (page_has_token) {
+                        playback->page_asked();
+                    }
                 },
             .seek_page =
                 [this](microseconds to) {
@@ -163,6 +181,15 @@ struct Fixture {
                     calls.emplace_back("stopped_itself");
                     state_when_done = audio->state();
                 },
+            .reload_page =
+                [this] {
+                    calls.emplace_back("reload_page");
+                    ++page_reloads;
+                },
+            .page_silent = [this] { calls.emplace_back("page_silent"); },
+            .now = timed ? std::function<std::chrono::steady_clock::time_point()>(
+                               [this] { return clock; })
+                         : nullptr,
         };
     }
 
@@ -199,9 +226,10 @@ struct Fixture {
 
 // A queue of songs in place and playing, with no sound card to wait for.
 struct SongFixture : Fixture {
-    explicit SongFixture(std::vector<QueueItem> items, std::uint32_t current = 0)
-        : Fixture(
-              PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false}) {
+    explicit SongFixture(std::vector<QueueItem> items, std::uint32_t current = 0,
+                         bool timed_ = false)
+        : Fixture(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false},
+                  timed_) {
         const QueueList list = list_of(std::move(items), current);
         REQUIRE(playback->replace(list) == CommandStatus::Ok);
         playback->tick();
@@ -951,8 +979,7 @@ TEST_CASE("what the page says, and what playback does about it", "[playback][pag
         CHECK(f.playback->judge(error_of(PageError::NotPlayable, first)) == PageVerdict::Skip);
     }
     SECTION("the other errors stop") {
-        for (const PageError error :
-             {PageError::Token, PageError::Network, PageError::License, PageError::Other}) {
+        for (const PageError error : {PageError::Token, PageError::License, PageError::Other}) {
             CHECK(f.playback->judge(error_of(error, first)) == PageVerdict::Stop);
         }
     }
@@ -1034,7 +1061,7 @@ TEST_CASE("the page's late word on an earlier load of the same song is ignored",
         CHECK(f.playback->song_load() == again);
         CHECK(f.playback->judge(error_of(PageError::Network, first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
-        CHECK(f.playback->judge(error_of(PageError::Network, again)) == PageVerdict::Stop);
+        CHECK(f.playback->judge(error_of(PageError::Network, again)) == PageVerdict::Retry);
         CHECK(f.playback->judge(track_of(7, first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(track_of(7, again)) == PageVerdict::TakeTrack);
     }
@@ -1081,6 +1108,186 @@ TEST_CASE("a song that ends plays the next one, and the last one stops", "[playb
     f.calls.clear();
     f.playback->stop_song();
     CHECK(f.calls.empty());
+}
+
+// #179: the song is at its end, Playing, and the page's am:ended hasn't come.
+TEST_CASE("a song held at its end moves on after the grace without am:ended (#179)",
+          "[playback][song][ended]") {
+    SongFixture f({song(1), song(2)}, 0, true);
+    const std::uint64_t first = f.playback->song_load();
+    f.playback->take_song(track_of(1, first).track); // 200 s
+    f.move_to(200s);
+    REQUIRE(f.audio->state() == PlaybackState::Playing);
+
+    // The first tick at the end only starts the wait.
+    f.playback->tick();
+    f.advance(kEndOfSongGrace - 1ms);
+    f.playback->tick();
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.playback->song_id() == 1);
+
+    f.advance(1ms);
+    f.playback->tick();
+    CHECK(f.playback->switching()); // the next song, as am:ended would
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 2);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+    CHECK(f.playback->queue().index() == 1);
+
+    SECTION("a late am:ended for the song it left is ignored") {
+        CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
+    }
+    SECTION("the new song doesn't count the old one's wait") {
+        f.advance(10s);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.playback->queue().index() == 1);
+    }
+}
+
+TEST_CASE("a song held at its end on the last item stops after the grace (#179)",
+          "[playback][song][ended]") {
+    SongFixture f({song(1)}, 0, true);
+    f.playback->take_song(track_of(1, f.playback->song_load()).track);
+    f.move_to(200s);
+    f.playback->tick();
+    f.advance(kEndOfSongGrace);
+    f.playback->tick();
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    CHECK(f.called("stopped_itself"));
+    CHECK(f.playback->queue().index() == 0); // the queue stays
+
+    // A late am:ended from that load changes nothing more.
+    CHECK(f.playback->judge(ended_of(f.playback->song_load())) == PageVerdict::Ignore);
+    f.calls.clear();
+    f.advance(10s);
+    f.playback->tick();
+    CHECK(f.calls.empty());
+}
+
+// The deadline stands in for am:ended, so it follows the repeat mode too (#401).
+TEST_CASE("a song held at its end follows the repeat mode after the grace (#401)",
+          "[playback][song][ended][repeat]") {
+    auto wait_at_end = [](SongFixture& f) {
+        f.playback->take_song(track_of(f.playback->song_id(), f.playback->song_load()).track);
+        f.move_to(200s);
+        f.playback->tick();
+        f.advance(kEndOfSongGrace);
+        f.playback->tick(); // starts the switch, or stops
+        f.playback->tick(); // finishes the switch
+    };
+    SECTION("One plays the song again, under a new load") {
+        SongFixture f({song(1), song(2)}, 0, true);
+        REQUIRE(f.playback->set_repeat(RepeatMode::One));
+        const std::uint64_t before = f.playback->song_load();
+        wait_at_end(f);
+        CHECK(f.playback->song_id() == 1);
+        CHECK(f.playback->song_load() == before + 1);
+        CHECK(f.playback->queue().index() == 0);
+        CHECK(f.position() == 0us);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+        CHECK(f.playback->judge(ended_of(before)) == PageVerdict::Ignore); // a late one
+    }
+    SECTION("All goes from the last song to the first") {
+        SongFixture f({song(1), song(2)}, 1, true);
+        REQUIRE(f.playback->set_repeat(RepeatMode::All));
+        wait_at_end(f);
+        CHECK(f.playback->song_id() == 1);
+        CHECK(f.playback->queue().index() == 0);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("Off stops after the last song") {
+        SongFixture f({song(1), song(2)}, 1, true);
+        wait_at_end(f);
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+        CHECK(f.called("stopped_itself"));
+    }
+}
+
+TEST_CASE("an am:ended inside the grace is the only advance (#179)", "[playback][song][ended]") {
+    SongFixture f({song(1), song(2), song(3)}, 0, true);
+    const std::uint64_t first = f.playback->song_load();
+    f.playback->take_song(track_of(1, first).track);
+    f.move_to(200s);
+    f.playback->tick();
+    f.advance(kEndOfSongGrace - 1ms);
+    f.playback->tick();
+
+    REQUIRE(f.playback->judge(ended_of(first)) == PageVerdict::PlayNext);
+    f.playback->next_or_stop();
+    f.playback->tick();
+    REQUIRE(f.playback->song_id() == 2);
+
+    f.advance(10s);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 2);
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.playback->queue().index() == 1);
+}
+
+TEST_CASE("a pause or a seek during the grace starts it over (#179)", "[playback][song][ended]") {
+    SongFixture f({song(1), song(2)}, 0, true);
+    f.playback->take_song(track_of(1, f.playback->song_load()).track);
+    f.move_to(200s);
+    f.playback->tick();
+    f.advance(kEndOfSongGrace - 1ms);
+
+    SECTION("a pause") {
+        f.command(PlaybackState::Paused);
+        f.advance(10s);
+        f.playback->tick();
+        CHECK(f.audio->state() == PlaybackState::Paused);
+        CHECK(f.playback->song_id() == 1);
+        CHECK_FALSE(f.playback->switching());
+
+        // Playing again at the end waits the whole grace once more.
+        f.command(PlaybackState::Playing);
+        f.playback->tick();
+        f.advance(kEndOfSongGrace - 1ms);
+        f.playback->tick();
+        CHECK_FALSE(f.playback->switching());
+        f.advance(1ms);
+        f.playback->tick();
+        CHECK(f.playback->switching());
+    }
+    SECTION("a seek") {
+        REQUIRE(f.playback->seek(100s) == CommandStatus::Ok);
+        f.playback->tick();
+        f.move_to(100s);
+        f.advance(10s);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+        CHECK_FALSE(f.playback->switching());
+    }
+    SECTION("a switch to another song") {
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.advance(10s);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.playback->queue().index() == 1);
+        CHECK_FALSE(f.playback->switching());
+    }
+}
+
+TEST_CASE("a song that isn't at its end, or isn't known yet, never times out (#179)",
+          "[playback][song][ended]") {
+    SongFixture f({song(1), song(2)}, 0, true);
+
+    // Before am:track the length is 0, so there's no end to be at.
+    f.advance(10s);
+    f.playback->tick();
+    f.advance(10s);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 1);
+
+    f.playback->take_song(track_of(1, f.playback->song_load()).track);
+    f.move_to(199s);
+    f.playback->tick();
+    f.advance(10s);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 1);
+    CHECK_FALSE(f.playback->switching());
 }
 
 TEST_CASE("a next song that can't start stops instead", "[playback][song]") {
@@ -1670,6 +1877,463 @@ TEST_CASE("next_song_id is the song after the one playing, if the next item is o
         SongFixture f({song(5), song(5)});
         CHECK(f.playback->next_song_id() == 5);
     }
+}
+
+// Fast skipping (#373).
+
+namespace {
+
+std::vector<QueueItem> ten_songs() {
+    std::vector<QueueItem> items;
+    for (std::uint64_t id = 1; id <= 10; ++id) {
+        items.push_back(song(id));
+    }
+    return items;
+}
+
+} // namespace
+
+TEST_CASE("a single Next loads its song at once", "[playback][settle]") {
+    SongFixture f(ten_songs(), 0, true);
+    f.advance(10s);
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.songs_requested.size() == 1);
+    CHECK(f.songs_requested.back().first == 2);
+    CHECK_FALSE(f.playback->settling());
+}
+
+TEST_CASE("a press after a quiet spell loads at once", "[playback][settle]") {
+    SongFixture f(ten_songs(), 0, true);
+    f.advance(10s);
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    f.advance(2s);
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    REQUIRE(f.songs_requested.size() == 2);
+    CHECK(f.songs_requested.back().first == 3);
+}
+
+TEST_CASE("ten Next presses in a second load only the song they land on", "[playback][settle]") {
+    SongFixture f(ten_songs(), 0, true);
+    f.advance(10s);
+    for (int press = 0; press < 9; ++press) {
+        REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+        f.playback->tick();
+        // The queue and everyone told of it follow every press.
+        CHECK(f.playback->queue().index() == static_cast<std::size_t>(press + 1));
+        CHECK(f.playback->current_track().queue_index == static_cast<std::uint32_t>(press + 1));
+        f.advance(100ms);
+    }
+    // The first press loaded at once; the eight after it did not.
+    REQUIRE(f.songs_requested.size() == 1);
+    CHECK(f.songs_requested.back().first == 2);
+    CHECK(f.playback->settling());
+    f.playback->tick();
+    CHECK(f.songs_requested.size() == 1); // 100 ms since the last press
+
+    f.advance(300ms);
+    f.playback->tick();
+    REQUIRE(f.songs_requested.size() == 2);
+    CHECK(f.songs_requested.back().first == 10);
+    CHECK(f.playback->song_id() == 10);
+    CHECK(f.playback->queue().index() == 9);
+    CHECK_FALSE(f.playback->settling());
+    f.playback->tick();
+    CHECK(f.songs_requested.size() == 2);
+    CHECK(f.playback->song_load() == f.loads_requested.back());
+    CHECK(f.loads_requested.back() > f.loads_requested.front());
+}
+
+TEST_CASE("presses before the first has finished switching send one load", "[playback][settle]") {
+    SongFixture f(ten_songs(), 0, true);
+    f.advance(10s);
+    for (int press = 0; press < 9; ++press) {
+        REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+        f.advance(50ms);
+    }
+    f.playback->tick();
+    f.advance(300ms);
+    f.playback->tick();
+    REQUIRE(f.songs_requested.size() == 1);
+    CHECK(f.songs_requested.back().first == 10);
+}
+
+TEST_CASE("Previous presses settle like Next", "[playback][settle]") {
+    SongFixture f(ten_songs(), 9, true);
+    f.advance(10s);
+    for (int press = 0; press < 5; ++press) {
+        REQUIRE(f.playback->press_previous() == CommandStatus::Ok);
+        f.playback->tick();
+        f.advance(100ms);
+    }
+    CHECK(f.playback->queue().index() == 4);
+    REQUIRE(f.songs_requested.size() == 1);
+    f.advance(300ms);
+    f.playback->tick();
+    REQUIRE(f.songs_requested.size() == 2);
+    CHECK(f.songs_requested.back().first == 5);
+}
+
+TEST_CASE("fast Next presses that wrap round with repeat on settle too",
+          "[playback][settle][repeat]") {
+    SongFixture f({song(1), song(2), song(3)}, 1, true);
+    REQUIRE(f.playback->set_repeat(RepeatMode::All));
+    f.advance(10s);
+    for (int press = 0; press < 3; ++press) { // to 3, round to 1, then 2
+        REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+        f.playback->tick();
+        f.advance(100ms);
+    }
+    REQUIRE(f.songs_requested.size() == 1); // only the first press's
+    CHECK(f.songs_requested.back().first == 3);
+    f.advance(300ms);
+    f.playback->tick();
+    REQUIRE(f.songs_requested.size() == 2);
+    CHECK(f.songs_requested.back().first == 2);
+}
+
+TEST_CASE("the old song's events are old news while a load waits to settle", "[playback][settle]") {
+    SongFixture f(ten_songs(), 0, true);
+    f.advance(10s);
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    const std::uint64_t sent = f.playback->song_load();
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    REQUIRE(f.playback->settling());
+    CHECK(f.playback->song_load() != sent);
+    CHECK(f.playback->judge(ended_of(sent)) == PageVerdict::Ignore);
+    CHECK(f.playback->judge(error_of(PageError::Network, sent)) == PageVerdict::Ignore);
+}
+
+TEST_CASE("a song ending, Replace and Load are not settled", "[playback][settle]") {
+    SongFixture f(ten_songs(), 0, true);
+    f.advance(10s);
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    f.songs_requested.clear();
+
+    f.playback->next_or_stop(); // the song ended, right after a press
+    f.playback->tick();
+    REQUIRE(f.songs_requested.size() == 1);
+    CHECK(f.songs_requested.back().first == 3);
+
+    const QueueList list = list_of({song(20), song(21)}, 1);
+    REQUIRE(f.playback->replace(list) == CommandStatus::Ok);
+    f.playback->tick();
+    REQUIRE(f.songs_requested.size() == 2);
+    CHECK(f.songs_requested.back().first == 21);
+
+    REQUIRE(f.playback->load({.catalog_id = 30, .source = TrackSource::Catalog, .reserved = {}}) ==
+            CommandStatus::Ok);
+    f.playback->tick();
+    REQUIRE(f.songs_requested.size() == 3);
+    CHECK(f.songs_requested.back().first == 30);
+}
+
+TEST_CASE("a Replace while a load waits sends its own at once", "[playback][settle]") {
+    SongFixture f(ten_songs(), 0, true);
+    f.advance(10s);
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    REQUIRE(f.playback->settling());
+    f.songs_requested.clear();
+    REQUIRE(f.playback->replace(list_of({song(50)}, 0)) == CommandStatus::Ok);
+    f.playback->tick();
+    REQUIRE(f.songs_requested.size() == 1);
+    CHECK(f.songs_requested.back().first == 50);
+    CHECK_FALSE(f.playback->settling());
+    f.advance(1s);
+    f.playback->tick();
+    CHECK(f.songs_requested.size() == 1);
+}
+
+TEST_CASE("presses without a clock load every song", "[playback][settle]") {
+    SongFixture f(ten_songs());
+    for (int press = 0; press < 3; ++press) {
+        REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+        f.playback->tick();
+    }
+    CHECK(f.songs_requested.size() == 3);
+}
+
+TEST_CASE("a network error reloads the page and retries the song once", "[playback][retry]") {
+    SongFixture f({song(7), song(8)});
+    const std::uint64_t first = f.playback->song_load();
+    REQUIRE(f.playback->judge(error_of(PageError::Network, first)) == PageVerdict::Retry);
+    f.playback->retry_song();
+    CHECK(f.page_reloads == 1);
+    REQUIRE(f.songs_requested.size() == 1);
+    CHECK(f.songs_requested.back().first == 7);
+    // The reload comes before the load, so the load runs on the new page.
+    CHECK(f.calls == std::vector<std::string>{"reload_page", "request_song"});
+    const std::uint64_t second = f.playback->song_load();
+    CHECK(second != first);
+    CHECK(f.playback->judge(error_of(PageError::Network, first)) == PageVerdict::Ignore);
+    // Failing again stops, as before: a real outage doesn't loop.
+    CHECK(f.playback->judge(error_of(PageError::Network, second)) == PageVerdict::Stop);
+    CHECK(f.page_reloads == 1);
+}
+
+TEST_CASE("each song gets its own retry", "[playback][retry]") {
+    SongFixture f({song(7), song(8)});
+    f.playback->retry_song();
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.playback->judge(error_of(PageError::Network, f.playback->song_load())) ==
+          PageVerdict::Retry);
+}
+
+TEST_CASE("other errors are judged as before", "[playback][retry]") {
+    SongFixture f({song(7)});
+    const std::uint64_t load = f.playback->song_load();
+    CHECK(f.playback->judge(error_of(PageError::NotFound, load)) == PageVerdict::Skip);
+    CHECK(f.playback->judge(error_of(PageError::NotPlayable, load)) == PageVerdict::Skip);
+    CHECK(f.playback->judge(error_of(PageError::Token, load)) == PageVerdict::Stop);
+    CHECK(f.playback->judge(error_of(PageError::License, load)) == PageVerdict::Stop);
+    CHECK(f.playback->judge(error_of(PageError::Other, load)) == PageVerdict::Stop);
+    CHECK(f.page_reloads == 0);
+}
+
+// A seek in the settle window (#382). The song's am:track hasn't come, so the
+// song has no length and a seek is refused: nothing reaches the page, which
+// still holds the old song, and the audio position stays at 0.
+TEST_CASE("a seek while a load waits to settle is refused and goes nowhere",
+          "[playback][settle][seek]") {
+    SongFixture f(ten_songs(), 0, true);
+    f.advance(10s);
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    f.playback->take_song(track_of(f.playback->song_id()).track);
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    REQUIRE(f.playback->settling());
+    f.calls.clear();
+
+    CHECK(f.playback->seek(60s) == CommandStatus::NotSupported);
+    CHECK_FALSE(f.playback->seeking());
+    CHECK(f.page_seeks.empty());
+    CHECK(f.position() == 0us);
+
+    // The load goes out as before, with no seek behind it.
+    f.advance(1s);
+    f.playback->tick();
+    CHECK(f.songs_requested.back().first == 3);
+    CHECK(f.page_seeks.empty());
+}
+
+// The retry's reloaded page starts the song at 0 (#382), so it's asked to
+// seek to where the audio is.
+TEST_CASE("a retry asks the reloaded page to seek to the current position",
+          "[playback][retry][seek]") {
+    SongFixture f({song(7), song(8)});
+    f.move_to(40s);
+    f.playback->retry_song();
+    // The reload, the load, then the seek: it waits for the page, behind the load.
+    CHECK(f.calls == std::vector<std::string>{"reload_page", "request_song", "seek_page"});
+    CHECK(f.page_seeks == std::vector<microseconds>{40s});
+    CHECK(f.position() == 40s); // the audio position isn't touched
+}
+
+TEST_CASE("a retry at the start of the song doesn't seek", "[playback][retry][seek]") {
+    SongFixture f({song(7), song(8)});
+    f.playback->retry_song();
+    CHECK(f.page_seeks.empty());
+}
+
+TEST_CASE("a retry during a seek goes to the seek's target", "[playback][retry][seek]") {
+    SongFixture f({song(7), song(8)});
+    f.playback->take_song(track_of(7).track);
+    f.move_to(10s);
+    REQUIRE(f.playback->seek(90s) == CommandStatus::Ok);
+    f.page_seeks.clear();
+    f.playback->retry_song();
+    CHECK(f.page_seeks == std::vector<microseconds>{90s});
+}
+
+TEST_CASE("20 fast Nexts end on the last song", "[playback][settle]") {
+    std::vector<QueueItem> songs;
+    for (std::uint64_t id = 1; id <= 21; ++id) {
+        songs.push_back(song(id));
+    }
+    SongFixture f(std::move(songs), 0, true);
+    REQUIRE(f.playback->press_next().status == CommandStatus::Ok); // loads at once
+    f.playback->tick();
+    const std::uint64_t early = f.playback->song_load();
+    for (int press = 1; press < 20; ++press) {
+        f.advance(50ms);
+        REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+        f.playback->tick();
+    }
+    f.advance(1s);
+    f.playback->tick();
+    // The page is asked for the first and the last, none in between.
+    CHECK(f.songs_requested ==
+          std::vector<std::pair<std::uint64_t, bool>>{{2, false}, {21, false}});
+
+    // The first one's answer comes late, and changes nothing.
+    PageEvent late = track_of(2);
+    late.load = early;
+    CHECK(f.playback->judge(late) == PageVerdict::Ignore);
+    PageEvent last = track_of(21);
+    last.load = f.playback->song_load();
+    REQUIRE(f.playback->judge(last) == PageVerdict::TakeTrack);
+    f.playback->take_song(last.track);
+    CHECK(f.playback->current_track().catalog_id == 21);
+    CHECK(f.playback->current_track().queue_index == 20);
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    CHECK(f.page_reloads == 0);
+}
+
+// A page that has hung says nothing at all, so its own limits can't help
+// (#425): Playback times how long it has been silent with a song asked for.
+
+TEST_CASE("a silent page is reloaded once, then the song stops", "[playback][silent]") {
+    SongFixture f({song(7), song(8)}, 0, true);
+    const std::uint64_t first = f.playback->song_load();
+    f.advance(kPageSilence - 1ms);
+    f.playback->tick();
+    CHECK(f.page_reloads == 0);
+    f.advance(1ms);
+    f.playback->tick();
+    CHECK(f.calls == std::vector<std::string>{"page_silent", "reload_page", "request_song"});
+    CHECK(f.songs_requested.back().first == 7);
+    CHECK(f.playback->song_load() != first);
+
+    // The new page gets as long again.
+    f.advance(kPageSilence - 1ms);
+    f.playback->tick();
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    f.advance(1ms);
+    f.playback->tick();
+    CHECK(f.page_reloads == 1);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.called("stopped_itself"));
+
+    // Stopped, it waits for nothing. Play tries again, with a wait of its own.
+    f.advance(kPageSilence);
+    f.playback->tick();
+    CHECK(f.page_reloads == 1);
+    f.command(PlaybackState::Playing);
+    f.playback->tick();
+    CHECK(f.page_reloads == 1);
+    f.advance(kPageSilence);
+    f.playback->tick();
+    CHECK(f.page_reloads == 2);
+}
+
+TEST_CASE("skipping doesn't start a silent page's wait over", "[playback][silent]") {
+    SongFixture f(ten_songs(), 0, true);
+    for (int skip = 0; skip < 5; ++skip) {
+        f.advance(kPageSilence / 6);
+        REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+        f.playback->tick();
+    }
+    CHECK(f.page_reloads == 0);
+    f.advance(kPageSilence / 6);
+    f.playback->tick();
+    CHECK(f.page_reloads == 1);
+    CHECK(f.songs_requested.back().first == 6); // the song skipped to
+}
+
+TEST_CASE("a page that says something isn't silent", "[playback][silent]") {
+    SongFixture f(ten_songs(), 0, true);
+    f.advance(kPageSilence - 1ms);
+    f.playback->page_heard(); // am:ready or am:state: up, with the song still to come
+    f.advance(kPageSilence - 1ms);
+    f.playback->tick();
+    CHECK(f.page_reloads == 0);
+    f.advance(1ms);
+    f.playback->tick();
+    CHECK(f.page_reloads == 1);
+}
+
+TEST_CASE("a loaded song's page may be silent", "[playback][silent]") {
+    SongFixture f(ten_songs(), 0, true);
+    f.playback->page_heard();
+    f.playback->take_song(track_of(f.playback->song_id()).track);
+    f.advance(kPageSilence * 2);
+    f.playback->tick();
+    CHECK(f.page_reloads == 0);
+    // The next song's wait starts when it's asked for.
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    f.playback->tick();
+    f.playback->tick();
+    CHECK(f.page_reloads == 0);
+    f.advance(kPageSilence);
+    f.playback->tick();
+    CHECK(f.page_reloads == 1);
+}
+
+TEST_CASE("waiting for the developer token isn't the page's silence", "[playback][silent]") {
+    SongFixture f(ten_songs(), 0, true);
+    f.playback->page_heard();
+    f.playback->take_song(track_of(f.playback->song_id()).track);
+    f.page_has_token = false;
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    f.playback->tick();
+    f.advance(kPageSilence * 2); // a locked keyring asks for its password
+    f.playback->tick();
+    CHECK(f.page_reloads == 0);
+    f.playback->page_asked();
+    f.advance(kPageSilence);
+    f.playback->tick();
+    CHECK(f.page_reloads == 1);
+}
+
+TEST_CASE("a paused song's silent page is reloaded too", "[playback][silent]") {
+    SongFixture f({song(7)}, 0, true);
+    f.command(PlaybackState::Paused);
+    f.advance(kPageSilence);
+    f.playback->tick();
+    CHECK(f.page_reloads == 1);
+    CHECK(f.playback->state() == PlaybackState::Paused);
+}
+
+TEST_CASE("the page's silence doesn't count once something else plays", "[playback][silent]") {
+    SongFixture f({song(7)}, 0, true);
+    REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
+    f.playback->tick();
+    f.advance(kPageSilence);
+    f.playback->tick();
+    CHECK(f.page_reloads == 0);
+    // Nor does it count against the next song.
+    REQUIRE(f.playback->load(song(8)) == CommandStatus::Ok);
+    f.playback->tick();
+    f.playback->tick();
+    CHECK(f.page_reloads == 0);
+}
+
+TEST_CASE("signing out while stopped ends the wait for the page", "[playback][silent]") {
+    SongFixture f({song(7)}, 0, true);
+    f.command(PlaybackState::Stopped);
+    f.playback->on_signed_out();
+    f.advance(kPageSilence);
+    f.command(PlaybackState::Playing); // asks for the song again
+    f.playback->tick();
+    CHECK(f.page_reloads == 0);
+}
+
+// Stopped by hand before the load failed for good: Play has to ask for the song
+// again, since the page has nothing to play.
+TEST_CASE("a load that fails while stopped is asked for again on Play", "[playback][silent]") {
+    SongFixture f({song(7)}, 0, true);
+    f.command(PlaybackState::Stopped);
+    f.advance(kPageSilence);
+    f.playback->tick();
+    f.advance(kPageSilence);
+    f.playback->tick();
+    f.calls.clear();
+    f.advance(kPageSilence);
+    f.playback->tick();
+    CHECK(f.calls.empty()); // it gave up
+    f.command(PlaybackState::Playing);
+    CHECK(f.calls == std::vector<std::string>{"request_song"});
+    CHECK(f.songs_requested.back() == std::pair<std::uint64_t, bool>{7, true});
 }
 
 // Repeat (#318). Off is what the tests above pin: after the last item, and on

@@ -139,6 +139,9 @@ inline std::string command_failure_text(const CommandResult& result) {
     case Command::SetRepeatMode:
         verb = "change repeat";
         break;
+    case Command::GetQueue: // the link's own, never in last_result
+        verb = "read the queue";
+        break;
     }
     const char* why = nullptr;
     switch (result.outcome) {
@@ -188,6 +191,19 @@ inline std::string command_failure_text(const CommandResult& result) {
         break;
     }
     return std::string{"Couldn't "} + verb + ": " + why + ".";
+}
+
+// The same, given where sign-in stands. The daemon refuses a sign-in for one
+// of three reasons, and two of them have a state of their own (Checking and
+// Unavailable). So one refused while signed out means the browser that serves
+// the sign-in page didn't start (#308).
+inline std::string command_failure_text(const CommandResult& result, common::AuthState auth) {
+    if (result.command == Command::SignIn && result.outcome == CommandOutcome::Failed &&
+        auth == common::AuthState::SignedOut) {
+        return "Couldn't sign in: the daemon couldn't start the browser that serves the sign-in "
+               "page. Its log says why.";
+    }
+    return command_failure_text(result);
 }
 
 // Unavailable with VaultRefused: there is a keyring, but it wouldn't hand

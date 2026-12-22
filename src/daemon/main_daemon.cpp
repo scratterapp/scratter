@@ -96,8 +96,10 @@
 #include "daemon/audio_engine/spectrum.hpp"
 #include "daemon/audio_engine/tone_pacer.hpp"
 #include "daemon/browser_host.hpp"
+#include "daemon/browser_warm_up.hpp"
 #include "daemon/control_server.hpp"
 #include "daemon/playback.hpp"
+#include "daemon/sign_in_sync.hpp"
 #include "daemon/tick_deadline.hpp"
 #include "daemon/tray_actions.hpp"
 #include "daemon/token_reader.hpp"
@@ -370,10 +372,11 @@ int run_daemon(int argc, char** argv) {
 
     // While a film or a song plays, CEF's audio thread fills the ring buffer
     // instead of the tick. CEF starts with the daemon for --test-film or
-    // --clear-film, otherwise the first time a client loads a film or a song,
-    // and then stays up until the daemon quits (CEF can't start twice in one
-    // process). Declared after `audio` and the sink so it's destroyed before
-    // them.
+    // --clear-film, otherwise when a window first connects (warm_up_if_due(),
+    // #390) or the first time a client loads a film or a song, whichever
+    // comes first, and then stays up until the daemon quits (CEF can't start
+    // twice in one process). Declared after `audio` and the sink so it's
+    // destroyed before them.
     using Page = am::daemon::BrowserHostOptions::Page;
     std::optional<am::daemon::BrowserHost> cef;
     Page page_open = Page::WidevineFilm; // which page the browser has, or is going to
@@ -392,30 +395,6 @@ int run_daemon(int argc, char** argv) {
     // sign-in stands.
     am::daemon::UserToken user_token(*reactor,
                                      am::daemon::UserToken::keyring(options->vault_service));
-    // The player page signs MusicKit in with the keyring's Music-User-Token,
-    // or signs it out: the keyring decides, not what MusicKit kept in the
-    // browser profile. Handed over whenever where sign-in stands has settled
-    // on something new, and when CEF starts; not while it's still being
-    // checked or a sign-in is under way, which would sign the page out in
-    // the middle of it. True when it handed the page something new. The page
-    // is only signed in or out: a locked keyring and one with no sign-in in
-    // it both hand it "".
-    am::daemon::PageAuthSync page_auth;
-    auto sync_user_token = [&] {
-        using PlaybackAction = am::daemon::PageAuthStep::PlaybackAction;
-        if (!cef) {
-            return PlaybackAction::None;
-        }
-        const auto step = page_auth.plan(user_token.state());
-        if (!step.send_token) {
-            return PlaybackAction::None;
-        }
-        std::string token{user_token.token()}; // empty unless SignedIn
-        if (!cef->set_user_token(std::move(token))) {
-            return PlaybackAction::None;
-        }
-        return step.playback;
-    };
     // Whether a sign-in is waiting for the developer token, which the
     // sign-in page needs before MusicKit can sign in.
     bool sign_in_wants_token = false;
@@ -423,10 +402,23 @@ int run_daemon(int argc, char** argv) {
     // address of the sign-in page. The host makes one for each
     // BrowserHost::sign_in() call, in order, so the next one is the front's.
     std::deque<am::daemon::ClientId> sign_in_askers;
+    // Keeps the page's MusicKit signed in or out as the keyring says
+    // (sign_in_sync.hpp).
+    am::daemon::SignInSync page_sign_in(
+        user_token, {.has_page = [&] { return cef.has_value(); },
+                     .set_page_token =
+                         [&](std::string&& token) { return cef->set_user_token(std::move(token)); },
+                     .cancel_sign_in = [&] { cef->cancel_sign_in(); },
+                     .forget_waiting =
+                         [&] {
+                             sign_in_wants_token = false;
+                             sign_in_askers.clear();
+                         }});
     auto start_cef = [&](TrackSource to) {
         auto options_cef = options->cef;
         options_cef.sample_rate_hz = sample_rate;
         options_cef.page = page_for(to);
+        options_cef.daemon_name = options->name;
         options_cef.on_page_event = [&reactor] { reactor->wake(); };
         auto started = am::daemon::BrowserHost::start(options_cef, *audio);
         if (!started) {
@@ -435,8 +427,7 @@ int run_daemon(int argc, char** argv) {
         }
         cef.emplace(std::move(*started));
         page_open = options_cef.page;
-        page_auth.reset();
-        (void)sync_user_token(); // a new page: it has no song to load again
+        page_sign_in.new_page();
         // On Windows, CEF has just put Chromium's own Ctrl-C handler in front
         // of ours, and it would end the process without the cleanup below.
         if (auto reclaimed = shutdown->reclaim(); !reclaimed) {
@@ -459,34 +450,6 @@ int run_daemon(int argc, char** argv) {
                              "import it with `amapi token import`\n");
     };
 
-    // How the Apple ID sign-in ended, as the page said (am:sign-in), or the
-    // host when the page went away first. One that nobody is waiting for
-    // (signed out meanwhile, or a second answer) is dropped by user_token.
-    auto on_sign_in = [&](am::daemon::PageEvent& event) {
-        using am::common::AuthProblem;
-        using am::daemon::PageSignIn;
-        sign_in_wants_token = false;
-        sign_in_askers.clear();
-        switch (event.sign_in) {
-        case PageSignIn::SignedIn:
-            // From the sign-in page in the browser: the player page hears
-            // the token from sync_user_token() once the keyring has it.
-            if (user_token.save_sign_in(std::move(event.user_token))) { // wipes it either way
-                std::fprintf(stderr, "saving the Apple ID sign-in in the keyring\n");
-            }
-            return;
-        case PageSignIn::Cancelled:
-            user_token.end_sign_in(AuthProblem::SignInCancelled);
-            return;
-        case PageSignIn::Failed:
-            if (!event.text.empty()) {
-                std::fprintf(stderr, "the sign-in failed: %s\n", event.text.c_str());
-            }
-            user_token.end_sign_in(AuthProblem::SignInFailed);
-            return;
-        }
-    };
-
     // Filled in by the steps below, and used by what plays (`playback`)
     // once the daemon runs.
     TelemetryPage* telemetry = nullptr;              // step 5
@@ -496,14 +459,14 @@ int run_daemon(int argc, char** argv) {
     std::function<void()> tick;                      // step 7
     // The sign-in's events from the host: an address of the sign-in page,
     // which goes to the client that asked for it and nobody else, or how the
-    // sign-in ended (on_sign_in()).
+    // sign-in ended (SignInSync::answered()).
     auto is_sign_in_event = [](const am::daemon::PageEvent& event) {
         return event.kind == am::daemon::PageEventKind::SignIn ||
                event.kind == am::daemon::PageEventKind::SignInPage;
     };
     auto on_sign_in_event = [&](am::daemon::PageEvent& event) {
         if (event.kind != am::daemon::PageEventKind::SignInPage) {
-            on_sign_in(event);
+            page_sign_in.answered(event);
             return;
         }
         if (sign_in_askers.empty()) {
@@ -544,7 +507,9 @@ int run_daemon(int argc, char** argv) {
     // clients are shown, the state a switch or a seek ends in (#190).
     auto sync_outputs = [&] {
         if (cef) {
-            cef->set_state(uses_page(playback->source()) ? audio->state() : PlaybackState::Stopped);
+            cef->set_state(uses_page(playback->source()) && !playback->settling()
+                               ? audio->state()
+                               : PlaybackState::Stopped);
         }
         if (media) {
             media->set_playback_state(playback->state());
@@ -575,6 +540,10 @@ int run_daemon(int argc, char** argv) {
                                        playback->repeat(), playback->state()));
         tick_in(std::chrono::milliseconds::zero()); // speeds up or slows down to match
     };
+    auto send_song = [&](std::uint64_t catalog_id, std::uint64_t load) {
+        cef->load_song(catalog_id, load, playback->next_song_id());
+        playback->page_asked();
+    };
     // Asks the player page for a song, once it has the developer token. The
     // first song reads the token from the keyring; the page keeps it.
     auto request_song = [&](std::uint64_t catalog_id, std::uint64_t load, bool again) {
@@ -583,7 +552,7 @@ int run_daemon(int argc, char** argv) {
                          static_cast<unsigned long long>(catalog_id));
         }
         if (cef->has_developer_token()) {
-            cef->load_song(catalog_id, load, playback->next_song_id());
+            send_song(catalog_id, load);
             return;
         }
         std::fprintf(stderr, "reading the developer token from the keyring\n");
@@ -681,7 +650,22 @@ int run_daemon(int argc, char** argv) {
                 [&] {
                     publish();
                     announce_state();
-                }});
+                },
+            .reload_page =
+                [&] {
+                    if (cef) {
+                        std::fprintf(stderr, "reloading the player page\n");
+                        cef->reload_page();
+                    }
+                },
+            .page_silent =
+                [&] {
+                    std::fprintf(stderr,
+                                 "the player page has said nothing about Apple Music song "
+                                 "%llu\n",
+                                 static_cast<unsigned long long>(playback->song_id()));
+                },
+            .now = [] { return std::chrono::steady_clock::now(); }});
 
     // A swapped-out page of the ring buffer would make the audio thread wait
     // for the disk. Not fatal if the OS says no, just less safe.
@@ -735,7 +719,7 @@ int run_daemon(int argc, char** argv) {
                     return am::daemon::TrackHooks::NextAnswer{
                         .status = press.status, .at_end = press.at_end, .stopped = press.stopped};
                 },
-            .previous = [&] { return playback->previous(); },
+            .previous = [&] { return playback->press_previous(); },
             .set_repeat = [&](am::common::RepeatMode mode) { return playback->set_repeat(mode); },
             .repeat = [&] { return playback->repeat(); },
             .queue =
@@ -756,16 +740,9 @@ int run_daemon(int argc, char** argv) {
                         (void)user_token.read_again_if_refused();
                         return AuthAnswer{.status = CommandStatus::Ok, .answer_now = true};
                     case AuthAction::SignOut: {
-                        // Nobody signed in: nothing to take out of the
-                        // keyring, so nothing starts (sign_out()). A sign-in
-                        // under way ends, and its page stops answering.
-                        const bool nobody = user_token.state() == AuthState::SignedOut;
-                        if (user_token.state() == AuthState::SigningIn && cef) {
-                            cef->cancel_sign_in();
-                            sign_in_wants_token = false;
-                            sign_in_askers.clear();
-                        }
-                        return AuthAnswer{.status = user_token.sign_out(), .answer_now = nobody};
+                        const auto signed_out = page_sign_in.sign_out();
+                        return AuthAnswer{.status = signed_out.status,
+                                          .answer_now = signed_out.answer_now};
                     }
                     case AuthAction::SignIn:
                         break;
@@ -900,7 +877,7 @@ int run_daemon(int argc, char** argv) {
             }
             return;
         case Kind::Previous:
-            (void)playback->previous();
+            (void)playback->press_previous();
             return;
         case Kind::Raise:
             raise_window();
@@ -1031,7 +1008,7 @@ int run_daemon(int argc, char** argv) {
         }
         // A switch or seek waits for render(), so it ticks fast like playing
         // does. So do the bars after a pause, until they've fallen all the way.
-        const bool waiting = playback->switching() || playback->seeking();
+        const bool waiting = playback->switching() || playback->seeking() || playback->settling();
         const bool bars_falling = window_open && !spectrum->at_floor();
         const auto next = audio->state() == PlaybackState::Playing || waiting || bars_falling
                               ? kTickInterval
@@ -1097,7 +1074,7 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         if (for_this_song) {
-            cef->load_song(playback->song_id(), playback->song_load(), playback->next_song_id());
+            send_song(playback->song_id(), playback->song_load());
         }
         go_on_with_sign_in();
     };
@@ -1107,6 +1084,7 @@ int run_daemon(int argc, char** argv) {
             on_sign_in_event(event); // whatever plays, and during a switch too
             return;
         }
+        playback->page_heard();
         // A refused token is refused for every song, so it counts even
         // during a switch, when the page still speaks for the source on its
         // way out.
@@ -1133,6 +1111,13 @@ int run_daemon(int argc, char** argv) {
                          static_cast<unsigned long long>(playback->song_id()));
             playback->next_or_stop();
             return;
+        case PageVerdict::Retry:
+            std::fprintf(stderr,
+                         "Apple Music song %llu failed on the network; loading the "
+                         "page again and trying once more\n",
+                         static_cast<unsigned long long>(playback->song_id()));
+            playback->retry_song();
+            return;
         case PageVerdict::Stop:
             playback->stop_song();
             return;
@@ -1151,9 +1136,7 @@ int run_daemon(int argc, char** argv) {
             }
         }
         // After the page's events, so a sign-in they ended is heard in this
-        // pass. The page is synced every pass (a no-op when it's up to date):
-        // a late am:sign-in ok after a sign-out signed MusicKit in with no
-        // change in user_token, and the page has to hear SignedOut again.
+        // pass. The page is synced every pass (a no-op when it's up to date).
         if (user_token.take_finished()) {
             server->broadcast_auth();
         }
@@ -1161,7 +1144,7 @@ int run_daemon(int argc, char** argv) {
         // it's loaded again in full (#163); signing out stops an active song
         // instead of letting a full track play on (#263).
         using PlaybackAction = am::daemon::PageAuthStep::PlaybackAction;
-        if (const PlaybackAction action = sync_user_token(); action == PlaybackAction::SignedIn) {
+        if (const PlaybackAction action = page_sign_in.sync(); action == PlaybackAction::SignedIn) {
             const bool was_switching = playback->switching();
             if (playback->on_signed_in() != CommandStatus::Ok) {
                 std::fprintf(stderr, "couldn't load Apple Music song %llu again after signing in\n",
@@ -1172,6 +1155,22 @@ int run_daemon(int argc, char** argv) {
             }
         } else if (action == PlaybackAction::SignedOut && playback->on_signed_out()) {
             std::fprintf(stderr, "stopping Apple Music playback after sign-out\n");
+        }
+    };
+
+    // Once a window connects, the browser starts on the player page ahead of
+    // the first song, and the page starts Widevine's CDM, so the first song
+    // waits for neither (browser_warm_up.hpp, #390). Nothing goes to Apple:
+    // the developer token is still read at the first song. Like the first
+    // song's start, it blocks this thread until the browser is up. If it
+    // fails, the first song starts the browser as before (prepare_page).
+    am::daemon::BrowserWarmUp warm_up;
+    auto warm_up_if_due = [&] {
+        const bool due = warm_up.due(am::daemon::BrowserHost::built_in() && !quitting,
+                                     server->window_count() > 0, cef.has_value());
+        if (due && !start_cef(TrackSource::Catalog)) {
+            std::fprintf(stderr, "couldn't start the browser ahead of the first song, which "
+                                 "starts it then\n");
         }
     };
 
@@ -1191,6 +1190,7 @@ int run_daemon(int argc, char** argv) {
     while (!quitting && ran) {
         ran = reactor->run_once(kIdleTickInterval);
         take_from_other_threads();
+        warm_up_if_due();
     }
 
     // Shutdown. Stop the audio first so nothing touches the ring buffer

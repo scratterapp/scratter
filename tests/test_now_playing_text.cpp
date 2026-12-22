@@ -182,6 +182,25 @@ TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_p
               {.id = 4, .command = Command::SignIn, .outcome = CommandOutcome::Failed}) ==
           "Couldn't sign in: the daemon is still reading the keyring, there's no keyring, or CEF "
           "didn't start.");
+    // Refused while signed out, it's the browser that didn't start (#308).
+    // Any other state, command or answer reads as without the state.
+    const am::client::CommandResult refused{
+        .id = 4, .command = Command::SignIn, .outcome = CommandOutcome::Failed};
+    CHECK(command_failure_text(refused, AuthState::SignedOut) ==
+          "Couldn't sign in: the daemon couldn't start the browser that serves the sign-in page. "
+          "Its log says why.");
+    for (const auto auth : {AuthState::Checking, AuthState::Unavailable, AuthState::SigningIn}) {
+        CHECK(command_failure_text(refused, auth) == command_failure_text(refused));
+    }
+    for (const auto& other :
+         {am::client::CommandResult{
+              .id = 5, .command = Command::SignIn, .outcome = CommandOutcome::TimedOut},
+          am::client::CommandResult{
+              .id = 6, .command = Command::Play, .outcome = CommandOutcome::Failed},
+          am::client::CommandResult{
+              .id = 7, .command = Command::SignIn, .outcome = CommandOutcome::Ok}}) {
+        CHECK(command_failure_text(other, AuthState::SignedOut) == command_failure_text(other));
+    }
     CHECK(command_failure_text(
               {.id = 5, .command = Command::SignOut, .outcome = CommandOutcome::Failed}) ==
           "Couldn't sign out: the daemon is still reading the keyring, or there's no keyring.");
@@ -192,6 +211,11 @@ TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_p
     CHECK(command_failure_text(
               {.id = 7, .command = Command::CheckSignIn, .outcome = CommandOutcome::TimedOut}) ==
           "Couldn't check the sign-in: the daemon didn't answer in time.");
+    // The link's own queue request (#359) never reaches last_result, but it
+    // has words all the same.
+    CHECK(command_failure_text(
+              {.id = 8, .command = Command::GetQueue, .outcome = CommandOutcome::TimedOut}) ==
+          "Couldn't read the queue: the daemon didn't answer in time.");
 
     using am::common::AuthProblem;
     for (const AuthState state : {AuthState::Checking, AuthState::SignedOut, AuthState::SigningIn,

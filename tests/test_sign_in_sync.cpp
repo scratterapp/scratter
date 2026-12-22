@@ -1,0 +1,306 @@
+// What the player page is told about the Apple ID sign-in, and what ends one
+// (src/daemon/sign_in_sync.hpp, #203), with a made-up vault and no browser.
+
+#include "daemon/sign_in_sync.hpp"
+
+#include "reactor.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <chrono>
+#include <expected>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace std::chrono_literals;
+using am::common::AuthProblem;
+using am::common::AuthState;
+using am::common::CommandStatus;
+using am::daemon::PageEvent;
+using am::daemon::PageSignIn;
+using am::daemon::SavedUserToken;
+using am::daemon::SignInHooks;
+using am::daemon::SignInSync;
+using am::daemon::UserToken;
+using Action = am::daemon::PageAuthStep::PlaybackAction;
+using Tokens = std::vector<std::string>;
+
+// What the vault was asked to do. The mutex is for the UserToken's thread.
+struct VaultCalls {
+    std::mutex mutex;
+    Tokens saved;
+    int removes = 0;
+    bool refuse_remove = false;
+};
+
+UserToken::Vault vault(AuthState found, const std::shared_ptr<VaultCalls>& calls) {
+    return {.read =
+                [found] {
+                    return SavedUserToken{.state = found,
+                                          .token = found == AuthState::SignedIn ? "user-token" : "",
+                                          .problem = {},
+                                          .refused = false};
+                },
+            .remove = [calls] -> std::expected<void, std::string> {
+                std::lock_guard lock(calls->mutex);
+                ++calls->removes;
+                if (calls->refuse_remove) {
+                    return std::unexpected("the keyring is locked");
+                }
+                return {};
+            },
+            .save = [calls](const std::string& token) -> std::expected<void, std::string> {
+                std::lock_guard lock(calls->mutex);
+                calls->saved.push_back(token);
+                return {};
+            }};
+}
+
+// Runs the reactor until `user_token` has finished a vault call, or 5 s.
+bool wait_for_finish(am::pal::Reactor& reactor, UserToken& user_token) {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (!reactor.run_once(50ms)) {
+            return false;
+        }
+        if (user_token.take_finished()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// What the daemon would have done.
+struct Page {
+    bool there = true;
+    bool takes_tokens = true;
+    Tokens given; // every token handed to the page, "" for signed out
+    int cancels = 0;
+    int forgets = 0;
+
+    SignInHooks hooks() {
+        return {.has_page = [this] { return there; },
+                .set_page_token =
+                    [this](std::string&& token) {
+                        given.push_back(std::move(token));
+                        return takes_tokens;
+                    },
+                .cancel_sign_in = [this] { ++cancels; },
+                .forget_waiting = [this] { ++forgets; }};
+    }
+};
+
+struct Fixture {
+    std::shared_ptr<VaultCalls> calls = std::make_shared<VaultCalls>();
+    std::expected<am::pal::Reactor, std::error_code> reactor = am::pal::Reactor::create();
+    Page page;
+    std::unique_ptr<UserToken> user_token;
+    std::unique_ptr<SignInSync> sign_in;
+
+    // Starts with the vault still unread.
+    explicit Fixture(AuthState found) {
+        REQUIRE(reactor.has_value());
+        user_token = std::make_unique<UserToken>(*reactor, vault(found, calls));
+        sign_in = std::make_unique<SignInSync>(*user_token, page.hooks());
+    }
+
+    void read() {
+        user_token->start_reading();
+        REQUIRE(wait_for_finish(*reactor, *user_token));
+    }
+
+    void finish() { REQUIRE(wait_for_finish(*reactor, *user_token)); }
+
+    // Signed out, the page told so, and a sign-in open.
+    void open_sign_in() {
+        read();
+        CHECK(sign_in->sync() == Action::None);
+        REQUIRE(user_token->begin_sign_in());
+        CHECK(sign_in->sync() == Action::None);
+    }
+};
+
+PageEvent answer(PageSignIn how, std::string token = {}, std::string text = {}) {
+    PageEvent event;
+    event.kind = am::daemon::PageEventKind::SignIn;
+    event.sign_in = how;
+    event.user_token = std::move(token);
+    event.text = std::move(text);
+    return event;
+}
+
+} // namespace
+
+TEST_CASE("the page hears nothing until the keyring has been read", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedIn);
+    CHECK(f.sign_in->sync() == Action::None);
+    CHECK(f.page.given.empty());
+
+    f.read();
+    CHECK(f.sign_in->sync() == Action::SignedIn);
+    CHECK(f.page.given == Tokens{"user-token"});
+    CHECK(f.sign_in->sync() == Action::None); // up to date
+    CHECK(f.page.given.size() == 1);
+}
+
+TEST_CASE("a page is told signed out at the start, without stopping anything", "[sign-in-sync]") {
+    for (const AuthState found : {AuthState::SignedOut, AuthState::Unavailable}) {
+        Fixture f(found);
+        f.read();
+        CHECK(f.sign_in->sync() == Action::None);
+        CHECK(f.page.given == Tokens{""});
+    }
+}
+
+TEST_CASE("with no browser nothing is handed over, and a new one is told", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedIn);
+    f.page.there = false;
+    f.read();
+    CHECK(f.sign_in->sync() == Action::None);
+    CHECK(f.page.given.empty());
+
+    f.page.there = true;
+    f.sign_in->new_page();
+    CHECK(f.page.given == Tokens{"user-token"});
+    CHECK(f.sign_in->sync() == Action::None); // no song to load again
+
+    f.sign_in->new_page(); // another new page is told again
+    CHECK(f.page.given == Tokens{"user-token", "user-token"});
+}
+
+TEST_CASE("a page that couldn't be given the token isn't tried again", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedIn);
+    f.page.takes_tokens = false;
+    f.read();
+    CHECK(f.sign_in->sync() == Action::None);
+    f.page.takes_tokens = true;
+    CHECK(f.sign_in->sync() == Action::None);
+    CHECK(f.page.given.size() == 1);
+}
+
+TEST_CASE("a sign-in is saved, then handed to the page", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedOut);
+    f.open_sign_in();
+
+    PageEvent event = answer(PageSignIn::SignedIn, "new-token");
+    f.sign_in->answered(event);
+    CHECK(event.user_token.empty());
+    CHECK(f.page.forgets == 1);
+    CHECK(f.sign_in->sync() == Action::None); // still being saved
+    CHECK(f.page.given == Tokens{""});
+
+    f.finish();
+    CHECK(f.calls->saved == Tokens{"new-token"});
+    CHECK(f.sign_in->sync() == Action::SignedIn);
+    CHECK(f.page.given == Tokens{"", "new-token"});
+}
+
+TEST_CASE("a sign-in that is closed or fails leaves the page signed out", "[sign-in-sync]") {
+    const std::pair<PageSignIn, AuthProblem> endings[] = {
+        {PageSignIn::Cancelled, AuthProblem::SignInCancelled},
+        {PageSignIn::Failed, AuthProblem::SignInFailed}};
+    for (const auto& [how, problem] : endings) {
+        Fixture f(AuthState::SignedOut);
+        f.open_sign_in();
+        CHECK(f.user_token->awaiting_sign_in());
+
+        PageEvent event = answer(how, {}, "MusicKit said no");
+        f.sign_in->answered(event);
+        CHECK(f.user_token->state() == AuthState::SignedOut);
+        CHECK(f.user_token->problem() == problem);
+        CHECK_FALSE(f.user_token->awaiting_sign_in());
+        CHECK(f.page.forgets == 1);
+        CHECK(f.sign_in->sync() == Action::None);
+        CHECK(f.page.given == Tokens{""});
+    }
+}
+
+TEST_CASE("signing out takes the token from the keyring and the page", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedIn);
+    f.read();
+    CHECK(f.sign_in->sync() == Action::SignedIn);
+
+    const auto signed_out = f.sign_in->sign_out();
+    CHECK(signed_out.status == CommandStatus::Ok);
+    CHECK_FALSE(signed_out.answer_now);
+    CHECK(f.page.cancels == 0);
+    CHECK(f.page.forgets == 0);
+
+    f.finish();
+    CHECK(f.sign_in->sync() == Action::SignedOut);
+    CHECK(f.page.given == Tokens{"user-token", ""});
+}
+
+TEST_CASE("a sign-out the keyring refuses leaves the page signed in", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedIn);
+    f.calls->refuse_remove = true;
+    f.read();
+    CHECK(f.sign_in->sync() == Action::SignedIn);
+    CHECK(f.sign_in->sign_out().status == CommandStatus::Ok);
+    f.finish();
+    CHECK(f.sign_in->sync() == Action::None);
+    CHECK(f.page.given == Tokens{"user-token"});
+}
+
+TEST_CASE("a sign-out with nobody signed in, or nothing read yet", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedOut);
+    auto answered = f.sign_in->sign_out(); // still Checking
+    CHECK(answered.status == CommandStatus::Failed);
+    CHECK_FALSE(answered.answer_now);
+
+    f.read();
+    answered = f.sign_in->sign_out();
+    CHECK(answered.status == CommandStatus::Ok);
+    CHECK(answered.answer_now);
+    CHECK(f.page.cancels == 0);
+    CHECK(f.calls->removes == 0);
+}
+
+TEST_CASE("a sign-out during a sign-in closes it, and late answers change nothing",
+          "[sign-in-sync]") {
+    Fixture f(AuthState::SignedOut);
+    f.open_sign_in();
+
+    const auto signed_out = f.sign_in->sign_out();
+    CHECK(signed_out.status == CommandStatus::Ok);
+    CHECK_FALSE(signed_out.answer_now);
+    CHECK(f.page.cancels == 1);
+    CHECK(f.page.forgets == 1);
+    CHECK_FALSE(f.user_token->awaiting_sign_in()); // so a late failure isn't logged
+
+    PageEvent late = answer(PageSignIn::SignedIn, "late-token");
+    f.sign_in->answered(late);
+    CHECK(late.user_token.empty());
+    PageEvent failed = answer(PageSignIn::Failed, {}, "too late");
+    f.sign_in->answered(failed);
+    CHECK(f.page.forgets == 3); // a late answer still forgets whoever is waiting
+
+    CHECK(f.user_token->state() == AuthState::SignedOut);
+    CHECK(f.user_token->problem() == AuthProblem::None);
+    CHECK(f.sign_in->sync() == Action::None);
+    CHECK(f.page.given == Tokens{""}); // it never had the late token
+    CHECK(f.calls->saved.empty());
+}
+
+TEST_CASE("a sign-out while the token is being saved takes it out again", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedOut);
+    f.open_sign_in();
+    PageEvent event = answer(PageSignIn::SignedIn, "new-token");
+    f.sign_in->answered(event);
+    CHECK_FALSE(f.user_token->awaiting_sign_in());
+
+    CHECK(f.sign_in->sign_out().status == CommandStatus::Ok);
+    CHECK(f.page.cancels == 1);
+    f.finish(); // the save, then the remove it starts
+
+    CHECK(f.user_token->state() == AuthState::SignedOut);
+    CHECK(f.calls->removes == 1);
+    CHECK(f.sign_in->sync() == Action::None);
+    CHECK(f.page.given == Tokens{""});
+}

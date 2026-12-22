@@ -4,7 +4,8 @@
 // checks it all holds together with WebView2: the page served from memory,
 // the setup script run once it has loaded, the page's am: lines coming back
 // as events through take_page_events(), the sign-in failing at once (it isn't
-// on WebView2 yet, #289), and the web view refusing the page's popups.
+// on WebView2 yet, #289), the web view refusing the page's popups, and the
+// page's Widevine warm-up (#390) running in a real browser.
 //
 // BrowserHostOptions::offline keeps the browser off the network, so MusicKit
 // JS never loads, and the page says so after its own 15-second wait
@@ -217,4 +218,47 @@ TEST_CASE("the WebView2 host's web view refuses every popup") {
         }).has_value();
     CHECK(answered);
     CHECK(answer == "popup-test true true"); // window.open() gave null both times
+}
+
+TEST_CASE("the player page warms Widevine up in WebView2 by itself") {
+    // As it loads, before any token or song (#390): it says how that went in
+    // a line the daemon logs. Whether this machine's runtime has Widevine
+    // isn't the point (an offline profile may have none), only that the
+    // warm-up runs and ends without a token, MusicKit or the network.
+    const TempProfile profile;
+    Wakes wakes;
+    WebViewInbox inbox([&wakes] { wakes.wake(); });
+    BrowserHostOptions options;
+    options.profile_dir = profile.path();
+    options.offline = true;
+    am::audio::AudioPath audio(48000);
+    auto view = am::pal::WebView::create(am::daemon::web_view_options(options, inbox, 1, audio));
+    if (!view && view.error() == std::errc::no_such_file_or_directory) {
+        std::printf("AM_TEST_SKIPPED: the WebView2 runtime isn't installed\n");
+        return;
+    }
+    REQUIRE(view);
+    view->navigate(am::daemon::kPlayerUrl);
+
+    std::string warm_up;
+    std::vector<std::string> am_lines;
+    const auto until = std::chrono::steady_clock::now() + kWait;
+    int seen = 0;
+    while (warm_up.empty() && std::chrono::steady_clock::now() < until) {
+        for (const WebViewNews& news : inbox.take()) {
+            if (news.kind != WebViewNews::Kind::Line) {
+                continue;
+            }
+            if (news.text.starts_with("widevine warm-up")) {
+                warm_up = news.text;
+            } else if (news.text.starts_with("am:")) {
+                am_lines.push_back(news.text);
+            }
+        }
+        wakes.wait_a_little(seen);
+    }
+    std::printf("%s\n", warm_up.c_str());
+    CHECK(
+        (warm_up == "widevine warm-up: ready" || warm_up.starts_with("widevine warm-up failed: ")));
+    CHECK(am_lines.empty()); // nothing for the daemon: it's only logged
 }

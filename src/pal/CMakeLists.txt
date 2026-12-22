@@ -16,6 +16,7 @@ if(LINUX)
         linux/posix_shm.cpp
         linux/loopback_peer.cpp
         linux/process_launch.cpp
+        linux/daemon_launch_none.cpp
         linux/web_view_none.cpp
         linux/tray_icon_none.cpp
     )
@@ -32,6 +33,7 @@ elseif(WIN32)
         win32/console_shutdown.cpp
         win32/loopback_peer.cpp
         win32/process_launch.cpp
+        win32/daemon_launch_none.cpp
         win32/webview2_view.cpp
         win32/notify_icon.cpp
     )

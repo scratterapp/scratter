@@ -1,8 +1,8 @@
 // am-ui: the app window. It connects to the daemon in the background
-// (daemon_link.hpp) and shows what's playing, with play/pause, stop and volume
-// (views/now_playing.cpp), the signed-in user's playlists (views/library_view.cpp)
-// and a search of the Apple Music catalog (views/search_view.cpp), or
-// a waiting screen while the daemon isn't there.
+// (daemon_link.hpp) and shows what's playing, with play/pause and volume
+// (views/now_playing.cpp), the signed-in user's playlists (views/library_view.cpp),
+// a search of the Apple Music catalog (views/search_view.cpp) and the play queue
+// (views/queue_view.cpp), or a waiting screen while the daemon isn't there.
 // Closing it only disconnects: the music keeps playing in the daemon. SDL3
 // makes the window and reads input, Dear ImGui decides what goes in it, and
 // SDL_Renderer draws it with whatever the machine has (OpenGL or Vulkan on
@@ -22,6 +22,7 @@
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
 #include "client/frame_pacer.hpp"
+#include "client/live_redraw.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
@@ -29,6 +30,7 @@
 #include "client/views/imgui_flags.hpp"
 #include "client/views/library_view.hpp"
 #include "client/views/now_playing.hpp"
+#include "client/views/queue_view.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/search_view.hpp"
 #include "client/views/spectrum.hpp"
@@ -54,7 +56,8 @@
 
 namespace {
 
-constexpr int kDefaultWidth = 960;
+// Wide enough to show the full-length volume slider in the player bar.
+constexpr int kDefaultWidth = 1024;
 constexpr int kDefaultHeight = 600;
 
 struct Options {
@@ -355,6 +358,11 @@ int run_window(int argc, char** argv) {
             SDL_PushEvent(&event);
         }
     };
+    // Register the live-resize watcher before any worker thread starts calling
+    // SDL_PushEvent() (#421): declared before `link`, `catalog_search`,
+    // `user_library` and `covers` so it outlives all of them.
+    am::client::LiveRedraw live_redraw;
+
     am::client::DaemonLinkOptions link_options;
     link_options.name = options->daemon_name;
     const auto link_started = std::chrono::steady_clock::now(); // for --print-startup-time
@@ -376,7 +384,10 @@ int run_window(int argc, char** argv) {
     am::client::NowPlayingView now_playing{renderer_name, &covers};
     am::client::SearchView search_view{catalog_search, &covers};
     am::client::LibraryView library{user_library, &search_view, &covers};
-    am::client::Screen screen = am::client::Screen::NowPlaying;
+    // The queue names its songs from what the library and the search loaded.
+    am::client::QueueView queue_view{&user_library, &catalog_search};
+    library.set_queue(&queue_view);
+    am::client::Screen screen = am::client::kStartScreen;
 
     // The daemon's raise_count when the window last came to the front, and
     // its sign_in_page_count when the window last opened the sign-in page.
@@ -387,29 +398,8 @@ int run_window(int argc, char** argv) {
     int frames_drawn = 0;
     bool quit = false;
 
-    while (!quit) {
-        // Sleep in SDL_WaitEventTimeout until there is an event or the pacer
-        // wants a frame. This wait is why an idle window costs almost no CPU.
-        const std::int32_t wait = pacer.wait_ms(SDL_GetTicks());
-        SDL_Event event;
-        bool have_event = wait == 0 ? SDL_PollEvent(&event) : SDL_WaitEventTimeout(&event, wait);
-        am::client::PlayerKeys keys;
-        while (have_event) {
-            const bool players_key =
-                event.type == SDL_EVENT_KEY_DOWN && take_player_key(event.key, keys);
-            if (!players_key) {
-                ImGui_ImplSDL3_ProcessEvent(&event);
-            }
-            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
-                quit = true;
-            }
-            pacer.on_event();
-            have_event = SDL_PollEvent(&event);
-        }
-        if (quit) {
-            break;
-        }
-
+    // Brings the window up to date and draws a frame if the pacer wants one.
+    const auto update_window = [&](const am::client::PlayerKeys& keys) {
         // A copy, so the connection thread can carry on while this frame is
         // drawn from a state that doesn't change under it.
         const am::client::DaemonState state = (*link)->state();
@@ -425,6 +415,9 @@ int run_window(int argc, char** argv) {
             user_library.clear();
         }
         telemetry.update(state);
+        // Every frame, whichever view is shown: a playlist opened and left
+        // before the queue is looked at still names the queue's songs.
+        queue_view.follow(state);
         if (connected) {
             startup.connected(link_started, state, telemetry);
         }
@@ -474,7 +467,7 @@ int run_window(int argc, char** argv) {
             SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED;
         pacer.set_hidden((SDL_GetWindowFlags(window.get()) & kNotVisible) != 0);
         if (!pacer.should_draw(SDL_GetTicks())) {
-            continue;
+            return;
         }
 
         ImGui_ImplSDLRenderer3_NewFrame();
@@ -510,6 +503,40 @@ int run_window(int argc, char** argv) {
         if (options->frame_limit && frames_drawn >= *options->frame_limit) {
             quit = true;
         }
+    };
+
+    // While an edge of the window is dragged on Windows, the loop below is
+    // stuck in SDL's event call, so this draws instead. Disarmed before
+    // `update_window` and the locals it captures go out of scope (#421).
+    const auto armed_live_redraw = live_redraw.arm([&] {
+        pacer.on_event();
+        update_window({});
+    });
+
+    while (!quit) {
+        // Sleep in SDL_WaitEventTimeout until there is an event or the pacer
+        // wants a frame. This wait is why an idle window costs almost no CPU.
+        const std::int32_t wait = pacer.wait_ms(SDL_GetTicks());
+        SDL_Event event;
+        bool have_event = wait == 0 ? SDL_PollEvent(&event) : SDL_WaitEventTimeout(&event, wait);
+        am::client::PlayerKeys keys;
+        while (have_event) {
+            const bool players_key =
+                event.type == SDL_EVENT_KEY_DOWN && take_player_key(event.key, keys);
+            if (!players_key) {
+                ImGui_ImplSDL3_ProcessEvent(&event);
+            }
+            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+                quit = true;
+            }
+            pacer.on_event();
+            have_event = SDL_PollEvent(&event);
+        }
+        if (quit) {
+            break;
+        }
+
+        update_window(keys);
     }
     return 0;
 }

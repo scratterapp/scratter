@@ -4,6 +4,7 @@
 #include "net/developer_token.hpp"
 #include "net/http_client.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -11,8 +12,12 @@
 #include <cstdio>
 #include <mutex>
 #include <optional>
+#include <deque>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace am::client {
 
@@ -21,6 +26,34 @@ namespace {
 // Room for what a search copies out of Apple's answer: 25 songs, albums and
 // playlists come to about 40 KB of strings and structs.
 constexpr std::size_t kPageArenaBytes = std::size_t{512} * 1024;
+
+// A lookup that failed for a reason that may pass is asked again after 2 s,
+// then 4 s, 8 s, ... never more than 60 s apart.
+constexpr std::chrono::seconds kRetryFirst{2};
+constexpr std::chrono::seconds kRetryMost{60};
+// How often the search thread looks at its retries while any wait.
+constexpr std::chrono::milliseconds kRetryPoll{100};
+
+// The wait after the `failures`th failure in a row (1 for the first).
+std::chrono::seconds retry_delay(int failures) {
+    std::chrono::seconds delay = kRetryFirst;
+    for (int i = 1; i < failures && delay < kRetryMost; ++i) {
+        delay *= 2;
+    }
+    return std::min(delay, kRetryMost);
+}
+
+// Whether a lookup that got this answer may do better later: no answer at
+// all (offline, a timeout), Apple asking for less (429) or failing (5xx), or
+// refusing the token (401), which is read again before the next try. Anything
+// else, such as a 400 or 404, would come back the same.
+bool may_pass(const net::HttpResponse& response) {
+    if (response.error != net::HttpError::None) {
+        return true;
+    }
+    return response.status == 401 || response.status == 429 ||
+           (response.status >= 500 && response.status <= 599);
+}
 
 constexpr std::string_view kImportHint = "amapi token import <file> (docs/SETUP.md)";
 
@@ -130,6 +163,22 @@ struct CatalogSearch::Impl {
     net::RequestId current_request = 0; // 0 for none
     std::uint64_t current_search = 0;
     std::string current_term;
+    // Song-name lookups: the ids waiting to be sent (and the same as a set),
+    // every id ever asked, the requests out with the ids each carries, and the
+    // answers the window hasn't taken yet.
+    std::deque<std::uint64_t> lookup_wanted;
+    std::unordered_set<std::uint64_t> lookup_waiting;
+    std::unordered_set<std::uint64_t> lookup_seen;
+    std::unordered_map<net::RequestId, std::vector<std::uint64_t>> lookup_requests;
+    std::vector<LookedUpSong> lookup_results;
+    // Ids whose request failed in a way that may pass: when to send each
+    // again, and how many failures in a row it has had.
+    struct Retry {
+        std::uint64_t id = 0;
+        std::chrono::steady_clock::time_point due;
+    };
+    std::vector<Retry> lookup_retries;
+    std::unordered_map<std::uint64_t, int> lookup_failures;
 
     // Made on the search thread before the first request; then the parser is
     // used only on the HTTP thread, in its callback.
@@ -139,6 +188,48 @@ struct CatalogSearch::Impl {
 
     // Search threads, this one's or a let-go one's, still in token_source().
     static inline std::atomic<int> token_reads{0};
+
+    [[nodiscard]] std::chrono::steady_clock::time_point now() const {
+        return options.now ? options.now() : std::chrono::steady_clock::now();
+    }
+
+    // Puts the retries that have come due back among the ids to send, ahead
+    // of the rest. Under the lock.
+    void promote_due_retries() {
+        if (lookup_retries.empty()) {
+            return;
+        }
+        const auto current = now();
+        std::vector<std::uint64_t> due;
+        std::erase_if(lookup_retries, [&](const Retry& retry) {
+            if (retry.due > current) {
+                return false;
+            }
+            due.push_back(retry.id);
+            return true;
+        });
+        for (auto it = due.rbegin(); it != due.rend(); ++it) {
+            lookup_wanted.push_front(*it);
+            lookup_waiting.insert(*it);
+        }
+    }
+
+    // Holds `ids` back to be asked again after the wait their failures call
+    // for. Takes the lock itself.
+    void retry_later(const std::vector<std::uint64_t>& ids) {
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping) {
+                return;
+            }
+            const auto current = now();
+            for (const std::uint64_t id : ids) {
+                const int failures = ++lookup_failures[id];
+                lookup_retries.push_back({id, current + retry_delay(failures)});
+            }
+        }
+        work_changed.notify_one(); // the search thread, to start polling
+    }
 
     void wake() const {
         if (on_change) {
@@ -167,11 +258,21 @@ struct CatalogSearch::Impl {
     bool run() {
         std::unique_lock lock(mutex);
         for (;;) {
-            work_changed.wait(lock, [&] { return stopping || pending.has_value(); });
+            for (;;) {
+                promote_due_retries();
+                if (stopping || pending.has_value() || !lookup_wanted.empty()) {
+                    break;
+                }
+                if (lookup_retries.empty()) {
+                    work_changed.wait(lock);
+                } else {
+                    work_changed.wait_for(lock, kRetryPoll);
+                }
+            }
             if (stopping) {
                 return false;
             }
-            const std::string term = std::move(*pending);
+            std::optional<std::string> term = std::move(pending);
             pending.reset();
             const std::uint64_t search = state.searches;
 
@@ -194,8 +295,12 @@ struct CatalogSearch::Impl {
                 }
                 token_reads.fetch_sub(1, std::memory_order_release);
                 if (!read) {
+                    const std::vector<std::uint64_t> dropped = take_lookup_batch();
                     lock.unlock();
-                    fail(search, {SearchStatus::NoToken, std::move(read.error())});
+                    if (term) {
+                        fail(search, {SearchStatus::NoToken, read.error()});
+                    }
+                    finish_lookups(dropped, {});
                     lock.lock();
                     continue;
                 }
@@ -211,29 +316,77 @@ struct CatalogSearch::Impl {
                     return false;
                 }
                 if (started) {
+                    const std::vector<std::uint64_t> dropped = take_lookup_batch();
                     lock.unlock();
-                    fail(search, *started);
+                    if (term) {
+                        fail(search, *started);
+                    }
+                    finish_lookups(dropped, {});
                     lock.lock();
                     continue;
                 }
             }
-            if (search != state.searches) {
-                // A newer search came while the keyring was read. The request
-                // still out, if any, is cancelled on the next pass, when the
-                // newer one is sent.
-                continue;
+            // Under the lock, so an answer can't be looked at before
+            // current_request (or lookup_requests) says it's one wanted.
+            // get() never calls back from inside itself.
+            std::vector<std::uint64_t> batch = take_lookup_batch();
+            if (!batch.empty()) {
+                const net::RequestId id = http->get(
+                    net::catalog_songs_request(token, options.storefront, batch, options.origin));
+                lookup_requests.emplace(id, std::move(batch));
             }
-            if (current_request != 0) {
-                http->cancel(current_request);
+            // A newer search that came while the keyring was read is sent on
+            // the next pass, so this one isn't.
+            if (term && search == state.searches) {
+                if (current_request != 0) {
+                    http->cancel(current_request);
+                }
+                current_request = http->get(net::catalog_search_request(
+                    token, options.storefront, *term, options.limit, options.origin));
+                current_search = search;
+                current_term = *term;
             }
-            // Under the lock, so the answer can't be looked at before
-            // current_request says it's the one wanted. get() never calls
-            // back from inside itself.
-            current_request = http->get(net::catalog_search_request(token, options.storefront, term,
-                                                                    options.limit, options.origin));
-            current_search = search;
-            current_term = term;
         }
+    }
+
+    // Up to one request's worth of waiting ids, in order. Under the lock.
+    std::vector<std::uint64_t> take_lookup_batch() {
+        std::vector<std::uint64_t> batch;
+        while (!lookup_wanted.empty() && batch.size() < net::kMaxSongIdsPerRequest) {
+            batch.push_back(lookup_wanted.front());
+            lookup_waiting.erase(lookup_wanted.front());
+            lookup_wanted.pop_front();
+        }
+        return batch;
+    }
+
+    // Records the answer for each of `ids`: the song in `found` with that id,
+    // or not found. Takes the lock itself.
+    void finish_lookups(const std::vector<std::uint64_t>& ids, std::span<const net::Song> found) {
+        if (ids.empty()) {
+            return;
+        }
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping) {
+                return;
+            }
+            for (const std::uint64_t id : ids) {
+                LookedUpSong result;
+                result.catalog_id = id;
+                for (const net::Song& song : found) {
+                    if (song.catalog_id == id && !song.title.empty()) {
+                        result.found = true;
+                        result.title = std::string{song.title};
+                        result.artist = std::string{song.artist};
+                        result.duration_micros = song.duration_micros;
+                        break;
+                    }
+                }
+                lookup_results.push_back(std::move(result));
+            }
+        }
+        wake();
     }
 
     // Nothing when it worked.
@@ -260,6 +413,19 @@ struct CatalogSearch::Impl {
 
     // On the HTTP thread.
     void on_response(const net::HttpResponse& response) {
+        std::vector<std::uint64_t> ids;
+        {
+            const std::scoped_lock lock(mutex);
+            const auto asked = lookup_requests.find(response.id);
+            if (asked != lookup_requests.end()) {
+                ids = std::move(asked->second);
+                lookup_requests.erase(asked);
+            }
+        }
+        if (!ids.empty()) {
+            on_lookup_response(response, ids);
+            return;
+        }
         if (!is_current(response.id)) {
             return; // an older search's, cancelled or overtaken
         }
@@ -289,6 +455,34 @@ struct CatalogSearch::Impl {
             }
         }
         wake();
+    }
+
+    // On the HTTP thread: the answer to a request for the names of `ids`. Any
+    // trouble that may pass (may_pass) holds them back to be asked again; any
+    // other leaves them all not found (and isn't asked again).
+    void on_lookup_response(const net::HttpResponse& response,
+                            const std::vector<std::uint64_t>& ids) {
+        if (response.status == 401) {
+            const std::scoped_lock lock(mutex);
+            net::wipe_secret(token); // read the keyring again next time
+        }
+        if (response.error != net::HttpError::None || response.status != 200) {
+            if (may_pass(response)) {
+                retry_later(ids);
+            } else {
+                finish_lookups(ids, {});
+            }
+            return;
+        }
+        auto arena = common::LinearArena::create(kPageArenaBytes);
+        if (!arena) {
+            finish_lookups(ids, {});
+            return;
+        }
+        // `parser` is only ever used here and in read(), on the HTTP thread.
+        // No `data` at all is a good answer: none of the ids is a song.
+        const auto songs = parser->parse_songs(response.body, *arena);
+        finish_lookups(ids, songs ? *songs : std::span<const net::Song>{});
     }
 
     std::expected<std::shared_ptr<SearchPage>, Failure> read(const net::HttpResponse& response) {
@@ -382,19 +576,71 @@ void CatalogSearch::search(std::string_view term) {
         impl_->state.status = SearchStatus::Searching;
         impl_->state.message.clear();
         impl_->pending = std::string{words};
-        if (!impl_->thread.joinable()) {
-            // The thread holds the Impl too, so a thread let go while it
-            // waits on the keyring (~CatalogSearch) still has it.
-            impl_->thread = std::thread([self = impl_] mutable {
-                const bool mid_read = self->run();
-                self.reset(); // maybe the last owner: the Impl goes here
-                if (mid_read) {
-                    Impl::token_reads.fetch_sub(1, std::memory_order_release);
-                }
-            });
-        }
+        start_thread();
     }
     impl_->work_changed.notify_one();
+}
+
+// With the lock held.
+void CatalogSearch::start_thread() {
+    if (!impl_->thread.joinable()) {
+        // The thread holds the Impl too, so a thread let go while it
+        // waits on the keyring (~CatalogSearch) still has it.
+        impl_->thread = std::thread([self = impl_] mutable {
+            const bool mid_read = self->run();
+            self.reset(); // maybe the last owner: the Impl goes here
+            if (mid_read) {
+                Impl::token_reads.fetch_sub(1, std::memory_order_release);
+            }
+        });
+    }
+}
+
+void CatalogSearch::lookup_songs(std::span<const std::uint64_t> ids) {
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        if (impl_->stopping) {
+            return;
+        }
+        // The ids to send first, in the order given: new ones, and ones still
+        // waiting that this call moves up.
+        std::vector<std::uint64_t> first;
+        std::unordered_set<std::uint64_t> in_first;
+        for (const std::uint64_t id : ids) {
+            const bool waiting = impl_->lookup_waiting.contains(id);
+            if (id == 0 || (!waiting && impl_->lookup_seen.contains(id)) ||
+                !in_first.insert(id).second) {
+                continue; // none, asked already, or twice in this call
+            }
+            first.push_back(id);
+        }
+        if (first.empty()) {
+            return;
+        }
+        const bool at_front = first.size() <= impl_->lookup_wanted.size() &&
+                              std::equal(first.begin(), first.end(), impl_->lookup_wanted.begin());
+        if (at_front) {
+            return; // the usual case each frame: they're next already
+        }
+        std::deque<std::uint64_t> wanted(first.begin(), first.end());
+        for (const std::uint64_t id : impl_->lookup_wanted) {
+            if (!in_first.contains(id)) {
+                wanted.push_back(id);
+            }
+        }
+        impl_->lookup_wanted = std::move(wanted);
+        for (const std::uint64_t id : first) {
+            impl_->lookup_waiting.insert(id);
+            impl_->lookup_seen.insert(id);
+        }
+        start_thread();
+    }
+    impl_->work_changed.notify_one();
+}
+
+std::vector<LookedUpSong> CatalogSearch::take_lookups() {
+    const std::scoped_lock lock(impl_->mutex);
+    return std::exchange(impl_->lookup_results, {});
 }
 
 SearchState CatalogSearch::state() const {

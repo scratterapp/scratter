@@ -236,6 +236,11 @@ misbehaves. The player page also keeps MusicKit's `localStorage` and
 `sessionStorage` in memory of its own, so the Music-User-Token never reaches
 the profile.
 
+That folder is the default daemon's. One run with `--name NAME` has
+`browser-NAME` next to it (`src/daemon/cef_host/profile_dir.hpp`, #308), since
+Chromium lets only one browser use a profile at a time. Each start of a named
+daemon's CEF deletes the cookies and storage the last one left there.
+
 ## Serving the page without a web server
 
 DRM only works on a "secure origin". A `file://` page isn't one ("EME use is
@@ -385,7 +390,7 @@ after `am:` saying which. Any other line is only logged, as today.
 | `am:track LOAD {"id":"…","title":"…","artist":"…","album":"…","artwork_url":"…","duration_ms":N,"preview":B}` | A song has loaded, the one amLoad number `LOAD` asked for. `id` is the catalog id passed to `amLoad`, even if Apple plays it under another. `artwork_url` has its `{w}` and `{h}` filled in. `preview` is `true` when only Apple's 30-second preview plays, because no one has signed in with an Apple ID yet. A preview's length can arrive late, often only once it plays, so its `am:track` can come twice: first with the whole song's `duration_ms`, then with the preview's. The daemon turns each into the `TrackChangedEvent`, unless `LOAD` isn't the load it waits on (#204). `LOAD` is never `-`. |
 | `am:state playing`, `paused`, `stopped`, `buffering` | MusicKit's play state changed. |
 | `am:ended LOAD` | The song amLoad number `LOAD` loaded played to its end. |
-| `am:error LOAD KIND text` | Something failed. `LOAD` is the number of the `amLoad` it's about, or `-` when it's about none (an `amConfigure` that failed with no `amLoad` waiting for it). `KIND` is one word: `token` (Apple refused the developer token, or it ran out), `not-found` (no such song), `not-playable` (the song exists but can't play here, for example in this country), `network`, `license` (the Widevine license request failed, which is the VMP question in spec 3.1.1), or `other`. `text` is MusicKit's own message, for the log. |
+| `am:error LOAD KIND text` | Something failed. `LOAD` is the number of the `amLoad` it's about, or `-` when it's about none (an `amConfigure` that failed with no `amLoad` waiting for it). `KIND` is one word: `token` (Apple refused the developer token, or it ran out), `not-found` (no such song), `not-playable` (the song exists but can't play here, for example in this country), `network` (also when a MusicKit call the load waits for hasn't answered in 15 seconds, #425), `license` (the Widevine license request failed, which is the VMP question in spec 3.1.1), or `other`. `text` is MusicKit's own message, for the log. |
 
 The JSON after `am:track LOAD` is a single line. The page never prints the
 developer token or the Music-User-Token in any line.
@@ -405,7 +410,18 @@ and a cut never splits a character.
 
 ### How the daemon drives it
 
-- **Starting.** The first song starts CEF on the player page; a film open by
+- **Warming up (#390).** When a window (am-ui) first connects, the daemon
+  starts the browser on the player page ahead of the first song, once per run
+  (`src/daemon/browser_warm_up.hpp`). As it loads, the page asks for Widevine
+  with MusicKit's configuration and makes MediaKeys, which it keeps
+  (`warmUp` in `player_page.hpp`): that starts the CDM process, whose first
+  start can take seconds of CPU, before any song. It sends no license request
+  and doesn't configure MusicKit; the developer token is still read at the
+  first song. Its outcome is a `widevine warm-up` log line. A daemon no window
+  has connected to starts the browser at the first song, as below, and so does
+  one whose warm-up failed.
+- **Starting.** The first song starts CEF on the player page, unless it's up
+  already; a film open by
   then makes the browser go from the film page to `player.invalid/player.html`
   (`PageClient::go_to()`) as soon as the switch is done, before the token is
   read, so the film can't play on meanwhile and the page loads in parallel. Going back to a film goes back the same way. Both
@@ -436,11 +452,17 @@ and a cut never splits a character.
     seeked yet. A preview's length is never more than 30 seconds, whatever
     `duration_ms` says, so a seek can't go past what the page can play
     (`song_length()` in `src/daemon/song_info.hpp`). A song doesn't loop the
-    way the films do: its position stays at the end until `am:ended`.
+    way the films do: its position stays at the end until `am:ended`. If that
+    never comes (MusicKit can swallow the end state, #179), a song that has
+    sat at its end, Playing, for `kEndOfSongGrace` (3 seconds) is treated as
+    ended: `Playback::tick()` does what `am:ended` does. A pause, seek or
+    switch starts the wait over, and a late `am:ended` for that load is
+    ignored.
   - `am:ended` moves the daemon's play queue on (#129, `play_queue.hpp`): the
     next item loads, in the play state the daemon had. So do `am:error
     not-found` and `am:error not-playable`, which skip the song, as Apple Music
-    does. After the last item, and on any other `am:error` (which would fail
+    does. A song's first `am:error network` loads the page again and asks for
+    the song once more (#373). After the last item, and on any other `am:error` (which would fail
     for every song after it too), playback stops: clients see a
     `PlaybackStateEvent` with Stopped, and the queue stays. Whatever loads
     next plays, though, a song, the tone or a film: a Stopped the song came
@@ -449,6 +471,16 @@ and a cut never splits a character.
     other, after the same switch as a `LoadTrackReq`. Play after such a stop
     asks the page for the song again, reading the keyring again first if the
     token was what failed, so Playing never shows over silence.
+  - A page can also get stuck (#425). MusicKit's `stop()`, `setQueue()` and
+    `changeToMediaAtIndex()` wait for the last song to have started, so if one
+    start never finishes, every later song hangs too, and only loading the
+    page again ends that. The page therefore makes one of these calls at a
+    time, and one that takes 15 seconds (`limited()` in `player_page.hpp`)
+    fails the load waiting for it with `am:error LOAD network`. Skipping on
+    doesn't start that time over. A page that has hung can't say so: after
+    `kPageSilence` (30 seconds) without any `am:` line while a song it was
+    sent hasn't loaded, `Playback::tick()` does the same by itself. Waiting
+    for the developer token doesn't count.
   - The events waiting when a switch starts are dropped, and the ones that
     arrive during it are ignored: an `am:ended` from the old song mustn't
     stop the new one. `am:error token` is the exception: the token is
