@@ -5,8 +5,9 @@
 // a 30-second preview. The daemon keeps it in the credential vault under
 // pal::kMusicUserTokenSecret and reads it once at startup (spec 3.3.3, the
 // cold boot vault check). What clients hear is only where sign-in stands
-// (common::AuthState, in an AuthStatusEvent); the token never leaves the
-// daemon, and nothing here prints it.
+// (common::AuthState, in an AuthStatusEvent); the daemon never sends them the
+// token, and nothing here prints it. am-ui reads it from the vault itself, for
+// the library view (src/client/user_library.hpp).
 //
 //   UserToken user_token(*reactor, UserToken::keyring(service));
 //   user_token.start_reading();          // state() is Checking until it's done

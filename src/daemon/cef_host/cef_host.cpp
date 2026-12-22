@@ -1162,7 +1162,7 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
     // Chromium creates its logs readable by everyone, so they're made
     // owner-only first (cef_logs.hpp, #294).
     for (const auto name : kCefLogNames) {
-        if (auto owned = make_owner_only(*profile / name); !owned) {
+        if (auto owned = pal::make_owner_only(*profile / name); !owned) {
             return std::unexpected("couldn't make " + (*profile / name).string() +
                                    " owner-only: " + owned.error().message());
         }
@@ -1202,7 +1202,7 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
     // CefInitialize() deletes cef.log and opens a new one, readable by
     // everyone again. CEF is up (or failed) by now, so this only warns.
     const auto log = *profile / kCefLogName;
-    if (auto owned = make_owner_only(log); !owned) {
+    if (auto owned = pal::make_owner_only(log); !owned) {
         std::fprintf(stderr, "couldn't make %s owner-only: %s\n", log.string().c_str(),
                      owned.error().message().c_str());
     }
