@@ -50,8 +50,7 @@ void SettingsView::draw(const Fonts& fonts) {
             const std::array<ImVec2, 3> tick{{{mark.x, mark.y},
                                               {mark.x + em * 0.25f, mark.y + em * 0.25f},
                                               {mark.x + em * 0.75f, mark.y - em * 0.3f}}};
-            draw.AddPolyline(tick.data(), static_cast<int>(tick.size()), to_u32(kText), 0,
-                             em * 0.12f);
+            draw.AddPolyline(tick.data(), static_cast<int>(tick.size()), to_u32(kText), em * 0.12f);
         }
     }
 }
