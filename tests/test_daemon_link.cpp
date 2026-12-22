@@ -332,6 +332,27 @@ TEST_CASE("the window's link skips through the play queue", "[daemon_link][queue
     CHECK(window.wait_for(l, is(PlaybackState::Stopped)));
 }
 
+// Repeat (#318). The daemon starts with it Off, answers Ok to a change and
+// broadcasts it, and the link follows the mode in the next state event.
+TEST_CASE("the window's link asks for a repeat mode and follows the state",
+          "[daemon_link][repeat]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-repeat";
+    Daemon daemon(name);
+
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(window.wait_for(l, connected, 10s));
+    CHECK(l.state().repeat_mode == am::common::RepeatMode::Off);
+    const auto answer = outcome_of(window, l, l.set_repeat_mode(am::common::RepeatMode::One));
+    REQUIRE(answer.has_value());
+    CHECK(*answer == CommandOutcome::Ok);
+    CHECK(window.wait_for(
+        l, [](const DaemonState& s) { return s.repeat_mode == am::common::RepeatMode::One; }));
+}
+
 TEST_CASE("the window's link fetches the play queue when it changes, and follows its index",
           "[daemon_link][queue]") {
     RuntimeDir dir;

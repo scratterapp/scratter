@@ -38,6 +38,7 @@
 #include "daemon/cef_host/page_scripts.hpp"
 #include "daemon/cef_host/page_session.hpp"
 #include "daemon/cef_host/player_page.hpp"
+#include "daemon/cef_host/profile_dir.hpp"
 #include "daemon/cef_host/sign_in_server.hpp"
 #include "daemon/cef_host/test_film_page.hpp"
 #include "loopback_peer.hpp"
@@ -527,7 +528,12 @@ class PageClient final : public CefClient,
 
     // --- Called on CEF's UI thread by HostApp and BrowserHost -----------
 
+    [[nodiscard]] bool closing() const noexcept { return session_.closing(); }
+
     void open(const std::string& url) {
+        if (session_.closing()) {
+            return; // the daemon quit before CEF's context was ready (#306)
+        }
         // A song or film asked for before CEF's context was up has already
         // picked the page; opening() starts on that one rather than the one
         // the daemon started with.
@@ -581,7 +587,7 @@ class PageClient final : public CefClient,
         } else if (!creating_) {
             mark_closed(); // there was never a browser to close
         }
-        // Otherwise OnAfterCreated() closes it as soon as it exists.
+        // Otherwise OnAfterCreated() schedules its close once it exists.
     }
 
     // --- What session_ asks of the browser (page_session.hpp), UI thread ---
@@ -697,7 +703,12 @@ class PageClient final : public CefClient,
         browser_ = browser;
         creating_ = false;
         if (session_.closing()) {
-            browser_->GetHost()->CloseBrowser(true); // the daemon quit while it started
+            // Closing a windowless Alloy browser synchronously here destroys
+            // platform_delegate_ before CEF's CreateInternal() finishes
+            // NotifyBrowserCreated() on it (#306). Defer the close to the
+            // next turn of the UI loop so browser creation finishes first.
+            CefPostTask(TID_UI,
+                        base::BindOnce(&PageClient::close_browser, CefRefPtr<PageClient>(this)));
             return;
         }
         // A switch of page asked for while the browser was being created.
@@ -749,6 +760,9 @@ class PageClient final : public CefClient,
     // Returning true cancels it.
     bool OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest> request,
                         bool, bool) override {
+        if (session_.closing()) {
+            return true;
+        }
         const std::string url = request->GetURL().ToString();
         if (is_allowed_url(url, sites_now())) {
             return false;
@@ -884,6 +898,14 @@ class PageClient final : public CefClient,
         }
     }
 
+    // UI thread, deferred from OnAfterCreated() when close() ran while the
+    // browser was still being created.
+    void close_browser() {
+        if (browser_) {
+            browser_->GetHost()->CloseBrowser(true);
+        }
+    }
+
     // UI thread, the wait page_gone() gave after the renderer died.
     void reload_due() { session_.reload_due(); }
 
@@ -956,14 +978,19 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
         // software) and an audio service process. Running both on threads of
         // the daemon instead saves about 75 MB (docs/BENCHMARKS.md).
         command_line->AppendSwitch("in-process-gpu");
-        // One switch for both features: a second --disable-features would
+        // One switch for all the features: a second --disable-features would
         // replace the first. PartitionAllocDanglingPtr is a check for
         // Chromium's own developers that aborts at exit when Chromium leaves a
         // dangling pointer behind during shutdown, which it does with the GPU
         // and audio in-process. Only unofficial builds of Chromium, like our
         // own CEF build, have that check; CEF's official builds don't.
-        command_line->AppendSwitchWithValue("disable-features",
-                                            "AudioServiceOutOfProcess,PartitionAllocDanglingPtr");
+        // HardwareMediaKeyHandling is Chromium's own media player on the
+        // desktop (MPRIS, or Windows' media controls), whose buttons would go
+        // to the page behind the daemon's back (#396); ours is
+        // media_controls.hpp. The page's navigator.mediaSession still works.
+        command_line->AppendSwitchWithValue(
+            "disable-features",
+            "AudioServiceOutOfProcess,PartitionAllocDanglingPtr,HardwareMediaKeyHandling");
         // No built-in extensions (the PDF viewer and the like), and none of
         // Chromium's own background requests (field trials, safe-browsing
         // lists). The page's own requests aren't affected.
@@ -993,6 +1020,9 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
 
     // UI thread, once CEF is up: serve the built-in page and open it.
     void OnContextInitialized() override {
+        if (client_->closing()) {
+            return; // the daemon quit before CEF's context was ready (#306)
+        }
         CefRegisterSchemeHandlerFactory("https", "player.invalid", new PageSchemeHandlerFactory);
         client_->open(url_);
     }
@@ -1089,7 +1119,9 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
         }
     }
 
-    auto profile = pal::browser_profile_dir();
+    auto profile = pal::browser_profile_dir().and_then([&](const std::filesystem::path& dir) {
+        return profile_dir_for(dir, options.daemon_name);
+    });
     if (!profile) {
         return std::unexpected("couldn't create the browser profile folder: " +
                                profile.error().message());

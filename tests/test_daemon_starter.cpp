@@ -1,0 +1,153 @@
+// DaemonStarter (src/client/daemon_starter.hpp, #407): when the window starts
+// a daemon, and what it says when that goes wrong. The launch is a stand-in.
+
+#include "client/daemon_starter.hpp"
+#include "client/start_daemon.hpp"
+#include "ipc_channel.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <expected>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <system_error>
+
+using am::client::DaemonStarter;
+using am::client::DaemonState;
+using am::client::LinkStatus;
+using Phase = am::client::StartStatus::Phase;
+
+namespace {
+
+struct Fake {
+    int launches = 0;
+    std::optional<int> exit_code;
+    std::error_code error;
+
+    DaemonStarter starter{[this] -> std::expected<DaemonStarter::Started, std::error_code> {
+        ++launches;
+        if (error) {
+            return std::unexpected(error);
+        }
+        return DaemonStarter::Started{.exit_code = [this] { return exit_code; },
+                                      .log_path = "the.log"};
+    }};
+};
+
+DaemonState not_running() {
+    DaemonState state;
+    state.looked = true;
+    return state;
+}
+
+DaemonState connected() {
+    DaemonState state = not_running();
+    state.status = LinkStatus::Connected;
+    state.connection_count = 1;
+    return state;
+}
+
+} // namespace
+
+TEST_CASE("the window starts a daemon once when there is none", "[daemon_starter]") {
+    Fake fake;
+    fake.starter.follow(DaemonState{}); // hasn't looked for one yet
+    CHECK(fake.launches == 0);
+    fake.starter.follow(not_running());
+    fake.starter.follow(not_running());
+    CHECK(fake.launches == 1);
+    CHECK(fake.starter.status().phase == Phase::Starting);
+    CHECK_FALSE(fake.starter.can_start());
+    fake.starter.follow(connected());
+    CHECK(fake.starter.status().phase == Phase::Idle);
+}
+
+TEST_CASE("a daemon that's already there, or can't be reached, isn't doubled", "[daemon_starter]") {
+    Fake fake;
+    fake.starter.follow(connected());
+    CHECK(fake.launches == 0);
+
+    Fake refused;
+    DaemonState failed = not_running();
+    failed.status = LinkStatus::Failed;
+    failed.error = std::make_error_code(std::errc::permission_denied);
+    refused.starter.follow(failed);
+    CHECK(refused.launches == 0);
+}
+
+TEST_CASE("a daemon that quit stays gone until the button is pressed", "[daemon_starter]") {
+    Fake fake;
+    fake.starter.follow(connected());
+    DaemonState gone = connected();
+    gone.status = LinkStatus::NotRunning;
+    fake.starter.follow(gone);
+    CHECK(fake.launches == 0);
+    REQUIRE(fake.starter.can_start());
+    fake.starter.start();
+    CHECK(fake.launches == 1);
+    CHECK(fake.starter.status().phase == Phase::Starting);
+}
+
+TEST_CASE("another daemon winning the race is fine", "[daemon_starter]") {
+    Fake fake;
+    fake.starter.follow(not_running());
+    fake.exit_code = am::client::kDaemonAlreadyRunning;
+    fake.starter.follow(not_running());
+    CHECK(fake.starter.status().phase == Phase::Idle);
+    fake.starter.follow(not_running());
+    CHECK(fake.launches == 1);
+}
+
+TEST_CASE("a daemon that stops straight away is reported and not retried", "[daemon_starter]") {
+    Fake fake;
+    fake.starter.follow(not_running());
+    fake.exit_code = 1;
+    fake.starter.follow(not_running());
+    CHECK(fake.starter.status().phase == Phase::Stopped);
+    CHECK(fake.starter.status().exit_code == 1);
+    CHECK(fake.starter.status().log_path == "the.log");
+    fake.starter.follow(not_running());
+    CHECK(fake.launches == 1);
+
+    fake.exit_code.reset();
+    fake.starter.start(); // the button
+    CHECK(fake.launches == 2);
+    CHECK(fake.starter.status().phase == Phase::Starting);
+}
+
+TEST_CASE("a daemon that can't be started says why", "[daemon_starter]") {
+    Fake fake;
+    fake.error = std::make_error_code(std::errc::no_such_file_or_directory);
+    fake.starter.follow(not_running());
+    fake.starter.follow(not_running());
+    CHECK(fake.launches == 1);
+    CHECK(fake.starter.status().phase == Phase::CouldntStart);
+    CHECK(fake.starter.status().error == std::errc::no_such_file_or_directory);
+    CHECK(fake.starter.can_start());
+}
+
+TEST_CASE("starting a daemon that isn't there fails, whatever its name", "[daemon_starter]") {
+    const auto program = std::filesystem::temp_directory_path() / "am-no-such-daemon";
+    const std::string usual{am::pal::kDaemonEndpoint};
+    for (const std::string& name : {usual, std::string{"am-test-daemon-starter"}}) {
+        const auto started = am::client::start_daemon(program, name);
+        REQUIRE_FALSE(started.has_value());
+        // Linux can't start one at all yet.
+        CHECK((started.error() == std::errc::no_such_file_or_directory ||
+               started.error() == std::errc::function_not_supported));
+    }
+}
+
+TEST_CASE("a platform that can't start one waits as before", "[daemon_starter]") {
+    Fake fake;
+    fake.error = std::make_error_code(std::errc::function_not_supported);
+    fake.starter.follow(not_running());
+    CHECK(fake.starter.status().phase == Phase::Idle);
+    CHECK_FALSE(fake.starter.can_start());
+
+    DaemonStarter off{{}};
+    off.follow(not_running());
+    CHECK_FALSE(off.can_start());
+    CHECK(off.status().phase == Phase::Idle);
+}

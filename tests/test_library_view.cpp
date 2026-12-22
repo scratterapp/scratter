@@ -342,6 +342,45 @@ TEST_CASE("signed-out and auth states draw cleanly and clear loaded playlists") 
     scene.frame();
 }
 
+TEST_CASE("a sign-in the daemon's browser couldn't serve says so under the button (#308)") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.state.auth = am::common::AuthState::SignedOut;
+    // The words a frame draws, which ImGui can log to the clipboard: here a
+    // string of the test's, never the system's.
+    static std::string drawn;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        drawn = text;
+    };
+    const auto says_why = [&scene] {
+        drawn.clear();
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        ImGui::LogToClipboard();
+        scene.view.draw(scene.fonts, scene.state, scene.telemetry, *scene.link, {}, scene.screen);
+        ImGui::LogFinish();
+        ImGui::Render();
+        CHECK(drawn.find("Sign in with your Apple ID") != std::string::npos);
+        return drawn.find("couldn't start the browser") != std::string::npos;
+    };
+
+    CHECK_FALSE(says_why());
+    scene.state.last_result =
+        am::client::CommandResult{.id = 1,
+                                  .command = am::client::Command::SignIn,
+                                  .outcome = am::client::CommandOutcome::Failed};
+    CHECK(says_why());
+    // A new daemon hasn't refused anything yet, until it does.
+    ++scene.state.connection_count;
+    CHECK_FALSE(says_why());
+    scene.state.last_result->id = 2;
+    CHECK(says_why());
+    // Another command's failure isn't about signing in.
+    scene.state.last_result->id = 3;
+    scene.state.last_result->command = am::client::Command::Play;
+    CHECK_FALSE(says_why());
+}
+
 TEST_CASE("empty library, error, and track-error states draw cleanly") {
     const Headless imgui{{960.0f, 600.0f}};
 
@@ -935,6 +974,33 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
     }
 }
 
+// The player bar has the same repeat button as the now-playing view (#318),
+// right of the middle: a click asks for the next mode and shows it at once.
+TEST_CASE("the player bar's repeat button asks for the next mode", "[library][repeat]") {
+    const ImVec2 size{960.0f, 640.0f};
+    const Headless imgui{size};
+    Scene scene;
+    scene.frame();
+    const float em = ImGui::GetFontSize();
+    const float top = size.y - em * 0.5f - em * 4.6f;
+    const ImVec2 repeat{size.x * 0.5f + em * 4.05f + em * 0.75f, top + em * 4.6f * 0.40f};
+    CHECK(scene.view.repeat_shown() == am::common::RepeatMode::Off);
+    const am::client::RequestId before = scene.link->stop();
+    scene.click(repeat);
+    CHECK(scene.view.repeat_shown() == am::common::RepeatMode::All);
+    std::optional<am::client::CommandResult> answer;
+    for (int i = 0; i < 500 && !answer; ++i) {
+        if (const auto r = scene.link->state().last_result; r && r->id > before) {
+            answer = r;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    REQUIRE(answer.has_value());
+    CHECK(answer->id == before + 1);
+    CHECK(answer->command == am::client::Command::SetRepeatMode);
+    CHECK(scene.screen == Screen::Library);
+}
+
 namespace {
 
 // Where the player bar puts things (library_view.cpp's kBarEms and kGapEms),
@@ -1288,6 +1354,8 @@ TEST_CASE("the player bar keeps its volume at the default and the smallest windo
         CHECK(scene.view.volume_width() >= em * 3.0f);
         // Wider windows get the full slider, narrow ones a shorter one.
         CHECK(scene.view.volume_width() <= em * 6.5f);
+        // Its label starts right of the repeat button, not on top of it (#318).
+        CHECK(scene.view.volume_gap() >= em * 0.5f);
     }
     const ImVec2 wide{1024.0f, 600.0f};
     const Headless imgui{wide};

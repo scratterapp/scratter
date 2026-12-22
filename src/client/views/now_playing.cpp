@@ -132,6 +132,8 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         asked_volume_id_ = link.set_volume(percent);
     };
 
+    repeat_.follow(state);
+
     // The position to show, the same way: what this window seeked to, until
     // the daemon's position is there (SeekBar).
     const bool loaded = has_loaded_track(state);
@@ -273,7 +275,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         problems.push_back(auth_problem_text(state.auth_problem));
     }
     if (fresh_result) {
-        std::string failure = command_failure_text(*state.last_result);
+        std::string failure = command_failure_text(*state.last_result, state.auth);
         if (!failure.empty()) {
             problems.push_back(std::move(failure));
         }
@@ -363,9 +365,10 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::PopFont();
     y += em + em * 0.9f;
 
-    // The controls: previous, play/pause and next in the middle, stop at the
-    // right end. Previous and Next work through the daemon's play queue
-    // (#290), and like play/pause they need something loaded.
+    // The controls: previous, play/pause and next in the middle, repeat at
+    // the right end. Previous and Next work through the
+    // daemon's play queue (#290), and like play/pause they need something
+    // loaded.
     const float middle_x = (left + right) * 0.5f;
     const float gap = em * 1.2f;
     ImGui::SetCursorPos({middle_x - big - gap - small * 2.0f, y + big - small});
@@ -386,12 +389,11 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     if (round_button("##next", "Next (Right)", Icon::Next, small, false, loaded)) {
         link.next();
     }
+    // Repeat at the right end (#318). No Stop button (#346): Play/Pause does
+    // what it was for, and keeps the place in the song.
     ImGui::SetCursorPos(
         {std::max(next_left + small * 2.0f + em * 0.8f, right - small * 2.0f), y + big - small});
-    if (round_button("##stop", "Stop", Icon::Stop, small, false,
-                     state.playback != PlaybackState::Stopped)) {
-        link.stop();
-    }
+    repeat_.draw("##repeat", small, link);
     y += big * 2.0f + em * 0.9f;
 
     // The volume: a thin bar across the column, between "VOL" and the

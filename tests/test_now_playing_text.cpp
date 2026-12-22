@@ -40,6 +40,20 @@ TEST_CASE("a command that worked shows nothing, one that didn't says why", "[now
           "Couldn't change the volume: the daemon didn't answer in time.");
 }
 
+TEST_CASE("the repeat button goes Off, All, One and round again", "[now_playing][repeat]") {
+    using am::common::RepeatMode;
+    CHECK(next_repeat_mode(RepeatMode::Off) == RepeatMode::All);
+    CHECK(next_repeat_mode(RepeatMode::All) == RepeatMode::One);
+    CHECK(next_repeat_mode(RepeatMode::One) == RepeatMode::Off);
+    // Each mode has its own tooltip.
+    CHECK(std::string{repeat_tooltip(RepeatMode::Off)} != repeat_tooltip(RepeatMode::All));
+    CHECK(std::string{repeat_tooltip(RepeatMode::All)} != repeat_tooltip(RepeatMode::One));
+    CHECK(command_failure_text({.id = 4,
+                                .command = Command::SetRepeatMode,
+                                .outcome = CommandOutcome::NotSupported}) ==
+          "Couldn't change repeat: the daemon can't do that yet.");
+}
+
 TEST_CASE("each playback state has a word", "[now_playing]") {
     using am::common::PlaybackState;
     CHECK(std::string{playback_word(PlaybackState::Playing)} == "Playing");
@@ -158,6 +172,41 @@ TEST_CASE("a refused seek says the tone has no length", "[now_playing]") {
           "Couldn't seek: the tone has no length to seek in.");
 }
 
+// On Windows the songs play in WebView2, which may not be there (#200).
+TEST_CASE("a song that can't play without WebView2 says what to do", "[now_playing]") {
+    using am::client::CommandResult;
+    using am::common::AuthState;
+    constexpr auto kWebView2 = SongBrowser::WebView2;
+    const std::string help{kWebView2Help};
+    const auto failed = [](Command command) {
+        return CommandResult{.id = 1, .command = command, .outcome = CommandOutcome::Failed};
+    };
+    CHECK(command_failure_text(failed(Command::LoadTrack), kWebView2) ==
+          "Couldn't switch sources: " + help);
+    CHECK(command_failure_text(failed(Command::ReplaceQueue), kWebView2) ==
+          "Couldn't play the queue: " + help);
+    CHECK(command_failure_text(failed(Command::Next), kWebView2) == "Couldn't skip ahead: " + help);
+    CHECK(command_failure_text(failed(Command::Previous), kWebView2) ==
+          "Couldn't go back: " + help);
+    CHECK(song_answer_line(CommandOutcome::Failed, kWebView2) == help);
+
+    // A sign-in while signed out fails only for that; in any other state the
+    // keyring may be why.
+    CHECK(command_failure_text(failed(Command::SignIn), AuthState::SignedOut, kWebView2) ==
+          "Couldn't sign in: " + help);
+    CHECK(command_failure_text(failed(Command::SignIn), AuthState::Checking, kWebView2) ==
+          "Couldn't sign in: the daemon is still reading the keyring, there's no keyring, or "
+          "WebView2 didn't start.");
+
+    // The rest has nothing to do with the browser.
+    for (const Command command : {Command::Seek, Command::SignOut, Command::SetVolume}) {
+        CHECK(command_failure_text(failed(command), kWebView2) ==
+              command_failure_text(failed(command), SongBrowser::Cef));
+    }
+    CHECK(song_answer_line(CommandOutcome::TimedOut, kWebView2) ==
+          song_answer_line(CommandOutcome::TimedOut, SongBrowser::Cef));
+}
+
 TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_playing]") {
     using am::common::AuthState;
     CHECK(command_failure_text(
@@ -168,6 +217,25 @@ TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_p
               {.id = 4, .command = Command::SignIn, .outcome = CommandOutcome::Failed}) ==
           "Couldn't sign in: the daemon is still reading the keyring, there's no keyring, or CEF "
           "didn't start.");
+    // Refused while signed out, it's the browser that didn't start (#308).
+    // Any other state, command or answer reads as without the state.
+    const am::client::CommandResult refused{
+        .id = 4, .command = Command::SignIn, .outcome = CommandOutcome::Failed};
+    CHECK(command_failure_text(refused, AuthState::SignedOut) ==
+          "Couldn't sign in: the daemon couldn't start the browser that serves the sign-in page. "
+          "Its log says why.");
+    for (const auto auth : {AuthState::Checking, AuthState::Unavailable, AuthState::SigningIn}) {
+        CHECK(command_failure_text(refused, auth) == command_failure_text(refused));
+    }
+    for (const auto& other :
+         {am::client::CommandResult{
+              .id = 5, .command = Command::SignIn, .outcome = CommandOutcome::TimedOut},
+          am::client::CommandResult{
+              .id = 6, .command = Command::Play, .outcome = CommandOutcome::Failed},
+          am::client::CommandResult{
+              .id = 7, .command = Command::SignIn, .outcome = CommandOutcome::Ok}}) {
+        CHECK(command_failure_text(other, AuthState::SignedOut) == command_failure_text(other));
+    }
     CHECK(command_failure_text(
               {.id = 5, .command = Command::SignOut, .outcome = CommandOutcome::Failed}) ==
           "Couldn't sign out: the daemon is still reading the keyring, or there's no keyring.");

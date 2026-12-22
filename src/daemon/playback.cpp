@@ -105,9 +105,11 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
     const bool page_was_sending = (switching_ && switching_->page_was_sending) ||
                                   (uses_page(source_) && audio_.state() == PlaybackState::Playing);
     // A song that stopped by itself (it ended, or the page couldn't play it)
-    // wasn't stopped by anyone, and neither was a daemon that started
-    // quiet: whatever comes next plays.
-    if ((song_stopped_itself_ || started_quiet_) && resume == PlaybackState::Stopped) {
+    // wasn't stopped by anyone, and neither was a switch that a sign-out
+    // stopped or a daemon that started quiet: whatever comes next plays.
+    const bool switch_stopped_itself = switching_ && switching_->stopped_on_sign_out;
+    if ((song_stopped_itself_ || switch_stopped_itself || started_quiet_) &&
+        resume == PlaybackState::Stopped) {
         resume = PlaybackState::Playing;
     }
     song_stopped_itself_ = false;
@@ -318,7 +320,6 @@ void Playback::after_state_change() {
         started_quiet_ = false; // played or paused: a Stop from here on was asked for
     }
     if (playing) {
-        song_stopped_itself_ = false;
         song_needs_reload_ = false;
     }
     if (replay) {
@@ -346,6 +347,7 @@ bool Playback::set_state(PlaybackState wanted) noexcept {
     if (state() == wanted) {
         return false;
     }
+    song_stopped_itself_ = false; // someone asked for this state, a Stop too
     if (switching_) {
         switching_->resume = wanted;
         switching_->stopped_on_sign_out = false;
@@ -375,6 +377,37 @@ void Playback::tick() {
         call(hooks_.sync_outputs); // the page plays the song, if it's to play
     }
     end_song_if_stuck();
+    reload_page_if_silent();
+}
+
+std::chrono::steady_clock::time_point Playback::now() const {
+    return hooks_.now ? hooks_.now() : std::chrono::steady_clock::now();
+}
+
+void Playback::page_asked() {
+    if (!silent_since_) {
+        silent_since_ = now();
+    }
+}
+
+void Playback::page_heard() {
+    if (silent_since_) {
+        silent_since_ = now();
+    }
+}
+
+// A switch or presses still settling are about to ask for another song, and the
+// reload would load the one being left, so it waits for them.
+void Playback::reload_page_if_silent() {
+    if (!silent_since_ || switching_ || settling_ || now() - *silent_since_ < kPageSilence) {
+        return;
+    }
+    call(hooks_.page_silent);
+    if (song_retried_) {
+        stop_song();
+    } else {
+        retry_song();
+    }
 }
 
 // A song's position holds at its end until the page says am:ended. If that
@@ -391,14 +424,13 @@ void Playback::end_song_if_stuck() {
         at_end_since_.reset();
         return;
     }
-    const auto now = hooks_.now ? hooks_.now() : std::chrono::steady_clock::now();
     if (!at_end_since_) {
-        at_end_since_ = now;
+        at_end_since_ = now();
         return;
     }
-    if (now - *at_end_since_ >= kEndOfSongGrace) {
+    if (now() - *at_end_since_ >= kEndOfSongGrace) {
         at_end_since_.reset();
-        next_or_stop(); // a late am:ended is for an old load, which judge() ignores
+        song_ended(); // a late am:ended is for an old load, which judge() ignores
     }
 }
 
@@ -418,6 +450,7 @@ void Playback::finish_switch() {
         if (done.stopped_on_sign_out) {
             song_stopped_itself_ = true;
             song_needs_reload_ = true;
+            silent_since_.reset();
         } else if (done.settle) {
             // The page isn't asked yet: tick() does once presses settle. The
             // number moves on now, so the old song's events are old news.
@@ -435,6 +468,9 @@ void Playback::finish_switch() {
         let_page_back_in(done);
     } else if (done.to == TrackSource::Tone) {
         audio_.top_up(sine_); // full before render() asks, like at startup
+    }
+    if (done.to != TrackSource::Catalog) {
+        silent_since_.reset(); // no song is waited for any more
     }
     // render() rewound when it saw the stop; without a sound card nothing
     // did. Either way the new source starts at 0.
@@ -491,6 +527,7 @@ void Playback::retry_song() {
     const microseconds at =
         seeking_ ? seeking_->to : microseconds{static_cast<std::int64_t>(audio_.position_micros())};
     call(hooks_.reload_page);
+    silent_since_.reset(); // the new page gets as long as the old one
     request_song(false);
     if (at > microseconds::zero() && uses_page(source_)) {
         call(hooks_.seek_page, at);
@@ -498,9 +535,16 @@ void Playback::retry_song() {
 }
 
 void Playback::stop_song() {
-    // During a switch the song is on its way out already, and a stop asked
-    // for during a seek is what the seek ends in.
-    if (switching_ || state() == PlaybackState::Stopped) {
+    // During a switch the song is on its way out already.
+    if (switching_) {
+        return;
+    }
+    // Stopped by hand or not, the page has no song now, so Play asks for it
+    // again rather than showing Playing at 0:00 (#425).
+    song_needs_reload_ = true;
+    silent_since_.reset();
+    // A stop asked for during a seek is what the seek ends in.
+    if (state() == PlaybackState::Stopped) {
         return;
     }
     // The stop wins at once: a seek under way is dropped, as a switch would
@@ -509,7 +553,6 @@ void Playback::stop_song() {
     seeking_.reset();
     audio_.set_state(PlaybackState::Stopped);
     song_stopped_itself_ = true;
-    song_needs_reload_ = true;
     call(hooks_.stopped_itself);
 }
 
@@ -570,6 +613,12 @@ bool Playback::on_signed_out() {
     if (song_known() && song_.preview) {
         return false; // already a preview
     }
+    if (settling_) {
+        // The page hasn't been asked for this song yet. Play asks for it now,
+        // so tick() mustn't too. The page is let in again for that load.
+        settling_ = false;
+        audio_.let_page_write(true);
+    }
     if (state() != PlaybackState::Stopped) {
         stop_song();
         return true;
@@ -579,6 +628,7 @@ bool Playback::on_signed_out() {
     // than resuming it. Keep song_stopped_itself_ false so a manual Stop still
     // carries over to the next switch.
     song_needs_reload_ = true;
+    silent_since_.reset();
     if (seeking_) {
         // Drop a seek ending in Stopped so finish_seek() doesn't jump to the
         // full-song target and emit seeked after sign-out.
@@ -644,6 +694,7 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
 void Playback::take_song(PageTrack song) {
     song_ = std::move(song);
     song_track_load_ = song_load_;
+    silent_since_.reset();
     set_audio_length();
 }
 

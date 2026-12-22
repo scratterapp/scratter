@@ -51,6 +51,33 @@ inline std::uint8_t step_volume(std::uint8_t current, int steps) {
     return static_cast<std::uint8_t>(std::clamp(current + steps * kVolumeStep, 0, 100));
 }
 
+// What a click on the repeat button asks for: Off, then All, then One, then
+// Off again (#318).
+inline common::RepeatMode next_repeat_mode(common::RepeatMode mode) {
+    switch (mode) {
+    case common::RepeatMode::Off:
+        return common::RepeatMode::All;
+    case common::RepeatMode::All:
+        return common::RepeatMode::One;
+    case common::RepeatMode::One:
+        break;
+    }
+    return common::RepeatMode::Off;
+}
+
+// The repeat button's tooltip: the mode now, and what a click does.
+inline const char* repeat_tooltip(common::RepeatMode mode) {
+    switch (mode) {
+    case common::RepeatMode::Off:
+        return "Repeat: off (click to repeat the queue)";
+    case common::RepeatMode::All:
+        return "Repeat: queue (click to repeat this song)";
+    case common::RepeatMode::One:
+        return "Repeat: this song (click to turn off)";
+    }
+    return "Repeat";
+}
+
 inline const char* playback_word(common::PlaybackState state) {
     switch (state) {
     case common::PlaybackState::Playing:
@@ -65,9 +92,27 @@ inline const char* playback_word(common::PlaybackState state) {
     return "Stopped";
 }
 
+// The hidden browser the daemon built with this window plays songs in. When it
+// won't start, what the user can do about it differs.
+enum class SongBrowser : std::uint8_t {
+    Cef,
+    WebView2, // Microsoft's, from the system: it can be missing or broken (#200)
+};
+#ifdef AM_PLAYS_THROUGH_WEBVIEW2 // src/client/CMakeLists.txt
+inline constexpr SongBrowser kSongBrowser = SongBrowser::WebView2;
+#else
+inline constexpr SongBrowser kSongBrowser = SongBrowser::Cef;
+#endif
+
+// What to do when WebView2 didn't start. The daemon only says that it didn't, not
+// that it's missing, so this covers both. Setup puts a missing one back.
+inline constexpr std::string_view kWebView2Help =
+    "Microsoft's WebView2 didn't start. If it's missing, installing the app again adds it.";
+
 // "Couldn't pause: the daemon can't do that yet." for a command that didn't
 // work, or an empty string for one that did.
-inline std::string command_failure_text(const CommandResult& result) {
+inline std::string command_failure_text(const CommandResult& result,
+                                        SongBrowser browser = kSongBrowser) {
     const char* verb = "do that";
     switch (result.command) {
     case Command::Play:
@@ -109,6 +154,9 @@ inline std::string command_failure_text(const CommandResult& result) {
     case Command::Previous:
         verb = "go back";
         break;
+    case Command::SetRepeatMode:
+        verb = "change repeat";
+        break;
     case Command::GetQueue: // the link's own, never in last_result
         verb = "read the queue";
         break;
@@ -140,7 +188,15 @@ inline std::string command_failure_text(const CommandResult& result) {
         // only when the daemon can't start CEF. Next and Previous also fail
         // on an empty queue, which the window, asking only while something is
         // loaded, doesn't meet. (Next on the last item stops, #290.)
-        why = result.command == Command::SignIn
+        if (browser == SongBrowser::WebView2 &&
+            (result.command == Command::LoadTrack || result.command == Command::ReplaceQueue ||
+             result.command == Command::Next || result.command == Command::Previous)) {
+            return std::string{"Couldn't "} + verb + ": " + std::string{kWebView2Help};
+        }
+        why = result.command == Command::SignIn && browser == SongBrowser::WebView2
+                  ? "the daemon is still reading the keyring, there's no keyring, or WebView2 "
+                    "didn't start"
+              : result.command == Command::SignIn
                   ? "the daemon is still reading the keyring, there's no keyring, or CEF "
                     "didn't start"
               : result.command == Command::SignOut || result.command == Command::CheckSignIn
@@ -161,6 +217,23 @@ inline std::string command_failure_text(const CommandResult& result) {
         break;
     }
     return std::string{"Couldn't "} + verb + ": " + why + ".";
+}
+
+// The same, given where sign-in stands. The daemon refuses a sign-in for one
+// of three reasons, and two of them have a state of their own (Checking and
+// Unavailable). So one refused while signed out means the browser that serves
+// the sign-in page didn't start (#308).
+inline std::string command_failure_text(const CommandResult& result, common::AuthState auth,
+                                        SongBrowser browser = kSongBrowser) {
+    if (result.command == Command::SignIn && result.outcome == CommandOutcome::Failed &&
+        auth == common::AuthState::SignedOut) {
+        if (browser == SongBrowser::WebView2) {
+            return "Couldn't sign in: " + std::string{kWebView2Help};
+        }
+        return "Couldn't sign in: the daemon couldn't start the browser that serves the sign-in "
+               "page. Its log says why.";
+    }
+    return command_failure_text(result, browser);
 }
 
 // Unavailable with VaultRefused: there is a keyring, but it wouldn't hand
@@ -293,7 +366,8 @@ inline const char* source_label(common::TrackSource source) {
 // User-facing status line after clicking a song or playlist to play.
 // Empty once the player accepted the command (the player bar and button reflect
 // playback); non-empty while starting or if the command failed.
-[[nodiscard]] inline std::string_view song_answer_line(std::optional<CommandOutcome> outcome) {
+[[nodiscard]] inline std::string_view song_answer_line(std::optional<CommandOutcome> outcome,
+                                                       SongBrowser browser = kSongBrowser) {
     if (!outcome) {
         return "Starting\xE2\x80\xA6"; // …
     }
@@ -303,7 +377,8 @@ inline const char* source_label(common::TrackSource source) {
     case CommandOutcome::NotSupported:
         return "This build doesn't include Apple Music playback";
     case CommandOutcome::Failed:
-        return "Couldn't start playback";
+        // Playing a song or a playlist fails only when the browser won't start.
+        return browser == SongBrowser::WebView2 ? kWebView2Help : "Couldn't start playback";
     case CommandOutcome::BadRequest:
         return "Couldn't read that playback request";
     case CommandOutcome::NotConnected:

@@ -32,6 +32,7 @@
 // Call everything here from one thread, the daemon's reactor thread. The
 // browser runs on threads of its own, so the reactor keeps running as before.
 
+#include "common/app_name.hpp"
 #include "common/telemetry_shm.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/cef_host/page_events.hpp"
@@ -70,6 +71,9 @@ struct BrowserHostOptions {
     // so the daemon can wake its reactor (Reactor::wake() is safe from any
     // thread) and call take_page_events(). Must not block.
     std::function<void()> on_page_event;
+    // The daemon's --name, for the CEF host: each name has a browser profile
+    // of its own (cef_host/profile_dir.hpp, #308).
+    std::string daemon_name{common::kDaemonName};
 
     // For tests of the WebView2 host (#200); the CEF host ignores both.
     // The browser's profile folder instead of its own default, so a test

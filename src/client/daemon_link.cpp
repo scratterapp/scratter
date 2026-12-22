@@ -54,13 +54,14 @@ FrameHeader make_header(Opcode opcode, std::uint64_t seq_id) {
 struct Request {
     RequestId id = 0;
     Command command = Command::Play;
-    std::uint8_t volume_percent = 0;        // SetVolume only
-    TrackSource source = TrackSource::Tone; // LoadTrack only
-    std::uint64_t position_micros = 0;      // Seek only
-    std::uint64_t catalog_id = 0;           // LoadTrack of TrackSource::Catalog only
-    std::vector<QueueItem> queue_items;     // ReplaceQueue only
-    std::size_t queue_index = 0;            // ReplaceQueue only
-    bool play_if_paused = false;            // ReplaceQueue only
+    std::uint8_t volume_percent = 0;          // SetVolume only
+    RepeatMode repeat_mode = RepeatMode::Off; // SetRepeatMode only
+    TrackSource source = TrackSource::Tone;   // LoadTrack only
+    std::uint64_t position_micros = 0;        // Seek only
+    std::uint64_t catalog_id = 0;             // LoadTrack of TrackSource::Catalog only
+    std::vector<QueueItem> queue_items;       // ReplaceQueue only
+    std::size_t queue_index = 0;              // ReplaceQueue only
+    bool play_if_paused = false;              // ReplaceQueue only
 };
 
 // A command that went out, waiting for its CommandAck or CommandNak.
@@ -129,6 +130,7 @@ struct DaemonLink::Impl {
         publish([&](DaemonState& s) {
             s.status = status;
             s.error = error;
+            s.looked = true;
         });
     }
 
@@ -323,6 +325,7 @@ struct DaemonLink::Impl {
                 s.has_playback = true;
                 s.playback = body->state;
                 s.volume_percent = body->volume_percent;
+                s.repeat_mode = body->repeat_mode;
                 s.position_micros = body->position_micros;
             });
             return true;
@@ -534,6 +537,9 @@ struct DaemonLink::Impl {
         case Command::SetVolume:
             return transmit(encode_message(make_header(Opcode::SetVolumeReq, r.id),
                                            SetVolumeBody{.volume_percent = r.volume_percent}));
+        case Command::SetRepeatMode:
+            return transmit(encode_message(make_header(Opcode::SetRepeatModeReq, r.id),
+                                           SetRepeatModeBody{.mode = r.repeat_mode}));
         case Command::LoadTrack:
             return transmit(encode_message(
                 make_header(Opcode::LoadTrackReq, r.id),
@@ -607,6 +613,7 @@ RequestId DaemonLink::ask(Command command, std::uint8_t volume_percent, TrackSou
     return impl_->enqueue({.id = 0,
                            .command = command,
                            .volume_percent = volume_percent,
+                           .repeat_mode = RepeatMode::Off,
                            .source = source,
                            .position_micros = position_micros,
                            .catalog_id = catalog_id,
@@ -622,6 +629,18 @@ RequestId DaemonLink::toggle() { return ask(Command::Toggle, 0); }
 RequestId DaemonLink::next() { return ask(Command::Next, 0); }
 RequestId DaemonLink::previous() { return ask(Command::Previous, 0); }
 RequestId DaemonLink::set_volume(std::uint8_t percent) { return ask(Command::SetVolume, percent); }
+RequestId DaemonLink::set_repeat_mode(common::RepeatMode mode) {
+    return impl_->enqueue({.id = 0,
+                           .command = Command::SetRepeatMode,
+                           .volume_percent = 0,
+                           .repeat_mode = mode,
+                           .source = TrackSource::Tone,
+                           .position_micros = 0,
+                           .catalog_id = 0,
+                           .queue_items = {},
+                           .queue_index = 0,
+                           .play_if_paused = false});
+}
 RequestId DaemonLink::load_track(TrackSource source) { return ask(Command::LoadTrack, 0, source); }
 RequestId DaemonLink::load_song(std::uint64_t catalog_id) {
     return ask(Command::LoadTrack, 0, TrackSource::Catalog, 0, catalog_id);
@@ -631,6 +650,7 @@ RequestId DaemonLink::replace_queue(std::vector<QueueItem> items, std::size_t st
     return impl_->enqueue({.id = 0,
                            .command = Command::ReplaceQueue,
                            .volume_percent = 0,
+                           .repeat_mode = RepeatMode::Off,
                            .source = TrackSource::Catalog,
                            .position_micros = 0,
                            .catalog_id = 0,

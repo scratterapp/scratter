@@ -62,6 +62,7 @@ void LibraryView::follow(const DaemonState& state) {
     // A new daemon connection: any queue feedback from before it no longer applies.
     if (state.connection_count != seen_connection_) {
         seen_connection_ = state.connection_count;
+        results_after_ = state.last_result ? state.last_result->id : 0;
         clear_asked_queue();
         clear_active_playlist();
     }
@@ -364,6 +365,20 @@ void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
         ImGui::Dummy({0.0f, em * 0.6f});
         if (chip("Sign in", true)) {
             link.sign_in();
+        }
+        // The newest answer, when it's a no to that button: a daemon whose
+        // browser didn't start stays signed out (#308).
+        if (state.last_result && state.last_result->id > results_after_ &&
+            state.last_result->command == Command::SignIn) {
+            const std::string failure = command_failure_text(*state.last_result, state.auth);
+            if (!failure.empty()) {
+                ImGui::Dummy({0.0f, em * 0.6f});
+                ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextUnformatted(failure.c_str(), failure.c_str() + failure.size());
+                ImGui::PopTextWrapPos();
+                ImGui::PopStyleColor();
+            }
         }
         return;
     }
@@ -817,6 +832,15 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     if (round_button("##next", "Next (Right)", Icon::Next, small, false, loaded)) {
         link.next();
     }
+    // Repeat to the right of the middle (#318), where it stays clear of
+    // Previous and Next (#345) on either side of play/pause.
+    repeat_.follow(state);
+    const float repeat_radius = em * 0.75f;
+    // Close to Next, so a short volume slider still fits in the smallest window.
+    const float repeat_left = center_x + skip_apart + small + em * 0.6f;
+    const float repeat_right = repeat_left + repeat_radius * 2.0f;
+    ImGui::SetCursorScreenPos({repeat_left, buttons_y - repeat_radius});
+    repeat_.draw("##repeat", repeat_radius, link);
     const std::uint64_t daemon_position =
         telemetry.mapped() ? telemetry.snapshot().pts_micros : state.position_micros;
     const std::uint64_t length = loaded ? state.track_duration_micros : 0;
@@ -825,7 +849,7 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     const float line_y = top + bar_height * 0.80f;
     ImGui::PushFont(nullptr, kBodySize * 0.8f);
     // How far right the middle controls reach; the volume stays clear of it.
-    float middle_right = center_x + skip_apart + small + em * 1.0f;
+    float middle_right = repeat_right + em * 0.6f;
     const std::string clock = format_clock(position);
     // The bar keeps clear of the title on the left, times included.
     const float info_right = mini_at.x + info_width;
@@ -884,10 +908,12 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     const float room = toggles_left - em * 1.2f - label_width - middle_right;
     const float slider_width = std::min(em * 6.5f, room);
     volume_width_ = 0.0f;
+    volume_gap_ = 0.0f;
     if (slider_width >= em * 3.0f) {
         volume_width_ = slider_width;
         const float slider_x = toggles_left - em * 1.2f - slider_width;
-        ImGui::SetCursorScreenPos({slider_x - em * 2.6f, middle_y - em * 0.36f});
+        volume_gap_ = slider_x - label_width - repeat_right;
+        ImGui::SetCursorScreenPos({slider_x - label_width, middle_y - em * 0.36f});
         small_caps(fonts, "VOL", kTextDim);
         if (!slider_held_) {
             slider_volume_ = state.volume_percent;
