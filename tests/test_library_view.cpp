@@ -342,6 +342,45 @@ TEST_CASE("signed-out and auth states draw cleanly and clear loaded playlists") 
     scene.frame();
 }
 
+TEST_CASE("a sign-in the daemon's browser couldn't serve says so under the button (#308)") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.state.auth = am::common::AuthState::SignedOut;
+    // The words a frame draws, which ImGui can log to the clipboard: here a
+    // string of the test's, never the system's.
+    static std::string drawn;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        drawn = text;
+    };
+    const auto says_why = [&scene] {
+        drawn.clear();
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        ImGui::LogToClipboard();
+        scene.view.draw(scene.fonts, scene.state, scene.telemetry, *scene.link, {}, scene.screen);
+        ImGui::LogFinish();
+        ImGui::Render();
+        CHECK(drawn.find("Sign in with your Apple ID") != std::string::npos);
+        return drawn.find("couldn't start the browser") != std::string::npos;
+    };
+
+    CHECK_FALSE(says_why());
+    scene.state.last_result =
+        am::client::CommandResult{.id = 1,
+                                  .command = am::client::Command::SignIn,
+                                  .outcome = am::client::CommandOutcome::Failed};
+    CHECK(says_why());
+    // A new daemon hasn't refused anything yet, until it does.
+    ++scene.state.connection_count;
+    CHECK_FALSE(says_why());
+    scene.state.last_result->id = 2;
+    CHECK(says_why());
+    // Another command's failure isn't about signing in.
+    scene.state.last_result->id = 3;
+    scene.state.last_result->command = am::client::Command::Play;
+    CHECK_FALSE(says_why());
+}
+
 TEST_CASE("empty library, error, and track-error states draw cleanly") {
     const Headless imgui{{960.0f, 600.0f}};
 

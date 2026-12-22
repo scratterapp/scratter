@@ -275,7 +275,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         problems.push_back(auth_problem_text(state.auth_problem));
     }
     if (fresh_result) {
-        std::string failure = command_failure_text(*state.last_result);
+        std::string failure = command_failure_text(*state.last_result, state.auth);
         if (!failure.empty()) {
             problems.push_back(std::move(failure));
         }

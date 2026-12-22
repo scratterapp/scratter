@@ -418,6 +418,7 @@ int run_daemon(int argc, char** argv) {
         auto options_cef = options->cef;
         options_cef.sample_rate_hz = sample_rate;
         options_cef.page = page_for(to);
+        options_cef.daemon_name = options->name;
         options_cef.on_page_event = [&reactor] { reactor->wake(); };
         auto started = am::daemon::BrowserHost::start(options_cef, *audio);
         if (!started) {
@@ -539,6 +540,10 @@ int run_daemon(int argc, char** argv) {
                                        playback->repeat(), playback->state()));
         tick_in(std::chrono::milliseconds::zero()); // speeds up or slows down to match
     };
+    auto send_song = [&](std::uint64_t catalog_id, std::uint64_t load) {
+        cef->load_song(catalog_id, load, playback->next_song_id());
+        playback->page_asked();
+    };
     // Asks the player page for a song, once it has the developer token. The
     // first song reads the token from the keyring; the page keeps it.
     auto request_song = [&](std::uint64_t catalog_id, std::uint64_t load, bool again) {
@@ -547,7 +552,7 @@ int run_daemon(int argc, char** argv) {
                          static_cast<unsigned long long>(catalog_id));
         }
         if (cef->has_developer_token()) {
-            cef->load_song(catalog_id, load, playback->next_song_id());
+            send_song(catalog_id, load);
             return;
         }
         std::fprintf(stderr, "reading the developer token from the keyring\n");
@@ -652,6 +657,13 @@ int run_daemon(int argc, char** argv) {
                         std::fprintf(stderr, "reloading the player page\n");
                         cef->reload_page();
                     }
+                },
+            .page_silent =
+                [&] {
+                    std::fprintf(stderr,
+                                 "the player page has said nothing about Apple Music song "
+                                 "%llu\n",
+                                 static_cast<unsigned long long>(playback->song_id()));
                 },
             .now = [] { return std::chrono::steady_clock::now(); }});
 
@@ -1062,7 +1074,7 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         if (for_this_song) {
-            cef->load_song(playback->song_id(), playback->song_load(), playback->next_song_id());
+            send_song(playback->song_id(), playback->song_load());
         }
         go_on_with_sign_in();
     };
@@ -1072,6 +1084,7 @@ int run_daemon(int argc, char** argv) {
             on_sign_in_event(event); // whatever plays, and during a switch too
             return;
         }
+        playback->page_heard();
         // A refused token is refused for every song, so it counts even
         // during a switch, when the page still speaks for the source on its
         // way out.
