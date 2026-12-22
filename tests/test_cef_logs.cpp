@@ -1,8 +1,8 @@
 // CEF's log files, created owner-only before CEF opens them
-// (src/daemon/cef_host/cef_logs.hpp, #294). The daemon test checks the logs
+// (pal::make_owner_only(), #294 and #312). The daemon test checks the logs
 // after a real CEF start ("[daemon][cef]" in test_daemon.cpp).
 
-#include "daemon/cef_host/cef_logs.hpp"
+#include "browser_files.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -19,7 +19,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-using am::daemon::make_owner_only;
+using am::pal::make_owner_only;
 
 // A folder of its own under the system temp folder, deleted at the end.
 class TempDir {
@@ -85,4 +85,67 @@ TEST_CASE("a log in a folder that isn't there fails and says why", "[cef_logs]")
     REQUIRE_FALSE(made.has_value());
     CHECK(made.error() == std::errc::no_such_file_or_directory);
     CHECK_FALSE(fs::exists(log));
+}
+
+TEST_CASE("a new log is 0600 whatever the umask", "[cef_logs]") {
+    const TempDir dir("umask");
+    for (const mode_t mask : {mode_t{0}, mode_t{0777}}) {
+        const auto log = dir.path() / ("cef." + std::to_string(mask) + ".log");
+        const mode_t before = ::umask(mask);
+        const auto made = make_owner_only(log);
+        ::umask(before);
+        REQUIRE(made.has_value());
+        CHECK(mode_of(log) == 0600);
+    }
+}
+
+TEST_CASE("a symlink in a log's place is refused and its target is untouched", "[cef_logs]") {
+    const TempDir dir("symlink");
+    const auto target = dir.path() / "target";
+    std::ofstream(target) << "not a log\n";
+    REQUIRE(::chmod(target.c_str(), 0644) == 0);
+    const auto log = dir.path() / "cef.log";
+    fs::create_symlink(target, log);
+
+    const auto made = make_owner_only(log);
+    REQUIRE_FALSE(made.has_value());
+    CHECK(made.error() == std::errc::too_many_symbolic_link_levels);
+    CHECK(fs::is_symlink(log));
+    CHECK(read_file(target) == "not a log\n");
+    CHECK(mode_of(target) == 0644);
+}
+
+TEST_CASE("a symlink to nothing in a log's place creates nothing", "[cef_logs]") {
+    const TempDir dir("dangling");
+    const auto target = dir.path() / "target";
+    const auto log = dir.path() / "cef.log";
+    fs::create_symlink(target, log);
+
+    CHECK_FALSE(make_owner_only(log).has_value());
+    CHECK_FALSE(fs::exists(target));
+}
+
+TEST_CASE("a FIFO in a log's place is refused without waiting for it", "[cef_logs]") {
+    const TempDir dir("fifo");
+    const auto log = dir.path() / "cef.log";
+    REQUIRE(::mkfifo(log.c_str(), 0644) == 0);
+
+    const auto made = make_owner_only(log);
+    REQUIRE_FALSE(made.has_value());
+    CHECK(made.error() == std::errc::invalid_argument);
+    CHECK(fs::is_fifo(log));
+}
+
+TEST_CASE("a hard link in a log's place is refused and the file keeps its mode", "[cef_logs]") {
+    const TempDir dir("hardlink");
+    const auto other = dir.path() / "other";
+    std::ofstream(other) << "not a log\n";
+    REQUIRE(::chmod(other.c_str(), 0644) == 0);
+    const auto log = dir.path() / "cef.log";
+    fs::create_hard_link(other, log);
+
+    const auto made = make_owner_only(log);
+    REQUIRE_FALSE(made.has_value());
+    CHECK(made.error() == std::errc::too_many_links);
+    CHECK(mode_of(other) == 0644);
 }
