@@ -1,5 +1,5 @@
 // am-ui: the app window. It connects to the daemon in the background
-// (daemon_link.hpp) and shows what's playing, with play/pause, stop and volume
+// (daemon_link.hpp) and shows what's playing, with play/pause and volume
 // (views/now_playing.cpp), the signed-in user's playlists (views/library_view.cpp),
 // a search of the Apple Music catalog (views/search_view.cpp) and the play queue
 // (views/queue_view.cpp), or a waiting screen while the daemon isn't there.

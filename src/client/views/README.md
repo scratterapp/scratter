@@ -4,7 +4,7 @@ Dear ImGui views for `am-ui` (Library, Search, Queue, Spectrum). See `docs/SPECI
 section 3.4.2.
 
 - `waiting_view.cpp`: what the window shows while the daemon isn't connected.
-- `now_playing.cpp`: what's playing, the position, play/pause, stop and volume.
+- `now_playing.cpp`: what's playing, the position, play/pause and volume.
 - `spectrum.cpp`: the spectrum's 64 bars along the bottom of the now-playing view.
 - `library_view.cpp`: the signed-in user's playlists down the side
   (`../user_library.hpp`), the open one's songs, and a player bar along the

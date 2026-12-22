@@ -22,7 +22,6 @@ void draw_app_label(const Fonts& fonts);
 enum class Icon : std::uint8_t {
     Play,
     Pause,
-    Stop,
     Previous,
     Next,
     RepeatOff,
