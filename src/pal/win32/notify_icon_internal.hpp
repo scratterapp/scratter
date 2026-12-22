@@ -35,8 +35,8 @@ inline constexpr std::size_t kTipCapacity = 128;
     return cut;
 }
 
-// The menu's items, top to bottom; a separator goes before Open and before
-// Quit.
+// The menu's items, top to bottom, under what's playing (tray_menu.hpp); a
+// separator goes before Open.
 inline constexpr std::array<TrayAction, 5> kMenu = {
     TrayAction::PlayPause, TrayAction::Next, TrayAction::Previous,
     TrayAction::Open,      TrayAction::Quit,

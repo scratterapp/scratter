@@ -32,6 +32,7 @@
 #include "notify_icon_internal.hpp"
 #include "reactor.hpp"
 #include "tray_icon.hpp"
+#include "tray_menu.hpp"
 
 #include "common/app_name.hpp"
 
@@ -39,6 +40,7 @@
 
 #include <sddl.h>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 
 #include <atomic>
 #include <cstddef>
@@ -143,11 +145,6 @@ struct Wanted {
     common::PlaybackState state = common::PlaybackState::Stopped;
 };
 
-struct MenuDeleter {
-    void operator()(HMENU menu) const noexcept { ::DestroyMenu(menu); }
-};
-using MenuHandle = std::unique_ptr<std::remove_pointer_t<HMENU>, MenuDeleter>;
-
 } // namespace
 
 struct TrayIcon::Impl {
@@ -173,7 +170,7 @@ struct TrayIcon::Impl {
     LRESULT on_message(UINT message, WPARAM wparam, LPARAM lparam);
     bool add_icon();
     void show_wanted();
-    void show_menu(int x, int y) const;
+    void show_menu(int x, int y);
     void send(TrayAction action) const;
     void tear_down();
 
@@ -202,6 +199,7 @@ struct TrayIcon::Impl {
     HICON icon = nullptr; // shared (LR_SHARED or a system icon): never destroyed
     bool icon_added = false;
     bool quit = false;
+    TrayMenu* open_menu = nullptr; // while it's open
     Wanted shown;
 };
 
@@ -409,6 +407,11 @@ void TrayIcon::Impl::run_window() const {
 }
 
 LRESULT TrayIcon::Impl::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
+    if (open_menu != nullptr) {
+        if (const auto answer = open_menu->on_message(message, wparam, lparam)) {
+            return *answer;
+        }
+    }
     switch (message) {
     case kIconMessage:
         switch (LOWORD(lparam)) {
@@ -469,19 +472,27 @@ void TrayIcon::Impl::show_wanted() {
     ::Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
-void TrayIcon::Impl::show_menu(int x, int y) const {
-    const MenuHandle menu{::CreatePopupMenu()};
-    if (!menu) {
+void TrayIcon::Impl::show_menu(int x, int y) {
+    // The screen it opens on says how big things are there.
+    UINT dpi = USER_DEFAULT_SCREEN_DPI;
+    UINT same_dpi = 0;
+    ::GetDpiForMonitor(::MonitorFromPoint({x, y}, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI,
+                       &dpi, &same_dpi);
+    HIGHCONTRASTW contrast{};
+    contrast.cbSize = sizeof(contrast);
+    const bool plain =
+        ::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) != 0 &&
+        (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
+
+    TrayMenu::Song song;
+    if (shown.track) {
+        song = {.title = widen(shown.track->title), .artist = widen(shown.track->artist)};
+    }
+    TrayMenu menu{std::move(song), shown.state, dpi, plain};
+    if (menu.handle() == nullptr) {
         return;
     }
-    for (const TrayAction action : notify_icon::kMenu) {
-        if (action == TrayAction::Open || action == TrayAction::Quit) {
-            ::AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
-        }
-        const std::wstring label = widen(tray_menu_label(action, shown.state));
-        ::AppendMenuW(menu.get(), MF_STRING, notify_icon::menu_id(action), label.c_str());
-    }
-    ::SetMenuDefaultItem(menu.get(), notify_icon::menu_id(TrayAction::Open), FALSE);
+    ::SetMenuDefaultItem(menu.handle(), notify_icon::menu_id(TrayAction::Open), FALSE);
 
     // The menu only closes on a click elsewhere if our window is in the
     // foreground while it's open, and needs a message afterwards to close
@@ -489,9 +500,12 @@ void TrayIcon::Impl::show_menu(int x, int y) const {
     ::SetForegroundWindow(window);
     const UINT align =
         ::GetSystemMetrics(SM_MENUDROPALIGNMENT) != 0 ? TPM_RIGHTALIGN : TPM_LEFTALIGN;
-    const BOOL picked = ::TrackPopupMenuEx(
-        menu.get(), TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | align, x, y,
-        window, nullptr);
+    // The window gets the menu's messages meanwhile, to draw it (on_message()).
+    open_menu = &menu;
+    const BOOL picked =
+        ::TrackPopupMenuEx(menu.handle(), TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | align,
+                           x, y, window, nullptr);
+    open_menu = nullptr;
     ::PostMessageW(window, WM_NULL, 0, 0);
     if (quit) {
         return; // the menu ended because the icon is going away
