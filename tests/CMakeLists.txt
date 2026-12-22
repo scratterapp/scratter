@@ -66,6 +66,7 @@ set(AM_TESTS
     test_page_scripts
     test_page_log
     test_sign_in_server
+    test_sign_in_http
     test_page_session
     test_web_view_page
     test_token_reader
@@ -479,6 +480,17 @@ if(AM_BUILD_FUZZERS)
     add_test(NAME fuzz_page_events
              COMMAND fuzz_page_events -runs=100000
                      "-dict=${CMAKE_CURRENT_SOURCE_DIR}/data/page_events.dict")
+
+    # The sign-in page's HTTP (#289). The dictionary holds whole header lines, so
+    # the fuzzer gets past the request line quickly.
+    add_executable(fuzz_sign_in_http fuzz_sign_in_http.cpp)
+    target_link_libraries(fuzz_sign_in_http PRIVATE am_common)
+    target_compile_options(fuzz_sign_in_http PRIVATE -fsanitize=fuzzer)
+    target_link_options(fuzz_sign_in_http PRIVATE -fsanitize=fuzzer)
+    am_enable_warnings(fuzz_sign_in_http)
+    add_test(NAME fuzz_sign_in_http
+             COMMAND fuzz_sign_in_http -runs=100000
+                     "-dict=${CMAKE_CURRENT_SOURCE_DIR}/data/sign_in_http.dict")
 
     # A fetched cover's header checks and, past them, SDL_image's decoder,
     # starting from the pictures in data/covers/. SDL_image gets libFuzzer's
