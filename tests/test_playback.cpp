@@ -1678,6 +1678,27 @@ TEST_CASE("a sign-out during a switch stops a catalog song and leaves test sourc
         CHECK(f.audio->state() == PlaybackState::Playing);
         CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{8, false}});
     }
+    SECTION("Next before the stopped switch is done plays, as it does after it (#430)") {
+        SongFixture f({song(7), song(8), song(9)});
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        CHECK(f.playback->on_signed_out());
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        CHECK(f.playback->state() == PlaybackState::Playing);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 9);
+        CHECK(f.audio->state() == PlaybackState::Playing);
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{9, false}});
+    }
+    SECTION("a Stop by hand after the sign-out's still carries over to Next") {
+        SongFixture f({song(7), song(8), song(9)});
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        CHECK(f.playback->on_signed_out());
+        f.command(PlaybackState::Playing);
+        f.command(PlaybackState::Stopped);
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
     SECTION("switching to a catalog song already heading to Stopped is a no-op") {
         SongFixture f({song(7), song(8)});
         f.command(PlaybackState::Stopped);
