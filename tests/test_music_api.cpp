@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <string>
 
 namespace {
@@ -153,4 +154,44 @@ TEST_CASE("library next links stay inside /v1/me/library/ and preserve limit", "
         am::net::library_next_request("dev", "usr", "/v1/me/library/playlists/p.1/tracks", 50, "");
     REQUIRE(no_query.has_value());
     CHECK(no_query->url == "/v1/me/library/playlists/p.1/tracks?limit=50");
+}
+
+TEST_CASE("adding tracks to a library playlist is a JSON request with both tokens", "[music-api]") {
+    const std::array<am::net::TrackRef, 2> tracks{{
+        {.id = "1440857786"},
+        {.id = "i.abc123", .kind = am::net::TrackKind::LibrarySong},
+    }};
+    const auto request = am::net::add_playlist_tracks_request("dev", "usr", "p.abc123", tracks);
+    REQUIRE(request.has_value());
+    CHECK(request->url == "https://api.music.apple.com/v1/me/library/playlists/p.abc123/tracks");
+    CHECK(request->body == R"({"data":[{"id":"1440857786","type":"songs"},)"
+                           R"({"id":"i.abc123","type":"library-songs"}]})");
+    REQUIRE(request->headers.size() == 3);
+    CHECK(request->headers[0].name == "Authorization");
+    CHECK(request->headers[0].value == "Bearer dev");
+    CHECK(request->headers[1].name == "Music-User-Token");
+    CHECK(request->headers[1].value == "usr");
+    CHECK(request->headers[2].name == "Content-Type");
+    CHECK(request->headers[2].value == "application/json");
+}
+
+TEST_CASE("a track id can't break out of the JSON body", "[music-api]") {
+    const std::array<am::net::TrackRef, 1> tracks{{{.id = "a\"b\\c\n\x01/é"}}};
+    const auto request = am::net::add_playlist_tracks_request("d", "u", "p.a/b", tracks, "");
+    REQUIRE(request.has_value());
+    CHECK(request->url == "/v1/me/library/playlists/p.a%2Fb/tracks");
+    CHECK(request->body ==
+          "{\"data\":[{\"id\":\"a\\\"b\\\\c\\u000a\\u0001/é\",\"type\":\"songs\"}]}");
+}
+
+TEST_CASE("adding tracks refuses a bad playlist, no tracks or an empty id", "[music-api]") {
+    const std::array<am::net::TrackRef, 1> one{{{.id = "1"}}};
+    const std::array<am::net::TrackRef, 2> empty_id{{{.id = "1"}, {.id = ""}}};
+    for (const std::string_view bad : {"", ".", ".."}) {
+        INFO(bad);
+        CHECK(am::net::add_playlist_tracks_request("d", "u", bad, one).error() ==
+              am::net::HttpError::BadRequest);
+    }
+    CHECK_FALSE(am::net::add_playlist_tracks_request("d", "u", "p.a", {}).has_value());
+    CHECK_FALSE(am::net::add_playlist_tracks_request("d", "u", "p.a", empty_id).has_value());
 }
