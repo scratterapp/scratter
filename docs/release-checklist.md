@@ -6,6 +6,21 @@ the first three items are open questions, not chores. None of this is legal advi
 [`LEGAL.md`](../LEGAL.md) is the public notice, and the spec's Non-goals section
 (`SPECIFICATION.md`, just before section 6) lists what the project won't do.
 
+## Making the draft
+
+Set the version in the root `CMakeLists.txt`, merge that, then tag it on `main` with a
+signed tag and push the tag:
+
+```sh
+git tag -s v0.1.0 -m "Scratter 0.1.0"
+git push origin v0.1.0
+```
+
+A tag like `v0.1.0-beta.1` makes a pre-release. `.github/workflows/release.yml` then builds
+and tests the Windows installer, installs and uninstalls it once, and puts it in a **draft**
+release with its checksum. Only maintainers can see a draft. Go through the list below, fix the
+notes, and press Publish by hand.
+
 ## Blockers
 
 These have to be settled before the first public binary.
