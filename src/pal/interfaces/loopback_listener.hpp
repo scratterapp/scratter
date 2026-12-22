@@ -26,8 +26,9 @@
 //   // On any other thread, when the sign-in ends or the daemon quits:
 //   listener->stop();
 //
-// It doesn't check who connects: any program on this machine can, whichever
-// user runs it. That's what loopback_peer.hpp is for.
+// Of a client it checks only that its address is 127.0.0.1, not who it is: any
+// program on this machine can connect, whichever user runs it. That's what
+// loopback_peer.hpp is for.
 //
 //   Linux:    not written yet; open() fails with function_not_supported
 //             (src/pal/linux/loopback_listener_none.cpp).
@@ -79,7 +80,7 @@ class LoopbackConnection {
     LoopbackConnection& operator=(const LoopbackConnection&) = delete;
 
     // The client's port, for loopback_peer_is_this_user(). Its address is
-    // always 127.0.0.1.
+    // always 127.0.0.1: accept() lets in no other.
     [[nodiscard]] std::uint16_t peer_port() const noexcept;
 
     // Waits for bytes and puts as many as there are, up to all of `buffer`, at
@@ -118,8 +119,11 @@ class LoopbackListener {
     [[nodiscard]] std::uint16_t port() const noexcept;
 
     // Waits for the next client. One that has gone again before it's accepted
-    // isn't an error: this waits for the next. The connection may not outlive
-    // the listener.
+    // isn't an error: this waits for the next. Neither is one from any address
+    // but 127.0.0.1, which is closed unread: a program can connect here from
+    // 127.0.0.2 with the port a browser has on 127.0.0.1, and
+    // loopback_peer_is_this_user(), which gets only the ports, would take it
+    // for the browser. The connection may not outlive the listener.
     [[nodiscard]] std::expected<LoopbackConnection, std::error_code>
     accept(std::chrono::steady_clock::time_point deadline);
 

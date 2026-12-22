@@ -46,10 +46,18 @@ Clock::time_point soon() { return Clock::now() + 20s; }
 // A client's socket. The listener has started Winsock.
 class Client {
   public:
-    explicit Client(std::uint16_t port, std::uint32_t to = INADDR_LOOPBACK)
+    // From `from`:`from_port`, or wherever the OS picks.
+    explicit Client(std::uint16_t port, std::uint32_t to = INADDR_LOOPBACK,
+                    std::uint32_t from = INADDR_ANY, std::uint16_t from_port = 0)
         : socket_(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) {
         sockaddr_in address{};
         address.sin_family = AF_INET;
+        address.sin_port = htons(from_port);
+        address.sin_addr.s_addr = htonl(from);
+        if (from != INADDR_ANY) {
+            CHECK(::bind(socket_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) ==
+                  0);
+        }
         address.sin_port = htons(port);
         address.sin_addr.s_addr = htonl(to);
         connected_ =
@@ -297,6 +305,38 @@ TEST_CASE("clients are served one after another, whatever the last one did",
         }
         CHECK((!got || *got == 0));
     }
+}
+
+TEST_CASE("a client from another loopback address is never handed over", "[loopback_listener]") {
+    constexpr std::uint32_t kOther = 0x7F000002; // 127.0.0.2
+    auto listener = open_listener();
+    Client browser(listener.port());
+    REQUIRE(browser.connected());
+    // The browser's port number, on the other address: the peer check, which
+    // only gets the ports, couldn't tell the two apart.
+    Client twin(listener.port(), INADDR_LOOPBACK, kOther, browser.port());
+    REQUIRE(twin.connected());
+    CHECK(twin.port() == browser.port());
+    twin.send("twin");
+    Client last(listener.port());
+    REQUIRE(last.connected());
+    browser.send("browser");
+    last.send("last");
+
+    std::array<char, 16> buffer{};
+    for (const std::string_view expected : {"browser", "last"}) {
+        auto connection = accept_from(listener);
+        const auto got = connection.read(buffer, soon());
+        REQUIRE(got);
+        CHECK(std::string_view(buffer.data(), *got) == expected);
+    }
+
+    // On its own it isn't handed over either, and the wait still ends in time.
+    const Client alone(listener.port(), INADDR_LOOPBACK, kOther);
+    REQUIRE(alone.connected());
+    const auto nobody = listener.accept(Clock::now() + 100ms);
+    REQUIRE_FALSE(nobody);
+    CHECK(nobody.error() == std::errc::timed_out);
 }
 
 TEST_CASE("only 127.0.0.1 is listened on, and nobody can share the port", "[loopback_listener]") {
