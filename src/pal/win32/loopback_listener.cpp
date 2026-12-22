@@ -253,6 +253,13 @@ std::expected<LoopbackConnection, std::error_code> LoopbackListener::accept(Dead
                 Socket socket(
                     ::accept(impl_->socket.get(), reinterpret_cast<sockaddr*>(&peer), &length));
                 if (socket.valid()) {
+                    // Only from 127.0.0.1 (see accept() in the interface). Another
+                    // client may be waiting: accept() has set the event again if so,
+                    // and going round checks the deadline, however many of these
+                    // come.
+                    if (peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
+                        return std::unexpected(WSAEWOULDBLOCK);
+                    }
                     return socket;
                 }
                 // It has gone again; there may be another behind it.
