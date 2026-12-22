@@ -19,6 +19,7 @@ if(LINUX)
         linux/daemon_launch_none.cpp
         linux/web_view_none.cpp
         linux/tray_icon_none.cpp
+        linux/settings_files_none.cpp
     )
 elseif(WIN32)
     list(APPEND AM_PAL_SOURCES
@@ -36,6 +37,7 @@ elseif(WIN32)
         win32/daemon_launch.cpp
         win32/webview2_view.cpp
         win32/notify_icon.cpp
+        win32/settings_files_none.cpp
     )
 else()
     message(FATAL_ERROR "Unsupported platform: only Linux and Windows are supported")
