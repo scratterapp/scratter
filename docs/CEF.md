@@ -236,6 +236,11 @@ misbehaves. The player page also keeps MusicKit's `localStorage` and
 `sessionStorage` in memory of its own, so the Music-User-Token never reaches
 the profile.
 
+That folder is the default daemon's. One run with `--name NAME` has
+`browser-NAME` next to it (`src/daemon/cef_host/profile_dir.hpp`, #308), since
+Chromium lets only one browser use a profile at a time. Each start of a named
+daemon's CEF deletes the cookies and storage the last one left there.
+
 ## Serving the page without a web server
 
 DRM only works on a "secure origin". A `file://` page isn't one ("EME use is

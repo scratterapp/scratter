@@ -128,6 +128,7 @@ class LibraryView {
     std::optional<std::size_t> picked_; // the song row clicked last, in that playlist
     bool scroll_to_top_ = false;        // a new playlist was opened
     std::uint64_t seen_connection_ = 0; // clears stale queue feedback on daemon reconnect
+    RequestId results_after_ = 0;       // the newest answer from before that connection
 
     // Tracks the newest Play/Shuffle/double-click queue request (for error
     // feedback on the open playlist) and independently tracks which playlist

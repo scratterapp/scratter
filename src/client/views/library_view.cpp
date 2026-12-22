@@ -62,6 +62,7 @@ void LibraryView::follow(const DaemonState& state) {
     // A new daemon connection: any queue feedback from before it no longer applies.
     if (state.connection_count != seen_connection_) {
         seen_connection_ = state.connection_count;
+        results_after_ = state.last_result ? state.last_result->id : 0;
         clear_asked_queue();
         clear_active_playlist();
     }
@@ -364,6 +365,20 @@ void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
         ImGui::Dummy({0.0f, em * 0.6f});
         if (chip("Sign in", true)) {
             link.sign_in();
+        }
+        // The newest answer, when it's a no to that button: a daemon whose
+        // browser didn't start stays signed out (#308).
+        if (state.last_result && state.last_result->id > results_after_ &&
+            state.last_result->command == Command::SignIn) {
+            const std::string failure = command_failure_text(*state.last_result, state.auth);
+            if (!failure.empty()) {
+                ImGui::Dummy({0.0f, em * 0.6f});
+                ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextUnformatted(failure.c_str(), failure.c_str() + failure.size());
+                ImGui::PopTextWrapPos();
+                ImGui::PopStyleColor();
+            }
         }
         return;
     }

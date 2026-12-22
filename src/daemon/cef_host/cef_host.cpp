@@ -38,6 +38,7 @@
 #include "daemon/cef_host/page_scripts.hpp"
 #include "daemon/cef_host/page_session.hpp"
 #include "daemon/cef_host/player_page.hpp"
+#include "daemon/cef_host/profile_dir.hpp"
 #include "daemon/cef_host/sign_in_server.hpp"
 #include "daemon/cef_host/test_film_page.hpp"
 #include "loopback_peer.hpp"
@@ -1118,7 +1119,9 @@ std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOpti
         }
     }
 
-    auto profile = pal::browser_profile_dir();
+    auto profile = pal::browser_profile_dir().and_then([&](const std::filesystem::path& dir) {
+        return profile_dir_for(dir, options.daemon_name);
+    });
     if (!profile) {
         return std::unexpected("couldn't create the browser profile folder: " +
                                profile.error().message());
