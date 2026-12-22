@@ -70,10 +70,11 @@ if(WIN32)
     target_link_libraries(am_pal PUBLIC am_win32_headers)
 
     # thread, runtimeobject has WinRT activation for the media controls (SMTC),
-    # crypt32 has DPAPI (CryptProtectData) for the vault, and ws2_32 is Winsock,
-    # for the sign-in page's server (loopback_listener.cpp). COM, Credential
-    # Manager and the rest come from libraries MSVC links by default.
-    target_link_libraries(am_pal PRIVATE avrt runtimeobject crypt32 ws2_32)
+    # crypt32 has DPAPI (CryptProtectData) for the vault, iphlpapi has the TCP
+    # tables for loopback_peer.cpp, and ws2_32 is Winsock, for that and the
+    # sign-in page's server (loopback_listener.cpp). COM, Credential Manager and
+    # the rest come from libraries MSVC links by default.
+    target_link_libraries(am_pal PRIVATE avrt runtimeobject crypt32 iphlpapi ws2_32)
 
     # The WebView2 SDK, fetched from NuGet (cmake/WebView2.cmake), for
     # win32/webview2_view.cpp (#200).
