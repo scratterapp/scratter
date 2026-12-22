@@ -1,0 +1,9 @@
+# What a sign-in request is made of, for fuzz_sign_in_http.
+"GET / HTTP/1.1\x0d\x0a"
+"POST /token HTTP/1.1\x0d\x0a"
+"Host: a\x0d\x0a"
+"Origin: a\x0d\x0a"
+"Cookie: a\x0d\x0a"
+"Content-Length: 3\x0d\x0a"
+"Transfer-Encoding: chunked\x0d\x0a"
+"\x0d\x0a\x0d\x0a"
