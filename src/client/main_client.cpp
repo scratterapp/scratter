@@ -358,6 +358,11 @@ int run_window(int argc, char** argv) {
             SDL_PushEvent(&event);
         }
     };
+    // Register the live-resize watcher before any worker thread starts calling
+    // SDL_PushEvent() (#421): declared before `link`, `catalog_search`,
+    // `user_library` and `covers` so it outlives all of them.
+    am::client::LiveRedraw live_redraw;
+
     am::client::DaemonLinkOptions link_options;
     link_options.name = options->daemon_name;
     const auto link_started = std::chrono::steady_clock::now(); // for --print-startup-time
@@ -501,11 +506,12 @@ int run_window(int argc, char** argv) {
     };
 
     // While an edge of the window is dragged on Windows, the loop below is
-    // stuck in SDL's event call, so this draws instead.
-    const am::client::LiveRedraw live_redraw{[&] {
+    // stuck in SDL's event call, so this draws instead. Disarmed before
+    // `update_window` and the locals it captures go out of scope (#421).
+    const auto armed_live_redraw = live_redraw.arm([&] {
         pacer.on_event();
         update_window({});
-    }};
+    });
 
     while (!quit) {
         // Sleep in SDL_WaitEventTimeout until there is an event or the pacer

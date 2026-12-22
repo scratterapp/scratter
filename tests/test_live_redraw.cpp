@@ -7,6 +7,8 @@
 #include <SDL3/SDL.h>
 #include <catch2/catch_test_macros.hpp>
 
+#include <thread>
+
 namespace {
 
 void push(Uint32 type, Sint32 data1) {
@@ -70,4 +72,31 @@ TEST_CASE("nothing is drawn once it is gone") {
 
     push(SDL_EVENT_WINDOW_EXPOSED, 1);
     CHECK(frames == 0);
+}
+
+TEST_CASE("a worker thread pushing wake events while registered does not race (#421)") {
+    const SdlEvents sdl;
+    int frames = 0;
+    am::client::LiveRedraw live;
+
+    // Disarmed before the loop: an exposed event does nothing.
+    push(SDL_EVENT_WINDOW_EXPOSED, 1);
+    CHECK(frames == 0);
+
+    std::thread worker([] {
+        for (int i = 0; i < 200; ++i) {
+            SDL_Event event{};
+            event.type = SDL_EVENT_USER;
+            SDL_PushEvent(&event);
+        }
+    });
+    {
+        const auto armed = live.arm([&frames] { ++frames; });
+        push(SDL_EVENT_WINDOW_EXPOSED, 1);
+        CHECK(frames == 1);
+    }
+    // Disarmed again after the guard ends, while the worker may still push.
+    push(SDL_EVENT_WINDOW_EXPOSED, 1);
+    CHECK(frames == 1);
+    worker.join();
 }
