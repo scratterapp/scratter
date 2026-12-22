@@ -1,0 +1,173 @@
+#pragma once
+
+// The part of a web view's audio bridge that doesn't depend on how the
+// samples get to us (#200, #426): a script that taps every media element the
+// page plays into an AudioWorklet of the platform's own. Windows' bridge
+// (pal/win32/web_audio_bridge.hpp) puts it in front of its shared-memory ring.
+//
+// It isn't a script by itself but the middle of one: a platform joins its own
+// parts around it with join_web_audio_tap(), all inside one function. The part
+// before it opens that function and returns early where the bridge shouldn't
+// run (a frame, another browser). The part after it calls
+//
+//   startTap(rate, worklet, ready)
+//
+// once, with the sink's rate, the code of an AudioWorklet that registers a
+// processor called 'am-tap', and a function that gets its AudioWorkletNode.
+// The node has one stereo input and no outputs, so nothing it gets plays out
+// loud, and its port is sent true while something tapped is playing and false
+// while nothing is. What the worklet does with its blocks is the platform's
+// business, but they only ever go to our own output: never kept, saved or
+// sent anywhere else.
+//
+// tests/web_audio_bridge.test.js runs it under Node as part of Windows'
+// script. Each literal stays under MSVC's 16 KB.
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <string_view>
+
+namespace am::common {
+
+inline constexpr std::string_view kWebAudioTapScript = R"js(
+let graph = null;          // { context, node }, once it's ready
+const waiting = [];        // taps from before the graph was ready
+const tapped = new WeakSet();
+const playing = new Set(); // tapped elements playing now
+let nodes = 0;             // tapped AudioNodes, which are on while tapped
+let contextReady = null;
+let contextFailed = null;
+const contextPromise = new Promise((resolve, reject) => {
+  contextReady = resolve;
+  contextFailed = reject;
+});
+contextPromise.catch(() => {});
+
+const log = (text) => console.log(`audio bridge: ${text}`);
+
+// Tells the worklet whether anything tapped is playing.
+function update() {
+  if (graph) graph.node.port.postMessage(playing.size > 0 || nodes > 0);
+}
+
+function connect(what) {
+  const { context, node } = graph;
+  try {
+    if (what instanceof HTMLMediaElement) {
+      context.createMediaElementSource(what).connect(node);
+      if (!what.paused) playing.add(what);
+    } else {
+      what.connect(node);
+      ++nodes;
+    }
+  } catch (e) {
+    log(`can't tap it: ${e && e.message}`);
+    return;
+  }
+  update();
+  if (context.state !== 'running') context.resume().catch(() => {});
+}
+
+function tap(what) {
+  if (tapped.has(what)) return;
+  tapped.add(what);
+  if (what instanceof HTMLMediaElement) {
+    what.addEventListener('playing', () => {
+      playing.add(what);
+      update();
+      if (graph && graph.context.state !== 'running') graph.context.resume().catch(() => {});
+    });
+    const stopped = () => { playing.delete(what); update(); };
+    what.addEventListener('pause', stopped);
+    what.addEventListener('ended', stopped);
+    what.addEventListener('emptied', stopped);
+  }
+  if (graph) {
+    connect(what);
+  } else {
+    waiting.push(what);
+  }
+}
+
+async function makeGraph(rate, worklet) {
+  const context = new AudioContext({ sampleRate: rate, latencyHint: 'playback' });
+  if (context.sampleRate !== rate) {
+    context.close().catch(() => {});
+    throw new Error(`the context runs at ${context.sampleRate} Hz`);
+  }
+  const url = URL.createObjectURL(new Blob([worklet], { type: 'text/javascript' }));
+  try {
+    await context.audioWorklet.addModule(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  const node = new AudioWorkletNode(context, 'am-tap', {
+    numberOfInputs: 1,
+    numberOfOutputs: 0,
+    channelCount: 2,
+    channelCountMode: 'explicit',
+    channelInterpretation: 'speakers',
+  });
+  // Chromium stops letting the sound card drive a context whose output has
+  // been all zeros for a while, and drives it from a plain timer instead,
+  // which runs late by up to half a second now and then: the worklet's blocks
+  // come in bursts and our buffer runs dry (#316). A constant far below
+  // anything audible keeps the output from being all zeros. (So a web
+  // view mustn't mute the page either: Chromium does the same to a muted one.)
+  if (typeof context.createConstantSource === 'function') {
+    const awake = context.createConstantSource();
+    awake.offset.value = 1e-20;
+    awake.connect(context.destination);
+    awake.start();
+  }
+  return { context, node };
+}
+
+// Makes the graph at `rate`, with `worklet` (the code of an AudioWorklet that
+// registers 'am-tap') as where the audio goes. Once the worklet's node is
+// there it calls ready(node), and then connects what was tapped before.
+function startTap(rate, worklet, ready) {
+  return makeGraph(rate, worklet).then((made) => {
+    graph = made;
+    ready(made.node);
+    for (const what of waiting.splice(0)) connect(what);
+    update();
+    contextReady(made.context);
+  }, (e) => {
+    log(`no audio: ${e && e.message}`);
+    contextFailed(e);
+  });
+}
+
+const play = HTMLMediaElement.prototype.play;
+HTMLMediaElement.prototype.play = function (...args) {
+  tap(this);
+  return play.apply(this, args);
+};
+document.addEventListener('play', (e) => {
+  if (e.target instanceof HTMLMediaElement) tap(e.target);
+}, true);
+
+Object.defineProperty(window, 'amAudioBridge', {
+  value: Object.freeze({
+    // The AudioContext the bridge taps into, once there is one.
+    context: () => contextPromise,
+    // Taps an AudioNode of that context too.
+    tap: (node) => tap(node),
+  }),
+});
+)js";
+
+// `before`, the tap and `after` as one script, joined when compiling. The
+// template arguments are the two parts' sizes.
+template <std::size_t BeforeSize, std::size_t AfterSize>
+[[nodiscard]] consteval auto join_web_audio_tap(std::string_view before, std::string_view after) {
+    std::array<char, BeforeSize + kWebAudioTapScript.size() + AfterSize> text{};
+    auto at = std::ranges::copy(before, text.begin()).out;
+    at = std::ranges::copy(kWebAudioTapScript, at).out;
+    std::ranges::copy(after, at);
+    return text;
+}
+
+} // namespace am::common
