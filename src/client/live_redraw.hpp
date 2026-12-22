@@ -10,6 +10,12 @@
 // SDL sends that event on the main thread, from inside its event calls, so
 // the callback can draw. A watcher is also called for events other threads
 // push (the daemon connection's wake event); those are ignored.
+//
+// Register LiveRedraw before any worker thread can call SDL_PushEvent(), and
+// destroy it only after they have stopped (#421): SDL_DispatchEventWatchList()
+// checks the watcher count outside its lock, so adding or removing a watcher
+// concurrently with SDL_PushEvent() is a data race. Use arm() to bind the
+// redraw callback only for the event loop's scope.
 
 #include <SDL3/SDL.h>
 
@@ -20,6 +26,21 @@ namespace am::client {
 
 class LiveRedraw {
   public:
+    class Armed {
+      public:
+        Armed(const Armed&) = delete;
+        Armed& operator=(const Armed&) = delete;
+        ~Armed() { owner_.redraw_ = nullptr; }
+
+      private:
+        friend class LiveRedraw;
+        Armed(LiveRedraw& owner, std::function<void()> redraw) noexcept : owner_(owner) {
+            owner_.redraw_ = std::move(redraw);
+        }
+        LiveRedraw& owner_;
+    };
+
+    LiveRedraw() : LiveRedraw(std::function<void()>{}) {}
     explicit LiveRedraw(std::function<void()> redraw) : redraw_(std::move(redraw)) {
         // Failing (no memory) only means the window doesn't redraw while
         // dragged.
@@ -28,6 +49,11 @@ class LiveRedraw {
     LiveRedraw(const LiveRedraw&) = delete;
     LiveRedraw& operator=(const LiveRedraw&) = delete;
     ~LiveRedraw() { SDL_RemoveEventWatch(&LiveRedraw::on_event, this); }
+
+    // Binds `redraw` until the returned guard is destroyed, on the main thread.
+    [[nodiscard]] Armed arm(std::function<void()> redraw) noexcept {
+        return Armed{*this, std::move(redraw)};
+    }
 
   private:
     static bool SDLCALL on_event(void* self, SDL_Event* event) {
@@ -40,7 +66,7 @@ class LiveRedraw {
     void redraw() {
         // Drawing can make SDL send events, which mustn't start a frame
         // inside a frame.
-        if (drawing_) {
+        if (drawing_ || !redraw_) {
             return;
         }
         drawing_ = true;
