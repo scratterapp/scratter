@@ -80,6 +80,7 @@ set(AM_TESTS
     test_theme
     test_web_view
     test_loopback_peer
+    test_loopback_listener
     test_web_audio_ring
     test_hot_path_allocations
     test_tray_icon

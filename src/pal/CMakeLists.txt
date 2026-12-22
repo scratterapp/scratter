@@ -15,6 +15,7 @@ if(LINUX)
         linux/mpris_controls.cpp
         linux/posix_shm.cpp
         linux/loopback_peer.cpp
+        linux/loopback_listener_none.cpp
         linux/process_launch.cpp
         linux/daemon_launch_none.cpp
         linux/web_view_none.cpp
@@ -32,6 +33,7 @@ elseif(WIN32)
         win32/win32_shm.cpp
         win32/console_shutdown.cpp
         win32/loopback_peer.cpp
+        win32/loopback_listener_none.cpp
         win32/process_launch.cpp
         win32/daemon_launch.cpp
         win32/webview2_view.cpp
