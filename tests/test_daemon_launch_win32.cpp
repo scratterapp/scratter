@@ -29,7 +29,8 @@ std::filesystem::path cmd_exe() {
     return std::filesystem::path(system) / L"cmd.exe";
 }
 
-// A log name of this test's own, and both files gone before and after.
+// A log name of this test's own, and both files gone before and after. Makes
+// the folder: on a PC that has never run the app it isn't there yet.
 struct Log {
     std::string name;
     std::filesystem::path path;
@@ -38,6 +39,9 @@ struct Log {
         wchar_t local[MAX_PATH];
         REQUIRE(GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH) != 0);
         path = std::filesystem::path(local) / am::common::kAppName / name;
+        std::error_code error;
+        std::filesystem::create_directories(path.parent_path(), error);
+        REQUIRE_FALSE(error);
         remove();
     }
     ~Log() { remove(); }

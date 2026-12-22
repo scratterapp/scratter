@@ -263,7 +263,7 @@ TEST_CASE("a whole sign-in goes through as bytes", "[sign_in_http]") {
     const std::string first = answer("GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n");
     CHECK(first.starts_with("HTTP/1.1 303 See Other\r\n"));
     CHECK(first.contains("\r\nLocation: /\r\n"));
-    const std::string cookie = "sign_in=" + am::daemon::base64url(session);
+    const std::string cookie = "sign_in_8080=" + am::daemon::base64url(session);
     CHECK(first.contains("\r\nSet-Cookie: " + cookie + ";"));
 
     const std::string page = answer(get_with("Cookie: " + cookie + "\r\n"));
