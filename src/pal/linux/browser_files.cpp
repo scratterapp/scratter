@@ -13,6 +13,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <string>
 #include <string_view>
 
@@ -71,17 +72,59 @@ void warn_failures(const std::vector<linux_profile::CleanupFailure>& failures) {
     }
 }
 
-// What `lock`, a SingletonLock naming `pid` on this machine, says. A crash or a
-// reboot leaves the lock behind, and its pid can be any process's by now
-// (#311). `dead` lets the profile be deleted, so any doubt is `live`.
-linux_profile::ProfileLock lock_from_process(const std::filesystem::path& lock, pid_t pid) {
+// Whether the process at `proc` (/proc/<pid>) has a file open in `profile`, as
+// any browser using it does (its databases and their locks), whatever the
+// browser is called. True too when that can't be found out.
+bool has_files_open_in(const std::filesystem::path& proc, const std::filesystem::path& profile) {
+    std::error_code error;
+    // /proc names open files by their real path.
+    const auto real = std::filesystem::canonical(profile, error);
+    if (error) {
+        return true;
+    }
+    const std::string inside = real.native() + "/";
+    std::filesystem::directory_iterator it(proc / "fd", error);
+    if (error) {
+        return true;
+    }
+    for (const std::filesystem::directory_iterator end; it != end; it.increment(error)) {
+        std::error_code closed; // closed since it was listed: not open any more
+        const auto file = std::filesystem::read_symlink(it->path(), closed);
+        if (!closed && file.native().starts_with(inside)) {
+            return true;
+        }
+    }
+    return static_cast<bool>(error);
+}
+
+// Whether the process at `proc` has our name. Any process's `comm` can be
+// read, even when its `exe` can't. True too when that can't be found out.
+bool has_our_name(const std::filesystem::path& proc) {
+    std::string theirs;
+    std::string ours;
+    std::ifstream their_file(proc / "comm");
+    std::ifstream our_file("/proc/self/comm");
+    if (!std::getline(their_file, theirs) || !std::getline(our_file, ours)) {
+        return true;
+    }
+    return theirs == ours;
+}
+
+// What the SingletonLock in `profile`, naming `pid` on this machine, says. A
+// crash or a reboot leaves the lock behind, and its pid can be any process's by
+// now (#311). `dead` lets the profile be deleted, so any doubt is `live`.
+linux_profile::ProfileLock lock_from_process(const std::filesystem::path& profile, pid_t pid) {
     using linux_profile::ProfileLock;
+    if (pid == ::getpid()) {
+        return ProfileLock::dead; // this runs before we start a browser: not our lock
+    }
     if (::kill(pid, 0) < 0) {
         if (errno != EPERM) {
             return ProfileLock::dead;
         }
         // Another user's process: it can't have made a lock that's ours.
         struct stat info{};
+        const auto lock = profile / "SingletonLock";
         return ::lstat(lock.c_str(), &info) == 0 && info.st_uid == ::geteuid() ? ProfileLock::dead
                                                                                : ProfileLock::live;
     }
@@ -90,16 +133,20 @@ linux_profile::ProfileLock lock_from_process(const std::filesystem::path& lock, 
     if (error) {
         return ProfileLock::live; // no /proc to ask
     }
-    const auto exe = std::filesystem::read_symlink("/proc/" + std::to_string(pid) + "/exe", error);
-    if (error) {
-        // Gone since, or exited and not reaped yet: neither has files open.
-        // Anything else, like not being allowed to look, says nothing.
-        return error == std::errc::no_such_file_or_directory || error == std::errc::no_such_process
-                   ? ProfileLock::dead
-                   : ProfileLock::live;
+    const auto proc = std::filesystem::path("/proc") / std::to_string(pid);
+    const auto exe = std::filesystem::read_symlink(proc / "exe", error);
+    if (error == std::errc::no_such_file_or_directory || error == std::errc::no_such_process) {
+        return ProfileLock::dead; // gone since, or exited and not reaped: no files open
     }
-    return linux_profile::may_hold_profile(exe.native(), own_exe.native()) ? ProfileLock::live
-                                                                           : ProfileLock::dead;
+    if (error) {
+        // A process that keeps its memory private (ssh-agent, a sandboxed
+        // renderer) hides its files too. Browsers don't, but a daemon might.
+        return has_our_name(proc) ? ProfileLock::live : ProfileLock::dead;
+    }
+    return linux_profile::same_program(exe.native(), own_exe.native()) ||
+                   has_files_open_in(proc, profile)
+               ? ProfileLock::live
+               : ProfileLock::dead;
 }
 
 } // namespace
@@ -173,7 +220,7 @@ ProfileLock profile_lock(const std::filesystem::path& profile) {
     if (parsed != std::errc{} || end != last || first == last || pid <= 0) {
         return ProfileLock::live;
     }
-    return lock_from_process(profile / "SingletonLock", pid);
+    return lock_from_process(profile, pid);
 }
 
 std::vector<CleanupFailure> remove_stale_entries(const std::filesystem::path& profile) {
