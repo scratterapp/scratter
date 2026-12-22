@@ -45,6 +45,7 @@ set(AM_TESTS
     test_reactor
     test_realtime
     test_frame_pacer
+    test_live_redraw
     test_now_playing_text
     test_library
     test_queue_fetch
@@ -73,6 +74,7 @@ set(AM_TESTS
     test_browser_warm_up
     test_playback
     test_user_token
+    test_sign_in_sync
     test_imgui_flags
     test_theme
     test_web_view
@@ -176,6 +178,8 @@ target_link_libraries(test_imgui_flags PRIVATE am_imgui)
 
 # Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
 target_link_libraries(test_theme PRIVATE am_client_theme)
+# SDL alone: LiveRedraw is an SDL event watcher.
+target_link_libraries(test_live_redraw PRIVATE SDL3::SDL3-static)
 
 # The catalog parser, over the saved responses in tests/data/catalog/.
 target_link_libraries(test_catalog_parser PRIVATE am_net)
@@ -238,6 +242,8 @@ endif()
 target_link_libraries(test_token_reader PRIVATE am_net)
 # The Music-User-Token's vault calls (user_token.hpp).
 target_link_libraries(test_user_token PRIVATE am_net)
+# What the player page is told about sign-in (sign_in_sync.hpp).
+target_link_libraries(test_sign_in_sync PRIVATE am_net)
 target_link_libraries(test_track_metadata PRIVATE am_page_events)
 # What plays, and the switches and seeks on their way (playback.hpp).
 target_link_libraries(test_playback PRIVATE am_playback)
@@ -500,6 +506,7 @@ add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/queue_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/search_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_client_library
@@ -541,6 +548,7 @@ add_executable(test_now_playing_view test_now_playing_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_now_playing_view PRIVATE am_client_core am_client_covers am_imgui

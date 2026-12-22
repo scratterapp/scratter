@@ -40,6 +40,20 @@ TEST_CASE("a command that worked shows nothing, one that didn't says why", "[now
           "Couldn't change the volume: the daemon didn't answer in time.");
 }
 
+TEST_CASE("the repeat button goes Off, All, One and round again", "[now_playing][repeat]") {
+    using am::common::RepeatMode;
+    CHECK(next_repeat_mode(RepeatMode::Off) == RepeatMode::All);
+    CHECK(next_repeat_mode(RepeatMode::All) == RepeatMode::One);
+    CHECK(next_repeat_mode(RepeatMode::One) == RepeatMode::Off);
+    // Each mode has its own tooltip.
+    CHECK(std::string{repeat_tooltip(RepeatMode::Off)} != repeat_tooltip(RepeatMode::All));
+    CHECK(std::string{repeat_tooltip(RepeatMode::All)} != repeat_tooltip(RepeatMode::One));
+    CHECK(command_failure_text({.id = 4,
+                                .command = Command::SetRepeatMode,
+                                .outcome = CommandOutcome::NotSupported}) ==
+          "Couldn't change repeat: the daemon can't do that yet.");
+}
+
 TEST_CASE("each playback state has a word", "[now_playing]") {
     using am::common::PlaybackState;
     CHECK(std::string{playback_word(PlaybackState::Playing)} == "Playing");

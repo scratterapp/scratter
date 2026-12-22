@@ -213,7 +213,7 @@ class Playback {
     // From every tick: finishes a switch or a seek once the audio is quiet.
     // Also the safety net for a song whose am:ended never comes (#179): one
     // that has sat at its end, playing, for kEndOfSongGrace moves on as
-    // next_or_stop() does. A pause, seek, switch or stop in between starts the
+    // song_ended() does. A pause, seek, switch or stop in between starts the
     // wait over, and an am:ended inside it does the job first.
     void tick();
 
@@ -221,8 +221,8 @@ class Playback {
     // can't play it): stop, as if by itself. A seek under way is dropped.
     void stop_song();
     // judge() said Retry: the page is loaded again and the song asked for
-    // once more, under a new load number. Once per song: a second network
-    // error for it stops, so a real outage can't loop.
+    // once more, under a new load number, and seeked to where the audio is (#382). Once per song: a
+    // second network error for it stops, so a real outage can't loop.
     void retry_song();
     // The song is over, or can't play: the next item plays in the same
     // state, or after the last one the daemon stops and keeps the queue.

@@ -21,6 +21,7 @@
 #include "client/user_library.hpp"
 #include "client/views/now_playing.hpp"
 #include "client/views/queue_view.hpp"
+#include "client/views/repeat_button.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/seek_bar.hpp"
 #include "client/views/search_view.hpp"
@@ -60,10 +61,15 @@ class LibraryView {
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
     // True while the search is shown instead of a playlist.
     [[nodiscard]] bool search_open() const { return search_open_; }
+    // The mode the player bar's repeat button shows, for the tests.
+    [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
     // True while the queue panel is open on the right.
     [[nodiscard]] bool queue_open() const { return queue_open_; }
     // How wide the player bar's volume slider was last frame, 0 if it didn't fit.
     [[nodiscard]] float volume_width() const { return volume_width_; }
+    // The space between the repeat button and the volume's label last frame,
+    // for the tests; 0 if the volume didn't fit.
+    [[nodiscard]] float volume_gap() const { return volume_gap_; }
     // The newest "play this queue row now" sent from the queue panel, for the
     // tests: its ReplaceQueue request, the row, and how many items it carried.
     struct QueueJump {
@@ -144,9 +150,13 @@ class LibraryView {
     int slider_volume_ = 0;
     bool slider_held_ = false;
 
+    // The player bar's repeat button, as in NowPlayingView.
+    RepeatButton repeat_;
+
     // The player bar's position bar, as in NowPlayingView.
     SeekBar seek_;
     float volume_width_ = 0.0f;
+    float volume_gap_ = 0.0f;
 };
 
 } // namespace am::client

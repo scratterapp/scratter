@@ -111,7 +111,8 @@ bool finished(const SearchState& s) {
 }
 
 CatalogSearchOptions options_for(const TestServer& server) {
-    return CatalogSearchOptions{.storefront = "us", .limit = 25, .origin = server.url("")};
+    return CatalogSearchOptions{
+        .storefront = "us", .limit = 25, .origin = server.url(""), .now = {}};
 }
 
 TEST_CASE("a search shows what the catalog found, and wakes the window", "[search]") {
@@ -268,8 +269,9 @@ TEST_CASE("a search with no server to answer it fails", "[search]") {
     } // closed: nothing listens there now
     Keyring keyring;
     Wakes wakes;
-    CatalogSearch search{
-        {.storefront = "us", .limit = 25, .origin = origin}, keyring.source(), wakes.callback()};
+    CatalogSearch search{{.storefront = "us", .limit = 25, .origin = origin, .now = {}},
+                         keyring.source(),
+                         wakes.callback()};
     search.search("rooms");
     REQUIRE(wakes.wait_for(search, finished));
     CHECK(search.state().status == SearchStatus::Failed);
@@ -423,28 +425,166 @@ TEST_CASE("ids the catalog doesn't return come back not found", "[search][lookup
     }
 }
 
-TEST_CASE("a failed lookup request isn't retried, and its ids count as not found",
+// A clock the tests move by hand, so the retries' waits cost no time.
+class TestClock {
+  public:
+    am::client::CatalogSearchOptions options(const TestServer& server) {
+        auto options = options_for(server);
+        options.now = [this] {
+            return std::chrono::steady_clock::time_point{} + std::chrono::seconds{seconds_.load()};
+        };
+        return options;
+    }
+    void advance(std::chrono::seconds by) { seconds_ += by.count(); }
+
+  private:
+    std::atomic<std::int64_t> seconds_{1000};
+};
+
+// Waits for the server to have had `count` requests.
+bool wait_for_requests(const TestServer& server, int count) {
+    const auto until = std::chrono::steady_clock::now() + 5s;
+    while (server.requests() < count && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(5ms);
+    }
+    if (server.requests() != count) {
+        return false;
+    }
+    // The server counts a request before the client has the answer and notes
+    // when to retry: give it a moment, so a clock moved next is moved after.
+    std::this_thread::sleep_for(100ms);
+    return server.requests() == count;
+}
+
+TEST_CASE("a lookup that failed for a lasting reason isn't retried and counts as not found",
           "[search][lookup]") {
+    for (const int status : {400, 403, 404}) {
+        CAPTURE(status);
+        TestServer server;
+        REQUIRE(server.ok());
+        const std::vector<std::uint64_t> ids{5, 6};
+        server.answer(songs_path(ids), Answer{.status = status, .body = ""});
+        Keyring keyring;
+        TestClock clock;
+        CatalogSearch search{clock.options(server), keyring.source(), {}};
+
+        for (int frame = 0; frame < 5; ++frame) {
+            search.lookup_songs(ids);
+        }
+        const auto got = wait_for_lookups(search, 2);
+        REQUIRE(got.size() == 2);
+        CHECK_FALSE(got[0].found);
+        CHECK_FALSE(got[1].found);
+        clock.advance(10min);
+        for (int frame = 0; frame < 5; ++frame) {
+            search.lookup_songs(ids);
+            std::this_thread::sleep_for(10ms);
+        }
+        CHECK(server.requests() == 1);
+        CHECK(search.take_lookups().empty());
+    }
+}
+
+TEST_CASE("a lookup that failed for a reason that may pass is asked again after a wait",
+          "[search][lookup]") {
+    // 429 and 5xx: Apple's side; 401: the token, read again before the retry.
+    for (const int status : {429, 500, 503, 401}) {
+        CAPTURE(status);
+        TestServer server;
+        REQUIRE(server.ok());
+        const std::vector<std::uint64_t> ids{5, 6};
+        server.answer(songs_path(ids), Answer{.status = status, .body = ""});
+        Keyring keyring;
+        TestClock clock;
+        CatalogSearch search{clock.options(server), keyring.source(), {}};
+
+        search.lookup_songs(ids);
+        REQUIRE(wait_for_requests(server, 1));
+        // Nothing is answered while it waits, and asking again changes nothing.
+        clock.advance(1s);
+        for (int frame = 0; frame < 5; ++frame) {
+            search.lookup_songs(ids);
+            std::this_thread::sleep_for(30ms);
+        }
+        CHECK(server.requests() == 1);
+        CHECK(search.take_lookups().empty());
+
+        server.answer(songs_path(ids), Answer{.body = songs_body(ids)});
+        clock.advance(1s); // two seconds since the failure
+        const auto got = wait_for_lookups(search, 2);
+        REQUIRE(got.size() == 2);
+        CHECK(got[0].found);
+        CHECK(got[1].found);
+        CHECK(server.requests() == 2);
+        CHECK(keyring.reads() == (status == 401 ? 2 : 1));
+    }
+}
+
+TEST_CASE("the wait doubles from 2 s to a cap of 60 s, and the retries go on", "[search][lookup]") {
     TestServer server;
     REQUIRE(server.ok());
-    const std::vector<std::uint64_t> ids{5, 6};
-    server.answer(songs_path(ids), Answer{.status = 500, .body = ""});
+    const std::vector<std::uint64_t> ids{5};
+    server.answer(songs_path(ids), Answer{.status = 503, .body = ""});
     Keyring keyring;
-    CatalogSearch search{options_for(server), keyring.source(), {}};
+    TestClock clock;
+    CatalogSearch search{clock.options(server), keyring.source(), {}};
+    search.lookup_songs(ids);
+    REQUIRE(wait_for_requests(server, 1));
 
-    for (int frame = 0; frame < 5; ++frame) {
-        search.lookup_songs(ids);
+    int requests = 1;
+    for (const int wait : {2, 4, 8, 16, 32, 60, 60, 60}) {
+        CAPTURE(wait);
+        clock.advance(std::chrono::seconds{wait - 1});
+        std::this_thread::sleep_for(250ms);
+        CHECK(server.requests() == requests); // not yet
+        clock.advance(1s);
+        ++requests;
+        REQUIRE(wait_for_requests(server, requests));
     }
-    const auto got = wait_for_lookups(search, 2);
-    REQUIRE(got.size() == 2);
-    CHECK_FALSE(got[0].found);
-    CHECK_FALSE(got[1].found);
-    for (int frame = 0; frame < 5; ++frame) {
-        search.lookup_songs(ids);
-        std::this_thread::sleep_for(10ms);
-    }
-    CHECK(server.requests() == 1);
     CHECK(search.take_lookups().empty());
+}
+
+TEST_CASE("with no answer at all a lookup waits and reports nothing", "[search][lookup]") {
+    std::string origin;
+    {
+        const TestServer gone;
+        REQUIRE(gone.ok());
+        origin = gone.url("");
+    }
+    Keyring keyring;
+    auto options =
+        CatalogSearchOptions{.storefront = "us", .limit = 25, .origin = origin, .now = {}};
+    options.now = [] { return std::chrono::steady_clock::time_point{} + std::chrono::hours{1}; };
+    CatalogSearch search{options, keyring.source(), {}};
+    const std::vector<std::uint64_t> ids{5, 6};
+    search.lookup_songs(ids);
+    std::this_thread::sleep_for(300ms);
+    CHECK(search.take_lookups().empty());
+    search.lookup_songs(ids);
+    CHECK(search.take_lookups().empty());
+}
+
+TEST_CASE("only the ids of a failed request wait; the rest are answered", "[search][lookup]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::vector<std::uint64_t> ids = ids_from(7'000'000, 350);
+    const std::span<const std::uint64_t> all{ids};
+    server.answer(songs_path(all.first(300)), Answer{.status = 500, .body = ""});
+    server.answer(songs_path(all.subspan(300)), Answer{.body = songs_body(all.subspan(300))});
+    Keyring keyring;
+    TestClock clock;
+    CatalogSearch search{clock.options(server), keyring.source(), {}};
+    search.lookup_songs(ids);
+    const auto got = wait_for_lookups(search, 50);
+    REQUIRE(got.size() == 50);
+    for (const auto& song : got) {
+        CHECK(song.found);
+    }
+    CHECK(server.requests() == 2);
+    std::this_thread::sleep_for(100ms); // the failed batch's retry is noted by now
+    server.answer(songs_path(all.first(300)), Answer{.body = songs_body(all.first(300))});
+    clock.advance(2s);
+    CHECK(wait_for_lookups(search, 300).size() == 300);
 }
 
 TEST_CASE("with no token every lookup comes back not found, once", "[search][lookup]") {
@@ -472,7 +612,9 @@ TEST_CASE("the newest call's ids are sent first", "[search][lookup]") {
     for (std::size_t i = 0; first_batch.size() < 300; ++i) {
         first_batch.push_back(ids[i]);
     }
-    server.answer(songs_path(first_batch), Answer{.body = songs_body(first_batch)});
+    // The other batch gets a 404, and gets it first: the answers' order doesn't matter.
+    server.answer(songs_path(first_batch),
+                  Answer{.body = songs_body(first_batch), .delay = std::chrono::milliseconds{100}});
     // Hold the keyring so both calls land before the first batch is taken.
     std::mutex gate;
     gate.lock();
@@ -485,8 +627,8 @@ TEST_CASE("the newest call's ids are sent first", "[search][lookup]") {
     search.lookup_songs(ids);
     search.lookup_songs(screen);
     gate.unlock();
-    const auto got = wait_for_lookups(search, 300);
-    REQUIRE(got.size() >= 300);
+    const auto got = wait_for_lookups(search, 600);
+    REQUIRE(got.size() == 600);
     std::set<std::uint64_t> found;
     for (const auto& song : got) {
         if (song.found) {
