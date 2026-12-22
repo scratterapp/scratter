@@ -166,6 +166,32 @@ TEST_CASE("quitting right after a change saves it", "[settings]") {
     CHECK(SettingsKeeper(folder.path()).load() == changed);
 }
 
+TEST_CASE("a save that failed is tried again when quitting", "[settings]") {
+    const Folder folder;
+    folder.write("volume=50\n");
+    SettingsKeeper keeper(folder.path());
+    (void)keeper.load();
+    // A folder where the new file would go: it can't be written.
+    const auto in_the_way = folder.path() / "settings.ini.new";
+    std::error_code error;
+    std::filesystem::create_directory(in_the_way, error);
+    std::ofstream(in_the_way / "keep") << "x"; // so it isn't removed as a leftover
+    REQUIRE_FALSE(save_settings(folder.path(), {}));
+
+    const Settings changed{.volume_percent = 20};
+    const SettingsKeeper::Clock::time_point at{1h};
+    keeper.update(changed, at);
+    keeper.update(changed, at + SettingsKeeper::kSettle);
+    CHECK(load_settings(folder.path())->volume_percent == 50);
+
+    // It can be now. Not tried again while nothing changes, but quitting does.
+    std::filesystem::remove_all(in_the_way, error);
+    keeper.update(changed, at + 1h);
+    CHECK(load_settings(folder.path())->volume_percent == 50);
+    keeper.flush();
+    CHECK(load_settings(folder.path()) == changed);
+}
+
 TEST_CASE("without a folder nothing is remembered", "[settings]") {
     SettingsKeeper keeper(std::nullopt);
     CHECK(keeper.load() == Settings{});
