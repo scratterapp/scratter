@@ -57,6 +57,9 @@ if(AM_WITH_QTWEBENGINE)
     # 6.7 is the first whose scheme handlers can read a request's body.
     find_package(Qt6 6.7 REQUIRED COMPONENTS WebEngineCore)
     target_link_libraries(am_pal PRIVATE Qt6::WebEngineCore)
+    # It asks allows() about a redirect only once that's on its way, so the
+    # daemon also gives it the sites as a rule of Chromium's own.
+    target_compile_definitions(am_pal PUBLIC AM_WEB_VIEW_ASKS_LATE)
 endif()
 
 if(WIN32)

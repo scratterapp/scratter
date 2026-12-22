@@ -4,10 +4,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <string>
 #include <string_view>
 
 using am::daemon::is_allowed_host;
 using am::daemon::is_allowed_url;
+using am::daemon::kPlayerDomains;
+using am::daemon::kPlayerSitesOnlySwitch;
 using am::daemon::PageSites;
 
 namespace {
@@ -160,4 +163,12 @@ TEST_CASE("host names are matched whole and without case", "[page]") {
     CHECK_FALSE(is_allowed_host("music..mzstatic.com", PageSites::Player));
     CHECK_FALSE(is_allowed_host(std::string_view("apple.com\0.evil", 15), PageSites::Player));
     CHECK_FALSE(is_allowed_host("xn--pple-43d.com", PageSites::Player));
+}
+
+TEST_CASE("the player page's sites as Chromium's rule are the same list") {
+    std::string rule = "--host-resolver-rules=MAP * ~NOTFOUND";
+    for (const std::string_view domain : kPlayerDomains) {
+        rule += ", EXCLUDE " + std::string(domain) + ", EXCLUDE *." + std::string(domain);
+    }
+    CHECK(kPlayerSitesOnlySwitch == rule);
 }

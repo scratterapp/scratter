@@ -55,6 +55,15 @@ inline constexpr std::string_view kOwnPagesHost = "player.invalid";
 // "js-cdn.music.apple.com" and "apple.com" itself).
 inline constexpr std::array<std::string_view, 2> kPlayerDomains{"apple.com", "mzstatic.com"};
 
+// The player page's sites again, as Chromium's own rule: no other name
+// resolves. For QtWebEngine (#426), which sends a redirect on its way and only
+// then asks whether it may, cancelling it if not. So a refused one could still
+// reach its server; with this it has no address to go to. (Behind a proxy the
+// proxy looks names up, and this does nothing.)
+inline constexpr std::string_view kPlayerSitesOnlySwitch =
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE apple.com, EXCLUDE *.apple.com, "
+    "EXCLUDE mzstatic.com, EXCLUDE *.mzstatic.com";
+
 // The sign-in window's sites, with every name under them.
 inline constexpr std::array<std::string_view, 3> kSignInDomains{"apple.com", "mzstatic.com",
                                                                 "cdn-apple.com"};

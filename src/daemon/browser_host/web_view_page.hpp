@@ -61,8 +61,8 @@
 
 namespace am::daemon {
 
-// What the WebView2 host's sign_in() says, at once (see WebViewPage::sign_in()).
-inline constexpr std::string_view kWebViewNoSignIn = "sign-in isn't on WebView2 yet (#289)";
+// What the web view host's sign_in() says, at once (see WebViewPage::sign_in()).
+inline constexpr std::string_view kWebViewNoSignIn = "sign-in isn't in the web view yet (#289)";
 
 // Our own pages' origin, as the web view wants it.
 inline constexpr std::string_view kWebViewPageOrigin = "https://player.invalid/";
@@ -181,6 +181,9 @@ class WebViewInbox {
     for (const std::string_view argument : kWebViewSwitches) {
         options.browser_arguments.emplace_back(argument);
     }
+#ifdef AM_WEB_VIEW_ASKS_LATE // src/pal/CMakeLists.txt
+    options.browser_arguments.emplace_back(kPlayerSitesOnlySwitch);
+#endif
     if (host.offline) {
         options.browser_arguments.emplace_back(kOfflineSwitch);
     }
@@ -222,19 +225,20 @@ class WebViewInbox {
     return options;
 }
 
-// What start() says when the web view can't be created, for the user.
+// What start() says when the web view can't be created, for the user. Only
+// WebView2 can be missing: on Linux the daemon is linked to its web view.
 [[nodiscard]] inline std::string web_view_start_error(std::error_code error) {
     if (error == std::errc::no_such_file_or_directory) {
         return "the WebView2 runtime isn't installed. Install Microsoft's Evergreen WebView2 "
                "Runtime (Edge's), which plays the songs";
     }
     if (error == std::errc::timed_out) {
-        return "the WebView2 browser didn't start in time";
+        return "the web view didn't start in time";
     }
     if (error == std::errc::function_not_supported) {
         return "this platform has no web view";
     }
-    return "the WebView2 browser didn't start: " + error.message();
+    return "the web view didn't start: " + error.message();
 }
 
 template <typename View> class WebViewPage {
