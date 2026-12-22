@@ -326,9 +326,10 @@ class Playback {
     // as does loading something else.
     bool song_stopped_itself_ = false;
     // Set whenever the page's current catalog load is gone or invalidated (the
-    // song stopped by itself, or sign-out invalidated a stopped-by-hand full
-    // song / mid-switch load): Play asks the page for it again from 0, and
-    // judge() ignores late events from that load.
+    // song stopped by itself, it failed to load while stopped by hand, or
+    // sign-out invalidated a stopped-by-hand full song / mid-switch load):
+    // Play asks the page for it again from 0, and judge() ignores late events
+    // from that load.
     bool song_needs_reload_ = false;
     // Set when the daemon started stopped (#166) and nothing has played
     // since: nobody asked for that Stop either, so the first load plays.

@@ -498,9 +498,14 @@ void Playback::retry_song() {
 }
 
 void Playback::stop_song() {
-    // During a switch the song is on its way out already, and a stop asked
-    // for during a seek is what the seek ends in.
-    if (switching_ || state() == PlaybackState::Stopped) {
+    if (switching_) {
+        return; // the song is on its way out already
+    }
+    // Stopped by hand, or a seek that ends so: nobody needs telling, and the
+    // Stop still carries over to the next switch. But the page has no song to
+    // play, so Play must ask for it again.
+    if (state() == PlaybackState::Stopped) {
+        song_needs_reload_ = true;
         return;
     }
     // The stop wins at once: a seek under way is dropped, as a switch would

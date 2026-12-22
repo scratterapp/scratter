@@ -1364,6 +1364,29 @@ TEST_CASE("Play after a song stopped by itself asks the page for it again", "[pl
     }
 }
 
+TEST_CASE("Play after a song failed while stopped asks the page for it again (#429)",
+          "[playback][song]") {
+    SongFixture f({song(7), song(8)});
+    f.command(PlaybackState::Stopped); // before the page has loaded it
+    REQUIRE(f.playback->judge(error_of(PageError::Token, f.playback->song_load())) ==
+            PageVerdict::Stop);
+    f.calls.clear();
+    f.playback->stop_song();
+    CHECK(f.calls.empty()); // already Stopped: no redundant broadcast
+
+    SECTION("Play") {
+        f.command(PlaybackState::Playing);
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+        CHECK(f.audio->state() == PlaybackState::Playing);
+    }
+    SECTION("the Stop still carries over to Next") {
+        REQUIRE(f.playback->next() == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 8);
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
+}
+
 // #192: a seek after a song stopped by itself leaves it paused there, but
 // Play asks the page for the song again, which starts it from 0, wherever a
 // seek left it. A Play that lands before the seek is done drops the seek, so
