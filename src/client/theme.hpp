@@ -30,9 +30,9 @@ struct Palette {
 enum class ThemeId : std::uint8_t { Green, Midnight, Rose, Graphite, Paper };
 
 struct Theme {
-    ThemeId id;
-    const char* key;  // in window.ini (window_settings.hpp): never change one
-    const char* name; // in the settings
+    ThemeId id = ThemeId::Green;
+    const char* key = "";  // in window.ini (window_settings.hpp): never change one
+    const char* name = ""; // in the settings
     Palette colors;
 };
 
