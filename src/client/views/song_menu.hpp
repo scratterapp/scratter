@@ -8,8 +8,8 @@
 // wherever the song was.
 
 #include "client/daemon_link.hpp"
+#include "client/library.hpp"
 #include "client/ui_state.hpp"
-#include "net/catalog_parser.hpp"
 
 #include <optional>
 #include <string>
