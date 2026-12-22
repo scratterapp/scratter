@@ -41,6 +41,9 @@ bool SongMenu::draw(const net::Song& song, DaemonLink& link) {
     const float em = ImGui::GetFontSize();
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 0.8f, em * 0.7f});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {em * 0.8f, em * 0.6f});
+    // The usual highlight is the popup's own color, so it wouldn't show.
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, palette::kSurface);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, palette::kSurface);
     const bool open = ImGui::BeginPopupContextItem();
     if (open) {
         if (ImGui::MenuItem("Add to queue")) {
@@ -54,6 +57,7 @@ bool SongMenu::draw(const net::Song& song, DaemonLink& link) {
         }
         ImGui::EndPopup();
     }
+    ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);
     return open;
 }
