@@ -96,6 +96,9 @@ struct CommandResult {
 struct DaemonState {
     LinkStatus status = LinkStatus::NotRunning;
     std::error_code error; // set while status is Failed, otherwise empty
+    // True once the link has tried to connect. Until then NotRunning only
+    // means it hasn't looked yet.
+    bool looked = false;
 
     // Goes up by one at every HelloAck, so the window can tell "the daemon
     // came back" (a new page to map) from "still the same connection".

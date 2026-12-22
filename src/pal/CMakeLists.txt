@@ -33,7 +33,7 @@ elseif(WIN32)
         win32/console_shutdown.cpp
         win32/loopback_peer.cpp
         win32/process_launch.cpp
-        win32/daemon_launch_none.cpp
+        win32/daemon_launch.cpp
         win32/webview2_view.cpp
         win32/notify_icon.cpp
     )
