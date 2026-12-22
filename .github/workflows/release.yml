@@ -1,0 +1,131 @@
+name: Release
+
+# Builds the Windows installer, and for a version tag puts it in a draft
+# release:
+#
+#   git tag -s v0.1.0 -m "Scratter 0.1.0" && git push origin v0.1.0
+#
+# The tag has to be the version in the root CMakeLists.txt (a suffix like
+# v0.1.0-beta.1 makes it a pre-release) and on main. Nothing here publishes: a
+# person goes through docs/release-checklist.md and presses Publish. Run by
+# hand, or on a pull request that changes the packaging, it only builds and
+# tests the installer and keeps it as an artifact.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "packaging/windows/**"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tag check looks for the commit on main
+      - name: Check the tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version=$(sed -nE 's/^project\(.* VERSION ([0-9.]+) .*/\1/p' CMakeLists.txt)
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v"$version"(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but CMakeLists.txt says version '$version'"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME isn't on main"
+            exit 1
+          fi
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      # Ninja and Inno Setup come with the runner. Without Inno Setup there's
+      # no installer target, so the installer step fails.
+      - name: Configure
+        run: cmake --preset windows-msvc-release
+      - name: Build
+        run: cmake --build --preset windows-msvc-release
+      - name: Test
+        run: ctest --preset windows-msvc-release --timeout 300
+      - name: Make the installer
+        run: |
+          cmake --build --preset windows-msvc-release --target installer
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item build/windows-msvc-release/*Setup.exe dist/
+          $setup = @(Get-ChildItem dist/*.exe)
+          if ($setup.Count -ne 1) { throw "Expected one installer, found $($setup.Count)" }
+          # The format `sha256sum -c` reads.
+          $hash = (Get-FileHash $setup[0] -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", "$hash  $($setup[0].Name)`n")
+          Get-Content dist/SHA256SUMS.txt
+      - name: Install it, start it and uninstall it
+        # Silently, as a user without admin rights would get it. The window
+        # draws a few frames offscreen, like the am_ui_opens_and_closes test.
+        env:
+          SDL_VIDEO_DRIVER: offscreen
+          SDL_RENDER_DRIVER: software
+          SDL_FRAMEBUFFER_ACCELERATION: "0"
+        run: |
+          function Invoke-Program($file, [string[]]$arguments) {
+            $process = Start-Process $file -ArgumentList $arguments -PassThru
+            $null = $process.Handle # without this, ExitCode can come back empty
+            if (-not $process.WaitForExit(120000)) { throw "$file didn't finish in 2 minutes" }
+            if ($process.ExitCode -ne 0) { throw "$file ended with $($process.ExitCode)" }
+          }
+          $app = Join-Path $env:RUNNER_TEMP installed
+          $setup = (Get-ChildItem dist/*.exe).FullName
+          Invoke-Program $setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$app"
+          Get-ChildItem $app | Format-Table Name, Length
+          foreach ($file in 'scratterd.exe', 'am-ui.exe', 'LICENSE.txt', 'LEGAL.md', 'THIRD_PARTY_NOTICES.txt') {
+            if (-not (Test-Path "$app/$file")) { throw "The installer left out $file" }
+          }
+          $strays = Get-ChildItem $app -Recurse -Include *widevine*, libcef*, *.p8, *.token
+          if ($strays) { throw "These must never ship: $strays" }
+          Invoke-Program "$app/am-ui.exe" '--frames', '5'
+          Invoke-Program "$app/unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          # The uninstaller finishes from a copy of itself, a moment later.
+          for ($i = 0; $i -lt 30 -and (Test-Path "$app/am-ui.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path "$app/am-ui.exe") { throw "Uninstalling left am-ui.exe behind" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer
+          path: dist/
+          if-no-files-found: error
+
+  # Its own job, so the token that can write releases is never in reach of the
+  # code being built.
+  draft:
+    name: Draft release
+    needs: windows
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-installer
+          path: dist
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          cat > notes.md <<'EOF'
+          An unofficial Apple Music player, not made or endorsed by Apple. You need an Apple Music subscription to play whole songs.
+
+          **Windows:** download the installer below and run it. It isn't signed, so Windows warns about it first. `SHA256SUMS.txt` has its checksum.
+          EOF
+          flags=(--draft --verify-tag --generate-notes)
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* "${flags[@]}" \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md
