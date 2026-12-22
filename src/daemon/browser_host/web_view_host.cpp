@@ -183,6 +183,12 @@ void BrowserHost::sign_in() {
     impl_->sign_in->new_address();
 }
 
+void BrowserHost::sign_in_saved(bool saved) {
+    if (impl_->sign_in) {
+        impl_->sign_in->saved(saved);
+    }
+}
+
 void BrowserHost::cancel_sign_in() {
     impl_->sign_in.reset();
     // Nor anything it said that nobody has taken yet.
