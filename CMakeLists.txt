@@ -25,6 +25,7 @@ option(AM_BUILD_FUZZERS "Build the libFuzzer targets in tests/ (Clang only)" OFF
 option(AM_WITH_CEF "Build the daemon with CEF from third_party/cef/ (see cmake/FindCEF.cmake)" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(MsvcRuntime)
 include(CompilerWarnings)
 include(Sanitizers)
 include(Coverage)

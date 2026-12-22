@@ -20,6 +20,10 @@
 //   check_browser_sandbox() Linux: user namespaces, or else a root-owned
 //                          setuid chrome-sandbox (browser_sandbox.cpp)
 //                          Windows: nothing to check, always fine
+//   make_owner_only()      Linux: open() with O_NOFOLLOW and 0600, then
+//                          fchmod() on what it opened (#312)
+//                          Windows: creates it; the mode means little, the
+//                          folder's ACL is what keeps others out
 //
 // The Widevine CDM is Google's DRM library. We never ship, download or copy
 // it (spec 3.1.1, LEGAL.md); the daemon only points CEF at the copy a browser
@@ -57,5 +61,14 @@ std::expected<std::filesystem::path, std::error_code> find_widevine_cdm();
 // instead. On failure the string says why, and what to do, for the user.
 [[nodiscard]] std::expected<void, std::string>
 check_browser_sandbox(const std::filesystem::path& exe_dir);
+
+// Creates `file` empty if it's missing, keeping what's in it if not, and makes
+// it readable and writable by its owner only. For the browser's logs, which
+// Chromium would create readable by everyone (daemon/cef_host/cef_logs.hpp).
+// Linux refuses, touching nothing, anything there that isn't a regular file of
+// ours with a single name: a symlink, a FIFO, another user's file or a hard
+// link.
+[[nodiscard]] std::expected<void, std::error_code>
+make_owner_only(const std::filesystem::path& file);
 
 } // namespace am::pal
