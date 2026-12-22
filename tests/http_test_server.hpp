@@ -32,6 +32,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <string>
@@ -115,6 +116,8 @@ struct Answer {
     std::chrono::milliseconds delay{0}; // before answering
     std::vector<std::pair<std::string, std::string>> headers{};
     bool send_length = true; // false: no Content-Length, the end of the body is the hang-up
+    bool hang_up = false;    // read the request, then close without a word
+    bool keep_alive = false; // leave the connection open for the client's next request
 };
 
 class TestServer {
@@ -171,7 +174,7 @@ class TestServer {
         answers_[path] = std::move(how);
     }
 
-    // How many requests have arrived, and the newest one's header block.
+    // How many requests have arrived, and the newest one, body and all.
     [[nodiscard]] int requests() const {
         const std::lock_guard lock(mutex_);
         return requests_;
@@ -212,15 +215,40 @@ class TestServer {
 
     void serve(Socket connection) {
         set_receive_timeout(connection, 5s);
-        std::string request;
+        while (serve_one(connection)) {
+        }
+    }
+
+    // Reads more of a request onto `request`; false when the client hung up.
+    static bool read_more(Socket connection, std::string& request) {
         std::array<char, 4096> chunk{};
-        while (request.find("\r\n\r\n") == std::string::npos && request.size() < 64 * 1024) {
-            const auto got =
-                ::recv(connection, chunk.data(), static_cast<IoLength>(chunk.size()), 0);
-            if (got <= 0) {
-                return;
+        const auto got = ::recv(connection, chunk.data(), static_cast<IoLength>(chunk.size()), 0);
+        if (got <= 0) {
+            return false;
+        }
+        request.append(chunk.data(), static_cast<std::size_t>(got));
+        return true;
+    }
+
+    // One request and its answer. True to wait for another on the same
+    // connection.
+    bool serve_one(Socket connection) {
+        std::string request;
+        std::size_t head_end = std::string::npos;
+        while ((head_end = request.find("\r\n\r\n")) == std::string::npos) {
+            if (request.size() >= 64 * 1024 || !read_more(connection, request)) {
+                return false;
             }
-            request.append(chunk.data(), static_cast<std::size_t>(got));
+        }
+        std::size_t body_length = 0;
+        constexpr std::string_view kLength = "\r\nContent-Length: ";
+        if (const auto at = request.find(kLength); at < head_end) {
+            body_length = std::strtoull(request.c_str() + at + kLength.size(), nullptr, 10);
+        }
+        while (request.size() < head_end + 4 + body_length) {
+            if (!read_more(connection, request)) {
+                return false;
+            }
         }
         // "GET /path HTTP/1.1"
         const std::size_t path_start = request.find(' ') + 1;
@@ -241,8 +269,11 @@ class TestServer {
         if (how.delay > 0ms) {
             std::unique_lock lock(mutex_);
             if (woken_.wait_for(lock, how.delay, [&] { return stopping_; })) {
-                return; // shutting down
+                return false; // shutting down
             }
+        }
+        if (how.hang_up) {
+            return false;
         }
         std::string head = "HTTP/1.1 " + std::to_string(how.status) + " Test\r\n";
         if (how.send_length) {
@@ -251,10 +282,11 @@ class TestServer {
         for (const auto& [name, value] : how.headers) {
             head.append(name).append(": ").append(value).append("\r\n");
         }
-        head += "Connection: close\r\n\r\n";
-        if (send_all(connection, head)) {
-            (void)send_all(connection, how.body);
+        if (!how.keep_alive) {
+            head += "Connection: close\r\n";
         }
+        head += "\r\n";
+        return send_all(connection, head) && send_all(connection, how.body) && how.keep_alive;
     }
 
     SocketLibrary library_;
