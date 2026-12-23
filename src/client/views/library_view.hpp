@@ -28,10 +28,12 @@
 #include "client/views/song_menu.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <random>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace am::client {
 
@@ -123,7 +125,12 @@ class LibraryView {
     // Back to the open playlist from the search.
     void close_panes();
     void clear_asked_queue();
-    void clear_pending_playlist();
+    // Works out which playlist plays now from the answers to pending_changes_
+    // and the queue's revision.
+    void follow_active_playlist(const DaemonState& state);
+    struct QueueChange;
+    void add_pending_change(QueueChange change, const DaemonState& state);
+    void clear_pending_changes();
     void clear_active_playlist();
 
     UserLibrary& library_;
@@ -147,11 +154,17 @@ class LibraryView {
     std::string asked_label_;
     RequestId asked_request_ = 0;
     std::optional<CommandOutcome> asked_outcome_;
-    std::string pending_playlist_id_;
-    std::string pending_playlist_name_;
-    RequestId pending_playlist_request_ = 0;
-    bool pending_playlist_confirmed_ = false;
-    std::optional<std::uint32_t> pending_before_revision_;
+    // What this window asked to change in the queue, oldest first, until the
+    // daemon has answered and moved the revision for all of it.
+    struct QueueChange {
+        RequestId request = 0;
+        bool same_playlist = false; // an added song, a jump: what plays keeps its name
+        std::string playlist_id;    // otherwise this one plays
+        std::string playlist_name;
+        std::optional<bool> done; // the answer
+    };
+    std::vector<QueueChange> pending_changes_;
+    std::optional<std::uint32_t> pending_before_revision_; // before the first of them
     std::string active_playlist_id_;
     std::string active_playlist_name_;
     std::optional<std::uint32_t> active_playlist_revision_;

@@ -12,6 +12,13 @@
 namespace am::client {
 
 void SongMenu::follow(const DaemonState& state) {
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        picked_ = picked_ && ImGui::GetMouseClickedCount(ImGuiMouseButton_Left) > 1;
+        eats_click_ = picked_;
+    } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+               !ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        eats_click_ = false;
+    }
     if (state.connection_count != seen_connection_) {
         // A new daemon: nothing asked before it gets an answer.
         seen_connection_ = state.connection_count;
@@ -46,10 +53,15 @@ bool SongMenu::draw(const net::Song& song, DaemonLink& link) {
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, palette::kSurface);
     const bool open = ImGui::BeginPopupContextItem();
     if (open) {
+        if (ImGui::IsWindowAppearing()) {
+            opened_id_ = song.catalog_id;
+            opened_title_ = std::string{song.title};
+        }
         if (ImGui::MenuItem("Add to queue")) {
-            asked_title_ = std::string{song.title};
+            picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+            asked_title_ = opened_title_;
             asked_request_ = link.append_queue({common::QueueItem{
-                .catalog_id = song.catalog_id,
+                .catalog_id = opened_id_,
                 .source = common::TrackSource::Catalog,
                 .reserved = {},
             }});
@@ -59,7 +71,7 @@ bool SongMenu::draw(const net::Song& song, DaemonLink& link) {
     }
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);
-    return open;
+    return open && opened_id_ == song.catalog_id;
 }
 
 void SongMenu::draw_note(float center_x, float bottom, float max_width) {

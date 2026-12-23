@@ -77,46 +77,50 @@ void LibraryView::follow(const DaemonState& state) {
         }
     }
 
-    // Track which playlist owns the daemon's queue independently of the error
-    // banner, so switching playlists or adjusting volume while ReplaceQueue is
-    // in flight can't leave a failed playlist marked active. Every external
-    // LoadTrackReq / QueueReplaceReq / QueueAppendReq bumps queue_revision.
-    const auto queue_moved = [&](const std::optional<std::uint32_t>& before) {
-        return state.has_queue && (!before || state.queue_revision != *before);
-    };
-    if (pending_playlist_request_ != 0 && state.last_result) {
-        if (state.last_result->id == pending_playlist_request_) {
-            pending_playlist_request_ = 0;
-            if (state.last_result->outcome == CommandOutcome::Ok) {
-                pending_playlist_confirmed_ = true;
-            } else {
-                clear_pending_playlist();
+    follow_active_playlist(state);
+}
+
+// Independently of the error banner, so switching playlists or adjusting volume
+// while ReplaceQueue is in flight can't leave a failed playlist marked active.
+// Every external LoadTrackReq / QueueReplaceReq / QueueAppendReq the daemon
+// accepts moves queue_revision by one.
+void LibraryView::follow_active_playlist(const DaemonState& state) {
+    const std::uint32_t moved = !state.has_queue || !pending_before_revision_
+                                    ? static_cast<std::uint32_t>(pending_changes_.size())
+                                    : state.queue_revision - *pending_before_revision_;
+    std::uint32_t done = 0;
+    bool waiting = false;
+    for (QueueChange& change : pending_changes_) {
+        if (!change.done && state.last_result) {
+            if (state.last_result->id == change.request) {
+                change.done = state.last_result->outcome == CommandOutcome::Ok;
+            } else if (state.last_result->id > change.request) {
+                // Its answer went by unseen. IPC is ordered: if it worked, its
+                // QueueChangedEvent arrived before this newer command's answer.
+                change.done = moved > done;
             }
-        } else if (state.last_result->id > pending_playlist_request_) {
-            // IPC is ordered: if ReplaceQueue succeeded, its QueueChangedEvent
-            // arrived before this newer command's ack.
-            if (queue_moved(pending_before_revision_)) {
-                active_playlist_id_ = std::move(pending_playlist_id_);
-                active_playlist_name_ = std::move(pending_playlist_name_);
-                active_playlist_revision_ = state.queue_revision;
-            }
-            clear_pending_playlist();
         }
+        waiting = waiting || !change.done;
+        done += change.done.value_or(false) ? 1U : 0U;
     }
-    if (pending_playlist_confirmed_) {
-        if (queue_moved(pending_before_revision_)) {
-            active_playlist_id_ = std::move(pending_playlist_id_);
-            active_playlist_name_ = std::move(pending_playlist_name_);
-            active_playlist_revision_ = state.queue_revision;
-            clear_pending_playlist();
-        } else if (!state.has_queue) {
-            active_playlist_id_ = std::move(pending_playlist_id_);
-            active_playlist_name_ = std::move(pending_playlist_name_);
-            active_playlist_revision_.reset();
-            clear_pending_playlist();
+    // The revision is only compared once all of them are answered: until then
+    // it can't be told whose change it was.
+    if (waiting || moved < done) {
+        return;
+    }
+    if (done > 0) {
+        for (QueueChange& change : pending_changes_) {
+            if (*change.done && !change.same_playlist) {
+                active_playlist_id_ = std::move(change.playlist_id);
+                active_playlist_name_ = std::move(change.playlist_name);
+            }
         }
-    } else if (!active_playlist_id_.empty() && state.has_queue && active_playlist_revision_ &&
-               state.queue_revision != *active_playlist_revision_) {
+        active_playlist_revision_ =
+            state.has_queue ? std::optional<std::uint32_t>{state.queue_revision} : std::nullopt;
+    }
+    clear_pending_changes();
+    if (!active_playlist_id_.empty() && state.has_queue && active_playlist_revision_ &&
+        state.queue_revision != *active_playlist_revision_) {
         clear_active_playlist();
     }
 }
@@ -192,6 +196,9 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
     ImGui::Begin("library", nullptr, kFlags);
     ImGui::PopStyleVar();
+    // Looks as usual, but takes no click that was meant for the menu over it.
+    ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0f);
+    ImGui::BeginDisabled(song_menu_.eats_click());
 
     const float em = ImGui::GetFontSize();
     const ImVec2 size = ImGui::GetWindowSize();
@@ -259,6 +266,8 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     const ImVec2 window_at = ImGui::GetWindowPos();
     song_menu_.draw_note(window_at.x + size.x * 0.5f, window_at.y + gap + upper_height - em * 0.6f,
                          size.x - gap * 4.0f);
+    ImGui::EndDisabled();
+    ImGui::PopStyleVar();
     ImGui::End();
 }
 
@@ -419,15 +428,22 @@ void LibraryView::jump_to_queue_row(std::size_t index, const DaemonState& state,
 }
 
 void LibraryView::keep_active_playlist(RequestId request, const DaemonState& state) {
-    if (active_playlist_id_.empty()) {
-        return;
+    if (!active_playlist_id_.empty() || !pending_changes_.empty()) {
+        add_pending_change({.request = request,
+                            .same_playlist = true,
+                            .playlist_id = {},
+                            .playlist_name = {},
+                            .done = {}},
+                           state);
     }
-    pending_playlist_id_ = active_playlist_id_;
-    pending_playlist_name_ = active_playlist_name_;
-    pending_playlist_request_ = request;
-    pending_playlist_confirmed_ = false;
-    pending_before_revision_ =
-        state.has_queue ? std::optional<std::uint32_t>{state.queue_revision} : std::nullopt;
+}
+
+void LibraryView::add_pending_change(QueueChange change, const DaemonState& state) {
+    if (pending_changes_.empty()) {
+        pending_before_revision_ =
+            state.has_queue ? std::optional<std::uint32_t>{state.queue_revision} : std::nullopt;
+    }
+    pending_changes_.push_back(std::move(change));
 }
 
 void LibraryView::close_panes() {
@@ -442,16 +458,13 @@ void LibraryView::clear_asked_queue() {
     asked_outcome_.reset();
 }
 
-void LibraryView::clear_pending_playlist() {
-    pending_playlist_id_.clear();
-    pending_playlist_name_.clear();
-    pending_playlist_request_ = 0;
-    pending_playlist_confirmed_ = false;
+void LibraryView::clear_pending_changes() {
+    pending_changes_.clear();
     pending_before_revision_.reset();
 }
 
 void LibraryView::clear_active_playlist() {
-    clear_pending_playlist();
+    clear_pending_changes();
     active_playlist_id_.clear();
     active_playlist_name_.clear();
     active_playlist_revision_.reset();
@@ -468,12 +481,12 @@ void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
     asked_request_ =
         link.replace_queue(std::move(queue.items), queue.start_index, /*play_if_paused=*/true);
     asked_outcome_.reset();
-    pending_playlist_id_ = open_id_;
-    pending_playlist_name_ = std::string{playlist_name};
-    pending_playlist_request_ = asked_request_;
-    pending_playlist_confirmed_ = false;
-    pending_before_revision_ =
-        state.has_queue ? std::optional<std::uint32_t>{state.queue_revision} : std::nullopt;
+    add_pending_change({.request = asked_request_,
+                        .same_playlist = false,
+                        .playlist_id = open_id_,
+                        .playlist_name = std::string{playlist_name},
+                        .done = {}},
+                       state);
 }
 
 void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,

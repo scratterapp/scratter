@@ -11,6 +11,7 @@
 #include "client/library.hpp"
 #include "client/ui_state.hpp"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -22,9 +23,15 @@ class SongMenu {
     void follow(const DaemonState& state);
 
     // The menu for `song`, on the ImGui item just made. A song without a
-    // catalog id has none: it can't be played. Returns true while it's open,
-    // so the row can stay lit.
+    // catalog id has none: it can't be played. Returns true while it's open for
+    // that song, so the row can stay lit. The menu stays about the song it was
+    // opened on, even if the list under it changes.
     bool draw(const net::Song& song, DaemonLink& link);
+
+    // Whether the mouse is in the second click of a double-click that began on
+    // the menu. The first one closed it, so this one would land on what was
+    // under it: nothing else should take it.
+    [[nodiscard]] bool eats_click() const { return eats_click_; }
 
     // The note, in a small box whose middle is `center_x` and whose lower edge
     // is `bottom`, at most `max_width` wide. Gone after a few seconds.
@@ -38,6 +45,10 @@ class SongMenu {
     [[nodiscard]] const std::string& note() const { return note_; }
 
   private:
+    std::uint64_t opened_id_ = 0; // the song the menu was opened on
+    std::string opened_title_;
+    bool picked_ = false; // the last click was on the menu
+    bool eats_click_ = false;
     std::string asked_title_;
     RequestId asked_request_ = 0; // 0: no answer to wait for
     std::optional<RequestId> added_;
