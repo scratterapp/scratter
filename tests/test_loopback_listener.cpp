@@ -1,7 +1,7 @@
 // Tests for the sign-in page's little TCP server
-// (src/pal/interfaces/loopback_listener.hpp, #289). Neither platform has it
-// yet, so open() has to say so. A platform that gets it brings its own tests
-// and takes this case off its list.
+// (src/pal/interfaces/loopback_listener.hpp, #289) where it isn't written yet,
+// which is Linux: open() has to say so. Windows has
+// test_loopback_listener_win32.cpp.
 
 #include "loopback_listener.hpp"
 

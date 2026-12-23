@@ -32,8 +32,7 @@
 //
 //   Linux:    not written yet; open() fails with function_not_supported
 //             (src/pal/linux/loopback_listener_none.cpp).
-//   Windows:  not written yet, the same
-//             (src/pal/win32/loopback_listener_none.cpp).
+//   Windows:  Winsock, with an event per socket and one for stop()
 //
 // Every wait ends at once when stop() is called, before or during it, so the
 // serving thread can be joined without waiting for a slow client. The
