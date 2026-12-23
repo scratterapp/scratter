@@ -162,7 +162,7 @@ class LibraryView {
     bool slider_held_ = false;
 
     // The menu on a song, here and in the search (#466).
-    SongMenu song_menu_;
+    SongMenu song_menu_{library_};
 
     // The player bar's repeat button, as in NowPlayingView.
     RepeatButton repeat_;

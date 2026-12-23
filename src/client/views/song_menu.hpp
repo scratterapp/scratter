@@ -1,8 +1,9 @@
 #pragma once
 
 // The menu a right-click on a song opens, in a playlist and in the search
-// (#466), and the short note that says how it went. It has one item for now,
-// Add to queue: playing a song next needs a message the daemon doesn't have.
+// (#466), and the short note that says how it went: Add to queue, and Add to
+// playlist (#467) with the user's playlists that can be edited. Playing a song
+// next needs a message the daemon doesn't have.
 //
 // The library view owns it and hands it to the search, so there's one note
 // wherever the song was.
@@ -10,6 +11,7 @@
 #include "client/daemon_link.hpp"
 #include "client/library.hpp"
 #include "client/ui_state.hpp"
+#include "client/user_library.hpp"
 
 #include <optional>
 #include <string>
@@ -18,7 +20,11 @@ namespace am::client {
 
 class SongMenu {
   public:
-    // Reads the daemon's answer to the song added last. Call once a frame.
+    // `library` lists the playlists and adds to them; it must outlive the menu.
+    explicit SongMenu(UserLibrary& library) : library_(library) {}
+
+    // Reads the answers to the songs added last: the daemon's for the queue,
+    // Apple's for a playlist. Call once a frame.
     void follow(const DaemonState& state);
 
     // The menu for `song`, on the ImGui item just made. A song without a
@@ -38,6 +44,13 @@ class SongMenu {
     [[nodiscard]] const std::string& note() const { return note_; }
 
   private:
+    void draw_playlists(const net::Song& song);
+    void say(std::string text, bool failed);
+
+    UserLibrary& library_;
+    std::string adding_title_;    // the song going into a playlist
+    std::string adding_playlist_; // that playlist's name
+    std::uint64_t adding_ = 0;    // UserLibrary::add_song()'s id; 0: none to wait for
     std::string asked_title_;
     RequestId asked_request_ = 0; // 0: no answer to wait for
     std::optional<RequestId> added_;
