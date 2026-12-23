@@ -62,6 +62,7 @@ class FakeMusic {
         this.paused = 0;
         this.stopped = 0;
         this.stopping = null;   // a deferred() stop() waits for; none: it's done at once
+        this.currentPlaybackTime = 0;
         this.seeks = [];
         this.seeking = null;    // a deferred() seekToTime() waits for; none: it's done at once
         this.isAuthorized = false;
@@ -162,6 +163,7 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
     const lines = [];
     const messages = [];
     const timers = [];
+    const elements = []; // the page's audio elements: { readyState, currentTime }
     const loadedListeners = []; // the page's musickitloaded listeners
     const configures = []; // each MusicKit.configure(): { options, resolve, reject }
     const context = {
@@ -170,6 +172,7 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
             addEventListener: (name, listener) => {
                 if (name === 'musickitloaded') loadedListeners.push(listener);
             },
+            querySelectorAll: () => elements,
         },
         setTimeout: (run, ms) => { timers.push({ run, ms }); return timers.length; },
         clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].done = true; },
@@ -198,6 +201,7 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
     return {
         page: context,
         configures,
+        elements,
         messages,
         warmUp,
         // A name in the page's own scope, such as a top-level let.
@@ -576,6 +580,56 @@ async function seekWhilePlaying(seconds) {
     await settle();
     return { p, music };
 }
+
+// A page playing song 1 through `elements`, with MusicKit's clock at 40 seconds.
+async function playingThrough(...elements) {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    music.currentPlaybackTime = 40;
+    music.played = 0;
+    p.elements.push(...elements);
+    return { p, music };
+}
+
+test('a seek moves the audio element itself, and play after it doesn\'t wait (#534)', async () => {
+    const idle = { readyState: 0, currentTime: 40 };
+    const element = { readyState: 4, currentTime: 40.9 };
+    const { p, music } = await playingThrough(idle, element);
+    p.page.amPause();
+    p.page.amSeek(83.5);
+    p.page.amPlay();
+    assert.equal(element.currentTime, 83.5);
+    assert.equal(idle.currentTime, 40);
+    assert.deepEqual(music.seeks, []);
+    assert.equal(music.played, 1);
+    // MusicKit's clock hasn't caught up yet.
+    p.page.amSeek(120);
+    assert.equal(element.currentTime, 120);
+    assert.deepEqual(music.seeks, []);
+});
+
+test('an element that doesn\'t keep the song\'s time is left alone (#534)', async () => {
+    const element = { readyState: 4, currentTime: 240 };
+    const { p, music } = await playingThrough(element);
+    p.page.amSeek(83.5);
+    assert.equal(element.currentTime, 240);
+    assert.deepEqual(music.seeks, [83.5]);
+});
+
+test('each load finds its audio element again (#534)', async () => {
+    const element = { readyState: 4, currentTime: 40 };
+    const { p, music } = await playingThrough(element);
+    p.page.amSeek(83.5);
+    p.page.amLoad('2', '2');
+    await load(music);
+    element.currentTime = 200; // the element's clock runs on over both songs
+    music.currentPlaybackTime = 3;
+    p.page.amSeek(50);
+    assert.equal(element.currentTime, 200);
+    assert.deepEqual(music.seeks, [50]);
+});
 
 test('play after a seek waits until MusicKit has moved, so the old spot isn\'t heard (#534)', async () => {
     const { music } = await seekWhilePlaying(83.5);
