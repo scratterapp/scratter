@@ -97,6 +97,7 @@ struct Playlist {
     Artwork artwork;
     std::span<const Song> tracks;
     std::string_view tracks_next;
+    std::string_view href; // where Apple keeps it, as HomeItem::href
     // A library playlist the user can add to ("canEdit"); false when Apple
     // doesn't say, as for catalog playlists.
     bool can_edit = false;

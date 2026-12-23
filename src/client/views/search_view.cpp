@@ -31,8 +31,8 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         focus_box_ = false;
     }
     const bool entered =
-        ImGui::InputTextWithHint("##search", "Songs, albums and artists", box_.data(), box_.size(),
-                                 ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::InputTextWithHint("##search", "Songs, albums, artists and playlists", box_.data(),
+                                 box_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine(0.0f, em * 0.7f);
     const bool pressed = chip("Search", true);
     // Enter deactivates the box; keep the keyboard in it so typing goes on.
@@ -87,7 +87,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         }
     }
 
-    if (album_newest_ && !player_->waiting()) {
+    if (item_newest_ && !player_->waiting()) {
         const std::string_view why = player_->problem().empty() ? problem : player_->problem();
         if (!why.empty()) {
             const std::string line =
@@ -112,10 +112,35 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         // belongs to it.
         draw_songs(*found.page, link);
     }
+    const bool signed_in = state.has_auth && state.auth == common::AuthState::SignedIn;
+    std::size_t which = 2; // not the first songs' stand-in covers again
     if (!found.page->results.albums.empty()) {
         ImGui::Dummy({0.0f, em * 1.2f});
         small_caps(fonts, "ALBUMS", kTextDim);
-        draw_albums(*found.page, state.has_auth && state.auth == common::AuthState::SignedIn);
+        for (std::size_t i = 0; i < found.page->results.albums.size(); ++i) {
+            const net::Album& album = found.page->results.albums[i];
+            draw_item({.id = album.id,
+                       .href = album.href,
+                       .name = album.title.empty() ? "Untitled album" : album.title,
+                       .by = album.artist,
+                       // Release dates are "2019-05-24", or just "1971".
+                       .year = album.release_date.substr(0, 4),
+                       .artwork = album.artwork},
+                      which++, signed_in);
+        }
+    }
+    if (!found.page->results.playlists.empty()) {
+        ImGui::Dummy({0.0f, em * 1.2f});
+        small_caps(fonts, "PLAYLISTS", kTextDim);
+        for (const net::Playlist& playlist : found.page->results.playlists) {
+            draw_item({.id = playlist.id,
+                       .href = playlist.href,
+                       .name = playlist.name.empty() ? "Untitled playlist" : playlist.name,
+                       .by = playlist.curator,
+                       .year = {},
+                       .artwork = playlist.artwork},
+                      which++, signed_in);
+        }
     }
     ImGui::Dummy({0.0f, em});
 }
@@ -149,7 +174,7 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
             asked_song_ = song.catalog_id;
             asked_request_ = link.load_song(song.catalog_id);
             asked_outcome_.reset();
-            album_newest_ = false;
+            item_newest_ = false;
             forget_play();
         }
         const bool hovered = ImGui::IsItemHovered();
@@ -198,18 +223,17 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
     ImGui::PopStyleVar();
 }
 
-void SearchView::ask_for_album(const net::Album& album, bool signed_in) {
-    if (!player_ || player_->waiting_for(album.id)) {
+void SearchView::ask_for_item(const Item& item, bool signed_in) {
+    if (!player_ || player_->waiting_for(item.id)) {
         return;
     }
     asked_song_.reset();
     asked_row_.reset();
-    album_newest_ = true;
-    const std::string_view name = album.title.empty() ? "Untitled album" : album.title;
+    item_newest_ = true;
     if (signed_in) {
-        player_->ask(album.href, album.id, name);
+        player_->ask(item.href, item.id, item.name);
     } else {
-        player_->refuse(name, "sign in to play whole albums");
+        player_->refuse(item.name, "sign in to play whole albums and playlists");
     }
 }
 
@@ -223,7 +247,7 @@ void SearchView::forget_play() {
     }
 }
 
-void SearchView::draw_albums(const SearchPage& page, bool signed_in) {
+void SearchView::draw_item(const Item& item, std::size_t which, bool signed_in) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -236,43 +260,36 @@ void SearchView::draw_albums(const SearchPage& page, bool signed_in) {
     const float title_width = right - year_width - title_x - em;
 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
-    for (std::size_t index = 0; index < page.results.albums.size(); ++index) {
-        const net::Album& album = page.results.albums[index];
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        ImGui::PushID(static_cast<int>(index));
-        if (ImGui::InvisibleButton("##album", {right - left, row_height},
-                                   ImGuiButtonFlags_EnableNav)) {
-            ask_for_album(album, signed_in);
-        }
-        const bool hovered = ImGui::IsItemHovered();
-        const bool waiting = player_ && player_->waiting_for(album.id);
-        ImGui::PopID();
-        if (hovered) {
-            draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
-                               {right + em * 0.6f, at.y + row_height - em * 0.1f}, to_u32(kSurface),
-                               em * 0.4f);
-        }
-        draw_cover(draw, {left, at.y + (row_height - cover) * 0.5f}, cover, index + 2, covers_,
-                   album.artwork.url_template, album.artwork.width);
-        const float title_y = at.y + row_height * 0.5f - em * 1.0f;
-        bool cut = draw_fitted(draw, {title_x, title_y}, album.title, title_width, to_u32(kText));
-        ImGui::PushFont(nullptr, kBodySize * 0.82f);
-        cut = draw_fitted(draw, {title_x, title_y + em * 1.15f},
-                          waiting ? "Loading\xE2\x80\xA6" : album.artist, title_width,
-                          to_u32(kTextDim)) ||
-              cut;
-        ImGui::PopFont();
-        if (cut && hovered) {
-            ImGui::SetTooltip("%.*s\n%.*s", static_cast<int>(album.title.size()),
-                              album.title.data(), static_cast<int>(album.artist.size()),
-                              album.artist.data());
-        }
-        // The year: release dates are "2019-05-24", or just "1971".
-        const std::string year{album.release_date.substr(0, 4)};
-        const float year_text = ImGui::CalcTextSize(year.c_str()).x;
-        draw.AddText({right - year_text, at.y + (row_height - em) * 0.5f}, to_u32(kTextDim),
-                     year.c_str());
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::PushID(static_cast<int>(which));
+    if (ImGui::InvisibleButton("##item", {right - left, row_height}, ImGuiButtonFlags_EnableNav)) {
+        ask_for_item(item, signed_in);
     }
+    const bool hovered = ImGui::IsItemHovered();
+    const bool waiting = player_ && player_->waiting_for(item.id);
+    ImGui::PopID();
+    if (hovered) {
+        draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
+                           {right + em * 0.6f, at.y + row_height - em * 0.1f}, to_u32(kSurface),
+                           em * 0.4f);
+    }
+    draw_cover(draw, {left, at.y + (row_height - cover) * 0.5f}, cover, which, covers_,
+               item.artwork.url_template, item.artwork.width);
+    const float title_y = at.y + row_height * 0.5f - em * 1.0f;
+    bool cut = draw_fitted(draw, {title_x, title_y}, item.name, title_width, to_u32(kText));
+    ImGui::PushFont(nullptr, kBodySize * 0.82f);
+    cut = draw_fitted(draw, {title_x, title_y + em * 1.15f},
+                      waiting ? "Loading\xE2\x80\xA6" : item.by, title_width, to_u32(kTextDim)) ||
+          cut;
+    ImGui::PopFont();
+    if (cut && hovered) {
+        ImGui::SetTooltip("%.*s\n%.*s", static_cast<int>(item.name.size()), item.name.data(),
+                          static_cast<int>(item.by.size()), item.by.data());
+    }
+    const std::string year{item.year};
+    const float year_text = ImGui::CalcTextSize(year.c_str()).x;
+    draw.AddText({right - year_text, at.y + (row_height - em) * 0.5f}, to_u32(kTextDim),
+                 year.c_str());
     ImGui::PopStyleVar();
 }
 

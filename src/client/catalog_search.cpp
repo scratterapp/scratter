@@ -123,7 +123,8 @@ std::string search_status_line(const SearchState& state) {
     case SearchStatus::Searching:
         return "Searching for " + quoted + "\xE2\x80\xA6"; // …
     case SearchStatus::Done:
-        if (state.page && state.page->results.songs.empty() && state.page->results.albums.empty()) {
+        if (state.page && state.page->results.songs.empty() && state.page->results.albums.empty() &&
+            state.page->results.playlists.empty()) {
             return "Nothing found for " + quoted;
         }
         return {};
