@@ -91,8 +91,9 @@ std::expected<TexturePtr, CoverRefusal> upload_cover(SDL_Renderer& renderer,
 }
 
 CoverArt::CoverArt(CoverFetcherOptions options, std::function<void()> wake,
-                   std::size_t max_texture_bytes)
-    : wake_(wake), max_texture_bytes_(max_texture_bytes), fetcher_(options, std::move(wake)) {}
+                   std::size_t max_texture_bytes, std::chrono::milliseconds retry_after)
+    : wake_(wake), max_texture_bytes_(max_texture_bytes), retry_after_(retry_after),
+      fetcher_(options, std::move(wake)) {}
 
 ImTextureID CoverArt::texture(std::string_view url) {
     auto it = entries_.find(url);
@@ -101,6 +102,10 @@ ImTextureID CoverArt::texture(std::string_view url) {
     }
     Entry& entry = it->second;
     entry.last_used = frame_;
+    if (entry.retry_at && std::chrono::steady_clock::now() >= *entry.retry_at) {
+        entry.retry_at.reset();
+        entry.stage = Stage::Wanted;
+    }
     if (entry.stage != Stage::Ready) {
         return ImTextureID{};
     }
@@ -131,10 +136,23 @@ void CoverArt::take_fetched() {
         if (done.cover) {
             entry.fetched = std::move(*done.cover);
             entry.stage = Stage::Fetched;
+        } else if (done.cover.error() == CoverRefusal::NoAnswer) {
+            no_answer(entry);
         } else {
             entry.stage = Stage::Failed;
         }
     }
+}
+
+void CoverArt::no_answer(Entry& entry) const {
+    ++entry.no_answers;
+    if (entry.no_answers == 1) {
+        entry.stage = Stage::Wanted; // start_fetches() asks again right away
+        return;
+    }
+    entry.stage = Stage::Failed;
+    const unsigned doublings = std::min(entry.no_answers - 2, 5U);
+    entry.retry_at = std::chrono::steady_clock::now() + retry_after_ * (1U << doublings);
 }
 
 void CoverArt::decode(SDL_Renderer& renderer) {
