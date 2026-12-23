@@ -81,7 +81,6 @@ set(AM_TESTS
     test_web_view
     test_loopback_peer
     test_settings_files
-    test_loopback_listener
     test_web_audio_ring
     test_hot_path_allocations
     test_tray_icon
@@ -105,7 +104,8 @@ if(LINUX)
     list(APPEND AM_TESTS test_epoll_reactor test_pipewire_sink test_alsa_sink test_device_reservation
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
-         test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch)
+         test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
+         test_loopback_listener)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -120,11 +120,13 @@ endif()
 # test_notify_icon puts the tray icon (#319) in the real tray for a moment and
 # takes it out again. test_daemon_launch_win32 starts cmd.exe as if it were the
 # daemon (#407). test_loopback_peer_win32 reads Windows's TCP tables and makes
-# real loopback connections.
+# real loopback connections, and test_loopback_listener_win32 makes them to the
+# sign-in page's server (#289).
 if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
          test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id
-         test_notify_icon test_daemon_launch_win32 test_loopback_peer_win32)
+         test_notify_icon test_daemon_launch_win32 test_loopback_peer_win32
+         test_loopback_listener_win32)
 endif()
 
 

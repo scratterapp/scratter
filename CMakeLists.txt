@@ -23,6 +23,12 @@ option(AM_BUILD_FUZZERS "Build the libFuzzer targets in tests/ (Clang only)" OFF
 # CEF only exists on machines that built it (it takes hours), so it's off by
 # default and CI builds without it. The linux-cef preset turns it on.
 option(AM_WITH_CEF "Build the daemon with CEF from third_party/cef/ (see cmake/FindCEF.cmake)" OFF)
+# The system's own browser on Linux, as WebView2 is on Windows. Off until the
+# Linux web view is ready to take over from CEF.
+option(AM_WITH_QTWEBENGINE "Play through the system's QtWebEngine instead of CEF (Linux, #426)" OFF)
+if(AM_WITH_QTWEBENGINE AND (AM_WITH_CEF OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    message(FATAL_ERROR "AM_WITH_QTWEBENGINE is for Linux, and in place of AM_WITH_CEF.")
+endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(MsvcRuntime)
@@ -116,8 +122,9 @@ if(AM_WITH_CEF)
 
     am_cef_copy_runtime(${AM_DAEMON_TARGET})
     set_target_properties(${AM_CEF_HELPER_TARGET} PROPERTIES BUILD_RPATH "$ORIGIN")
-elseif(WIN32)
-    # Windows without CEF: the WebView2 host (#200), on the PAL web view.
+elseif(WIN32 OR AM_WITH_QTWEBENGINE)
+    # The system's own browser instead of CEF: WebView2 on Windows (#200),
+    # QtWebEngine on Linux (#426), both through the PAL web view.
     # It plays the player page, without audio (step 4) or sign-in (#289) yet;
     # the test films need CEF.
     target_sources(${AM_DAEMON_TARGET} PRIVATE src/daemon/browser_host/web_view_host.cpp)
