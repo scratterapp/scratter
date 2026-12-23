@@ -17,12 +17,14 @@ namespace {
 
 using am::daemon::base64url;
 using am::daemon::loopback_client_port;
+using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
 using am::daemon::PageSignIn;
 using am::daemon::SignInAnswer;
 using am::daemon::SignInRequest;
 using am::daemon::SignInSecret;
 using am::daemon::SignInServer;
+using am::daemon::wipe_secrets;
 
 constexpr std::uint16_t kPort = 8080;
 constexpr std::string_view kHost = "127.0.0.1:8080";
