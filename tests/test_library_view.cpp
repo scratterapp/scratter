@@ -1554,7 +1554,7 @@ TEST_CASE("a click on an album or a playlist in Search plays it (#502, #503)",
         REQUIRE(s.scene.view.queue_open());
         s.scene.server.answer(
             songs, {.body = std::string{kTracksP1Json}, .delay = std::chrono::milliseconds{1500}});
-        click_the_album();
+        click_it();
         CHECK(click_down_the_queue(s.scene) == std::vector<std::size_t>{0, 2});
         CHECK(s.scene.library.state().item_songs.status == am::client::FetchStatus::Loading);
         wait_for_songs();
