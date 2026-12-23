@@ -167,12 +167,10 @@ library_playlist_tracks_request(std::string_view developer_token, std::string_vi
     };
 }
 
-std::expected<HttpRequest, HttpError>
-library_next_request(std::string_view developer_token, std::string_view user_token,
-                     std::string_view next_path, std::uint32_t limit, std::string_view origin) {
-    if (!valid_library_next(next_path)) {
-        return std::unexpected(HttpError::BadRequest);
-    }
+// GET {origin}{next_path}, with a `limit` when Apple's link has none.
+static HttpRequest next_page_request(std::string_view developer_token, std::string_view user_token,
+                                     std::string_view next_path, std::uint32_t limit,
+                                     std::string_view origin) {
     std::string url(origin);
     url += next_path;
     const auto query = next_path.find('?');
@@ -188,6 +186,15 @@ library_next_request(std::string_view developer_token, std::string_view user_tok
         .url = std::move(url),
         .headers = auth_headers(developer_token, user_token),
     };
+}
+
+std::expected<HttpRequest, HttpError>
+library_next_request(std::string_view developer_token, std::string_view user_token,
+                     std::string_view next_path, std::uint32_t limit, std::string_view origin) {
+    if (!valid_library_next(next_path)) {
+        return std::unexpected(HttpError::BadRequest);
+    }
+    return next_page_request(developer_token, user_token, next_path, limit, origin);
 }
 
 HttpRequest recommendations_request(std::string_view developer_token, std::string_view user_token,
@@ -247,6 +254,29 @@ std::expected<HttpRequest, HttpError> item_tracks_request(std::string_view devel
                "/tracks?limit=" + std::to_string(kMaxLibraryLimit),
         .headers = auth_headers(developer_token, user_token),
     };
+}
+
+bool valid_item_next(std::string_view path) noexcept {
+    constexpr std::string_view kTracks = "/tracks?";
+    const std::size_t at = path.find(kTracks);
+    if (at == std::string_view::npos || !valid_item_href(path.substr(0, at))) {
+        return false;
+    }
+    const std::string_view query = path.substr(at + kTracks.size());
+    return !query.empty() && std::ranges::all_of(query, [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               std::string_view{"=&-_.,%"}.contains(c);
+    });
+}
+
+std::expected<HttpRequest, HttpError> item_next_request(std::string_view developer_token,
+                                                        std::string_view user_token,
+                                                        std::string_view next_path,
+                                                        std::string_view origin) {
+    if (!valid_item_next(next_path)) {
+        return std::unexpected(HttpError::BadRequest);
+    }
+    return next_page_request(developer_token, user_token, next_path, kMaxLibraryLimit, origin);
 }
 
 std::expected<HttpRequest, HttpError> add_playlist_tracks_request(std::string_view developer_token,
