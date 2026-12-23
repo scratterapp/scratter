@@ -223,6 +223,16 @@ class SignInHost final : public CefServerHandler {
         shut_down();
     }
 
+    // Reactor thread. Whether the token is in the keyring now, for the done
+    // page, which is served for a moment longer.
+    void saved(bool saved) {
+        const std::lock_guard lock(mutex_);
+        if (page_ && page_->saving()) {
+            page_->set_saved(saved);
+            shut_down_in(kLinger);
+        }
+    }
+
     // Reactor thread. Whether the sign-in is over, or stopped.
     [[nodiscard]] bool ended() {
         const std::lock_guard lock(mutex_);
@@ -346,7 +356,8 @@ class SignInHost final : public CefServerHandler {
     static constexpr int kBacklog = 8;
     // How long the server stays up after the sign-in ends, so the answer
     // that ended it reaches the page first, and the page can load the done
-    // page it leaves for (sign_in_server.hpp).
+    // page it leaves for (sign_in_server.hpp). With a token, that's after
+    // saved(), or kSignInSaveTimeout without it.
     static constexpr std::chrono::seconds kLinger{2};
 
     // UI thread, kBrowserSignInTimeout after start().
@@ -363,7 +374,7 @@ class SignInHost final : public CefServerHandler {
         }
     }
 
-    // UI thread, kLinger after the sign-in ended.
+    // UI thread, once the done page has been up for long enough.
     void linger_over() {
         const std::lock_guard lock(mutex_);
         shut_down();
@@ -443,10 +454,15 @@ class SignInHost final : public CefServerHandler {
             page_->end(); // wipes the secrets; the done page is still served
         }
         net::wipe_secret(developer_token_);
+        shut_down_in(page_ && page_->saving() ? std::chrono::seconds{kSignInSaveTimeout} : kLinger);
+        return event;
+    }
+
+    // A second one that comes later finds nothing left to do.
+    void shut_down_in(std::chrono::seconds wait) {
         CefPostDelayedTask(TID_UI,
                            base::BindOnce(&SignInHost::linger_over, CefRefPtr<SignInHost>(this)),
-                           std::chrono::duration_cast<std::chrono::milliseconds>(kLinger).count());
-        return event;
+                           std::chrono::duration_cast<std::chrono::milliseconds>(wait).count());
     }
 
     [[nodiscard]] PageEvent end(PageSignIn how, std::string_view why) {
@@ -1304,6 +1320,12 @@ void BrowserHost::sign_in() {
         impl_->sign_in->start();
     }
     impl_->sign_in->new_address();
+}
+
+void BrowserHost::sign_in_saved(bool saved) {
+    if (impl_->sign_in) {
+        impl_->sign_in->saved(saved);
+    }
 }
 
 void BrowserHost::cancel_sign_in() { impl_->stop_sign_in(); }

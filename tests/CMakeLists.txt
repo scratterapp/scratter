@@ -81,6 +81,7 @@ set(AM_TESTS
     test_theme
     test_web_view
     test_loopback_peer
+    test_settings_files
     test_web_audio_ring
     test_hot_path_allocations
     test_tray_icon
@@ -555,6 +556,7 @@ endif()
 # needs ImGui but not SDL's video. Built from the view's own sources: am-ui is
 # a program, not a library.
 add_executable(test_library_view test_library_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/home_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/queue_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/search_view.cpp

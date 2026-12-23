@@ -2,13 +2,12 @@
 
 // The library view: the signed-in user's Apple Music playlists down the side
 // (user_library.hpp, #257), the open one's songs in the middle, and a slim
-// player bar along the bottom with what the daemon plays now. "Search" at the
-// top of the side bar puts the catalog search (views/search_view.hpp) in the
-// middle instead. It's the window's main screen (#376). On the right of the
-// player bar are two toggles: the queue button opens the daemon's play queue
-// (views/queue_view.hpp) as a panel down the right of the window, beside
-// whatever is in the middle, and the full-screen button shows the
-// now-playing view (Screen::NowPlaying).
+// player bar along the bottom with what the daemon plays now. At the top of the
+// side bar, "Home" puts the user's Home page (views/home_view.hpp) and "Search"
+// the catalog search (views/search_view.hpp) in the middle instead. It's the window's main screen
+// (#376). On the right of the player bar are two toggles: the queue button opens the daemon's play
+// queue (views/queue_view.hpp) as a panel down the right of the window, beside whatever is in the
+// middle, and the full-screen button shows the now-playing view (Screen::NowPlaying).
 //
 // Like the now-playing view, it never waits on the daemon: play/pause and the
 // volume hand a command to the DaemonLink and the bar follows the daemon's own
@@ -19,6 +18,7 @@
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
+#include "client/views/home_view.hpp"
 #include "client/views/now_playing.hpp"
 #include "client/views/queue_view.hpp"
 #include "client/views/repeat_button.hpp"
@@ -57,10 +57,16 @@ class LibraryView {
     // queue button.
     void set_queue(QueueView* queue) { queue_ = queue; }
 
+    // Adds Home to the side bar, which opens `home` in the middle. `home` must
+    // outlive the view.
+    void set_home(HomeView* home) { home_ = home; }
+
     // Which playlist is open (its index in the loaded list), for the tests.
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
     // True while the search is shown instead of a playlist.
     [[nodiscard]] bool search_open() const { return search_open_; }
+    // True while the Home page is.
+    [[nodiscard]] bool home_open() const { return home_open_; }
     // The mode the player bar's repeat button shows, for the tests.
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
     // True while the queue panel is open on the right.
@@ -89,6 +95,10 @@ class LibraryView {
     // it; while another view is shown instead, call it once a frame so the
     // playlist is still forgotten when something else replaces the queue.
     void follow(const DaemonState& state);
+    // Plays what was clicked on the Home page once its songs are here. Call it
+    // every time round the window's loop while the daemon is connected, whatever
+    // is shown, so a click never waits for this view to come back.
+    void play_when_ready(const DaemonState& state, DaemonLink& link);
     // Id of the playlist currently owning the daemon's queue, or empty.
     [[nodiscard]] std::string_view active_playlist_id() const { return active_playlist_id_; }
     // Its name, for "Playing from" in the now-playing view, or empty.
@@ -101,10 +111,10 @@ class LibraryView {
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
                          const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
-    // `label` names what was asked for in an error; `playlist_name` is the
-    // playlist the queue comes from.
-    void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_name,
-                        const DaemonState& state, DaemonLink& link);
+    // `label` names what was asked for in an error; `playlist_id` and
+    // `playlist_name` are the playlist (or Home's album) the queue comes from.
+    void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_id,
+                        std::string_view playlist_name, const DaemonState& state, DaemonLink& link);
     // Plays row `index` of the queue shown now: ReplaceQueue with the same
     // items, that row as current. The daemon moves the queue's revision
     // (QueueChangedEvent), the link fetches the list again, and the playlist
@@ -118,8 +128,10 @@ class LibraryView {
 
     UserLibrary& library_;
     SearchView* search_ = nullptr;
+    HomeView* home_ = nullptr;
     CoverArt* covers_ = nullptr;
     QueueView* queue_ = nullptr;
+    bool home_open_ = false;   // the Home page is in the middle; never with the search
     bool search_open_ = false; // the search is in the middle, not a playlist
     bool queue_open_ = false;  // the queue panel is open on the right
     std::optional<QueueJump> last_queue_jump_;

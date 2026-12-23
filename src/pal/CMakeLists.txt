@@ -19,6 +19,7 @@ if(LINUX)
         linux/process_launch.cpp
         linux/daemon_launch_none.cpp
         linux/tray_icon_none.cpp
+        linux/settings_files_none.cpp
     )
     if(NOT AM_WITH_QTWEBENGINE) # else am_pal_qt has it, below
         list(APPEND AM_PAL_SOURCES linux/web_view_none.cpp)
@@ -40,6 +41,7 @@ elseif(WIN32)
         win32/daemon_launch.cpp
         win32/webview2_view.cpp
         win32/notify_icon.cpp
+        win32/settings_files_none.cpp
     )
 else()
     message(FATAL_ERROR "Unsupported platform: only Linux and Windows are supported")

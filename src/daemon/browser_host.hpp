@@ -167,6 +167,9 @@ class BrowserHost {
     // kBrowserSignInTimeout) or failed (an address loaded twice, or no port
     // to serve the page on).
     void sign_in();
+    // Whether the token of the last sign-in is in the keyring now. The page the
+    // browser is left on says so (sign_in_done_html()).
+    void sign_in_saved(bool saved);
     // Stops serving the sign-in page. Nothing more is reported for it.
     void cancel_sign_in();
 

@@ -280,12 +280,12 @@ To satisfy Apple’s SRP-6a password exchange, 2FA verification, and anti-bot JS
     - answers only requests whose `Host` is exactly `127.0.0.1:<port>`, against DNS rebinding;
     - takes the token only in a POST body carrying that cookie and the page's own `Origin`, never in a URL;
     - sends `Referrer-Policy: strict-origin`, because Apple needs the opener's origin but not its path;
-    - stops when the attempt ends (after a moment that serves only the page saying it's done), and never logs the address or the token;
+    - stops when the attempt ends, and never logs the address or the token;
     - keeps the token out of the browser's profile (#297): the page replaces `localStorage` and `sessionStorage` with stand-ins in memory before MusicKit loads, and once the token is posted it leaves with `location.replace()` for a page without MusicKit, so the copy in memory goes too and session restore can't bring it back.
     
     CEF's own server serves the page in the CEF daemon. A daemon without CEF gets it from `src/pal/interfaces/loopback_listener.hpp` (#289, not written on Linux yet), one connection at a time on a thread of its own, with a deadline for each whole request.
     
-3. **Token Hand-off & Teardown:** Once the user has signed in, Apple's sign-in hands the Music-User-Token back to MusicKit in the browser page, which posts it to the daemon and tells the user they can close the tab. `scratterd` commits it to the OS vault and says `SignedIn`, and from then on hands it to the player page (`amSetUserToken`) on every load, so the next start plays full songs with nothing to open at all. A sign-in not finished within 10 minutes ends `SignedOut` with `SignInCancelled`; one whose address was loaded twice, or whose page couldn't be served, `SignedOut` with `SignInFailed`; a vault that won't keep the token, `SignedOut` with `VaultRefused`.
+3. **Token Hand-off & Teardown:** Once the user has signed in, Apple's sign-in hands the Music-User-Token back to MusicKit in the browser page, which posts it to the daemon. The page says the sign-in is being saved until `scratterd` has committed the token to the OS vault, and only then that the user is signed in and can close the tab; if the vault won't keep it, the page says that instead. Meanwhile the server serves only that page, for up to two minutes, and stops a moment after the answer. Once the token is in the vault, `scratterd` says `SignedIn`, and from then on hands it to the player page (`amSetUserToken`) on every load, so the next start plays full songs with nothing to open at all. A sign-in not finished within 10 minutes ends `SignedOut` with `SignInCancelled`; one whose address was loaded twice, or whose page couldn't be served, `SignedOut` with `SignInFailed`; a vault that won't keep the token, `SignedOut` with `VaultRefused`.
     
 
 ### 3.4 Desktop Media Integration & Native Frontend (`am-ui`)
@@ -329,6 +329,7 @@ Where both platforms can store the same members, there is a simpler form of the 
 |**Real-Time Thread Priority**|`org.freedesktop.RealtimeKit1` (`MakeThreadRealtime`) or `sched_setscheduler(SCHED_FIFO)`|Multimedia Class Scheduler Service (`AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_idx)`)|
 |**Physical RAM Pinning**|`mlock(ptr, len)` (faults pages in up front)|`VirtualLock(ptr, len)` (after adjusting `SetProcessWorkingSetSizeEx`)|
 |**Credential Vault**|`libsecret-1` (`org.freedesktop.secrets` over D-Bus)|DPAPI (`CryptProtectData`) + Windows Credential Manager (`wincred.h`)|
+|**Settings Folder** (`settings_files.hpp`, #385; not written on either platform yet)|`$XDG_STATE_HOME/<app>`, else `~/.local/state/<app>`, mode 0700|`%LOCALAPPDATA%\<app>\settings`|
 |**Desktop Media Controls**|`sd-bus` (`org.mpris.MediaPlayer2.Player`)|WinRT `SystemMediaTransportControls` (raw ABI with WRL) + `ITaskbarList3`|
 |**Window, Input & Graphics (`am-ui` only)**|Not in the PAL. `am-ui` uses SDL3, which picks Wayland or X11 and draws through `SDL_Renderer` with OpenGL or Vulkan|Not in the PAL. The same SDL3 code; `SDL_Renderer` draws with Direct3D 11 or 12|
 
