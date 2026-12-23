@@ -96,6 +96,9 @@ struct Playlist {
     Artwork artwork;
     std::span<const Song> tracks;
     std::string_view tracks_next;
+    // A library playlist the user can add to ("canEdit"); false when Apple
+    // doesn't say, as for catalog playlists.
+    bool can_edit = false;
 };
 
 // A search: up to three kinds, each in Apple's order of relevance.
@@ -118,6 +121,27 @@ struct PlaylistPage {
 struct SongPage {
     std::span<const Song> songs;
     std::string_view next;
+};
+
+enum class HomeItemKind : std::uint8_t { Album, Playlist, Station };
+
+// Something the Home page can show and play: what the three kinds have in
+// common.
+struct HomeItem {
+    HomeItemKind kind = HomeItemKind::Playlist;
+    std::string_view id; // "1440857781", "pl.<...>" or "ra.<...>"; "l." and "p." in a library
+    std::string_view name;
+    std::string_view by; // the album's artist or the playlist's curator; empty for a station
+    Artwork artwork;
+    // A station that broadcasts (Apple Music 1): a stream, not songs.
+    bool is_live = false;
+};
+
+// One group of Home, with the title Apple gives it ("Stations for You").
+struct Recommendation {
+    std::string_view id;
+    std::string_view title;
+    std::span<const HomeItem> items; // never empty
 };
 
 enum class ParseError : std::uint8_t {
@@ -179,6 +203,17 @@ class CatalogParser {
     // music videos are left out), with its `next` pagination path if any.
     [[nodiscard]] std::expected<SongPage, ParseError>
     parse_song_list(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
+
+    // GET /v1/me/recommendations: the groups of the user's Home page, in
+    // Apple's order (may be empty). Kinds we can't show are left out, and so
+    // is a group with nothing left in it.
+    [[nodiscard]] std::expected<std::span<const Recommendation>, ParseError>
+    parse_recommendations(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
+
+    // GET /v1/me/recent/radio-stations: stations, the last played first (may
+    // be empty).
+    [[nodiscard]] std::expected<std::span<const HomeItem>, ParseError>
+    parse_stations(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
 
   private:
     struct Impl;

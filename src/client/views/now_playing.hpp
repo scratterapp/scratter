@@ -3,9 +3,9 @@
 // The now-playing view (issue #37): the playlist it's playing from along
 // the top, then one column in the middle with the cover, what's playing,
 // where playback is, play/pause, previous and next (#290), stop and the
-// volume. Everything amctl can do, with buttons. Along the bottom, out of the
-// way, the test sources and the chips for the spectrum (#40,
-// views/spectrum.hpp) and the connection details.
+// volume. Along the bottom, out of the way, the chips for the spectrum (#40,
+// views/spectrum.hpp) and the connection details. The test sources (the tone
+// and the films) are only in amctl (#472).
 //
 // It never waits on the daemon. Buttons hand a command to the DaemonLink,
 // which returns at once, and the screen follows the daemon's own state the

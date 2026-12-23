@@ -1193,6 +1193,24 @@ TEST_CASE("WebView shows a popup opened blank and then posted into, as MusicKit'
 
 namespace {
 
+// True unless `path` is surely gone: one that's only locked may not say.
+bool still_there(const std::filesystem::path& path) {
+    std::error_code error;
+    return std::filesystem::exists(path, error) || error;
+}
+
+// Opens `path`, trying again for a few seconds: a browser's helper processes
+// can hold a file in its profile a moment after it exited (#485). Not opened
+// when it's deleted meanwhile, or they never let go.
+std::ifstream open_soon(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    for (int tries = 0; tries < 50 && !file.is_open() && still_there(path); ++tries) {
+        std::this_thread::sleep_for(100ms);
+        file.open(path, std::ios::binary);
+    }
+    return file;
+}
+
 // The files under `dir` that hold `text`, as UTF-8 or as UTF-16 (Chromium
 // keeps local storage in either).
 std::vector<std::filesystem::path> files_holding(const std::filesystem::path& dir,
@@ -1209,7 +1227,11 @@ std::vector<std::filesystem::path> files_holding(const std::filesystem::path& di
         if (!it->is_regular_file(error)) {
             continue;
         }
-        std::ifstream file(it->path(), std::ios::binary);
+        std::ifstream file = open_soon(it->path());
+        if (!file.is_open() && !still_there(it->path())) {
+            continue; // deleted meanwhile, so it keeps nothing
+        }
+        INFO(it->path().string());
         CHECK(file.is_open()); // one it can't read could hold it
         const std::string bytes{std::istreambuf_iterator<char>(file),
                                 std::istreambuf_iterator<char>()};

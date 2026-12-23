@@ -11,9 +11,12 @@
 #include <SDL3/SDL_render.h>
 #include <SDL3/SDL_surface.h>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -22,6 +25,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -31,6 +35,9 @@ using am::client::CoverArt;
 using am::client::CoverBytes;
 using am::client::CoverFetcherOptions;
 using am::client::CoverRefusal;
+using am::client::fit_cover;
+using am::client::kMaxTextureSide;
+using am::client::SurfacePtr;
 using am::client::upload_cover;
 using am::test::Answer;
 using am::test::TestServer;
@@ -87,7 +94,7 @@ struct SoftwareRenderer {
 };
 
 bool local_or_apple(std::string_view url) {
-    return url.starts_with("http://127.0.0.1:") || am::common::is_cover_art_url(url);
+    return url.starts_with("http://127.0.0.1:") || am::client::may_fetch_cover(url);
 }
 
 const CoverFetcherOptions kLocal{.max_in_flight = 4, .allowed = &local_or_apple};
@@ -108,7 +115,7 @@ void frames_until(CoverArt& covers, SDL_Renderer& renderer, const std::vector<st
 
 } // namespace
 
-TEST_CASE("JPEGs and PNGs decode to textures of the size their headers say", "[cover]") {
+TEST_CASE("JPEGs and PNGs decode to square textures", "[cover]") {
     SoftwareRenderer soft;
     REQUIRE(soft.renderer);
     for (const char* name : {"baseline_4x3.jpg", "progressive_5x2.jpg", "rgb_3x4.png"}) {
@@ -120,14 +127,74 @@ TEST_CASE("JPEGs and PNGs decode to textures of the size their headers say", "[c
         float width = 0;
         float height = 0;
         REQUIRE(SDL_GetTextureSize(texture->get(), &width, &height));
-        CHECK(width == static_cast<float>(cover.info.width));
-        CHECK(height == static_cast<float>(cover.info.height));
+        const auto side = static_cast<float>(std::min(cover.info.width, cover.info.height));
+        CHECK(width == side);
+        CHECK(height == side);
         // A JPEG has no alpha, so SDL would leave blending off, and the soft
         // edge ImGui draws around a rounded corner would come out solid.
         SDL_BlendMode blend = SDL_BLENDMODE_NONE;
         REQUIRE(SDL_GetTextureBlendMode(texture->get(), &blend));
         CHECK(blend == SDL_BLENDMODE_BLEND);
     }
+}
+
+TEST_CASE("a cover that isn't square keeps its middle, and a big one is shrunk", "[cover]") {
+    struct Size {
+        int width;
+        int height;
+        int side; // of what's drawn
+    };
+    // The second is the size of the picture in #460.
+    for (const Size size : {Size{300, 200, 200}, Size{1904, 3374, kMaxTextureSide},
+                            Size{641, 641, kMaxTextureSide}, Size{4096, 90, 90}}) {
+        INFO(size.width << " x " << size.height);
+        // Red, with the square in the middle green.
+        SurfacePtr picture{SDL_CreateSurface(size.width, size.height, SDL_PIXELFORMAT_RGB24)};
+        REQUIRE(picture);
+        const int middle = std::min(size.width, size.height);
+        const SDL_Rect square{.x = (size.width - middle) / 2,
+                              .y = (size.height - middle) / 2,
+                              .w = middle,
+                              .h = middle};
+        REQUIRE(SDL_FillSurfaceRect(picture.get(), nullptr,
+                                    SDL_MapSurfaceRGB(picture.get(), 255, 0, 0)));
+        REQUIRE(SDL_FillSurfaceRect(picture.get(), &square,
+                                    SDL_MapSurfaceRGB(picture.get(), 0, 255, 0)));
+        const SurfacePtr fitted = fit_cover(std::move(picture));
+        REQUIRE(fitted);
+        CHECK(fitted->w == size.side);
+        CHECK(fitted->h == size.side);
+        for (const int x : {0, size.side / 2, size.side - 1}) {
+            for (const int y : {0, size.side / 2, size.side - 1}) {
+                std::uint8_t r = 0;
+                std::uint8_t g = 0;
+                std::uint8_t b = 0;
+                std::uint8_t a = 0;
+                REQUIRE(SDL_ReadSurfacePixel(fitted.get(), x, y, &r, &g, &b, &a));
+                CHECK(r == 0);
+                CHECK(g == 255);
+                CHECK(a == 255);
+            }
+        }
+    }
+}
+
+TEST_CASE("shrinking a cover keeps its see-through parts", "[cover]") {
+    SurfacePtr picture{SDL_CreateSurface(1300, 1300, SDL_PIXELFORMAT_RGBA32)};
+    REQUIRE(picture);
+    REQUIRE(SDL_FillSurfaceRect(picture.get(), nullptr,
+                                SDL_MapSurfaceRGBA(picture.get(), 200, 100, 50, 128)));
+    const SurfacePtr fitted = fit_cover(std::move(picture));
+    REQUIRE(fitted);
+    std::uint8_t r = 0;
+    std::uint8_t g = 0;
+    std::uint8_t b = 0;
+    std::uint8_t a = 0;
+    REQUIRE(SDL_ReadSurfacePixel(fitted.get(), 320, 320, &r, &g, &b, &a));
+    CHECK(r == 200);
+    CHECK(g == 100);
+    CHECK(b == 50);
+    CHECK(a == 128);
 }
 
 TEST_CASE("a picture that isn't what its header says isn't shown", "[cover]") {
@@ -161,12 +228,42 @@ TEST_CASE("a cover asked for in a frame is fetched, decoded and then drawn", "[c
     frames_until(covers, *soft.renderer, {good, missing},
                  [&] { return covers.texture(good) != ImTextureID{} && covers.failed(missing); });
     CHECK(covers.texture(good) != ImTextureID{});
-    CHECK(covers.texture_bytes() == std::size_t{4} * 4 * 3);
+    CHECK(covers.texture_bytes() == std::size_t{4} * 3 * 3);
     CHECK(covers.failed(missing));
     // Failed once, it isn't fetched again.
     const int requests = server.requests();
     frames_until(covers, *soft.renderer, {missing}, [] { return false; }, 20);
     CHECK(server.requests() == requests);
+}
+
+TEST_CASE("a cover that got no answer is fetched again (#499)", "[cover]") {
+    SoftwareRenderer soft;
+    REQUIRE(soft.renderer);
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::string cover = server.url("/a.jpg");
+    const Answer good{.body = read_cover("baseline_4x3.jpg")};
+    const Answer none = GENERATE(Answer{.hang_up = true}, Answer{.status = 503});
+    server.answer("/a.jpg", none);
+
+    SECTION("at once, then not until the wait is over") {
+        CoverArt covers{kLocal, {}, CoverArt::kMaxTextureBytes, 1h};
+        frames_until(covers, *soft.renderer, {cover}, [&] { return covers.failed(cover); });
+        REQUIRE(covers.failed(cover));
+        CHECK(server.requests() == 2);
+        frames_until(covers, *soft.renderer, {cover}, [] { return false; }, 20);
+        CHECK(server.requests() == 2);
+    }
+    SECTION("and shown once it comes") {
+        CoverArt covers{kLocal, {}, CoverArt::kMaxTextureBytes, 20ms};
+        frames_until(covers, *soft.renderer, {cover}, [&] { return server.requests() >= 4; });
+        CHECK(server.requests() >= 4);
+        server.answer("/a.jpg", good);
+        frames_until(covers, *soft.renderer, {cover},
+                     [&] { return covers.texture(cover) != ImTextureID{}; });
+        CHECK(covers.texture(cover) != ImTextureID{});
+        CHECK_FALSE(covers.failed(cover));
+    }
 }
 
 TEST_CASE("a cover scrolled away before its fetch started isn't fetched", "[cover]") {
@@ -198,25 +295,25 @@ TEST_CASE("past the memory cap, the covers used longest ago go first", "[cover]"
     server.answer("/new.jpg", Answer{.body = read_cover("progressive_5x2.jpg")});
     const std::string old_url = server.url("/old.png");
     const std::string new_url = server.url("/new.jpg");
-    // Room for the 3x4 or the 5x2, not both.
+    // Room for the 3x4 or the 5x2, not both. They're kept as 3x3 and 2x2.
     CoverArt covers{kLocal, {}, std::size_t{4} * 12};
 
     frames_until(covers, *soft.renderer, {old_url},
                  [&] { return covers.texture(old_url) != ImTextureID{}; });
-    REQUIRE(covers.texture_bytes() == std::size_t{4} * 12);
+    REQUIRE(covers.texture_bytes() == std::size_t{4} * 9);
     covers.update(*soft.renderer);
 
     frames_until(covers, *soft.renderer, {new_url},
                  [&] { return covers.texture(new_url) != ImTextureID{}; });
     CHECK(covers.texture(new_url) != ImTextureID{});
-    CHECK(covers.texture_bytes() == std::size_t{4} * 10);
+    CHECK(covers.texture_bytes() == std::size_t{4} * 4);
     CHECK(covers.entries() == 1);
 
     // Both in one frame: over the cap, but neither may go while it's drawn.
     frames_until(covers, *soft.renderer, {old_url, new_url}, [&] {
         return covers.texture(old_url) != ImTextureID{} && covers.texture(new_url) != ImTextureID{};
     });
-    CHECK(covers.texture_bytes() == std::size_t{4} * 22);
+    CHECK(covers.texture_bytes() == std::size_t{4} * 13);
 }
 
 // What the views call. Nothing here runs update(), so nothing is fetched.

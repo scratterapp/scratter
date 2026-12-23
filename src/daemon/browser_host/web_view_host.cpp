@@ -49,7 +49,10 @@ struct BrowserHost::Impl {
           page(inbox, [this](std::uint32_t view) {
               return pal::WebView::create(web_view_options(options, inbox, view, audio));
           }) {}
-    ~Impl() { net::wipe_secret(developer_token); }
+    ~Impl() {
+        stop_sign_in(); // a token that came in just before quitting is still in here
+        net::wipe_secret(developer_token);
+    }
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
     Impl(Impl&&) = delete;
@@ -64,6 +67,17 @@ struct BrowserHost::Impl {
         if (options.on_page_event) {
             options.on_page_event();
         }
+    }
+
+    // Ends the sign-in under way, if any, and forgets what it said that nobody
+    // has taken yet.
+    void stop_sign_in() {
+        sign_in.reset(); // joins its thread, so nothing is pushed after this
+        const std::lock_guard lock(sign_in_mutex);
+        for (PageEvent& event : sign_in_events) {
+            net::wipe_secret(event.user_token);
+        }
+        sign_in_events.clear();
     }
 
     BrowserHostOptions options;
@@ -189,15 +203,7 @@ void BrowserHost::sign_in_saved(bool saved) {
     }
 }
 
-void BrowserHost::cancel_sign_in() {
-    impl_->sign_in.reset();
-    // Nor anything it said that nobody has taken yet.
-    const std::lock_guard lock(impl_->sign_in_mutex);
-    for (PageEvent& event : impl_->sign_in_events) {
-        net::wipe_secret(event.user_token);
-    }
-    impl_->sign_in_events.clear();
-}
+void BrowserHost::cancel_sign_in() { impl_->stop_sign_in(); }
 
 void BrowserHost::load_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next) {
     impl_->page.load_song(load_song_script(catalog_id, load, next));

@@ -31,6 +31,7 @@ namespace {
 using am::common::LinearArena;
 using am::net::Album;
 using am::net::CatalogParser;
+using am::net::HomeItem;
 using am::net::Playlist;
 using am::net::Song;
 
@@ -94,6 +95,21 @@ std::size_t touch(const Playlist& playlist, std::size_t input_size) {
            touch(playlist.tracks_next) + touch(playlist.tracks, input_size);
 }
 
+std::size_t touch(std::span<const HomeItem> items, std::size_t input_size) {
+    if (items.size() > input_size) {
+        std::abort();
+    }
+    std::size_t sum = 0;
+    for (const HomeItem& item : items) {
+        if (item.id.empty()) {
+            std::abort();
+        }
+        sum +=
+            touch(item.id) + touch(item.name) + touch(item.by) + touch(item.artwork.url_template);
+    }
+    return sum;
+}
+
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
@@ -139,6 +155,19 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     arena().reset();
     if (const auto songs = parser().parse_song_list(body, arena())) {
         sum = sum + touch(songs->next) + touch(songs->songs, size);
+    }
+    arena().reset();
+    if (const auto groups = parser().parse_recommendations(body, arena())) {
+        for (const am::net::Recommendation& group : *groups) {
+            if (group.items.empty()) {
+                std::abort(); // the parser leaves out a group with nothing in it
+            }
+            sum = sum + touch(group.id) + touch(group.title) + touch(group.items, size);
+        }
+    }
+    arena().reset();
+    if (const auto stations = parser().parse_stations(body, arena())) {
+        sum = sum + touch(*stations, size);
     }
     return 0;
 }

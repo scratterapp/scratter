@@ -9,6 +9,23 @@
 
 namespace am::client {
 
+namespace {
+
+// Whether the same request may well work a moment later.
+bool worth_another_try(const net::HttpResponse& response) {
+    switch (response.error) {
+    case net::HttpError::None:
+        return response.status == 408 || response.status == 429 || response.status >= 500;
+    case net::HttpError::Network:
+    case net::HttpError::TimedOut:
+        return true;
+    default:
+        return false;
+    }
+}
+
+} // namespace
+
 struct CoverFetcher::Impl {
     Impl(CoverFetcherOptions o, WakeCallback w) : options(o), on_finished(std::move(w)) {}
 
@@ -37,6 +54,8 @@ struct CoverFetcher::Impl {
             } else {
                 cover = std::unexpected(checked.error());
             }
+        } else if (worth_another_try(response)) {
+            cover = std::unexpected(CoverRefusal::NoAnswer);
         }
         {
             const std::lock_guard lock(mutex);

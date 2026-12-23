@@ -230,7 +230,9 @@ systemd-logind makes it, so nothing in it reaches the disk (#266). Otherwise
 it's `~/.cache/scratter/browser`, with a warning, and each start deletes the
 cookies and storage in its `Default/`. With the profile in memory, a start
 deletes the whole profile older builds left in `~/.cache`. Neither delete
-runs while that profile's `SingletonLock` names a running process. The
+runs while that profile's `SingletonLock` names another running daemon, or a
+process with files open in the profile; one left by a crash can name an
+unrelated process, which doesn't count. The
 folder holds cookies, the browser cache (capped at 32 MB), the hint file, and
 `cef.log`, Chromium's own log, which is the first place to look when CEF
 misbehaves. The player page also keeps MusicKit's `localStorage` and

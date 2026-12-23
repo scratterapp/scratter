@@ -39,8 +39,10 @@ std::string percent_escape(std::string_view text, bool space_as_plus) {
 // string is moved, not copied, into the request, so HttpClient's wipe
 // (http_client.cpp) reaches the only copy. A brace list of headers would copy
 // it out of an initializer_list nobody wipes.
+// `room` leaves space for headers the caller adds, so the vector never moves
+// the tokens to a bigger block.
 std::vector<HttpHeader> auth_headers(std::string_view developer_token,
-                                     std::string_view user_token = {}) {
+                                     std::string_view user_token = {}, std::size_t room = 0) {
     constexpr std::string_view kBearer = "Bearer ";
     std::string authorization;
     authorization.reserve(kBearer.size() + developer_token.size());
@@ -48,7 +50,7 @@ std::vector<HttpHeader> auth_headers(std::string_view developer_token,
     authorization += developer_token;
 
     std::vector<HttpHeader> headers;
-    headers.reserve(user_token.empty() ? 1 : 2);
+    headers.reserve((user_token.empty() ? 1 : 2) + room);
     headers.push_back({.name = "Authorization", .value = std::move(authorization)});
     if (!user_token.empty()) {
         std::string user;
@@ -57,6 +59,24 @@ std::vector<HttpHeader> auth_headers(std::string_view developer_token,
         headers.push_back({.name = "Music-User-Token", .value = std::move(user)});
     }
     return headers;
+}
+
+// `text` as the inside of a JSON string.
+void append_json_escaped(std::string& out, std::string_view text) {
+    constexpr std::string_view kHex = "0123456789abcdef";
+    for (const char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += c;
+        } else if (byte < 0x20U) {
+            out += "\\u00";
+            out += kHex[byte >> 4U];
+            out += kHex[byte & 0x0FU];
+        } else {
+            out += c;
+        }
+    }
 }
 
 } // namespace
@@ -168,6 +188,73 @@ library_next_request(std::string_view developer_token, std::string_view user_tok
         .url = std::move(url),
         .headers = auth_headers(developer_token, user_token),
     };
+}
+
+HttpRequest recommendations_request(std::string_view developer_token, std::string_view user_token,
+                                    std::string_view origin) {
+    return HttpRequest{
+        .url = std::string(origin) +
+               "/v1/me/recommendations?limit=" + std::to_string(kMaxRecommendations),
+        .headers = auth_headers(developer_token, user_token),
+    };
+}
+
+HttpRequest recent_stations_request(std::string_view developer_token, std::string_view user_token,
+                                    std::string_view origin) {
+    return HttpRequest{
+        .url = std::string(origin) +
+               "/v1/me/recent/radio-stations?limit=" + std::to_string(kMaxRecentStations),
+        .headers = auth_headers(developer_token, user_token),
+    };
+}
+
+std::expected<HttpRequest, HttpError> add_playlist_tracks_request(std::string_view developer_token,
+                                                                  std::string_view user_token,
+                                                                  std::string_view playlist_id,
+                                                                  std::span<const TrackRef> tracks,
+                                                                  std::string_view origin) {
+    if (playlist_id.empty() || playlist_id == "." || playlist_id == ".." || tracks.empty() ||
+        std::ranges::any_of(tracks, [](const TrackRef& track) { return track.id.empty(); })) {
+        return std::unexpected(HttpError::BadRequest);
+    }
+    std::string url(origin);
+    url += "/v1/me/library/playlists/";
+    url += percent_escape(playlist_id, false);
+    url += "/tracks";
+
+    std::string body = R"({"data":[)";
+    for (const TrackRef& track : tracks) {
+        if (body.back() == '}') {
+            body += ',';
+        }
+        body += R"({"id":")";
+        append_json_escaped(body, track.id);
+        body += R"(","type":")";
+        body += track.kind == TrackKind::LibrarySong ? "library-songs" : "songs";
+        body += R"("})";
+    }
+    body += "]}";
+
+    std::vector<HttpHeader> headers = auth_headers(developer_token, user_token, 1);
+    headers.push_back({.name = "Content-Type", .value = "application/json"});
+    return HttpRequest{
+        .url = std::move(url),
+        .headers = std::move(headers),
+        .body = std::move(body),
+    };
+}
+
+AddTracksResult add_tracks_result(const HttpResponse& response) noexcept {
+    if (response.error != HttpError::None) {
+        return response.maybe_sent ? AddTracksResult::Unknown : AddTracksResult::NotAdded;
+    }
+    if (response.status >= 200 && response.status < 300) {
+        return AddTracksResult::Added;
+    }
+    if (response.status >= 400 && response.status < 500) {
+        return AddTracksResult::NotAdded;
+    }
+    return AddTracksResult::Unknown;
 }
 
 } // namespace am::net
