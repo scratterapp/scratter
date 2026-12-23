@@ -131,7 +131,7 @@ One line per change that moved a number, newest last.
 | 2026-10-20 | `main` (with #30) measured again, just before the next line | 638 MB | 4.7% | | |
 | 2026-10-20 | #31: Chromium's GPU process and audio service run inside the daemon. 12 processes to 9; the memory they own goes from 421 to 344 MB | 599 MB | 4.8% | | |
 | 2026-10-20 | CEF rebuilt the official way (`is_official_build=true`, [CEF.md](CEF.md#building-cef-with-aac)): no developer checks, Chromium's own allocator settings for releases. Every process got smaller; the memory they own went from 344 to 256 MB | 422 MB | 2.7% | | |
-| 2026-12-23 | `main` at b100910 measured again: the middle of three runs (421 to 426 MB, 3.6% each time), 256 MB owned. The CPU is higher than in October and we don't know why yet ([#523](https://github.com/scratterapp/scratter/issues/523)) | 424 MB | 3.6% | | |
+| 2026-12-23 | `main` at b100910 measured again: the middle of three runs (421 to 426 MB, 3.6% each time), 256 MB owned. The CPU is higher than October's line, but not because of our code: see below the log | 424 MB | 3.6% | | |
 
 Two runs of the same code can differ by a few points, mostly in Chromium's
 network process: it used 2.6% in the first #29 run and 4.3% in the second.
@@ -164,6 +164,16 @@ that night:
   (load average up to about 17). The memory the processes own stayed flat
   (+2.1 MB an hour, the limit is 10), but part of it was swapped out, which the
   script didn't count in this run.
+
+October's 2.7% and December's 3.6% CPU can't be compared
+([#523](https://github.com/scratterapp/scratter/issues/523)). Later on 2026-12-23
+the October commit (7bea9f2) and `main` (b62e34c) were built with the same CEF
+and run in turn, three times each: October's code used 3.5% every time, `main`
+3.6% every time. So about 0.1 points is our code at most, and the rest is
+something around it. October's number was a single run, and since then the PC
+got a new kernel and PipeWire, and the sound now goes to a null sink. Which of
+those it is wasn't tested. To see what a change to our code costs, run the old
+build again on the same day.
 
 Don't measure memory on a PC that's swapping. PSS only counts what's in RAM:
 with those builds running, `footprint.py` reported 89 MB for the same build that
