@@ -15,7 +15,7 @@ if(LINUX)
         linux/mpris_controls.cpp
         linux/posix_shm.cpp
         linux/loopback_peer.cpp
-        linux/loopback_listener_none.cpp
+        linux/loopback_listener.cpp
         linux/process_launch.cpp
         linux/daemon_launch_none.cpp
         linux/web_view_none.cpp

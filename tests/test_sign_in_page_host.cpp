@@ -2,7 +2,7 @@
 // (src/daemon/browser_host/sign_in_page_host.hpp, #289), on a fake listener:
 // what each client gets, how the sign-in ends, and that it stops at once.
 // What the page answers is in test_sign_in_server.cpp, and the real listener
-// in test_loopback_listener_win32.cpp.
+// in test_loopback_listener_linux.cpp and test_loopback_listener_win32.cpp.
 
 #include "daemon/browser_host/sign_in_page_host.hpp"
 

@@ -98,7 +98,8 @@ set(AM_TESTS
 # the ways /dev/shm can refuse a mapping, and test_launch_ui what test_daemon's
 # MPRIS Raise doesn't reach in launch_ui(). test_flag_bits checks how the
 # Linux code tests and joins POSIX and PipeWire flags. test_loopback_peer_linux
-# reads /proc/net/tcp's lines and makes real loopback connections.
+# reads /proc/net/tcp's lines and makes real loopback connections, and
+# test_loopback_listener_linux makes them to the sign-in page's server (#289).
 # test_cef_logs checks the file modes CEF's logs get, and test_profile_dir the
 # browser profile folder each daemon name gets.
 if(LINUX)
@@ -106,7 +107,7 @@ if(LINUX)
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
          test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
-         test_loopback_listener)
+         test_loopback_listener_linux)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
