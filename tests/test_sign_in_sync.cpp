@@ -320,11 +320,32 @@ TEST_CASE("a sign-out while the token is being saved takes it out again", "[sign
     CHECK_FALSE(f.user_token->awaiting_sign_in());
 
     CHECK(f.sign_in->sign_out().status == CommandStatus::Ok);
-    CHECK(f.page.cancels == 1);
+    CHECK(f.page.cancels == 0); // the page stays up to hear how it went (#512)
+    CHECK(f.sign_in->sync() == Action::None);
+    CHECK(f.page.saved.empty());
     f.finish(); // the save, then the remove it starts
 
     CHECK(f.user_token->state() == AuthState::SignedOut);
     CHECK(f.calls->removes == 1);
     CHECK(f.sign_in->sync() == Action::None);
     CHECK(f.page.given == Tokens{""});
+    CHECK(f.page.saved == std::vector<bool>{false});
+}
+
+TEST_CASE("a sign-out the keyring refuses after a save says it's signed in", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedOut);
+    f.open_sign_in();
+    PageEvent event = answer(PageSignIn::SignedIn, "new-token");
+    f.sign_in->answered(event);
+    {
+        const std::lock_guard lock(f.calls->mutex);
+        f.calls->refuse_remove = true;
+    }
+    CHECK(f.sign_in->sign_out().status == CommandStatus::Ok);
+    f.finish();
+
+    // The token is still in the keyring, and the page says what the app does.
+    CHECK(f.user_token->state() == AuthState::SignedIn);
+    (void)f.sign_in->sync();
+    CHECK(f.page.saved == std::vector<bool>{true});
 }

@@ -293,8 +293,10 @@ TEST_CASE("a sign-in from address to token, served without CEF", "[sign_in_page_
 
     // The done page is still served, and says when the token is saved. The page
     // isn't, and there are no more addresses.
+    CHECK(sign_in.host.saving());
     CHECK(sign_in.get("/done").contains("Saving your sign-in"));
     sign_in.host.saved(true);
+    CHECK_FALSE(sign_in.host.saving());
     CHECK(sign_in.get("/done").contains("You're signed in"));
     const std::string gone = sign_in.get("/", cookie);
     CHECK(gone.starts_with("HTTP/1.1 404 "));
