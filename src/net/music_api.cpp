@@ -190,6 +190,24 @@ library_next_request(std::string_view developer_token, std::string_view user_tok
     };
 }
 
+HttpRequest recommendations_request(std::string_view developer_token, std::string_view user_token,
+                                    std::string_view origin) {
+    return HttpRequest{
+        .url = std::string(origin) +
+               "/v1/me/recommendations?limit=" + std::to_string(kMaxRecommendations),
+        .headers = auth_headers(developer_token, user_token),
+    };
+}
+
+HttpRequest recent_stations_request(std::string_view developer_token, std::string_view user_token,
+                                    std::string_view origin) {
+    return HttpRequest{
+        .url = std::string(origin) +
+               "/v1/me/recent/radio-stations?limit=" + std::to_string(kMaxRecentStations),
+        .headers = auth_headers(developer_token, user_token),
+    };
+}
+
 std::expected<HttpRequest, HttpError> add_playlist_tracks_request(std::string_view developer_token,
                                                                   std::string_view user_token,
                                                                   std::string_view playlist_id,

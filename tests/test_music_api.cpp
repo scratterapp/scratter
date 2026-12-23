@@ -195,3 +195,18 @@ TEST_CASE("adding tracks refuses a bad playlist, no tracks or an empty id", "[mu
     CHECK_FALSE(am::net::add_playlist_tracks_request("d", "u", "p.a", {}).has_value());
     CHECK_FALSE(am::net::add_playlist_tracks_request("d", "u", "p.a", empty_id).has_value());
 }
+
+TEST_CASE("the Home page's requests carry both tokens", "[music-api]") {
+    const auto home = am::net::recommendations_request("dev-tok", "user-tok");
+    CHECK(home.url == "https://api.music.apple.com/v1/me/recommendations?limit=30");
+    const auto stations = am::net::recent_stations_request("dev-tok", "user-tok");
+    CHECK(stations.url == "https://api.music.apple.com/v1/me/recent/radio-stations?limit=10");
+    for (const auto& request : {home, stations}) {
+        REQUIRE(request.headers.size() == 2);
+        CHECK(request.headers[0].value == "Bearer dev-tok");
+        CHECK(request.headers[1].name == "Music-User-Token");
+        CHECK(request.headers[1].value == "user-tok");
+    }
+    CHECK(am::net::recommendations_request("d", "u", "http://127.0.0.1:8080")
+              .url.starts_with("http://127.0.0.1:8080/v1/me/"));
+}
