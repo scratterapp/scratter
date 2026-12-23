@@ -223,6 +223,7 @@ TEST_CASE("a theme put on changes the colors the views and ImGui draw with (#470
     am::client::use_theme(paper.id);
     CHECK(am::client::palette::kText.x == paper.colors.text.x);
     CHECK(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x == paper.colors.background.x);
+    CHECK(ImGui::GetStyle().Colors[ImGuiCol_InputTextCursor].x == paper.colors.text.x);
     CHECK(ImGui::GetStyle().WindowPadding.x == padding); // only the colors
     am::client::use_theme(am::client::kThemes[0].id);
     CHECK(am::client::palette::kText.x == am::client::kThemes[0].colors.text.x);

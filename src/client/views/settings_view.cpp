@@ -43,8 +43,10 @@ void SettingsView::draw(const Fonts& fonts) {
         draw.AddRectFilled({card.x + em * 0.5f, middle + em * 0.15f},
                            {card.x + em * 2.5f, middle + em * 0.35f}, to_u32(colors.accent));
 
-        draw.AddText({card_far.x + em * 0.9f, at.y + (row.y - em) * 0.5f}, to_u32(kText),
-                     theme.name);
+        // Up to the tick, picked or not, so a name isn't cut by a click.
+        const float name_x = card_far.x + em * 0.9f;
+        draw_fitted(draw, {name_x, at.y + (row.y - em) * 0.5f}, theme.name,
+                    far.x - em * 2.2f - name_x, to_u32(kText));
         if (picked) {
             const ImVec2 mark{far.x - em * 1.7f, at.y + row.y * 0.5f};
             const std::array<ImVec2, 3> tick{{{mark.x, mark.y},
