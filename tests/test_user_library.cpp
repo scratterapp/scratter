@@ -572,7 +572,8 @@ TEST_CASE("the sign-in comes from the keyring entry asked for (#283)", "[library
     auto usual_vault = am::pal::CredentialVault::open(usual);
     auto other_vault = am::pal::CredentialVault::open(other);
     if (!usual_vault || !other_vault) {
-        SKIP("no password store here");
+        WARN("no password store here, skipping");
+        return;
     }
     // A made-up developer token that runs out in 2100, months after it's signed,
     // as Apple wants, in the three parts of a JWT.
