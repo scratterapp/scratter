@@ -9,9 +9,7 @@
 //             $XDG_STATE_HOME/<app> if that's an absolute path, else
 //             ~/.local/state/<app>: it's what the app remembers, not
 //             config someone edits or copies to another machine.
-//   Windows:  not written yet, the same
-//             (src/pal/win32/settings_files_none.cpp). To be
-//             %LOCALAPPDATA%\<app>\settings.
+//   Windows:  %LOCALAPPDATA%\<app>\settings
 //
 // Not browser_profile_dir() (browser_files.hpp): on Linux that's in memory,
 // and gone after a logout. Nothing secret goes here; tokens go in the vault
