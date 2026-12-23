@@ -29,6 +29,7 @@
 #include "net/catalog_parser.hpp"
 #include "net/music_api.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
