@@ -86,6 +86,7 @@ void apply_colors() {
     ImVec4* colors = ImGui::GetStyle().Colors;
     colors[ImGuiCol_Text] = kText;
     colors[ImGuiCol_TextDisabled] = kTextDim;
+    colors[ImGuiCol_InputTextCursor] = kText;
     colors[ImGuiCol_WindowBg] = kBackground;
     colors[ImGuiCol_ChildBg] = kSurface;
     colors[ImGuiCol_PopupBg] = kRaised;
