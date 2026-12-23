@@ -650,6 +650,13 @@ if(Python3_FOUND)
     # The report the nightly mutation job prints (tools/mutation/mutation_report.py).
     add_test(NAME mutation_report_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/mutation/test_mutation_report.py")
+    # What footprint.py and soak.py make of memory that's swapped out. Both read /proc.
+    if(LINUX)
+        add_test(NAME footprint_tests
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/perf/test_footprint.py")
+        add_test(NAME soak_tests
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/test_soak.py")
+    endif()
 endif()
 
 # Runs the player page's script under Node with a fake MusicKit and checks the
