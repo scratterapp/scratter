@@ -478,8 +478,11 @@ int run_window(int argc, char** argv) {
         }
         // The clock on screen moves once a second while music plays.
         // While a daemon starts, the same tick checks that it hasn't ended.
-        pacer.set_ticking((connected && state.playback == am::common::PlaybackState::Playing) ||
-                          starter.status().phase == am::client::StartStatus::Phase::Starting);
+        // And while the library shows a note, it takes the note away in time.
+        pacer.set_ticking(
+            (connected && state.playback == am::common::PlaybackState::Playing) ||
+            (connected && screen == am::client::Screen::Library && library.note_shown()) ||
+            starter.status().phase == am::client::StartStatus::Phase::Starting);
         // The spectrum's bars move on their own, so while they're shown the
         // window draws about 33 frames a second (FramePacer::kSpectrumFrameMs),
         // until nothing plays and they've fallen to rest. Play wakes the

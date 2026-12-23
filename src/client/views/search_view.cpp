@@ -11,7 +11,7 @@
 namespace am::client {
 
 void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
-                      std::string_view problem) {
+                      SongMenu& menu, std::string_view problem) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     const float left = ImGui::GetCursorScreenPos().x;
@@ -110,7 +110,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         // The page's own search number, not the newest search's: while a new
         // search is out the old page is still shown, and a click on it
         // belongs to it.
-        draw_songs(*found.page, link);
+        draw_songs(*found.page, link, menu);
     }
     const bool signed_in = state.has_auth && state.auth == common::AuthState::SignedIn;
     std::size_t which = 2; // not the first songs' stand-in covers again
@@ -145,7 +145,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     ImGui::Dummy({0.0f, em});
 }
 
-void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
+void SearchView::draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -180,9 +180,10 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
         const bool hovered = ImGui::IsItemHovered();
         // What SetItemTooltip() waits for: the hover held a moment.
         const bool held = ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip);
+        const bool menu_open = menu.draw(song, link);
         ImGui::PopID();
         const bool picked = asked_search_ == page.search && asked_row_ == index;
-        if (picked || hovered) {
+        if (picked || hovered || menu_open) {
             draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
                                {right + em * 0.6f, at.y + row_height - em * 0.1f},
                                to_u32(picked ? kRaised : kSurface), em * 0.4f);

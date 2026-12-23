@@ -120,6 +120,11 @@ class DaemonLink {
     // view switches and volume adjustments without unpausing on failure).
     RequestId replace_queue(std::vector<common::QueueItem> items, std::size_t start_index = 0,
                             bool play_if_paused = false);
+    // Adds `items` (1 to kMaxQueueItems) at the end of the daemon's queue
+    // (QueueAppendReq, #466). What plays goes on; an empty queue starts with
+    // the first of them. Failed when the queue would grow past kMaxQueueItems,
+    // and, on an empty queue, when the first can't be started.
+    RequestId append_queue(std::vector<common::QueueItem> items);
     // Jumps to `position_micros` from the start of what plays. Ok once the
     // seek has started; the new position arrives in DaemonState (and the
     // telemetry page) when it's done. NotSupported when what plays has no
