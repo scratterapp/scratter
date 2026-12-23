@@ -460,6 +460,22 @@ TEST_CASE("a deeper target waits for that much before playing", "[audio_path]") 
     CHECK(audio->position_frames() == kBufferFrames);
 }
 
+TEST_CASE("the drift controller aims at the source's target", "[audio_path]") {
+    // A ring held at 8192 frames is on target there, so nothing to correct.
+    // Aimed at the default 4096 instead, the drift would hit its limit.
+    auto audio = std::make_unique<AudioPath>(kRate, 8192);
+    std::vector<float> page(8192, 0.5f);
+    const float* channels[] = {page.data(), page.data()};
+    std::vector<float> out(kBufferFrames * AudioPath::kChannels);
+
+    audio->write_planar(channels, 8192);
+    for (int i = 0; i < 100; ++i) {
+        audio->render(out);
+        audio->write_planar(channels, kBufferFrames);
+    }
+    CHECK(std::abs(audio->drift_ppm()) < 20.0f);
+}
+
 namespace {
 
 // What WebView2's on_audio() deliveries look like (#316). The page's worklet
@@ -529,7 +545,11 @@ WebViewRun play_webview_shaped(std::size_t target, int seconds, bool hole_while_
 
 } // namespace
 
-TEST_CASE("WebView2's 135 ms holes run the ring dry at the 4096 target", "[audio_path]") {
+// The three runs of it are [slow] for the reason given above settled_drift_ppm:
+// with them in, this binary took six times as long and the nightly mutation job
+// ran out of time (#475). The tests above cover the target they run at.
+
+TEST_CASE("WebView2's 135 ms holes run the ring dry at the 4096 target", "[audio_path][slow]") {
     // Why the WebView2 host asks for more (#316): 85 ms can't cover a hole
     // that long, and each one is heard as a gap.
     const WebViewRun run = play_webview_shaped(AudioPath::kTargetFrames, 30, false);
@@ -537,7 +557,7 @@ TEST_CASE("WebView2's 135 ms holes run the ring dry at the 4096 target", "[audio
     CHECK(run.dropped_frames == 0);
 }
 
-TEST_CASE("the 8192 target rides out WebView2's holes without a gap", "[audio_path]") {
+TEST_CASE("the 8192 target rides out WebView2's holes without a gap", "[audio_path][slow]") {
     const WebViewRun run = play_webview_shaped(8192, 60, false);
     CHECK(run.late_buffers == 0);
     CHECK(run.dropped_frames == 0);
@@ -546,7 +566,8 @@ TEST_CASE("the 8192 target rides out WebView2's holes without a gap", "[audio_pa
     CHECK(std::abs(run.mean_ppm - 375.0) < 50.0);
 }
 
-TEST_CASE("a hole's backlog on top of the 8192 target still fits in the ring", "[audio_path]") {
+TEST_CASE("a hole's backlog on top of the 8192 target still fits in the ring",
+          "[audio_path][slow]") {
     const WebViewRun run = play_webview_shaped(8192, 30, true);
     INFO("fullest " << run.fullest * AudioPath::kCapacityFrames << " frames");
     CHECK(run.dropped_frames == 0);

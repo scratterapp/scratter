@@ -344,12 +344,12 @@ TEST_CASE("with nothing loaded Previous and Next are off", "[now_playing][view]"
     scene.frame();
     CHECK(scene.link->stop() == before + 1); // nothing asked since the mark
 
-    // Tab passes over every button that's off. What's left are the source
-    // chips, which ask to load, and the repeat button, which never is off.
+    // Tab passes over every button that's off. What's left that
+    // asks for anything is the repeat button, which never is off.
     const std::vector<Command> asked = scene.tab_through(12);
     CHECK_FALSE(asked.empty());
     for (const Command command : asked) {
-        CHECK((command == Command::LoadTrack || command == Command::SetRepeatMode));
+        CHECK(command == Command::SetRepeatMode);
     }
 }
 
@@ -871,5 +871,17 @@ TEST_CASE("focus_repeat says when the focus is somewhere else", "[now_playing][r
         const Headless imgui{size};
         Scene scene{size};
         CHECK_FALSE(focus_repeat(scene, tabs));
+    }
+}
+
+TEST_CASE("no button switches to a test source", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    // More than there are buttons, so it goes all the way round.
+    const std::vector<Command> asked = scene.tab_through(20);
+    CHECK_FALSE(asked.empty());
+    for (const Command command : asked) {
+        CHECK(command != Command::LoadTrack);
     }
 }
