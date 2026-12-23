@@ -28,6 +28,7 @@
 #include "net/catalog_parser.hpp"
 #include "net/music_api.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -173,6 +174,9 @@ class UserLibrary {
     void load_home();
     // Fetches the Home page again. The one shown stays until then.
     void refresh_home();
+    // The same, if the last fetch was asked for at least `age` ago and is over.
+    // Does nothing before the first load_home() or after clear().
+    void refresh_home_older_than(std::chrono::steady_clock::duration age);
 
     // Fetches the first songs (up to net::kMaxLibraryLimit) of a playlist or an
     // album on the Home page, by its net::HomeItem::href. Returns at once, with

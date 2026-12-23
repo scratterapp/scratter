@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <chrono>
 #include <cstddef>
 #include <mutex>
 #include <optional>
@@ -156,6 +157,7 @@ struct UserLibrary::Impl {
     net::RequestId tracks_request = 0;
     // An answer counts only for these; there's one of each at a time.
     net::RequestId home_request = 0;
+    std::chrono::steady_clock::time_point home_asked_at; // by the last refresh_home()
     net::RequestId item_request = 0;
     std::unordered_map<net::RequestId, PendingFetch> pending_fetches;
     std::unordered_map<std::string, std::shared_ptr<const PlaylistTracksPage>> tracks_cache;
@@ -802,9 +804,22 @@ void UserLibrary::refresh_home() {
         impl_->state.home.status = FetchStatus::Loading;
         impl_->state.home.message.clear();
         impl_->want_home = true;
+        impl_->home_asked_at = std::chrono::steady_clock::now();
         impl_->ensure_thread_locked(impl_);
     }
     impl_->work_changed.notify_one();
+}
+
+void UserLibrary::refresh_home_older_than(std::chrono::steady_clock::duration age) {
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        const FetchStatus status = impl_->state.home.status;
+        if (status == FetchStatus::Idle || status == FetchStatus::Loading ||
+            std::chrono::steady_clock::now() - impl_->home_asked_at < age) {
+            return;
+        }
+    }
+    refresh_home();
 }
 
 std::uint64_t UserLibrary::fetch_item_songs(std::string_view href) {

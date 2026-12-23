@@ -12,6 +12,7 @@
 #include "client/theme.hpp"
 #include "client/user_library.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -23,9 +24,20 @@ class CoverArt;
 
 class HomeView {
   public:
+    // Opening the page fetches it again when it's older than this.
+    static constexpr std::chrono::minutes kOldAfter{5};
+    // Playing something here changes what Apple lists as recently played, but
+    // not at once, so the page is fetched again this much later.
+    static constexpr std::chrono::milliseconds kRefreshAfterPlay{60'000};
+
     // `library`, and `covers` when there are some, must outlive the view.
-    explicit HomeView(UserLibrary& library, CoverArt* covers = nullptr)
-        : library_(library), covers_(covers) {}
+    // `refresh_after_play` is for the tests, which don't wait a minute.
+    explicit HomeView(UserLibrary& library, CoverArt* covers = nullptr,
+                      std::chrono::milliseconds refresh_after_play = kRefreshAfterPlay)
+        : library_(library), covers_(covers), refresh_after_play_(refresh_after_play) {}
+
+    // Call when the user opens the page.
+    void opened() { library_.refresh_home_older_than(kOldAfter); }
 
     // What was clicked, once its songs are here.
     struct Play {
@@ -51,6 +63,8 @@ class HomeView {
 
     UserLibrary& library_;
     CoverArt* covers_ = nullptr;
+    std::chrono::milliseconds refresh_after_play_;
+    std::optional<std::chrono::steady_clock::time_point> refresh_at_; // after a play
     std::uint64_t asked_ = 0; // UserLibrary::fetch_item_songs()'s id; 0: nothing to wait for
     std::string asked_id_;
     std::string asked_name_;

@@ -613,6 +613,20 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
     // The playlists weren't asked for.
     CHECK(lib.state().status == LibraryStatus::Idle);
 
+    SECTION("it's fetched again only when it's older than asked") {
+        lib.refresh_home_older_than(1h);
+        std::this_thread::sleep_for(50ms);
+        CHECK(server.requests() == 2);
+        lib.refresh_home_older_than(0s);
+        lib.refresh_home_older_than(0s); // one is under way
+        CHECK(lib.state().home.page == page);
+        REQUIRE(wakes.wait_for(lib, home_done));
+        CHECK(lib.state().home.page != page);
+        CHECK(server.requests() == 3);
+        lib.clear();
+        lib.refresh_home_older_than(0s); // signed out
+        CHECK(lib.state().home.status == FetchStatus::Idle);
+    }
     SECTION("an address that isn't Apple's shape is never fetched") {
         const std::uint64_t next = lib.fetch_item_songs("//example.invalid/v1");
         CHECK(next != id);

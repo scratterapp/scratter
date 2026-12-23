@@ -6,6 +6,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <utility>
 
@@ -141,6 +142,10 @@ void HomeView::draw_item(const net::HomeItem& item, std::size_t which, float sid
 }
 
 std::optional<HomeView::Play> HomeView::take_play() {
+    if (refresh_at_ && std::chrono::steady_clock::now() >= *refresh_at_) {
+        refresh_at_.reset();
+        library_.refresh_home_older_than({});
+    }
     if (asked_ == 0) {
         return std::nullopt;
     }
@@ -162,6 +167,7 @@ std::optional<HomeView::Play> HomeView::take_play() {
         problem_ = "none of its songs can be played";
         return std::nullopt;
     }
+    refresh_at_ = std::chrono::steady_clock::now() + refresh_after_play_;
     return Play{.id = asked_id_, .name = asked_name_, .queue = std::move(queue)};
 }
 

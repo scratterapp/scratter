@@ -276,6 +276,7 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
         if (side_bar_item("Home", home_open_) && !home_open_) {
             close_panes();
             home_open_ = true;
+            home_->opened();
         }
         ImGui::PopID();
     }

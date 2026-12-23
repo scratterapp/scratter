@@ -1381,7 +1381,7 @@ TEST_CASE("Home lists what Apple put together, and a click plays it (#484)", "[l
                 R"({"id":"pl.a","type":"playlists","href":"/v1/catalog/ca/playlists/pl.a","attributes":{"name":"Sample Mix","curatorName":"Apple"}}]}}},)"
                 R"({"id":"6-b","relationships":{"contents":{"data":[{"id":"ra.1","type":"stations","href":"/v1/catalog/ca/stations/ra.1"}]}}}]})"});
     const std::string songs = "/v1/catalog/ca/playlists/pl.a/tracks?limit=100";
-    am::client::HomeView home{scene.library};
+    am::client::HomeView home{scene.library, nullptr, std::chrono::milliseconds{100}};
     scene.view.set_home(&home);
     REQUIRE(scene.wait_until_loaded());
     for (int y = 0; y < 300 && !scene.view.home_open(); y += 6) {
@@ -1425,6 +1425,13 @@ TEST_CASE("Home lists what Apple put together, and a click plays it (#484)", "[l
         scene.frame();
         CHECK(scene.view.active_playlist_name() == "Sample Mix");
         CHECK(scene.view.home_open());
+        // And the page is fetched again a little later, for "Recently Played".
+        const auto page = scene.library.state().home.page;
+        for (int i = 0; i < 500 && scene.library.state().home.page == page; ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(scene.library.state().home.page != page);
     }
     SECTION("nothing is played when its songs can't be had") {
         scene.server.answer(songs, {.status = 404});
