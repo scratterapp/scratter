@@ -1364,3 +1364,144 @@ TEST_CASE("the user data folder older builds kept is deleted once, and never whi
     CHECK(!std::filesystem::exists(old_dir));
     CHECK(!std::filesystem::exists(aside));
 }
+
+// ---------------------------------------------------------------------------
+// PROBE for #489, never to be merged: plays a real Apple preview from the
+// network and measures what on_audio() gets. Only numbers leave here: no sample
+// is kept.
+
+namespace {
+
+constexpr std::string_view kPreview =
+    "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/5d/93/d8/"
+    "5d93d83f-ad1e-da4d-1d79-9937bdff24ec/mzaf_14396932211949300852.plus.aac.p.m4a";
+
+struct Levels {
+    std::atomic<std::size_t> frames = 0;
+    std::atomic<std::size_t> nonzero = 0;
+    std::atomic<double> sum = 0;
+    std::atomic<float> peak = 0;
+
+    // Only the audio thread writes.
+    void take(std::span<const float* const> channels, std::size_t count) noexcept {
+        double sum_now = sum.load();
+        float peak_now = peak.load();
+        std::size_t nonzero_now = nonzero.load();
+        for (const float* channel : channels) {
+            for (std::size_t i = 0; i < count; ++i) {
+                sum_now += static_cast<double>(channel[i]) * channel[i];
+                peak_now = std::max(peak_now, std::abs(channel[i]));
+                nonzero_now += channel[i] != 0.0f ? 1 : 0;
+            }
+        }
+        sum.store(sum_now);
+        peak.store(peak_now);
+        nonzero.store(nonzero_now);
+        frames.store(frames.load() + count);
+    }
+};
+
+std::string preview_page(std::string_view assign) {
+    return "<!doctype html><title>t</title><script>"
+           "const say = (line) => window.chrome.webview.postMessage(line);"
+           "const audio = document.createElement('audio');"
+           "const state = () => `t=${audio.currentTime.toFixed(2)} ready=${audio.readyState}"
+           " paused=${audio.paused} cors=${audio.crossOrigin}"
+           " error=${audio.error ? audio.error.code + ' ' + audio.error.message : 'none'}`;"
+           "for (const name of ['loadedmetadata', 'playing', 'waiting', 'stalled', 'error'])"
+           "  audio.addEventListener(name, () => say(`am:event ${name} ${state()}`));"
+           "const address = '" +
+           std::string(kPreview) +
+           "';"
+           "window.amAudioBridge.context().then((context) => {"
+           "  say(`am:context ${context.state} ${context.sampleRate}`);" +
+           std::string(assign) +
+           "  audio.load();" // src, load(), play(): MusicKit's own order
+           "  return audio.play();"
+           "}).then(() => {"
+           "  say(`am:played ${state()} edge=${navigator.userAgent.split(' ').pop()}`);"
+           "  let times = 0;"
+           "  const timer = setInterval(() => {"
+           "    say(`am:at ${state()}`);"
+           "    if (++times < 6) return;"
+           "    clearInterval(timer);"
+           "    const end = audio.currentTime;"
+           "    audio.pause();"
+           "    say(audio.error || end < 4 ? `am:done stuck ${state()}` : 'am:done ok');"
+           "  }, 1000);"
+           "}).catch((e) => say(`am:done failed ${e} ${state()}`));"
+           "</script>";
+}
+
+void probe(std::string_view name, std::string_view assign, bool audible) {
+    Seen seen;
+    Levels levels;
+    Pages pages;
+    pages[std::string(kOrigin) + "preview.html"] = preview_page(assign);
+    const TempProfile profile;
+    WebView::Options options = options_for(seen, pages, profile.path());
+    options.sample_rate_hz = 48000;
+    options.on_audio = [&levels](std::span<const float* const> channels,
+                                 std::size_t frames) noexcept { levels.take(channels, frames); };
+    options.allows = [&seen](const UrlRequest& request) {
+        seen.note(
+            [&] { seen.asked.push_back({request.window, request.use, std::string(request.url)}); });
+        return request.url.starts_with(kOrigin) || request.url == kPreview ||
+               request.url.starts_with("blob:"); // the bridge's own worklet
+    };
+    auto view = start(std::move(options));
+    REQUIRE(view); // a skip would look like a pass here
+
+    REQUIRE(load_page(*view, seen, "preview.html"));
+    CHECK(seen.wait([&] {
+        for (const Seen::Line& line : seen.lines) {
+            if (line.text.starts_with("am:done")) {
+                return true;
+            }
+        }
+        return false;
+    }));
+    std::this_thread::sleep_for(500ms); // the ring's last blocks
+    const std::size_t frames = levels.frames.load();
+    const double samples = static_cast<double>(frames) * 2;
+    const double rms = samples > 0 ? std::sqrt(levels.sum.load() / samples) : 0;
+    const double peak = static_cast<double>(levels.peak.load());
+    {
+        std::lock_guard guard(seen.lock);
+        for (const Seen::Line& line : seen.lines) {
+            std::printf("PROBE %.*s: %s\n", static_cast<int>(name.size()), name.data(),
+                        line.text.c_str());
+        }
+        for (const Seen::Asked& ask : seen.asked) {
+            std::printf("PROBE %.*s: asked for %s\n", static_cast<int>(name.size()), name.data(),
+                        ask.url.c_str());
+        }
+    }
+    // log10(0) is -inf, which prints as such: digital silence.
+    std::printf("PROBE RESULT %.*s: peak %.2f dBFS, rms %.2f dBFS, %zu of %.0f samples not zero, "
+                "%.2f s received\n",
+                static_cast<int>(name.size()), name.data(), 20 * std::log10(peak),
+                20 * std::log10(rms), levels.nonzero.load(), samples,
+                static_cast<double>(frames) / 48000);
+    std::fflush(stdout);
+    CHECK(seen.line("am:done ok"));    // it loaded and currentTime moved
+    CHECK(frames > 48000 * 4);         // and the tap was running all along
+    CHECK((peak > 0.05) == audible);   // -26 dBFS
+    CHECK((peak < 0.001) == !audible); // -60 dBFS
+    FAIL("on purpose: ctest shows the numbers above only for a failed case");
+}
+
+} // namespace
+
+TEST_CASE("PROBE preview, audio.src, with the fix") { probe("src", "audio.src = address;", true); }
+
+TEST_CASE("PROBE preview, setAttribute") {
+    probe("setAttribute", "audio.setAttribute('src', address);", false);
+}
+
+// So a silent run can be told from a tap that can't pass a preview at all:
+// CORS asked for by the page itself, with or without the fix.
+TEST_CASE("PROBE preview, setAttribute with crossorigin") {
+    probe("setAttribute+crossorigin",
+          "audio.crossOrigin = 'anonymous'; audio.setAttribute('src', address);", true);
+}
