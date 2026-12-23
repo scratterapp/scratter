@@ -463,6 +463,9 @@ std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& aren
         if (key == "id") {
             return read_string(field, arena, playlist.id);
         }
+        if (key == "href") {
+            return read_string(field, arena, playlist.href);
+        }
         if (key == "type") {
             std::string_view type;
             Status peeked = peek_string(field, type);
