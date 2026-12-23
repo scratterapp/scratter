@@ -228,7 +228,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     if (search_open_ && search_ != nullptr) {
         search_->draw(fonts, state, link);
     } else if (settings_open_ && settings_ != nullptr) {
-        settings_->draw(fonts);
+        settings_->draw(fonts, state, link);
     } else {
         draw_playlist(fonts, state, lib, link);
     }

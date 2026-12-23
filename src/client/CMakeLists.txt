@@ -182,6 +182,7 @@ am_embed_file(am_client_theme ${CMAKE_CURRENT_SOURCE_DIR}/fonts/TwemojiMozilla.t
 add_executable(am-ui
     main_client.cpp
     views/cover_art.cpp
+    views/auth_chip.cpp
     views/drawing.cpp
     views/library_view.cpp
     views/now_playing.cpp
@@ -199,7 +200,8 @@ target_link_libraries(am-ui PRIVATE am_client_core am_client_search am_client_li
 am_enable_warnings(am-ui)
 # The daemon it starts when none is running (#407): its file name, with .exe on
 # Windows. The two sit side by side, as AM_UI_NAME relies on too.
-target_compile_definitions(am-ui PRIVATE AM_DAEMON_FILE="$<TARGET_FILE_NAME:${AM_DAEMON_TARGET}>")
+target_compile_definitions(am-ui PRIVATE AM_DAEMON_FILE="$<TARGET_FILE_NAME:${AM_DAEMON_TARGET}>"
+                                         AM_CLIENT_VERSION="${PROJECT_VERSION}") # for About
 # Built next to the daemon (the top of the build folder), not in src/client/:
 # the daemon starts the am-ui that sits beside it when the desktop asks to see
 # the player and no window is open (issue #41), as it does once installed.
