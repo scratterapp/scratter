@@ -3,8 +3,8 @@
 // there. Its logic is tested with a fake view in test_web_view_page.cpp; this
 // checks it all holds together with WebView2: the page served from memory,
 // the setup script run once it has loaded, the page's am: lines coming back
-// as events through take_page_events(), the sign-in failing at once (it isn't
-// on WebView2 yet, #289), the web view refusing the page's popups, and the
+// as events through take_page_events(), the sign-in page's address and its
+// cancelling (#289), the web view refusing the page's popups, and the
 // page's Widevine warm-up (#390) running in a real browser.
 //
 // BrowserHostOptions::offline keeps the browser off the network, so MusicKit
@@ -16,6 +16,7 @@
 
 #include "daemon/browser_host.hpp"
 
+#include "common/ipc_messages.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/browser_host/web_view_page.hpp"
 #include "daemon/cef_host/player_page.hpp"
@@ -134,17 +135,33 @@ TEST_CASE("the WebView2 host runs the player page offline, and hears it") {
     // Any token-shaped text will do: MusicKit never loads to check it.
     REQUIRE(host->set_developer_token(std::string("aaa.bbb.ccc")));
 
-    // The sign-in fails at once, before the page has even loaded: there's
-    // nothing to serve its page with yet (#289).
+    // The sign-in page is served to the user's own browser, so it doesn't
+    // wait for the player page: an address for each call, on one port (#289).
+    host->sign_in();
     host->sign_in();
     auto events = host->take_page_events();
+    REQUIRE(events.size() == 2);
+    for (const PageEvent& event : events) {
+        CHECK(event.kind == PageEventKind::SignInPage);
+        CHECK(am::common::is_sign_in_page_url(event.text));
+    }
+    CHECK(events[0].text != events[1].text);
+    CHECK(events[0].text.substr(0, events[0].text.rfind('/')) ==
+          events[1].text.substr(0, events[1].text.rfind('/')));
+    // Cancelled, it says nothing, not even what nobody had taken yet.
+    host->sign_in();
+    host->cancel_sign_in();
+    host->cancel_sign_in();
+    CHECK(host->take_page_events().empty());
+    // Without the developer token there's no page to serve.
+    host->forget_developer_token();
+    CHECK_FALSE(host->has_developer_token());
+    host->sign_in();
+    events = host->take_page_events();
     REQUIRE(events.size() == 1);
     CHECK(events[0].kind == PageEventKind::SignIn);
     CHECK(events[0].sign_in == PageSignIn::Failed);
-    CHECK(events[0].text.find("web view") != std::string::npos);
-    CHECK(events[0].text.find("#289") != std::string::npos);
-    CHECK(events[0].user_token.empty());
-    host->cancel_sign_in(); // nothing to stop
+    REQUIRE(host->set_developer_token(std::string("aaa.bbb.ccc")));
 
     // The daemon's loop, as main_daemon.cpp runs it: take the events after
     // every wake-up or idle pass.

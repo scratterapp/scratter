@@ -15,21 +15,29 @@
 // with the real pal::WebView.
 //
 // The page's audio comes through the web view's on_audio() into `audio`'s
-// write_planar() (web_view_options(), #200 step 4). Not yet: the Apple ID
-// sign-in, which needs a loopback listener without CEF (#289; sign_in() fails
-// at once). Not here: the test
-// films, which need CEF (plays_films()).
+// write_planar() (web_view_options(), #200 step 4). The Apple ID sign-in isn't
+// the web view's: its page is served to the user's own browser
+// (sign_in_page_host.hpp, #289), and its events join the page's in
+// take_page_events(). Not here: the test films, which need CEF
+// (plays_films()).
 
 #include "daemon/browser_host.hpp"
 
+#include "daemon/browser_host/sign_in_page_host.hpp"
 #include "daemon/browser_host/web_view_page.hpp"
 #include "daemon/cef_host/page_scripts.hpp"
+#include "loopback_listener.hpp"
+#include "loopback_peer.hpp"
 #include "net/developer_token.hpp"
 #include "web_view.hpp"
 
 #include <cstdio>
+#include <iterator>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace am::daemon {
 
@@ -41,6 +49,22 @@ struct BrowserHost::Impl {
           page(inbox, [this](std::uint32_t view) {
               return pal::WebView::create(web_view_options(options, inbox, view, audio));
           }) {}
+    ~Impl() { net::wipe_secret(developer_token); }
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+    Impl(Impl&&) = delete;
+    Impl& operator=(Impl&&) = delete;
+
+    // From any thread: keeps a sign-in's event for take_page_events().
+    void push_sign_in_event(PageEvent event) {
+        {
+            const std::lock_guard lock(sign_in_mutex);
+            sign_in_events.push_back(std::move(event));
+        }
+        if (options.on_page_event) {
+            options.on_page_event();
+        }
+    }
 
     BrowserHostOptions options;
     // The page's audio goes here (BrowserHost::start() says it outlives us).
@@ -50,7 +74,12 @@ struct BrowserHost::Impl {
     // callbacks post to the inbox, before the inbox goes.
     WebViewPage<pal::WebView> page;
     PlaybackState state = PlaybackState::Playing; // the page starts playing by itself
-    bool has_token = false;
+    std::string developer_token; // empty without one; the sign-in page needs it too
+
+    std::mutex sign_in_mutex;
+    std::vector<PageEvent> sign_in_events; // under sign_in_mutex
+    // Last: it goes first, and its thread pushes the events above.
+    std::optional<SignInPageHost<pal::LoopbackListener>> sign_in;
 };
 
 std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOptions& options,
@@ -94,20 +123,22 @@ void BrowserHost::load_film(bool) { std::fprintf(stderr, "the test films need CE
 
 bool BrowserHost::set_developer_token(std::string&& token) {
     auto script = configure_script(token);
-    net::wipe_secret(token);
     if (!script) {
+        net::wipe_secret(token);
         std::fprintf(stderr, "the developer token has characters a token can't have; not used\n");
         return false;
     }
-    impl_->has_token = true;
+    net::wipe_secret(impl_->developer_token);
+    impl_->developer_token = token;
+    net::wipe_secret(token);
     impl_->page.set_setup(std::move(*script));
     return true;
 }
 
-bool BrowserHost::has_developer_token() const noexcept { return impl_->has_token; }
+bool BrowserHost::has_developer_token() const noexcept { return !impl_->developer_token.empty(); }
 
 void BrowserHost::forget_developer_token() {
-    impl_->has_token = false;
+    net::wipe_secret(impl_->developer_token);
     impl_->page.forget_setup();
 }
 
@@ -127,9 +158,41 @@ bool BrowserHost::set_user_token(std::string&& token) {
     return true;
 }
 
-void BrowserHost::sign_in() { impl_->page.sign_in(); }
+void BrowserHost::sign_in() {
+    if (!impl_->sign_in || impl_->sign_in->ended()) {
+        impl_->sign_in.reset(); // the last one's server, if it's still finishing
+        auto fail = [&](std::string why) {
+            PageEvent failed;
+            failed.kind = PageEventKind::SignIn;
+            failed.sign_in = PageSignIn::Failed;
+            failed.text = std::move(why);
+            impl_->push_sign_in_event(std::move(failed));
+        };
+        if (impl_->developer_token.empty()) {
+            fail("no developer token for the sign-in page");
+            return;
+        }
+        auto listener = pal::LoopbackListener::open();
+        if (!listener) {
+            fail("no port to serve the sign-in page on: " + listener.error().message());
+            return;
+        }
+        impl_->sign_in.emplace(
+            std::move(*listener), pal::loopback_peer_is_this_user, impl_->developer_token,
+            [impl = impl_.get()](PageEvent event) { impl->push_sign_in_event(std::move(event)); });
+    }
+    impl_->sign_in->new_address();
+}
 
-void BrowserHost::cancel_sign_in() { impl_->page.cancel_sign_in(); }
+void BrowserHost::cancel_sign_in() {
+    impl_->sign_in.reset();
+    // Nor anything it said that nobody has taken yet.
+    const std::lock_guard lock(impl_->sign_in_mutex);
+    for (PageEvent& event : impl_->sign_in_events) {
+        net::wipe_secret(event.user_token);
+    }
+    impl_->sign_in_events.clear();
+}
 
 void BrowserHost::load_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next) {
     impl_->page.load_song(load_song_script(catalog_id, load, next));
@@ -137,7 +200,12 @@ void BrowserHost::load_song(std::uint64_t catalog_id, std::uint64_t load, std::u
 
 std::vector<PageEvent> BrowserHost::take_page_events() {
     impl_->page.pump(WebViewPage<pal::WebView>::Clock::now());
-    return impl_->page.take_events();
+    std::vector<PageEvent> events = impl_->page.take_events();
+    const std::lock_guard lock(impl_->sign_in_mutex);
+    events.insert(events.end(), std::make_move_iterator(impl_->sign_in_events.begin()),
+                  std::make_move_iterator(impl_->sign_in_events.end()));
+    impl_->sign_in_events.clear();
+    return events;
 }
 
 void BrowserHost::seek(std::chrono::microseconds position) {

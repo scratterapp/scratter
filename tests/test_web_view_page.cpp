@@ -1,9 +1,9 @@
 // The WebView2 host's logic (src/daemon/browser_host/web_view_page.hpp, #200)
 // with a fake web view: which load's lines and ends count, the setup scripts
 // only after a load that worked, loading the page again after its renderer
-// or its browser went, no popups and no sign-in yet (#289), and the web
-// view's options. The real WebView2 is in test_web_view_host.cpp (Windows).
-// Nothing here calls pal::WebView's members, so it builds on Linux too.
+// or its browser went, no popups, and the web view's options. The real WebView2 is in
+// test_web_view_host.cpp (Windows). Nothing here calls pal::WebView's members, so it builds on
+// Linux too.
 
 #include "daemon/browser_host/web_view_page.hpp"
 
@@ -24,10 +24,8 @@ namespace {
 
 using am::daemon::BrowserHostOptions;
 using am::daemon::kPlayerUrl;
-using am::daemon::kWebViewNoSignIn;
 using am::daemon::PageError;
 using am::daemon::PageEventKind;
-using am::daemon::PageSignIn;
 using am::daemon::WebViewInbox;
 using am::daemon::WebViewNews;
 using am::daemon::WebViewPage;
@@ -388,35 +386,6 @@ TEST_CASE("a load that ends somewhere else runs no setup") {
     host.news(1, WebViewNews::Kind::LoadEnd, 1, "https://www.apple.com/", 200);
     host.pump();
     CHECK(host.log.calls.empty());
-}
-
-TEST_CASE("sign-in fails at once: it isn't in the web view yet (#289)") {
-    Host host;
-    host.start_loaded();
-    const int wakes = host.wakes;
-    host.page.sign_in();
-    CHECK(host.log.take().empty()); // nothing runs in the page
-    CHECK(host.wakes > wakes);      // the daemon is woken to take the event
-    auto events = host.page.take_events();
-    REQUIRE(events.size() == 1);
-    CHECK(events[0].kind == PageEventKind::SignIn);
-    CHECK(events[0].sign_in == PageSignIn::Failed);
-    CHECK(events[0].text == kWebViewNoSignIn);
-    CHECK(events[0].text.find("#289") != std::string::npos);
-    CHECK(events[0].user_token.empty());
-
-    // Each call fails on its own, before the page has loaded too, and
-    // cancelling does nothing.
-    Host early;
-    REQUIRE(early.page.start());
-    early.page.sign_in();
-    early.page.sign_in();
-    early.page.cancel_sign_in();
-    CHECK(early.log.take() == Strings{"1 navigate " + kPlayer});
-    events = early.page.take_events();
-    REQUIRE(events.size() == 2);
-    CHECK(events[0].sign_in == PageSignIn::Failed);
-    CHECK(events[1].sign_in == PageSignIn::Failed);
 }
 
 TEST_CASE("an am:sign-in from the page is no event") {
