@@ -176,7 +176,8 @@ struct Scene {
             }
             const float em = ImGui::GetFontSize();
             const std::size_t before = open_popups();
-            for (float down = 1.6f; down < 5.0f && open_popups() == before; down += 0.4f) {
+            for (int tenths = 16; tenths < 50 && open_popups() == before; tenths += 4) {
+                const float down = static_cast<float>(tenths) * 0.1f;
                 ImGui::GetIO().AddMousePosEvent(x + em * 1.5f, y + em * down);
                 for (int i = 0; i < 30; ++i) {
                     frame(); // it opens after a short hover
