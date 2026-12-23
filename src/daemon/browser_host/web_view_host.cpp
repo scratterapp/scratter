@@ -172,6 +172,9 @@ bool BrowserHost::set_user_token(std::string&& token) {
 }
 
 void BrowserHost::sign_in() {
+    if (impl_->sign_in && impl_->sign_in->saving()) {
+        return; // its page is still waiting to hear, and a second token would be turned down
+    }
     if (!impl_->sign_in || impl_->sign_in->ended()) {
         impl_->sign_in.reset(); // the last one's server, if it's still finishing
         auto fail = [&](std::string why) {

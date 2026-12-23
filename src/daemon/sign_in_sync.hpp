@@ -119,10 +119,11 @@ class SignInSync {
 
     // Nobody signed in: nothing to take out of the keyring, so nothing starts
     // (UserToken::sign_out()). A sign-in under way ends, and its page stops
-    // answering.
+    // answering. If its token is being saved already, the page stays up to
+    // hear from sync() that it wasn't kept.
     [[nodiscard]] SignOutAnswer sign_out() {
         const bool nobody = user_token_.state() == common::AuthState::SignedOut;
-        if (user_token_.state() == common::AuthState::SigningIn && hooks_.has_page()) {
+        if (user_token_.state() == common::AuthState::SigningIn && !saving_ && hooks_.has_page()) {
             hooks_.cancel_sign_in();
             hooks_.forget_waiting();
         }

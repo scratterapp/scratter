@@ -21,9 +21,9 @@
 //   host.saved(true);                         // its token is in the keyring
 //
 // Two threads use it. The daemon's reactor thread makes and destroys it, and
-// calls new_address(), saved() and ended(); the serving thread does the rest, and never
-// holds the lock while it waits for a client. push() is called on either one,
-// without the lock, and has to be safe from both.
+// calls new_address(), saved(), ended() and saving(); the serving thread does
+// the rest, and never holds the lock while it waits for a client. push() is
+// called on either one, without the lock, and has to be safe from both.
 //
 // One client is served at a time. The rules that keep one from holding up the
 // rest:
@@ -139,6 +139,12 @@ template <typename Listener> class SignInPageHost {
     [[nodiscard]] bool ended() {
         const std::lock_guard lock(mutex_);
         return ended_;
+    }
+
+    // Whether a token was sent and saved() hasn't said yet if it's kept.
+    [[nodiscard]] bool saving() {
+        const std::lock_guard lock(mutex_);
+        return page_.saving();
     }
 
   private:

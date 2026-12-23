@@ -239,6 +239,13 @@ class SignInHost final : public CefServerHandler {
         return ended_;
     }
 
+    // Reactor thread. Whether a token was sent and saved() hasn't said yet if
+    // it's kept.
+    [[nodiscard]] bool saving() {
+        const std::lock_guard lock(mutex_);
+        return page_ && page_->saving();
+    }
+
     // Reactor thread, while CEF shuts down: waits until every server this
     // started has gone, as CEF can't shut down under a server thread.
     // False if one is still there after `timeout`.
@@ -1304,6 +1311,9 @@ bool BrowserHost::set_user_token(std::string&& token) {
 }
 
 void BrowserHost::sign_in() {
+    if (impl_->sign_in && impl_->sign_in->saving()) {
+        return; // its page is still waiting to hear, and a second token would be turned down
+    }
     if (!impl_->sign_in || impl_->sign_in->ended()) {
         impl_->stop_sign_in(); // the last one's server, if it's still finishing
         CefRefPtr<PageClient> client = impl_->client;

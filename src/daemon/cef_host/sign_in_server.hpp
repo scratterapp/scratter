@@ -244,19 +244,26 @@ let music;
 go.onclick = async () => {
   go.disabled = true; note.textContent = "Waiting for Apple…";
   let over = false; // the daemon has stopped waiting for this sign-in
+  let unheard = false; // it didn't answer: it may have the token or not
   try {
     const token = await music.authorize();
     if (typeof token !== "string" || !token) throw new Error("no token");
     const sent = await fetch("/token", {method: "POST", body: token, credentials: "same-origin"})
-      .catch(() => ({ok: false, status: 404})); // nobody there any more
+      .catch(() => ({ok: false, status: 0}));
     forget();
     over = sent.status === 404;
+    unheard = sent.status === 0;
     if (!sent.ok) throw new Error("refused");
     go.hidden = true;
     note.textContent = "Saving your sign-in…";
     location.replace("/done");
   } catch (e) {
     forget();
+    if (unheard) {
+      go.hidden = true;
+      note.textContent = "The app didn't answer. Check there whether you're signed in, and start the sign-in again if you're not.";
+      return;
+    }
     if (over) {
       go.hidden = true;
       note.textContent = "This sign-in has ended. Start it again from the app.";
