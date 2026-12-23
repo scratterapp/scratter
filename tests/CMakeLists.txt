@@ -83,6 +83,7 @@ set(AM_TESTS
     test_loopback_peer
     test_settings_files
     test_web_audio_ring
+    test_smtc_first_track
     test_hot_path_allocations
     test_tray_icon
     test_daemon_starter
