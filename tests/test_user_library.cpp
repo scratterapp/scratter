@@ -572,7 +572,8 @@ TEST_CASE("the sign-in comes from the keyring entry asked for (#283)", "[library
     auto usual_vault = am::pal::CredentialVault::open(usual);
     auto other_vault = am::pal::CredentialVault::open(other);
     if (!usual_vault || !other_vault) {
-        WARN("no password store here, skipping");
+        CHECK_FALSE(am::client::library_tokens_from_keyring(other, usual).has_value());
+        WARN("no password store here, skipping the rest");
         return;
     }
     // A made-up developer token that runs out in 2100, months after it's signed,

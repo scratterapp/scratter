@@ -607,7 +607,8 @@ catch_discover_tests(test_waiting_view)
 # SDL_FRAMEBUFFER_ACCELERATION=0 the offscreen driver copies frames out through
 # Mesa's EGL, which leaks a little of its own memory and fails that check.
 add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5)
-set_tests_properties(am_ui_opens_and_closes PROPERTIES
+add_test(NAME am_ui_takes_another_vault COMMAND am-ui --frames 5 --vault am-test-no-entry)
+set_tests_properties(am_ui_opens_and_closes am_ui_takes_another_vault PROPERTIES
                      ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
 
 # Task Manager names a process by the FileDescription in its exe's version

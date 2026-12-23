@@ -3,8 +3,9 @@
 // am-ui's fetch of the signed-in user's Apple Music library playlists (issue
 // #257): off the window's thread, mirroring catalog_search.hpp.
 //
-//   UserLibrary library{{}, [] { return library_tokens_from_keyring(); }, [] { /*
-//   SDL_PushEvent(wake) */ }}; library.load();                             // returns at once
+//   const auto tokens = [] { return library_tokens_from_keyring(); };
+//   UserLibrary library{{}, tokens, [] { /* SDL_PushEvent(wake) */ }};
+//   library.load();                             // returns at once
 //   library.open_playlist(playlist.id);         // fetches tracks on demand, then caches
 //   LibraryState s = library.state();           // once per frame: a cheap copy
 //

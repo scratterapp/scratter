@@ -1,10 +1,11 @@
 #pragma once
 
 // Starts scratterd for DaemonStarter (daemon_starter.hpp), telling it which
-// name to answer to and which keyring entry the sign-in is in. Apart from main_client.cpp so the
-// tests can reach it.
+// name to answer to and which keyring entry the sign-in is in. Apart from
+// main_client.cpp so the tests can reach it.
 
 #include "client/daemon_starter.hpp"
+#include "browser_files.hpp"
 #include "credential_vault.hpp"
 #include "daemon_launch.hpp"
 #include "ipc_channel.hpp"
@@ -12,6 +13,7 @@
 #include <expected>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -47,6 +49,17 @@ start_daemon(const std::filesystem::path& program, const std::string& name,
     return DaemonStarter::Started{
         .exit_code = [daemon = std::move(*daemon)] mutable { return daemon.exit_code(); },
         .log_path = std::move(log_path)};
+}
+
+// The same for the daemon called `file` that sits next to this program.
+[[nodiscard]] inline std::expected<DaemonStarter::Started, std::error_code>
+start_daemon_beside_us(std::string_view file, const std::string& name,
+                       const std::string& vault_service) {
+    const auto dir = pal::executable_dir();
+    if (!dir) {
+        return std::unexpected(dir.error());
+    }
+    return start_daemon(*dir / file, name, vault_service);
 }
 
 } // namespace am::client

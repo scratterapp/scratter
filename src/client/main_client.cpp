@@ -43,7 +43,6 @@
 #include "client/views/search_view.hpp"
 #include "client/views/spectrum.hpp"
 #include "client/views/waiting_view.hpp"
-#include "browser_files.hpp"
 #include "common/app_name.hpp"
 #include "credential_vault.hpp"
 
@@ -58,12 +57,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <expected>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
 namespace {
@@ -276,16 +273,6 @@ bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys)
     }
 }
 
-// Starts the daemon that sits next to this program, for DaemonStarter.
-std::expected<am::client::DaemonStarter::Started, std::error_code>
-start_daemon_beside_us(const std::string& name, const std::string& vault_service) {
-    const auto dir = am::pal::executable_dir();
-    if (!dir) {
-        return std::unexpected(dir.error());
-    }
-    return am::client::start_daemon(*dir / AM_DAEMON_FILE, name, vault_service);
-}
-
 // The whole window, from its options to its last frame. main() below only
 // decides how to leave.
 int run_window(int argc, char** argv) {
@@ -403,12 +390,10 @@ int run_window(int argc, char** argv) {
     // their results come in. Neither starts anything (no keyring, no curl, no
     // thread) until used, so they cost the window's start-up nothing.
     am::client::CatalogSearch catalog_search{{}, &am::client::developer_token_from_keyring, wake};
-    am::client::UserLibrary user_library{{},
-                                         [service = options->vault_service] {
-                                             return am::client::library_tokens_from_keyring(
-                                                 service);
-                                         },
-                                         wake};
+    const auto library_tokens = [service = options->vault_service] {
+        return am::client::library_tokens_from_keyring(service);
+    };
+    am::client::UserLibrary user_library{{}, library_tokens, wake};
     // The covers wake it too, when one has been fetched or decoded. No curl
     // and no thread until the first cover is on screen.
     am::client::CoverArt covers{{}, wake};
@@ -427,7 +412,8 @@ int run_window(int argc, char** argv) {
 
     am::client::DaemonStarter starter{
         options->frame_limit ? am::client::DaemonStarter::Launch{} : [&options] {
-            return start_daemon_beside_us(options->daemon_name, options->vault_service);
+            return am::client::start_daemon_beside_us(AM_DAEMON_FILE, options->daemon_name,
+                                                      options->vault_service);
         }};
 
     am::client::FramePacer pacer;

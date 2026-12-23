@@ -155,6 +155,12 @@ TEST_CASE("a platform that can't start one waits as before", "[daemon_starter]")
     CHECK(off.status().phase == Phase::Idle);
 }
 
+TEST_CASE("a daemon that isn't next to this program can't be started (#283)", "[daemon_starter]") {
+    CHECK_FALSE(am::client::start_daemon_beside_us("am-no-such-daemon", "am-test-daemon-starter",
+                                                   "test-entry")
+                    .has_value());
+}
+
 TEST_CASE("the window tells its daemon only what isn't usual (#283)", "[daemon_starter]") {
     using Args = std::vector<std::string>;
     const std::string name{am::pal::kDaemonEndpoint};
