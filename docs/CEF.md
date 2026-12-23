@@ -22,7 +22,8 @@ Files:
 | `src/daemon/browser_host.hpp` | The `BrowserHost` class `main_daemon.cpp` uses, the hidden browser: CEF (on Windows only with `AM_WITH_CEF`, for debugging; WebView2 through `src/pal/interfaces/web_view.hpp` is being written there, #200, spec 3.1.1). No CEF types in it. |
 | `src/daemon/cef_host/cef_host.cpp` | The CEF host: settings, the page, the audio handler. Built only with CEF on. |
 | `src/daemon/cef_host/cef_host_off.cpp` | Stands in when CEF is off; `start()` says how to turn it on. |
-| `src/daemon/browser_host/web_view_host.cpp` | Windows' host when CEF is off: WebView2 (#200) through the PAL web view. The player page, and its audio through a Web Audio tap (step 4, spec 3.1.2); no sign-in yet (`sign_in()` fails at once until a loopback listener without CEF, #289), and no test films (they need CEF). |
+| `src/daemon/browser_host/web_view_host.cpp` | Windows' host when CEF is off: WebView2 (#200) through the PAL web view. The player page, and its audio through a Web Audio tap (step 4, spec 3.1.2); the Apple ID sign-in, served to the user's own browser; no test films (they need CEF). |
+| `src/daemon/browser_host/sign_in_page_host.hpp` | Serves the Apple ID sign-in page without CEF (#289), on `src/pal/interfaces/loopback_listener.hpp` and a thread of its own. Tested with a fake listener on every platform. |
 | `src/daemon/browser_host/web_view_page.hpp` | The WebView2 host's logic without WebView2: which load's lines count, reloading the page or remaking the web view when they go. It refuses every popup. Tested with a fake view on every platform. |
 | `src/daemon/cef_host/page_session.hpp` | What the page is doing, shared by both hosts: the page it's on, the scripts waiting for it, the page's lines, the wait before loading it again. |
 | `src/daemon/cef_host/cef_helper_main.cpp` | The helper program CEF runs for its subprocesses. |

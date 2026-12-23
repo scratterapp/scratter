@@ -69,6 +69,7 @@ set(AM_TESTS
     test_sign_in_http
     test_page_session
     test_web_view_page
+    test_sign_in_page_host
     test_token_reader
     test_play_queue
     test_tick_deadline
