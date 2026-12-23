@@ -1798,9 +1798,10 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
     // Signing in needs a browser to serve the sign-in page, which a daemon
     // without one can't; with no keyring there'd be nowhere to keep it anyway.
     // A daemon with one would start it and read the keyring for the developer
-    // token, so it isn't asked.
+    // token, so it isn't asked, here or through amctl below.
+    const bool refuses_sign_in = !AM_DAEMON_PLAYS_SONGS || settled != AuthState::SignedOut;
     std::optional<CommandResultBody> nak;
-    if (!AM_DAEMON_PLAYS_SONGS || settled != AuthState::SignedOut) {
+    if (refuses_sign_in) {
         seq = client.send(Opcode::AuthEscalationReq,
                           AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}});
         nak = client.wait_for_result(Opcode::CommandNak, seq);
@@ -1830,7 +1831,9 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
 
     // The same through amctl.
     CHECK(run_amctl({"--name", name, "auth"}) == 0);
-    CHECK(run_amctl({"--name", name, "auth", "sign-in"}) == 1);
+    if (refuses_sign_in) {
+        CHECK(run_amctl({"--name", name, "auth", "sign-in"}) == 1);
+    }
     CHECK(run_amctl({"--name", name, "auth", "sign-out"}) ==
           (settled == AuthState::SignedOut ? 0 : 1));
     CHECK(run_amctl({"--name", name, "auth", "now"}) == 2);
