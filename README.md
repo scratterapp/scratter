@@ -402,8 +402,10 @@ for everyone, not just Claude.
   already installed on your machine (on Arch, the `chromium-widevine` AUR package).
 - **No borrowed identity.** No pretending to be another app, and no reusing the token
   Apple's web player uses.
-- **No binaries until the legal side is settled.** Our CEF is built with AAC support,
-  and the patent licensing for that has to be sorted out before anything is released.
+- **No binaries until the legal side is settled.** Our CEF build has an AAC decoder, and
+  AAC is patented, so we don't plan to release that build. Windows plays through the
+  system's WebView2 instead, and the plan for Linux is the system's QtWebEngine
+  ([#426](https://github.com/scratterapp/scratter/issues/426)).
   [docs/release-checklist.md](docs/release-checklist.md) lists everything that has to be
   true first.
 
