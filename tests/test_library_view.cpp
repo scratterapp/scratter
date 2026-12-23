@@ -1411,6 +1411,56 @@ TEST_CASE("Search and Settings take turns in the middle (#470)", "[library][sett
     CHECK_FALSE(s.scene.view.search_open());
 }
 
+TEST_CASE("the settings say why a sign-in or sign-out didn't work (#464)", "[library][settings]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    const Headless imgui{{960.0f, 900.0f}};
+    Scene scene;
+    scene.state.connection_count = 1;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.settings_open());
+    static std::string drawn;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        drawn = text;
+    };
+    const auto says = [&scene](std::string_view words) {
+        drawn.clear();
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        ImGui::LogToClipboard();
+        scene.view.draw(scene.fonts, scene.state, scene.telemetry, *scene.link, {}, scene.screen);
+        ImGui::LogFinish();
+        ImGui::Render();
+        CHECK(drawn.find("Settings") != std::string::npos);
+        return drawn.find(words) != std::string::npos;
+    };
+    CHECK_FALSE(says("keyring"));
+
+    SECTION("the keyring refuses the sign-out") {
+        scene.state.auth_problem = am::common::AuthProblem::VaultRefused;
+        CHECK(says("didn't let the daemon in"));
+        scene.state.auth_problem = am::common::AuthProblem::None;
+        CHECK_FALSE(says("didn't let the daemon in"));
+    }
+    SECTION("the daemon says no") {
+        scene.state.last_result = am::client::CommandResult{
+            .id = 7, .command = Command::SignOut, .outcome = CommandOutcome::Failed};
+        CHECK(says("Couldn't sign out"));
+        ++scene.state.connection_count; // another daemon didn't
+        CHECK_FALSE(says("Couldn't sign out"));
+        // Nothing about the rest: that has places of its own.
+        scene.state.last_result->id = 8;
+        scene.state.last_result->command = Command::Play;
+        CHECK_FALSE(says("Couldn't"));
+    }
+}
+
 TEST_CASE("the settings sign in, and ask before signing out (#464)", "[library][settings]") {
     using am::client::Command;
     const ImVec2 size{960.0f, 600.0f};
