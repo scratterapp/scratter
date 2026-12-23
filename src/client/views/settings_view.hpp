@@ -33,11 +33,13 @@ class SettingsView {
 
   private:
     void draw_themes();
+    void draw_auth_problems(const DaemonState& state) const;
 
     ThemeId theme_;
     std::string version_;
     std::string repo_url_;
     std::uint64_t seen_connection_ = 0; // a new one closes the sign-out question
+    RequestId results_after_ = 0;       // the newest answer from before that connection
 };
 
 } // namespace am::client

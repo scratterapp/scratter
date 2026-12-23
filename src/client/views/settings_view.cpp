@@ -30,6 +30,11 @@ void dim_text(const char* text) {
 } // namespace
 
 void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link) {
+    const bool new_connection = state.connection_count != seen_connection_;
+    if (new_connection) {
+        seen_connection_ = state.connection_count;
+        results_after_ = state.last_result ? state.last_result->id : 0;
+    }
     const float em = ImGui::GetFontSize();
     ImGui::PushFont(fonts.display, kBodySize * 2.6f);
     ImGui::TextUnformatted("Settings");
@@ -44,6 +49,7 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
         dim_text(auth_explanation(state.auth, state.auth_problem));
         ImGui::Dummy({0.0f, em * 0.3f});
         auth_chip(state, link);
+        draw_auth_problems(state);
     } else {
         dim_text("Checking Apple ID sign-in\xE2\x80\xA6");
     }
@@ -61,9 +67,37 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
         ImGui::TextLinkOpenURL("License", (repo_url_ + "/blob/main/LICENSE").c_str());
     }
 
-    const bool new_connection = state.connection_count != seen_connection_;
-    seen_connection_ = state.connection_count;
     confirm_sign_out(state, link, new_connection); // last: its shade goes over the rest
+}
+
+// The same words as in the full-screen player: a sign-out the keyring refused,
+// which the daemon says after its answer, and a no to the chip.
+void SettingsView::draw_auth_problems(const DaemonState& state) const {
+    std::string problem;
+    if (state.auth_problem != common::AuthProblem::None &&
+        !keyring_refused(state.auth, state.auth_problem)) {
+        problem = auth_problem_text(state.auth_problem);
+    }
+    if (state.last_result && state.last_result->id > results_after_) {
+        const Command asked = state.last_result->command;
+        if (asked == Command::SignIn || asked == Command::SignOut ||
+            asked == Command::CheckSignIn) {
+            const std::string failure = command_failure_text(*state.last_result, state.auth);
+            if (!problem.empty() && !failure.empty()) {
+                problem += '\n';
+            }
+            problem += failure;
+        }
+    }
+    if (problem.empty()) {
+        return;
+    }
+    ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.3f});
+    ImGui::PushStyleColor(ImGuiCol_Text, palette::kAlert);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(problem.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
 }
 
 void SettingsView::draw_themes() {
@@ -93,8 +127,10 @@ void SettingsView::draw_themes() {
         draw.AddRectFilled({card.x + em * 0.5f, middle + em * 0.15f},
                            {card.x + em * 2.5f, middle + em * 0.35f}, to_u32(colors.accent));
 
-        draw.AddText({card_far.x + em * 0.9f, at.y + (row.y - em) * 0.5f}, to_u32(kText),
-                     theme.name);
+        // Up to the tick, picked or not, so a name isn't cut by a click.
+        const float name_x = card_far.x + em * 0.9f;
+        draw_fitted(draw, {name_x, at.y + (row.y - em) * 0.5f}, theme.name,
+                    far.x - em * 2.2f - name_x, to_u32(kText));
         if (picked) {
             const ImVec2 mark{far.x - em * 1.7f, at.y + row.y * 0.5f};
             const std::array<ImVec2, 3> tick{{{mark.x, mark.y},
