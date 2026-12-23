@@ -705,3 +705,63 @@ TEST_CASE("the Home page says so when nobody is signed in (#484)", "[library][ho
     CHECK(lib.state().home.message == "Sign in with your Apple ID to view your library");
     CHECK(server.requests() == 0);
 }
+
+TEST_CASE("a long mix comes with all its pages of songs (#501)", "[library][home]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::string first = "/v1/catalog/ca/playlists/pl.a/tracks?limit=100";
+    const std::string second = "/v1/catalog/ca/playlists/pl.a/tracks?offset=100";
+    const auto page = [](std::string_view id, std::string_view next) {
+        return Answer{.body = R"({"data":[{"id":")" + std::string{id} +
+                              R"(","type":"songs","attributes":{}}],"next":")" + std::string{next} +
+                              R"("})"};
+    };
+    server.answer(first, page("1001", second));
+    Keyring keyring;
+    Wakes wakes;
+    UserLibraryOptions options = options_for(server);
+    const auto songs_done = [](const LibraryState& s) {
+        return s.item_songs.status == FetchStatus::Ready ||
+               s.item_songs.status == FetchStatus::Failed;
+    };
+
+    SECTION("both pages, in order") {
+        server.answer(second + "&limit=100", Answer{.body = std::string{kTracksP1Page2}});
+        UserLibrary lib{options, keyring.source(), wakes.callback()};
+        (void)lib.fetch_item_songs("/v1/catalog/ca/playlists/pl.a");
+        REQUIRE(wakes.wait_for(lib, songs_done));
+        REQUIRE(lib.state().item_songs.songs);
+        REQUIRE(lib.state().item_songs.songs->tracks.size() == 2);
+        CHECK(lib.state().item_songs.songs->tracks[0].catalog_id == 1001);
+        CHECK(lib.state().item_songs.songs->tracks[1].catalog_id == 1002);
+        CHECK(server.requests() == 2);
+    }
+    SECTION("no more than max_pages") {
+        options.max_pages = 1;
+        UserLibrary lib{options, keyring.source(), wakes.callback()};
+        (void)lib.fetch_item_songs("/v1/catalog/ca/playlists/pl.a");
+        REQUIRE(wakes.wait_for(lib, songs_done));
+        REQUIRE(lib.state().item_songs.songs);
+        CHECK(lib.state().item_songs.songs->tracks.size() == 1);
+        CHECK(server.requests() == 1);
+    }
+    SECTION("a link that leaves the playlist is never followed") {
+        server.answer(first, page("1001", "/v1/me/library/songs?offset=100"));
+        UserLibrary lib{options, keyring.source(), wakes.callback()};
+        (void)lib.fetch_item_songs("/v1/catalog/ca/playlists/pl.a");
+        REQUIRE(wakes.wait_for(lib, songs_done));
+        CHECK(lib.state().item_songs.status == FetchStatus::Failed);
+        CHECK(server.requests() == 1);
+    }
+    SECTION("signing out on the way ends it") {
+        server.answer(second + "&limit=100",
+                      Answer{.body = std::string{kTracksP1Page2}, .delay = 200ms});
+        UserLibrary lib{options, keyring.source(), wakes.callback()};
+        (void)lib.fetch_item_songs("/v1/catalog/ca/playlists/pl.a");
+        REQUIRE(server.wait_for_requests(2, 5s));
+        lib.clear();
+        std::this_thread::sleep_for(400ms);
+        CHECK(lib.state().item_songs.status == FetchStatus::Idle);
+        CHECK_FALSE(lib.state().item_songs.songs);
+    }
+}
