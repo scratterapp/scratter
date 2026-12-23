@@ -438,6 +438,9 @@ int run_window(int argc, char** argv) {
         if (!connected || !state.has_auth || state.auth != am::common::AuthState::SignedIn) {
             user_library.clear();
         }
+        if (connected) {
+            library.play_when_ready(state, **link);
+        }
         const am::client::StartStatus before = starter.status();
         starter.follow(state);
         if (starter.status() != before) {

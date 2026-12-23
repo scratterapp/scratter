@@ -240,8 +240,12 @@ void SearchView::draw_albums(const SearchPage& page, bool signed_in) {
         const net::Album& album = page.results.albums[index];
         const ImVec2 at = ImGui::GetCursorScreenPos();
         ImGui::PushID(static_cast<int>(index));
+        // Not at a double-click's second click: the first may have been on what
+        // was there before these results.
         if (ImGui::InvisibleButton("##album", {right - left, row_height},
-                                   ImGuiButtonFlags_EnableNav)) {
+                                   ImGuiButtonFlags_EnableNav) &&
+            (!ImGui::IsMouseReleased(ImGuiMouseButton_Left) ||
+             ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] < 2)) {
             ask_for_album(album, signed_in);
         }
         const bool hovered = ImGui::IsItemHovered();
