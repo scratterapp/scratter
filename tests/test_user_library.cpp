@@ -662,7 +662,7 @@ TEST_CASE("the Home page never loads with the last account's sign-in (#484)", "[
     // The keyring's first answer is slow, and by then someone else signed in.
     std::atomic<int> reads{0};
     std::atomic<bool> answer_first{false};
-    const auto keyring = [&]() -> std::expected<LibraryTokens, std::string> {
+    const auto keyring = [&] -> std::expected<LibraryTokens, std::string> {
         const bool first = reads.fetch_add(1) == 0;
         while (first && !answer_first) {
             std::this_thread::sleep_for(1ms);
