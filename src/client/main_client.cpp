@@ -445,6 +445,9 @@ int run_window(int argc, char** argv) {
             user_library.load_storefront();
         }
         catalog_search.set_storefront(in_library.storefront);
+        if (connected) {
+            library.play_when_ready(state, **link);
+        }
         const am::client::StartStatus before = starter.status();
         starter.follow(state);
         if (starter.status() != before) {

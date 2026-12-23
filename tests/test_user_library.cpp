@@ -655,6 +655,43 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
     }
 }
 
+TEST_CASE("the Home page never loads with the last account's sign-in (#484)", "[library][home]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(home_path(), Answer{.body = std::string{kHomeJson}});
+    // The keyring's first answer is slow, and by then someone else signed in.
+    std::atomic<int> reads{0};
+    std::atomic<bool> answer_first{false};
+    const auto keyring = [&]() -> std::expected<LibraryTokens, std::string> {
+        const bool first = reads.fetch_add(1) == 0;
+        while (first && !answer_first) {
+            std::this_thread::sleep_for(1ms);
+        }
+        return LibraryTokens{.developer_token = std::string{kDevToken},
+                             .user_token = first ? "first-account" : "second-account"};
+    };
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring, wakes.callback()};
+    lib.load_home();
+    while (reads == 0) {
+        std::this_thread::sleep_for(1ms);
+    }
+    lib.clear(); // the first signs out, the second signs in
+    SECTION("Home") { lib.load_home(); }
+    SECTION("the songs of something on it") {
+        server.answer("/v1/catalog/ca/playlists/pl.a/tracks?limit=100",
+                      Answer{.body = std::string{kTracksP1Page2}});
+        (void)lib.fetch_item_songs("/v1/catalog/ca/playlists/pl.a");
+    }
+    answer_first = true;
+    REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) {
+        return s.home.status == FetchStatus::Ready || s.item_songs.status == FetchStatus::Ready;
+    }));
+    CHECK(reads == 2);
+    CHECK(server.requests() == 1);
+    CHECK(server.last_request().find("Music-User-Token: second-account") != std::string::npos);
+}
+
 TEST_CASE("the Home page says so when nobody is signed in (#484)", "[library][home]") {
     TestServer server;
     REQUIRE(server.ok());

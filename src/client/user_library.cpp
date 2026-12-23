@@ -150,6 +150,10 @@ struct UserLibrary::Impl {
     bool want_home = false;
     std::optional<std::string> want_item; // an address, for state.item_songs
 
+    // Goes up with every clear(): a token read that began before it may bring
+    // the previous account's.
+    std::uint64_t sign_in = 0;
+
     // Monotonic generations to drop stale responses after refresh/clear/switch.
     std::uint64_t playlists_gen = 0;
     std::uint64_t tracks_gen = 0;
@@ -225,6 +229,7 @@ struct UserLibrary::Impl {
             want_tracks.reset();
 
             if (!has_tokens(tokens)) {
+                const std::uint64_t reading_for = sign_in;
                 reading_tokens = true;
                 token_reads.fetch_add(1, std::memory_order_relaxed);
                 lock.unlock();
@@ -238,6 +243,14 @@ struct UserLibrary::Impl {
                     return true;
                 }
                 token_reads.fetch_sub(1, std::memory_order_release);
+                if (sign_in != reading_for) {
+                    // What was wanted before clear() is gone with it; what's
+                    // wanted since is still up, and reads the tokens again.
+                    if (read) {
+                        wipe_tokens(*read);
+                    }
+                    continue;
+                }
                 const bool pl_stale = !do_playlists || playlists_gen != pl_gen;
                 const bool tr_stale = !do_tracks || tracks_gen != tr_gen;
                 // want_home and want_item stay up until they're sent, so clear() and
@@ -909,6 +922,7 @@ void UserLibrary::clear() {
     bool changed = false;
     {
         const std::scoped_lock lock(impl_->mutex);
+        ++impl_->sign_in;
         ++impl_->playlists_gen;
         ++impl_->tracks_gen;
         impl_->cancel_request(impl_->playlists_request);

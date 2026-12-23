@@ -51,12 +51,15 @@ class HomeView {
     // `problem` is why the last thing played here didn't start, or empty.
     void draw(const Fonts& fonts, std::string_view problem);
 
-    // Call once a frame, also while the page isn't shown: songs can come in
-    // after the user has moved on. Each click comes out once.
+    // Call often, also while the page isn't shown: songs can come in after the
+    // user has moved on. Each click comes out once.
     [[nodiscard]] std::optional<Play> take_play();
 
     // Something else was played: a click still waiting for its songs is off.
     void forget_play() { asked_ = 0; }
+
+    // The id of what was clicked last, or empty.
+    [[nodiscard]] std::string_view asked_id() const { return asked_id_; }
 
   private:
     void draw_item(const net::HomeItem& item, std::size_t which, float side);

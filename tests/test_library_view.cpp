@@ -122,6 +122,7 @@ struct Scene {
 
     void frame() {
         ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        view.play_when_ready(state, *link); // the window's loop does, before it draws
         ImGui::NewFrame();
         view.draw(fonts, state, telemetry, *link, {}, screen);
         ImGui::Render();
@@ -1432,6 +1433,44 @@ TEST_CASE("Home lists what Apple put together, and a click plays it (#484)", "[l
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         CHECK(scene.library.state().home.page != page);
+    }
+    SECTION("it plays while something else is shown") {
+        scene.server.answer(
+            songs, {.body = std::string{kTracksP1Json}, .delay = std::chrono::milliseconds{300}});
+        const std::uint64_t before = scene.library.state().item_songs.id;
+        for (int y = 160; y < 480 && scene.library.state().item_songs.id == before; y += 12) {
+            scene.click({size.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+        }
+        CHECK_FALSE(scene.view.asked_queue_request());
+        // Now playing is up: this view isn't drawn.
+        for (int i = 0; i < 500 && !scene.view.asked_queue_request(); ++i) {
+            scene.view.play_when_ready(scene.state, *scene.link);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(scene.view.asked_queue_request());
+    }
+    SECTION("a jump in the queue calls it off") {
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        set_queue_state(scene.state, 3, 1, 2);
+        scene.click(toggle_at(size, true));
+        REQUIRE(scene.view.queue_open());
+        scene.server.answer(
+            songs, {.body = std::string{kTracksP1Json}, .delay = std::chrono::milliseconds{1500}});
+        const std::uint64_t before = scene.library.state().item_songs.id;
+        for (int y = 160; y < 480 && scene.library.state().item_songs.id == before; y += 12) {
+            scene.click({size.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+        }
+        CHECK(click_down_the_queue(scene) == std::vector<std::size_t>{0, 2});
+        CHECK(scene.library.state().item_songs.status == am::client::FetchStatus::Loading);
+        for (int i = 0;
+             i < 500 && scene.library.state().item_songs.status == am::client::FetchStatus::Loading;
+             ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        scene.frame();
+        CHECK_FALSE(scene.view.asked_queue_request());
     }
     SECTION("nothing is played when its songs can't be had") {
         scene.server.answer(songs, {.status = 404});
