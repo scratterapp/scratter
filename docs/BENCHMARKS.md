@@ -106,13 +106,13 @@ design targets.
 
 | Measure | Baseline | Goal | Now |
 | --- | --- | --- | --- |
-| Memory (PSS, playing) | 693 MB | under 500 MB | 422 MB |
-| CPU while playing | 9.8% | under 5% | 2.7% |
+| Memory (PSS, playing) | 693 MB | under 500 MB | 424 MB |
+| CPU while playing | 9.8% | under 5% | 3.6% ([#523](https://github.com/scratterapp/scratter/issues/523)) |
 | CPU while paused | not measured | under 0.5% | 0.6% |
 | Wake-ups per second while paused | not measured | under 50 | 36 |
 | Video memory | 0 MB | stays 0 MB | 0 MB |
-| IPC round trip, median | 7.52 µs | stays under 25 µs | 7.52 µs |
-| Dropouts | 1 late buffer | stays at 0 after start-up | 0 late, 0 dropped |
+| IPC round trip, median | 7.52 µs | stays under 25 µs | 7.60 µs |
+| Dropouts in 4 hours | 1 late buffer | stays at 0 after start-up | 5 late, 0 dropped (see below the log) |
 
 "Now" is the latest line of the log. Chromium's chatter (see below the log)
 can add several points to both CPU columns in a given run.
@@ -131,6 +131,7 @@ One line per change that moved a number, newest last.
 | 2026-10-20 | `main` (with #30) measured again, just before the next line | 638 MB | 4.7% | | |
 | 2026-10-20 | #31: Chromium's GPU process and audio service run inside the daemon. 12 processes to 9; the memory they own goes from 421 to 344 MB | 599 MB | 4.8% | | |
 | 2026-10-20 | CEF rebuilt the official way (`is_official_build=true`, [CEF.md](CEF.md#building-cef-with-aac)): no developer checks, Chromium's own allocator settings for releases. Every process got smaller; the memory they own went from 344 to 256 MB | 422 MB | 2.7% | | |
+| 2026-12-23 | `main` at b100910 measured again: the middle of three runs (421 to 426 MB, 3.6% each time), 256 MB owned. The CPU is higher than October's line, but not because of our code: see below the log | 424 MB | 3.6% | | |
 
 Two runs of the same code can differ by a few points, mostly in Chromium's
 network process: it used 2.6% in the first #29 run and 4.3% in the second.
@@ -151,6 +152,34 @@ own part is the daemon's PipeWire thread, which woke 47 times a second while
 playing and now stops while paused instead of playing silence. Without #30
 that run would have shown about 83 wake-ups a second paused instead of 36
 (worked out from the thread list, not measured separately).
+
+The 2026-12-23 line was measured on a quiet PC (load average under 0.5), with
+the sound going to a PipeWire null sink instead of the speakers. The rest of
+that night:
+
+- **IPC:** medians of 7.51, 7.60 and 7.61 µs in three runs.
+- **4-hour soak** (`tools/soak/soak.py`, `linux-cef-release`): played the whole
+  time, 0 dropped frames, 5 late buffers. The late buffers all came before the
+  film first repeated, 12 minutes in, when the PC was busy with other builds
+  (load average up to about 17). The memory the processes own stayed flat
+  (+2.1 MB an hour, the limit is 10), but part of it was swapped out, which the
+  script didn't count in this run.
+
+October's 2.7% and December's 3.6% CPU can't be compared
+([#523](https://github.com/scratterapp/scratter/issues/523)). Later on 2026-12-23
+the October commit (7bea9f2) and `main` (b62e34c) were built with the same CEF
+and run in turn, three times each: October's code used 3.5% every time, `main`
+3.6% every time. So about 0.1 points is our code at most, and the rest is
+something around it. October's number was a single run, and since then the PC
+got a new kernel and PipeWire, and the sound now goes to a null sink. Which of
+those it is wasn't tested. To see what a change to our code costs, run the old
+build again on the same day.
+
+Don't measure memory on a PC that's swapping. PSS only counts what's in RAM:
+with those builds running, `footprint.py` reported 89 MB for the same build that
+uses 424 MB ([#524](https://github.com/scratterapp/scratter/issues/524)). A
+daemon that has been swapped out doesn't come back by itself, so start a new
+one once the PC is quiet.
 
 ## The app window (am-ui)
 
@@ -220,18 +249,20 @@ first frame are logged here per machine instead.
 | 2026-11-07 | #43 on robbie's PC, `linux-cef-release`, `--clear-film`, 50 of 50 windows | 94 ms (121) | 99 ms (127) | 0 late, 0 dropped | robbie's PC, Hyprland (Wayland). 90 ms of the first frame is after main(): making the window, its GPU renderer and the first frame with its fonts. The daemon's state follows about 5 ms later |
 | 2026-11-12 | #43 on Windows, `windows-msvc-release`, the tone (`--tone-length 600`) through WASAPI shared mode, 50 of 50 windows | 216 ms (253) | 218 ms (253) | 0 late, 0 dropped | kero's PC, Windows 11, Realtek speakers. 207 ms of the first frame is after main(), so it's the window, its Direct3D renderer and the first frame, not the daemon: its state follows about 2 ms later. Over the 100 ms target; not looked into yet |
 | 2026-11-22 | #89: the gate split, `windows-msvc-release`, the tone with `--no-audio`, 50 of 50 windows | 235 ms (255) | 235 ms (255) | 0 late, 0 dropped | kero's PC, Windows 11, RTX 4050 (direct3d11). After main() 224 ms, of which creating the renderer 171 ms (184): our own start-up 52.9 ms (90%: 59.6 ms, slowest 72.9) against the 60 ms budget, first frame to the daemon's state 0.0 ms (the connection is done before the first frame). The debug build (`windows-cef`) is about the same, 59 ms of our own. The renderer is the D3D11 device; on the laptop's Intel GPU it would take 45 to 85 ms, but SDL always uses adapter 0 (#89) |
+| 2026-11-22 | The gate split on robbie's PC, `linux-cef-release`, `--clear-film`, 50 of 50 windows | 99 ms (181) | 104 ms (188) | 0 late, 0 dropped | robbie's PC. Our own start-up 11.1 ms, creating the renderer 83.5 ms, the connect 0.2 ms |
+| 2026-12-23 | b100910 on robbie's PC, the same way but with SDL's offscreen driver, 50 of 50 windows | 94 ms (419) | 94 ms (420) | 0 late, 0 dropped | robbie's PC, sound to a PipeWire null sink. Our own start-up 4.1 ms, creating the renderer 82.5 ms, the connect 0.2 ms. No window on a screen, so not quite the same as the lines above |
 
 The target was 5 ms in the spec's first draft, then a median under 100 ms
-from launch to the daemon's state, met on robbie's PC (about 99 ms) but not on
-kero's Windows laptop (about 218 ms), where the GPU driver alone takes about
+from launch to the daemon's state: about that on robbie's PC (99 ms, then
+104 ms), but not on kero's Windows laptop (about 218 ms), where the GPU driver alone takes about
 160 ms to make its device (#89). Since #89 the gate is our own start-up under
 60 ms and the connect under 20 ms
 ([SPECIFICATION.md](SPECIFICATION.md), Phase 5). The part the 5 ms was meant
 for, connecting to the daemon and reading its telemetry, is the time from the
 first frame to the one with the daemon's state; the window, its GPU renderer
 and the fonts are the rest. That's the place to look if start-up ever needs to
-get quicker: SDL_CreateRenderer alone took about 40 ms in the cloud and 171 ms
-on kero's laptop. robbie's PC hasn't been measured with the split yet.
+get quicker: SDL_CreateRenderer alone took about 40 ms in the cloud, 84 ms on
+robbie's PC and 171 ms on kero's laptop.
 
 ## The catalog parser
 
