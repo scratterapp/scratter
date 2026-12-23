@@ -48,7 +48,10 @@ class SearchView {
 
     // Lets a click on an album or a playlist play it, with its songs from `library`, which
     // must outlive the view.
-    void set_library(UserLibrary& library) { player_.emplace(library); }
+    void set_library(UserLibrary& library) {
+        library_ = &library;
+        player_.emplace(library);
+    }
 
     // The album or playlist clicked, once its songs are here. Call often, also while
     // the search isn't shown. Each click comes out once.
@@ -84,7 +87,7 @@ class SearchView {
         const net::Artwork& artwork;
     };
     // `which` picks the stand-in for its cover, and tells the rows apart.
-    void draw_item(const Item& item, std::size_t which, bool signed_in);
+    void draw_item(const Item& item, std::size_t which, bool signed_in, SongMenu& menu);
     void ask_for_item(const Item& item, bool signed_in);
 
     CatalogSearch& search_;
@@ -102,6 +105,7 @@ class SearchView {
     RequestId asked_request_ = 0;
     std::optional<CommandOutcome> asked_outcome_;
 
+    UserLibrary* library_ = nullptr;
     std::optional<ItemPlayer> player_; // for albums and playlists
     bool item_newest_ = false;         // one of them was clicked after the last song
 };

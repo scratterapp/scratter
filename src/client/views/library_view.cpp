@@ -133,6 +133,12 @@ void LibraryView::play_when_ready(const DaemonState& state, DaemonLink& link) {
     if (play) {
         queue_and_play(std::move(play->queue), play->name, play->id, play->name, state, link);
     }
+    // After the play, so what was added while it loaded isn't replaced by it.
+    song_menu_.send_ready(state, library_, link);
+    // A song added to the end leaves the playlist that plays the one playing.
+    if (const std::optional<RequestId> added = song_menu_.take_added()) {
+        keep_active_playlist(*added, state);
+    }
 }
 
 void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
@@ -253,7 +259,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
                    : std::string_view{};
     };
     if (home_open_ && home_ != nullptr && signed_in) {
-        home_->draw(fonts, refused(home_->asked_id()));
+        home_->draw(fonts, refused(home_->asked_id()), song_menu_);
     } else if (search_open_ && search_ != nullptr) {
         const RequestId before = search_->asked_request();
         search_->draw(fonts, state, link, song_menu_, refused(search_->asked_id()));

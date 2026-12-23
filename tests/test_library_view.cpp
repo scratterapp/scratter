@@ -1895,3 +1895,329 @@ TEST_CASE("adding a song keeps naming the playlist that plays (#466)", "[library
     scene.frame();
     CHECK(scene.view.active_playlist_name().empty());
 }
+
+namespace {
+
+using Ids = std::vector<std::uint64_t>;
+
+// A search that finds album 55, "Sampler", and playlist 66, "Road Mix".
+struct ItemSearchScene : SearchScene {
+    ItemSearchScene() {
+        server.answer(
+            am::net::catalog_search_request("token", "us", "items", 25, "").url,
+            am::test::Answer{
+                .body =
+                    R"({"results":{"albums":{"data":[{"id":"55","type":"albums","href":"/v1/catalog/us/albums/55","attributes":{"name":"Sampler"}}]},)"
+                    R"("playlists":{"data":[{"id":"66","type":"playlists","href":"/v1/catalog/us/playlists/66","attributes":{"name":"Road Mix"}}]}}})"});
+    }
+
+    void show_items() {
+        open_search();
+        type_and_enter("items");
+        REQUIRE(wait_until_done());
+    }
+
+    // Opens the album's menu; the playlist's row is the next one down.
+    [[nodiscard]] ImVec2 open_album_menu() {
+        const auto item = scene.open_song_menu(960.0f * 0.6f, 100, 520);
+        REQUIRE(item);
+        return *item;
+    }
+
+    [[nodiscard]] ImVec2 open_playlist_menu(ImVec2 album_item) {
+        const int below = static_cast<int>(album_item.y + ImGui::GetFontSize() * 2.0f);
+        const auto item = scene.open_song_menu(960.0f * 0.6f, below, 560);
+        REQUIRE(item);
+        return *item;
+    }
+
+    void songs_at(std::string_view kind, std::string_view id, std::string_view body,
+                  std::chrono::milliseconds delay = {}) {
+        scene.server.answer("/v1/catalog/us/" + std::string{kind} + "/" + std::string{id} +
+                                "/tracks?limit=100",
+                            {.body = std::string{body}, .delay = delay});
+    }
+
+    void wait_for_sent(const Ids& ids) {
+        for (int i = 0; i < 500 && scene.view.song_menu().last_sent() != ids; ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(scene.view.song_menu().last_sent() == ids);
+    }
+
+    // The daemon's Ok to the append the window sent last.
+    void answer_append(am::client::RequestId after = 0) {
+        std::optional<am::client::CommandResult> result;
+        for (int i = 0;
+             i < 400 &&
+             !(result && result->command == am::client::Command::AppendQueue && result->id > after);
+             ++i) {
+            result = scene.link->state().last_result;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        REQUIRE(result);
+        REQUIRE(result->id > after);
+        scene.state.last_result =
+            am::client::CommandResult{.id = result->id,
+                                      .command = result->command,
+                                      .outcome = am::client::CommandOutcome::Ok};
+    }
+};
+
+} // namespace
+
+TEST_CASE("Add to queue on an album or a playlist in Search adds all its songs (#466)",
+          "[library][queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ItemSearchScene s;
+    s.songs_at("albums", "55", kTracksP1Json);
+    s.songs_at("playlists", "66", kTracksP2Json);
+    s.show_items();
+
+    SECTION("the album") {
+        s.scene.click(s.open_album_menu());
+        s.wait_for_sent({1001, 1002});
+        CHECK_FALSE(s.scene.view.asked_queue_request()); // nothing is played
+        s.answer_append();
+        s.scene.frame();
+        CHECK(s.scene.view.song_menu().note() ==
+              "Added \xE2\x80\x9CSampler\xE2\x80\x9D to the queue");
+    }
+    SECTION("the playlist") {
+        const ImVec2 album = s.open_album_menu();
+        s.scene.click({900.0f, 20.0f}); // closes the album's menu
+        s.scene.click(s.open_playlist_menu(album));
+        s.wait_for_sent({2001});
+        CHECK_FALSE(s.scene.view.asked_queue_request());
+    }
+}
+
+TEST_CASE("what's added to the queue goes in the order it was picked (#466)", "[library][queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ItemSearchScene s;
+    s.songs_at("albums", "55", kTracksP1Json, std::chrono::milliseconds{700});
+    s.songs_at("playlists", "66", kTracksP2Json);
+    s.show_items();
+    const ImVec2 album = s.open_album_menu();
+    s.scene.click(album);
+    s.scene.click(s.open_playlist_menu(album));
+    // The playlist is quick to come, but it was picked second.
+    CHECK(s.scene.view.song_menu().last_sent().empty());
+    s.wait_for_sent({1001, 1002});
+    // And waits for the daemon's answer to the first.
+    for (int i = 0; i < 10; ++i) {
+        s.scene.frame();
+    }
+    CHECK(s.scene.view.song_menu().last_sent() == Ids{1001, 1002});
+    s.answer_append();
+    s.wait_for_sent({2001});
+}
+
+TEST_CASE("the menu adds the album it was opened on, whatever comes in under it (#466)",
+          "[library][queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ItemSearchScene s;
+    s.songs_at("albums", "55", kTracksP1Json);
+    s.songs_at("albums", "77", kTracksP2Json);
+    s.server.answer(
+        am::net::catalog_search_request("token", "us", "other", 25, "").url,
+        am::test::Answer{
+            .body =
+                R"({"results":{"albums":{"data":[{"id":"77","type":"albums","href":"/v1/catalog/us/albums/77","attributes":{"name":"Another"}}]}}})"});
+    s.show_items();
+    const ImVec2 item = s.open_album_menu();
+    s.search.search("other");
+    REQUIRE(s.wait_until_done());
+    REQUIRE(s.search.state().page->results.albums.front().title == "Another");
+    s.scene.click(item);
+    s.wait_for_sent({1001, 1002});
+}
+
+TEST_CASE("double-clicking an album's Add to queue doesn't play the row under it (#466)",
+          "[library][queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ItemSearchScene s;
+    s.songs_at("albums", "55", kTracksP1Json);
+    s.songs_at("playlists", "66", kTracksP2Json);
+    s.show_items();
+    s.scene.double_click(s.open_album_menu());
+    s.wait_for_sent({1001, 1002});
+    CHECK(s.scene.library.state().item_songs.id == 0); // nothing was asked to play
+    CHECK_FALSE(s.scene.view.asked_queue_request());
+}
+
+TEST_CASE("signing out calls off an album on its way to the queue (#466)", "[library][queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ItemSearchScene s;
+    s.songs_at("albums", "55", kTracksP1Json, std::chrono::milliseconds{500});
+    s.show_items();
+    s.scene.click(s.open_album_menu());
+    REQUIRE(s.scene.library.state().queued_songs.status == am::client::FetchStatus::Loading);
+
+    SECTION("with the library shown") {
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        s.scene.frame();
+    }
+    SECTION("with another view shown, as the window's loop does it") {
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        s.scene.library.clear();
+        s.scene.view.play_when_ready(s.scene.state, *s.scene.link);
+    }
+    // Signed in again before the songs would have come.
+    s.scene.state.auth = am::common::AuthState::SignedIn;
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    for (int i = 0; i < 10; ++i) {
+        s.scene.frame();
+    }
+    CHECK(s.scene.view.song_menu().last_sent().empty());
+    CHECK(s.scene.view.song_menu().note().empty());
+}
+
+TEST_CASE("an album added to the queue and one clicked to play don't call each other off (#466)",
+          "[library][queue]") {
+    using am::client::Command;
+    const Headless imgui{{960.0f, 600.0f}};
+    ItemSearchScene s;
+    s.songs_at("albums", "55", kTracksP1Json, std::chrono::milliseconds{700});
+    s.songs_at("playlists", "66", kTracksP2Json);
+    s.scene.state.has_queue = true;
+    s.scene.state.queue_revision = 4;
+    s.show_items();
+    const ImVec2 album = s.open_album_menu();
+    s.scene.click({900.0f, 20.0f});
+    const ImVec2 playlist = s.open_playlist_menu(album);
+    s.scene.click({900.0f, 20.0f});
+    s.scene.click(s.open_album_menu());
+    // The playlist's row, a little left of where its menu was opened.
+    s.scene.click(
+        {playlist.x - ImGui::GetFontSize() * 1.5f, playlist.y - ImGui::GetFontSize() * 1.2f});
+    const auto play = s.scene.wait_for_command(Command::ReplaceQueue);
+    for (int i = 0; i < 500 && !s.scene.view.asked_queue_request(); ++i) {
+        s.scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(s.scene.view.asked_queue_request());
+    s.wait_for_sent({1001, 1002});
+    // The playlist that was played stays named once both are answered.
+    const am::client::RequestId played = *s.scene.view.asked_queue_request();
+    s.scene.state.last_result = am::client::CommandResult{
+        .id = played, .command = Command::ReplaceQueue, .outcome = am::client::CommandOutcome::Ok};
+    s.scene.state.queue_revision = 5;
+    s.scene.frame();
+    s.answer_append(played);
+    s.scene.state.queue_revision = 6;
+    s.scene.frame();
+    CHECK(s.scene.view.active_playlist_name() == "Road Mix");
+}
+
+TEST_CASE("an album that can't be added says why (#466)", "[library][queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ItemSearchScene s;
+
+    SECTION("Apple has no songs to give") {
+        s.scene.server.answer("/v1/catalog/us/albums/55/tracks?limit=100", {.status = 404});
+        s.show_items();
+        s.scene.click(s.open_album_menu());
+    }
+    SECTION("none of them can be played") {
+        s.songs_at("albums", "55",
+                   R"({"data":[{"id":"i.up","type":"songs","attributes":{"name":"Upload"}}]})");
+        s.show_items();
+        s.scene.click(s.open_album_menu());
+    }
+    SECTION("signed out") {
+        s.show_items();
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        s.scene.click(s.open_album_menu());
+        CHECK(s.scene.library.state().queued_songs.id == 0);
+    }
+    const auto said = [&] {
+        const std::string& note = s.scene.view.song_menu().note();
+        return !note.empty() && !note.starts_with("Adding");
+    };
+    for (int i = 0; i < 500 && !said(); ++i) {
+        s.scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(said());
+    CHECK(s.scene.view.song_menu().note().find("Added") == std::string::npos);
+    CHECK(s.scene.view.song_menu().last_sent().empty());
+}
+
+TEST_CASE("adding an album keeps naming the playlist that plays (#466)", "[library][queue]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    using am::client::CommandResult;
+    const Headless imgui{{960.0f, 600.0f}};
+    ItemSearchScene s;
+    s.songs_at("albums", "55", kTracksP1Json);
+    s.scene.state.has_queue = true;
+    s.scene.state.queue_revision = 4;
+    REQUIRE(s.scene.wait_until_loaded());
+    for (int y = 180; y < 380 && !s.scene.view.asked_queue_request(); y += 16) {
+        s.scene.double_click({500.0f, static_cast<float>(y)});
+    }
+    REQUIRE(s.scene.view.asked_queue_request());
+    s.scene.state.last_result = CommandResult{.id = *s.scene.view.asked_queue_request(),
+                                              .command = Command::ReplaceQueue,
+                                              .outcome = CommandOutcome::Ok};
+    s.scene.state.queue_revision = 5;
+    s.scene.frame();
+    REQUIRE(s.scene.view.active_playlist_name() == "Late Night Drive");
+
+    s.show_items();
+    REQUIRE(s.scene.view.active_playlist_name() == "Late Night Drive");
+    s.scene.click(s.open_album_menu());
+    s.wait_for_sent({1001, 1002});
+    s.answer_append();
+    s.scene.state.queue_revision = 6;
+    s.scene.frame();
+    CHECK(s.scene.view.active_playlist_name() == "Late Night Drive");
+}
+
+TEST_CASE("Add to queue on Home adds a mix, and a station has no menu (#466)",
+          "[library][home][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    const std::string_view mix =
+        R"({"data":[{"id":"6-a","relationships":{"contents":{"data":[{"id":"pl.a","type":"playlists","href":"/v1/catalog/ca/playlists/pl.a","attributes":{"name":"Sample Mix"}}]}}}]})";
+    const std::string_view station =
+        R"({"data":[{"id":"6-b","relationships":{"contents":{"data":[{"id":"ra.1","type":"stations","href":"/v1/catalog/ca/stations/ra.1","attributes":{"name":"Radio"}}]}}}]})";
+    const bool has_mix = GENERATE(true, false);
+    INFO(has_mix);
+    scene.server.answer(am::net::recommendations_request("dev", "usr", "").url,
+                        am::test::Answer{.body = std::string{has_mix ? mix : station}});
+    scene.server.answer("/v1/catalog/ca/playlists/pl.a/tracks?limit=100",
+                        {.body = std::string{kTracksP1Json}});
+    am::client::HomeView home{scene.library};
+    scene.view.set_home(&home);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.home_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.home_open());
+    for (int i = 0; i < 500 && !scene.library.state().home.page; ++i) {
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(scene.library.state().home.page);
+    scene.frame();
+
+    const float x = size.x * 0.24f + ImGui::GetFontSize() * 5.0f;
+    const auto item = scene.open_song_menu(x, 100, 480);
+    REQUIRE(item.has_value() == has_mix);
+    if (!item) {
+        return;
+    }
+    scene.click(*item);
+    for (int i = 0; i < 500 && scene.view.song_menu().last_sent().empty(); ++i) {
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(scene.view.song_menu().last_sent() == Ids{1001, 1002});
+    CHECK(scene.library.state().item_songs.id == 0);
+    CHECK_FALSE(scene.view.asked_queue_request());
+}

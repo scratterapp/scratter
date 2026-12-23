@@ -627,6 +627,20 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
         lib.refresh_home_older_than(0s); // signed out
         CHECK(lib.state().home.status == FetchStatus::Idle);
     }
+    SECTION("songs for the queue don't call off songs to play, or the other way round (#466)") {
+        const std::string_view href = page->groups[0].items[0].href;
+        const std::uint64_t play = lib.fetch_item_songs(href);
+        const std::uint64_t queued = lib.fetch_item_songs(href, am::client::ItemUse::Queue);
+        REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) {
+            return s.item_songs.status == FetchStatus::Ready &&
+                   s.queued_songs.status == FetchStatus::Ready;
+        }));
+        CHECK(lib.state().item_songs.id == play);
+        CHECK(lib.state().queued_songs.id == queued);
+        lib.clear();
+        CHECK(lib.state().queued_songs.status == FetchStatus::Idle);
+        CHECK(lib.state().queued_songs.id == queued); // ids never come twice
+    }
     SECTION("an address that isn't Apple's shape is never fetched") {
         const std::uint64_t next = lib.fetch_item_songs("//example.invalid/v1");
         CHECK(next != id);

@@ -31,7 +31,7 @@ void text(std::string_view words, ImVec4 color) {
 
 } // namespace
 
-void HomeView::draw(const Fonts& fonts, std::string_view problem) {
+void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu) {
     using namespace palette;
     library_.load_home();
     const HomeState home = library_.state().home;
@@ -96,7 +96,7 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem) {
             if (column != 0) {
                 ImGui::SameLine(0.0f, gap);
             }
-            draw_item(item, which++, side);
+            draw_item(item, which++, side, menu);
             column = (column + 1) % columns;
         }
     }
@@ -104,7 +104,7 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem) {
     text(any ? "Stations aren't shown yet." : "Nothing to show yet.", kTextDim);
 }
 
-void HomeView::draw_item(const net::HomeItem& item, std::size_t which, float side) {
+void HomeView::draw_item(const net::HomeItem& item, std::size_t which, float side, SongMenu& menu) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -113,6 +113,9 @@ void HomeView::draw_item(const net::HomeItem& item, std::size_t which, float sid
     ImGui::PushID(static_cast<int>(which));
     const bool clicked =
         ImGui::InvisibleButton("##item", {side, side + em * 3.0f}, ImGuiButtonFlags_EnableNav);
+    // Before the early return below: an open menu stays while its cover is
+    // scrolled out of view. The page is only drawn while signed in.
+    const bool menu_open = menu.draw_item(item.href, name, true, library_);
     ImGui::PopID();
     const bool waiting = player_.waiting_for(item.id);
     if (clicked && !waiting) {
@@ -122,7 +125,7 @@ void HomeView::draw_item(const net::HomeItem& item, std::size_t which, float sid
         return; // its cover isn't needed until it's scrolled to
     }
     const bool hovered = ImGui::IsItemHovered();
-    if (hovered || waiting) {
+    if (hovered || waiting || menu_open) {
         const float edge = em * 0.4f;
         draw.AddRectFilled({at.x - edge, at.y - edge},
                            {at.x + side + edge, at.y + side + em * 3.0f}, to_u32(kSurface),
