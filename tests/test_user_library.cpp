@@ -572,7 +572,7 @@ TEST_CASE("the sign-in comes from the keyring entry asked for (#283)", "[library
     auto usual_vault = am::pal::CredentialVault::open(usual);
     auto other_vault = am::pal::CredentialVault::open(other);
     if (!usual_vault || !other_vault) {
-        CHECK_FALSE(am::client::library_tokens_from_keyring(other, usual).has_value());
+        CHECK_FALSE(am::client::keyring_token_source(other, usual)().has_value());
         WARN("no password store here, skipping the rest");
         return;
     }
@@ -591,10 +591,10 @@ TEST_CASE("the sign-in comes from the keyring entry asked for (#283)", "[library
     CHECK(usual_vault->store(am::pal::kMusicUserTokenSecret, "usual-sign-in").has_value());
 
     // Signed out in the other entry, whatever the usual one holds.
-    CHECK_FALSE(am::client::library_tokens_from_keyring(other, usual).has_value());
+    CHECK_FALSE(am::client::keyring_token_source(other, usual)().has_value());
 
     CHECK(other_vault->store(am::pal::kMusicUserTokenSecret, "other-sign-in").has_value());
-    const auto tokens = am::client::library_tokens_from_keyring(other, usual);
+    const auto tokens = am::client::keyring_token_source(other, usual)();
     const auto usual_tokens = am::client::library_tokens_from_keyring(usual, usual);
     clean_up();
     REQUIRE(tokens.has_value());

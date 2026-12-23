@@ -3,7 +3,7 @@
 // am-ui's fetch of the signed-in user's Apple Music library playlists (issue
 // #257): off the window's thread, mirroring catalog_search.hpp.
 //
-//   const auto tokens = [] { return library_tokens_from_keyring(); };
+//   auto tokens = keyring_token_source(std::string{pal::kVaultService});
 //   UserLibrary library{{}, tokens, [] { /* SDL_PushEvent(wake) */ }};
 //   library.load();                             // returns at once
 //   library.open_playlist(playlist.id);         // fetches tracks on demand, then caches
@@ -108,6 +108,11 @@ using LibraryTokenSource = std::function<std::expected<LibraryTokens, std::strin
 [[nodiscard]] std::expected<LibraryTokens, std::string>
 library_tokens_from_keyring(std::string_view user_service = pal::kVaultService,
                             std::string_view developer_service = pal::kVaultService);
+
+// library_tokens_from_keyring() with these entries, for UserLibrary to call.
+[[nodiscard]] LibraryTokenSource keyring_token_source(std::string user_service,
+                                                      std::string developer_service = std::string{
+                                                          pal::kVaultService});
 
 class UserLibrary {
   public:

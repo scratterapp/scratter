@@ -390,10 +390,8 @@ int run_window(int argc, char** argv) {
     // their results come in. Neither starts anything (no keyring, no curl, no
     // thread) until used, so they cost the window's start-up nothing.
     am::client::CatalogSearch catalog_search{{}, &am::client::developer_token_from_keyring, wake};
-    const auto library_tokens = [service = options->vault_service] {
-        return am::client::library_tokens_from_keyring(service);
-    };
-    am::client::UserLibrary user_library{{}, library_tokens, wake};
+    am::client::UserLibrary user_library{
+        {}, am::client::keyring_token_source(options->vault_service), wake};
     // The covers wake it too, when one has been fetched or decoded. No curl
     // and no thread until the first cover is on screen.
     am::client::CoverArt covers{{}, wake};

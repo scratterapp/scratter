@@ -121,6 +121,12 @@ library_tokens_from_keyring(std::string_view user_service, std::string_view deve
     return LibraryTokens{.developer_token = std::move(*dev), .user_token = std::move(**user)};
 }
 
+LibraryTokenSource keyring_token_source(std::string user_service, std::string developer_service) {
+    return [user = std::move(user_service), developer = std::move(developer_service)] {
+        return library_tokens_from_keyring(user, developer);
+    };
+}
+
 struct UserLibrary::Impl {
     Impl(UserLibraryOptions o, LibraryTokenSource t, WakeCallback w)
         : options(std::move(o)), token_source(std::move(t)), on_change(std::move(w)) {}
