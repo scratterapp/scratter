@@ -19,9 +19,10 @@ namespace am::client {
 
 class SettingsView {
   public:
-    // `version` is the app's, for About.
-    SettingsView(ThemeId theme, std::string version)
-        : theme_(theme), version_(std::move(version)) {}
+    // `version` is the app's, for About. `repo_url` is where its source is,
+    // for the links there; empty for none.
+    SettingsView(ThemeId theme, std::string version, std::string repo_url = {})
+        : theme_(theme), version_(std::move(version)), repo_url_(std::move(repo_url)) {}
 
     // Draws into the current ImGui window, from the cursor down. Call between
     // ImGui::NewFrame() and ImGui::Render().
@@ -35,6 +36,7 @@ class SettingsView {
 
     ThemeId theme_;
     std::string version_;
+    std::string repo_url_;
     std::uint64_t seen_connection_ = 0; // a new one closes the sign-out question
 };
 

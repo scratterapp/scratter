@@ -53,6 +53,13 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     const std::string about = std::string{common::kAppName} + " " + version_;
     ImGui::TextUnformatted(about.c_str());
     dim_text("An unofficial player for Apple Music. Not made by or connected with Apple.");
+    if (!repo_url_.empty()) {
+        ImGui::Dummy({0.0f, em * 0.3f});
+        // Open in the browser; hovering one shows its address.
+        ImGui::TextLinkOpenURL("Privacy", (repo_url_ + "/blob/main/PRIVACY.md").c_str());
+        ImGui::SameLine(0.0f, em * 1.2f);
+        ImGui::TextLinkOpenURL("License", (repo_url_ + "/blob/main/LICENSE").c_str());
+    }
 
     const bool new_connection = state.connection_count != seen_connection_;
     seen_connection_ = state.connection_count;

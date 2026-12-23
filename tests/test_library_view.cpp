@@ -1476,3 +1476,39 @@ TEST_CASE("the settings sign in, and ask before signing out (#464)", "[library][
         CHECK_FALSE(popup_open());
     }
 }
+
+TEST_CASE("the settings link to the privacy page and the license (#464)", "[library][settings]") {
+    const ImVec2 size{960.0f, 700.0f};
+    const Headless imgui{size};
+    static std::set<std::string> opened;
+    opened.clear();
+    ImGui::GetPlatformIO().Platform_OpenInShellFn = [](ImGuiContext*, const char* url) {
+        opened.insert(url);
+        return true;
+    };
+    Scene scene;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3",
+                                      "https://example.invalid/repo"};
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.settings_open());
+
+    // The bottom of the pane, where About is.
+    for (int i = 0; i < 20; ++i) {
+        ImGui::GetIO().AddMousePosEvent(size.x * 0.5f, size.y * 0.4f);
+        ImGui::GetIO().AddMouseWheelEvent(0.0f, -5.0f);
+        scene.frame();
+    }
+    scene.state.auth = am::common::AuthState::SigningIn; // no sign-out question in the way
+    for (int y = 300; static_cast<float>(y) < size.y - 80.0f; y += 6) {
+        for (int x = 0; x < 160; x += 20) {
+            scene.click({size.x * 0.24f + static_cast<float>(x), static_cast<float>(y)});
+        }
+    }
+    CHECK(opened == std::set<std::string>{"https://example.invalid/repo/blob/main/PRIVACY.md",
+                                          "https://example.invalid/repo/blob/main/LICENSE"});
+}
