@@ -11,6 +11,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -687,3 +688,30 @@ TEST_CASE("closing during a keyring read doesn't wait for the keyring", "[search
 }
 
 } // namespace
+
+TEST_CASE("a search goes to the store named, and to the usual one without it (#199)", "[search]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    const auto store_after = [&](std::string_view storefront) {
+        search.set_storefront(storefront);
+        search.search("hallway light");
+        CHECK(wakes.wait_for(search, finished));
+        const std::string request = server.last_request();
+        constexpr std::string_view kBefore = "GET /v1/catalog/";
+        return request.starts_with(kBefore) ? request.substr(kBefore.size(), 3) : request;
+    };
+    CHECK(store_after("ca") == "ca/");
+    CHECK(store_after("") == "us/");
+    CHECK(store_after("gb") == "gb/");
+    CHECK(store_after("../") == "us/");
+
+    // Song names too.
+    search.set_storefront("ca");
+    const int before = server.requests();
+    search.lookup_songs(std::array<std::uint64_t, 1>{1234});
+    REQUIRE(server.wait_for_requests(before + 1, 5s));
+    CHECK(server.last_request().starts_with("GET /v1/catalog/ca/songs?ids=1234 "));
+}

@@ -151,6 +151,7 @@ struct CatalogSearch::Impl {
     mutable std::mutex mutex;
     std::condition_variable work_changed;
     SearchState state;
+    std::string storefront;             // the user's own; empty for the options' one
     std::optional<std::string> pending; // words waiting for the search thread
     bool stopping = false;
     // The search thread is in token_source(), which can wait on the
@@ -331,8 +332,8 @@ struct CatalogSearch::Impl {
             // get() never calls back from inside itself.
             std::vector<std::uint64_t> batch = take_lookup_batch();
             if (!batch.empty()) {
-                const net::RequestId id = http->get(
-                    net::catalog_songs_request(token, options.storefront, batch, options.origin));
+                const net::RequestId id =
+                    http->get(net::catalog_songs_request(token, store(), batch, options.origin));
                 lookup_requests.emplace(id, std::move(batch));
             }
             // A newer search that came while the keyring was read is sent on
@@ -342,11 +343,16 @@ struct CatalogSearch::Impl {
                     http->cancel(current_request);
                 }
                 current_request = http->get(net::catalog_search_request(
-                    token, options.storefront, *term, options.limit, options.origin));
+                    token, store(), *term, options.limit, options.origin));
                 current_search = search;
                 current_term = *term;
             }
         }
+    }
+
+    // Under the lock.
+    [[nodiscard]] std::string_view store() const {
+        return storefront.empty() ? options.storefront : storefront;
     }
 
     // Up to one request's worth of waiting ids, in order. Under the lock.
@@ -562,6 +568,11 @@ CatalogSearch::~CatalogSearch() {
 
 bool CatalogSearch::token_reads_under_way() noexcept {
     return Impl::token_reads.load(std::memory_order_acquire) != 0;
+}
+
+void CatalogSearch::set_storefront(std::string_view storefront) {
+    const std::scoped_lock lock(impl_->mutex);
+    impl_->storefront = net::valid_storefront(storefront) ? storefront : std::string_view{};
 }
 
 void CatalogSearch::search(std::string_view term) {

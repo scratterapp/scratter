@@ -119,6 +119,9 @@ struct LibraryState {
 
     HomeState home;
     ItemSongs item_songs;
+
+    // The user's store ("ca"), once load_storefront() has it.
+    std::string storefront;
 };
 
 struct UserLibraryOptions {
@@ -169,6 +172,11 @@ class UserLibrary {
     // from cache when already fetched, otherwise fetched on demand (cancelling
     // any older track fetch). Empty id is ignored.
     void open_playlist(std::string_view playlist_id);
+
+    // Asks Apple which country's store the user has, once. If that fails it's
+    // asked again after kStorefrontRetry. Safe to call each frame.
+    static constexpr std::chrono::seconds kStorefrontRetry{60};
+    void load_storefront();
 
     // Fetches the Home page if it's Idle. Safe to call each frame.
     void load_home();
