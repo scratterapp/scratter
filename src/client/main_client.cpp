@@ -15,6 +15,10 @@
 //                      so it never starts a daemon.
 //   am-ui --name NAME  connect to the daemon started with --name NAME instead
 //                      of the usual one, like amctl --name.
+//   am-ui --vault SERVICE
+//                      read the Apple ID sign-in from this keyring entry
+//                      instead of the usual one, like scratterd --vault. A
+//                      daemon and its window need the same one.
 //   am-ui --print-startup-time
 //                      print how long the first frame took, and the first
 //                      frame showing the daemon's state, and how long creating
@@ -41,6 +45,7 @@
 #include "client/views/waiting_view.hpp"
 #include "browser_files.hpp"
 #include "common/app_name.hpp"
+#include "credential_vault.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -72,6 +77,8 @@ struct Options {
     std::optional<int> frame_limit;
     // Set by --name: the daemon's endpoint name.
     std::string daemon_name{am::pal::kDaemonEndpoint};
+    // Set by --vault: the keyring entry the Apple ID sign-in is in.
+    std::string vault_service{am::pal::kVaultService};
     bool print_startup_time = false;
 };
 
@@ -91,15 +98,17 @@ std::optional<Options> parse_options(int argc, char** argv) {
             options.frame_limit = frames;
         } else if (arg == "--name" && i + 1 < argc) {
             options.daemon_name = argv[++i];
+        } else if (arg == "--vault" && i + 1 < argc) {
+            options.vault_service = argv[++i];
         } else if (arg == "--print-startup-time") {
             options.print_startup_time = true;
-        } else if (arg == "--frames" || arg == "--name") {
+        } else if (arg == "--frames" || arg == "--name" || arg == "--vault") {
             std::fprintf(stderr, "am-ui: %s needs a value\n", argv[i]);
             return std::nullopt;
         } else {
             std::fprintf(stderr,
-                         "am-ui: unknown option '%s' (try --frames N, --name NAME or "
-                         "--print-startup-time)\n",
+                         "am-ui: unknown option '%s' (try --frames N, --name NAME, "
+                         "--vault SERVICE or --print-startup-time)\n",
                          argv[i]);
             return std::nullopt;
         }
@@ -269,12 +278,12 @@ bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys)
 
 // Starts the daemon that sits next to this program, for DaemonStarter.
 std::expected<am::client::DaemonStarter::Started, std::error_code>
-start_daemon_beside_us(const std::string& name) {
+start_daemon_beside_us(const std::string& name, const std::string& vault_service) {
     const auto dir = am::pal::executable_dir();
     if (!dir) {
         return std::unexpected(dir.error());
     }
-    return am::client::start_daemon(*dir / AM_DAEMON_FILE, name);
+    return am::client::start_daemon(*dir / AM_DAEMON_FILE, name, vault_service);
 }
 
 // The whole window, from its options to its last frame. main() below only
@@ -394,7 +403,12 @@ int run_window(int argc, char** argv) {
     // their results come in. Neither starts anything (no keyring, no curl, no
     // thread) until used, so they cost the window's start-up nothing.
     am::client::CatalogSearch catalog_search{{}, &am::client::developer_token_from_keyring, wake};
-    am::client::UserLibrary user_library{{}, &am::client::library_tokens_from_keyring, wake};
+    am::client::UserLibrary user_library{{},
+                                         [service = options->vault_service] {
+                                             return am::client::library_tokens_from_keyring(
+                                                 service);
+                                         },
+                                         wake};
     // The covers wake it too, when one has been fetched or decoded. No curl
     // and no thread until the first cover is on screen.
     am::client::CoverArt covers{{}, wake};
@@ -412,8 +426,9 @@ int run_window(int argc, char** argv) {
     std::uint64_t sign_in_pages_seen = 0;
 
     am::client::DaemonStarter starter{
-        options->frame_limit ? am::client::DaemonStarter::Launch{}
-                             : [&options] { return start_daemon_beside_us(options->daemon_name); }};
+        options->frame_limit ? am::client::DaemonStarter::Launch{} : [&options] {
+            return start_daemon_beside_us(options->daemon_name, options->vault_service);
+        }};
 
     am::client::FramePacer pacer;
     int frames_drawn = 0;
