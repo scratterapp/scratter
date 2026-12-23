@@ -19,6 +19,7 @@
             {
               "id": "pl.pm-0000000000000000000000000000000a",
               "type": "playlists",
+              "href": "/v1/catalog/ca/playlists/pl.pm-0000000000000000000000000000000a",
               "attributes": {
                 "name": "Sample Mix",
                 "curatorName": "Sample Curator",

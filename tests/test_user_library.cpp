@@ -23,6 +23,7 @@
 namespace {
 
 using namespace std::chrono_literals;
+using am::client::FetchStatus;
 using am::client::LibraryState;
 using am::client::LibraryStatus;
 using am::client::LibraryTokens;
@@ -563,3 +564,93 @@ TEST_CASE("half-empty tokens, bad playlist ids, and concurrent 401 during pagina
 }
 
 } // namespace
+
+static std::string home_path() {
+    return am::net::recommendations_request(kDevToken, kUserToken, "").url;
+}
+
+constexpr std::string_view kHomeJson =
+    R"({"data":[{"id":"6-a","attributes":{"title":{"stringForDisplay":"Made for Sample"}},)"
+    R"("relationships":{"contents":{"data":[{"id":"pl.a","type":"playlists",)"
+    R"("href":"/v1/catalog/ca/playlists/pl.a","attributes":{"name":"Sample Mix"}}]}}}]})";
+
+TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[library][home]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(home_path(), Answer{.body = std::string{kHomeJson}});
+    server.answer("/v1/catalog/ca/playlists/pl.a/tracks?limit=100",
+                  Answer{.body = std::string{kTracksP1Page2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    const auto home_done = [](const LibraryState& s) {
+        return s.home.status == FetchStatus::Ready || s.home.status == FetchStatus::Failed;
+    };
+    const auto songs_done = [](const LibraryState& s) {
+        return s.item_songs.status == FetchStatus::Ready ||
+               s.item_songs.status == FetchStatus::Failed;
+    };
+
+    CHECK(lib.state().home.status == FetchStatus::Idle);
+    lib.load_home();
+    lib.load_home();
+    REQUIRE(wakes.wait_for(lib, home_done));
+    lib.load_home();
+    REQUIRE(lib.state().home.page);
+    REQUIRE(lib.state().home.page->groups.size() == 1);
+    const auto page = lib.state().home.page;
+    CHECK(page->groups[0].title == "Made for Sample");
+    CHECK(server.requests() == 1);
+
+    const std::uint64_t id = lib.fetch_item_songs(page->groups[0].items[0].href);
+    REQUIRE(wakes.wait_for(lib, songs_done));
+    CHECK(lib.state().item_songs.id == id);
+    REQUIRE(lib.state().item_songs.songs);
+    REQUIRE(lib.state().item_songs.songs->tracks.size() == 1);
+    CHECK(lib.state().item_songs.songs->tracks[0].catalog_id == 1002);
+    CHECK(server.requests() == 2);
+    CHECK(keyring.reads() == 1);
+    // The playlists weren't asked for.
+    CHECK(lib.state().status == LibraryStatus::Idle);
+
+    SECTION("an address that isn't Apple's shape is never fetched") {
+        const std::uint64_t next = lib.fetch_item_songs("//example.invalid/v1");
+        CHECK(next != id);
+        CHECK(lib.state().item_songs.status == FetchStatus::Failed);
+        std::this_thread::sleep_for(50ms);
+        CHECK(server.requests() == 2);
+    }
+    SECTION("a refresh that fails keeps the page and says why") {
+        server.answer(home_path(), Answer{.status = 500});
+        lib.refresh_home();
+        CHECK(lib.state().home.page == page);
+        REQUIRE(wakes.wait_for(lib, home_done));
+        CHECK(lib.state().home.status == FetchStatus::Failed);
+        CHECK(lib.state().home.message == "Apple answered HTTP 500");
+        CHECK(lib.state().home.page == page);
+    }
+    SECTION("signing out empties it, with a request under way too") {
+        server.answer(home_path(), Answer{.body = std::string{kHomeJson}, .delay = 200ms});
+        lib.refresh_home();
+        REQUIRE(server.wait_for_requests(3, 5s));
+        lib.clear();
+        std::this_thread::sleep_for(400ms);
+        CHECK(lib.state().home.status == FetchStatus::Idle);
+        CHECK_FALSE(lib.state().home.page);
+        CHECK_FALSE(lib.state().item_songs.songs);
+    }
+}
+
+TEST_CASE("the Home page says so when nobody is signed in (#484)", "[library][home]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    keyring.set_has_tokens(false);
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    lib.load_home();
+    REQUIRE(wakes.wait_for(
+        lib, [](const LibraryState& s) { return s.home.status == FetchStatus::Failed; }));
+    CHECK(lib.state().home.message == "Sign in with your Apple ID to view your library");
+    CHECK(server.requests() == 0);
+}

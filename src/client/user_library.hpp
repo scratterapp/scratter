@@ -8,7 +8,7 @@
 //   library.open_playlist(playlist.id);         // fetches tracks on demand, then caches
 //   LibraryState s = library.state();           // once per frame: a cheap copy
 //
-// Nothing starts until the first load() or open_playlist(), so opening am-ui
+// Nothing starts until the first load(), open_playlist() or load_home(), so opening am-ui
 // to Now Playing costs nothing (no keyring, no curl, no thread; #89). On first
 // use it starts two threads:
 //
@@ -33,6 +33,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -76,6 +77,34 @@ enum class TracksStatus : std::uint8_t {
     Failed,  // fetching tracks failed: `tracks_message` says why
 };
 
+// Immutable snapshot of the user's Home page: groups of mixes, playlists and
+// albums, as Apple orders them (#484).
+struct HomePage {
+    std::vector<common::LinearArena> arenas;
+    std::span<const net::Recommendation> groups;
+};
+
+enum class FetchStatus : std::uint8_t {
+    Idle,    // not asked for yet, or cleared after sign-out
+    Loading, // on its way
+    Ready,   // here
+    Failed,  // `message` says why
+};
+
+struct HomeState {
+    FetchStatus status = FetchStatus::Idle;
+    std::string message; // for Failed: one line for the window
+    std::shared_ptr<const HomePage> page;
+};
+
+// The songs of the playlist or album fetch_item_songs() asked for last.
+struct ItemSongs {
+    std::uint64_t id = 0; // what fetch_item_songs() returned
+    FetchStatus status = FetchStatus::Idle;
+    std::string message; // for Failed: one line for the window
+    std::shared_ptr<const PlaylistTracksPage> songs;
+};
+
 // A copy of where the user's library stands. Cheap to copy: pages are shared.
 struct LibraryState {
     LibraryStatus status = LibraryStatus::Idle;
@@ -86,6 +115,9 @@ struct LibraryState {
     TracksStatus tracks_status = TracksStatus::Idle;
     std::string tracks_message; // for Failed: one line for the window
     std::shared_ptr<const PlaylistTracksPage> tracks;
+
+    HomeState home;
+    ItemSongs item_songs;
 };
 
 struct UserLibraryOptions {
@@ -102,6 +134,10 @@ using LibraryTokenSource = std::function<std::expected<LibraryTokens, std::strin
 // Reads the saved developer token (checked for expiry) and Music-User-Token
 // from the OS keyring in a single vault open. Read-only.
 [[nodiscard]] std::expected<LibraryTokens, std::string> library_tokens_from_keyring();
+
+// Whether fetch_item_songs() can get this one's songs: a playlist or an album
+// with an address from Apple. A station has none.
+[[nodiscard]] bool has_item_songs(const net::HomeItem& item) noexcept;
 
 class UserLibrary {
   public:
@@ -133,7 +169,17 @@ class UserLibrary {
     // any older track fetch). Empty id is ignored.
     void open_playlist(std::string_view playlist_id);
 
-    // Drops cached playlists, tracks, and in-memory tokens and cancels any
+    // Fetches the Home page if it's Idle. Safe to call each frame.
+    void load_home();
+    // Fetches the Home page again. The one shown stays until then.
+    void refresh_home();
+
+    // Fetches the first songs (up to net::kMaxLibraryLimit) of a playlist or an
+    // album on the Home page, by its net::HomeItem::href. Returns at once, with
+    // the id state().item_songs has for it. A newer one replaces it.
+    std::uint64_t fetch_item_songs(std::string_view href);
+
+    // Drops cached playlists, tracks, the Home page, and in-memory tokens and cancels any
     // requests in flight (used when the user signs out).
     void clear();
 

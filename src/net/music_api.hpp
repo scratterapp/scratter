@@ -115,6 +115,19 @@ library_next_request(std::string_view developer_token, std::string_view user_tok
                                                   std::string_view user_token,
                                                   std::string_view origin = kMusicApiOrigin);
 
+// Whether `href` is a playlist's or an album's address as Apple writes it, in a
+// store's catalog or the user's library, and nothing else: "/v1/catalog/ca/
+// playlists/pl.x" or "/v1/me/library/albums/l.x".
+[[nodiscard]] bool valid_item_href(std::string_view href) noexcept;
+
+// GET {href}/tracks for the first kMaxLibraryLimit songs of a playlist or an
+// album from the Home page (HomeItem::href). Needs both tokens: a mix made for
+// the user is nobody else's. Refuses (HttpError::BadRequest) what
+// valid_item_href() does. The answer goes to CatalogParser::parse_song_list().
+[[nodiscard]] std::expected<HttpRequest, HttpError>
+item_tracks_request(std::string_view developer_token, std::string_view user_token,
+                    std::string_view href, std::string_view origin = kMusicApiOrigin);
+
 // What a track's id names: a catalog song's number, or a library song ("i.x").
 enum class TrackKind : std::uint8_t { CatalogSong, LibrarySong };
 

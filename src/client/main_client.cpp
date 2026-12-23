@@ -31,6 +31,7 @@
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
 #include "client/views/cover_art.hpp"
+#include "client/views/home_view.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/views/library_view.hpp"
 #include "client/views/now_playing.hpp"
@@ -401,6 +402,8 @@ int run_window(int argc, char** argv) {
     am::client::NowPlayingView now_playing{renderer_name, &covers};
     am::client::SearchView search_view{catalog_search, &covers};
     am::client::LibraryView library{user_library, &search_view, &covers};
+    am::client::HomeView home_view{user_library, &covers};
+    library.set_home(&home_view);
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
     library.set_queue(&queue_view);

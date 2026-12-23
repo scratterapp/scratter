@@ -133,6 +133,9 @@ struct HomeItem {
     std::string_view name;
     std::string_view by; // the album's artist or the playlist's curator; empty for a station
     Artwork artwork;
+    // Where Apple keeps it: "/v1/catalog/ca/playlists/pl.<...>", with the user's
+    // own store in it. Empty if Apple didn't say.
+    std::string_view href;
     // A station that broadcasts (Apple Music 1): a stream, not songs.
     bool is_live = false;
 };

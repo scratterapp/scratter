@@ -58,6 +58,11 @@ class KnownSongs {
             tracks_seen_ = library.tracks;
             remember(library.tracks->tracks);
         }
+        // And what was last played from the Home page.
+        if (library.item_songs.songs && library.item_songs.songs != item_songs_seen_) {
+            item_songs_seen_ = library.item_songs.songs;
+            remember(library.item_songs.songs->tracks);
+        }
     }
 
     // The newest search's songs, the same way.
@@ -121,6 +126,7 @@ class KnownSongs {
     // The pages read last. Held, not just compared by address, so a new page
     // made where a freed one was can't be mistaken for it.
     std::shared_ptr<const PlaylistTracksPage> tracks_seen_;
+    std::shared_ptr<const PlaylistTracksPage> item_songs_seen_;
     std::shared_ptr<const SearchPage> search_seen_;
 };
 
