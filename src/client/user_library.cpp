@@ -159,6 +159,9 @@ struct UserLibrary::Impl {
     net::RequestId home_request = 0;
     std::chrono::steady_clock::time_point home_asked_at; // by the last refresh_home()
     net::RequestId item_request = 0;
+    // The songs item_request adds to, and how many pages of them have come.
+    std::shared_ptr<PlaylistTracksPage> item_songs;
+    std::size_t item_pages = 0;
     std::unordered_map<net::RequestId, PendingFetch> pending_fetches;
     std::unordered_map<std::string, std::shared_ptr<const PlaylistTracksPage>> tracks_cache;
 
@@ -365,6 +368,8 @@ struct UserLibrary::Impl {
             if (auto request = net::item_tracks_request(tokens.developer_token, tokens.user_token,
                                                         *href, options.origin)) {
                 item_request = http->get(std::move(*request));
+                item_songs = std::make_shared<PlaylistTracksPage>();
+                item_pages = 0;
             }
         }
     }
@@ -372,6 +377,7 @@ struct UserLibrary::Impl {
     // On the HTTP thread. True when `response` was for the Home page.
     bool on_home_response(const net::HttpResponse& response) {
         bool is_home = false;
+        std::shared_ptr<PlaylistTracksPage> songs;
         {
             const std::scoped_lock lock(mutex);
             if (stopping || response.id == 0 ||
@@ -379,16 +385,21 @@ struct UserLibrary::Impl {
                 return false;
             }
             is_home = response.id == home_request;
+            if (!is_home) {
+                songs = std::move(item_songs);
+            }
         }
 
         std::optional<Failure> failure = check_http_status(response);
         auto page = std::make_shared<HomePage>();
-        auto songs = std::make_shared<PlaylistTracksPage>();
+        std::string next;
         if (!failure) {
-            const auto parsed = is_home ? parse_home(response.body, *page)
-                                        : append_tracks_page(response.body, *songs);
+            auto parsed = is_home ? parse_home(response.body, *page)
+                                  : append_tracks_page(response.body, *songs);
             if (!parsed) {
                 failure = parsed.error();
+            } else {
+                next = std::move(*parsed); // always empty for the Home page
             }
         }
 
@@ -399,6 +410,18 @@ struct UserLibrary::Impl {
                 return true;
             }
             (is_home ? home_request : item_request) = 0;
+            if (!failure && !next.empty() && ++item_pages < options.max_pages) {
+                auto request = net::item_next_request(tokens.developer_token, tokens.user_token,
+                                                      next, options.origin);
+                if (request && has_tokens(tokens)) {
+                    item_request = http->get(std::move(*request));
+                    item_songs = std::move(songs);
+                    return true;
+                }
+                failure =
+                    Failure{.message = request ? "The sign-in token was cleared; try again"
+                                               : "Can't read Apple's answer (invalid next link)"};
+            }
             if (failure && failure->wipe_cached_tokens) {
                 wipe_tokens(tokens);
             }

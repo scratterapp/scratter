@@ -235,7 +235,30 @@ TEST_CASE("a Home item's songs are asked for at the address Apple gave", "[music
           "/v1/catalog/us", "/v1/me/library/songs/i.x"}) {
         INFO(bad);
         CHECK_FALSE(am::net::valid_item_href(bad));
+        CHECK_FALSE(am::net::valid_item_next(std::string{bad} + "/tracks?offset=100"));
         CHECK(am::net::item_tracks_request("dev", "usr", bad).error() ==
+              am::net::HttpError::BadRequest);
+    }
+}
+
+TEST_CASE("the next songs of a playlist or album come from its own address only", "[music_api]") {
+    const auto next = am::net::item_next_request(
+        "dev", "usr", "/v1/catalog/ca/playlists/pl.pm-0a/tracks?offset=100", "http://127.0.0.1:1");
+    REQUIRE(next.has_value());
+    CHECK(next->url ==
+          "http://127.0.0.1:1/v1/catalog/ca/playlists/pl.pm-0a/tracks?offset=100&limit=100");
+    CHECK(next->headers.size() == 2);
+    CHECK(am::net::valid_item_next("/v1/me/library/albums/l.x/tracks?offset=100&l=en-US"));
+
+    for (const char* bad :
+         {"", "/v1/catalog/ca/playlists/pl.x", "/v1/catalog/ca/playlists/pl.x/tracks",
+          "/v1/catalog/ca/playlists/pl.x/tracks?", "/v1/catalog/ca/playlists/pl.x/tracks?a#b",
+          "/v1/catalog/ca/playlists/pl.x/tracks?a/../b", "/v1/catalog/ca/playlists/pl.x/tracks?a b",
+          "https://example.invalid/v1/catalog/ca/playlists/pl.x/tracks?offset=100",
+          "/v1/catalog/ca/playlists/../../me/tracks?offset=100"}) {
+        INFO(bad);
+        CHECK_FALSE(am::net::valid_item_next(bad));
+        CHECK(am::net::item_next_request("dev", "usr", bad).error() ==
               am::net::HttpError::BadRequest);
     }
 }
