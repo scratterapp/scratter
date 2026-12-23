@@ -522,6 +522,9 @@ std::expected<bool, ParseError> read_home_item(od::value value, LinearArena& are
         if (key == "id") {
             return read_string(field, arena, item.id);
         }
+        if (key == "href") {
+            return read_string(field, arena, item.href);
+        }
         if (key == "type") {
             std::string_view type;
             Status peeked = peek_string(field, type);

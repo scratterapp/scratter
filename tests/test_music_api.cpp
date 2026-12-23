@@ -210,3 +210,32 @@ TEST_CASE("the Home page's requests carry both tokens", "[music-api]") {
     CHECK(am::net::recommendations_request("d", "u", "http://127.0.0.1:8080")
               .url.starts_with("http://127.0.0.1:8080/v1/me/"));
 }
+
+TEST_CASE("a Home item's songs are asked for at the address Apple gave", "[music-api]") {
+    const auto request =
+        am::net::item_tracks_request("dev", "usr", "/v1/catalog/ca/playlists/pl.pm-0a");
+    REQUIRE(request.has_value());
+    CHECK(request->url ==
+          "https://api.music.apple.com/v1/catalog/ca/playlists/pl.pm-0a/tracks?limit=100");
+    REQUIRE(request->headers.size() == 2);
+    CHECK(request->headers[1].value == "usr");
+
+    for (const std::string_view good :
+         {"/v1/catalog/us/albums/1440857781", "/v1/me/library/playlists/p.x",
+          "/v1/me/library/albums/l.x"}) {
+        INFO(good);
+        CHECK(am::net::valid_item_href(good));
+    }
+    // The tokens go with it, so nothing but Apple's own shapes gets through.
+    for (const std::string_view bad :
+         {"", "/", "https://example.invalid/v1/catalog/us/albums/1", "//example.invalid/x",
+          "/v1/catalog/us/stations/ra.1", "/v1/catalog/USA/albums/1", "/v1/catalog/us/albums/",
+          "/v1/catalog/us/albums/..", "/v1/catalog/us/albums/1/../2", "/v1/catalog/us/albums/1?x=2",
+          "/v1/me/library/playlists/p.x#y", "/v1/me/library/playlists/p%2Fx", "/v1/catalog/us/",
+          "/v1/catalog/us", "/v1/me/library/songs/i.x"}) {
+        INFO(bad);
+        CHECK_FALSE(am::net::valid_item_href(bad));
+        CHECK(am::net::item_tracks_request("dev", "usr", bad).error() ==
+              am::net::HttpError::BadRequest);
+    }
+}

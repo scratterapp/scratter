@@ -208,6 +208,47 @@ HttpRequest recent_stations_request(std::string_view developer_token, std::strin
     };
 }
 
+bool valid_item_href(std::string_view href) noexcept {
+    constexpr std::string_view kCatalog = "/v1/catalog/";
+    constexpr std::string_view kLibrary = "/v1/me/library/";
+    if (href.starts_with(kCatalog)) {
+        href.remove_prefix(kCatalog.size());
+        if (href.size() < 3 || !valid_storefront(href.substr(0, 2)) || href[2] != '/') {
+            return false;
+        }
+        href.remove_prefix(3);
+    } else if (href.starts_with(kLibrary)) {
+        href.remove_prefix(kLibrary.size());
+    } else {
+        return false;
+    }
+    const std::size_t slash = href.find('/');
+    if (slash == std::string_view::npos) {
+        return false;
+    }
+    const std::string_view kind = href.substr(0, slash);
+    const std::string_view id = href.substr(slash + 1);
+    return (kind == "playlists" || kind == "albums") && !id.empty() && id != "." && id != ".." &&
+           std::ranges::all_of(id, [](char c) {
+               return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                      c == '.' || c == '-' || c == '_';
+           });
+}
+
+std::expected<HttpRequest, HttpError> item_tracks_request(std::string_view developer_token,
+                                                          std::string_view user_token,
+                                                          std::string_view href,
+                                                          std::string_view origin) {
+    if (!valid_item_href(href)) {
+        return std::unexpected(HttpError::BadRequest);
+    }
+    return HttpRequest{
+        .url = std::string(origin) + std::string(href) +
+               "/tracks?limit=" + std::to_string(kMaxLibraryLimit),
+        .headers = auth_headers(developer_token, user_token),
+    };
+}
+
 std::expected<HttpRequest, HttpError> add_playlist_tracks_request(std::string_view developer_token,
                                                                   std::string_view user_token,
                                                                   std::string_view playlist_id,

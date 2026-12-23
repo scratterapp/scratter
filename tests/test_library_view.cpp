@@ -122,6 +122,7 @@ struct Scene {
 
     void frame() {
         ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        view.play_when_ready(state, *link); // the window's loop does, before it draws
         ImGui::NewFrame();
         view.draw(fonts, state, telemetry, *link, {}, screen);
         ImGui::Render();
@@ -1365,4 +1366,122 @@ TEST_CASE("the player bar keeps its volume at the default and the smallest windo
     REQUIRE(scene.wait_until_loaded());
     scene.frame();
     CHECK(scene.view.volume_width() == ImGui::GetFontSize() * 6.5f);
+}
+
+TEST_CASE("Home lists what Apple put together, and a click plays it (#484)", "[library][home]") {
+    using am::client::Command;
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    // A mix, and a group with only a station, which isn't shown.
+    scene.server.answer(
+        am::net::recommendations_request("dev", "usr", "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"6-a","attributes":{"title":{"stringForDisplay":"Made for You"}},"relationships":{"contents":{"data":[)"
+                R"({"id":"pl.a","type":"playlists","href":"/v1/catalog/ca/playlists/pl.a","attributes":{"name":"Sample Mix","curatorName":"Apple"}}]}}},)"
+                R"({"id":"6-b","relationships":{"contents":{"data":[{"id":"ra.1","type":"stations","href":"/v1/catalog/ca/stations/ra.1"}]}}}]})"});
+    const std::string songs = "/v1/catalog/ca/playlists/pl.a/tracks?limit=100";
+    am::client::HomeView home{scene.library, nullptr, std::chrono::milliseconds{100}};
+    scene.view.set_home(&home);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.home_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.home_open());
+    for (int i = 0; i < 500 && !scene.library.state().home.page; ++i) {
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(scene.library.state().home.page);
+
+    const auto click_the_mix = [&] {
+        const std::uint64_t before = scene.library.state().item_songs.id;
+        for (int y = 160; y < 480 && scene.library.state().item_songs.id == before; y += 12) {
+            scene.click({size.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+        }
+        CHECK(scene.library.state().item_songs.id == before + 1);
+        for (int i = 0;
+             i < 500 && scene.library.state().item_songs.status == am::client::FetchStatus::Loading;
+             ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        scene.frame();
+    };
+
+    SECTION("its songs become the queue, named after the mix") {
+        scene.state.has_queue = true;
+        scene.state.queue_revision = 4;
+        scene.server.answer(songs, {.body = std::string{kTracksP1Json}});
+        click_the_mix();
+        const auto answer = scene.wait_for_command(Command::ReplaceQueue);
+        REQUIRE(answer);
+        scene.state.last_result =
+            am::client::CommandResult{.id = answer->id,
+                                      .command = Command::ReplaceQueue,
+                                      .outcome = am::client::CommandOutcome::Ok};
+        scene.state.queue_revision = 5;
+        scene.frame();
+        CHECK(scene.view.active_playlist_name() == "Sample Mix");
+        CHECK(scene.view.home_open());
+        // And the page is fetched again a little later, for "Recently Played".
+        const auto page = scene.library.state().home.page;
+        for (int i = 0; i < 500 && scene.library.state().home.page == page; ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(scene.library.state().home.page != page);
+    }
+    SECTION("it plays while something else is shown") {
+        scene.server.answer(
+            songs, {.body = std::string{kTracksP1Json}, .delay = std::chrono::milliseconds{300}});
+        const std::uint64_t before = scene.library.state().item_songs.id;
+        for (int y = 160; y < 480 && scene.library.state().item_songs.id == before; y += 12) {
+            scene.click({size.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+        }
+        CHECK_FALSE(scene.view.asked_queue_request());
+        // Now playing is up: this view isn't drawn.
+        for (int i = 0; i < 500 && !scene.view.asked_queue_request(); ++i) {
+            scene.view.play_when_ready(scene.state, *scene.link);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(scene.view.asked_queue_request());
+    }
+    SECTION("a jump in the queue calls it off") {
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        set_queue_state(scene.state, 3, 1, 2);
+        scene.click(toggle_at(size, true));
+        REQUIRE(scene.view.queue_open());
+        scene.server.answer(
+            songs, {.body = std::string{kTracksP1Json}, .delay = std::chrono::milliseconds{1500}});
+        const std::uint64_t before = scene.library.state().item_songs.id;
+        for (int y = 160; y < 480 && scene.library.state().item_songs.id == before; y += 12) {
+            scene.click({size.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+        }
+        CHECK(click_down_the_queue(scene) == std::vector<std::size_t>{0, 2});
+        CHECK(scene.library.state().item_songs.status == am::client::FetchStatus::Loading);
+        for (int i = 0;
+             i < 500 && scene.library.state().item_songs.status == am::client::FetchStatus::Loading;
+             ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        scene.frame();
+        CHECK_FALSE(scene.view.asked_queue_request());
+    }
+    SECTION("nothing is played when its songs can't be had") {
+        scene.server.answer(songs, {.status = 404});
+        click_the_mix();
+        CHECK_FALSE(scene.view.asked_queue_request());
+    }
+    SECTION("a playlist closes it") {
+        for (int y = 0; y < 400 && scene.view.home_open(); y += 6) {
+            scene.click({80.0f, static_cast<float>(y)});
+            scene.screen = Screen::Library;
+        }
+        CHECK_FALSE(scene.view.home_open());
+    }
 }

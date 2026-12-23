@@ -522,6 +522,7 @@ endif()
 # needs ImGui but not SDL's video. Built from the view's own sources: am-ui is
 # a program, not a library.
 add_executable(test_library_view test_library_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/home_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/queue_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/search_view.cpp

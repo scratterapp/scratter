@@ -566,6 +566,8 @@ TEST_CASE("recommendations come out as titled groups of albums, playlists and st
     CHECK(made_for.items[0].kind == HomeItemKind::Playlist);
     CHECK(made_for.items[0].id == "pl.pm-0000000000000000000000000000000a");
     CHECK(made_for.items[0].name == "Sample Mix");
+    CHECK(made_for.items[0].href ==
+          "/v1/catalog/ca/playlists/pl.pm-0000000000000000000000000000000a");
     CHECK(made_for.items[0].by == "Sample Curator");
     CHECK(made_for.items[0].artwork.width == 4320);
     CHECK(made_for.items[0].artwork.url_template ==

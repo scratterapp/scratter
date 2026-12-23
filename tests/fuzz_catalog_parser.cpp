@@ -104,8 +104,8 @@ std::size_t touch(std::span<const HomeItem> items, std::size_t input_size) {
         if (item.id.empty()) {
             std::abort();
         }
-        sum +=
-            touch(item.id) + touch(item.name) + touch(item.by) + touch(item.artwork.url_template);
+        sum += touch(item.id) + touch(item.name) + touch(item.by) + touch(item.href) +
+               touch(item.artwork.url_template);
     }
     return sum;
 }
