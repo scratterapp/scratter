@@ -140,6 +140,18 @@ function startTap(rate, worklet, ready) {
   });
 }
 
+// Web Audio gets only zeros from another site's media unless the element asked
+// for it with CORS before its load began. Apple's previews come from such a
+// site, which lets any page have them; songs are blob: addresses, the page's own.
+const source = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+  ...source,
+  set(address) {
+    if (this.crossOrigin === null && /^https:/i.test(address)) this.crossOrigin = 'anonymous';
+    source.set.call(this, address);
+  },
+});
+
 const play = HTMLMediaElement.prototype.play;
 HTMLMediaElement.prototype.play = function (...args) {
   tap(this);
