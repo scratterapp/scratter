@@ -120,6 +120,15 @@ void LibraryView::follow(const DaemonState& state) {
     }
 }
 
+void LibraryView::play_when_ready(const DaemonState& state, DaemonLink& link) {
+    if (home_ == nullptr) {
+        return;
+    }
+    if (auto play = home_->take_play()) {
+        queue_and_play(std::move(play->queue), play->name, play->id, play->name, state, link);
+    }
+}
+
 void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
                        const TelemetryReader& telemetry, DaemonLink& link, PlayerKeys keys,
                        Screen& screen) {
@@ -227,10 +236,16 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     const bool signed_in = state.has_auth && state.auth == AuthState::SignedIn;
     if (home_open_ && home_ != nullptr && signed_in) {
-        const bool refused = asked_outcome_ && *asked_outcome_ != CommandOutcome::Ok;
+        // Only about what was clicked there: a playlist can be refused too.
+        const bool refused = asked_outcome_ && *asked_outcome_ != CommandOutcome::Ok &&
+                             asked_playlist_id_ == home_->asked_id();
         home_->draw(fonts, refused ? song_answer_line(asked_outcome_) : std::string_view{});
     } else if (search_open_ && search_ != nullptr) {
+        const RequestId before = search_->asked_request();
         search_->draw(fonts, state, link);
+        if (home_ != nullptr && search_->asked_request() != before) {
+            home_->forget_play(); // a song from the search plays instead
+        }
     } else {
         draw_playlist(fonts, state, lib, link);
     }
@@ -252,13 +267,6 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     }
 
     ImGui::PopStyleVar(2);
-
-    // What was clicked on the Home page, once its songs are here.
-    if (home_ != nullptr) {
-        if (auto play = home_->take_play()) {
-            queue_and_play(std::move(play->queue), play->name, play->id, play->name, state, link);
-        }
-    }
 
     draw_player_bar(fonts, state, telemetry, link, screen);
     ImGui::End();
@@ -423,6 +431,9 @@ void LibraryView::jump_to_queue_row(std::size_t index, const DaemonState& state,
     const common::QueueList* list = state.queue_list.get();
     if (list == nullptr || index >= list->items.size()) {
         return;
+    }
+    if (home_ != nullptr) {
+        home_->forget_play();
     }
     const RequestId request = link.replace_queue(list->items, index, /*play_if_paused=*/true);
     last_queue_jump_ = QueueJump{.request = request, .index = index, .items = list->items.size()};
