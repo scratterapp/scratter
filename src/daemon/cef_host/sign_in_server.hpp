@@ -62,6 +62,12 @@
 
 namespace am::daemon {
 
+// For an event nobody takes: its token, and the address with the page's secret.
+inline void wipe_secrets(PageEvent& event) noexcept {
+    net::wipe_secret(event.user_token);
+    net::wipe_secret(event.text);
+}
+
 // Bytes of randomness in a secret and in a cookie: 128 bits each.
 inline constexpr std::size_t kSignInSecretBytes = 16;
 using SignInSecret = std::array<std::uint8_t, kSignInSecretBytes>;

@@ -189,6 +189,18 @@ TEST_CASE("a text answer has the headers every answer carries", "[sign_in_server
     CHECK(answer.headers == am::daemon::sign_in_answer_headers());
 }
 
+TEST_CASE("an event nobody takes loses its token and its address (#511)", "[sign_in_server]") {
+    PageEvent event;
+    event.kind = PageEventKind::SignIn;
+    event.sign_in = PageSignIn::SignedIn;
+    event.user_token = kUserToken;
+    event.text = std::string(kOrigin) + "/" + base64url(secret_of(1));
+    wipe_secrets(event);
+    CHECK(event.user_token.empty());
+    CHECK(event.text.empty());
+    CHECK(event.kind == PageEventKind::SignIn); // the rest is nobody's secret
+}
+
 TEST_CASE("a refused token leaves the cookie alone", "[sign_in_server]") {
     SignInServer server(kPort);
     const auto cookie = load_page(server);
