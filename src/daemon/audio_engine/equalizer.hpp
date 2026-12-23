@@ -13,7 +13,7 @@
 // Off means the samples aren't touched. Every change fades over 40 ms from the
 // old filters to the new ones, both running, so moving a band, or switching the
 // equalizer on or off, doesn't click. Sliding one set of filters to its new
-// numbers instead was tried, and could be heard at low frequencies.
+// numbers instead was tried, and made low tones jump.
 //
 // Boosting a band can push a loud song past full scale, so a curve also turns
 // everything down by its largest boost. Bands overlap, so that's worked out
