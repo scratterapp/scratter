@@ -315,7 +315,7 @@ inline std::string auth_problem_text(common::AuthProblem problem) {
     return "Something went wrong with the sign-in; the daemon's log says what.";
 }
 
-// What the source picker calls each source.
+// What the window calls a source that has no song title.
 inline const char* source_label(common::TrackSource source) {
     switch (source) {
     case common::TrackSource::Tone:
@@ -349,7 +349,7 @@ inline const char* source_label(common::TrackSource source) {
 [[nodiscard]] inline std::string displayed_track_subtitle(const DaemonState& state,
                                                           std::string_view daemon) {
     if (!has_loaded_track(state)) {
-        return "Pick a song in Library, or a source below";
+        return "Pick a song in Library";
     }
     if (!state.track_artist.empty()) {
         std::string from = state.track_artist;

@@ -243,8 +243,9 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::PopFont();
     }
 
-    // What goes under the player, along the bottom: the sources row, the
-    // Details lines over it when they're open, and the spectrum over those.
+    // What goes under the player, along the bottom: the row of
+    // switches, the Details lines over it when they're open, and the spectrum
+    // over those.
     const std::vector<std::string> details = [&] {
         std::vector<std::string> lines;
         if (!details_shown_) {
@@ -257,9 +258,9 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         }
         return lines;
     }();
-    const float sources_y = size.y - em - frame;
+    const float switches_y = size.y - em - frame;
     const float details_y =
-        sources_y - em * 0.5f - static_cast<float>(details.size()) * ImGui::GetTextLineHeight();
+        switches_y - em * 0.5f - static_cast<float>(details.size()) * ImGui::GetTextLineHeight();
     const float spectrum_bottom = details_y - em * 0.6f;
     const bool spectrum_drawn = spectrum_shown_ && size.y > em * 30.0f;
     const float spectrum_top = spectrum_bottom - em * 3.5f;
@@ -286,7 +287,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     // The cover takes what height is left over, up to about 34 em, and is
     // left out when that's under 6 em.
     const float top = row_y + frame + em * 1.5f;
-    const float bottom = (spectrum_drawn ? spectrum_top : sources_y) - em * 1.2f;
+    const float bottom = (spectrum_drawn ? spectrum_top : switches_y) - em * 1.2f;
     const float title_size = kBodySize * 1.9f;
     const float subtitle_size = kBodySize * 1.25f;
     const float big = em * 1.9f;   // play/pause's radius
@@ -468,31 +469,15 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     }
     ImGui::PopStyleColor();
 
-    // Along the bottom, out of the player's way: what plays (the tone or one
-    // of the test films; the lit one is what the daemon says plays now, a
-    // click asks it to switch, and the light moves when its TrackChangedEvent
-    // arrives), then the switches for the spectrum and Details, which change
-    // this window, not what plays.
-    ImGui::SetCursorPos({edge, sources_y + (frame - em * 0.72f) * 0.5f});
-    small_caps(fonts, "SOURCE", kTextDim);
-    for (const common::TrackSource source :
-         {common::TrackSource::Tone, common::TrackSource::ClearFilm,
-          common::TrackSource::WidevineFilm}) {
-        ImGui::SameLine(0.0f, em * 0.7f);
-        ImGui::SetCursorPosY(sources_y);
-        const bool lit = state.has_track && state.track_source == source;
-        if (chip(source_label(source), lit)) {
-            link.load_track(source);
-        }
-    }
-    ImGui::SameLine(0.0f, em * 2.2f);
-    ImGui::SetCursorPosY(sources_y);
+    // Along the bottom, out of the player's way: the switches for the spectrum
+    // and Details, which change this window, not what plays.
+    ImGui::SetCursorPos({edge, switches_y});
     if (chip("Spectrum", spectrum_shown_)) {
         spectrum_shown_ = !spectrum_shown_;
     }
     ImGui::SetItemTooltip(spectrum_shown_ ? "Hide the spectrum" : "Show the spectrum");
     ImGui::SameLine(0.0f, em * 0.7f);
-    ImGui::SetCursorPosY(sources_y);
+    ImGui::SetCursorPosY(switches_y);
     if (chip("Details", details_shown_)) {
         details_shown_ = !details_shown_;
     }

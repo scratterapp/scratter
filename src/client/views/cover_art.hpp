@@ -17,8 +17,9 @@
 // Decoding happens here rather than on the HTTP thread because Windows'
 // decoder (WIC, under SDL_image) needs COM, which SDL's video set up on this
 // thread, and the textures have to be made on it anyway. It's a few covers a
-// frame, each at most kMaxCoverSide a side, with the size checked from the
-// file's header before the decoder sees it (client/cover_image.hpp).
+// frame, or one big one, each at most kMaxCoverSide a side, with the size
+// checked from the file's header before the decoder sees it
+// (client/cover_image.hpp).
 
 #include "client/cover_fetcher.hpp"
 #include "client/cover_image.hpp"
@@ -55,7 +56,15 @@ using SurfacePtr = std::unique_ptr<SDL_Surface, SurfaceDeleter>;
 // is.
 [[nodiscard]] std::expected<SurfacePtr, CoverRefusal> decode_cover(const CoverBytes& cover);
 
-// decode_cover(), then a texture on `renderer`.
+// The biggest side of a texture: the largest size covers are asked for at.
+inline constexpr int kMaxTextureSide = static_cast<int>(kCoverSizes.back());
+
+// `picture` as it's drawn, in a square: the middle of one that isn't square, and
+// no bigger than kMaxTextureSide. A picture that's both already comes back as it
+// is. nullptr when SDL can't.
+[[nodiscard]] SurfacePtr fit_cover(SurfacePtr picture);
+
+// decode_cover(), fit_cover(), then a texture on `renderer`.
 [[nodiscard]] std::expected<TexturePtr, CoverRefusal> upload_cover(SDL_Renderer& renderer,
                                                                    const CoverBytes& cover);
 
@@ -68,6 +77,9 @@ class CoverArt {
     static constexpr std::size_t kMaxEntries = 2048;
     // Decoded a frame, so a page of new covers doesn't stall one frame.
     static constexpr std::size_t kDecodesPerUpdate = 4;
+    // No more are decoded in a frame once this many pixels have been. Covers at
+    // the sizes asked for never get there; a picture someone uploaded can alone.
+    static constexpr std::uint64_t kPixelsPerUpdate = std::uint64_t{2} * 1200 * 1200;
 
     // `wake` is called on the HTTP thread when a fetch finished, and from
     // update() when there's more to show, so the window draws another frame.

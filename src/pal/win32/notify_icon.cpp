@@ -313,6 +313,11 @@ void TrayIcon::Impl::post_wanted() {
 
 DWORD WINAPI TrayIcon::Impl::thread_main(void* raw) noexcept {
     auto* self = static_cast<Impl*>(raw);
+    // Before the window exists. The tray gives the spot that was clicked in the
+    // screen's real pixels, and without this Windows would read it as scaled
+    // ones, off the edge of a scaled screen, and put the menu in the corner
+    // (#465). Only for this thread: the web view's windows stay as they were.
+    ::SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     self->setup_error = self->set_up();
     const bool ok = self->setup_error == ERROR_SUCCESS;
     ::SetEvent(self->ready); // after this, open() may return
