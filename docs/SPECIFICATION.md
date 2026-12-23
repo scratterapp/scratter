@@ -329,6 +329,7 @@ Where both platforms can store the same members, there is a simpler form of the 
 |**Real-Time Thread Priority**|`org.freedesktop.RealtimeKit1` (`MakeThreadRealtime`) or `sched_setscheduler(SCHED_FIFO)`|Multimedia Class Scheduler Service (`AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_idx)`)|
 |**Physical RAM Pinning**|`mlock(ptr, len)` (faults pages in up front)|`VirtualLock(ptr, len)` (after adjusting `SetProcessWorkingSetSizeEx`)|
 |**Credential Vault**|`libsecret-1` (`org.freedesktop.secrets` over D-Bus)|DPAPI (`CryptProtectData`) + Windows Credential Manager (`wincred.h`)|
+|**Settings Folder** (`settings_files.hpp`, #385; not written on either platform yet)|`$XDG_STATE_HOME/<app>`, else `~/.local/state/<app>`, mode 0700|`%LOCALAPPDATA%\<app>\settings`|
 |**Desktop Media Controls**|`sd-bus` (`org.mpris.MediaPlayer2.Player`)|WinRT `SystemMediaTransportControls` (raw ABI with WRL) + `ITaskbarList3`|
 |**Window, Input & Graphics (`am-ui` only)**|Not in the PAL. `am-ui` uses SDL3, which picks Wayland or X11 and draws through `SDL_Renderer` with OpenGL or Vulkan|Not in the PAL. The same SDL3 code; `SDL_Renderer` draws with Direct3D 11 or 12|
 
