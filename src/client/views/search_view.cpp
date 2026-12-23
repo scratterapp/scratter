@@ -10,7 +10,8 @@
 
 namespace am::client {
 
-void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link) {
+void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
+                      std::string_view problem) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     const float left = ImGui::GetCursorScreenPos().x;
@@ -86,6 +87,20 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         }
     }
 
+    if (album_newest_ && !player_->waiting()) {
+        const std::string_view why = player_->problem().empty() ? problem : player_->problem();
+        if (!why.empty()) {
+            const std::string line =
+                "\xE2\x80\x9C" + player_->name() + "\xE2\x80\x9D: " + std::string{why};
+            ImGui::Dummy({0.0f, em * 0.2f});
+            ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(line.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+        }
+    }
+
     if (!found.page) {
         return;
     }
@@ -100,7 +115,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     if (!found.page->results.albums.empty()) {
         ImGui::Dummy({0.0f, em * 1.2f});
         small_caps(fonts, "ALBUMS", kTextDim);
-        draw_albums(*found.page);
+        draw_albums(*found.page, state.has_auth && state.auth == common::AuthState::SignedIn);
     }
     ImGui::Dummy({0.0f, em});
 }
@@ -134,6 +149,8 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
             asked_song_ = song.catalog_id;
             asked_request_ = link.load_song(song.catalog_id);
             asked_outcome_.reset();
+            album_newest_ = false;
+            forget_play();
         }
         const bool hovered = ImGui::IsItemHovered();
         // What SetItemTooltip() waits for: the hover held a moment.
@@ -181,7 +198,32 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
     ImGui::PopStyleVar();
 }
 
-void SearchView::draw_albums(const SearchPage& page) {
+void SearchView::ask_for_album(const net::Album& album, bool signed_in) {
+    if (!player_ || player_->waiting_for(album.id)) {
+        return;
+    }
+    asked_song_.reset();
+    asked_row_.reset();
+    album_newest_ = true;
+    const std::string_view name = album.title.empty() ? "Untitled album" : album.title;
+    if (signed_in) {
+        player_->ask(album.href, album.id, name);
+    } else {
+        player_->refuse(name, "sign in to play whole albums");
+    }
+}
+
+std::optional<ItemPlayer::Play> SearchView::take_play() {
+    return player_ ? player_->take() : std::nullopt;
+}
+
+void SearchView::forget_play() {
+    if (player_) {
+        player_->forget();
+    }
+}
+
+void SearchView::draw_albums(const SearchPage& page, bool signed_in) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -198,9 +240,16 @@ void SearchView::draw_albums(const SearchPage& page) {
         const net::Album& album = page.results.albums[index];
         const ImVec2 at = ImGui::GetCursorScreenPos();
         ImGui::PushID(static_cast<int>(index));
-        // Opening an album's tracks comes later; for now a row only hovers.
-        ImGui::Dummy({right - left, row_height});
+        // Not at a double-click's second click: the first may have been on what
+        // was there before these results.
+        if (ImGui::InvisibleButton("##album", {right - left, row_height},
+                                   ImGuiButtonFlags_EnableNav) &&
+            (!ImGui::IsMouseReleased(ImGuiMouseButton_Left) ||
+             ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] < 2)) {
+            ask_for_album(album, signed_in);
+        }
         const bool hovered = ImGui::IsItemHovered();
+        const bool waiting = player_ && player_->waiting_for(album.id);
         ImGui::PopID();
         if (hovered) {
             draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
@@ -212,7 +261,8 @@ void SearchView::draw_albums(const SearchPage& page) {
         const float title_y = at.y + row_height * 0.5f - em * 1.0f;
         bool cut = draw_fitted(draw, {title_x, title_y}, album.title, title_width, to_u32(kText));
         ImGui::PushFont(nullptr, kBodySize * 0.82f);
-        cut = draw_fitted(draw, {title_x, title_y + em * 1.15f}, album.artist, title_width,
+        cut = draw_fitted(draw, {title_x, title_y + em * 1.15f},
+                          waiting ? "Loading\xE2\x80\xA6" : album.artist, title_width,
                           to_u32(kTextDim)) ||
               cut;
         ImGui::PopFont();

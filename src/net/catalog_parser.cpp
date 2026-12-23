@@ -403,6 +403,9 @@ std::expected<bool, ParseError> read_album(od::value value, LinearArena& arena, 
         if (key == "id") {
             return read_string(field, arena, album.id);
         }
+        if (key == "href") {
+            return read_string(field, arena, album.href);
+        }
         if (key == "attributes") {
             return for_each_field(field, [&](std::string_view attribute, od::value v) -> Status {
                 if (attribute == "name") {

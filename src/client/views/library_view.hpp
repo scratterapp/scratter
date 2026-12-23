@@ -43,7 +43,11 @@ class LibraryView {
     // covers the playlist and the player bar get the gradient stand-in.
     explicit LibraryView(UserLibrary& library, SearchView* search = nullptr,
                          CoverArt* covers = nullptr)
-        : library_(library), search_(search), covers_(covers), rng_(std::random_device{}()) {}
+        : library_(library), search_(search), covers_(covers), rng_(std::random_device{}()) {
+        if (search_ != nullptr) {
+            search_->set_library(library_);
+        }
+    }
 
     // Fills the whole SDL window. Call between ImGui::NewFrame() and
     // ImGui::Render(), only while `state.status` is Connected. The player
@@ -95,7 +99,7 @@ class LibraryView {
     // it; while another view is shown instead, call it once a frame so the
     // playlist is still forgotten when something else replaces the queue.
     void follow(const DaemonState& state);
-    // Plays what was clicked on the Home page once its songs are here. Call it
+    // Plays what was clicked on the Home page or in the search, once its songs are here. Call it
     // every time round the window's loop while the daemon is connected, whatever
     // is shown, so a click never waits for this view to come back.
     void play_when_ready(const DaemonState& state, DaemonLink& link);
@@ -122,6 +126,9 @@ class LibraryView {
     void jump_to_queue_row(std::size_t index, const DaemonState& state, DaemonLink& link);
     // Back to the open playlist from the search.
     void close_panes();
+    // Something else plays: what was clicked on the Home page or in the search
+    // and still waits for its songs is off.
+    void forget_clicks();
     void clear_asked_queue();
     void clear_pending_playlist();
     void clear_active_playlist();
