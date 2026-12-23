@@ -262,7 +262,11 @@ void SearchView::draw_item(const Item& item, std::size_t which, bool signed_in) 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     const ImVec2 at = ImGui::GetCursorScreenPos();
     ImGui::PushID(static_cast<int>(which));
-    if (ImGui::InvisibleButton("##item", {right - left, row_height}, ImGuiButtonFlags_EnableNav)) {
+    // Not at a double-click's second click: the first may have been on what was
+    // there before these results.
+    if (ImGui::InvisibleButton("##item", {right - left, row_height}, ImGuiButtonFlags_EnableNav) &&
+        (!ImGui::IsMouseReleased(ImGuiMouseButton_Left) ||
+         ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] < 2)) {
         ask_for_item(item, signed_in);
     }
     const bool hovered = ImGui::IsItemHovered();

@@ -47,9 +47,14 @@ class SearchView {
     // must outlive the view.
     void set_library(UserLibrary& library) { player_.emplace(library); }
 
-    // The album or playlist clicked, once its songs are here. Call once a frame, also while
+    // The album or playlist clicked, once its songs are here. Call often, also while
     // the search isn't shown. Each click comes out once.
     [[nodiscard]] std::optional<ItemPlayer::Play> take_play();
+
+    // The id of the album or playlist clicked last, or empty.
+    [[nodiscard]] std::string_view asked_id() const {
+        return player_ ? std::string_view{player_->id()} : std::string_view{};
+    }
 
     // Something else was played: a click still waiting for its songs is off.
     void forget_play();
@@ -61,6 +66,8 @@ class SearchView {
     // The catalog id of the song clicked last, for the tests. Empty again
     // when a newer command's answer came before the song's was seen.
     [[nodiscard]] std::optional<std::uint64_t> asked_for() const { return asked_song_; }
+    // The newest click's request; another one after a click on a song.
+    [[nodiscard]] RequestId asked_request() const { return asked_request_; }
 
   private:
     void draw_songs(const SearchPage& page, DaemonLink& link);

@@ -36,6 +36,7 @@ class ItemPlayer {
     // `name` was clicked but can't be asked for; `why` says so.
     void refuse(std::string_view name, std::string_view why) {
         asked_ = 0;
+        id_.clear();
         name_ = std::string{name};
         problem_ = std::string{why};
     }
@@ -71,6 +72,8 @@ class ItemPlayer {
 
     [[nodiscard]] bool waiting() const { return asked_ != 0; }
     [[nodiscard]] bool waiting_for(std::string_view id) const { return asked_ != 0 && id_ == id; }
+    // The id of the one asked for last, or empty.
+    [[nodiscard]] const std::string& id() const { return id_; }
     // The name of the one asked for last, and why its songs didn't come.
     [[nodiscard]] const std::string& name() const { return name_; }
     [[nodiscard]] const std::string& problem() const { return problem_; }
