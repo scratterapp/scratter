@@ -550,11 +550,14 @@ std::expected<bool, ParseError> read_home_item(od::value value, LinearArena& are
     if (!status) {
         return std::unexpected(status.error());
     }
+    if (!kind) {
+        return false; // a kind we can't show, whatever else it lacks
+    }
     if (item.id.empty()) {
         return std::unexpected(ParseError::NoResource);
     }
-    item.kind = kind.value_or(HomeItemKind::Playlist);
-    return kind.has_value();
+    item.kind = *kind;
+    return true;
 }
 
 // {"id": "...", "attributes": {"title": {"stringForDisplay": "..."}},
