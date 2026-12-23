@@ -197,6 +197,12 @@ void BrowserHost::sign_in() {
     impl_->sign_in->new_address();
 }
 
+void BrowserHost::sign_in_saved(bool saved) {
+    if (impl_->sign_in) {
+        impl_->sign_in->saved(saved);
+    }
+}
+
 void BrowserHost::cancel_sign_in() { impl_->stop_sign_in(); }
 
 void BrowserHost::load_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next) {

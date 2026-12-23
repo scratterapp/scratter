@@ -400,6 +400,35 @@ TEST_CASE("the done page has no script and nothing secret", "[sign_in_server]") 
     }
 }
 
+// "You're signed in" only once the keyring has the token (#301).
+TEST_CASE("the done page says where the token stands", "[sign_in_server]") {
+    const auto done = [](SignInServer& server) {
+        return server.answer(get("/done"), true, kDeveloperToken).answer.body;
+    };
+    constexpr std::string_view kReload = "http-equiv=\"refresh\"";
+    for (const bool saved : {true, false}) {
+        CAPTURE(saved);
+        SignInServer server(kPort);
+        const auto cookie = load_page(server);
+        CHECK(done(server).contains("You're not signed in yet"));
+        server.set_saved(true); // nothing to save yet, so it changes nothing
+        CHECK(done(server).contains("You're not signed in yet"));
+        CHECK_FALSE(server.saving());
+
+        REQUIRE(server.answer(post_token(cookie), true, kDeveloperToken).ended);
+        CHECK(server.saving());
+        CHECK(done(server).contains("Saving your sign-in"));
+        CHECK(done(server).contains(kReload)); // it finds out by itself
+
+        server.set_saved(saved);
+        CHECK_FALSE(server.saving());
+        CHECK(done(server).contains(saved ? "You're signed in" : "Your sign-in wasn't saved"));
+        CHECK_FALSE(done(server).contains(kReload));
+        server.set_saved(!saved); // the first answer stands
+        CHECK(done(server).contains(saved ? "You're signed in" : "Your sign-in wasn't saved"));
+    }
+}
+
 TEST_CASE("once the token is taken, only the done page is served", "[sign_in_server]") {
     SignInServer server(kPort);
     const auto cookie = load_page(server);
