@@ -141,10 +141,13 @@ class RecentSearchesKeeper {
 
     // Saves `now` if the file doesn't have it, also after a save of it failed.
     void flush(const RecentSearches& now) {
-        if (!folder_ || now == saved_) {
+        if (!folder_) {
             return;
         }
-        tried_ = now;
+        tried_ = now; // also when it's saved already: the last try may have been another
+        if (now == saved_) {
+            return;
+        }
         if (const auto saved = save_recent_searches(*folder_, now); saved) {
             saved_ = now;
         } else {

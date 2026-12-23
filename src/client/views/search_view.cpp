@@ -10,14 +10,25 @@
 
 namespace am::client {
 
+namespace {
+
+// Whether the click that ends in this frame is a double-click's second. The
+// first may have been on a recent search, which put these results under it.
+bool ends_double_click() {
+    return ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+           ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] > 1;
+}
+
+} // namespace
+
 void SearchView::follow_sign_in(const DaemonState& state) {
     if (!state.has_auth) {
         return;
     }
     if (state.auth == common::AuthState::SignedIn) {
-        was_signed_in_ = true;
-    } else if (state.auth == common::AuthState::SignedOut && was_signed_in_) {
-        was_signed_in_ = false;
+        signed_out_ = false;
+    } else if (state.auth == common::AuthState::SignedOut && !signed_out_) {
+        signed_out_ = true;
         recent_.clear();
     }
 }
@@ -225,7 +236,7 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
         ImGui::PushID(static_cast<int>(index));
         if (ImGui::InvisibleButton("##song", {right - left, row_height},
                                    ImGuiButtonFlags_EnableNav) &&
-            song.catalog_id != 0) {
+            song.catalog_id != 0 && !ends_double_click()) {
             asked_search_ = page.search;
             asked_row_ = index;
             asked_title_ = song.title;

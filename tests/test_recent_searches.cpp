@@ -125,6 +125,32 @@ TEST_CASE("a clear that couldn't be saved is saved at quit", "[recent_searches]"
     std::filesystem::remove_all(folder, error);
 }
 
+TEST_CASE("a second clear is saved after the first couldn't be", "[recent_searches]") {
+    const std::filesystem::path folder =
+        std::filesystem::temp_directory_path() / "am_recent_searches_clear_again";
+    std::error_code error;
+    std::filesystem::remove_all(folder, error);
+    std::filesystem::create_directories(folder, error);
+    REQUIRE_FALSE(error);
+    RecentSearchesKeeper keeper{folder};
+    RecentSearches searched = keeper.load();
+    searched.add("hallway");
+    keeper.update(searched);
+    REQUIRE(load_recent_searches(folder) == searched);
+
+    const std::filesystem::path in_the_way = folder / "recent-searches.txt.new";
+    std::filesystem::create_directories(in_the_way / "full", error);
+    REQUIRE_FALSE(error);
+    keeper.update({});
+    keeper.update(searched); // the same search again
+    std::filesystem::remove_all(in_the_way, error);
+    REQUIRE_FALSE(error);
+    keeper.update({});
+    CHECK(load_recent_searches(folder).terms().empty());
+
+    std::filesystem::remove_all(folder, error);
+}
+
 TEST_CASE("without a settings folder nothing is kept", "[recent_searches]") {
     RecentSearchesKeeper keeper{std::nullopt};
     RecentSearches recent = keeper.load();

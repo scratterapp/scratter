@@ -54,10 +54,15 @@ class SearchView {
     void set_recent(RecentSearches recent) { recent_ = std::move(recent); }
     [[nodiscard]] const RecentSearches& recent() const { return recent_; }
 
-    // Clears them once whoever was signed in signs out. Call with every new
-    // state, drawn or not. A daemon that starts out signed out clears nothing:
-    // searching works without a sign-in.
+    // Clears them when nobody is signed in any more, also when that's so from
+    // the start: whoever made them may have signed out with the window closed.
+    // The ones made while signed out stay until then. Call with every new
+    // state, drawn or not.
     void follow_sign_in(const DaemonState& state);
+
+    // Clears them now: Sign out was pressed, and the window may be closed
+    // before the daemon has done it.
+    void clear_recent() { recent_.clear(); }
 
     // The catalog id of the song clicked last, for the tests. Empty again
     // when a newer command's answer came before the song's was seen.
@@ -74,7 +79,7 @@ class SearchView {
     std::array<char, 256> box_{}; // the search box's words, as ImGui wants them
     bool focus_box_ = false;
     RecentSearches recent_;
-    bool was_signed_in_ = false;
+    bool signed_out_ = false; // and cleared for it
 
     // The song clicked last: its row in the page of search number
     // `asked_search_` (lit while that page is shown), its title and catalog

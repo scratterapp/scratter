@@ -415,6 +415,7 @@ int run_window(int argc, char** argv) {
     am::client::RecentSearchesKeeper searches_keeper{
         settings_folder ? std::optional{*settings_folder} : std::nullopt};
     search_view.set_recent(searches_keeper.load());
+    std::uint64_t sign_outs_seen = 0;
     am::client::LibraryView library{user_library, &search_view, &covers};
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
@@ -543,6 +544,10 @@ int run_window(int argc, char** argv) {
                              library.active_playlist_name());
         } else {
             am::client::draw_waiting_view(fonts, state, starter);
+        }
+        if ((*link)->sign_outs() != sign_outs_seen) {
+            sign_outs_seen = (*link)->sign_outs();
+            search_view.clear_recent();
         }
         searches_keeper.update(search_view.recent());
         // After the views asked for their covers, and before the frame is

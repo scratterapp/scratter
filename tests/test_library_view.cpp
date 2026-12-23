@@ -631,7 +631,46 @@ TEST_CASE("only a search made with Enter is a recent one", "[library][view]") {
     CHECK(s.search_view.recent().terms() == std::vector<std::string>{"hallway"});
 }
 
-TEST_CASE("signing out clears the recent searches, starting signed out doesn't") {
+TEST_CASE("double-clicking a recent search doesn't play what it finds", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    am::client::RecentSearches saved;
+    for (const char* term : {"a", "b", "c", "d", "e", "f", "hallway"}) {
+        saved.add(term);
+    }
+    s.search_view.set_recent(saved);
+    s.open_search();
+    s.search.search("hallway"); // so its results are there at once
+    REQUIRE(s.wait_until_done());
+    const auto clear_box = [&] {
+        ImGuiIO& io = ImGui::GetIO();
+        s.search_view.focus_box();
+        s.scene.frame();
+        s.scene.frame();
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(ImGuiKey_A, true);
+        s.scene.frame();
+        io.AddKeyEvent(ImGuiKey_A, false);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        io.AddKeyEvent(ImGuiKey_Backspace, true);
+        s.scene.frame();
+        io.AddKeyEvent(ImGuiKey_Backspace, false);
+        s.scene.frame();
+    };
+    // Down the rows: some are where the song comes up.
+    int searched = 0;
+    for (int y = 170; y < 420; y += 12) {
+        const std::uint64_t before = s.search.state().searches;
+        s.scene.double_click({600.0f, static_cast<float>(y)});
+        searched += s.search.state().searches != before ? 1 : 0;
+        CHECK_FALSE(s.search_view.asked_for());
+        s.scene.frame();
+        clear_box();
+    }
+    CHECK(searched > 3);
+}
+
+TEST_CASE("signing out clears the recent searches, and so does starting signed out") {
     am::test::TestServer server;
     am::client::CatalogSearch search{
         {.storefront = "us", .limit = 25, .origin = server.url(""), .now = {}},
@@ -650,6 +689,12 @@ TEST_CASE("signing out clears the recent searches, starting signed out doesn't")
     };
     view.follow_sign_in(state); // nothing heard yet
     says(am::common::AuthState::Checking);
+    CHECK(view.recent() == saved);
+    // Signed out while the window was closed.
+    says(am::common::AuthState::SignedOut);
+    CHECK(view.recent().terms().empty());
+    view.set_recent(saved); // searched for while signed out
+    says(am::common::AuthState::SigningIn);
     says(am::common::AuthState::SignedOut);
     says(am::common::AuthState::SigningIn);
     says(am::common::AuthState::SignedIn);
