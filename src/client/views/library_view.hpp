@@ -43,7 +43,11 @@ class LibraryView {
     // covers the playlist and the player bar get the gradient stand-in.
     explicit LibraryView(UserLibrary& library, SearchView* search = nullptr,
                          CoverArt* covers = nullptr)
-        : library_(library), search_(search), covers_(covers), rng_(std::random_device{}()) {}
+        : library_(library), search_(search), covers_(covers), rng_(std::random_device{}()) {
+        if (search_ != nullptr) {
+            search_->set_library(library_);
+        }
+    }
 
     // Fills the whole SDL window. Call between ImGui::NewFrame() and
     // ImGui::Render(), only while `state.status` is Connected. The player

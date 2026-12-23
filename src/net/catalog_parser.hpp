@@ -86,6 +86,7 @@ struct Album {
     Artwork artwork;
     std::span<const Song> tracks; // empty in search results, which don't include them
     std::string_view tracks_next; // where the next page of tracks is, or empty
+    std::string_view href;        // where Apple keeps it, as HomeItem::href
 };
 
 struct Playlist {

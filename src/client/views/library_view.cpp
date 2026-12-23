@@ -226,11 +226,14 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::BeginChild("##playlist", {-queue_width, upper_height},
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     const bool signed_in = state.has_auth && state.auth == AuthState::SignedIn;
+    // Why the last thing played as a whole didn't start, or empty.
+    const std::string_view refused = asked_outcome_ && *asked_outcome_ != CommandOutcome::Ok
+                                         ? song_answer_line(asked_outcome_)
+                                         : std::string_view{};
     if (home_open_ && home_ != nullptr && signed_in) {
-        const bool refused = asked_outcome_ && *asked_outcome_ != CommandOutcome::Ok;
-        home_->draw(fonts, refused ? song_answer_line(asked_outcome_) : std::string_view{});
+        home_->draw(fonts, refused);
     } else if (search_open_ && search_ != nullptr) {
-        search_->draw(fonts, state, link);
+        search_->draw(fonts, state, link, refused);
     } else {
         draw_playlist(fonts, state, lib, link);
     }
@@ -253,11 +256,14 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
 
     ImGui::PopStyleVar(2);
 
-    // What was clicked on the Home page, once its songs are here.
-    if (home_ != nullptr) {
-        if (auto play = home_->take_play()) {
-            queue_and_play(std::move(play->queue), play->name, play->id, play->name, state, link);
-        }
+    // The album or mix clicked on the Home page or in the search, once its songs
+    // are here.
+    std::optional<ItemPlayer::Play> play = home_ != nullptr ? home_->take_play() : std::nullopt;
+    if (!play && search_ != nullptr) {
+        play = search_->take_play();
+    }
+    if (play) {
+        queue_and_play(std::move(play->queue), play->name, play->id, play->name, state, link);
     }
 
     draw_player_bar(fonts, state, telemetry, link, screen);
@@ -473,6 +479,9 @@ void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
     }
     if (home_ != nullptr) {
         home_->forget_play();
+    }
+    if (search_ != nullptr) {
+        search_->forget_play();
     }
     asked_playlist_id_ = std::string{playlist_id};
     asked_label_ = std::string{label};

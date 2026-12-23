@@ -15,6 +15,7 @@
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
+#include "client/item_player.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 
@@ -38,7 +39,20 @@ class SearchView {
 
     // Draws into the current ImGui window, from the cursor down. Call between
     // ImGui::NewFrame() and ImGui::Render().
-    void draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link);
+    // `problem` is why the last album played here didn't start, or empty.
+    void draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
+              std::string_view problem = {});
+
+    // Lets a click on an album play it, with its songs from `library`, which
+    // must outlive the view.
+    void set_library(UserLibrary& library) { player_.emplace(library); }
+
+    // The album clicked, once its songs are here. Call once a frame, also while
+    // the search isn't shown. Each click comes out once.
+    [[nodiscard]] std::optional<ItemPlayer::Play> take_play();
+
+    // Something else was played: a click still waiting for its songs is off.
+    void forget_play();
 
     // Puts the keyboard in the search box at the next draw(): the library
     // view calls it when Search is opened.
@@ -50,7 +64,8 @@ class SearchView {
 
   private:
     void draw_songs(const SearchPage& page, DaemonLink& link);
-    void draw_albums(const SearchPage& page);
+    void draw_albums(const SearchPage& page, bool signed_in);
+    void ask_for_album(const net::Album& album, bool signed_in);
 
     CatalogSearch& search_;
     CoverArt* covers_ = nullptr;
@@ -66,6 +81,9 @@ class SearchView {
     std::optional<std::uint64_t> asked_song_;
     RequestId asked_request_ = 0;
     std::optional<CommandOutcome> asked_outcome_;
+
+    std::optional<ItemPlayer> player_; // for albums
+    bool album_newest_ = false;        // an album was clicked after the last song
 };
 
 } // namespace am::client
