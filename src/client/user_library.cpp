@@ -13,6 +13,7 @@
 #include <optional>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace am::client {
@@ -159,6 +160,7 @@ struct UserLibrary::Impl {
     // Guards everything below it, apart from what's marked otherwise.
     mutable std::mutex mutex;
     std::condition_variable work_changed;
+    std::condition_variable add_done; // state.add isn't Adding any more
     LibraryState state;
     bool stopping = false;
     bool reading_tokens = false;
@@ -181,6 +183,9 @@ struct UserLibrary::Impl {
     net::RequestId tracks_request = 0;
     std::unordered_map<net::RequestId, PendingFetch> pending_fetches;
     std::unordered_map<std::string, std::shared_ptr<const PlaylistTracksPage>> tracks_cache;
+    // Playlists a song was added to that have at least one: a 404 for their
+    // songs doesn't mean they're empty.
+    std::unordered_set<std::string> not_empty;
 
     // Created on the worker thread before the first request; then `parser` is
     // used only on the HTTP thread inside on_response().
@@ -219,6 +224,7 @@ struct UserLibrary::Impl {
         add_request = 0;
         add_playlist_id.clear();
         want_add.reset();
+        add_done.notify_all();
     }
 
     // Must be called under `mutex`. Songs already shown (a playlist fetched
@@ -235,6 +241,11 @@ struct UserLibrary::Impl {
     // Must be called under `mutex`. Forgets the songs of `playlist_id`, and
     // fetches them again when it's the open one.
     void reload_tracks(const std::string& playlist_id) {
+        if (state.add.status == SongAddStatus::Added ||
+            (state.open_playlist_id == playlist_id && state.tracks &&
+             !state.tracks->tracks.empty())) {
+            not_empty.insert(playlist_id);
+        }
         tracks_cache.erase(playlist_id);
         if (state.open_playlist_id != playlist_id || state.tracks_status == TracksStatus::Idle) {
             return;
@@ -492,10 +503,21 @@ struct UserLibrary::Impl {
         }
 
         // Apple returns HTTP 404 for an empty library playlist's /tracks
-        // endpoint on the first page; treat that as an empty track list.
+        // endpoint on the first page; treat that as an empty track list,
+        // unless a song was just added to it.
         if (fetch.kind == FetchKind::Tracks && fetch.pages_fetched == 0 &&
             response.error == net::HttpError::None && response.status == 404) {
-            publish_tracks(fetch);
+            bool has_songs = false;
+            {
+                const std::scoped_lock lock(mutex);
+                has_songs = not_empty.contains(fetch.playlist_id);
+            }
+            if (has_songs) {
+                publish_failure(fetch, {.message = "Apple doesn't show its songs yet. Try again "
+                                                   "in a moment"});
+            } else {
+                publish_tracks(fetch);
+            }
             return;
         }
 
@@ -816,6 +838,7 @@ void UserLibrary::clear() {
         impl_->want_playlists = false;
         impl_->want_tracks.reset();
         impl_->tracks_cache.clear();
+        impl_->not_empty.clear();
         wipe_tokens(impl_->tokens);
         const bool was_adding = impl_->state.add.status == SongAddStatus::Adding;
         if (was_adding) {
@@ -823,7 +846,8 @@ void UserLibrary::clear() {
                 impl_->http->cancel(impl_->add_request);
                 impl_->finish_add(SongAddStatus::Unknown);
             } else {
-                impl_->finish_add(SongAddStatus::NotAdded, "you're signed out");
+                impl_->finish_add(SongAddStatus::NotAdded,
+                                  "the sign-in or the player went away first");
             }
         }
         changed = was_adding || impl_->state.status != LibraryStatus::Idle ||
@@ -838,6 +862,12 @@ void UserLibrary::clear() {
     if (changed) {
         impl_->wake();
     }
+}
+
+bool UserLibrary::wait_for_add(std::chrono::milliseconds most) const {
+    std::unique_lock lock(impl_->mutex);
+    return impl_->add_done.wait_for(
+        lock, most, [&] { return impl_->state.add.status != SongAddStatus::Adding; });
 }
 
 LibraryState UserLibrary::state() const {

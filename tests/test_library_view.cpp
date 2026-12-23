@@ -129,6 +129,14 @@ struct Scene {
         ImGui::Render();
     }
 
+    // A frame of Now playing: this view only follows.
+    void follow_only() {
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        view.follow(state);
+        ImGui::Render();
+    }
+
     void click(ImVec2 at) {
         ImGuiIO& io = ImGui::GetIO();
         io.AddMousePosEvent(at.x, at.y);
@@ -150,19 +158,27 @@ struct Scene {
         frame(); // a new popup is only measured in its first frame
     }
 
-    // Right-clicks down the column at `x` until a song's menu opens, and picks
-    // its one item, Add to queue. False when no menu opened.
-    bool add_to_queue(float x, int from_y, int to_y) {
+    // Right-clicks down the column at `x` until a song's menu opens, and says
+    // where its one item, Add to queue, is. Nothing when no menu opened.
+    std::optional<ImVec2> open_song_menu(float x, int from_y, int to_y) {
         for (int row = from_y; row < to_y; row += 8) {
             const auto y = static_cast<float>(row);
             right_click({x, y});
             if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
                 const float em = ImGui::GetFontSize();
-                click({x + em * 1.5f, y + em * 1.2f});
-                return true;
+                return ImVec2{x + em * 1.5f, y + em * 1.2f};
             }
         }
-        return false;
+        return std::nullopt;
+    }
+
+    // Opens a song's menu and picks Add to queue. False when no menu opened.
+    bool add_to_queue(float x, int from_y, int to_y) {
+        const auto item = open_song_menu(x, from_y, to_y);
+        if (item) {
+            click(*item);
+        }
+        return item.has_value();
     }
 
     // Opens the first song's menu, then Add to playlist, and picks the first
@@ -1519,6 +1535,71 @@ TEST_CASE("Add to queue on a search result adds it and doesn't play it (#466)",
     CHECK_FALSE(s.search_view.asked_for());
 }
 
+TEST_CASE("double-clicking Add to queue only adds the song (#466)", "[library][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+
+    SECTION("over a playlist") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        const auto item = scene.open_song_menu(500.0f, 200, 420);
+        REQUIRE(item);
+        scene.double_click(*item);
+        CHECK(scene.wait_for_command(am::client::Command::AppendQueue).has_value());
+        CHECK_FALSE(scene.view.asked_queue_request()); // the row under it didn't play
+        // The next double-click is one again.
+        scene.frame(1.0f);
+        for (int y = 180; y < 380 && !scene.view.asked_queue_request(); y += 16) {
+            scene.double_click({500.0f, static_cast<float>(y)});
+        }
+        CHECK(scene.view.asked_queue_request());
+    }
+    SECTION("over the search") {
+        SearchScene s;
+        s.open_search();
+        s.type_and_enter("hallway");
+        REQUIRE(s.wait_until_done());
+        // Low on its row, so the menu's item isn't over the empty space below:
+        // from there up, the first row found is the one song's.
+        const auto item = s.scene.open_song_menu(size.x * 0.6f, 100, 520);
+        REQUIRE(item);
+        s.scene.double_click(*item);
+        CHECK(s.scene.wait_for_command(am::client::Command::AppendQueue).has_value());
+        CHECK_FALSE(s.search_view.asked_for());
+    }
+}
+
+TEST_CASE("the menu adds the song it was opened on, whatever comes in under it (#466)",
+          "[library][queue]") {
+    using am::client::Command;
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    SearchScene s;
+    s.server.answer(
+        am::net::catalog_search_request("token", "us", "other", 25, "").url,
+        am::test::Answer{
+            .body =
+                R"({"results":{"songs":{"data":[{"id":"77","type":"songs","attributes":{"name":"Other Song","artistName":"B","albumName":"C","durationInMillis":120000}}]}}})"});
+    s.open_search();
+    s.type_and_enter("hallway");
+    REQUIRE(s.wait_until_done());
+    const auto item = s.scene.open_song_menu(size.x * 0.6f, 100, 520);
+    REQUIRE(item);
+    s.search.search("other");
+    REQUIRE(s.wait_until_done());
+    REQUIRE(s.search.state().page->results.songs.front().title == "Other Song");
+    s.scene.click(*item);
+    const auto answer = s.scene.wait_for_command(Command::AppendQueue);
+    REQUIRE(answer);
+    s.scene.state.last_result =
+        am::client::CommandResult{.id = answer->id,
+                                  .command = Command::AppendQueue,
+                                  .outcome = am::client::CommandOutcome::Ok};
+    s.scene.frame();
+    CHECK(s.scene.view.song_menu().note() ==
+          "Added \xE2\x80\x9CHallway Light\xE2\x80\x9D to the queue");
+}
+
 TEST_CASE("a song that can't be played has no menu (#466)", "[library][queue]") {
     const Headless imgui{{960.0f, 600.0f}};
     Scene scene{nullptr, false};
@@ -1531,6 +1612,91 @@ TEST_CASE("a song that can't be played has no menu (#466)", "[library][queue]") 
                 R"({"data":[{"id":"i.up","type":"library-songs","attributes":{"name":"Upload","artistName":"Me","albumName":"Local","durationInMillis":120000}}]})"});
     REQUIRE(scene.wait_until_loaded());
     CHECK_FALSE(scene.add_to_queue(500.0f, 200, 420));
+}
+
+TEST_CASE("songs added in quick succession keep the playlist's name (#466)", "[library][queue]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    using am::client::CommandResult;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.state.has_queue = true;
+    scene.state.queue_revision = 4;
+    REQUIRE(scene.wait_until_loaded());
+    const auto answer = [&](am::client::RequestId id, Command command, CommandOutcome outcome) {
+        scene.state.last_result = CommandResult{.id = id, .command = command, .outcome = outcome};
+    };
+    // Adds a song and gives back the request, before anyone answered it here.
+    am::client::RequestId last = 0;
+    const auto add = [&] {
+        REQUIRE(scene.add_to_queue(500.0f, 200, 420));
+        for (int i = 0; i < 400; ++i) {
+            const auto r = scene.link->state().last_result;
+            if (r && r->command == Command::AppendQueue && r->id > last) {
+                last = r->id;
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        FAIL("the song wasn't added");
+    };
+    for (int y = 180; y < 380 && !scene.view.asked_queue_request(); y += 16) {
+        scene.double_click({500.0f, static_cast<float>(y)});
+    }
+    REQUIRE(scene.view.asked_queue_request());
+    const am::client::RequestId played = *scene.view.asked_queue_request();
+    CHECK(scene.view.active_playlist_name().empty());
+
+    SECTION("one before the playlist's own answer") {
+        add();
+        SECTION("both work") {
+            answer(played, Command::ReplaceQueue, CommandOutcome::Ok);
+            scene.state.queue_revision = 5;
+            scene.frame();
+            answer(last, Command::AppendQueue, CommandOutcome::Ok);
+            scene.frame();
+            scene.state.queue_revision = 6;
+            scene.frame();
+            CHECK(scene.view.active_playlist_name() == "Late Night Drive");
+        }
+        SECTION("the playlist doesn't start") {
+            answer(played, Command::ReplaceQueue, CommandOutcome::Failed);
+            scene.frame();
+            answer(last, Command::AppendQueue, CommandOutcome::Ok);
+            scene.state.queue_revision = 5;
+            scene.frame();
+            CHECK(scene.view.active_playlist_name().empty());
+        }
+        SECTION("the song isn't added") {
+            answer(played, Command::ReplaceQueue, CommandOutcome::Ok);
+            scene.state.queue_revision = 5;
+            scene.frame();
+            answer(last, Command::AppendQueue, CommandOutcome::Failed);
+            scene.frame();
+            CHECK(scene.view.active_playlist_name() == "Late Night Drive");
+        }
+    }
+    SECTION("two while it plays") {
+        answer(played, Command::ReplaceQueue, CommandOutcome::Ok);
+        scene.state.queue_revision = 5;
+        scene.frame();
+        REQUIRE(scene.view.active_playlist_name() == "Late Night Drive");
+        add();
+        const am::client::RequestId first = last;
+        add();
+        scene.state.queue_revision = 6; // the first song's, before its answer
+        scene.frame();
+        answer(first, Command::AppendQueue, CommandOutcome::Ok);
+        scene.frame();
+        scene.state.queue_revision = 7;
+        answer(last, Command::AppendQueue, CommandOutcome::Ok);
+        scene.frame();
+        CHECK(scene.view.active_playlist_name() == "Late Night Drive");
+    }
+    // Someone else's change still clears it.
+    scene.state.queue_revision += 1;
+    scene.frame();
+    CHECK(scene.view.active_playlist_name().empty());
 }
 
 TEST_CASE("adding a song keeps naming the playlist that plays (#466)", "[library][queue]") {
@@ -1602,6 +1768,22 @@ TEST_CASE("Add to playlist lists the playlists that can be edited and says how i
                                  "\xE2\x80\x9CMine ## too\xE2\x80\x9D");
         CHECK(scene.server.requests() == before + 1);
         CHECK(scene.server.last_request().ends_with(R"({"data":[{"id":"1001","type":"songs"}]})"));
+    }
+    SECTION("the answer waits for this view to be back") {
+        scene.server.answer(added_to, {.status = 204});
+        REQUIRE(scene.add_to_playlist(500.0f, 200, 420));
+        for (int i = 0; i < 500 && scene.view.song_menu().note().empty(); ++i) {
+            scene.follow_only();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        for (int i = 0; i < 60 * 10; ++i) {
+            scene.follow_only();
+        }
+        CHECK_FALSE(scene.view.song_menu().note().empty());
+        for (int i = 0; i < 60 * 4; ++i) {
+            scene.frame();
+        }
+        CHECK(scene.view.song_menu().note().empty()); // seen, and gone
     }
     SECTION("turned down") {
         scene.server.answer(added_to, {.status = 403});

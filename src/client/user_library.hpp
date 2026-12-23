@@ -159,6 +159,10 @@ class UserLibrary {
     // when nothing was started: an add is still under way, or an empty id.
     [[nodiscard]] std::uint64_t add_song(std::string_view playlist_id, std::uint64_t catalog_id);
 
+    // Waits until no add is under way, `most` at the longest; false when one
+    // still is. For quitting, so a song just added isn't dropped on the way.
+    [[nodiscard]] bool wait_for_add(std::chrono::milliseconds most) const;
+
     // Drops cached playlists, tracks, and in-memory tokens and cancels any
     // requests in flight (used when the user signs out). An add that was
     // already sent may still happen, and ends as Unknown.

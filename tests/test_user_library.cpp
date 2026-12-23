@@ -621,6 +621,25 @@ TEST_CASE("add_song() adds once, says so and fetches the open playlist again (#4
         REQUIRE(lib.state().tracks);
         CHECK(lib.state().tracks->tracks.size() == 1);
     }
+    SECTION("added, and Apple says the playlist is empty: the songs shown stay") {
+        server.answer(add_path("p.2"), Answer{.status = 204});
+        server.answer(tracks_path("p.2"), Answer{.status = 404});
+        REQUIRE(lib.add_song("p.2", 1234) != 0);
+        REQUIRE(server.wait_for_requests(4, 5s));
+        std::this_thread::sleep_for(100ms);
+        CHECK(lib.state().tracks_status == TracksStatus::Ready);
+        REQUIRE(lib.state().tracks);
+        CHECK(lib.state().tracks->tracks.size() == 1);
+    }
+    SECTION("into another playlist: opened next, it isn't called empty") {
+        server.answer(add_path("p.1"), Answer{.status = 204});
+        server.answer(tracks_path("p.1"), Answer{.status = 404});
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        lib.open_playlist("p.1");
+        REQUIRE(wakes.wait_for(lib, tracks_done));
+        CHECK(lib.state().tracks_status == TracksStatus::Failed);
+    }
     SECTION("into another playlist: the open one isn't fetched again") {
         server.answer(add_path("p.1"), Answer{.status = 204});
         REQUIRE(lib.add_song("p.1", 1234) != 0);
@@ -693,6 +712,14 @@ TEST_CASE("one add at a time, and signing out ends it (#467)", "[library][add]")
         REQUIRE(server.wait_for_requests(1, 5s));
         lib.clear();
         CHECK(lib.state().add.status == SongAddStatus::Unknown);
+    }
+    SECTION("quitting waits for it, but not for ever") {
+        CHECK(lib.wait_for_add(0ms)); // nothing under way
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        CHECK_FALSE(lib.wait_for_add(20ms));
+        CHECK(lib.wait_for_add(5s));
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        CHECK(server.requests() == 1);
     }
     SECTION("no sign-in") {
         keyring.set_has_tokens(false);
