@@ -163,10 +163,10 @@ that night:
   film first repeated, 12 minutes in, when the PC was busy with other builds
   (load average up to about 17). The memory the processes own stayed flat
   (+2.1 MB an hour, the limit is 10), but part of it was swapped out, which the
-  script doesn't count.
+  script didn't count in this run.
 
-Don't measure memory on a PC that's swapping. `footprint.py` only counts what's
-in RAM: with those builds running it reported 89 MB for the same build that
+Don't measure memory on a PC that's swapping. PSS only counts what's in RAM:
+with those builds running, `footprint.py` reported 89 MB for the same build that
 uses 424 MB ([#524](https://github.com/scratterapp/scratter/issues/524)). A
 daemon that has been swapped out doesn't come back by itself, so start a new
 one once the PC is quiet.
