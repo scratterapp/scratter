@@ -173,6 +173,7 @@ let songLoad = '-';       // the daemon's number for that amLoad, which am:track
 let waiting = false;      // an amLoad is waiting for amConfigure to finish
 let item = null;          // MusicKit's item for songId, once it has loaded
 let seekTo = null;        // an amSeek() from before the song had loaded
+let moving = null;        // the amSeek() MusicKit hasn't finished yet, which play waits for
 let nextId = null;        // the song after songId in the daemon's queue, if there is one
 let queued = null;        // nextId in MusicKit's queue: { id, index, item }
 let endSent = false;      // am:ended has been printed for this load
@@ -369,6 +370,7 @@ function giveUp() {
 async function load() {
   const mine = ++loads;
   ready = false;
+  moving = null;
   item = null;
   trackSent = false;
   trackDone = false;
@@ -597,7 +599,7 @@ window.amLoad = (catalogId, number, next) => {
 
 window.amPlay = () => {
   wanted = 'play';
-  if (music && ready) play();
+  if (music && ready && !moving) play();
 };
 
 window.amPause = () => {
@@ -626,11 +628,27 @@ window.amSetUserToken = (token) => {
   if (music) queueUserToken();
 };
 
-// amSeek(83.5) jumps to 1:23.5 from the start of the song.
+// amSeek(83.5) jumps to 1:23.5 from the start of the song. MusicKit takes about
+// 250 ms to move, and plays on from the old spot if it's told to play before
+// that, so amPlay() waits for it (#534). For 5 seconds at most: a seek that's
+// never answered mustn't leave the player silent.
+const kSeekLimitMillis = 5000;
+
 window.amSeek = (seconds) => {
   if (music && ready) {
     const mine = loads;
-    music.seekToTime(seconds).catch((e) => songError(mine, e));
+    const seek = {};
+    moving = seek;
+    const moved = () => {
+      if (moving !== seek) return; // a newer seek or load took over, or it took too long
+      moving = null;
+      if (wanted === 'play') play();
+    };
+    const timer = setTimeout(moved, kSeekLimitMillis);
+    music.seekToTime(seconds).catch((e) => songError(mine, e)).then(() => {
+      clearTimeout(timer);
+      moved();
+    });
   } else {
     seekTo = seconds;
   }

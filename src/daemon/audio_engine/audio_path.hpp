@@ -82,7 +82,8 @@
 // switch from a song that was playing lets the page back in with
 // let_page_write_after_silence(): write_planar() drops what the page sends
 // until a packet is silent, or until kSilenceWaitMillis of sound has gone by,
-// or a new stream starts (page_stream_started()).
+// or a new stream starts (page_stream_started()). A seek on CEF does the same
+// (#534). The other web views stop sending when the page pauses.
 //
 // Seeking (SeekReq) works like a short switch: the daemon pauses the audio
 // path, waits for quiet() so the old audio has faded out and been thrown
@@ -319,8 +320,9 @@ class AudioPath {
         }
     }
 
-    // Like let_page_write(true), after a switch from a song that was playing:
-    // write_planar() drops the old song's last packets first (see the top).
+    // Like let_page_write(true), after a switch from a song that was playing
+    // or for a seek: write_planar() drops the old sound's last packets first
+    // (see the top).
     // Call it only while the page is shut out.
     void let_page_write_after_silence() noexcept {
         silence_wait_left_.store(silence_wait_frames_, std::memory_order_relaxed);
