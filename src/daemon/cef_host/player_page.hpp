@@ -8,16 +8,19 @@
 // docs/CEF.md, "The Apple Music player page", is the contract with the
 // daemon: the functions below (amConfigure, amLoad, amPlay, amPause, amStop,
 // amSeek, amSetUserToken) and the "am:" lines the page prints back
-// (am:ready, am:track, am:state, am:ended, am:error). Any other
+// (am:ready, am:track, am:state, am:ended, am:error, am:token). Any other
 // line the page prints is only logged. The page never prints the developer
-// token or the Music-User-Token: every message from MusicKit goes through
-// clean() first, which also cuts out anything shaped like a token.
+// token, and the Music-User-Token only as am:token, which the daemon never
+// logs: every message from MusicKit goes through clean() first, which also
+// cuts out anything shaped like a token.
 //
 // The page has no Apple ID sign-in of its own: the user signs in on a page in
 // their browser (sign_in_server.hpp, #165). The daemon keeps the token in the
 // keyring and hands it back with amSetUserToken() each time the page loads, so
 // the keyring decides whether the page is signed in, never MusicKit's own copy
-// in the page's storage.
+// in the page's storage. MusicKit renews the token by itself when it expires
+// (POST .../renewMusicToken); the page then says am:token with the new one, so
+// the daemon can keep that one instead (#300, checkRenewedToken).
 //
 // The daemon stops or skips a song on am:error, so the page prints at most one
 // for each amLoad, and none for a song it has already moved on from
@@ -183,6 +186,7 @@ let trackSent = false;    // am:track has been printed for this load
 let trackDone = false;    // ...with the length that actually plays
 let errorSent = 0;        // the load an am:error was last printed for
 let userToken = '';       // the Music-User-Token amSetUserToken() gave; '' signed out
+let appliedToken = '';    // the one of those MusicKit has been given; '' none
 let turn = Promise.resolve(); // done once the MusicKit calls so far that stop or change the song are
 let stuck = 0;            // how many of those are past kCallLimitSeconds
 let tokenApplied = Promise.resolve(); // the sign-in changes queued so far; a load waits for them
@@ -217,6 +221,18 @@ function songError(mine, error, kind = errorKind(error)) {
   if (mine !== loads || errorSent === mine) return;
   errorSent = mine;
   sayError(songLoad, kind, error);
+}
+
+// MusicKit renews the Music-User-Token by itself, and the daemon keeps the one
+// in the keyring, so it has to hear of the new one (#300). Only once MusicKit
+// has the daemon's latest: before that, what it holds is an earlier one.
+function checkRenewedToken() {
+  if (!music || !userToken || appliedToken !== userToken || !music.isAuthorized) return;
+  const now = music.musicUserToken;
+  if (typeof now !== 'string' || !now || now === userToken) return;
+  userToken = now;
+  appliedToken = now;
+  say(`token ${now}`);
 }
 
 function sayState(state) {
@@ -439,6 +455,7 @@ async function applyUserToken() {
   try {
     if (userToken) {
       instance.musicUserToken = userToken;
+      appliedToken = userToken;
     } else if (instance.isAuthorized) {
       // MusicKit can take forever (a network stall), and am:ready, loads and
       // sign-ins wait for this, so it gets 5 seconds (#243).
@@ -527,6 +544,7 @@ window.amConfigure = async (developerToken) => {
   const mine = ++configures;
   music = null;
   queued = null;
+  appliedToken = '';
   unconfigured = null;
   ready = false;
   ++loads;
@@ -550,7 +568,12 @@ window.amConfigure = async (developerToken) => {
   if (listening !== configured) {
     listening = configured;
     configured.addEventListener('playbackStateDidChange', (e) => {
-      if (music === configured) onPlaybackState(e?.state);
+      if (music !== configured) return;
+      onPlaybackState(e?.state);
+      checkRenewedToken(); // in case a renewal came with no event of its own
+    });
+    configured.addEventListener('userTokenDidChange', () => {
+      if (music === configured) checkRenewedToken();
     });
     const itemChanged = () => { if (music === configured) sendTrack(); };
     configured.addEventListener('nowPlayingItemDidChange', () => {
@@ -621,7 +644,13 @@ window.amStop = () => {
 // sign-in the daemon loads a preview again (#163) and on sign-out it stops
 // active full-song playback (#263).
 window.amSetUserToken = (token) => {
-  userToken = String(token ?? '');
+  const given = String(token ?? '');
+  // The daemon handing back the one the page just renewed: nothing changes.
+  if (given && given === userToken && given === appliedToken &&
+      music?.musicUserToken === given) {
+    return;
+  }
+  userToken = given;
   queued = null; // queued under the sign-in before
   if (music) queueUserToken();
 };

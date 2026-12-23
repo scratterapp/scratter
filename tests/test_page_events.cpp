@@ -2,6 +2,7 @@
 // docs/CEF.md lists them.
 
 #include "daemon/cef_host/page_events.hpp"
+#include "daemon/cef_host/page_scripts.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -303,4 +304,20 @@ TEST_CASE("am:sign-in is no longer a line the page sends", "[page]") {
         INFO(line);
         CHECK_FALSE(parse_page_event(line).has_value());
     }
+}
+
+TEST_CASE("am:token carries a renewed Music-User-Token (#300)") {
+    const auto event = parse_page_event("am:token made-up.token_1+/=");
+    REQUIRE(event.has_value());
+    CHECK(event->kind == am::daemon::PageEventKind::UserToken);
+    CHECK(event->user_token == "made-up.token_1+/=");
+    CHECK(event->text.empty());
+
+    for (const char* line :
+         {"am:token", "am:token ", "am:token two words", "am:token a\"b", "am:token  padded"}) {
+        INFO(line);
+        CHECK_FALSE(parse_page_event(line).has_value());
+    }
+    CHECK_FALSE(parse_page_event("am:token " + std::string(am::daemon::kMaxUserTokenBytes + 1, 'a'))
+                    .has_value());
 }

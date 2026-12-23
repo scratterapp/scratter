@@ -10,6 +10,7 @@
 //   sign_in.new_page();      // a browser has just started
 //   sign_in.sync();          // every pass of the event loop
 //   sign_in.answered(event); // PageEventKind::SignIn
+//   sign_in.renewed(event);  // PageEventKind::UserToken
 //   sign_in.sign_out();      // AuthEscalationReq / SignOut
 
 #include "common/ipc_messages.hpp"
@@ -104,6 +105,20 @@ class SignInSync {
             }
             user_token_.end_sign_in(AuthProblem::SignInFailed);
             return;
+        }
+    }
+
+    // The page's MusicKit renewed the Music-User-Token (PageEventKind::UserToken,
+    // #300): it goes into the keyring, and to the host, which hands the page
+    // the one it keeps again when it loads. Nothing that plays changes. Dropped
+    // by user_token unless someone is signed in.
+    void renewed(PageEvent& event) {
+        if (!user_token_.save_renewed(std::move(event.user_token))) { // wipes it either way
+            return;
+        }
+        if (hooks_.has_page()) {
+            std::string token{user_token_.token()};
+            (void)hooks_.set_page_token(std::move(token));
         }
     }
 
