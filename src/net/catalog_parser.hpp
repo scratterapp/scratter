@@ -210,7 +210,8 @@ class CatalogParser {
 
     // GET /v1/me/recommendations: the groups of the user's Home page, in
     // Apple's order (may be empty). Kinds we can't show are left out, and so
-    // is a group with nothing left in it.
+    // is a group with nothing left in it. Only what's in this answer: a `next`
+    // for more groups, or for more of a long group, is dropped.
     [[nodiscard]] std::expected<std::span<const Recommendation>, ParseError>
     parse_recommendations(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
 
