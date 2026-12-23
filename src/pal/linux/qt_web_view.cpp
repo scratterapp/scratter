@@ -81,10 +81,10 @@ bool same_origin(const QUrl& a, const QUrl& b) {
 }
 
 // Settings people make for all their Qt browsers, which Qt puts before what we
-// ask for: the first replaces our switches (the sites' rule and Widevine among
-// them), the second turns the sandbox off and the third opens a port onto the
-// page, which holds the tokens. Forgotten before main(), as the environment
-// can't be changed once other threads may be reading it.
+// ask for: the first replaces our switches (Widevine's among them), the second
+// turns the sandbox off and the third opens a port onto the page, which holds
+// the tokens. Forgotten before main(), as the environment can't be changed once
+// other threads may be reading it.
 [[maybe_unused]] const bool forgot_settings = [] {
     for (const char* name : {"QTWEBENGINE_CHROMIUM_FLAGS", "QTWEBENGINE_DISABLE_SANDBOX",
                              "QTWEBENGINE_REMOTE_DEBUGGING"}) {
@@ -427,7 +427,7 @@ std::expected<WebView, std::error_code> WebView::create(Options options) {
     }
     // Chromium aborts the process when its sandbox can't start (#144). Not
     // check_browser_sandbox(): that also takes CEF's setuid helper, which Qt
-    // turns off.
+    // 6.9 to 6.11 turn off. We haven't seen it work with a later Qt.
     if (!linux_sandbox::user_namespaces_work()) {
         std::fprintf(stderr,
                      "browser: Chromium's sandbox can't start here: this system doesn't let %.*s "
