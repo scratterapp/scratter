@@ -262,9 +262,6 @@ Guesses, not measurements, roughly cheapest first:
   4 seconds while playing and nothing at all once paused.
 - **A smaller JavaScript heap** for the page, which runs in the renderer
   (167 MB).
-- **A faster resampler.** Optimized, our audio code takes about 0.3% of a
-  core (`bench/audio_render.cpp`). SIMD (working on 4 or 8 samples per
-  instruction) could cut that further, but it's a small share now.
 - **Chromium's network service in the daemon**
   (`--enable-features=NetworkServiceInProcess2`), up to about 50 MB, at the
   cost of the sandbox around the code that reads data from the internet,
