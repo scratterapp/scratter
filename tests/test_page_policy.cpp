@@ -10,7 +10,7 @@
 using am::daemon::is_allowed_host;
 using am::daemon::is_allowed_url;
 using am::daemon::kPlayerDomains;
-using am::daemon::kPlayerSitesOnlySwitch;
+using am::daemon::kPlayerSitesPolicy;
 using am::daemon::PageSites;
 
 namespace {
@@ -165,10 +165,10 @@ TEST_CASE("host names are matched whole and without case", "[page]") {
     CHECK_FALSE(is_allowed_host("xn--pple-43d.com", PageSites::Player));
 }
 
-TEST_CASE("the player page's sites as Chromium's rule are the same list") {
-    std::string rule = "--host-resolver-rules=MAP * ~NOTFOUND";
+TEST_CASE("the player page's own policy names the same sites") {
+    std::string policy = "default-src blob: data: 'unsafe-inline' 'unsafe-eval'";
     for (const std::string_view domain : kPlayerDomains) {
-        rule += ", EXCLUDE " + std::string(domain) + ", EXCLUDE *." + std::string(domain);
+        policy += " https://" + std::string(domain) + " https://*." + std::string(domain);
     }
-    CHECK(kPlayerSitesOnlySwitch == rule);
+    CHECK(kPlayerSitesPolicy == policy);
 }

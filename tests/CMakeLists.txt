@@ -167,9 +167,21 @@ foreach(test ${AM_TESTS})
 endforeach()
 
 if(AM_WITH_QTWEBENGINE)
+    target_link_libraries(test_web_view PRIVATE am_pal_qt)
+    target_link_libraries(test_qt_web_view PRIVATE am_pal_qt)
+    target_link_libraries(test_web_view_host PRIVATE am_pal_qt)
+    # Only the daemon loads QtWebEngine: am-ui and amctl start without it.
+    foreach(program am-ui amctl)
+        if(TARGET ${program})
+            add_test(NAME ${program}_loads_no_qt
+                     COMMAND "${CMAKE_READELF}" -d "$<TARGET_FILE:${program}>")
+            set_tests_properties(${program}_loads_no_qt PROPERTIES
+                FAIL_REGULAR_EXPRESSION "libQt")
+        endif()
+    endforeach()
     # Again, with what a user may have set for their other Qt browsers.
     add_test(NAME qt_web_view_ignores_environment
-             COMMAND test_qt_web_view "the environment can't change the browser's switches,a redirect to a host left out of Chromium's rules is never sent")
+             COMMAND test_qt_web_view "the environment can't change the browser's switches,the browser gets the switches it was asked for")
     set_tests_properties(qt_web_view_ignores_environment PROPERTIES
         ENVIRONMENT "QTWEBENGINE_CHROMIUM_FLAGS=--mute-audio;QTWEBENGINE_DISABLE_SANDBOX=1;QTWEBENGINE_REMOTE_DEBUGGING=0"
         SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
@@ -246,6 +258,9 @@ target_link_libraries(test_page_log PRIVATE am_page_events)
 # WebView2 host's part of it on a fake view (web_view_page.hpp).
 target_link_libraries(test_page_session PRIVATE am_page_events)
 target_link_libraries(test_web_view_page PRIVATE am_page_events)
+if(AM_WITH_QTWEBENGINE)
+    target_link_libraries(test_web_view_page PRIVATE am_pal_qt) # for its AM_WEB_VIEW_ASKS_LATE
+endif()
 if(TARGET test_web_view_host)
     # The web view host itself, built the way the daemon builds it.
     target_sources(test_web_view_host PRIVATE

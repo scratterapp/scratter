@@ -55,14 +55,15 @@ inline constexpr std::string_view kOwnPagesHost = "player.invalid";
 // "js-cdn.music.apple.com" and "apple.com" itself).
 inline constexpr std::array<std::string_view, 2> kPlayerDomains{"apple.com", "mzstatic.com"};
 
-// The player page's sites again, as Chromium's own rule: no other name
-// resolves. For QtWebEngine (#426), which sends a redirect on its way and only
-// then asks whether it may, cancelling it if not. So a refused one could still
-// reach its server; with this it has no address to go to. (Behind a proxy the
-// proxy looks names up, and this does nothing.)
-inline constexpr std::string_view kPlayerSitesOnlySwitch =
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE apple.com, EXCLUDE *.apple.com, "
-    "EXCLUDE mzstatic.com, EXCLUDE *.mzstatic.com";
+// The player page's sites again, as a content security policy for the page.
+// For QtWebEngine (#426), which sends a redirect on its way and only then asks
+// whether it may, cancelling it if not, so a refused one could still reach its
+// server. The page's own process checks this policy before a redirect is
+// followed. It covers what the page asks for itself, not what a frame of
+// Apple's does: that frame has its own policy, and never the developer token.
+inline constexpr std::string_view kPlayerSitesPolicy =
+    "default-src blob: data: 'unsafe-inline' 'unsafe-eval' https://apple.com https://*.apple.com "
+    "https://mzstatic.com https://*.mzstatic.com";
 
 // The sign-in window's sites, with every name under them.
 inline constexpr std::array<std::string_view, 3> kSignInDomains{"apple.com", "mzstatic.com",

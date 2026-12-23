@@ -655,21 +655,42 @@ TEST_CASE("the environment can't change the browser's switches") {
     }
 }
 
-// The daemon gives QtWebEngine the player page's sites this way too
-// (kPlayerSitesOnlySwitch in page_policy.hpp).
-TEST_CASE("a redirect to a host left out of Chromium's rules is never sent") {
+TEST_CASE("the browser gets the switches it was asked for") {
     Seen seen;
     const RedirectServer server("localhost");
     REQUIRE(server.ready());
     Pages pages = test_pages();
-    pages[url("redirect.html")] =
+    pages[url("fetch.html")] =
         page_with("fetch('" + server.origin() +
                   "/start').then(() => say('am:got it'), () => say('am:failed'));");
     WebView::Options options = options_for(seen, pages);
-    // allows() lets it through, so only the rule stands in the way.
     options.allows = [](const UrlRequest&) { return true; };
-    options.browser_arguments.emplace_back(
-        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1");
+    options.browser_arguments.emplace_back("--host-resolver-rules=MAP * ~NOTFOUND");
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "fetch.html"));
+    CHECK(seen.wait_line("am:failed"));
+    CHECK(server.starts() == 0);
+}
+
+// The daemon gives the player page such a policy (kPlayerSitesPolicy in
+// page_policy.hpp).
+TEST_CASE("a redirect the page's own policy leaves out is never sent") {
+    Seen seen;
+    const RedirectServer server("localhost"); // from 127.0.0.1 to localhost
+    REQUIRE(server.ready());
+    Pages pages = test_pages();
+    pages[url("redirect.html")] =
+        "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src blob: "
+        "data: 'unsafe-inline' 'unsafe-eval' " +
+        server.origin() + "\">" +
+        page_with("fetch('" + server.origin() +
+                  "/start').then(() => say('am:got it'), () => say('am:failed'));");
+    WebView::Options options = options_for(seen, pages);
+    // allows() lets it through, so only the policy stands in the way.
+    options.allows = [](const UrlRequest&) { return true; };
     auto view = start(std::move(options));
     if (!view) {
         return;

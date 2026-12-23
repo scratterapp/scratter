@@ -159,7 +159,9 @@ class QtThread {
         QWebEngineUrlScheme scheme(scheme_name());
         scheme.setSyntax(QWebEngineUrlScheme::Syntax::Path);
         scheme.setFlags(QWebEngineUrlScheme::SecureScheme | QWebEngineUrlScheme::CorsEnabled |
-                        QWebEngineUrlScheme::FetchApiAllowed);
+                        QWebEngineUrlScheme::FetchApiAllowed |
+                        // A page's own policy needn't name it.
+                        QWebEngineUrlScheme::ContentSecurityPolicyIgnored);
         QWebEngineUrlScheme::registerScheme(scheme);
         QGuiApplication app(argc_, argv_.data());
         // Qt sets the user's locale for the whole process; the daemon's own

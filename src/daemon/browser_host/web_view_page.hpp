@@ -85,7 +85,13 @@ inline constexpr std::string_view kOfflineSwitch = "--proxy-server=http://127.0.
 // test films need CEF.
 [[nodiscard]] inline std::optional<std::string> web_view_page(std::string_view url) {
     if (url == kPlayerUrl) {
-        return std::string(kPlayerPage);
+        std::string page(kPlayerPage);
+#ifdef AM_WEB_VIEW_ASKS_LATE // src/pal/CMakeLists.txt
+        // Before the page's first script, or it wouldn't cover that.
+        page.insert(page.find('\n') + 1, "<meta http-equiv=\"Content-Security-Policy\" content=\"" +
+                                             std::string(kPlayerSitesPolicy) + "\">\n");
+#endif
+        return page;
     }
     return std::nullopt;
 }
@@ -175,9 +181,6 @@ class WebViewInbox {
     for (const std::string_view argument : kWebViewSwitches) {
         options.browser_arguments.emplace_back(argument);
     }
-#ifdef AM_WEB_VIEW_ASKS_LATE // src/pal/CMakeLists.txt
-    options.browser_arguments.emplace_back(kPlayerSitesOnlySwitch);
-#endif
     if (host.offline) {
         options.browser_arguments.emplace_back(kOfflineSwitch);
     }
