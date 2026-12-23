@@ -168,8 +168,12 @@ class SettingsKeeper {
             if (const auto loaded = load_settings(*folder_)) {
                 saved_ = *loaded;
             } else {
-                std::fprintf(stderr, "couldn't read the settings (%s); using the defaults\n",
+                // Saving would replace what couldn't be read with the defaults.
+                std::fprintf(stderr,
+                             "couldn't read the settings (%s); using the defaults, and saving "
+                             "nothing until the next start\n",
                              loaded.error().message().c_str());
+                folder_.reset();
             }
         }
         latest_ = saved_;
@@ -190,10 +194,13 @@ class SettingsKeeper {
     // failed, update() leaves it at that until the next change, rather than try
     // four times a second; calling this, as quitting does, tries again.
     void flush() {
-        if (!folder_ || latest_ == saved_) {
+        if (!folder_) {
             return;
         }
-        tried_ = latest_;
+        tried_ = latest_; // also when it's saved already: the last try may have been another
+        if (latest_ == saved_) {
+            return;
+        }
         if (const auto saved = save_settings(*folder_, latest_); saved) {
             saved_ = latest_;
         } else {
