@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -641,6 +642,17 @@ TEST_CASE("WebView asks allows() about where a redirect goes too") {
     REQUIRE(load_page(*view, seen, "redirect.html"));
     CHECK(seen.wait_line("am:start got it"));
     CHECK(server.ends() == refused + 1);
+}
+
+// People set these for every Qt browser they have, and Qt puts them before what
+// we ask for. ctest runs this case and the next with all three set
+// (tests/CMakeLists.txt); the next needs our switches to have arrived.
+TEST_CASE("the environment can't change the browser's switches") {
+    for (const char* name : {"QTWEBENGINE_CHROMIUM_FLAGS", "QTWEBENGINE_DISABLE_SANDBOX",
+                             "QTWEBENGINE_REMOTE_DEBUGGING"}) {
+        CAPTURE(name);
+        CHECK(std::getenv(name) == nullptr);
+    }
 }
 
 // The daemon gives QtWebEngine the player page's sites this way too

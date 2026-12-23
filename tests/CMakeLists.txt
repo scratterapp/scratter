@@ -166,6 +166,15 @@ foreach(test ${AM_TESTS})
                          PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED" ${extra_properties})
 endforeach()
 
+if(AM_WITH_QTWEBENGINE)
+    # Again, with what a user may have set for their other Qt browsers.
+    add_test(NAME qt_web_view_ignores_environment
+             COMMAND test_qt_web_view "the environment can't change the browser's switches,a redirect to a host left out of Chromium's rules is never sent")
+    set_tests_properties(qt_web_view_ignores_environment PROPERTIES
+        ENVIRONMENT "QTWEBENGINE_CHROMIUM_FLAGS=--mute-audio;QTWEBENGINE_DISABLE_SANDBOX=1;QTWEBENGINE_REMOTE_DEBUGGING=0"
+        SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
+endif()
+
 if(LINUX)
     # Plays the desktop's side of D-Bus with sd-bus directly.
     target_link_libraries(test_mpris_controls PRIVATE PkgConfig::LIBSYSTEMD)

@@ -24,6 +24,8 @@
 #include "web_view.hpp"
 
 #include "browser_files.hpp"
+#include "common/app_name.hpp"
+#include "pal/linux/browser_sandbox_internal.hpp"
 #include "pal/linux/qt_web_view_script.hpp"
 
 #include <QBuffer>
@@ -77,6 +79,19 @@ QByteArray scheme_name() {
 bool same_origin(const QUrl& a, const QUrl& b) {
     return a.scheme() == b.scheme() && a.host() == b.host() && a.port() == b.port();
 }
+
+// Settings people make for all their Qt browsers, which Qt puts before what we
+// ask for: the first replaces our switches (the sites' rule and Widevine among
+// them), the second turns the sandbox off and the third opens a port onto the
+// page, which holds the tokens. Forgotten before main(), as the environment
+// can't be changed once other threads may be reading it.
+[[maybe_unused]] const bool forgot_settings = [] {
+    for (const char* name : {"QTWEBENGINE_CHROMIUM_FLAGS", "QTWEBENGINE_DISABLE_SANDBOX",
+                             "QTWEBENGINE_REMOTE_DEBUGGING"}) {
+        ::unsetenv(name);
+    }
+    return true;
+}();
 
 // The one thread Qt and Chromium's browser side run on.
 class QtThread {
@@ -408,12 +423,15 @@ std::expected<WebView, std::error_code> WebView::create(Options options) {
         !options.on_audio || options.sample_rate_hz == 0) {
         return std::unexpected(std::make_error_code(std::errc::invalid_argument));
     }
-    // Chromium aborts the process when its sandbox can't start (#144).
-    if (const auto exe = executable_dir()) {
-        if (const auto sandbox = check_browser_sandbox(*exe); !sandbox) {
-            std::fprintf(stderr, "browser: %s\n", sandbox.error().c_str());
-            return std::unexpected(std::make_error_code(std::errc::operation_not_permitted));
-        }
+    // Chromium aborts the process when its sandbox can't start (#144). Not
+    // check_browser_sandbox(): that also takes CEF's setuid helper, which Qt
+    // turns off.
+    if (!linux_sandbox::user_namespaces_work()) {
+        std::fprintf(stderr,
+                     "browser: Chromium's sandbox can't start here: this system doesn't let %.*s "
+                     "make user namespaces. To fix it, allow unprivileged user namespaces\n",
+                     static_cast<int>(common::kDaemonName.size()), common::kDaemonName.data());
+        return std::unexpected(std::make_error_code(std::errc::operation_not_permitted));
     }
     QtThread& qt = QtThread::get(options.browser_arguments);
     auto impl = std::make_unique<Impl>(qt, nullptr);
