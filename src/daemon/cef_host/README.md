@@ -12,8 +12,8 @@ it, `cef_host_off.cpp` stands in on Linux, and on Windows
 Apple Music page (MusicKit JS, #4), which the daemon loads for `amctl load song ID`, and
 `sign_in_server.hpp` is the Apple ID sign-in page the daemon serves on 127.0.0.1 for the
 user's browser (#127, #165; `SignInHost` in `cef_host.cpp` runs it on a CefServer).
-`sign_in_http.hpp` reads and writes the HTTP for it where there's no CefServer (#289; nothing
-uses it yet). What the
+`sign_in_http.hpp` reads and writes the HTTP for it where there's no CefServer
+(`src/daemon/browser_host/sign_in_page_host.hpp`, #289). What the
 page is doing (the page it's on, its waiting scripts, its lines) is in `page_session.hpp`, which
 the WebView2 host shares (#200). Still to come: the VMP signature check.
 
