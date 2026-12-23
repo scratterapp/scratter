@@ -95,6 +95,10 @@ class LibraryView {
     // it; while another view is shown instead, call it once a frame so the
     // playlist is still forgotten when something else replaces the queue.
     void follow(const DaemonState& state);
+    // Plays what was clicked on the Home page once its songs are here. Call it
+    // every time round the window's loop while the daemon is connected, whatever
+    // is shown, so a click never waits for this view to come back.
+    void play_when_ready(const DaemonState& state, DaemonLink& link);
     // Id of the playlist currently owning the daemon's queue, or empty.
     [[nodiscard]] std::string_view active_playlist_id() const { return active_playlist_id_; }
     // Its name, for "Playing from" in the now-playing view, or empty.

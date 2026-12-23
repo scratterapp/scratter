@@ -47,6 +47,8 @@ class SearchView {
     // The catalog id of the song clicked last, for the tests. Empty again
     // when a newer command's answer came before the song's was seen.
     [[nodiscard]] std::optional<std::uint64_t> asked_for() const { return asked_song_; }
+    // The newest click's request; another one after a click on a song.
+    [[nodiscard]] RequestId asked_request() const { return asked_request_; }
 
   private:
     void draw_songs(const SearchPage& page, DaemonLink& link);
