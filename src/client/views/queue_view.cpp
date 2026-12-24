@@ -17,6 +17,11 @@ void QueueView::follow(const DaemonState& state) {
     }
     if (search_ != nullptr) {
         known_.learn(search_->state());
+        if (const std::uint64_t changes = search_->store_changes(); changes != store_changes_) {
+            store_changes_ = changes;
+            known_.forget_unknown();
+            asked_list_.reset(); // ask for the names it hadn't
+        }
         const std::vector<LookedUpSong> looked_up = search_->take_lookups();
         known_.learn(looked_up);
     }

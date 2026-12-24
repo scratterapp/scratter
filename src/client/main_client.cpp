@@ -456,6 +456,13 @@ int run_window(int argc, char** argv) {
         if (!connected || !state.has_auth || state.auth != am::common::AuthState::SignedIn) {
             user_library.clear();
         }
+        // Search in the user's own store (#199): a song from another one can't
+        // be played in full. Asked for after the playlists, which are shown first.
+        const am::client::LibraryState in_library = user_library.state();
+        if (in_library.status == am::client::LibraryStatus::Ready) {
+            user_library.load_storefront();
+        }
+        catalog_search.set_storefront(in_library.storefront);
         // Signing out clears them, also in a hidden window that draws nothing.
         search_view.follow_sign_in(state);
         searches_keeper.update(search_view.recent());
