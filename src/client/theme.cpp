@@ -108,6 +108,7 @@ void apply_colors() {
     colors[ImGuiCol_ScrollbarGrab] = kRaised;
     colors[ImGuiCol_Separator] = kRaised;
     colors[ImGuiCol_NavCursor] = kText;
+    colors[ImGuiCol_TextLink] = kText;
     colors[ImGuiCol_TextSelectedBg] = {kText.x, kText.y, kText.z, 0.25f};
 }
 

@@ -417,7 +417,7 @@ int run_window(int argc, char** argv) {
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
     library.set_queue(&queue_view);
-    am::client::SettingsView settings_view{settings.theme, AM_CLIENT_VERSION};
+    am::client::SettingsView settings_view{settings.theme, AM_CLIENT_VERSION, AM_REPO_URL};
     library.set_settings(&settings_view);
     am::client::Screen screen = am::client::kStartScreen;
 

@@ -203,7 +203,9 @@ am_enable_warnings(am-ui)
 # The daemon it starts when none is running (#407): its file name, with .exe on
 # Windows. The two sit side by side, as AM_UI_NAME relies on too.
 target_compile_definitions(am-ui PRIVATE AM_DAEMON_FILE="$<TARGET_FILE_NAME:${AM_DAEMON_TARGET}>"
-                                         AM_CLIENT_VERSION="${PROJECT_VERSION}") # for About
+                                         # For About:
+                                         AM_CLIENT_VERSION="${PROJECT_VERSION}"
+                                         AM_REPO_URL="https://github.com/scratterapp/scratter")
 # Built next to the daemon (the top of the build folder), not in src/client/:
 # the daemon starts the am-ui that sits beside it when the desktop asks to see
 # the player and no window is open (issue #41), as it does once installed.
