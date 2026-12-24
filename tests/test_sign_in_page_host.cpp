@@ -9,14 +9,18 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <expected>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -26,6 +30,38 @@
 #include <vector>
 
 namespace {
+
+// Longer than a std::string keeps inside itself, so its copies are on the heap.
+constexpr std::string_view kLateToken = "LateTokenLateTokenLateTokenLateTokenLateToken";
+
+// While `watching`, how many heap blocks were freed with kLateToken still in
+// them. operator new, below, keeps each block's size in front of it.
+std::atomic<bool> watching{false};
+std::atomic<int> freed_with_token{0};
+constexpr std::size_t kSizeRoom = alignof(std::max_align_t);
+
+void* allocate(std::size_t bytes) noexcept {
+    void* block = std::malloc(kSizeRoom + bytes);
+    if (block == nullptr) {
+        std::abort(); // exceptions are off, so there's no bad_alloc to throw
+    }
+    ::new (block) std::size_t{bytes};
+    return static_cast<char*>(block) + kSizeRoom;
+}
+
+void release(void* memory) noexcept {
+    if (memory == nullptr) {
+        return;
+    }
+    char* const block = static_cast<char*>(memory) - kSizeRoom;
+    if (watching) {
+        const std::size_t bytes = *std::launder(reinterpret_cast<std::size_t*>(block));
+        if (std::string_view(static_cast<char*>(memory), bytes).contains(kLateToken)) {
+            ++freed_with_token;
+        }
+    }
+    std::free(block);
+}
 
 using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
@@ -48,6 +84,7 @@ struct Client {
     std::uint16_t port = 1234;
     std::deque<std::string> sends; // one piece per read
     bool hangs = false;            // stays silent after them, instead of leaving
+    bool holds_back = false;       // sends nothing until the listener is stopped
     std::string got;
     bool read_from = false;
     bool closed = false;
@@ -110,6 +147,10 @@ class FakeConnection {
         std::unique_lock lock(network_->mutex);
         client_->read_from = true;
         network_->changed.notify_all();
+        if (client_->holds_back &&
+            !network_->changed.wait_until(lock, deadline, [&] { return network_->stopped; })) {
+            return fail(std::errc::timed_out);
+        }
         if (client_->sends.empty()) {
             if (!client_->hangs) {
                 return 0U;
@@ -121,7 +162,8 @@ class FakeConnection {
         std::string& piece = client_->sends.front();
         const std::size_t count = std::min(piece.size(), buffer.size());
         std::ranges::copy(std::string_view(piece).substr(0, count), buffer.begin());
-        piece.erase(0, count);
+        std::ranges::fill(piece.begin(), piece.begin() + static_cast<std::ptrdiff_t>(count), ' ');
+        piece.erase(0, count); // blanked first: what's left behind isn't the host's
         if (piece.empty()) {
             client_->sends.pop_front();
         }
@@ -263,13 +305,30 @@ struct SignIn {
         const std::size_t start = at + kSetCookie.size();
         return loaded.substr(start, loaded.find(';', start) - start);
     }
-    static std::string token_post(std::string_view cookie) {
+    static std::string token_post(std::string_view cookie, std::string_view token = "AkUhd+") {
         return "POST /token HTTP/1.1\r\nHost: 127.0.0.1:50000\r\nOrigin: " + std::string(kOrigin) +
-               "\r\nCookie: " + std::string(cookie) + "\r\nContent-Length: 6\r\n\r\nAkUhd+";
+               "\r\nCookie: " + std::string(cookie) +
+               "\r\nContent-Length: " + std::to_string(token.size()) + "\r\n\r\n" +
+               std::string(token);
     }
 };
 
 } // namespace
+
+void* operator new(std::size_t bytes) { return allocate(bytes); }
+void* operator new[](std::size_t bytes) { return allocate(bytes); }
+void* operator new(std::size_t bytes, const std::nothrow_t& /*unused*/) noexcept {
+    return allocate(bytes);
+}
+void* operator new[](std::size_t bytes, const std::nothrow_t& /*unused*/) noexcept {
+    return allocate(bytes);
+}
+void operator delete(void* memory) noexcept { release(memory); }
+void operator delete[](void* memory) noexcept { release(memory); }
+void operator delete(void* memory, std::size_t /*unused*/) noexcept { release(memory); }
+void operator delete[](void* memory, std::size_t /*unused*/) noexcept { release(memory); }
+void operator delete(void* memory, const std::nothrow_t& /*unused*/) noexcept { release(memory); }
+void operator delete[](void* memory, const std::nothrow_t& /*unused*/) noexcept { release(memory); }
 
 TEST_CASE("a sign-in from address to token, served without CEF", "[sign_in_page_host]") {
     SignIn sign_in;
@@ -411,4 +470,21 @@ TEST_CASE("going away stops a request under way, and says nothing", "[sign_in_pa
     sign_in.reset();
     CHECK(stuck->closed);
     CHECK(std::chrono::steady_clock::now() - started < kWait);
+}
+
+TEST_CASE("a token that arrives while going away is wiped (#511)", "[sign_in_page_host]") {
+    std::optional<SignIn> sign_in;
+    sign_in.emplace();
+    const auto late = SignIn::client(SignIn::token_post(sign_in->load(), kLateToken));
+    late->holds_back = true;
+    sign_in->network.connect(late);
+    REQUIRE(sign_in->network.wait([&] { return late->read_from; }));
+
+    // Going away stops the listener, and only then does the token come in.
+    freed_with_token = 0;
+    watching = true;
+    sign_in.reset();
+    watching = false;
+    CHECK(late->got.starts_with("HTTP/1.1 200 OK\r\n")); // it was read, and taken
+    CHECK(freed_with_token == 0);
 }
