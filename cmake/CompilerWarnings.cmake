@@ -1,10 +1,8 @@
 function(am_enable_warnings target)
     if(MSVC)
-        # C4324 ("structure was padded due to alignment specifier") fires on every
-        # alignas(64) cache-line split, where the padding is the point.
+        # C4324: the padding from alignas(64) is the point.
         target_compile_options(${target} PRIVATE /W4 /WX /permissive- /GR- /EHs-c- /wd4324)
-        # Tells the MSVC standard library that exceptions are off, otherwise its
-        # headers warn (C4530) under /EHs-c- and /WX turns that into an error.
+        # Without this MSVC's headers warn (C4530) with exceptions off.
         target_compile_definitions(${target} PRIVATE _HAS_EXCEPTIONS=0)
     else()
         target_compile_options(${target} PRIVATE

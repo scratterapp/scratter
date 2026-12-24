@@ -1,69 +1,6 @@
 #pragma once
 
-// What goes inside an IPC frame's payload (spec section 3.2.1, "Message bodies").
-//
-// ipc_protocol.hpp defines the 32-byte header. This file defines the bodies
-// that follow it, for the messages the daemon and a client need first:
-//
-//   Opcode               Body                 Sent by
-//   HelloReq             HelloBody            client, first thing after connecting
-//   HelloAck             HelloBody            daemon, in reply
-//   Ping                 (none)               client, to check the daemon is alive
-//   Pong                 (none)               daemon, in reply; its header's seq_id
-//                                             is the Ping's, not a new one
-//   PlayReq              (none)               client
-//   PauseReq             (none)               client
-//   StopReq              (none)               client
-//   SetVolumeReq         SetVolumeBody        client
-//   SetRepeatModeReq     SetRepeatModeBody    client, to loop the queue or one song
-//   SeekReq              SeekBody             client, to jump to a point in the track
-//   CommandAck           CommandResultBody    daemon, when a request worked
-//   CommandNak           CommandResultBody    daemon, when it didn't
-//   PlaybackStateEvent   PlaybackStateBody    daemon, whenever play state, volume or repeat mode
-//                                             changes
-//   LoadTrackReq         LoadTrackBody        client, to switch what plays
-//   TrackChangedEvent    TrackChangedBody     daemon, after each switch and right after
-//                                             HelloAck, so a new client knows what plays
-//   RaiseWindowEvent     (none)               daemon, to every connected window, when the
-//                                             desktop asks to raise the player (MPRIS Raise)
-//   QueueReplaceReq      queue list           client, to play a list (an album, a playlist)
-//   QueueAppendReq       queue list           client, to add to the end of the queue
-//   NextTrackReq         (none)               client, to play the next item in the queue
-//   PreviousTrackReq     (none)               client, to go back an item or to the start
-//   QueueGetReq          (none)               client, to be sent the whole queue
-//   QueueChangedEvent    QueueStatusBody      daemon, to every client after each replace or
-//                                             append, and right after HelloAck
-//   QueueListEvent       queue list           daemon, the whole queue, only to the client
-//                                             that sent QueueGetReq
-//   AuthEscalationReq    AuthEscalationBody   client, about the Apple ID sign-in (#127)
-//   AuthStatusEvent      AuthStatusBody       daemon, right after HelloAck, then whenever
-//                                             where sign-in stands changes or is asked
-//   SignInPageEvent      SignInPageBody       daemon, only to the client that asked to sign
-//                                             in, once the sign-in page in the user's own
-//                                             browser is ready
-//
-// "(none)" means payload_bytes is 0 and the frame is just the header. That is
-// still a 32-byte message, so the IPC channel's "no empty messages" rule
-// doesn't get in the way.
-//
-// Sending and receiving:
-//
-//   Sender:                                   Receiver, after validate_frame():
-//     FrameHeader h{};                          auto payload = frame.subspan(kFrameHeaderBytes);
-//     h.opcode = Opcode::SetVolumeReq;          auto body = decode_body<SetVolumeBody>(payload);
-//     h.seq_id = next_id++;                     if (!body) { send a CommandNak; }
-//     auto bytes = encode_message(h, SetVolumeBody{.volume_percent = 50});
-//
-// Every body is a plain fixed-size struct sent as its raw bytes, the same way
-// as the header and for the same reasons (see ipc_protocol.hpp): no padding,
-// little-endian on both platforms, converted with std::bit_cast and memcpy.
-//
-// A "queue list" is the one payload whose length varies: a QueueListHead and
-// then `count` QueueItems, each fixed-size the same way. It has its own pair
-// of functions, encode_queue_message() and decode_queue_list(), at the end.
-//
-// Other opcodes (QueueRemoveReq, QueueShuffleReq, ...) get bodies when the
-// code that needs them is written.
+// Payload bodies (spec 3.2.1): fixed-size structs sent as raw bytes, so no padding.
 
 #include "common/ipc_protocol.hpp"
 #include "common/telemetry_shm.hpp"
@@ -82,350 +19,171 @@
 
 namespace am::common {
 
-// Why a payload was rejected.
 enum class BodyError : std::uint8_t {
-    WrongSize, // payload isn't exactly the size of the body this opcode carries
-    BadValue,  // right size, but a field holds a value this build doesn't accept
+    WrongSize,
+    BadValue,
 };
-
-// ---- The bodies --------------------------------------------------------------
 
 inline constexpr std::size_t kPeerNameBytes = 32;
 
-// The name am-ui says in its HelloReq. It's how the daemon tells a window
-// from amctl or a test: RaiseWindowEvent goes only to clients that gave this
-// name, and if none did, the daemon starts a window instead.
+// RaiseWindowEvent goes only to clients that say this name.
 inline constexpr std::string_view kWindowPeerName = "am-ui";
 
-// HelloReq and HelloAck. Each side says who it is, mostly for log lines
-// ("am-ui connected"). There is no version number in here: the frame header
-// already carries one, and validate_frame() drops any frame whose version
-// doesn't match before its body is ever read.
 struct HelloBody {
-    // UTF-8, padded with zero bytes. A name that fills all 32 bytes has no
-    // terminating zero, so read it with peer_name(), never as a C string.
+    // Zero-padded; not terminated when full.
     std::array<char, kPeerNameBytes> name;
 };
 
-// SetVolumeReq. The daemon's output volume, 0 (silent) to 100 (full).
 struct SetVolumeBody {
     std::uint8_t volume_percent;
 };
 
 inline constexpr std::uint8_t kMaxVolumePercent = 100;
 
-// SetRepeatModeReq. What the play queue does at its end (RepeatMode, shared
-// with the telemetry page).
 struct SetRepeatModeBody {
     RepeatMode mode;
 };
 
-// SeekReq. Jump to `position_micros` from the start of the track. Always an
-// absolute position: a relative jump ("+10 s") is worked out by the sender
-// from the position it last heard, the way MPRIS's Seek(offset) already is.
-// A position past the end is clamped to the end by the daemon. The tone (no
-// length) and TrackSource::None (nothing loaded) get CommandNak / NotSupported.
+// Absolute position; the daemon clamps one past the end.
 struct SeekBody {
     std::uint64_t position_micros;
 };
 
-// The biggest position a SeekBody may carry. The daemon keeps positions in
-// std::chrono::microseconds, which is signed 64-bit, so anything above this
-// would turn negative on the way in.
+// std::chrono::microseconds is signed.
 inline constexpr std::uint64_t kMaxSeekMicros = 0x7FFF'FFFF'FFFF'FFFF;
 
-// The answer to a request, carried by CommandAck (status Ok) and CommandNak
-// (any other status). request_seq_id is the seq_id from the request's header,
-// which is how the client knows which request this answers.
 enum class CommandStatus : std::uint8_t {
     Ok = 0,
-    BadRequest = 1,   // the request's body didn't decode (wrong size or value)
-    NotSupported = 2, // a known opcode this daemon can't handle yet
-    Failed = 3,       // understood, but doing it went wrong
+    BadRequest = 1,
+    NotSupported = 2,
+    Failed = 3,
 };
 
 struct CommandResultBody {
     std::uint64_t request_seq_id;
     Opcode request_opcode;
     CommandStatus status;
-    std::array<std::uint8_t, 6> reserved; // sent as zero; makes the size 16 with no padding
+    std::array<std::uint8_t, 6> reserved;
 };
 
-// PlaybackStateEvent. Sent when the play state, volume or repeat mode changes, so a client
-// doesn't have to poll. The smoothly moving position is in the telemetry page;
-// the one here is just where playback was when the event was sent. The repeat
-// mode is here too, so a client that sleeps while idle hears it change.
 struct PlaybackStateBody {
     std::uint64_t position_micros;
-    PlaybackState state; // shared with the telemetry page (telemetry_shm.hpp)
+    PlaybackState state;
     std::uint8_t volume_percent;
-    RepeatMode repeat_mode; // shared with the telemetry page; an older daemon sends 0, Off
-    std::array<std::uint8_t, 5> reserved; // sent as zero; makes the size 16 with no padding
+    RepeatMode repeat_mode;
+    std::array<std::uint8_t, 5> reserved;
 };
 
-// Where the audio comes from: the daemon's own test sources, a song from the
-// Apple Music catalog played through MusicKit JS in CEF (#4), or None when
-// nothing is loaded yet (#181). Only Catalog uses the catalog id, and None
-// only appears in TrackChangedEvent (never in LoadTrackReq or a queue). A
-// daemon built without CEF can only play the tone and refuses the films and
-// songs with CommandNak / NotSupported.
 enum class TrackSource : std::uint8_t {
-    Tone = 0,         // the daemon's 440 Hz test tone
-    ClearFilm = 1,    // Google's unencrypted test film, through CEF
-    WidevineFilm = 2, // Google's Widevine test film, through CEF
-    Catalog = 3,      // an Apple Music song, by catalog id, through CEF
-    None = 4,         // nothing loaded yet (TrackChangedEvent only)
+    Tone = 0,
+    ClearFilm = 1,
+    WidevineFilm = 2,
+    Catalog = 3,
+    None = 4,
 };
 
-// LoadTrackReq. Stops whatever plays and switches to `source`. The play state
-// carries over: if it was playing, the new source plays. The daemon's play
-// queue becomes this one item (see QueueItem below).
+// Replaces the queue with this one item; the play state carries over.
 struct LoadTrackBody {
-    std::uint64_t catalog_id; // Apple Music catalog id for Catalog; 0 for the test sources
+    std::uint64_t catalog_id;
     TrackSource source;
-    std::array<std::uint8_t, 7> reserved; // sent as zero; makes the size 16 with no padding
+    std::array<std::uint8_t, 7> reserved;
 };
 
-// Room for what the desktop and the window show about a track. Apple Music
-// titles run long (a classical track can name the work, the movement and the
-// performers), so 256 bytes each; artwork links are around 150 bytes today.
 inline constexpr std::size_t kTrackTitleBytes = 256;
 inline constexpr std::size_t kTrackArtistBytes = 256;
 inline constexpr std::size_t kTrackAlbumBytes = 256;
 inline constexpr std::size_t kTrackArtworkUrlBytes = 512;
 
-// TrackChangedEvent. What plays now: sent after each switch (a LoadTrackReq,
-// a QueueReplaceReq, Next and Previous, or the queue moving on by itself at
-// the end of a song), and right after HelloAck, so a client that just
-// connected knows too. `queue_index` says which item of the play queue it
-// is; that's how a client hears the index moved, since the queue itself
-// (QueueChangedEvent) is only sent again when it changes. It's kNoQueueIndex
-// when nothing is loaded (TrackSource::None) or while what plays isn't an item
-// of the queue as last announced (a QueueReplaceReq or LoadTrackReq is still
-// switching), and a client checks any other value against the queue's count.
-// The same things the daemon hands the desktop's media controls (TrackInfo in
-// src/pal/interfaces/media_controls.hpp).
-//
-// The four text fields are UTF-8, padded with zero bytes. Like HelloBody::name
-// they may be completely full with no terminating zero, so read them with
-// track_title() and the others below, never as C strings. Fill them with
-// make_text_field() (cut at a character boundary) and make_url_field() (a link
-// that doesn't fit is left out, since a cut one points at nothing). Any of
-// them can be empty: the receiver leaves that line blank.
+// Also sent right after HelloAck. queue_index is kNoQueueIndex while what plays isn't in the
+// announced queue. Text fields are zero-padded and not terminated when full.
 struct TrackChangedBody {
-    std::uint64_t catalog_id;      // as in LoadTrackBody
-    std::uint64_t duration_micros; // 0 for the tone, for None, or when not known yet
+    std::uint64_t catalog_id;
+    std::uint64_t duration_micros;
     TrackSource source;
-    std::array<std::uint8_t, 3> reserved; // sent as zero
-    std::uint32_t queue_index;            // which item of the play queue this is, or kNoQueueIndex
+    std::array<std::uint8_t, 3> reserved;
+    std::uint32_t queue_index;
     std::array<char, kTrackTitleBytes> title;
     std::array<char, kTrackArtistBytes> artist;
     std::array<char, kTrackAlbumBytes> album;
-    std::array<char, kTrackArtworkUrlBytes> artwork_url; // https:// link to the cover art
+    std::array<char, kTrackArtworkUrlBytes> artwork_url;
 };
 
-// The daemon's play queue (#129) is a list of these, one per song (or test
-// source), and a current index. An item is exactly what a LoadTrackReq loads.
-// The same song can be in it twice, so clients follow the index, not the id.
+// The same song can be queued twice, so follow the index, not the id.
 using QueueItem = LoadTrackBody;
 
-// Sentinel index used in TrackChangedBody::queue_index (when nothing is loaded
-// or while what plays isn't an item of the queue clients were last told about)
-// and in QueueListHead::current_index (for an empty QueueListEvent).
 inline constexpr std::uint32_t kNoQueueIndex = 0xFFFF'FFFF;
 
-// The start of a queue list: QueueReplaceReq, QueueAppendReq and
-// QueueListEvent. `count` QueueItems follow it, with nothing in between.
-//
-//   QueueReplaceReq   the new queue (1 to kMaxQueueItems); the daemon switches
-//                     to item `current_index`, and the play state carries over
-//                     as for a LoadTrackReq
-//   QueueAppendReq    items to add at the end (1 to kMaxQueueItems);
-//                     `current_index` is sent as 0 and ignored. If something is
-//                     already loaded, what plays doesn't change; if the queue
-//                     was empty (TrackSource::None), the daemon switches to
-//                     item 0 as for a QueueReplaceReq. If the queue would pass
-//                     kMaxQueueItems, nothing is added and the answer is
-//                     CommandNak / Failed.
-//   QueueListEvent    the whole queue (0 to kMaxQueueItems), the item playing
-//                     now (or the one a switch is on its way to), and its
-//                     revision; sent only to the client that asked with
-//                     QueueGetReq. When nothing is loaded yet, `count` is 0 and
-//                     `current_index` is kNoQueueIndex.
-//
-// A request's `revision` is sent as 0 and ignored.
+// Followed by `count` QueueItems. An append ignores current_index; requests send revision 0.
 struct QueueListHead {
-    std::uint32_t count;                  // 1 to kMaxQueueItems (0 allowed in QueueListEvent)
-    std::uint32_t current_index;          // below count, or kNoQueueIndex when count is 0
-    std::uint32_t revision;               // QueueListEvent: as in QueueStatusBody
-    std::array<std::uint8_t, 4> reserved; // sent as zero; makes the size 16 with no padding
+    std::uint32_t count;
+    std::uint32_t current_index;
+    std::uint32_t revision;
+    std::array<std::uint8_t, 4> reserved;
 };
 
-// The most items a queue list carries, and so the longest queue the daemon
-// keeps: as many as fit in one frame, so the whole queue always goes to a
-// client in one message. A longer playlist is cut there.
+// As many as fit in one frame.
 inline constexpr std::size_t kMaxQueueItems =
     (kMaxPayloadBytes - sizeof(QueueListHead)) / sizeof(QueueItem);
 
-// QueueChangedEvent. The queue changed (a replace, an append, or a
-// LoadTrackReq making it one item): how long it is now and its revision,
-// which goes up by one with every change. Sent to every client, and to each
-// right after HelloAck. It's small on purpose: a whole queue can be 64 KiB,
-// and sending that to every client on every change could fill the socket or
-// pipe of one that's slow to read, which the daemon treats as stuck and
-// disconnects. A client that shows the queue sends QueueGetReq when the
-// revision isn't the one it has, and only it gets the list. It keeps one
-// QueueGetReq in flight, waiting for the QueueListEvent before it asks again:
-// two unread lists can fill a Windows pipe the same way. If the revision in
-// that list is already behind, it asks once more.
+// Only the revision is broadcast: whole queues could fill a slow client's pipe, and the daemon then
+// drops it. A client keeps one QueueGetReq in flight.
 struct QueueStatusBody {
-    std::uint32_t count;                  // 0 to kMaxQueueItems (0 when nothing is loaded yet)
-    std::uint32_t revision;               // wraps around after 2^32 changes
-    std::array<std::uint8_t, 8> reserved; // sent as zero; makes the size 16 with no padding
+    std::uint32_t count;
+    std::uint32_t revision;
+    std::array<std::uint8_t, 8> reserved;
 };
 
-// The Apple ID sign-in (#127, spec 3.3.3). With only the developer token,
-// MusicKit plays Apple's 30-second previews; a full song needs the
-// Music-User-Token Apple hands out when someone signs in. The credential vault
-// is the only place that token is stored. The daemon saves it there and gives it
-// to the player page; am-ui reads it from there itself, for the library view
-// (src/client/user_library.hpp). It never goes over IPC: these messages carry
-// what to do, where sign-in stands and (SignInPageEvent) where the sign-in page
-// is, nothing else.
+// The Music-User-Token never goes over IPC (#127, spec 3.3.3).
 
-// AuthEscalationReq. What the client wants done about sign-in. The daemon
-// answers with CommandAck or CommandNak like any request. After the CommandAck:
-//
-//   Query     an AuthStatusEvent to the asker, straight away
-//   SignIn    the CommandAck means it has started; every client gets an
-//   SignOut   AuthStatusEvent as it goes (SigningIn) and when it's done,
-//             whatever the outcome, so the asker always hears back
-//
-// Where the sign-in shows depends on the daemon. One that opens a window of
-// its own does so. One whose sign-in is a page in the user's own browser
-// (see SignInPageBody) sends the asker a SignInPageEvent with its address
-// once the page is ready, after the SigningIn event, and the asker opens it.
-//
-// What each action does in each state (the same list is in the
-// AuthEscalationReq row of the spec's message table):
-//
-//   Query     any state: Ack, then the state as it is, to the asker. One
-//             exception: Unavailable with VaultRefused (there is a keyring,
-//             but it wouldn't hand the token over) reads the vault again,
-//             since it may be unlocked now. The asker gets Checking, then
-//             every client gets the result, as at startup.
-//   SignIn    SignedOut: starts. SigningIn: Ack, then the state, as for a
-//             Query; a daemon whose sign-in is a page in the user's browser
-//             also sends the asker a new SignInPageEvent once the page is
-//             ready. SignedIn (sign out first): Ack, then the state, as for a
-//             Query.
-//             Checking (try again when it's done) or Unavailable: Nak Failed.
-//             A daemon that can't open the sign-in yet: Nak NotSupported.
-//   SignOut   SignedIn: starts. SignedOut: Ack, then the state, as for a
-//             Query. SigningIn: closes the sign-in, then SignedOut.
-//             Checking or Unavailable: Nak Failed.
-//
-// The daemon never opens the sign-in by itself: with no Music-User-Token, or
-// one Apple stops taking, it says SignedOut and songs play as previews until
-// a client asks.
+// Replies per state: the AuthEscalationReq row of the spec's message table. The daemon never opens
+// the sign-in on its own.
 enum class AuthAction : std::uint8_t {
-    Query = 0,   // say where sign-in stands (and read a refusing vault again)
-    SignIn = 1,  // open Apple's sign-in; NotSupported without CEF
-    SignOut = 2, // forget the saved Music-User-Token: previews only from then on
+    Query = 0,
+    SignIn = 1,
+    SignOut = 2,
 };
 
 struct AuthEscalationBody {
     AuthAction action;
-    std::array<std::uint8_t, 7> reserved; // sent as zero, ignored when read: room to grow
+    std::array<std::uint8_t, 7> reserved;
 };
 
-// AuthStatusEvent. Where sign-in stands. Sent right after HelloAck (so a new
-// client knows), to every client when the vault check at startup is done
-// (Checking turns into one of the others), and as described above for each
-// AuthEscalationReq.
 enum class AuthState : std::uint8_t {
-    Checking = 0,    // the daemon is still reading the vault (a locked keyring asks first)
-    SignedOut = 1,   // no Music-User-Token saved: songs play as previews
-    SigningIn = 2,   // Apple's sign-in is open, in a window or the user's browser
-    SignedIn = 3,    // a Music-User-Token is saved: songs play in full
-    Unavailable = 4, // no vault to read or save a token in, or (with VaultRefused) one that
-                     // wouldn't be read; the daemon's log says why
+    Checking = 0,
+    SignedOut = 1,
+    SigningIn = 2,
+    SignedIn = 3,
+    Unavailable = 4,
 };
 
-// Why the last sign-in, sign-out or vault read didn't do what was asked. The
-// state says where things stand; this says what went wrong on the way, so a
-// client can tell "signed out" from "your sign-out didn't happen". It stays on
-// every event after that, to the client that connects later and to each
-// Query, until the next attempt starts; None until one fails.
-//
-// A later daemon may add values. A client that gets one it doesn't know
-// treats it as "something went wrong" rather than refusing the event, so
-// is_valid() doesn't check it.
+// Stays set until the next attempt. A later daemon may add values, so is_valid() doesn't check it
+// and clients treat an unknown one as a generic failure.
 enum class AuthProblem : std::uint8_t {
     None = 0,
-    VaultRefused = 1,    // the vault couldn't be read or written: a locked keyring's prompt
-                         // was dismissed, or the keyring failed. The state is as before.
-    SignInCancelled = 2, // the sign-in was closed, or not finished in time
-    SignInFailed = 3,    // Apple refused the sign-in, or the page couldn't reach it
-    TokenRefused = 4,    // Apple stopped taking the saved Music-User-Token; it's forgotten
+    VaultRefused = 1,
+    SignInCancelled = 2,
+    SignInFailed = 3,
+    TokenRefused = 4,
 };
 
 struct AuthStatusBody {
     AuthState state;
     AuthProblem problem;
-    std::array<std::uint8_t, 6> reserved; // sent as zero, ignored when read: room to grow
+    std::array<std::uint8_t, 6> reserved;
 };
 
-// SignInPageEvent. Where the sign-in page is, when the daemon's sign-in is a
-// page in the user's own browser: an address on 127.0.0.1 that the daemon
-// serves itself while the sign-in lasts. The CEF daemon signs in this way:
-// on Linux it keeps the Apple ID password out of an X11 window CEF would
-// open, which other X11 apps can read; that helps only as far as the browser
-// itself runs on Wayland, as current Firefox and Chromium do by default. A
-// daemon that opens a window of its own never sends it.
-//
-//   - Only to the client whose SignIn started it, once the page is ready:
-//     after the SigningIn AuthStatusEvent, since the page may first wait for
-//     the developer token to be read from the vault. am-ui opens it in the
-//     user's browser; amctl prints it.
-//   - A SignIn while SigningIn gets that asker a new address too, so a
-//     closed tab or a window that went away can open the page again. The new
-//     address replaces any not loaded yet; a page already loaded keeps
-//     working.
-//   - The asker disconnecting doesn't end the sign-in. It ends when the page
-//     hands over a token, on a SignOut, when an address is loaded twice
-//     (SignInFailed), or after a time the daemon picks (SignInCancelled).
-//     The page itself lets the user try again if Apple's sign-in is closed
-//     or fails.
-//   - If the page can't be served there is no address: the attempt ends
-//     SignedOut with SignInFailed.
-//
-// The path holds a secret, and another local user can read a browser's
-// command line, and with it the address. So the daemon answers only
-// connections from programs running as its own user, and each address works
-// once: the first load uses it up, and a second one ends the attempt with
-// SignInFailed. The address is never logged, and the Music-User-Token goes
-// from the page straight to the daemon, never through a client. The rest of
-// what the server checks is in spec 3.3.3.
-//
-// It comes from another process and a client hands it to the desktop to
-// open, so is_valid() takes only what is_sign_in_page_url() allows: plain
-// http on 127.0.0.1 with a port and a path of letters, digits and -._~/. The
-// address is zero-padded, with nothing after the first zero byte.
+// Sent only to the client whose SignIn started it. The path holds a secret: never log it (spec
+// 3.3.3).
 inline constexpr std::size_t kSignInPageUrlBytes = 128;
 inline constexpr std::string_view kSignInPageUrlPrefix = "http://127.0.0.1:";
-// Ports below this are reserved for system services; CefServer won't bind them.
+// CefServer won't bind lower ports.
 inline constexpr std::uint32_t kMinSignInPagePort = 1025;
 
 struct SignInPageBody {
-    std::array<char, kSignInPageUrlBytes> url; // http://127.0.0.1:<port>/<path>
+    std::array<char, kSignInPageUrlBytes> url;
 };
 
-// True for an address SignInPageBody may carry: "http://127.0.0.1:", a port
-// from 1025 to 65535 in digits with no leading zero, then "/" and a path of
-// ASCII letters, digits and -._~/ only. That leaves out anything that could
-// point elsewhere or mean something else to a browser: another scheme or
-// host, a user name (@), percent-escapes, a backslash, a query or a fragment.
+// Strict on purpose: a client hands this address to the desktop to open.
 [[nodiscard]] constexpr bool is_sign_in_page_url(std::string_view url) noexcept {
     if (!url.starts_with(kSignInPageUrlPrefix)) {
         return false;
@@ -460,10 +218,7 @@ static_assert(!is_sign_in_page_url("http://127.0.0.1:0/"));
 static_assert(!is_sign_in_page_url("http://127.0.0.1:41917/a?b"));
 static_assert(!is_sign_in_page_url("http://localhost:41917/"));
 
-// What every body has to be for raw-byte sending to be safe: copyable as
-// plain bytes, and every byte belonging to a field (no padding, whose bytes
-// would be garbage on the wire). Floats fail the second test, which is why
-// volume is a whole-number percent.
+// Sent as raw bytes, so no padding (which rules out floats).
 template <typename T>
 concept WireBody = std::is_trivially_copyable_v<T> && std::has_unique_object_representations_v<T>;
 
@@ -499,12 +254,6 @@ static_assert(WireBody<QueueStatusBody> && sizeof(QueueStatusBody) == 16);
 static_assert(offsetof(QueueStatusBody, revision) == 4);
 static_assert(kMaxQueueItems == 4095);
 static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMaxPayloadBytes);
-
-// ---- Field checks ------------------------------------------------------------
-//
-// decode_body() calls the matching is_valid() after the size check. Enum
-// fields can hold any byte off the wire, so each one is checked against the
-// values this build knows, the same way validate_header() checks the opcode.
 
 [[nodiscard]] constexpr bool is_valid(const HelloBody&) noexcept { return true; }
 
@@ -567,23 +316,15 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
     return false;
 }
 
-// A catalog song needs its catalog id, and Apple's ids start at 1. The test
-// sources and None have none, so a nonzero one there means the sender meant
-// something this build doesn't know.
 [[nodiscard]] constexpr bool is_valid_catalog_id(TrackSource source,
                                                  std::uint64_t catalog_id) noexcept {
     return is_known(source) && (source == TrackSource::Catalog) == (catalog_id != 0);
 }
 
-// LoadTrackReq and QueueItem only carry something that can be played: None is
-// refused.
 [[nodiscard]] constexpr bool is_valid(const LoadTrackBody& body) noexcept {
     return body.source != TrackSource::None && is_valid_catalog_id(body.source, body.catalog_id);
 }
 
-// TrackChangedEvent may carry None when nothing is loaded yet: then it has no
-// catalog id, no length, no queue index and no text (each text field starts
-// with its zero padding, so it reads as empty).
 [[nodiscard]] constexpr bool is_valid(const TrackChangedBody& body) noexcept {
     if (!is_valid_catalog_id(body.source, body.catalog_id)) {
         return false;
@@ -606,8 +347,7 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
     return false;
 }
 
-// The state only: `problem` may hold a value from a later daemon (see
-// AuthProblem).
+// `problem` may hold a value from a later daemon.
 [[nodiscard]] constexpr bool is_valid(const AuthStatusBody& body) noexcept {
     switch (body.state) {
     case AuthState::Checking:
@@ -620,8 +360,6 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
     return false;
 }
 
-// The address up to the first zero byte must be one is_sign_in_page_url()
-// allows, and every byte after that zero must be zero too.
 [[nodiscard]] constexpr bool is_valid(const SignInPageBody& body) noexcept {
     const std::string_view all(body.url.data(), body.url.size());
     const std::size_t end = std::min(all.find('\0'), all.size());
@@ -637,10 +375,6 @@ static_assert(!is_valid(AuthStatusBody{.state = AuthState{5}, .problem = {}, .re
 static_assert(is_valid(AuthStatusBody{
     .state = AuthState::SignedIn, .problem = AuthProblem{200}, .reserved = {}}));
 
-// ---- Encode and decode -------------------------------------------------------
-
-// A whole frame (header then body) as one block of bytes, ready for
-// IpcChannel::send(). Sets header.payload_bytes to the body's size.
 template <WireBody Body>
 [[nodiscard]] std::array<std::byte, kFrameHeaderBytes + sizeof(Body)>
 encode_message(FrameHeader header, const Body& body) noexcept {
@@ -653,9 +387,6 @@ encode_message(FrameHeader header, const Body& body) noexcept {
     return frame;
 }
 
-// Reads a body out of a received payload (the bytes after the header).
-// Refuses a payload that isn't exactly sizeof(Body) bytes, then checks the
-// fields with is_valid().
 template <WireBody Body>
 [[nodiscard]] std::expected<Body, BodyError>
 decode_body(std::span<const std::byte> payload) noexcept {
@@ -671,9 +402,6 @@ decode_body(std::span<const std::byte> payload) noexcept {
     return body;
 }
 
-// For the requests that carry no body (PlayReq, PauseReq, StopReq,
-// NextTrackReq, PreviousTrackReq and QueueGetReq): any payload at all is a
-// malformed request.
 [[nodiscard]] constexpr std::expected<void, BodyError>
 expect_no_body(std::span<const std::byte> payload) noexcept {
     if (!payload.empty()) {
@@ -682,12 +410,9 @@ expect_no_body(std::span<const std::byte> payload) noexcept {
     return {};
 }
 
-// ---- Queue lists -------------------------------------------------------------
-
-// A received queue list: the head's current_index, and the items.
 struct QueueList {
     std::uint32_t current_index = 0;
-    std::uint32_t revision = 0; // QueueListEvent only
+    std::uint32_t revision = 0;
     std::vector<QueueItem> items;
 };
 
@@ -700,9 +425,6 @@ static_assert(is_valid(QueueStatusBody{.count = 1, .revision = 0, .reserved = {}
 static_assert(is_valid(QueueStatusBody{.count = 4095, .revision = 0xFFFF'FFFF, .reserved = {}}));
 static_assert(!is_valid(QueueStatusBody{.count = 4096, .revision = 1, .reserved = {}}));
 
-// Whether `count` items with `current_index` make a queue list: 1 to
-// kMaxQueueItems with the index on one of them, or (for QueueListEvent only,
-// when nothing is loaded yet) empty with `current_index == kNoQueueIndex`.
 [[nodiscard]] constexpr bool is_valid_queue_list(std::size_t count, std::size_t current_index,
                                                  bool allow_empty = false) noexcept {
     if (count == 0) {
@@ -718,7 +440,6 @@ static_assert(is_valid_queue_list(0, kNoQueueIndex, true));
 static_assert(is_valid_queue_list(1, 0));
 static_assert(!is_valid_queue_list(1, kNoQueueIndex, true));
 
-// The three opcodes whose payload is a queue list.
 [[nodiscard]] constexpr bool is_queue_list_opcode(Opcode opcode) noexcept {
     return opcode == Opcode::QueueReplaceReq || opcode == Opcode::QueueAppendReq ||
            opcode == Opcode::QueueListEvent;
@@ -730,12 +451,6 @@ static_assert(is_queue_list_opcode(Opcode::QueueListEvent));
 static_assert(!is_queue_list_opcode(Opcode::QueueGetReq));
 static_assert(!is_queue_list_opcode(static_cast<Opcode>(0xFF)));
 
-// A whole queue frame (header, QueueListHead, then the items), ready for
-// IpcChannel::send(). Sets header.payload_bytes. `revision` is for a
-// QueueListEvent; requests leave it 0. Refuses (BadValue) an opcode that isn't
-// a queue-list opcode, or a list decode_queue_list() would refuse for that
-// opcode: empty on a request (or on QueueListEvent without kNoQueueIndex), too
-// long, the index past the end, or an item that isn't a valid LoadTrackBody.
 [[nodiscard]] inline std::expected<std::vector<std::byte>, BodyError>
 encode_queue_message(FrameHeader header, std::size_t current_index,
                      std::span<const QueueItem> items, std::uint32_t revision = 0) {
@@ -765,11 +480,6 @@ encode_queue_message(FrameHeader header, std::size_t current_index,
     return frame;
 }
 
-// Reads a queue list out of a received payload for `opcode`. BadValue if
-// `opcode` isn't a queue-list opcode; WrongSize unless the payload is exactly
-// a head and `count` items; BadValue for a list is_valid_queue_list() refuses
-// (only QueueListEvent allows an empty list, with current_index ==
-// kNoQueueIndex), or any item decode_body<LoadTrackBody>() would refuse.
 [[nodiscard]] inline std::expected<QueueList, BodyError>
 decode_queue_list(Opcode opcode, std::span<const std::byte> payload) {
     if (!is_queue_list_opcode(opcode)) {
@@ -802,11 +512,6 @@ decode_queue_list(Opcode opcode, std::span<const std::byte> payload) {
     return list;
 }
 
-// ---- Names -------------------------------------------------------------------
-
-// Packs `name` into HelloBody's fixed field, padded with zero bytes. Anything
-// past 32 bytes is cut off (which can split a multi-byte UTF-8 character;
-// fine for a log line).
 [[nodiscard]] constexpr std::array<char, kPeerNameBytes>
 make_peer_name(std::string_view name) noexcept {
     std::array<char, kPeerNameBytes> field{};
@@ -814,28 +519,17 @@ make_peer_name(std::string_view name) noexcept {
     return field;
 }
 
-// The name in a received HelloBody: everything up to the first zero byte, or
-// all 32 bytes if there isn't one.
 [[nodiscard]] constexpr std::string_view peer_name(const HelloBody& body) noexcept {
     const std::string_view all(body.name.data(), body.name.size());
     return all.substr(0, all.find('\0'));
 }
 
-// ---- Track text --------------------------------------------------------------
-
-// Packs `text` into one of TrackChangedBody's N-byte text fields, padded with
-// zero bytes. Unlike a peer name it's shown to the user, so a long one is cut
-// before the character that doesn't fit whole, never in the middle of it.
-//
-//   .title = make_text_field<kTrackTitleBytes>(title),
 template <std::size_t N>
 [[nodiscard]] constexpr std::array<char, N> make_text_field(std::string_view text) noexcept {
     std::size_t length = text.size();
     if (length > N) {
         length = N;
-        // UTF-8 continuation bytes look like 10xxxxxx. Back up while the
-        // first byte that doesn't fit is one, so the cut lands on the start
-        // of a character.
+        // Don't cut inside a UTF-8 character.
         while (length > 0 && (static_cast<unsigned char>(text[length]) & 0xC0U) == 0x80U) {
             --length;
         }
@@ -845,8 +539,7 @@ template <std::size_t N>
     return field;
 }
 
-// Packs a link into the artwork field. One that doesn't fit is left out
-// (an empty field) rather than cut, because a cut link points at nothing.
+// A cut link points at nothing.
 [[nodiscard]] constexpr std::array<char, kTrackArtworkUrlBytes>
 make_url_field(std::string_view url) noexcept {
     if (url.size() > kTrackArtworkUrlBytes) {
@@ -855,19 +548,12 @@ make_url_field(std::string_view url) noexcept {
     return make_text_field<kTrackArtworkUrlBytes>(url);
 }
 
-// The text in a received field: everything up to the first zero byte, or the
-// whole field if there isn't one.
 template <std::size_t N>
 [[nodiscard]] constexpr std::string_view text_field(const std::array<char, N>& field) noexcept {
     const std::string_view all(field.data(), field.size());
     return all.substr(0, all.find('\0'));
 }
 
-// ---- Sign-in page -------------------------------------------------------------
-
-// A SignInPageBody for `url`, zero-padded. BadValue for an address
-// is_sign_in_page_url() refuses or one longer than the field: a cut address
-// would point somewhere else, so it isn't cut.
 [[nodiscard]] constexpr std::expected<SignInPageBody, BodyError>
 make_sign_in_page(std::string_view url) noexcept {
     if (url.size() > kSignInPageUrlBytes || !is_sign_in_page_url(url)) {
@@ -878,7 +564,6 @@ make_sign_in_page(std::string_view url) noexcept {
     return body;
 }
 
-// The address in a received SignInPageBody.
 [[nodiscard]] constexpr std::string_view sign_in_page_url(const SignInPageBody& body) noexcept {
     return text_field(body.url);
 }
@@ -898,7 +583,7 @@ make_sign_in_page(std::string_view url) noexcept {
 
 static_assert(text_field(make_text_field<4>("abc")) == "abc");
 static_assert(text_field(make_text_field<4>("abcdef")) == "abcd");
-static_assert(text_field(make_text_field<4>("abc\xC3\xA9")) == "abc"); // 'é' doesn't fit whole
+static_assert(text_field(make_text_field<4>("abc\xC3\xA9")) == "abc");
 static_assert(text_field(make_url_field("https://example.com/a.jpg")) ==
               "https://example.com/a.jpg");
 
