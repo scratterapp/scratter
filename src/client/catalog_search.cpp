@@ -27,6 +27,13 @@ namespace {
 // playlists come to about 40 KB of strings and structs.
 constexpr std::size_t kPageArenaBytes = std::size_t{512} * 1024;
 
+// The biggest answer the parser takes; simdjson holds about 5.7 times this for
+// as long as the search lives. The biggest request asks for 300 songs' names
+// (net::kMaxSongIdsPerRequest), which leaves about 3.4 KiB a song; a search
+// (25 of each kind) needs far less. 512 KiB would leave a lookup only 1.7 KiB a
+// song.
+constexpr std::size_t kMaxAnswerBytes = std::size_t{1024} * 1024;
+
 // A lookup that failed for a reason that may pass is asked again after 2 s,
 // then 4 s, 8 s, ... never more than 60 s apart.
 constexpr std::chrono::seconds kRetryFirst{2};
@@ -123,7 +130,8 @@ std::string search_status_line(const SearchState& state) {
     case SearchStatus::Searching:
         return "Searching for " + quoted + "\xE2\x80\xA6"; // …
     case SearchStatus::Done:
-        if (state.page && state.page->results.songs.empty() && state.page->results.albums.empty()) {
+        if (state.page && state.page->results.songs.empty() && state.page->results.albums.empty() &&
+            state.page->results.playlists.empty()) {
             return "Nothing found for " + quoted;
         }
         return {};
@@ -391,7 +399,7 @@ struct CatalogSearch::Impl {
 
     // Nothing when it worked.
     std::optional<Failure> start_http() {
-        auto made = net::CatalogParser::create();
+        auto made = net::CatalogParser::create(kMaxAnswerBytes);
         if (!made) {
             return Failure{.message = "Out of memory for the search"};
         }

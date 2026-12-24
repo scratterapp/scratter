@@ -37,6 +37,8 @@ bool BrowserHost::set_user_token(std::string&&) { return false; }
 
 void BrowserHost::sign_in() {}
 
+void BrowserHost::sign_in_saved(bool) {}
+
 void BrowserHost::cancel_sign_in() {}
 
 void BrowserHost::load_song(std::uint64_t, std::uint64_t, std::uint64_t) {}
