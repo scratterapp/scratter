@@ -61,11 +61,11 @@ UserToken::Vault vault(AuthState found, const std::shared_ptr<VaultCalls>& calls
             },
             .save = [calls](const std::string& token) -> std::expected<void, std::string> {
                 std::lock_guard lock(calls->mutex);
-                calls->saved.push_back(token);
-                calls->order.push_back("save " + token);
                 if (calls->refuse_save) {
                     return std::unexpected("the keyring is locked");
                 }
+                calls->saved.push_back(token);
+                calls->order.push_back("save " + token);
                 return {};
             }};
 }
@@ -110,6 +110,7 @@ struct Page {
     Tokens given; // every token handed to the page, "" for signed out
     int cancels = 0;
     int forgets = 0;
+    std::vector<bool> saved; // what the sign-in page was told
 
     SignInHooks hooks() {
         return {.has_page = [this] { return there; },
@@ -119,6 +120,7 @@ struct Page {
                         return takes_tokens;
                     },
                 .cancel_sign_in = [this] { ++cancels; },
+                .sign_in_saved = [this](bool ok) { saved.push_back(ok); },
                 .forget_waiting = [this] { ++forgets; }};
     }
 };
@@ -255,6 +257,23 @@ TEST_CASE("a sign-in that is closed or fails leaves the page signed out", "[sign
     }
 }
 
+TEST_CASE("the sign-in page hears whether the keyring kept the token, once", "[sign-in-sync]") {
+    for (const bool refuses : {false, true}) {
+        CAPTURE(refuses);
+        Fixture f(AuthState::SignedOut);
+        f.calls->refuse_save = refuses;
+        f.open_sign_in();
+        PageEvent event = answer(PageSignIn::SignedIn, "new-token");
+        f.sign_in->answered(event);
+        (void)f.sign_in->sync();
+        CHECK(f.page.saved.empty()); // not before the keyring has answered
+        f.finish();
+        (void)f.sign_in->sync();
+        (void)f.sign_in->sync();
+        CHECK(f.page.saved == std::vector<bool>{!refuses});
+    }
+}
+
 TEST_CASE("signing out takes the token from the keyring and the page", "[sign-in-sync]") {
     Fixture f(AuthState::SignedIn);
     f.read();
@@ -320,6 +339,7 @@ TEST_CASE("a sign-out during a sign-in closes it, and late answers change nothin
     CHECK(f.sign_in->sync() == Action::None);
     CHECK(f.page.given == Tokens{""}); // it never had the late token
     CHECK(f.calls->saved.empty());
+    CHECK(f.page.saved == std::vector<bool>{false}); // the late token isn't kept
 }
 
 TEST_CASE("a sign-out while the token is being saved takes it out again", "[sign-in-sync]") {
@@ -330,13 +350,34 @@ TEST_CASE("a sign-out while the token is being saved takes it out again", "[sign
     CHECK_FALSE(f.user_token->awaiting_sign_in());
 
     CHECK(f.sign_in->sign_out().status == CommandStatus::Ok);
-    CHECK(f.page.cancels == 1);
+    CHECK(f.page.cancels == 0); // the page stays up to hear how it went (#512)
+    CHECK(f.sign_in->sync() == Action::None);
+    CHECK(f.page.saved.empty());
     f.finish(); // the save, then the remove it starts
 
     CHECK(f.user_token->state() == AuthState::SignedOut);
     CHECK(f.calls->removes == 1);
     CHECK(f.sign_in->sync() == Action::None);
     CHECK(f.page.given == Tokens{""});
+    CHECK(f.page.saved == std::vector<bool>{false});
+}
+
+TEST_CASE("a sign-out the keyring refuses after a save says it's signed in", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedOut);
+    f.open_sign_in();
+    PageEvent event = answer(PageSignIn::SignedIn, "new-token");
+    f.sign_in->answered(event);
+    {
+        const std::lock_guard lock(f.calls->mutex);
+        f.calls->refuse_remove = true;
+    }
+    CHECK(f.sign_in->sign_out().status == CommandStatus::Ok);
+    f.finish();
+
+    // The token is still in the keyring, and the page says what the app does.
+    CHECK(f.user_token->state() == AuthState::SignedIn);
+    (void)f.sign_in->sync();
+    CHECK(f.page.saved == std::vector<bool>{true});
 }
 
 TEST_CASE("a renewed token goes into the keyring and to the host (#300)", "[sign-in-sync]") {

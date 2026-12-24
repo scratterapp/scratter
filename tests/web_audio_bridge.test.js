@@ -67,7 +67,10 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
     const captureListeners = [];
 
     class HTMLMediaElement {
-        constructor() { this.paused = true; this.listeners = {}; }
+        constructor() { this.paused = true; this.listeners = {}; this.crossOrigin = null; this.loads = []; }
+        get src() { return this.loads.at(-1)?.src ?? ''; }
+        // A load goes by what crossOrigin is when it begins.
+        set src(address) { this.loads.push({ src: String(address), crossOrigin: this.crossOrigin }); }
         addEventListener(name, listener) { (this.listeners[name] ??= []).push(listener); }
         fire(name) { for (const listener of this.listeners[name] ?? []) listener({ target: this }); }
         play() { plays.push(this); return Promise.resolve(); }
@@ -308,6 +311,27 @@ test('a ring that isn\'t one is given back and never written', async () => {
     await settle();
     assert.equal(p.released.length, 0);
     assert.equal(p.contexts.length, 0);
+});
+
+// Web Audio reads another site's media as silence unless it's loaded with CORS,
+// and Apple's previews are on another site (#426).
+test('media from another site is asked for with CORS before it loads', () => {
+    const p = openPage();
+    const loaded = (address, crossOrigin = null) => {
+        const element = p.element();
+        element.crossOrigin = crossOrigin;
+        element.src = address;
+        assert.equal(element.src, String(address));
+        assert.equal(element.loads.length, 1);
+        return element.loads[0].crossOrigin;
+    };
+    assert.equal(loaded('https://audio-ssl.example/preview.m4a'), 'anonymous');
+    assert.equal(loaded('HTTPS://audio-ssl.example/preview.m4a'), 'anonymous');
+    assert.equal(loaded(new URL('https://audio-ssl.example/preview.m4a')), 'anonymous');
+    // What the page asked for itself stays, and so do the page's own addresses.
+    assert.equal(loaded('https://audio-ssl.example/preview.m4a', 'use-credentials'), 'use-credentials');
+    assert.equal(loaded('blob:https://player.invalid/1'), null);
+    assert.equal(loaded(''), null);
 });
 
 test('a media element is tapped once, when it plays, and only while it plays is it on', async () => {

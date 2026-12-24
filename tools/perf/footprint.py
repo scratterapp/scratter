@@ -16,6 +16,8 @@ prints, for each one:
     several times over.
   - PSS: the same, but a page shared by N processes counts 1/N in each. The
     PSS column adds up to what the whole thing really costs the machine.
+  - swap: memory the kernel moved out of RAM to swap (SwapPss, shared out like
+    PSS). RSS, PSS and own don't include it.
   - own: anonymous plus shared memory (RssAnon + RssShmem), the memory the
     process asked for itself. The soak test watches the same number.
   - CPU: share of one CPU core used while watching. 100% is one core flat out.
@@ -29,7 +31,12 @@ Under the table it lists the daemon's busiest threads, to tell the CPU our
 own code uses (the reactor, and render() on PipeWire's audio thread) from
 Chromium's.
 
-PSS and GPU need the same access as a debugger. Chromium's sandboxed processes
+On a PC that's short of memory, no total here can be compared with another
+run's: the kernel also drops code from files such as libcef.so out of RAM, and
+that shows up nowhere, not even under swap. So once more than a few MB are
+swapped out, the script says so instead of judging the memory goal.
+
+PSS, swap and GPU need the same access as a debugger. Chromium's sandboxed processes
 refuse that to normal users, so without sudo those columns show "?" for them.
 sudo only reads /proc here; it doesn't start or change anything.
 
@@ -50,6 +57,9 @@ TICKS_PER_SECOND = os.sysconf("SC_CLK_TCK")
 # Spec section 1 and docs/RATIONALE.md.
 TARGET_HEADLESS_MB = 115
 TARGET_DAEMON_CPU_PERCENT = 0.5
+
+# With more than this swapped out, the memory total says little (see the top).
+MAX_SWAP_MB = 5
 
 
 def parse_arguments():
@@ -263,6 +273,22 @@ def mb(kb: int | None) -> str:
     return "?" if kb is None else f"{kb / 1024:.1f}"
 
 
+def memory_line(pss_kb: int, swap_kb: int, complete: bool) -> str:
+    """The memory total against the goal. `complete` is False when some process
+    wouldn't show its PSS."""
+    if not complete:
+        return (f"memory: PSS unreadable for some processes; run with sudo for the real total "
+                f"(goal under {TARGET_HEADLESS_MB} MB)")
+    total_mb = (pss_kb + swap_kb) / 1024
+    if swap_kb > MAX_SWAP_MB * 1024:
+        return (f"memory: at least {total_mb:.0f} MB, {mb(swap_kb)} MB of it swapped out. The PC is "
+                f"or was short of memory, so don't compare this number: restart the daemon and "
+                f"measure again on a quiet PC (goal under {TARGET_HEADLESS_MB} MB)")
+    verdict = "meets" if total_mb < TARGET_HEADLESS_MB else "over"
+    return (f"memory: {total_mb:.0f} MB really used (PSS + swap), goal under "
+            f"{TARGET_HEADLESS_MB} MB: {verdict}")
+
+
 def main():
     args = parse_arguments()
     daemon_pid = args.pid or find_daemon()
@@ -277,13 +303,14 @@ def main():
     time.sleep(args.seconds)
     elapsed = time.monotonic() - started
 
-    header = (f"{'process':<32} {'pid':>7} {'RSS MB':>8} {'PSS MB':>8} {'own MB':>8} "
+    header = (f"{'process':<32} {'pid':>7} {'RSS MB':>8} {'PSS MB':>8} {'swap MB':>8} "
+              f"{'own MB':>8} "
               f"{'CPU %':>6} {'wakeups/s':>10}  GPU")
     print()
     print(header)
     print("-" * len(header))
 
-    totals = {"rss": 0, "pss": 0, "own": 0, "cpu": 0.0, "wakeups": 0.0}
+    totals = {"rss": 0, "pss": 0, "swap": 0, "own": 0, "cpu": 0.0, "wakeups": 0.0}
     pss_complete = True
     gpu_known = True
     gpu_users = []
@@ -299,6 +326,7 @@ def main():
         own = status.get("RssAnon", 0) + status.get("RssShmem", 0)
         rollup = kb_fields(f"/proc/{pid}/smaps_rollup")
         pss = rollup.get("Pss") if rollup else None
+        swap = rollup.get("SwapPss", 0) if rollup else None
         cpu = 100 * (ticks - ticks_before[pid]) / TICKS_PER_SECOND / elapsed
         wakeups = None
         if switches is not None and switches_before[pid] is not None:
@@ -316,6 +344,7 @@ def main():
             pss_complete = False
         else:
             totals["pss"] += pss
+            totals["swap"] += swap or 0
         if gpu is None:
             gpu_known = False
             gpu_text = "?"
@@ -326,16 +355,18 @@ def main():
         else:
             gpu_text = "no"
         wakeups_text = "?" if wakeups is None else f"{wakeups:.0f}"
-        print(f"{kind:<32} {pid:>7} {mb(rss):>8} {mb(pss):>8} {mb(own):>8} "
-              f"{cpu:>6.1f} {wakeups_text:>10}  {gpu_text}")
+        print(f"{kind:<32} {pid:>7} {mb(rss):>8} {mb(pss):>8} {mb(swap):>8} "
+              f"{mb(own):>8} {cpu:>6.1f} {wakeups_text:>10}  {gpu_text}")
         if args.threads and wakeups is not None:
             for name, rate in busiest_threads(pid, switches_before[pid], switches, elapsed,
                                               args.threads):
-                print(f"  {name:<30} {'':>41} {rate:>10.0f}")
+                print(f"  {name:<30} {'':>50} {rate:>10.0f}")
 
     print("-" * len(header))
-    pss_total = mb(totals["pss"]) + ("+" if not pss_complete else "")
-    print(f"{'total':<32} {'':>7} {mb(totals['rss']):>8} {pss_total:>8} "
+    more = "" if pss_complete else "+"
+    pss_total = mb(totals["pss"]) + more
+    swap_total = mb(totals["swap"]) + more
+    print(f"{'total':<32} {'':>7} {mb(totals['rss']):>8} {pss_total:>8} {swap_total:>8} "
           f"{mb(totals['own']):>8} {totals['cpu']:>6.1f} {totals['wakeups']:>10.0f}")
     print()
 
@@ -353,14 +384,7 @@ def main():
     print()
 
     # Against the goals in the spec (section 1) and docs/RATIONALE.md.
-    if pss_complete:
-        pss_mb = totals["pss"] / 1024
-        verdict = "meets" if pss_mb < TARGET_HEADLESS_MB else "over"
-        print(f"memory: {pss_mb:.0f} MB really used (PSS), goal under {TARGET_HEADLESS_MB} MB: "
-              f"{verdict}")
-    else:
-        print(f"memory: PSS unreadable for some processes; run with sudo for the real total "
-              f"(goal under {TARGET_HEADLESS_MB} MB)")
+    print(memory_line(totals["pss"], totals["swap"], pss_complete))
     verdict = "meets" if totals["cpu"] < TARGET_DAEMON_CPU_PERCENT else "over"
     print(f"CPU: {totals['cpu']:.1f}% of one core, all processes together, goal under "
           f"{TARGET_DAEMON_CPU_PERCENT}%: {verdict}")
