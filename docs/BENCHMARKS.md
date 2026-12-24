@@ -188,8 +188,8 @@ RTX 4050, plugged in, the Balanced power plan. Windows has no PSS, and plays
 through WebView2 rather than CEF, so the memory and CPU here don't compare with
 the tables above.
 
-**The whole player**, a release build of `main` at 3985866, signed in, with the
-window open. CPU and wake-ups (context switches) are over 36 seconds, for the
+**The whole player**, a release build of 2026-12-23 (`main` plus the pull requests
+open then, #480 and #518 among them), signed in, with the window open. CPU and wake-ups (context switches) are over 36 seconds, for the
 daemon and the 8 WebView2 processes it started. The first two lines are the same
 song.
 
