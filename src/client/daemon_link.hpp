@@ -135,12 +135,16 @@ class DaemonLink {
     // NotSupported: it can't serve the sign-in page.
     RequestId sign_in();
     RequestId sign_out();
+    // How many times sign_out() was called. For the window's thread, which
+    // makes the calls.
+    [[nodiscard]] std::uint64_t sign_outs() const { return sign_outs_; }
     // Asks where sign-in stands. When the keyring wouldn't hand the sign-in
     // over (Unavailable with VaultRefused), the daemon reads it again:
     // DaemonState::auth goes to Checking, then to what it found.
     RequestId check_sign_in();
 
   private:
+    std::uint64_t sign_outs_ = 0;
     struct Impl;
     explicit DaemonLink(std::unique_ptr<Impl> impl);
     RequestId ask(Command command, std::uint8_t volume_percent,

@@ -45,6 +45,7 @@
 #include "client/views/settings_view.hpp"
 #include "client/views/spectrum.hpp"
 #include "client/views/waiting_view.hpp"
+#include "client/recent_searches.hpp"
 #include "client/window_settings.hpp"
 #include "browser_files.hpp"
 #include "common/app_name.hpp"
@@ -409,6 +410,11 @@ int run_window(int argc, char** argv) {
     am::client::CoverArt covers{{}, wake};
     am::client::NowPlayingView now_playing{renderer_name, &covers};
     am::client::SearchView search_view{catalog_search, &covers};
+    // Like the theme, only for this run when there's no settings folder.
+    am::client::RecentSearchesKeeper searches_keeper{
+        settings_folder ? std::optional{*settings_folder} : std::nullopt};
+    search_view.set_recent(searches_keeper.load());
+    std::uint64_t sign_outs_seen = 0;
     am::client::LibraryView library{user_library, &search_view, &covers};
     am::client::HomeView home_view{user_library, &covers};
     library.set_home(&home_view);
@@ -450,6 +456,9 @@ int run_window(int argc, char** argv) {
         if (!connected || !state.has_auth || state.auth != am::common::AuthState::SignedIn) {
             user_library.clear();
         }
+        // Signing out clears them, also in a hidden window that draws nothing.
+        search_view.follow_sign_in(state);
+        searches_keeper.update(search_view.recent());
         if (connected) {
             library.play_when_ready(state, **link);
         }
@@ -545,6 +554,11 @@ int run_window(int argc, char** argv) {
         } else {
             am::client::draw_waiting_view(fonts, state, starter);
         }
+        if ((*link)->sign_outs() != sign_outs_seen) {
+            sign_outs_seen = (*link)->sign_outs();
+            search_view.clear_recent();
+        }
+        searches_keeper.update(search_view.recent());
         // After the views asked for their covers, and before the frame is
         // rendered, so no texture it draws is let go of.
         covers.update(*renderer);
@@ -599,6 +613,7 @@ int run_window(int argc, char** argv) {
 
         update_window(keys);
     }
+    searches_keeper.flush(search_view.recent());
     return 0;
 }
 
