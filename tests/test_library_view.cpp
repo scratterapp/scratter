@@ -22,6 +22,7 @@
 #include "http_test_server.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <imgui.h>
 
@@ -1483,5 +1484,86 @@ TEST_CASE("Home lists what Apple put together, and a click plays it (#484)", "[l
             scene.screen = Screen::Library;
         }
         CHECK_FALSE(scene.view.home_open());
+    }
+}
+
+TEST_CASE("a click on an album or a playlist in Search plays it (#502, #503)",
+          "[library][search]") {
+    using am::client::Command;
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    const std::string_view kind = GENERATE("albums", "playlists");
+    INFO(kind);
+    SearchScene s;
+    s.server.answer(am::net::catalog_search_request("token", "us", "hallway", 25, "").url,
+                    am::test::Answer{.body = R"({"results":{")" + std::string{kind} +
+                                             R"(":{"data":[{"id":"55","type":")" +
+                                             std::string{kind} + R"(","href":"/v1/catalog/us/)" +
+                                             std::string{kind} +
+                                             R"(/55","attributes":{"name":"Sampler"}}]}}})"});
+    const std::string songs = "/v1/catalog/us/" + std::string{kind} + "/55/tracks?limit=100";
+    s.scene.state.has_queue = true;
+    s.scene.state.queue_revision = 4;
+    s.open_search();
+    s.type_and_enter("hallway");
+    REQUIRE(s.wait_until_done());
+
+    const auto click_it = [&] {
+        for (int y = 100; y < 500 && s.scene.library.state().item_songs.id == 0; y += 8) {
+            s.scene.click({size.x * 0.6f, static_cast<float>(y)});
+        }
+    };
+    const auto wait_for_songs = [&] {
+        for (int i = 0; i < 500 && s.scene.library.state().item_songs.status ==
+                                       am::client::FetchStatus::Loading;
+             ++i) {
+            s.scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        s.scene.frame();
+    };
+
+    SECTION("its songs become the queue, named after it") {
+        s.scene.server.answer(songs, {.body = std::string{kTracksP1Json}});
+        click_it();
+        REQUIRE(s.scene.library.state().item_songs.id == 1);
+        wait_for_songs();
+        const auto answer = s.scene.wait_for_command(Command::ReplaceQueue);
+        REQUIRE(answer);
+        s.scene.state.last_result =
+            am::client::CommandResult{.id = answer->id,
+                                      .command = Command::ReplaceQueue,
+                                      .outcome = am::client::CommandOutcome::Ok};
+        s.scene.state.queue_revision = 5;
+        s.scene.frame();
+        CHECK(s.scene.view.active_playlist_name() == "Sampler");
+        CHECK(s.scene.view.search_open());
+    }
+    SECTION("nothing is played when its songs can't be had") {
+        s.scene.server.answer(songs, {.status = 404});
+        click_it();
+        REQUIRE(s.scene.library.state().item_songs.id == 1);
+        wait_for_songs();
+        CHECK_FALSE(s.scene.view.asked_queue_request());
+    }
+    SECTION("a jump in the queue calls it off") {
+        am::client::QueueView queue{&s.scene.library};
+        s.scene.view.set_queue(&queue);
+        set_queue_state(s.scene.state, 3, 1, 2);
+        s.scene.click(toggle_at(size, true));
+        REQUIRE(s.scene.view.queue_open());
+        s.scene.server.answer(
+            songs, {.body = std::string{kTracksP1Json}, .delay = std::chrono::milliseconds{1500}});
+        click_it();
+        CHECK(click_down_the_queue(s.scene) == std::vector<std::size_t>{0, 2});
+        CHECK(s.scene.library.state().item_songs.status == am::client::FetchStatus::Loading);
+        wait_for_songs();
+        CHECK_FALSE(s.scene.view.asked_queue_request());
+    }
+    SECTION("signed out, it isn't asked for") {
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        click_it();
+        CHECK(s.scene.library.state().item_songs.id == 0);
+        CHECK_FALSE(s.scene.view.asked_queue_request());
     }
 }

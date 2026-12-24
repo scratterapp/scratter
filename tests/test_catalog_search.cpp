@@ -261,6 +261,32 @@ TEST_CASE("a search fails with a line that says why", "[search]") {
     CHECK_FALSE(search.state().page);
 }
 
+TEST_CASE("an answer too big for the search's parser fails cleanly", "[search]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    // Good JSON, just over 1 MiB of it.
+    std::string huge = read_sample("search.json");
+    huge.append(std::size_t{1024} * 1024, ' ');
+    server.answer(path_for("rooms"), Answer{.body = huge});
+    server.answer(path_for("hallway light"), Answer{.body = read_sample("search.json")});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    search.search("rooms");
+    REQUIRE(wakes.wait_for(search, finished));
+    const SearchState s = search.state();
+    CHECK(s.status == SearchStatus::Failed);
+    CHECK(s.message == "Can't read Apple's answer (the response is too large)");
+    CHECK_FALSE(s.page);
+
+    // The next search works as before.
+    search.search("hallway light");
+    REQUIRE(wakes.wait_for(search,
+                           [](const SearchState& n) { return n.searches == 2 && finished(n); }));
+    CHECK(search.state().status == SearchStatus::Done);
+}
+
 TEST_CASE("a search with no server to answer it fails", "[search]") {
     std::string origin;
     {
@@ -407,6 +433,32 @@ TEST_CASE("350 unknown ids are looked up in two requests, each id once", "[searc
     CHECK(server.requests() == 2);
     CHECK(search.take_lookups().empty());
     CHECK(keyring.reads() == 1);
+}
+
+TEST_CASE("the biggest lookup's answer fits the parser", "[search][lookup]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::vector<std::uint64_t> ids = ids_from(1'000'000, 300);
+    // 3 KB of attributes nobody reads on each song: about 930 KB in all.
+    std::string body = songs_body(ids);
+    const std::string extra = ",\"unread\":\"" + std::string(3000, 'x') + "\"}}";
+    for (std::size_t at = body.find("}}"); at != std::string::npos;
+         at = body.find("}}", at + extra.size())) {
+        body.replace(at, 2, extra);
+    }
+    REQUIRE(body.size() > std::size_t{900} * 1000);
+    REQUIRE(body.size() < std::size_t{1024} * 1024);
+    server.answer(songs_path(ids), Answer{.body = body});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    search.lookup_songs(ids);
+    const auto got = wait_for_lookups(search, 300);
+    REQUIRE(got.size() == 300);
+    for (const auto& song : got) {
+        CHECK(song.found);
+    }
 }
 
 TEST_CASE("ids the catalog doesn't return come back not found", "[search][lookup]") {

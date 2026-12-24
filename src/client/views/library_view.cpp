@@ -121,10 +121,11 @@ void LibraryView::follow(const DaemonState& state) {
 }
 
 void LibraryView::play_when_ready(const DaemonState& state, DaemonLink& link) {
-    if (home_ == nullptr) {
-        return;
+    std::optional<ItemPlayer::Play> play = home_ != nullptr ? home_->take_play() : std::nullopt;
+    if (!play && search_ != nullptr) {
+        play = search_->take_play();
     }
-    if (auto play = home_->take_play()) {
+    if (play) {
         queue_and_play(std::move(play->queue), play->name, play->id, play->name, state, link);
     }
 }
@@ -235,14 +236,19 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::BeginChild("##playlist", {-queue_width, upper_height},
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     const bool signed_in = state.has_auth && state.auth == AuthState::SignedIn;
+    // Why the last thing played as a whole didn't start, for where it was
+    // clicked; empty when it did, or was something else.
+    const auto refused = [&](std::string_view clicked) {
+        return asked_outcome_ && *asked_outcome_ != CommandOutcome::Ok &&
+                       asked_playlist_id_ == clicked
+                   ? song_answer_line(asked_outcome_)
+                   : std::string_view{};
+    };
     if (home_open_ && home_ != nullptr && signed_in) {
-        // Only about what was clicked there: a playlist can be refused too.
-        const bool refused = asked_outcome_ && *asked_outcome_ != CommandOutcome::Ok &&
-                             asked_playlist_id_ == home_->asked_id();
-        home_->draw(fonts, refused ? song_answer_line(asked_outcome_) : std::string_view{});
+        home_->draw(fonts, refused(home_->asked_id()));
     } else if (search_open_ && search_ != nullptr) {
         const RequestId before = search_->asked_request();
-        search_->draw(fonts, state, link);
+        search_->draw(fonts, state, link, refused(search_->asked_id()));
         if (home_ != nullptr && search_->asked_request() != before) {
             home_->forget_play(); // a song from the search plays instead
         }
@@ -432,9 +438,7 @@ void LibraryView::jump_to_queue_row(std::size_t index, const DaemonState& state,
     if (list == nullptr || index >= list->items.size()) {
         return;
     }
-    if (home_ != nullptr) {
-        home_->forget_play();
-    }
+    forget_clicks();
     const RequestId request = link.replace_queue(list->items, index, /*play_if_paused=*/true);
     last_queue_jump_ = QueueJump{.request = request, .index = index, .items = list->items.size()};
     // The same songs, so the playlist they came from is still the one playing.
@@ -452,6 +456,15 @@ void LibraryView::close_panes() {
     home_open_ = false;
     search_open_ = false;
     scroll_to_top_ = true;
+}
+
+void LibraryView::forget_clicks() {
+    if (home_ != nullptr) {
+        home_->forget_play();
+    }
+    if (search_ != nullptr) {
+        search_->forget_play();
+    }
 }
 
 void LibraryView::clear_asked_queue() {
@@ -482,9 +495,7 @@ void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
     if (queue.items.empty()) {
         return;
     }
-    if (home_ != nullptr) {
-        home_->forget_play();
-    }
+    forget_clicks();
     asked_playlist_id_ = std::string{playlist_id};
     asked_label_ = std::string{label};
     asked_request_ =

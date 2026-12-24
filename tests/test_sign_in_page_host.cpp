@@ -291,9 +291,13 @@ TEST_CASE("a sign-in from address to token, served without CEF", "[sign_in_page_
     CHECK(ended.user_token == "AkUhd+");
     CHECK(sign_in.host.ended());
 
-    // The done page is still served, the page isn't, and there are no more
-    // addresses.
-    CHECK(sign_in.get("/done").starts_with("HTTP/1.1 200 OK\r\n"));
+    // The done page is still served, and says when the token is saved. The page
+    // isn't, and there are no more addresses.
+    CHECK(sign_in.host.saving());
+    CHECK(sign_in.get("/done").contains("Saving your sign-in"));
+    sign_in.host.saved(true);
+    CHECK_FALSE(sign_in.host.saving());
+    CHECK(sign_in.get("/done").contains("You're signed in"));
     const std::string gone = sign_in.get("/", cookie);
     CHECK(gone.starts_with("HTTP/1.1 404 "));
     CHECK_FALSE(gone.contains(kDeveloperToken));
@@ -306,9 +310,23 @@ TEST_CASE("the port closes a moment after the sign-in ends", "[sign_in_page_host
     const std::string cookie = sign_in.load();
     CHECK(sign_in.network.answer_to(SignIn::client(SignIn::token_post(cookie)))
               .starts_with("HTTP/1.1 200 OK\r\n"));
-    CHECK(sign_in.network.wait([&] { return !sign_in.network.listening; }));
     CHECK(sign_in.event().sign_in == PageSignIn::SignedIn);
+    // Not while the keyring is still making up its mind.
+    CHECK(sign_in.get("/done").contains("Saving your sign-in"));
+    sign_in.host.saved(false);
+    CHECK(sign_in.network.wait([&] { return !sign_in.network.listening; }));
     CHECK(sign_in.events_waiting() == 0); // running out then isn't a second ending
+}
+
+TEST_CASE("a keyring that never answers doesn't keep the port open", "[sign_in_page_host]") {
+    SignIn sign_in({.linger = 60s, .saving = 50ms});
+    const std::string cookie = sign_in.load();
+    CHECK(sign_in.network.answer_to(SignIn::client(SignIn::token_post(cookie)))
+              .starts_with("HTTP/1.1 200 OK\r\n"));
+    CHECK(sign_in.event().sign_in == PageSignIn::SignedIn);
+    CHECK(sign_in.network.wait([&] { return !sign_in.network.listening; }));
+    sign_in.host.saved(true); // too late, and harmless
+    CHECK(sign_in.events_waiting() == 0);
 }
 
 TEST_CASE("only this user's programs are read from", "[sign_in_page_host]") {

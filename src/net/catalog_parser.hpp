@@ -86,6 +86,7 @@ struct Album {
     Artwork artwork;
     std::span<const Song> tracks; // empty in search results, which don't include them
     std::string_view tracks_next; // where the next page of tracks is, or empty
+    std::string_view href;        // where Apple keeps it, as HomeItem::href
 };
 
 struct Playlist {
@@ -96,6 +97,7 @@ struct Playlist {
     Artwork artwork;
     std::span<const Song> tracks;
     std::string_view tracks_next;
+    std::string_view href; // where Apple keeps it, as HomeItem::href
     // A library playlist the user can add to ("canEdit"); false when Apple
     // doesn't say, as for catalog playlists.
     bool can_edit = false;
@@ -209,7 +211,8 @@ class CatalogParser {
 
     // GET /v1/me/recommendations: the groups of the user's Home page, in
     // Apple's order (may be empty). Kinds we can't show are left out, and so
-    // is a group with nothing left in it.
+    // is a group with nothing left in it. Only what's in this answer: a `next`
+    // for more groups, or for more of a long group, is dropped.
     [[nodiscard]] std::expected<std::span<const Recommendation>, ParseError>
     parse_recommendations(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
 

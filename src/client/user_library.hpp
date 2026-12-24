@@ -186,9 +186,9 @@ class UserLibrary {
     // Does nothing before the first load_home() or after clear().
     void refresh_home_older_than(std::chrono::steady_clock::duration age);
 
-    // Fetches the first songs (up to net::kMaxLibraryLimit) of a playlist or an
-    // album on the Home page, by its net::HomeItem::href. Returns at once, with
-    // the id state().item_songs has for it. A newer one replaces it.
+    // Fetches the songs (max_pages of them) of a playlist or an album on the
+    // Home page, by its net::HomeItem::href. They come out together, at the end. Returns at once,
+    // with the id state().item_songs has for it. A newer one replaces it.
     std::uint64_t fetch_item_songs(std::string_view href);
 
     // Drops cached playlists, tracks, the Home page, and in-memory tokens and cancels any

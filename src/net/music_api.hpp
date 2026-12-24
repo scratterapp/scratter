@@ -134,6 +134,17 @@ library_next_request(std::string_view developer_token, std::string_view user_tok
 item_tracks_request(std::string_view developer_token, std::string_view user_token,
                     std::string_view href, std::string_view origin = kMusicApiOrigin);
 
+// Whether `path` is where Apple says the next songs of such a playlist or album
+// are: a valid_item_href(), then "/tracks?" and a plain query.
+[[nodiscard]] bool valid_item_next(std::string_view path) noexcept;
+
+// Follows the `next` address in an answer to item_tracks_request(), as
+// library_next_request() does for the library's. Refuses (HttpError::BadRequest)
+// what valid_item_next() does.
+[[nodiscard]] std::expected<HttpRequest, HttpError>
+item_next_request(std::string_view developer_token, std::string_view user_token,
+                  std::string_view next_path, std::string_view origin = kMusicApiOrigin);
+
 // What a track's id names: a catalog song's number, or a library song ("i.x").
 enum class TrackKind : std::uint8_t { CatalogSong, LibrarySong };
 

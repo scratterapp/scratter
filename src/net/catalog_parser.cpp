@@ -405,6 +405,9 @@ std::expected<bool, ParseError> read_album(od::value value, LinearArena& arena, 
         if (key == "id") {
             return read_string(field, arena, album.id);
         }
+        if (key == "href") {
+            return read_string(field, arena, album.href);
+        }
         if (key == "attributes") {
             return for_each_field(field, [&](std::string_view attribute, od::value v) -> Status {
                 if (attribute == "name") {
@@ -461,6 +464,9 @@ std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& aren
     Status status = for_each_field(value, [&](std::string_view key, od::value field) -> Status {
         if (key == "id") {
             return read_string(field, arena, playlist.id);
+        }
+        if (key == "href") {
+            return read_string(field, arena, playlist.href);
         }
         if (key == "type") {
             std::string_view type;
@@ -555,11 +561,14 @@ std::expected<bool, ParseError> read_home_item(od::value value, LinearArena& are
     if (!status) {
         return std::unexpected(status.error());
     }
+    if (!kind) {
+        return false; // a kind we can't show, whatever else it lacks
+    }
     if (item.id.empty()) {
         return std::unexpected(ParseError::NoResource);
     }
-    item.kind = kind.value_or(HomeItemKind::Playlist);
-    return kind.has_value();
+    item.kind = *kind;
+    return true;
 }
 
 // {"id": "...", "attributes": {"title": {"stringForDisplay": "..."}},
