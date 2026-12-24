@@ -3,7 +3,8 @@
 // am-ui's fetch of the signed-in user's Apple Music library playlists (issue
 // #257): off the window's thread, mirroring catalog_search.hpp.
 //
-//   UserLibrary library{{}, library_tokens_from_keyring, [] { /* SDL_PushEvent(wake) */ }};
+//   auto tokens = keyring_token_source(std::string{pal::kVaultService});
+//   UserLibrary library{{}, tokens, [] { /* SDL_PushEvent(wake) */ }};
 //   library.load();                             // returns at once
 //   library.open_playlist(playlist.id);         // fetches tracks on demand, then caches
 //   LibraryState s = library.state();           // once per frame: a cheap copy
@@ -25,6 +26,7 @@
 // destruction.
 
 #include "common/arena_allocator.hpp"
+#include "credential_vault.hpp"
 #include "net/catalog_parser.hpp"
 #include "net/music_api.hpp"
 
@@ -139,8 +141,17 @@ struct UserLibraryOptions {
 using LibraryTokenSource = std::function<std::expected<LibraryTokens, std::string>()>;
 
 // Reads the saved developer token (checked for expiry) and Music-User-Token
-// from the OS keyring in a single vault open. Read-only.
-[[nodiscard]] std::expected<LibraryTokens, std::string> library_tokens_from_keyring();
+// from the OS keyring. Read-only. `user_service` is the entry the sign-in is
+// kept under (scratterd's --vault); the developer token is always in the usual
+// one, as for the daemon, unless a test says otherwise.
+[[nodiscard]] std::expected<LibraryTokens, std::string>
+library_tokens_from_keyring(std::string_view user_service = pal::kVaultService,
+                            std::string_view developer_service = pal::kVaultService);
+
+// library_tokens_from_keyring() with these entries, for UserLibrary to call.
+[[nodiscard]] LibraryTokenSource keyring_token_source(std::string user_service,
+                                                      std::string developer_service = std::string{
+                                                          pal::kVaultService});
 
 // Whether fetch_item_songs() can get this one's songs: a playlist or an album
 // with an address from Apple. A station has none.

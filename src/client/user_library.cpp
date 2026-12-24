@@ -1,7 +1,6 @@
 #include "client/user_library.hpp"
 
 #include "client/catalog_search.hpp"
-#include "credential_vault.hpp"
 #include "net/developer_token.hpp"
 #include "net/http_client.hpp"
 
@@ -99,12 +98,17 @@ struct PendingFetch {
 
 } // namespace
 
-std::expected<LibraryTokens, std::string> library_tokens_from_keyring() {
-    auto vault = pal::CredentialVault::open();
+std::expected<LibraryTokens, std::string>
+library_tokens_from_keyring(std::string_view user_service, std::string_view developer_service) {
+    auto developer_vault = pal::CredentialVault::open(developer_service);
+    if (!developer_vault) {
+        return std::unexpected("Can't open the keyring: " + developer_vault.error().message());
+    }
+    auto vault = pal::CredentialVault::open(user_service);
     if (!vault) {
         return std::unexpected("Can't open the keyring: " + vault.error().message());
     }
-    auto dev = developer_token_from_vault(*vault);
+    auto dev = developer_token_from_vault(*developer_vault);
     if (!dev) {
         return std::unexpected(std::move(dev.error()));
     }
@@ -118,6 +122,12 @@ std::expected<LibraryTokens, std::string> library_tokens_from_keyring() {
         return std::unexpected("Sign in with your Apple ID to view your library");
     }
     return LibraryTokens{.developer_token = std::move(*dev), .user_token = std::move(**user)};
+}
+
+LibraryTokenSource keyring_token_source(std::string user_service, std::string developer_service) {
+    return [user = std::move(user_service), developer = std::move(developer_service)] {
+        return library_tokens_from_keyring(user, developer);
+    };
 }
 
 bool has_item_songs(const net::HomeItem& item) noexcept {

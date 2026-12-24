@@ -3,6 +3,7 @@
 
 #include "client/daemon_starter.hpp"
 #include "client/start_daemon.hpp"
+#include "credential_vault.hpp"
 #include "ipc_channel.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -12,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <system_error>
+#include <vector>
 
 using am::client::DaemonStarter;
 using am::client::DaemonState;
@@ -131,7 +133,8 @@ TEST_CASE("starting a daemon that isn't there fails, whatever its name", "[daemo
     const auto program = std::filesystem::temp_directory_path() / "am-no-such-daemon";
     const std::string usual{am::pal::kDaemonEndpoint};
     for (const std::string& name : {usual, std::string{"am-test-daemon-starter"}}) {
-        const auto started = am::client::start_daemon(program, name);
+        const auto started =
+            am::client::start_daemon(program, name, std::string{am::pal::kVaultService});
         REQUIRE_FALSE(started.has_value());
         // Linux can't start one at all yet.
         CHECK((started.error() == std::errc::no_such_file_or_directory ||
@@ -150,4 +153,21 @@ TEST_CASE("a platform that can't start one waits as before", "[daemon_starter]")
     off.follow(not_running());
     CHECK_FALSE(off.can_start());
     CHECK(off.status().phase == Phase::Idle);
+}
+
+TEST_CASE("a daemon that isn't next to this program can't be started (#283)", "[daemon_starter]") {
+    CHECK_FALSE(am::client::start_daemon_beside_us("am-no-such-daemon", "am-test-daemon-starter",
+                                                   "test-entry")
+                    .has_value());
+}
+
+TEST_CASE("the window tells its daemon only what isn't usual (#283)", "[daemon_starter]") {
+    using Args = std::vector<std::string>;
+    const std::string name{am::pal::kDaemonEndpoint};
+    const std::string vault{am::pal::kVaultService};
+    CHECK(am::client::daemon_args(name, vault).empty());
+    CHECK(am::client::daemon_args("other", vault) == Args{"--name", "other"});
+    CHECK(am::client::daemon_args(name, "test-entry") == Args{"--vault", "test-entry"});
+    CHECK(am::client::daemon_args("other", "test-entry") ==
+          Args{"--name", "other", "--vault", "test-entry"});
 }

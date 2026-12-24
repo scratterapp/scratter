@@ -3,6 +3,7 @@
 // stand-in keyring, so nothing here needs a real keyring or Apple account.
 
 #include "client/user_library.hpp"
+#include "credential_vault.hpp"
 #include "net/music_api.hpp"
 
 #include "http_test_server.hpp"
@@ -564,6 +565,45 @@ TEST_CASE("half-empty tokens, bad playlist ids, and concurrent 401 during pagina
 }
 
 } // namespace
+
+TEST_CASE("the sign-in comes from the keyring entry asked for (#283)", "[library][vault]") {
+    // Entries of this test's own, so it never reads the real ones.
+    const std::string usual = std::string{am::pal::kVaultService} + "-test-library-usual";
+    const std::string other = std::string{am::pal::kVaultService} + "-test-library-other";
+    auto usual_vault = am::pal::CredentialVault::open(usual);
+    auto other_vault = am::pal::CredentialVault::open(other);
+    if (!usual_vault || !other_vault) {
+        CHECK_FALSE(am::client::keyring_token_source(other, usual)().has_value());
+        WARN("no password store here, skipping the rest");
+        return;
+    }
+    // A made-up developer token that runs out in 2100, months after it's signed,
+    // as Apple wants, in the three parts of a JWT.
+    const std::string developer = std::string{"eyJhbGciOiJFUzI1NiIsImtpZCI6IksifQ"} + "." +
+                                  "eyJpc3MiOiJUIiwiaWF0Ijo0MDkyNDQ0ODAwLCJleHAiOjQxMDI0NDQ4MDB9" +
+                                  ".sig";
+    const auto clean_up = [&] {
+        CHECK(usual_vault->remove(am::pal::kDeveloperTokenSecret).has_value());
+        CHECK(usual_vault->remove(am::pal::kMusicUserTokenSecret).has_value());
+        CHECK(other_vault->remove(am::pal::kMusicUserTokenSecret).has_value());
+    };
+    clean_up(); // what a run that failed halfway left
+    CHECK(usual_vault->store(am::pal::kDeveloperTokenSecret, developer).has_value());
+    CHECK(usual_vault->store(am::pal::kMusicUserTokenSecret, "usual-sign-in").has_value());
+
+    // Signed out in the other entry, whatever the usual one holds.
+    CHECK_FALSE(am::client::keyring_token_source(other, usual)().has_value());
+
+    CHECK(other_vault->store(am::pal::kMusicUserTokenSecret, "other-sign-in").has_value());
+    const auto tokens = am::client::keyring_token_source(other, usual)();
+    const auto usual_tokens = am::client::library_tokens_from_keyring(usual, usual);
+    clean_up();
+    REQUIRE(tokens.has_value());
+    CHECK(tokens->developer_token == developer);
+    CHECK(tokens->user_token == "other-sign-in");
+    REQUIRE(usual_tokens.has_value());
+    CHECK(usual_tokens->user_token == "usual-sign-in");
+}
 
 static std::string home_path() {
     return am::net::recommendations_request(kDevToken, kUserToken, "").url;
