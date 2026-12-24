@@ -1,6 +1,3 @@
-// Linux implementation of device_reservation.hpp: the client side of the
-// org.freedesktop.ReserveDevice1 protocol, over sd-bus.
-
 #include "pal/linux/device_reservation.hpp"
 
 #include "common/app_name.hpp"
@@ -17,18 +14,13 @@ namespace am::pal::linux_audio {
 
 namespace {
 
-// How long the card's owner gets to close it. WirePlumber answers in a few
-// milliseconds; this only matters if it hangs.
+// Only matters if the owner hangs.
 constexpr std::uint64_t kReleaseTimeoutUsec = 2'000'000;
 
-// How often the answering thread checks whether it should stop. Only adds
-// to how long dropping the reservation takes.
 constexpr std::uint64_t kWaitUsec = 50'000;
 
-// Our priority in the protocol: an owner gives the card up only to a
-// requester whose priority is at least its own. WirePlumber's is -20, and
-// JACK asks with INT32_MAX; 0 beats the desktop's mixer without claiming to
-// be a pro-audio server.
+// WirePlumber's priority is -20 and JACK uses INT32_MAX; 0 beats the desktop mixer without posing
+// as a pro-audio server.
 constexpr std::int32_t kPriority = 0;
 
 constexpr const char* kInterface = "org.freedesktop.ReserveDevice1";
@@ -41,8 +33,7 @@ struct BusCloser {
     }
 };
 
-// RequestRelease(i priority) -> b. We never give the card up while playing:
-// releasing it would mean stopping the sound output from this thread.
+// Never give the card up while playing.
 int request_release(sd_bus_message* call, void* /*userdata*/, sd_bus_error* /*error*/) {
     return sd_bus_reply_method_return(call, "b", 0);
 }
@@ -77,7 +68,6 @@ const sd_bus_vtable kVtable[] = {
     SD_BUS_VTABLE_END,
 };
 
-// Asks the current owner of `name` to give the card up. True if it agreed.
 [[nodiscard]] bool ask_owner_to_release(sd_bus* bus, const std::string& name,
                                         const std::string& path) {
     sd_bus_error error{};
@@ -110,14 +100,13 @@ struct DeviceReservation::Held {
         if (answerer.joinable()) {
             answerer.join();
         }
-        // bus closes after the thread is gone, which drops the name.
     }
 
     void answer_until_quit() const noexcept {
         while (!quit.load(std::memory_order_relaxed)) {
             const int processed = sd_bus_process(bus.get(), nullptr);
             if (processed < 0) {
-                return; // the bus went away; nothing left to answer
+                return;
             }
             if (processed == 0) {
                 (void)sd_bus_wait(bus.get(), kWaitUsec);
@@ -144,18 +133,14 @@ std::expected<DeviceReservation, std::error_code> DeviceReservation::acquire(int
 
     const std::string name = reservation_name(card);
     const std::string path = "/org/freedesktop/ReserveDevice1/Audio" + std::to_string(card);
-    // The object goes up before the name, so whoever sees us own the name can
-    // ask us about it straight away. Failing here means we can't take part in
-    // the protocol at all, so we can't safely touch a card someone may hold.
+    // The object goes up before the name, so we can be asked as soon as we own it. Failing here
+    // means we can't safely touch a held card.
     if (sd_bus_add_object_vtable(bus.get(), nullptr, path.c_str(), kInterface, kVtable, nullptr) <
         0) {
         return std::unexpected(busy);
     }
 
-    // ALLOW_REPLACEMENT, as the protocol asks of every owner, so whoever
-    // comes after us can take the name once we agree. If someone has the
-    // card, ask them to let go, then take the name over (or simply take it,
-    // if they already dropped it).
+    // ALLOW_REPLACEMENT, as the protocol asks, so the next owner can take the name.
     const bool named =
         sd_bus_request_name(bus.get(), name.c_str(), SD_BUS_NAME_ALLOW_REPLACEMENT) >= 0 ||
         (ask_owner_to_release(bus.get(), name, path) &&

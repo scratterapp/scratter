@@ -1,30 +1,6 @@
-# What `cmake --install` puts in place on Windows so Scratter starts like a
-# normal app (issue #97; Linux's version is packaging/linux, from #41):
-#
-#   <prefix>\scratterd.exe, <prefix>\am-ui.exe    the two programs, side by side
-#   <Start Menu>\Programs\Scratter.lnk            the shortcut, with am-ui.exe's icon
-#
-# The programs share one folder because the daemon starts the window from next
-# to itself (AM_UI_NAME, launch_ui()). SDL3 is linked in statically, and so is
-# the C++ runtime in a release build (cmake/MsvcRuntime.cmake), so they need
-# nothing but Windows. A debug build needs Visual Studio's debug runtime.
-#
-# The default prefix is %LOCALAPPDATA%\Programs\Scratter, the per-user programs
-# folder Windows itself suggests (FOLDERID_UserProgramFiles), so installing
-# needs no admin rights. `cmake --install <build> --prefix <folder>` puts it
-# anywhere else.
-#
-# The shortcut carries an AppUserModelID, and both programs set the same one on
-# themselves (src/pal/win32/app_user_model_id.hpp). That is how Windows finds the
-# name and icon for the media flyout ("Scratter", not "Unknown app") and keeps
-# the window grouped with the shortcut on the taskbar. Run `cmake --install`
-# again to rewrite a shortcut made before this.
-#
-# Nothing here uninstalls. Delete the folder and the shortcut by hand, or use the
-# installer (the end of this file), which does.
+# The programs share a folder because the daemon starts am-ui from next to itself. Installs per
+# user, without admin rights.
 
-# "scratter" -> "Scratter", the name people see in the Start Menu (the same as
-# packaging/linux).
 string(SUBSTRING "${AM_APP_NAME}" 0 1 first)
 string(SUBSTRING "${AM_APP_NAME}" 1 -1 rest)
 string(TOUPPER "${first}" first)
@@ -49,8 +25,7 @@ set(AM_START_MENU_DIR "${default_start_menu}" CACHE PATH
 install(TARGETS ${AM_DAEMON_TARGET} am-ui RUNTIME DESTINATION .)
 
 if(AM_START_MENU_DIR)
-    # This code runs at install time. ${...} is filled in now, \${...} at
-    # install time, so the shortcut points wherever --prefix put am-ui.
+    # ${...} is filled in now, \${...} at install time.
     install(CODE "
         file(TO_NATIVE_PATH \"\${CMAKE_INSTALL_PREFIX}/$<TARGET_FILE_NAME:am-ui>\" target)
         file(TO_NATIVE_PATH \"${AM_START_MENU_DIR}/${AM_DISPLAY_NAME}.lnk\" shortcut)
@@ -68,10 +43,7 @@ if(AM_START_MENU_DIR)
     ")
 endif()
 
-# THIRD_PARTY_NOTICES.txt: the license of everything built into the two
-# programs, for the installer to ship next to them. It's put together from the
-# sources being built, so it can't fall behind a version bump. A new library
-# needs a line here; a license file that moved stops the configure.
+# A new library needs a line here.
 include(FetchContent)
 set(notices "${AM_DISPLAY_NAME} is built with the software and fonts below.\n")
 function(am_add_notice name file)
@@ -104,11 +76,8 @@ am_add_notice("Twemoji" "${fonts}/Twemoji-LICENSE.txt")
 set(notices_file "${CMAKE_CURRENT_BINARY_DIR}/THIRD_PARTY_NOTICES.txt")
 file(WRITE "${notices_file}" "${notices}")
 
-# `cmake --build <build> --target installer` makes
-# <build>\ScratterSetup.exe (installer.iss) with Inno Setup 6, which
-# is only a build tool: `winget install JRSoftware.InnoSetup`. Release only,
-# since a debug build needs Visual Studio's debug runtime, and not with CEF,
-# whose files the installer doesn't carry.
+# Release only, since debug needs Visual Studio's runtime; not with CEF, whose files aren't
+# packaged.
 if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT AM_WITH_CEF)
     find_program(AM_ISCC ISCC
         PATHS "$ENV{LOCALAPPDATA}/Programs/Inno Setup 6" "$ENV{ProgramFiles\(x86\)}/Inno Setup 6"

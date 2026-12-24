@@ -1,7 +1,3 @@
-// Linux implementation of src/pal/interfaces/daemon_launch.hpp: not written yet
-// (#407), so launch_daemon() always fails with function_not_supported and the
-// window waits for a daemon that someone else starts.
-
 #include "daemon_launch.hpp"
 
 namespace am::pal {
@@ -15,8 +11,7 @@ launch_daemon(const std::filesystem::path&, std::span<const std::string>, std::s
     return std::unexpected(std::make_error_code(std::errc::function_not_supported));
 }
 
-// launch_daemon() never makes a LaunchedDaemon, so nothing calls its private
-// constructor. The members still need definitions for the window to link.
+// Never constructed, but the window still needs these definitions to link.
 LaunchedDaemon::~LaunchedDaemon() = default;
 LaunchedDaemon::LaunchedDaemon(LaunchedDaemon&&) noexcept = default;
 LaunchedDaemon& LaunchedDaemon::operator=(LaunchedDaemon&&) noexcept = default;

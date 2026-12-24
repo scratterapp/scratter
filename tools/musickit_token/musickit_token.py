@@ -58,15 +58,13 @@ try:
 except ImportError:
     sys.exit("musickit_token: needs the cryptography package (pip install cryptography)")
 
-# Apple won't accept a token that lives longer than this (about 182 days).
+# Apple's longest token lifetime, about 182 days.
 MAX_LIFETIME_S = 15777000
 DAY_S = 24 * 60 * 60
 
-# Key IDs and Team IDs are both 10 upper-case letters and digits.
 APPLE_ID_RE = re.compile(r"^[A-Z0-9]{10}$")
 KEY_FILE_RE = re.compile(r"^AuthKey_([A-Z0-9]{10})\.p8$")
 
-# Any endpoint that only needs a developer token will do; this one is small.
 CHECK_URL = "https://api.music.apple.com/v1/storefronts/us"
 
 
@@ -115,7 +113,7 @@ def make_token(
         return b64url(json.dumps(obj, separators=(",", ":")).encode("utf-8"))
 
     signing_input = f"{part(header)}.{part(payload)}".encode("ascii")
-    # cryptography returns a DER signature; JWT wants r and s as 32 bytes each.
+    # cryptography returns DER; JWT wants r and s as 32 bytes each.
     r, s = decode_dss_signature(key.sign(signing_input, ec.ECDSA(hashes.SHA256())))
     signature = r.to_bytes(32, "big") + s.to_bytes(32, "big")
     return f"{signing_input.decode('ascii')}.{b64url(signature)}"
@@ -149,8 +147,7 @@ def write_private(path: Path, text: str) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="ascii") as f:
         f.write(text + "\n")
-    # O_CREAT's mode only applies to a new file; tighten an existing one too.
-    # (Windows ignores this; the file inherits the folder's permissions there.)
+    # O_CREAT's mode only applies to a new file, so tighten an existing one.
     os.chmod(path, 0o600)
 
 
@@ -192,7 +189,6 @@ def self_test() -> int:
     assert key_id_from_filename(Path("AuthKey_ABC123DEFG.p8")) == "ABC123DEFG"
     assert key_id_from_filename(Path("musickit.p8")) is None
 
-    # load_key reads what Apple hands out: a PKCS#8 PEM file.
     with tempfile.TemporaryDirectory() as tmp:
         p8 = Path(tmp) / "AuthKey_TESTKEY123.p8"
         p8.write_bytes(key.private_bytes(serialization.Encoding.PEM,

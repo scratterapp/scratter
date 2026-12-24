@@ -28,28 +28,27 @@ void ControlServer::accept_clients() {
         if (!accepted) {
             if (accepted.error() == std::errc::permission_denied) {
                 std::fprintf(stderr, "turned away a client running as another user\n");
-                continue; // others may be waiting
+                continue;
             }
             std::fprintf(stderr, "accepting a client failed: %s\n",
                          accepted.error().message().c_str());
             return;
         }
         if (!*accepted) {
-            return; // nobody else waiting
+            return;
         }
         auto client = std::make_unique<Client>(std::move(**accepted));
         client->id = next_client_id_++;
         Client* raw = client.get();
         raw->channel.set_readable_callback([this, raw] {
             read_from(*raw);
-            remove_closed_clients(); // may destroy *raw; nothing touches it after this
+            remove_closed_clients(); // May destroy *raw; nothing touches it after this.
         });
         clients_.push_back(std::move(client));
     }
 }
 
 void ControlServer::read_from(Client& client) {
-    // Several messages can be waiting; take them all.
     while (!client.closed) {
         auto received = client.channel.receive(receive_buffer_);
         if (!received) {
@@ -70,8 +69,7 @@ void ControlServer::read_from(Client& client) {
         const std::span<const std::byte> frame(receive_buffer_.data(), received->bytes);
         auto header = common::validate_frame(frame);
         if (!header) {
-            // Not our protocol, a different version, or damaged. There's no
-            // sensible answer, so hang up.
+            // Not our protocol or damaged: hang up.
             std::fprintf(stderr, "%s sent a broken frame (error %d), disconnecting\n",
                          client.name.c_str(), static_cast<int>(header.error()));
             client.closed = true;
@@ -103,8 +101,6 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         return;
     }
     case Opcode::Ping: {
-        // A liveness check: the Pong carries the Ping's own seq_id, so the
-        // client knows which ping it answers. It changes nothing.
         if (!common::expect_no_body(payload)) {
             reply(client, header, CommandStatus::BadRequest);
             return;
@@ -124,13 +120,10 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         const PlaybackState wanted = header.opcode == Opcode::PlayReq    ? PlaybackState::Playing
                                      : header.opcode == Opcode::PauseReq ? PlaybackState::Paused
                                                                          : PlaybackState::Stopped;
-        // Not the audio path's state: a switch or a seek holds that at
-        // Stopped or Paused until it's done, and this is what it ends in.
         const bool changed = tracks_.set_state(wanted);
         if (changed) {
-            on_change_(); // before the ack, so the telemetry page is current when it arrives
+            on_change_(); // Before the ack, so the telemetry page is current when it arrives.
         }
-        // Answer the request first, then tell everyone (this client too).
         reply(client, header, CommandStatus::Ok);
         if (changed) {
             broadcast_state();
@@ -140,7 +133,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
     case Opcode::SetVolumeReq: {
         const auto body = common::decode_body<common::SetVolumeBody>(payload);
         if (!body) {
-            reply(client, header, CommandStatus::BadRequest); // wrong size, or over 100
+            reply(client, header, CommandStatus::BadRequest);
             return;
         }
         const bool changed = audio_.volume() != body->volume_percent;
@@ -157,11 +150,9 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
     case Opcode::SetRepeatModeReq: {
         const auto body = common::decode_body<common::SetRepeatModeBody>(payload);
         if (!body) {
-            reply(client, header, CommandStatus::BadRequest); // wrong size, or not a mode
+            reply(client, header, CommandStatus::BadRequest);
             return;
         }
-        // Works with nothing loaded too: it says what the queue does at its
-        // end, whatever is in it.
         const bool changed = tracks_.set_repeat(body->mode);
         if (changed) {
             on_change_();
@@ -175,12 +166,9 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
     case Opcode::LoadTrackReq: {
         const auto body = common::decode_body<common::LoadTrackBody>(payload);
         if (!body) {
-            reply(client, header, CommandStatus::BadRequest); // unknown source, or a catalog id
+            reply(client, header, CommandStatus::BadRequest);
             return;
         }
-        // main() starts the switch and broadcasts the TrackChangedEvent when
-        // it's done, a few milliseconds after this ack. The queue is now
-        // this one item.
         const CommandStatus status = tracks_.load(*body);
         reply(client, header, status);
         if (status == CommandStatus::Ok) {
@@ -192,7 +180,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
     case Opcode::QueueAppendReq: {
         const auto list = common::decode_queue_list(header.opcode, payload);
         if (!list) {
-            reply(client, header, CommandStatus::BadRequest); // see decode_queue_list()
+            reply(client, header, CommandStatus::BadRequest);
             return;
         }
         const CommandStatus status = header.opcode == Opcode::QueueReplaceReq
@@ -210,13 +198,10 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
             reply(client, header, CommandStatus::BadRequest);
             return;
         }
-        // Like LoadTrackReq: main() broadcasts the TrackChangedEvent, with
-        // the new queue_index, once the switch is done.
         if (header.opcode == Opcode::PreviousTrackReq) {
             reply(client, header, tracks_.previous());
             return;
         }
-        // Next on the last item stops, published like a StopReq.
         const TrackHooks::NextAnswer next = tracks_.next();
         if (next.stopped) {
             on_change_();
@@ -225,8 +210,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         if (next.stopped) {
             broadcast_state();
         } else if (next.at_end) {
-            // Stopped already: nothing for everyone, but the asker waits for
-            // a state after its Next's ack, as after a switch (amctl does).
+            // The asker waits for a state after its Next's ack, as after a switch (amctl does).
             send_state(client);
         }
         return;
@@ -243,10 +227,9 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
     case Opcode::SeekReq: {
         const auto body = common::decode_body<common::SeekBody>(payload);
         if (!body) {
-            reply(client, header, CommandStatus::BadRequest); // wrong size, or past 2^63
+            reply(client, header, CommandStatus::BadRequest);
             return;
         }
-        // main() starts the seek and broadcasts the new position when it's done.
         reply(client, header,
               tracks_.seek(
                   std::chrono::microseconds{static_cast<std::int64_t>(body->position_micros)}));
@@ -255,12 +238,9 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
     case Opcode::AuthEscalationReq: {
         const auto body = common::decode_body<common::AuthEscalationBody>(payload);
         if (!body) {
-            reply(client, header, CommandStatus::BadRequest); // wrong size, or an unknown action
+            reply(client, header, CommandStatus::BadRequest);
             return;
         }
-        // main() starts it and broadcasts the state when it's done. One with
-        // nothing to do (always a Query, which may still start a new read)
-        // is answered with the state as it is, so the asker hears back.
         const AuthAnswer answer = auth_.request(body->action, client.id);
         reply(client, header, answer.status);
         if (answer.status == CommandStatus::Ok && answer.answer_now) {
@@ -269,8 +249,6 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         return;
     }
     default:
-        // A real opcode, just not one this daemon handles yet (login...),
-        // or one only the daemon is meant to send.
         reply(client, header, CommandStatus::NotSupported);
         return;
     }
@@ -287,8 +265,6 @@ void ControlServer::reply(Client& client, const FrameHeader& request, CommandSta
 }
 
 void ControlServer::send_state(Client& client) {
-    // The state a switch or a seek under way ends in, not the audio path's,
-    // which it holds at Stopped or Paused until it's done.
     const auto frame = common::encode_message(next_header(Opcode::PlaybackStateEvent),
                                               common::PlaybackStateBody{
                                                   .position_micros = audio_.position_micros(),
@@ -318,7 +294,6 @@ void ControlServer::send_queue_list(Client& client) {
     const auto frame = common::encode_queue_message(
         next_header(Opcode::QueueListEvent), view.current_index, view.items, queue_revision_);
     if (!frame) {
-        // main() keeps the queue valid, so this can't happen.
         std::fprintf(stderr, "the play queue can't be sent (error %d)\n",
                      static_cast<int>(frame.error()));
         return;
@@ -421,7 +396,6 @@ void ControlServer::remove_closed_clients() {
 
 FrameHeader ControlServer::next_header(Opcode opcode) {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
-    // encode_header() fills in magic, version and the checksum.
     return FrameHeader{.magic = 0,
                        .payload_bytes = 0,
                        .seq_id = next_seq_id_++,

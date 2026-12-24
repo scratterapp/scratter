@@ -1,20 +1,5 @@
-// IPC round-trip benchmark (spec section 5, bootstrap step 2: "sub-25 µs
-// round-trip latency").
-//
-// A "daemon" thread listens and answers every Ping with a Pong. The main
-// thread connects, then sends Pings one at a time and times how long each
-// takes to come back. Each thread runs its own Reactor, exactly as the two
-// processes will, so a round trip includes everything the real thing does:
-// encode, send, epoll or IOCP wake-up, receive, validate, and the same back
-// again. Threads instead of two processes only saves the setup; the kernel
-// path for a Unix socket or named pipe is the same either way.
-//
-//   ./build/linux-release/bench/ipc_ping_pong [round_trips]
-//   build\windows-msvc-release\bench\ipc_ping_pong.exe [round_trips]
-//
-// Build with linux-release or windows-msvc-release for real numbers; debug and
-// sanitizer builds are several times slower. Exits with status 1 if the median
-// is over 25 µs.
+// IPC round trip between two threads; fails if the median is over 25 µs (spec section 5). Use a
+// release build.
 
 #include "bench_args.hpp"
 #include "ipc_channel.hpp"
@@ -52,7 +37,6 @@ std::uint64_t now_ns() {
 }
 
 common::FrameHeaderBytes make_frame(common::Opcode opcode, std::uint64_t seq_id) {
-    // encode_header() fills in magic, version and the checksum.
     return common::encode_header(common::FrameHeader{.magic = 0,
                                                      .payload_bytes = 0,
                                                      .seq_id = seq_id,
@@ -68,7 +52,6 @@ common::FrameHeaderBytes make_frame(common::Opcode opcode, std::uint64_t seq_id)
     std::exit(2);
 }
 
-// The daemon side: accept one client and answer each Ping until it hangs up.
 void run_server(std::atomic<bool>& listening) {
     auto reactor = pal::Reactor::create();
     if (!reactor) {

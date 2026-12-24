@@ -1,12 +1,7 @@
 #pragma once
 
-// The JavaScript the daemon runs in the player page, one call per string
-// (the functions are listed in docs/CEF.md, "What the page offers"). Built
-// here, with no CEF types, so the tests can check exactly what the page gets.
-//
-// Everything that goes into a script is checked to hold only characters that
-// can't end the string it sits in: the page is a browser, and a script built
-// from an unchecked string is how one gets made to run something else.
+// Scripts run in the player page (docs/CEF.md). Everything put into one is checked so it can't
+// break out of its string.
 
 #include <chrono>
 #include <cstddef>
@@ -18,9 +13,6 @@
 
 namespace am::daemon {
 
-// amConfigure("<token>"). A developer token is a JWT: base64url pieces
-// joined by dots, nothing else, so anything else means it isn't one and no
-// script is made.
 [[nodiscard]] inline std::optional<std::string> configure_script(std::string_view token) {
     if (token.empty()) {
         return std::nullopt;
@@ -40,13 +32,9 @@ namespace am::daemon {
     return script;
 }
 
-// The longest Music-User-Token taken. Apple's are a few hundred characters.
 inline constexpr std::size_t kMaxUserTokenBytes = 4096;
 
-// Whether `token` looks like a Music-User-Token: base64 (either alphabet,
-// with its padding) and dots, nothing else, so it can't end the string it
-// sits in. MusicKit's own validateToken() is looser about what it takes, but
-// every token Apple hands out fits.
+// Base64 and dots only, so it can't end the string it sits in.
 [[nodiscard]] constexpr bool is_user_token_text(std::string_view token) noexcept {
     if (token.empty() || token.size() > kMaxUserTokenBytes) {
         return false;
@@ -67,9 +55,6 @@ static_assert(!is_user_token_text(""));
 static_assert(!is_user_token_text("a\"b"));
 static_assert(!is_user_token_text("a b"));
 
-// amSetUserToken("<token>") hands the page the saved Music-User-Token, so
-// songs play in full; amSetUserToken("") forgets it (signed out), so they
-// play as previews. Nothing for something that isn't a token.
 [[nodiscard]] inline std::optional<std::string> user_token_script(std::string_view token) {
     if (!token.empty() && !is_user_token_text(token)) {
         return std::nullopt;
@@ -82,11 +67,7 @@ static_assert(!is_user_token_text("a b"));
     return script;
 }
 
-// amLoad("1440833098", "12"): the catalog id and the load's number
-// (Playback::song_load(), which the page's am:ended and am:error name), as
-// strings, since a JavaScript number can't hold every 64-bit one exactly.
-// amLoad("1440833098", "12", "1440833099") names the next song in the queue
-// too, unless `next` is 0 (#329).
+// Sent as strings: JavaScript numbers can't hold every 64-bit value.
 [[nodiscard]] inline std::string load_song_script(std::uint64_t catalog_id, std::uint64_t load,
                                                   std::uint64_t next = 0) {
     std::string script =
@@ -97,9 +78,8 @@ static_assert(!is_user_token_text("a b"));
     return script + ")";
 }
 
-// amSeek(<seconds>), written as a sum of whole numbers: %f would print a comma
-// instead of a point under a locale that uses one, and JavaScript would read
-// that as two arguments. The films and the player page take the same call.
+// Whole numbers, because %f prints a comma under some locales and JavaScript would read two
+// arguments.
 [[nodiscard]] inline std::string seek_script(std::chrono::microseconds position) {
     const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(position).count();
     char script[64];

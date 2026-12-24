@@ -57,8 +57,6 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu
         }
         ImGui::EndDisabled();
     }
-    // At the top, where it's seen: the page is long, and only what was clicked
-    // last matters.
     if (const std::string_view why = player_.problem().empty() ? problem : player_.problem();
         !why.empty()) {
         ImGui::Dummy({0.0f, em * 0.3f});
@@ -68,7 +66,6 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu
         return;
     }
 
-    // As many covers in a row as fit at about nine letters' width or more.
     const float gap = em * 1.1f;
     const float width = ImGui::GetContentRegionAvail().x;
     const auto columns = std::max(1, static_cast<int>((width + gap) / (em * 9.0f + gap)));
@@ -113,8 +110,7 @@ void HomeView::draw_item(const net::HomeItem& item, std::size_t which, float sid
     ImGui::PushID(static_cast<int>(which));
     const bool clicked =
         ImGui::InvisibleButton("##item", {side, side + em * 3.0f}, ImGuiButtonFlags_EnableNav);
-    // Before the early return below: an open menu stays while its cover is
-    // scrolled out of view. The page is only drawn while signed in.
+    // Before the early return: an open menu stays while its cover is scrolled out of view.
     const bool menu_open = menu.draw_item(item.href, name, true, library_);
     ImGui::PopID();
     const bool waiting = player_.waiting_for(item.id);
@@ -122,7 +118,7 @@ void HomeView::draw_item(const net::HomeItem& item, std::size_t which, float sid
         player_.ask(item.href, item.id, name);
     }
     if (!ImGui::IsItemVisible()) {
-        return; // its cover isn't needed until it's scrolled to
+        return;
     }
     const bool hovered = ImGui::IsItemHovered();
     if (hovered || waiting || menu_open) {

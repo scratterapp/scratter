@@ -85,19 +85,14 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 WINDOWS = os.name == "nt"
 
-# The clock am-ui's "steady clock" readings come from: std::chrono::steady_clock
-# is CLOCK_MONOTONIC on Linux, which time.monotonic() reads, and
-# QueryPerformanceCounter with MSVC, which time.perf_counter() reads on Windows
-# (time.monotonic() there is GetTickCount64 until Python 3.13: another clock,
-# and only 16 ms fine).
+# am-ui's steady_clock is what perf_counter() reads with MSVC and monotonic() on Linux.
 now = time.perf_counter if WINDOWS else time.monotonic
 
-# What the daemon prints when there are new late buffers or dropped frames
-# (main_daemon.cpp's tick), and when it quits.
+# Printed by main_daemon.cpp.
 SO_FAR_LINE = re.compile(r"audio: (\d+) late audio buffers, (\d+) frames dropped so far")
 STOPPED_LINE = re.compile(r"stopped cleanly, (\d+) late audio buffers, (\d+) frames dropped")
 
-# What am-ui --print-startup-time prints (main_client.cpp's StartupClock).
+# Printed by am-ui --print-startup-time.
 FIRST_FRAME = re.compile(
     r"am-ui: first frame ([\d.]+) ms after main\(\) \(steady clock ([\d.]+) s\)"
 )
@@ -115,11 +110,9 @@ CONNECTED = re.compile(
 CONNECT_BUDGET_MS = 20.0  # the connect: hello and state in, plus mapping the telemetry page
 OWN_BUDGET_MS = 60.0  # main() to the first frame, less creating the renderer
 
-# The daemon prints "so far" lines at most once a second, so this long without
-# a new one means nothing is still waiting to be printed.
+# "so far" lines come at most once a second, so this long without one means none is pending.
 QUIET_SECONDS = 1.5
 
-# The position has to move at least this share of the wall-clock time.
 MIN_PLAYED_SHARE = 0.9
 
 
@@ -164,7 +157,7 @@ def parse_arguments():
         default=None,
         help="folder for the results (default relaunch-results/<date-time>)",
     )
-    # Splitting at -- by hand keeps argparse from reading the daemon's flags.
+    # Split at -- by hand, or argparse reads the daemon's flags.
     argv = sys.argv[1:]
     daemon_args = ["--clear-film"]
     if "--" in argv:
@@ -180,10 +173,7 @@ def parse_arguments():
 def find_program(build: Path, name: str) -> Path:
     if WINDOWS:
         name += ".exe"
-    # The program is at the top of the build folder or, for am-ui in some
-    # build layouts, next to its sources in src/client/. A build folder can
-    # hold a stale copy in the other place from an older layout, so take the
-    # newest of the two.
+    # An older layout can leave a stale copy in the other place, so take the newest.
     found = [p for p in [build / name, build / "src" / "client" / name] if p.is_file()]
     if found:
         return max(found, key=lambda p: p.stat().st_mtime)
@@ -233,8 +223,6 @@ def wait_until_playing(daemon, amctl: Path, args) -> dict | None:
     return None
 
 
-# ---- One window ----------------------------------------------------------------
-
 
 def read_lines(pipe, lines: queue.Queue):
     """Hands each line am-ui prints to `lines`, then None when it closes its end.
@@ -275,7 +263,7 @@ def post_close(pid: int) -> bool:
 def close_window(ui: subprocess.Popen, clean: bool) -> str:
     """Closes am-ui cleanly or kills it. Returns a problem, or ""."""
     if not clean:
-        ui.kill()  # SIGKILL on Linux, TerminateProcess on Windows
+        ui.kill()
         return ""
     if not WINDOWS:
         ui.send_signal(signal.SIGTERM)
@@ -342,8 +330,6 @@ def run_window(am_ui: Path, args, clean: bool, ui_log) -> dict:
         ui.kill()
         ui.wait()
         row["problem"] = row["problem"] or "still open 5 s after being asked to close"
-    # The reader gets to the end of the pipe once am-ui is gone. Whatever it
-    # read after the state line still goes to ui.log.
     reader.join(timeout=5)
     while not lines.empty():
         if (line := lines.get()) is not None:
@@ -354,8 +340,6 @@ def run_window(am_ui: Path, args, clean: bool, ui_log) -> dict:
         row["problem"] = f"exit code {ui.returncode} after a clean close; see ui.log"
     return row
 
-
-# ---- Summary ---------------------------------------------------------------------
 
 
 def spread(values: list[float]) -> str:
@@ -399,7 +383,6 @@ def summarize(rows, args, before, after, played, shutdown) -> tuple[str, bool]:
         values = [r[column] for r in rows if column in r]
         lines.append(f"  {label:<26} {spread(values)}")
 
-    # The gate's two times (#89), on their medians.
     lines.append("the gate's start-up times:")
     for column, label, budget in [
         ("own_ms", "our own start-up", OWN_BUDGET_MS),
@@ -454,8 +437,7 @@ def stop_daemon(daemon: subprocess.Popen, log_path: Path) -> dict:
     """Stops the daemon like Ctrl-C would and reads its last words from the log."""
     crashed = daemon.poll() is not None
     if not crashed:
-        # On Windows: Ctrl-Break to the daemon's own process group, which its
-        # console handler (console_shutdown.cpp) treats like Ctrl-C.
+        # On Windows, Ctrl-Break to the daemon's process group acts like Ctrl-C.
         daemon.send_signal(signal.CTRL_BREAK_EVENT if WINDOWS else signal.SIGTERM)
         try:
             daemon.wait(timeout=30)
@@ -467,8 +449,6 @@ def stop_daemon(daemon: subprocess.Popen, log_path: Path) -> dict:
         result["late"], result["dropped"] = int(match[1]), int(match[2])
     return result
 
-
-# ---- The run -----------------------------------------------------------------------
 
 
 def position_s(status: dict | None) -> float:
@@ -488,9 +468,7 @@ def main() -> int:
     command = with_name(daemon_path, args.name, *args.daemon_args)
     print(f"starting {' '.join(command)}")
     with open(log_path, "w") as log, open(out / "ui.log", "w") as ui_log:
-        # A session (process group on Windows) of its own: Ctrl-C in this
-        # terminal reaches only the script, and on Windows the script can send
-        # the daemon a Ctrl-Break that reaches nobody else.
+        # Its own session or process group, so Ctrl-C here reaches only this script.
         if WINDOWS:
             group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         else:
@@ -522,8 +500,8 @@ def main() -> int:
                 end_status = playback_status(amctl, args.name)
                 elapsed = now() - started
                 after = settled_glitches(log_path)
-                # Only a daemon with sound output moves its play position. The
-                # films go round to 0 at the end; add one length back for that.
+                # Only a daemon with sound output moves its play position. The films loop, so add a
+                # length back.
                 if start_status and end_status and end_status.get("sample_rate_hz"):
                     moved = position_s(end_status) - position_s(start_status)
                     length = end_status.get("duration_micros", 0) / 1e6

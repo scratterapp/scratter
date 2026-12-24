@@ -1,7 +1,3 @@
-// BrowserHost for daemons built without CEF (the AM_WITH_CEF CMake option off,
-// the default). start() always fails and says how to turn CEF on; the rest
-// is never reached. The real one is cef_host.cpp.
-
 #include "daemon/browser_host.hpp"
 
 namespace am::daemon {
