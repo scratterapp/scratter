@@ -2,7 +2,8 @@
 
 // The Home page (#484): what Apple puts together for the user, in its own
 // groups ("Playlists Made for You"), as covers in rows. A click plays that
-// playlist or album. The library view draws it in its middle pane while "Home"
+// playlist or album, and a right-click offers to add it to the queue (#466).
+// The library view draws it in its middle pane while "Home"
 // is open in the side bar.
 //
 // Stations are left out: they have no list of songs, and nothing here can play
@@ -11,6 +12,7 @@
 #include "client/item_player.hpp"
 #include "client/theme.hpp"
 #include "client/user_library.hpp"
+#include "client/views/song_menu.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -42,7 +44,8 @@ class HomeView {
     // Draws into the current ImGui window, from the cursor down, and starts
     // loading the page the first time. Only while someone is signed in.
     // `problem` is why the last thing played here didn't start, or empty.
-    void draw(const Fonts& fonts, std::string_view problem);
+    // `menu` is the one a right-click on a cover opens.
+    void draw(const Fonts& fonts, std::string_view problem, SongMenu& menu);
 
     // Call often, also while the page isn't shown: songs can come in after the
     // user has moved on. Each click comes out once.
@@ -55,7 +58,7 @@ class HomeView {
     [[nodiscard]] std::string_view asked_id() const { return player_.id(); }
 
   private:
-    void draw_item(const net::HomeItem& item, std::size_t which, float side);
+    void draw_item(const net::HomeItem& item, std::size_t which, float side, SongMenu& menu);
 
     UserLibrary& library_;
     ItemPlayer player_;

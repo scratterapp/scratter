@@ -176,6 +176,8 @@ let songLoad = '-';       // the daemon's number for that amLoad, which am:track
 let waiting = false;      // an amLoad is waiting for amConfigure to finish
 let item = null;          // MusicKit's item for songId, once it has loaded
 let seekTo = null;        // an amSeek() from before the song had loaded
+let moving = null;        // the amSeek() MusicKit hasn't finished yet, which play waits for
+let element = null;       // the audio element this load plays through, once a seek has found it
 let nextId = null;        // the song after songId in the daemon's queue, if there is one
 let queued = null;        // nextId in MusicKit's queue: { id, index, item }
 let endSent = false;      // am:ended has been printed for this load
@@ -385,6 +387,8 @@ function giveUp() {
 async function load() {
   const mine = ++loads;
   ready = false;
+  moving = null;
+  element = null;
   item = null;
   trackSent = false;
   trackDone = false;
@@ -620,7 +624,7 @@ window.amLoad = (catalogId, number, next) => {
 
 window.amPlay = () => {
   wanted = 'play';
-  if (music && ready) play();
+  if (music && ready && !moving) play();
 };
 
 window.amPause = () => {
@@ -655,11 +659,42 @@ window.amSetUserToken = (token) => {
   if (music) queueUserToken();
 };
 
-// amSeek(83.5) jumps to 1:23.5 from the start of the song.
+// The audio element MusicKit plays the song through, or null if none is seen to
+// keep the song's time. Their clocks agree within 1.5 seconds: MusicKit's is in
+// whole seconds and a little late. Once found it's kept for the load, as
+// MusicKit's clock is further behind right after a seek.
+function songElement() {
+  element ??= [...document.querySelectorAll('audio, video')].find((e) =>
+    e.readyState > 0 && Math.abs(e.currentTime - music.currentPlaybackTime) < 1.5) ?? null;
+  return element;
+}
+
+// amSeek(83.5) jumps to 1:23.5 from the start of the song (#534). It moves the
+// audio element, which is at once: seekToTime() waits about 250 ms first.
+// Without the element it has to be seekToTime(), which plays on from the old
+// spot if it's told to play before it has moved, so amPlay() waits for it. For
+// 5 seconds at most: a seek that's never answered mustn't leave the player
+// silent.
+const kSeekLimitMillis = 5000;
+
 window.amSeek = (seconds) => {
-  if (music && ready) {
+  if (music && ready && songElement()) {
+    moving = null;
+    element.currentTime = seconds;
+  } else if (music && ready) {
     const mine = loads;
-    music.seekToTime(seconds).catch((e) => songError(mine, e));
+    const seek = {};
+    moving = seek;
+    const moved = () => {
+      if (moving !== seek) return; // a newer seek or load took over, or it took too long
+      moving = null;
+      if (wanted === 'play') play();
+    };
+    const timer = setTimeout(moved, kSeekLimitMillis);
+    music.seekToTime(seconds).catch((e) => songError(mine, e)).then(() => {
+      clearTimeout(timer);
+      moved();
+    });
   } else {
     seekTo = seconds;
   }

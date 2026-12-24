@@ -11,13 +11,15 @@
 // search box (until a newer command's answer overtakes it): Ok once it starts
 // the song, NotSupported from a daemon built without CEF, Failed when it
 // couldn't start CEF. The page can still fail to play the song after the Ok;
-// that stops playback, not this answer.
+// that stops playback, not this answer. A right-click opens the song's menu
+// (views/song_menu.hpp).
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
 #include "client/item_player.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
+#include "client/views/song_menu.hpp"
 
 #include <array>
 #include <cstddef>
@@ -39,13 +41,17 @@ class SearchView {
 
     // Draws into the current ImGui window, from the cursor down. Call between
     // ImGui::NewFrame() and ImGui::Render().
-    // `problem` is why the last album or playlist played here didn't start, or empty.
-    void draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
+    // `menu` is the one a right-click on a song opens. `problem` is why the last
+    // album or playlist played here didn't start, or empty.
+    void draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link, SongMenu& menu,
               std::string_view problem = {});
 
     // Lets a click on an album or a playlist play it, with its songs from `library`, which
     // must outlive the view.
-    void set_library(UserLibrary& library) { player_.emplace(library); }
+    void set_library(UserLibrary& library) {
+        library_ = &library;
+        player_.emplace(library);
+    }
 
     // The album or playlist clicked, once its songs are here. Call often, also while
     // the search isn't shown. Each click comes out once.
@@ -70,7 +76,7 @@ class SearchView {
     [[nodiscard]] RequestId asked_request() const { return asked_request_; }
 
   private:
-    void draw_songs(const SearchPage& page, DaemonLink& link);
+    void draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu);
     // An album or a playlist, as a row.
     struct Item {
         std::string_view id;
@@ -81,7 +87,7 @@ class SearchView {
         const net::Artwork& artwork;
     };
     // `which` picks the stand-in for its cover, and tells the rows apart.
-    void draw_item(const Item& item, std::size_t which, bool signed_in);
+    void draw_item(const Item& item, std::size_t which, bool signed_in, SongMenu& menu);
     void ask_for_item(const Item& item, bool signed_in);
 
     CatalogSearch& search_;
@@ -99,6 +105,7 @@ class SearchView {
     RequestId asked_request_ = 0;
     std::optional<CommandOutcome> asked_outcome_;
 
+    UserLibrary* library_ = nullptr;
     std::optional<ItemPlayer> player_; // for albums and playlists
     bool item_newest_ = false;         // one of them was clicked after the last song
 };
