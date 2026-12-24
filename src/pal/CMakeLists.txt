@@ -19,7 +19,7 @@ if(LINUX)
         linux/process_launch.cpp
         linux/daemon_launch_none.cpp
         linux/tray_icon_none.cpp
-        linux/settings_files_none.cpp
+        linux/settings_files.cpp
     )
     if(NOT AM_WITH_QTWEBENGINE) # else am_pal_qt has it, below
         list(APPEND AM_PAL_SOURCES linux/web_view_none.cpp)

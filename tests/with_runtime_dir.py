@@ -10,6 +10,9 @@ tests/CMakeLists.txt get a short one from the temp folder instead, like the
 C++ tests' RuntimeDir (tests/daemon_process.hpp). It's made 0700, because the
 daemon refuses a runtime folder anyone else can open, and removed afterwards.
 
+$XDG_STATE_HOME goes in there too, so the windows relaunch.py opens don't use
+your real settings folder: one with nobody signed in clears the recent searches.
+
 Exits with the command's exit code, or 128 + the signal number if a signal
 killed it, as a shell does.
 """
@@ -26,7 +29,8 @@ def main() -> int:
         return 2
     # mkdtemp makes the folder 0700.
     with tempfile.TemporaryDirectory(prefix="am-") as runtime:
-        env = dict(os.environ, XDG_RUNTIME_DIR=runtime)
+        env = dict(os.environ, XDG_RUNTIME_DIR=runtime,
+                   XDG_STATE_HOME=os.path.join(runtime, "state"))
         code = subprocess.run(sys.argv[1:], env=env, check=False).returncode
     return 128 - code if code < 0 else code
 
