@@ -97,6 +97,32 @@ TEST_CASE("the WASAPI sink calls the render callback between start and stop", "[
     CHECK(counters.calls.load() > calls);
 }
 
+TEST_CASE("a stopped sink's thread sleeps", "[audio][wasapi]") {
+    Counters counters;
+    auto sink = open_silent_sink(counters);
+    if (!sink) {
+        WARN("no audio output device, not testing its sleep: " << sink.error().message());
+        return;
+    }
+    // Woken a few times at most (the default device changing, say), not once
+    // a period, which is 50 times or more in half a second.
+    const auto wakes_in_half_a_second = [] {
+        const std::uint64_t before = am::pal::wasapi_testing::wakes();
+        std::this_thread::sleep_for(500ms);
+        return am::pal::wasapi_testing::wakes() - before;
+    };
+    CHECK(wakes_in_half_a_second() < 5); // never started
+
+    REQUIRE(sink->start());
+    CHECK(wakes_in_half_a_second() > 20);
+    REQUIRE(sink->stop());
+    CHECK(wakes_in_half_a_second() < 5);
+
+    REQUIRE(sink->start());
+    CHECK(wakes_in_half_a_second() > 20);
+    REQUIRE(sink->stop());
+}
+
 TEST_CASE("start and stop twice in a row are harmless", "[audio][wasapi]") {
     Counters counters;
     auto sink = open_silent_sink(counters);
