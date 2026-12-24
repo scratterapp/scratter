@@ -6,9 +6,8 @@ Every shared interface below now has a working Windows implementation, and the
 daemon, `amctl` and `am-ui` all run on Windows. Without CEF the daemon's
 browser is WebView2 (#200, `src/daemon/browser_host/web_view_host.cpp`):
 the player page works, its audio reaches our own audio path through a Web
-Audio tap (step 4), sign-in waits for a loopback listener without CEF (#289),
-and it refuses the test films, which
-need CEF. This
+Audio tap (step 4), the Apple ID sign-in page is served to the user's own
+browser (#289), and it refuses the test films, which need CEF. This
 page records what each interface decided for Windows and how the Windows code
 answered the questions the interface PRs asked. If a new interface doesn't fit
 Windows, say so before Windows code builds on it: changing an interface early

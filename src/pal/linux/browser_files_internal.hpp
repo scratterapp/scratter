@@ -69,9 +69,30 @@ static_assert(!is_stale_profile_entry("cef.log"));
 // after it can still race the delete.
 enum class ProfileLock {
     none, // no SingletonLock
-    dead, // this machine's process, and it has gone
-    live, // a process that's running, another machine's, or a link we can't read
+    dead, // this machine's process, and it has gone or its pid is now an unrelated one's
+    live, // a browser that's running, another machine's, or a link we can't read
 };
+
+// Whether `exe` and `own_exe`, as /proc/<pid>/exe names them, are the same
+// program, from any folder. CEF's browser process is the daemon itself, so
+// another process of ours may be the browser that made a SingletonLock (#311).
+[[nodiscard]] constexpr bool same_program(std::string_view exe, std::string_view own_exe) noexcept {
+    const auto program = [](std::string_view path) {
+        // What the kernel adds once an update has replaced the file.
+        constexpr std::string_view kDeleted = " (deleted)";
+        if (path.ends_with(kDeleted)) {
+            path.remove_suffix(kDeleted.size());
+        }
+        return path.substr(path.rfind('/') + 1); // npos + 1 is 0: no slash, all of it
+    };
+    return program(exe) == program(own_exe);
+}
+
+static_assert(same_program("/opt/old/daemon", "/usr/bin/daemon"));
+static_assert(same_program("/usr/bin/daemon (deleted)", "/usr/bin/daemon"));
+static_assert(same_program("/usr/bin/daemon", "/usr/bin/daemon (deleted)"));
+static_assert(!same_program("/usr/bin/sleep", "/usr/bin/daemon"));
+static_assert(!same_program("/usr/bin/daemon-helper", "/usr/bin/daemon"));
 
 [[nodiscard]] ProfileLock profile_lock(const std::filesystem::path& profile);
 

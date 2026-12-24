@@ -59,7 +59,7 @@ struct Request {
     TrackSource source = TrackSource::Tone;   // LoadTrack only
     std::uint64_t position_micros = 0;        // Seek only
     std::uint64_t catalog_id = 0;             // LoadTrack of TrackSource::Catalog only
-    std::vector<QueueItem> queue_items;       // ReplaceQueue only
+    std::vector<QueueItem> queue_items;       // ReplaceQueue and AppendQueue
     std::size_t queue_index = 0;              // ReplaceQueue only
     bool play_if_paused = false;              // ReplaceQueue only
 };
@@ -552,6 +552,14 @@ struct DaemonLink::Impl {
             }
             return transmit(*frame);
         }
+        case Command::AppendQueue: {
+            const auto frame =
+                encode_queue_message(make_header(Opcode::QueueAppendReq, r.id), 0, r.queue_items);
+            if (!frame) {
+                return SendResult::BadRequest;
+            }
+            return transmit(*frame);
+        }
         case Command::Seek:
             return transmit(encode_message(make_header(Opcode::SeekReq, r.id),
                                            SeekBody{.position_micros = r.position_micros}));
@@ -657,6 +665,18 @@ RequestId DaemonLink::replace_queue(std::vector<QueueItem> items, std::size_t st
                            .queue_items = std::move(items),
                            .queue_index = start_index,
                            .play_if_paused = play_if_paused});
+}
+RequestId DaemonLink::append_queue(std::vector<QueueItem> items) {
+    return impl_->enqueue({.id = 0,
+                           .command = Command::AppendQueue,
+                           .volume_percent = 0,
+                           .repeat_mode = RepeatMode::Off,
+                           .source = TrackSource::Catalog,
+                           .position_micros = 0,
+                           .catalog_id = 0,
+                           .queue_items = std::move(items),
+                           .queue_index = 0,
+                           .play_if_paused = false});
 }
 RequestId DaemonLink::sign_in() { return ask(Command::SignIn, 0); }
 RequestId DaemonLink::sign_out() {

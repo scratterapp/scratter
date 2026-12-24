@@ -15,9 +15,10 @@
 //   GET /                 the page, with the cookie
 //   POST /token           the Music-User-Token MusicKit got, with the cookie
 //                         and the page's own Origin: the sign-in ends SignedIn
-//   GET /done             where the page goes after that: no script, nothing
-//                         secret, and the only page served once the sign-in
-//                         has ended (end()), until the host stops serving
+//   GET /done             where the page goes after that: whether the token
+//                         was saved (set_saved()), no script, nothing secret,
+//                         and the only page served once the sign-in has ended
+//                         (end()), until the host stops serving
 //
 // The rules (spec 3.3.3, "Browser-page sign-in"):
 //
@@ -61,6 +62,10 @@
 #include <vector>
 
 namespace am::daemon {
+
+// How long the host keeps serving the done page while the keyring makes up its
+// mind; it may be asking the user for a password.
+inline constexpr std::chrono::minutes kSignInSaveTimeout{2};
 
 // Bytes of randomness in a secret and in a cookie: 128 bits each.
 inline constexpr std::size_t kSignInSecretBytes = 16;
@@ -239,19 +244,26 @@ let music;
 go.onclick = async () => {
   go.disabled = true; note.textContent = "Waiting for Apple…";
   let over = false; // the daemon has stopped waiting for this sign-in
+  let unheard = false; // it didn't answer: it may have the token or not
   try {
     const token = await music.authorize();
     if (typeof token !== "string" || !token) throw new Error("no token");
     const sent = await fetch("/token", {method: "POST", body: token, credentials: "same-origin"})
-      .catch(() => ({ok: false, status: 404})); // nobody there any more
+      .catch(() => ({ok: false, status: 0}));
     forget();
     over = sent.status === 404;
+    unheard = sent.status === 0;
     if (!sent.ok) throw new Error("refused");
     go.hidden = true;
-    note.textContent = "You're signed in. You can close this tab.";
+    note.textContent = "Saving your sign-in…";
     location.replace("/done");
   } catch (e) {
     forget();
+    if (unheard) {
+      go.hidden = true;
+      note.textContent = "The app didn't answer. Check there whether you're signed in, and start the sign-in again if you're not.";
+      return;
+    }
     if (over) {
       go.hidden = true;
       note.textContent = "This sign-in has ended. Start it again from the app.";
@@ -267,21 +279,49 @@ go.onclick = async () => {
     return html;
 }
 
-// Where the page goes once the token is sent: no script, nothing secret.
-[[nodiscard]] inline std::string sign_in_done_html() {
+// Where the token of a sign-in stands, for the done page. Sending it isn't the
+// end: the keyring may refuse to keep it, or ask for its password first.
+enum class SignInSaved : std::uint8_t {
+    NoToken, // the page hasn't sent one
+    Saving,  // sent, and on its way into the keyring
+    Saved,
+    Refused, // the keyring wouldn't keep it, or the user signed out meanwhile
+};
+
+// Where the page goes once the token is sent: no script, nothing secret. While
+// the token is being saved it loads itself again each second.
+[[nodiscard]] inline std::string sign_in_done_html(SignInSaved saved) {
     std::string html = R"html(<!doctype html>
 <html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Signed in to Apple Music</title>
-<style>)html";
-    html += kSignInPageStyle;
-    html += R"html(</style>
-<h1>You're signed in</h1>
-<p>You can close this tab and go back to )html";
-    html += common::kAppName;
-    html += R"html(.</p>
-</html>
 )html";
+    if (saved == SignInSaved::Saving) {
+        html += "<meta http-equiv=\"refresh\" content=\"1\">\n";
+    }
+    html += "<title>Sign in to Apple Music</title>\n<style>";
+    html += kSignInPageStyle;
+    html += "</style>\n";
+    switch (saved) {
+    case SignInSaved::NoToken:
+        html += "<h1>You're not signed in yet</h1>\n<p>Start the sign-in from ";
+        html += common::kAppName;
+        break;
+    case SignInSaved::Saving:
+        html += "<h1>Saving your sign-in…</h1>\n<p>If your keyring asks for its password, enter "
+                "it to finish signing in to ";
+        html += common::kAppName;
+        break;
+    case SignInSaved::Saved:
+        html += "<h1>You're signed in</h1>\n<p>You can close this tab and go back to ";
+        html += common::kAppName;
+        break;
+    case SignInSaved::Refused:
+        html += "<h1>Your sign-in wasn't saved</h1>\n<p>You're still signed out. Start the "
+                "sign-in again from ";
+        html += common::kAppName;
+        break;
+    }
+    html += ".</p>\n</html>\n";
     return html;
 }
 
@@ -320,7 +360,7 @@ class SignInServer {
         if (request.method == "GET" && request.path == "/done") {
             return {.answer = with_headers({.status = 200,
                                             .content_type = "text/html; charset=utf-8",
-                                            .body = sign_in_done_html(),
+                                            .body = sign_in_done_html(saved_),
                                             .headers = {}}),
                     .ended = std::nullopt};
         }
@@ -329,10 +369,23 @@ class SignInServer {
         }
         Result result = answer_page(request, developer_token);
         if (result.ended) {
+            if (result.ended->sign_in == PageSignIn::SignedIn) {
+                saved_ = SignInSaved::Saving;
+            }
             end();
         }
         return result;
     }
+
+    // Whether the token is in the keyring now, for the done page. Only means
+    // something after an answer() that ended with SignedIn.
+    void set_saved(bool saved) noexcept {
+        if (saved_ == SignInSaved::Saving) {
+            saved_ = saved ? SignInSaved::Saved : SignInSaved::Refused;
+        }
+    }
+    // Whether the done page is still waiting for set_saved().
+    [[nodiscard]] bool saving() const noexcept { return saved_ == SignInSaved::Saving; }
 
     // Ends the sign-in, if answer() hasn't already: wipes the secrets and
     // cookies, and from now on answers only GET /done.
@@ -485,6 +538,7 @@ class SignInServer {
     std::optional<Waiting> waiting_;
     std::vector<std::string> used_;     // secrets already loaded
     std::vector<std::string> sessions_; // the cookies they handed out
+    SignInSaved saved_ = SignInSaved::NoToken;
     bool ended_ = false;
 };
 

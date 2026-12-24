@@ -12,7 +12,8 @@
 // A cover is asked for only when its square is on screen, so scrolling a long
 // list fetches the rows shown and not the rest. Until its texture is ready,
 // and for good if it can't be fetched or decoded, the gradient stand-in is
-// drawn in its place.
+// drawn in its place. A fetch that got no answer is tried again, at once and
+// then after longer and longer waits, while the cover is still drawn (#499).
 //
 // Decoding happens here rather than on the HTTP thread because Windows'
 // decoder (WIC, under SDL_image) needs COM, which SDL's video set up on this
@@ -28,11 +29,13 @@
 #include <SDL3/SDL_surface.h>
 #include <imgui.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -81,11 +84,17 @@ class CoverArt {
     // the sizes asked for never get there; a picture someone uploaded can alone.
     static constexpr std::uint64_t kPixelsPerUpdate = std::uint64_t{2} * 1200 * 1200;
 
+    // How long after a second fetch without an answer the third comes. It doubles
+    // each time after that, up to 32 times this.
+    static constexpr std::chrono::milliseconds kRetryAfter{10'000};
+
     // `wake` is called on the HTTP thread when a fetch finished, and from
     // update() when there's more to show, so the window draws another frame.
-    // `max_texture_bytes` is for the tests, which fill it with a few.
+    // `max_texture_bytes` and `retry_after` are for the tests, which fill the one
+    // with a few and don't wait long for the other.
     CoverArt(CoverFetcherOptions options, std::function<void()> wake,
-             std::size_t max_texture_bytes = kMaxTextureBytes);
+             std::size_t max_texture_bytes = kMaxTextureBytes,
+             std::chrono::milliseconds retry_after = kRetryAfter);
 
     // The texture for `url` (already filled in, see artwork_url()), or 0
     // when it isn't ready. Asks for it if it's new. Only during a frame.
@@ -111,6 +120,9 @@ class CoverArt {
         CoverBytes fetched;          // while Fetched
         TexturePtr texture;          // while Ready
         std::size_t bytes = 0;       // the texture's
+        unsigned no_answers = 0;     // fetches in a row that got none
+        // While Failed for want of an answer: when to ask again.
+        std::optional<std::chrono::steady_clock::time_point> retry_at;
     };
     struct Hash {
         using is_transparent = void;
@@ -120,12 +132,14 @@ class CoverArt {
     };
 
     void take_fetched();
+    void no_answer(Entry& entry) const;
     void decode(SDL_Renderer& renderer);
     void start_fetches();
     void evict();
 
     std::function<void()> wake_;
     std::size_t max_texture_bytes_;
+    std::chrono::milliseconds retry_after_;
     std::uint64_t frame_ = 1;
     std::size_t texture_bytes_ = 0;
     std::unordered_map<std::string, Entry, Hash, std::equal_to<>> entries_;
