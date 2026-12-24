@@ -1143,6 +1143,24 @@ TEST_CASE("after a switch, a page that's already silent is let in at once", "[au
     CHECK(dropped_before_written(*audio, 0.5f) == 0); // and sound after it too
 }
 
+TEST_CASE("a silence wait set while paused starts counting once it plays", "[audio_path]") {
+    // As a seek on CEF sets it (#534): what the page sends during the pause is
+    // dropped anyway and mustn't use the wait up.
+    auto audio = std::make_unique<AudioPath>(kRate);
+    audio->set_state(PlaybackState::Paused);
+    audio->let_page_write(false);
+    audio->let_page_write_after_silence();
+    std::vector<float> packet(AudioPath::kPacketFrames, 0.5f);
+    const float* channels[] = {packet.data(), packet.data()};
+    for (std::size_t sent = 0; sent < kRate; sent += packet.size()) {
+        CHECK(audio->write_planar(channels, packet.size()) == 0);
+    }
+    audio->set_state(PlaybackState::Playing);
+    CHECK(audio->write_planar(channels, packet.size()) == 0); // the old spot's tail
+    CHECK(dropped_before_written(*audio, 0.0f) == 0);
+    CHECK(dropped_before_written(*audio, 0.5f) == 0); // the new spot
+}
+
 TEST_CASE("after a switch, a quiet packet counts as silent", "[audio_path]") {
     auto audio = waiting_for_silence();
     CHECK(dropped_before_written(*audio, AudioPath::kSilentPeak / 2) == 0);

@@ -597,6 +597,15 @@ class PageClient final : public CefClient,
 
     void seek(const std::string& script) { session_.seek(script); }
 
+    // The reactor thread, before a seek plays on: Chromium's stream still
+    // delivers a little from before the seek's pause, which would be heard
+    // after it (#534). As after a switch, it's dropped until the silence the
+    // stream sends while the page moves.
+    void drop_old_sound() {
+        audio_.let_page_write(false);
+        audio_.let_page_write_after_silence();
+    }
+
     void close() {
         session_.close(); // wipes the tokens; the page isn't loaded again
         {
@@ -1348,6 +1357,7 @@ void BrowserHost::load_song(std::uint64_t catalog_id, std::uint64_t load, std::u
 std::vector<PageEvent> BrowserHost::take_page_events() { return impl_->client->take_events(); }
 
 void BrowserHost::seek(std::chrono::microseconds position) {
+    impl_->client->drop_old_sound();
     // Seconds, the unit video.currentTime and MusicKit take.
     CefPostTask(TID_UI, base::BindOnce(&PageClient::seek, impl_->client, seek_script(position)));
 }
