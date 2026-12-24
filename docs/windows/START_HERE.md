@@ -141,7 +141,8 @@ at once.
   `\\.\pipe\scratterd.<SID>`, so each user on the machine gets their own pipe.
   "Security" in `ipc_channel.hpp` has the rest.
 - **Windows sanitizer preset (settled in #276).** `windows-msvc-asan` builds and
-  tests with MSVC's `/fsanitize=address`, and CI runs it on Windows changes.
+  tests with MSVC's `/fsanitize=address`, and CI runs it on
+  `main`, not on pull requests.
   MSVC has no ThreadSanitizer, so the race tests only run under `linux-tsan`.
 - **clang-tidy on Windows code.** Since #93, CI runs clang-tidy on the Linux
   build only, so nothing in `src/pal/win32/` is checked. Running it on Windows
