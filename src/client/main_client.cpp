@@ -63,7 +63,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -356,12 +355,8 @@ int run_window(int argc, char** argv) {
     // The theme picked last time (#470). Without a settings folder it's the usual
     // one, and one picked is only for this run. The same goes for a window with a
     // --name of its own (#542).
-    std::optional<std::filesystem::path> settings_folder;
-    if (am::client::uses_settings_folder(options->daemon_name)) {
-        if (auto folder = am::pal::settings_dir()) {
-            settings_folder = std::move(*folder);
-        }
-    }
+    const auto settings_folder =
+        am::client::window_settings_folder(options->daemon_name, am::pal::settings_dir);
     am::client::WindowSettings settings = settings_folder
                                               ? am::client::load_window_settings(*settings_folder)
                                               : am::client::WindowSettings{};

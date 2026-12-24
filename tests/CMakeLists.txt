@@ -622,12 +622,13 @@ catch_discover_tests(test_waiting_view)
 # linux-asan that also checks start-up and shutdown leak nothing. Without
 # SDL_FRAMEBUFFER_ACCELERATION=0 the offscreen driver copies frames out through
 # Mesa's EGL, which leaks a little of its own memory and fails that check.
-# --name keeps them away from a running player and the real settings (#542).
+# --name keeps them away from a running player and the real settings (#542), and
+# XDG_STATE_HOME from that folder on Linux whatever they do.
 add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5 --name am-test-window)
 add_test(NAME am_ui_takes_another_vault
          COMMAND am-ui --frames 5 --name am-test-window-vault --vault am-test-no-entry)
 set_tests_properties(am_ui_opens_and_closes am_ui_takes_another_vault PROPERTIES
-                     ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
+                     ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0;XDG_STATE_HOME=${CMAKE_CURRENT_BINARY_DIR}/state")
 
 # Task Manager names a process by the FileDescription in its exe's version
 # resource, and by the file name ("am-ui.exe") when there is none (#356). This

@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -20,8 +21,8 @@ using am::client::read_window_settings_text;
 using am::client::save_window_settings;
 using am::client::Theme;
 using am::client::ThemeId;
-using am::client::uses_settings_folder;
 using am::client::window_settings_file;
+using am::client::window_settings_folder;
 using am::client::window_settings_text;
 using am::client::WindowSettings;
 
@@ -52,10 +53,25 @@ class Folder {
 } // namespace
 
 TEST_CASE("only the usual window uses the settings folder (#542)", "[window_settings]") {
-    CHECK(uses_settings_folder(am::common::kDaemonName));
-    CHECK_FALSE(uses_settings_folder("am-test-window"));
-    CHECK_FALSE(uses_settings_folder(std::string{am::common::kDaemonName} + "-2"));
-    CHECK_FALSE(uses_settings_folder(""));
+    using Found = std::expected<std::filesystem::path, std::error_code>;
+    int asked = 0;
+    const auto find = [&] {
+        ++asked;
+        return Found{"the-folder"};
+    };
+    const std::string usual{am::common::kDaemonName};
+    CHECK(window_settings_folder(usual, find) == std::filesystem::path{"the-folder"});
+    CHECK(asked == 1);
+    for (const std::string& other : {std::string{"am-test-window"}, usual + "-2", std::string{}}) {
+        CAPTURE(other);
+        CHECK_FALSE(window_settings_folder(other, find).has_value());
+    }
+    CHECK(asked == 1); // asking makes the folder
+
+    const auto none = [] {
+        return Found{std::unexpected(std::make_error_code(std::errc::no_such_file_or_directory))};
+    };
+    CHECK_FALSE(window_settings_folder(usual, none).has_value());
 }
 
 TEST_CASE("every theme survives being saved and read", "[window_settings]") {
