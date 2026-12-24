@@ -15,6 +15,10 @@
 //                      so it never starts a daemon.
 //   am-ui --name NAME  connect to the daemon started with --name NAME instead
 //                      of the usual one, like amctl --name.
+//   am-ui --vault SERVICE
+//                      read the Apple ID sign-in from this keyring entry
+//                      instead of the usual one, like scratterd --vault. A
+//                      daemon and its window need the same one.
 //   am-ui --print-startup-time
 //                      print how long the first frame took, and the first
 //                      frame showing the daemon's state, and how long creating
@@ -38,10 +42,15 @@
 #include "client/views/queue_view.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/search_view.hpp"
+#include "client/views/settings_view.hpp"
 #include "client/views/spectrum.hpp"
 #include "client/views/waiting_view.hpp"
+#include "client/recent_searches.hpp"
+#include "client/window_settings.hpp"
 #include "browser_files.hpp"
 #include "common/app_name.hpp"
+#include "credential_vault.hpp"
+#include "settings_files.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -54,12 +63,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <expected>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
 namespace {
@@ -73,6 +80,8 @@ struct Options {
     std::optional<int> frame_limit;
     // Set by --name: the daemon's endpoint name.
     std::string daemon_name{am::pal::kDaemonEndpoint};
+    // Set by --vault: the keyring entry the Apple ID sign-in is in.
+    std::string vault_service{am::pal::kVaultService};
     bool print_startup_time = false;
 };
 
@@ -92,15 +101,17 @@ std::optional<Options> parse_options(int argc, char** argv) {
             options.frame_limit = frames;
         } else if (arg == "--name" && i + 1 < argc) {
             options.daemon_name = argv[++i];
+        } else if (arg == "--vault" && i + 1 < argc) {
+            options.vault_service = argv[++i];
         } else if (arg == "--print-startup-time") {
             options.print_startup_time = true;
-        } else if (arg == "--frames" || arg == "--name") {
+        } else if (arg == "--frames" || arg == "--name" || arg == "--vault") {
             std::fprintf(stderr, "am-ui: %s needs a value\n", argv[i]);
             return std::nullopt;
         } else {
             std::fprintf(stderr,
-                         "am-ui: unknown option '%s' (try --frames N, --name NAME or "
-                         "--print-startup-time)\n",
+                         "am-ui: unknown option '%s' (try --frames N, --name NAME, "
+                         "--vault SERVICE or --print-startup-time)\n",
                          argv[i]);
             return std::nullopt;
         }
@@ -268,16 +279,6 @@ bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys)
     }
 }
 
-// Starts the daemon that sits next to this program, for DaemonStarter.
-std::expected<am::client::DaemonStarter::Started, std::error_code>
-start_daemon_beside_us(const std::string& name) {
-    const auto dir = am::pal::executable_dir();
-    if (!dir) {
-        return std::unexpected(dir.error());
-    }
-    return am::client::start_daemon(*dir / AM_DAEMON_FILE, name);
-}
-
 // The whole window, from its options to its last frame. main() below only
 // decides how to leave.
 int run_window(int argc, char** argv) {
@@ -351,6 +352,13 @@ int run_window(int argc, char** argv) {
     // A blinking caret in the search box would need a frame every half
     // second; a steady one needs none while nothing happens.
     io.ConfigInputTextCursorBlink = false;
+    // The theme picked last time (#470). Without a settings folder it's the usual
+    // one, and one picked is only for this run.
+    const auto settings_folder = am::pal::settings_dir();
+    am::client::WindowSettings settings = settings_folder
+                                              ? am::client::load_window_settings(*settings_folder)
+                                              : am::client::WindowSettings{};
+    am::client::use_theme(settings.theme);
     am::client::apply_style(scale);
     const am::client::Fonts fonts = am::client::load_fonts();
     imgui.platform_backend_started =
@@ -395,18 +403,26 @@ int run_window(int argc, char** argv) {
     // their results come in. Neither starts anything (no keyring, no curl, no
     // thread) until used, so they cost the window's start-up nothing.
     am::client::CatalogSearch catalog_search{{}, &am::client::developer_token_from_keyring, wake};
-    am::client::UserLibrary user_library{{}, &am::client::library_tokens_from_keyring, wake};
+    am::client::UserLibrary user_library{
+        {}, am::client::keyring_token_source(options->vault_service), wake};
     // The covers wake it too, when one has been fetched or decoded. No curl
     // and no thread until the first cover is on screen.
     am::client::CoverArt covers{{}, wake};
     am::client::NowPlayingView now_playing{renderer_name, &covers};
     am::client::SearchView search_view{catalog_search, &covers};
+    // Like the theme, only for this run when there's no settings folder.
+    am::client::RecentSearchesKeeper searches_keeper{
+        settings_folder ? std::optional{*settings_folder} : std::nullopt};
+    search_view.set_recent(searches_keeper.load());
+    std::uint64_t sign_outs_seen = 0;
     am::client::LibraryView library{user_library, &search_view, &covers};
     am::client::HomeView home_view{user_library, &covers};
     library.set_home(&home_view);
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
     library.set_queue(&queue_view);
+    am::client::SettingsView settings_view{settings.theme, AM_CLIENT_VERSION, AM_REPO_URL};
+    library.set_settings(&settings_view);
     am::client::Screen screen = am::client::kStartScreen;
 
     // The daemon's raise_count when the window last came to the front, and
@@ -415,8 +431,10 @@ int run_window(int argc, char** argv) {
     std::uint64_t sign_in_pages_seen = 0;
 
     am::client::DaemonStarter starter{
-        options->frame_limit ? am::client::DaemonStarter::Launch{}
-                             : [&options] { return start_daemon_beside_us(options->daemon_name); }};
+        options->frame_limit ? am::client::DaemonStarter::Launch{} : [&options] {
+            return am::client::start_daemon_beside_us(AM_DAEMON_FILE, options->daemon_name,
+                                                      options->vault_service);
+        }};
 
     am::client::FramePacer pacer;
     int frames_drawn = 0;
@@ -438,6 +456,16 @@ int run_window(int argc, char** argv) {
         if (!connected || !state.has_auth || state.auth != am::common::AuthState::SignedIn) {
             user_library.clear();
         }
+        // Search in the user's own store (#199): a song from another one can't
+        // be played in full. Asked for after the playlists, which are shown first.
+        const am::client::LibraryState in_library = user_library.state();
+        if (in_library.status == am::client::LibraryStatus::Ready) {
+            user_library.load_storefront();
+        }
+        catalog_search.set_storefront(in_library.storefront);
+        // Signing out clears them, also in a hidden window that draws nothing.
+        search_view.follow_sign_in(state);
+        searches_keeper.update(search_view.recent());
         if (connected) {
             library.play_when_ready(state, **link);
         }
@@ -507,6 +535,18 @@ int run_window(int argc, char** argv) {
             return;
         }
 
+        if (settings_view.theme() != settings.theme) {
+            settings.theme = settings_view.theme();
+            am::client::use_theme(settings.theme);
+            if (settings_folder) {
+                if (auto saved = am::client::save_window_settings(*settings_folder, settings);
+                    !saved) {
+                    std::fprintf(stderr, "am-ui: couldn't save the theme: %s\n",
+                                 saved.error().message().c_str());
+                }
+            }
+        }
+
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
@@ -521,6 +561,11 @@ int run_window(int argc, char** argv) {
         } else {
             am::client::draw_waiting_view(fonts, state, starter);
         }
+        if ((*link)->sign_outs() != sign_outs_seen) {
+            sign_outs_seen = (*link)->sign_outs();
+            search_view.clear_recent();
+        }
+        searches_keeper.update(search_view.recent());
         // After the views asked for their covers, and before the frame is
         // rendered, so no texture it draws is let go of.
         covers.update(*renderer);
@@ -528,8 +573,8 @@ int run_window(int argc, char** argv) {
 
         SDL_SetRenderScale(renderer.get(), io.DisplayFramebufferScale.x,
                            io.DisplayFramebufferScale.y);
-        constexpr ImVec4 kClear = am::client::palette::kBackground;
-        SDL_SetRenderDrawColorFloat(renderer.get(), kClear.x, kClear.y, kClear.z, kClear.w);
+        const ImVec4 clear = am::client::palette::kBackground;
+        SDL_SetRenderDrawColorFloat(renderer.get(), clear.x, clear.y, clear.z, clear.w);
         SDL_RenderClear(renderer.get());
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer.get());
         SDL_RenderPresent(renderer.get());
@@ -574,6 +619,13 @@ int run_window(int argc, char** argv) {
         }
 
         update_window(keys);
+    }
+    searches_keeper.flush(search_view.recent());
+    // A song just added to a playlist is still on its way to Apple. The window
+    // goes at once; its answer doesn't show anywhere any more.
+    SDL_HideWindow(window.get());
+    if (!user_library.wait_for_add(std::chrono::seconds{3})) {
+        std::fprintf(stderr, "am-ui: quit before a song was added to a playlist\n");
     }
     return 0;
 }

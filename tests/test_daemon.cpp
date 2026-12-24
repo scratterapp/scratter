@@ -762,8 +762,13 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
     }
     CHECK(read_file(signals_file) == "SigBlk:\t0000000000000000\n");
     // This daemon runs under a name of its own, so the window is told which
-    // daemon to connect to.
-    CHECK(read_file(args_file) == "--name " + name + "\n");
+    // daemon to connect to, and which keyring entry its sign-in is in (#283).
+    std::string expected = "--name ";
+    expected += name;
+    expected += " --vault ";
+    expected += name;
+    expected += "-vault\n";
+    CHECK(read_file(args_file) == expected);
 
     // A second click while that window is still starting (it hasn't
     // connected) doesn't start another.

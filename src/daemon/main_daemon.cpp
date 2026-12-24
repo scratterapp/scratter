@@ -856,6 +856,10 @@ int run_daemon(int argc, char** argv) {
         if (options->name != am::common::kDaemonName) {
             args = {"--name", options->name};
         }
+        // The window reads the sign-in from the keyring itself (#283).
+        if (options->vault_service != am::pal::kVaultService) {
+            args.insert(args.end(), {"--vault", options->vault_service});
+        }
         if (auto started = am::pal::launch_ui(*reactor, program, args); !started) {
             std::fprintf(stderr, "couldn't start the window (%s): %s\n", program.string().c_str(),
                          started.error().message().c_str());

@@ -3,14 +3,16 @@
 // am-ui's fetch of the signed-in user's Apple Music library playlists (issue
 // #257): off the window's thread, mirroring catalog_search.hpp.
 //
-//   UserLibrary library{{}, library_tokens_from_keyring, [] { /* SDL_PushEvent(wake) */ }};
+//   auto tokens = keyring_token_source(std::string{pal::kVaultService});
+//   UserLibrary library{{}, tokens, [] { /* SDL_PushEvent(wake) */ }};
 //   library.load();                             // returns at once
 //   library.open_playlist(playlist.id);         // fetches tracks on demand, then caches
+//   library.add_song(playlist.id, song.catalog_id); // to the end of it (#467)
 //   LibraryState s = library.state();           // once per frame: a cheap copy
 //
-// Nothing starts until the first load(), open_playlist() or load_home(), so opening am-ui
-// to Now Playing costs nothing (no keyring, no curl, no thread; #89). On first
-// use it starts two threads:
+// Nothing starts until the first load(), open_playlist(), add_song() or load_home(), so opening
+// am-ui to Now Playing costs nothing (no keyring, no curl, no thread; #89). On first use it starts
+// two threads:
 //
 //   - a worker thread that reads both tokens (developer token and
 //     Music-User-Token, read-only) from the OS keyring and hands requests to
@@ -25,6 +27,7 @@
 // destruction.
 
 #include "common/arena_allocator.hpp"
+#include "credential_vault.hpp"
 #include "net/catalog_parser.hpp"
 #include "net/music_api.hpp"
 
@@ -78,6 +81,21 @@ enum class TracksStatus : std::uint8_t {
     Failed,  // fetching tracks failed: `tracks_message` says why
 };
 
+enum class SongAddStatus : std::uint8_t {
+    None,     // nothing added yet
+    Adding,   // on its way: one at a time
+    Added,    // Apple has it
+    NotAdded, // it didn't happen: `message` says why
+    Unknown,  // sent, but no clear answer: it may be in the playlist
+};
+
+// The newest add_song().
+struct SongAdd {
+    std::uint64_t id = 0; // what add_song() returned
+    SongAddStatus status = SongAddStatus::None;
+    std::string message; // for NotAdded: a few words
+};
+
 // Immutable snapshot of the user's Home page: groups of mixes, playlists and
 // albums, as Apple orders them (#484).
 struct HomePage {
@@ -122,9 +140,13 @@ struct LibraryState {
     std::string tracks_message; // for Failed: one line for the window
     std::shared_ptr<const PlaylistTracksPage> tracks;
 
+    SongAdd add;
     HomeState home;
     ItemSongs item_songs;   // ItemUse::Play
     ItemSongs queued_songs; // ItemUse::Queue
+
+    // The user's store ("ca"), once load_storefront() has it.
+    std::string storefront;
 };
 
 struct UserLibraryOptions {
@@ -139,8 +161,17 @@ struct UserLibraryOptions {
 using LibraryTokenSource = std::function<std::expected<LibraryTokens, std::string>()>;
 
 // Reads the saved developer token (checked for expiry) and Music-User-Token
-// from the OS keyring in a single vault open. Read-only.
-[[nodiscard]] std::expected<LibraryTokens, std::string> library_tokens_from_keyring();
+// from the OS keyring. Read-only. `user_service` is the entry the sign-in is
+// kept under (scratterd's --vault); the developer token is always in the usual
+// one, as for the daemon, unless a test says otherwise.
+[[nodiscard]] std::expected<LibraryTokens, std::string>
+library_tokens_from_keyring(std::string_view user_service = pal::kVaultService,
+                            std::string_view developer_service = pal::kVaultService);
+
+// library_tokens_from_keyring() with these entries, for UserLibrary to call.
+[[nodiscard]] LibraryTokenSource keyring_token_source(std::string user_service,
+                                                      std::string developer_service = std::string{
+                                                          pal::kVaultService});
 
 // Whether fetch_item_songs() can get this one's songs: a playlist or an album
 // with an address from Apple. A station has none.
@@ -176,6 +207,23 @@ class UserLibrary {
     // any older track fetch). Empty id is ignored.
     void open_playlist(std::string_view playlist_id);
 
+    // Asks Apple which country's store the user has, once. If that fails it's
+    // asked again after kStorefrontRetry. Safe to call each frame.
+    static constexpr std::chrono::seconds kStorefrontRetry{60};
+    void load_storefront();
+
+    // Adds a catalog song to the end of a playlist the user can edit
+    // (net::Playlist::can_edit) and returns at once; state().add says how it
+    // went. Sent at most once: a failure is reported, never retried. Once it's
+    // added, or may have been, the playlist's songs are fetched again, and the
+    // ones shown stay until the new ones are here. Returns the add's id, or 0
+    // when nothing was started: an add is still under way, or an empty id.
+    [[nodiscard]] std::uint64_t add_song(std::string_view playlist_id, std::uint64_t catalog_id);
+
+    // Waits until no add is under way, `most` at the longest; false when one
+    // still is. For quitting, so a song just added isn't dropped on the way.
+    [[nodiscard]] bool wait_for_add(std::chrono::milliseconds most) const;
+
     // Fetches the Home page if it's Idle. Safe to call each frame.
     void load_home();
     // Fetches the Home page again. The one shown stays until then.
@@ -191,7 +239,8 @@ class UserLibrary {
     std::uint64_t fetch_item_songs(std::string_view href, ItemUse use = ItemUse::Play);
 
     // Drops cached playlists, tracks, the Home page, and in-memory tokens and cancels any
-    // requests in flight (used when the user signs out).
+    // requests in flight (used when the user signs out). An add that was
+    // already sent may still happen, and ends as Unknown.
     void clear();
 
     [[nodiscard]] LibraryState state() const;

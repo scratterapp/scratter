@@ -83,6 +83,8 @@ set(AM_TESTS
     test_web_view
     test_loopback_peer
     test_settings
+    test_window_settings
+    test_recent_searches
     test_web_audio_ring
     test_hot_path_allocations
     test_tray_icon
@@ -189,6 +191,7 @@ target_link_libraries(test_imgui_flags PRIVATE am_imgui)
 
 # Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
 target_link_libraries(test_theme PRIVATE am_client_theme)
+target_link_libraries(test_window_settings PRIVATE am_client_theme)
 # SDL alone: LiveRedraw is an SDL event watcher.
 target_link_libraries(test_live_redraw PRIVATE SDL3::SDL3-static)
 
@@ -531,6 +534,8 @@ add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/settings_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/song_menu.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_client_library
@@ -569,6 +574,7 @@ catch_discover_tests(test_seek_bar)
 
 # The now-playing view, drawn the same way.
 add_executable(test_now_playing_view test_now_playing_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
@@ -612,7 +618,8 @@ catch_discover_tests(test_waiting_view)
 # SDL_FRAMEBUFFER_ACCELERATION=0 the offscreen driver copies frames out through
 # Mesa's EGL, which leaks a little of its own memory and fails that check.
 add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5)
-set_tests_properties(am_ui_opens_and_closes PROPERTIES
+add_test(NAME am_ui_takes_another_vault COMMAND am-ui --frames 5 --vault am-test-no-entry)
+set_tests_properties(am_ui_opens_and_closes am_ui_takes_another_vault PROPERTIES
                      ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
 
 # Task Manager names a process by the FileDescription in its exe's version

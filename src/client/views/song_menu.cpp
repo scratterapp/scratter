@@ -7,10 +7,21 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace am::client {
+
+namespace {
+
+std::string in_quotes(const std::string& name) { return "\xE2\x80\x9C" + name + "\xE2\x80\x9D"; }
+
+std::string_view shown_name(const net::Playlist& playlist) {
+    return playlist.name.empty() ? std::string_view{"Untitled playlist"} : playlist.name;
+}
+
+} // namespace
 
 void SongMenu::follow(const DaemonState& state) {
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
@@ -26,8 +37,31 @@ void SongMenu::follow(const DaemonState& state) {
         asked_request_ = 0;
         call_off();
     }
-    if (!note_.empty() && ImGui::GetTime() >= note_until_) {
+    if (!note_.empty() && note_until_ > 0.0 && ImGui::GetTime() >= note_until_) {
         note_.clear();
+    }
+    if (adding_ != 0) {
+        const SongAdd add = library_.state().add;
+        switch (add.status) {
+        case SongAddStatus::None:
+        case SongAddStatus::Adding:
+            break;
+        case SongAddStatus::Added:
+            say("Added " + in_quotes(adding_title_) + " to " + in_quotes(adding_playlist_), false);
+            break;
+        case SongAddStatus::NotAdded:
+            say("Didn't add " + in_quotes(adding_title_) + ": " + add.message, true);
+            break;
+        case SongAddStatus::Unknown:
+            // Never "try again": it may already be there.
+            say("No clear answer from Apple. Look in " + in_quotes(adding_playlist_) + " for " +
+                    in_quotes(adding_title_) + " before adding it again",
+                true);
+            break;
+        }
+        if (add.status != SongAddStatus::Adding) {
+            adding_ = 0;
+        }
     }
     read_answer(state);
 }
@@ -39,11 +73,15 @@ void SongMenu::read_answer(const DaemonState& state) {
     // A newer answer means this one went by unseen: then there's nothing to say.
     if (state.last_result->id == asked_request_) {
         const bool failed = state.last_result->outcome != CommandOutcome::Ok;
-        say(failed ? command_failure_text(*state.last_result)
-                   : "Added \xE2\x80\x9C" + asked_title_ + "\xE2\x80\x9D to the queue",
-            failed, failed ? 6.0 : 3.0);
+        say(failed ? std::string{command_failure_text(*state.last_result)}
+                   : "Added " + in_quotes(asked_title_) + " to the queue",
+            failed);
     }
     asked_request_ = 0;
+}
+
+void SongMenu::say(std::string text, bool failed) {
+    say(std::move(text), failed, failed ? 6.0 : 3.0);
 }
 
 void SongMenu::say(std::string text, bool failed, double seconds) {
@@ -54,7 +92,8 @@ void SongMenu::say(std::string text, bool failed, double seconds) {
     }
     note_ = std::move(text);
     note_failed_ = failed;
-    note_until_ = ImGui::GetTime() + seconds;
+    note_seconds_ = seconds;
+    note_until_ = 0.0;
 }
 
 void SongMenu::call_off() {
@@ -65,7 +104,7 @@ void SongMenu::call_off() {
     fetching_ = 0;
 }
 
-SongMenu::Menu SongMenu::menu() {
+SongMenu::Menu SongMenu::menu(bool song) {
     Menu result;
     // The rows push their own spacing (none); a menu needs some.
     const float em = ImGui::GetFontSize();
@@ -85,6 +124,9 @@ SongMenu::Menu SongMenu::menu() {
             picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
             result.picked = true;
         }
+        if (song) {
+            draw_playlists();
+        }
         ImGui::EndPopup();
     }
     ImGui::PopStyleColor(2);
@@ -96,7 +138,7 @@ bool SongMenu::draw(const net::Song& song, DaemonLink& link) {
     if (song.catalog_id == 0) {
         return false;
     }
-    const Menu shown = menu();
+    const Menu shown = menu(true);
     if (shown.open && opened_id_ == 0 && opened_href_.empty()) {
         opened_id_ = song.catalog_id;
         opened_title_ = std::string{song.title};
@@ -117,7 +159,7 @@ bool SongMenu::draw(const net::Song& song, DaemonLink& link) {
 
 bool SongMenu::draw_item(std::string_view href, std::string_view name, bool signed_in,
                          UserLibrary& library) {
-    const Menu shown = menu();
+    const Menu shown = menu(false);
     if (shown.open && opened_id_ == 0 && opened_href_.empty()) {
         opened_href_ = std::string{href};
         opened_title_ = std::string{name};
@@ -126,7 +168,7 @@ bool SongMenu::draw_item(std::string_view href, std::string_view name, bool sign
         note_failed_ = false;
         note_.clear();
         if (!signed_in) {
-            say("Sign in to add whole albums and playlists", true, 6.0);
+            say("Sign in to add whole albums and playlists", true);
         } else {
             waiting_.push_back({.song = 0, .href = opened_href_, .name = opened_title_});
             if (waiting_.size() == 1) {
@@ -204,7 +246,7 @@ void SongMenu::send_ready(const DaemonState& state, UserLibrary& library, Daemon
     if (items.empty()) {
         const std::string why =
             songs.status == FetchStatus::Failed ? songs.message : "none of its songs can be played";
-        say("\xE2\x80\x9C" + next.name + "\xE2\x80\x9D: " + why, true, 6.0);
+        say("\xE2\x80\x9C" + next.name + "\xE2\x80\x9D: " + why, true);
     } else {
         asked_item_ = true;
         append(std::move(items), next.name, link);
@@ -212,9 +254,54 @@ void SongMenu::send_ready(const DaemonState& state, UserLibrary& library, Daemon
     waiting_.pop_front();
 }
 
+void SongMenu::draw_playlists() {
+    const LibraryState library = library_.state(); // keeps the names below alive
+    const bool any = library.playlists != nullptr &&
+                     std::ranges::any_of(library.playlists->playlists, &net::Playlist::can_edit);
+    // One at a time, so an impatient second click can't add the song twice.
+    if (!ImGui::BeginMenu("Add to playlist", any && library.add.status != SongAddStatus::Adding)) {
+        return;
+    }
+    const float em = ImGui::GetFontSize();
+    const auto& playlists = library.playlists->playlists;
+    float width = em * 6.0f;
+    for (const net::Playlist& playlist : playlists) {
+        if (playlist.can_edit) {
+            const std::string_view name = shown_name(playlist);
+            width = std::max(width, ImGui::CalcTextSize(name.data(), name.data() + name.size()).x);
+        }
+    }
+    width = std::min(width, em * 18.0f);
+    for (const net::Playlist& playlist : playlists) {
+        if (!playlist.can_edit) {
+            continue;
+        }
+        // The name is drawn over the item, not used as its label: ImGui would
+        // cut it at a "##", and two playlists can have the same one. By its
+        // id, so a list that changes under the menu can't change what's picked.
+        ImGui::PushID(playlist.id.data(), playlist.id.data() + playlist.id.size());
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        if (ImGui::Selectable("##playlist", false, 0, {width, 0.0f})) {
+            picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+            note_failed_ = false;
+            note_.clear();
+            adding_ = library_.add_song(playlist.id, opened_id_);
+            adding_title_ = opened_title_;
+            adding_playlist_ = std::string{shown_name(playlist)};
+        }
+        draw_fitted(*ImGui::GetWindowDrawList(), at, shown_name(playlist), width,
+                    to_u32(palette::kText));
+        ImGui::PopID();
+    }
+    ImGui::EndMenu();
+}
+
 void SongMenu::draw_note(float center_x, float bottom, float max_width) {
     if (note_.empty()) {
         return;
+    }
+    if (note_until_ <= 0.0) {
+        note_until_ = ImGui::GetTime() + note_seconds_;
     }
     const float em = ImGui::GetFontSize();
     const ImVec2 pad{em * 0.9f, em * 0.55f};

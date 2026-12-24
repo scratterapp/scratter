@@ -26,6 +26,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <imgui.h>
+#include <imgui_internal.h> // the open menus, to find a submenu
 
 #include <algorithm>
 #include <chrono>
@@ -130,6 +131,14 @@ struct Scene {
         ImGui::Render();
     }
 
+    // A frame of Now playing: this view only follows.
+    void follow_only() {
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        view.follow(state);
+        ImGui::Render();
+    }
+
     void click(ImVec2 at) {
         ImGuiIO& io = ImGui::GetIO();
         io.AddMousePosEvent(at.x, at.y);
@@ -172,6 +181,38 @@ struct Scene {
             click(*item);
         }
         return item.has_value();
+    }
+
+    // Opens the first song's menu, then Add to playlist, and picks the first
+    // playlist in it. False when the list didn't open.
+    bool add_to_playlist(float x, int from_y, int to_y) {
+        for (int row = from_y; row < to_y; row += 8) {
+            const auto y = static_cast<float>(row);
+            right_click({x, y});
+            if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+                continue;
+            }
+            const float em = ImGui::GetFontSize();
+            const std::size_t before = open_popups();
+            for (int tenths = 16; tenths < 50 && open_popups() == before; tenths += 4) {
+                const float down = static_cast<float>(tenths) * 0.1f;
+                ImGui::GetIO().AddMousePosEvent(x + em * 1.5f, y + em * down);
+                for (int i = 0; i < 30; ++i) {
+                    frame(); // it opens after a short hover
+                }
+            }
+            if (open_popups() == before) {
+                return false;
+            }
+            const ImGuiWindow* list = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+            REQUIRE(list != nullptr);
+            click({list->Pos.x + em * 1.5f, list->Pos.y + em * 1.2f});
+            return true;
+        }
+        return false;
+    }
+    [[nodiscard]] static std::size_t open_popups() {
+        return static_cast<std::size_t>(ImGui::GetCurrentContext()->OpenPopupStack.Size);
     }
 
     void double_click(ImVec2 at) {
@@ -600,6 +641,150 @@ TEST_CASE("a search typed in the box shows its songs, and a click asks the daemo
         CHECK(s.scene.screen == Screen::Library);
         s.scene.frame(); // draws the daemon's answer line
     }
+}
+
+// Clicks down the pane at `x`, from under the search box, until `done`.
+template <typename Done> static void click_down(SearchScene& s, float x, Done done) {
+    for (int y = 130; y < 500 && !done(); y += 6) {
+        s.scene.click({x, static_cast<float>(y)});
+    }
+}
+
+TEST_CASE("an empty search box lists the recent searches", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    am::client::RecentSearches saved;
+    saved.add("hallway");
+    saved.add("daft punk");
+    s.search_view.set_recent(saved);
+    s.open_search();
+    s.scene.frame();
+
+    // The X at a row's end takes one out, without searching.
+    click_down(s, 960.0f - 45.0f, [&] { return s.search_view.recent().terms().size() < 2; });
+    REQUIRE(s.search_view.recent().terms().size() == 1);
+    CHECK(s.search_view.recent().terms()[0] == "hallway");
+    CHECK(s.search.state().term.empty());
+
+    // A click on the words searches for them, and shows what it finds.
+    click_down(s, 600.0f, [&] { return !s.search.state().term.empty(); });
+    CHECK(s.search.state().term == "hallway");
+    REQUIRE(s.wait_until_done());
+    click_down(s, 600.0f, [&] { return s.search_view.asked_for().has_value(); });
+    CHECK(s.search_view.asked_for());
+    CHECK(s.search_view.recent().terms() == std::vector<std::string>{"hallway"});
+}
+
+TEST_CASE("Clear removes every recent search", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    am::client::RecentSearches saved;
+    saved.add("one");
+    saved.add("two");
+    s.search_view.set_recent(saved);
+    s.open_search();
+    s.scene.frame();
+    // Along each line from the top: Clear is beside the heading, above the rows.
+    const auto cleared = [&] { return s.search_view.recent().terms().empty(); };
+    for (int y = 100; y < 300 && !cleared(); y += 6) {
+        for (int x = 230; x < 560 && !cleared(); x += 24) {
+            s.scene.click({static_cast<float>(x), static_cast<float>(y)});
+        }
+    }
+    CHECK(s.search.state().term.empty()); // no row was clicked on the way
+    CHECK(s.search_view.recent().terms().empty());
+}
+
+TEST_CASE("only a search made with Enter is a recent one", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    s.open_search();
+    s.scene.frame();
+    s.scene.frame();
+    ImGui::GetIO().AddInputCharactersUTF8("hall");
+    s.scene.frame();
+    s.scene.frame();
+    CHECK(s.search_view.recent().terms().empty());
+    s.type_and_enter("way");
+    CHECK(s.search_view.recent().terms() == std::vector<std::string>{"hallway"});
+}
+
+TEST_CASE("double-clicking a recent search doesn't play what it finds", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    am::client::RecentSearches saved;
+    for (const char* term : {"a", "b", "c", "d", "e", "f", "hallway"}) {
+        saved.add(term);
+    }
+    s.search_view.set_recent(saved);
+    s.open_search();
+    s.search.search("hallway"); // so its results are there at once
+    REQUIRE(s.wait_until_done());
+    const auto clear_box = [&] {
+        ImGuiIO& io = ImGui::GetIO();
+        s.search_view.focus_box();
+        s.scene.frame();
+        s.scene.frame();
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(ImGuiKey_A, true);
+        s.scene.frame();
+        io.AddKeyEvent(ImGuiKey_A, false);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        io.AddKeyEvent(ImGuiKey_Backspace, true);
+        s.scene.frame();
+        io.AddKeyEvent(ImGuiKey_Backspace, false);
+        s.scene.frame();
+    };
+    // Down the rows: some are where the song comes up.
+    int searched = 0;
+    for (int y = 170; y < 420; y += 12) {
+        const std::uint64_t before = s.search.state().searches;
+        s.scene.double_click({600.0f, static_cast<float>(y)});
+        searched += s.search.state().searches != before ? 1 : 0;
+        CHECK_FALSE(s.search_view.asked_for());
+        s.scene.frame();
+        clear_box();
+    }
+    CHECK(searched > 3);
+}
+
+TEST_CASE("signing out clears the recent searches, and so does starting signed out") {
+    am::test::TestServer server;
+    am::client::CatalogSearch search{
+        {.storefront = "us", .limit = 25, .origin = server.url(""), .now = {}},
+        [] { return std::expected<std::string, std::string>{"token"}; },
+        {}};
+    am::client::SearchView view{search};
+    am::client::RecentSearches saved;
+    saved.add("hallway");
+    view.set_recent(saved);
+
+    am::client::DaemonState state;
+    const auto says = [&](am::common::AuthState auth) {
+        state.has_auth = true;
+        state.auth = auth;
+        view.follow_sign_in(state);
+    };
+    view.follow_sign_in(state); // nothing heard yet
+    says(am::common::AuthState::Checking);
+    CHECK(view.recent() == saved);
+    // Signed out while the window was closed.
+    says(am::common::AuthState::SignedOut);
+    CHECK(view.recent().terms().empty());
+    view.set_recent(saved); // searched for while signed out
+    says(am::common::AuthState::SigningIn);
+    says(am::common::AuthState::SignedOut);
+    says(am::common::AuthState::SigningIn);
+    says(am::common::AuthState::SignedIn);
+    says(am::common::AuthState::Unavailable);
+    CHECK(view.recent() == saved);
+    says(am::common::AuthState::SignedOut);
+    CHECK(view.recent().terms().empty());
+
+    // Searching on while signed out keeps them.
+    view.set_recent(saved);
+    says(am::common::AuthState::SignedOut);
+    CHECK(view.recent() == saved);
 }
 
 TEST_CASE("the search pane words playback command answers cleanly") {
@@ -1404,6 +1589,202 @@ TEST_CASE("the player bar keeps its volume at the default and the smallest windo
     CHECK(scene.view.volume_width() == ImGui::GetFontSize() * 6.5f);
 }
 
+TEST_CASE("Settings in the side bar opens the themes, and a click picks one (#470)",
+          "[library][settings]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.settings_open());
+
+    // Every theme can be picked, and picking one stays in the settings.
+    std::set<am::client::ThemeId> picked;
+    for (int y = 60; static_cast<float>(y) < size.y - 80.0f; y += 12) {
+        scene.click({size.x * 0.45f, static_cast<float>(y)});
+        picked.insert(settings.theme());
+    }
+    CHECK(picked.size() == am::client::kThemes.size());
+    CHECK(scene.view.settings_open());
+
+    // A playlist closes them, the one that was open before too.
+    for (int y = 0; y < 400 && scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    CHECK_FALSE(scene.view.settings_open());
+}
+
+TEST_CASE("Search and Settings take turns in the middle (#470)", "[library][settings]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    s.scene.view.set_settings(&settings);
+    s.open_search();
+    for (int y = 0; y < 300 && !s.scene.view.settings_open(); y += 6) {
+        s.scene.click({80.0f, static_cast<float>(y)});
+    }
+    CHECK(s.scene.view.settings_open());
+    CHECK_FALSE(s.scene.view.search_open());
+}
+
+TEST_CASE("the settings say why a sign-in or sign-out didn't work (#464)", "[library][settings]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    const Headless imgui{{960.0f, 900.0f}};
+    Scene scene;
+    scene.state.connection_count = 1;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.settings_open());
+    static std::string drawn;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        drawn = text;
+    };
+    const auto says = [&scene](std::string_view words) {
+        drawn.clear();
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        ImGui::LogToClipboard();
+        scene.view.draw(scene.fonts, scene.state, scene.telemetry, *scene.link, {}, scene.screen);
+        ImGui::LogFinish();
+        ImGui::Render();
+        CHECK(drawn.find("Settings") != std::string::npos);
+        return drawn.find(words) != std::string::npos;
+    };
+    CHECK_FALSE(says("keyring"));
+
+    SECTION("the keyring refuses the sign-out") {
+        scene.state.auth_problem = am::common::AuthProblem::VaultRefused;
+        CHECK(says("didn't let the daemon in"));
+        scene.state.auth_problem = am::common::AuthProblem::None;
+        CHECK_FALSE(says("didn't let the daemon in"));
+    }
+    SECTION("the daemon says no") {
+        scene.state.last_result = am::client::CommandResult{
+            .id = 7, .command = Command::SignOut, .outcome = CommandOutcome::Failed};
+        CHECK(says("Couldn't sign out"));
+        ++scene.state.connection_count; // another daemon didn't
+        CHECK_FALSE(says("Couldn't sign out"));
+        // Nothing about the rest: that has places of its own.
+        scene.state.last_result->id = 8;
+        scene.state.last_result->command = Command::Play;
+        CHECK_FALSE(says("Couldn't"));
+    }
+}
+
+TEST_CASE("the settings sign in, and ask before signing out (#464)", "[library][settings]") {
+    using am::client::Command;
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.settings_open());
+    const auto popup_open = [] { return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup); };
+    // The chip, down the left of the pane under the themes.
+    const float x = size.x * 0.24f + ImGui::GetFontSize() * 3.5f;
+
+    SECTION("signed in: a click asks first, and Escape sends nothing") {
+        for (int y = 200; y < 520 && !popup_open(); y += 6) {
+            scene.click({x, static_cast<float>(y)});
+        }
+        REQUIRE(popup_open());
+        const am::client::RequestId before = scene.link->stop();
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+        scene.frame();
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+        scene.frame();
+        CHECK_FALSE(popup_open());
+        CHECK(scene.view.settings_open());
+        CHECK(scene.link->stop() == before + 1); // nothing in between
+    }
+    SECTION("signed in: Sign out in the question signs out") {
+        for (int y = 200; y < 520 && !popup_open(); y += 6) {
+            scene.click({x, static_cast<float>(y)});
+        }
+        REQUIRE(popup_open());
+        // From the right, the first of its two buttons is Sign out.
+        for (int dy = -80; dy < 80 && popup_open(); dy += 6) {
+            for (int dx = 280; dx > -280 && popup_open(); dx -= 6) {
+                scene.click({size.x * 0.5f + static_cast<float>(dx),
+                             size.y * 0.5f + static_cast<float>(dy)});
+            }
+        }
+        CHECK_FALSE(popup_open());
+        CHECK(scene.wait_for_command(Command::SignOut).has_value());
+    }
+    SECTION("signed out: a click signs in") {
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        scene.frame();
+        std::optional<am::client::CommandResult> asked;
+        for (int y = 200; y < 520 && !asked; y += 6) {
+            scene.click({x, static_cast<float>(y)});
+            const auto last = scene.link->state().last_result;
+            if (last && last->command == Command::SignIn) {
+                asked = last;
+            }
+        }
+        if (!asked) {
+            asked = scene.wait_for_command(Command::SignIn);
+        }
+        CHECK(asked.has_value());
+        CHECK_FALSE(popup_open());
+    }
+}
+
+TEST_CASE("the settings link to the privacy page and the license (#464)", "[library][settings]") {
+    const ImVec2 size{960.0f, 700.0f};
+    const Headless imgui{size};
+    static std::set<std::string> opened;
+    opened.clear();
+    ImGui::GetPlatformIO().Platform_OpenInShellFn = [](ImGuiContext*, const char* url) {
+        opened.insert(url);
+        return true;
+    };
+    Scene scene;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3",
+                                      "https://example.invalid/repo"};
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.settings_open());
+
+    // The bottom of the pane, where About is.
+    for (int i = 0; i < 20; ++i) {
+        ImGui::GetIO().AddMousePosEvent(size.x * 0.5f, size.y * 0.4f);
+        ImGui::GetIO().AddMouseWheelEvent(0.0f, -5.0f);
+        scene.frame();
+    }
+    scene.state.auth = am::common::AuthState::SigningIn; // no sign-out question in the way
+    for (int y = 300; static_cast<float>(y) < size.y - 80.0f; y += 6) {
+        for (int x = 0; x < 160; x += 20) {
+            scene.click({size.x * 0.24f + static_cast<float>(x), static_cast<float>(y)});
+        }
+    }
+    CHECK(opened == std::set<std::string>{"https://example.invalid/repo/blob/main/PRIVACY.md",
+                                          "https://example.invalid/repo/blob/main/LICENSE"});
+}
+
 TEST_CASE("Home lists what Apple put together, and a click plays it (#484)", "[library][home]") {
     using am::client::Command;
     const ImVec2 size{960.0f, 600.0f};
@@ -1896,6 +2277,78 @@ TEST_CASE("adding a song keeps naming the playlist that plays (#466)", "[library
     CHECK(scene.view.active_playlist_name().empty());
 }
 
+TEST_CASE("Add to playlist lists the playlists that can be edited and says how it went (#467)",
+          "[library][add]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene{nullptr, false};
+    // The first can't be edited, so the only one in the list is the second.
+    scene.server.answer(
+        am::net::library_playlists_request("dev", "usr", 100, "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"p.1","type":"library-playlists","attributes":{"name":"Theirs","canEdit":false}},)"
+                R"({"id":"p.2","type":"library-playlists","attributes":{"name":"Mine ## too","canEdit":true}}]})"});
+    scene.server.answer(am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "")->url,
+                        am::test::Answer{.body = std::string{kTracksP1Json}});
+    const std::string added_to = "/v1/me/library/playlists/p.2/tracks";
+    REQUIRE(scene.wait_until_loaded());
+    const int before = scene.server.requests();
+
+    auto wait_for_note = [&] {
+        for (int i = 0; i < 500 && scene.view.song_menu().note().empty(); ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return scene.view.song_menu().note();
+    };
+
+    SECTION("added") {
+        scene.server.answer(added_to, {.status = 204});
+        REQUIRE(scene.add_to_playlist(500.0f, 200, 420));
+        CHECK(wait_for_note() == "Added \xE2\x80\x9CSodium Lights\xE2\x80\x9D to "
+                                 "\xE2\x80\x9CMine ## too\xE2\x80\x9D");
+        CHECK(scene.server.requests() == before + 1);
+        CHECK(scene.server.last_request().ends_with(R"({"data":[{"id":"1001","type":"songs"}]})"));
+    }
+    SECTION("the answer waits for this view to be back") {
+        scene.server.answer(added_to, {.status = 204});
+        REQUIRE(scene.add_to_playlist(500.0f, 200, 420));
+        for (int i = 0; i < 500 && scene.view.song_menu().note().empty(); ++i) {
+            scene.follow_only();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        for (int i = 0; i < 60 * 10; ++i) {
+            scene.follow_only();
+        }
+        CHECK_FALSE(scene.view.song_menu().note().empty());
+        for (int i = 0; i < 60 * 4; ++i) {
+            scene.frame();
+        }
+        CHECK(scene.view.song_menu().note().empty()); // seen, and gone
+    }
+    SECTION("turned down") {
+        scene.server.answer(added_to, {.status = 403});
+        REQUIRE(scene.add_to_playlist(500.0f, 200, 420));
+        CHECK(wait_for_note() ==
+              "Didn't add \xE2\x80\x9CSodium Lights\xE2\x80\x9D: Apple didn't allow it (403)");
+    }
+    SECTION("no clear answer") {
+        scene.server.answer(added_to, {.hang_up = true});
+        REQUIRE(scene.add_to_playlist(500.0f, 200, 420));
+        CHECK(wait_for_note() ==
+              "No clear answer from Apple. Look in \xE2\x80\x9CMine ## too\xE2\x80\x9D for "
+              "\xE2\x80\x9CSodium Lights\xE2\x80\x9D before adding it again");
+        CHECK(scene.server.requests() == before + 1);
+    }
+}
+
+TEST_CASE("Add to playlist doesn't open when no playlist can be edited (#467)", "[library][add]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene; // its playlists don't say they can be edited
+    REQUIRE(scene.wait_until_loaded());
+    CHECK_FALSE(scene.add_to_playlist(500.0f, 200, 420));
+}
+
 namespace {
 
 using Ids = std::vector<std::uint64_t>;
@@ -1991,6 +2444,20 @@ TEST_CASE("Add to queue on an album or a playlist in Search adds all its songs (
         s.wait_for_sent({2001});
         CHECK_FALSE(s.scene.view.asked_queue_request());
     }
+}
+
+TEST_CASE("an album's menu doesn't offer Add to playlist (#467)", "[library][add]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ItemSearchScene s;
+    // One that could take a song, so it isn't just grayed out.
+    s.scene.server.answer(
+        am::net::library_playlists_request("dev", "usr", 100, "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"p.1","type":"library-playlists","attributes":{"name":"Mine","canEdit":true}}]})"});
+    s.show_items();
+    CHECK_FALSE(s.scene.add_to_playlist(960.0f * 0.6f, 100, 520));
+    CHECK(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)); // the menu itself is there
 }
 
 TEST_CASE("what's added to the queue goes in the order it was picked (#466)", "[library][queue]") {

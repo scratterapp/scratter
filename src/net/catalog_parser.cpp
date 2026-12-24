@@ -21,6 +21,8 @@
 
 #include "net/catalog_parser.hpp"
 
+#include "net/music_api.hpp"
+
 #include "net/http_client.hpp" // kBodyPadding
 
 #include <simdjson.h>
@@ -930,6 +932,31 @@ CatalogParser::parse_stations(std::span<const std::byte> body, LinearArena& aren
         return std::unexpected(page.error());
     }
     return page->items;
+}
+
+std::expected<std::string_view, ParseError>
+CatalogParser::parse_storefront(std::span<const std::byte> body, LinearArena& arena) noexcept {
+    if (Status status = impl_->open(body); !status) {
+        return std::unexpected(status.error());
+    }
+    const auto page = read_page<std::string_view>(
+        impl_->doc, arena,
+        [&](od::value v, std::string_view& id) -> std::expected<bool, ParseError> {
+            const Status status = for_each_field(v, [&](std::string_view key, od::value field) {
+                return key == "id" ? read_string(field, arena, id) : Status{};
+            });
+            if (!status) {
+                return std::unexpected(status.error());
+            }
+            return valid_storefront(id);
+        });
+    if (!page) {
+        return std::unexpected(page.error());
+    }
+    if (page->items.empty()) {
+        return std::unexpected(ParseError::NoResource);
+    }
+    return page->items.front();
 }
 
 } // namespace am::net
