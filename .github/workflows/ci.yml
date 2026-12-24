@@ -157,7 +157,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install build tools
@@ -175,31 +175,48 @@ jobs:
       - name: Build
         run: cmake --build --preset linux-fuzz --target fuzz_ipc_framing fuzz_catalog_parser fuzz_page_events fuzz_sign_in_http
       - name: Fuzz
+        # All four at once, one per core, so the job takes as long as the
+        # slowest and not the sum. How long that is varies a lot with the
+        # runner, so the last three also stop after 15 minutes, with the inputs
+        # they got through (#522). The first doesn't: the phase 1 gate is a count.
+        #
         # On a crash libFuzzer writes the input that caused it to crash-<hash>
-        # in the working directory; the next step uploads it. -max_len is a
-        # whole frame and one byte more, so a full-size queue list (4095
-        # items) is reachable; libFuzzer's default stops at 4096 bytes.
-        working-directory: build/linux-fuzz
-        run: ./tests/fuzz_ipc_framing -runs=10000000 -max_len=65569 -print_final_stats=1
-      - name: Fuzz the catalog parser
-        # Not part of the phase 1 gate, but the parser reads what comes from
-        # the internet (#105). A million inputs takes about two minutes,
+        # in the working directory; the next step uploads it.
+        #
+        # fuzz_ipc_framing: -max_len is a whole frame and one byte more, so a
+        # full-size queue list (4095 items) is reachable; libFuzzer's default
+        # stops at 4096 bytes.
+        # fuzz_catalog_parser reads what comes from the internet (#105),
         # starting from the saved responses.
+        # fuzz_page_events: the am: lines and addresses come from a web page
+        # (#221), starting from the contract's words in the dictionary.
+        # fuzz_sign_in_http: any program on the machine can connect to it (#289).
+        # -max_len is the largest request it takes and a little more.
         working-directory: build/linux-fuzz
         run: |
           mkdir -p catalog-corpus
-          ./tests/fuzz_catalog_parser -runs=1000000 -print_final_stats=1 catalog-corpus ../../tests/data/catalog
-      - name: Fuzz the page-event parser
-        # The am: lines and addresses come from a web page (#221). A million
-        # inputs takes about a minute and a half, starting from the contract's
-        # words in the dictionary.
-        working-directory: build/linux-fuzz
-        run: ./tests/fuzz_page_events -runs=1000000 -print_final_stats=1 -dict=../../tests/data/page_events.dict
-      - name: Fuzz the sign-in page's HTTP reader
-        # Any program on the machine can connect to it (#289). -max_len is the
-        # largest request it takes and a little more.
-        working-directory: build/linux-fuzz
-        run: ./tests/fuzz_sign_in_http -runs=1000000 -max_len=24800 -print_final_stats=1 -dict=../../tests/data/sign_in_http.dict
+          declare -A pids
+          fuzz() {
+            "./tests/$1" "${@:2}" -print_final_stats=1 > "$1.log" 2>&1 &
+            pids[$1]=$!
+          }
+          fuzz fuzz_ipc_framing -runs=10000000 -max_len=65569
+          fuzz fuzz_catalog_parser -runs=1000000 -max_total_time=900 catalog-corpus ../../tests/data/catalog
+          fuzz fuzz_page_events -runs=1000000 -max_total_time=900 -dict=../../tests/data/page_events.dict
+          fuzz fuzz_sign_in_http -runs=1000000 -max_total_time=900 -max_len=24800 -dict=../../tests/data/sign_in_http.dict
+          failed=0
+          for name in "${!pids[@]}"; do
+            status=0
+            wait "${pids[$name]}" || status=$?
+            echo "::group::$name (exit $status)"
+            cat "$name.log"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::$name failed with exit code $status"
+              failed=1
+            fi
+          done
+          exit "$failed"
       - name: Upload crashing input
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
