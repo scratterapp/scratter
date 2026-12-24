@@ -266,6 +266,8 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         if (home_ != nullptr && search_->asked_request() != before) {
             home_->forget_play(); // a song from the search plays instead
         }
+    } else if (settings_open_ && settings_ != nullptr) {
+        settings_->draw(fonts);
     } else {
         draw_playlist(fonts, state, lib, link);
     }
@@ -324,7 +326,14 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
             close_panes();
             search_open_ = true;
             search_->focus_box();
-            scroll_to_top_ = true;
+        }
+        ImGui::PopID();
+    }
+    if (settings_ != nullptr) {
+        ImGui::PushID("settings");
+        if (side_bar_item("Settings", settings_open_) && !settings_open_) {
+            close_panes();
+            settings_open_ = true;
         }
         ImGui::PopID();
     }
@@ -336,8 +345,8 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
 
     // When no playlists are listed (signed out, loading, failed, or empty),
     // still offer a clickable item so the user can always return from Search
-    // to the library pane.
-    const bool pane_open = home_open_ || search_open_;
+    // or Settings to the library pane.
+    const bool pane_open = home_open_ || search_open_ || settings_open_;
     if (!state.has_auth || state.auth != AuthState::SignedIn) {
         ImGui::PushID("library_signed_out");
         const std::string_view label = state.has_auth && state.auth == AuthState::SignedOut
@@ -491,6 +500,7 @@ void LibraryView::add_pending_change(QueueChange change, const DaemonState& stat
 void LibraryView::close_panes() {
     home_open_ = false;
     search_open_ = false;
+    settings_open_ = false;
     scroll_to_top_ = true;
 }
 

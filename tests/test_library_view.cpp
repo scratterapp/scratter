@@ -1404,6 +1404,50 @@ TEST_CASE("the player bar keeps its volume at the default and the smallest windo
     CHECK(scene.view.volume_width() == ImGui::GetFontSize() * 6.5f);
 }
 
+TEST_CASE("Settings in the side bar opens the themes, and a click picks one (#470)",
+          "[library][settings]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::SettingsView settings{am::client::kThemes[0].id};
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.settings_open());
+
+    // Every theme can be picked, and picking one stays in the settings.
+    std::set<am::client::ThemeId> picked;
+    for (int y = 60; static_cast<float>(y) < size.y - 80.0f; y += 12) {
+        scene.click({size.x * 0.45f, static_cast<float>(y)});
+        picked.insert(settings.theme());
+    }
+    CHECK(picked.size() == am::client::kThemes.size());
+    CHECK(scene.view.settings_open());
+
+    // A playlist closes them, the one that was open before too.
+    for (int y = 0; y < 400 && scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    CHECK_FALSE(scene.view.settings_open());
+}
+
+TEST_CASE("Search and Settings take turns in the middle (#470)", "[library][settings]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    am::client::SettingsView settings{am::client::kThemes[0].id};
+    s.scene.view.set_settings(&settings);
+    s.open_search();
+    for (int y = 0; y < 300 && !s.scene.view.settings_open(); y += 6) {
+        s.scene.click({80.0f, static_cast<float>(y)});
+    }
+    CHECK(s.scene.view.settings_open());
+    CHECK_FALSE(s.scene.view.search_open());
+}
+
 TEST_CASE("Home lists what Apple put together, and a click plays it (#484)", "[library][home]") {
     using am::client::Command;
     const ImVec2 size{960.0f, 600.0f};

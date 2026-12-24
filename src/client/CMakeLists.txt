@@ -190,6 +190,7 @@ add_executable(am-ui
     views/repeat_button.cpp
     views/search_view.cpp
     views/seek_bar.cpp
+    views/settings_view.cpp
     views/song_menu.cpp
     views/spectrum.cpp
     views/waiting_view.cpp

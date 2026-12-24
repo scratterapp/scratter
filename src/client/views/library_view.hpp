@@ -25,6 +25,7 @@
 #include "client/views/screen.hpp"
 #include "client/views/seek_bar.hpp"
 #include "client/views/search_view.hpp"
+#include "client/views/settings_view.hpp"
 #include "client/views/song_menu.hpp"
 
 #include <cstddef>
@@ -64,6 +65,9 @@ class LibraryView {
     // queue button.
     void set_queue(QueueView* queue) { queue_ = queue; }
 
+    // Adds Settings to the side bar, which opens `settings` in the middle.
+    // `settings` must outlive the view.
+    void set_settings(SettingsView* settings) { settings_ = settings; }
     // Adds Home to the side bar, which opens `home` in the middle. `home` must
     // outlive the view.
     void set_home(HomeView* home) { home_ = home; }
@@ -72,6 +76,8 @@ class LibraryView {
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
     // True while the search is shown instead of a playlist.
     [[nodiscard]] bool search_open() const { return search_open_; }
+    // True while the settings are shown instead of a playlist.
+    [[nodiscard]] bool settings_open() const { return settings_open_; }
     // True while the Home page is.
     [[nodiscard]] bool home_open() const { return home_open_; }
     // The mode the player bar's repeat button shows, for the tests.
@@ -136,7 +142,7 @@ class LibraryView {
     // `request` changes the queue but not what it came from: when the daemon
     // has done it, the playlist that plays now is still the one named.
     void keep_active_playlist(RequestId request, const DaemonState& state);
-    // Back to the open playlist from the search.
+    // Back to the open playlist from Home, the search or the settings.
     void close_panes();
     // Something else plays: what was clicked on the Home page or in the search
     // and still waits for its songs is off.
@@ -155,9 +161,12 @@ class LibraryView {
     HomeView* home_ = nullptr;
     CoverArt* covers_ = nullptr;
     QueueView* queue_ = nullptr;
-    bool home_open_ = false;   // the Home page is in the middle; never with the search
-    bool search_open_ = false; // the search is in the middle, not a playlist
-    bool queue_open_ = false;  // the queue panel is open on the right
+    SettingsView* settings_ = nullptr;
+    // What is in the middle instead of a playlist; never two of these.
+    bool home_open_ = false;
+    bool search_open_ = false;
+    bool settings_open_ = false;
+    bool queue_open_ = false; // the queue panel is open on the right
     std::optional<QueueJump> last_queue_jump_;
     std::size_t open_ = 0;              // index of the playlist shown
     std::string open_id_;               // id of the playlist shown, preserved across refresh
