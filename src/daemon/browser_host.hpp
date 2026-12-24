@@ -165,9 +165,12 @@ class BrowserHost {
     // MusicKit; without one it ends at once. It ends with a SignIn page
     // event: the token, cancelled (not finished within
     // kBrowserSignInTimeout) or failed (an address loaded twice, or no port
-    // to serve the page on). The WebView2 host has nothing to serve it with
-    // yet (#289), so its sign-in ends at once, failed.
+    // to serve the page on). Nothing while the last one's token is still
+    // being saved: that one ends first (sign_in_saved()).
     void sign_in();
+    // Whether the token of the last sign-in is in the keyring now. The page the
+    // browser is left on says so (sign_in_done_html()).
+    void sign_in_saved(bool saved);
     // Stops serving the sign-in page. Nothing more is reported for it.
     void cancel_sign_in();
 

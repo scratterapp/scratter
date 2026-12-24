@@ -33,6 +33,9 @@ struct SignInHooks {
     std::function<bool(std::string&& token)> set_page_token;
     // Closes the sign-in page.
     std::function<void()> cancel_sign_in;
+    // Whether the token the sign-in page sent is in the keyring now, for the
+    // page to say. Called once for each.
+    std::function<void(bool saved)> sign_in_saved;
     // The sign-in is over: nobody is waiting for its page's address, or for
     // the developer token it needed.
     std::function<void()> forget_waiting;
@@ -61,6 +64,10 @@ class SignInSync {
         using PlaybackAction = PageAuthStep::PlaybackAction;
         if (!hooks_.has_page()) {
             return PlaybackAction::None;
+        }
+        if (saving_ && user_token_.state() != common::AuthState::SigningIn) {
+            saving_ = false;
+            hooks_.sign_in_saved(user_token_.state() == common::AuthState::SignedIn);
         }
         const auto step = page_auth_.plan(user_token_.state());
         if (!step.send_token) {
@@ -93,6 +100,9 @@ class SignInSync {
             // the token from sync() once the keyring has it.
             if (user_token_.save_sign_in(std::move(event.user_token))) { // wipes it either way
                 std::fprintf(stderr, "saving the Apple ID sign-in in the keyring\n");
+                saving_ = true;
+            } else {
+                hooks_.sign_in_saved(false);
             }
             return;
         case PageSignIn::Cancelled:
@@ -109,10 +119,11 @@ class SignInSync {
 
     // Nobody signed in: nothing to take out of the keyring, so nothing starts
     // (UserToken::sign_out()). A sign-in under way ends, and its page stops
-    // answering.
+    // answering. If its token is being saved already, the page stays up to
+    // hear from sync() that it wasn't kept.
     [[nodiscard]] SignOutAnswer sign_out() {
         const bool nobody = user_token_.state() == common::AuthState::SignedOut;
-        if (user_token_.state() == common::AuthState::SigningIn && hooks_.has_page()) {
+        if (user_token_.state() == common::AuthState::SigningIn && !saving_ && hooks_.has_page()) {
             hooks_.cancel_sign_in();
             hooks_.forget_waiting();
         }
@@ -123,6 +134,7 @@ class SignInSync {
     UserToken& user_token_;
     SignInHooks hooks_;
     PageAuthSync page_auth_;
+    bool saving_ = false; // a token is on its way into the keyring
 };
 
 } // namespace am::daemon

@@ -9,9 +9,9 @@
 //   library.add_song(playlist.id, song.catalog_id); // to the end of it (#467)
 //   LibraryState s = library.state();           // once per frame: a cheap copy
 //
-// Nothing starts until the first load(), open_playlist() or add_song(), so opening am-ui
-// to Now Playing costs nothing (no keyring, no curl, no thread; #89). On first
-// use it starts two threads:
+// Nothing starts until the first load(), open_playlist(), add_song() or load_home(), so opening
+// am-ui to Now Playing costs nothing (no keyring, no curl, no thread; #89). On first use it starts
+// two threads:
 //
 //   - a worker thread that reads both tokens (developer token and
 //     Music-User-Token, read-only) from the OS keyring and hands requests to
@@ -35,6 +35,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -93,6 +94,39 @@ struct SongAdd {
     std::string message; // for NotAdded: a few words
 };
 
+// Immutable snapshot of the user's Home page: groups of mixes, playlists and
+// albums, as Apple orders them (#484).
+struct HomePage {
+    std::vector<common::LinearArena> arenas;
+    std::span<const net::Recommendation> groups;
+};
+
+enum class FetchStatus : std::uint8_t {
+    Idle,    // not asked for yet, or cleared after sign-out
+    Loading, // on its way
+    Ready,   // here
+    Failed,  // `message` says why
+};
+
+struct HomeState {
+    FetchStatus status = FetchStatus::Idle;
+    std::string message; // for Failed: one line for the window
+    std::shared_ptr<const HomePage> page;
+};
+
+// What a playlist's or an album's songs are fetched for. Each use has its own
+// fetch, so adding one to the queue and clicking another to play it don't call
+// each other off.
+enum class ItemUse : std::uint8_t { Play, Queue };
+
+// The songs of the playlist or album fetch_item_songs() asked for last, for one use.
+struct ItemSongs {
+    std::uint64_t id = 0; // what fetch_item_songs() returned
+    FetchStatus status = FetchStatus::Idle;
+    std::string message; // for Failed: one line for the window
+    std::shared_ptr<const PlaylistTracksPage> songs;
+};
+
 // A copy of where the user's library stands. Cheap to copy: pages are shared.
 struct LibraryState {
     LibraryStatus status = LibraryStatus::Idle;
@@ -105,6 +139,9 @@ struct LibraryState {
     std::shared_ptr<const PlaylistTracksPage> tracks;
 
     SongAdd add;
+    HomeState home;
+    ItemSongs item_songs;   // ItemUse::Play
+    ItemSongs queued_songs; // ItemUse::Queue
 };
 
 struct UserLibraryOptions {
@@ -121,6 +158,10 @@ using LibraryTokenSource = std::function<std::expected<LibraryTokens, std::strin
 // Reads the saved developer token (checked for expiry) and Music-User-Token
 // from the OS keyring in a single vault open. Read-only.
 [[nodiscard]] std::expected<LibraryTokens, std::string> library_tokens_from_keyring();
+
+// Whether fetch_item_songs() can get this one's songs: a playlist or an album
+// with an address from Apple. A station has none.
+[[nodiscard]] bool has_item_songs(const net::HomeItem& item) noexcept;
 
 class UserLibrary {
   public:
@@ -164,7 +205,21 @@ class UserLibrary {
     // still is. For quitting, so a song just added isn't dropped on the way.
     [[nodiscard]] bool wait_for_add(std::chrono::milliseconds most) const;
 
-    // Drops cached playlists, tracks, and in-memory tokens and cancels any
+    // Fetches the Home page if it's Idle. Safe to call each frame.
+    void load_home();
+    // Fetches the Home page again. The one shown stays until then.
+    void refresh_home();
+    // The same, if the last fetch was asked for at least `age` ago and is over.
+    // Does nothing before the first load_home() or after clear().
+    void refresh_home_older_than(std::chrono::steady_clock::duration age);
+
+    // Fetches the songs (max_pages of them) of a playlist or an album on the
+    // Home page, by its net::HomeItem::href. They come out together, at the end. Returns at once,
+    // with the id state().item_songs (or queued_songs, for ItemUse::Queue) has
+    // for it. A newer one for the same use replaces it.
+    std::uint64_t fetch_item_songs(std::string_view href, ItemUse use = ItemUse::Play);
+
+    // Drops cached playlists, tracks, the Home page, and in-memory tokens and cancels any
     // requests in flight (used when the user signs out). An add that was
     // already sent may still happen, and ends as Unknown.
     void clear();

@@ -58,6 +58,11 @@
 // Pause or Stop keeps playing for those 10 ms while it fades out, then goes
 // silent. Pressing play again during a fade-out just fades back in.
 //
+// When the ring runs dry there's no sound left to fade out. render() then lets
+// the last sample it played sink to 0 over the same 10 ms, instead of dropping
+// from it to silence at once (#333). That needs no audio kept in hand, so it
+// costs no latency.
+//
 // Once the fade-out is over, quiet() says so, and the daemon stops the sink
 // so the sound system can sleep too. Play starts it again. While the sink is
 // stopped nothing calls render(), which is why write_planar() has to drop the
@@ -103,6 +108,7 @@
 #include "daemon/audio_engine/sine_generator.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -452,13 +458,17 @@ class AudioPath {
             // what's in the ring buffer (see the top). Playing again fills up
             // afresh. Until the fade-out is done, play on below.
             std::ranges::fill(out, 0.0f);
+            sink_to_silence(out);
+            last_ = {};
             ring_.commit_read(ring_.available_read_frames());
             resampler_.reset(); // its history is the old audio, not the next
             filling_up_ = true;
             if (state == PlaybackState::Stopped) {
                 position_frames_.store(0, std::memory_order_relaxed);
             }
-            quiet_after_.store(changes, std::memory_order_release); // see quiet()
+            if (sinking_ == 0.0f) { // or the sink could stop halfway down
+                quiet_after_.store(changes, std::memory_order_release); // see quiet()
+            }
             return;
         }
 
@@ -467,6 +477,8 @@ class AudioPath {
         if (filling_up_) {
             if (fill < target_frames_) {
                 std::ranges::fill(out, 0.0f); // still filling: silence, nothing consumed
+                sink_to_silence(out);
+                last_ = {};
                 return;
             }
             filling_up_ = false;
@@ -535,6 +547,19 @@ class AudioPath {
             out[i + 1] = right * gain_;
         }
         tap_.commit_write(tap.frames_reserved);
+
+        // A run-dry just before this one may still be sinking under the sound.
+        sink_to_silence(out.first(produced * kChannels));
+        if (filling_up_) {
+            // Ran dry: sink from the last sample played, which was in the
+            // buffer before when this one got none.
+            sinking_from_ = produced > 0 ? frame_at(out, produced - 1) : last_;
+            sinking_ = 1.0f;
+            sink_to_silence(out.subspan(produced * kChannels));
+        }
+        if (out.size() >= kChannels) {
+            last_ = frame_at(out, out.size() / kChannels - 1);
+        }
         if (filling_up_) {
             fade_ = 0.0f; // ran dry: fade in again once it's filled up
         }
@@ -548,6 +573,23 @@ class AudioPath {
         DriftController::Config config;
         config.target_fill_frames = static_cast<double>(target_frames);
         return config;
+    }
+
+    using Frame = std::array<float, kChannels>;
+
+    [[nodiscard]] static Frame frame_at(std::span<const float> samples,
+                                        std::size_t frame) noexcept AM_NONBLOCKING {
+        return {samples[frame * kChannels], samples[frame * kChannels + 1]};
+    }
+
+    // Adds what's left of the last run-dry's sinking to `out` (see the top).
+    // Added, not written, as the next sound may already be fading in.
+    void sink_to_silence(std::span<float> out) noexcept AM_NONBLOCKING {
+        for (std::size_t i = 0; i + 1 < out.size() && sinking_ > 0.0f; i += kChannels) {
+            sinking_ = std::max(0.0f, sinking_ - fade_step_);
+            out[i] += sinking_from_[0] * sinking_;
+            out[i + 1] += sinking_from_[1] * sinking_;
+        }
     }
 
     // Fills the first `frames` frames of `space` with the tone and commits
@@ -588,6 +630,9 @@ class AudioPath {
     bool filling_up_ = true; // waiting for target_frames_ before playing
     float fade_ = 0.0f;      // 0 is silent, 1 is full volume; see render()
     float gain_ = 1.0f;      // the volume as heard, ramping towards volume_percent_
+    Frame last_{};           // the last frame render() wrote while playing
+    Frame sinking_from_{};   // the last frame before the ring ran dry
+    float sinking_ = 0.0f;   // how much of it is left, 1 to 0; see sink_to_silence()
 
     // Written by the audio thread, read by the reactor thread. Also written
     // by set_position_frames(), while render() leaves it alone.

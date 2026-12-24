@@ -125,6 +125,22 @@ void LibraryView::follow_active_playlist(const DaemonState& state) {
     }
 }
 
+void LibraryView::play_when_ready(const DaemonState& state, DaemonLink& link) {
+    std::optional<ItemPlayer::Play> play = home_ != nullptr ? home_->take_play() : std::nullopt;
+    if (!play && search_ != nullptr) {
+        play = search_->take_play();
+    }
+    if (play) {
+        queue_and_play(std::move(play->queue), play->name, play->id, play->name, state, link);
+    }
+    // After the play, so what was added while it loaded isn't replaced by it.
+    song_menu_.send_ready(state, library_, link);
+    // A song added to the end leaves the playlist that plays the one playing.
+    if (const std::optional<RequestId> added = song_menu_.take_added()) {
+        keep_active_playlist(*added, state);
+    }
+}
+
 void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
                        const TelemetryReader& telemetry, DaemonLink& link, PlayerKeys keys,
                        Screen& screen) {
@@ -233,8 +249,23 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         queue_panel ? std::clamp(size.x * 0.30f, em * 16.0f, em * 24.0f) : 0.0f;
     ImGui::BeginChild("##playlist", {-queue_width, upper_height},
                       ImGuiChildFlags_AlwaysUseWindowPadding);
-    if (search_open_ && search_ != nullptr) {
-        search_->draw(fonts, state, link, song_menu_);
+    const bool signed_in = state.has_auth && state.auth == AuthState::SignedIn;
+    // Why the last thing played as a whole didn't start, for where it was
+    // clicked; empty when it did, or was something else.
+    const auto refused = [&](std::string_view clicked) {
+        return asked_outcome_ && *asked_outcome_ != CommandOutcome::Ok &&
+                       asked_playlist_id_ == clicked
+                   ? song_answer_line(asked_outcome_)
+                   : std::string_view{};
+    };
+    if (home_open_ && home_ != nullptr && signed_in) {
+        home_->draw(fonts, refused(home_->asked_id()), song_menu_);
+    } else if (search_open_ && search_ != nullptr) {
+        const RequestId before = search_->asked_request();
+        search_->draw(fonts, state, link, song_menu_, refused(search_->asked_id()));
+        if (home_ != nullptr && search_->asked_request() != before) {
+            home_->forget_play(); // a song from the search plays instead
+        }
     } else {
         draw_playlist(fonts, state, lib, link);
     }
@@ -278,9 +309,19 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     draw_app_label(fonts);
     ImGui::Dummy({0.0f, em * 0.8f});
 
+    if (home_ != nullptr) {
+        ImGui::PushID("home");
+        if (side_bar_item("Home", home_open_) && !home_open_) {
+            close_panes();
+            home_open_ = true;
+            home_->opened();
+        }
+        ImGui::PopID();
+    }
     if (search_ != nullptr) {
         ImGui::PushID("search");
         if (side_bar_item("Search", search_open_) && !search_open_) {
+            close_panes();
             search_open_ = true;
             search_->focus_box();
             scroll_to_top_ = true;
@@ -296,7 +337,7 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     // When no playlists are listed (signed out, loading, failed, or empty),
     // still offer a clickable item so the user can always return from Search
     // to the library pane.
-    const bool pane_open = search_open_;
+    const bool pane_open = home_open_ || search_open_;
     if (!state.has_auth || state.auth != AuthState::SignedIn) {
         ImGui::PushID("library_signed_out");
         const std::string_view label = state.has_auth && state.auth == AuthState::SignedOut
@@ -335,7 +376,7 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
         for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
             const auto i = static_cast<std::size_t>(row);
             ImGui::PushID(row);
-            const bool open = !search_open_ && i == open_;
+            const bool open = !pane_open && i == open_;
             const std::string_view label = playlists[i].name.empty()
                                                ? std::string_view{"Untitled playlist"}
                                                : playlists[i].name;
@@ -421,6 +462,7 @@ void LibraryView::jump_to_queue_row(std::size_t index, const DaemonState& state,
     if (list == nullptr || index >= list->items.size()) {
         return;
     }
+    forget_clicks();
     const RequestId request = link.replace_queue(list->items, index, /*play_if_paused=*/true);
     last_queue_jump_ = QueueJump{.request = request, .index = index, .items = list->items.size()};
     // The same songs, so the playlist they came from is still the one playing.
@@ -447,8 +489,18 @@ void LibraryView::add_pending_change(QueueChange change, const DaemonState& stat
 }
 
 void LibraryView::close_panes() {
+    home_open_ = false;
     search_open_ = false;
     scroll_to_top_ = true;
+}
+
+void LibraryView::forget_clicks() {
+    if (home_ != nullptr) {
+        home_->forget_play();
+    }
+    if (search_ != nullptr) {
+        search_->forget_play();
+    }
 }
 
 void LibraryView::clear_asked_queue() {
@@ -471,19 +523,20 @@ void LibraryView::clear_active_playlist() {
 }
 
 void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
-                                 std::string_view playlist_name, const DaemonState& state,
-                                 DaemonLink& link) {
+                                 std::string_view playlist_id, std::string_view playlist_name,
+                                 const DaemonState& state, DaemonLink& link) {
     if (queue.items.empty()) {
         return;
     }
-    asked_playlist_id_ = open_id_;
+    forget_clicks();
+    asked_playlist_id_ = std::string{playlist_id};
     asked_label_ = std::string{label};
     asked_request_ =
         link.replace_queue(std::move(queue.items), queue.start_index, /*play_if_paused=*/true);
     asked_outcome_.reset();
     add_pending_change({.request = asked_request_,
                         .same_playlist = false,
-                        .playlist_id = open_id_,
+                        .playlist_id = std::string{playlist_id},
                         .playlist_name = std::string{playlist_name},
                         .done = {}},
                        state);
@@ -615,7 +668,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         } else if (playlist_active && state.playback == PlaybackState::Paused) {
             link.play();
         } else {
-            queue_and_play(build_playlist_queue(tracks), name, name, state, link);
+            queue_and_play(build_playlist_queue(tracks), name, open_id_, name, state, link);
         }
     }
     const bool play_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
@@ -626,7 +679,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     ImGui::SameLine(0.0f, em * 0.7f);
     ImGui::BeginDisabled(!can_play);
     if (chip("Shuffle", false)) {
-        queue_and_play(build_shuffled_queue(tracks, rng_), name, name, state, link);
+        queue_and_play(build_shuffled_queue(tracks, rng_), name, open_id_, name, state, link);
     }
     const bool shuffle_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
     ImGui::EndDisabled();
@@ -741,8 +794,8 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
             }
             if ((double_clicked || activated_key) && song.catalog_id != 0) {
                 queue_and_play(build_playlist_queue(tracks, index),
-                               song.title.empty() ? std::string_view{name} : song.title, name,
-                               state, link);
+                               song.title.empty() ? std::string_view{name} : song.title, open_id_,
+                               name, state, link);
             }
             const bool picked = picked_ == index;
             if (picked || hovered || menu_open) {
