@@ -2092,7 +2092,7 @@ TEST_CASE("an album added to the queue and one clicked to play don't call each o
     // The playlist's row, a little left of where its menu was opened.
     s.scene.click(
         {playlist.x - ImGui::GetFontSize() * 1.5f, playlist.y - ImGui::GetFontSize() * 1.2f});
-    const auto play = s.scene.wait_for_command(Command::ReplaceQueue);
+    (void)s.scene.wait_for_command(Command::ReplaceQueue);
     for (int i = 0; i < 500 && !s.scene.view.asked_queue_request(); ++i) {
         s.scene.frame();
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
