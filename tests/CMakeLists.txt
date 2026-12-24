@@ -83,6 +83,7 @@ set(AM_TESTS
     test_web_view
     test_loopback_peer
     test_settings
+    test_window_settings
     test_web_audio_ring
     test_hot_path_allocations
     test_tray_icon
@@ -189,6 +190,7 @@ target_link_libraries(test_imgui_flags PRIVATE am_imgui)
 
 # Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
 target_link_libraries(test_theme PRIVATE am_client_theme)
+target_link_libraries(test_window_settings PRIVATE am_client_theme)
 # SDL alone: LiveRedraw is an SDL event watcher.
 target_link_libraries(test_live_redraw PRIVATE SDL3::SDL3-static)
 
@@ -531,6 +533,9 @@ add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/settings_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/song_menu.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_client_library
                                                 am_client_covers am_imgui SDL3_image::SDL3_image
@@ -568,6 +573,7 @@ catch_discover_tests(test_seek_bar)
 
 # The now-playing view, drawn the same way.
 add_executable(test_now_playing_view test_now_playing_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp

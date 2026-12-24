@@ -100,7 +100,12 @@ struct HomeState {
     std::shared_ptr<const HomePage> page;
 };
 
-// The songs of the playlist or album fetch_item_songs() asked for last.
+// What a playlist's or an album's songs are fetched for. Each use has its own
+// fetch, so adding one to the queue and clicking another to play it don't call
+// each other off.
+enum class ItemUse : std::uint8_t { Play, Queue };
+
+// The songs of the playlist or album fetch_item_songs() asked for last, for one use.
 struct ItemSongs {
     std::uint64_t id = 0; // what fetch_item_songs() returned
     FetchStatus status = FetchStatus::Idle;
@@ -120,7 +125,8 @@ struct LibraryState {
     std::shared_ptr<const PlaylistTracksPage> tracks;
 
     HomeState home;
-    ItemSongs item_songs;
+    ItemSongs item_songs;   // ItemUse::Play
+    ItemSongs queued_songs; // ItemUse::Queue
 };
 
 struct UserLibraryOptions {
@@ -191,8 +197,9 @@ class UserLibrary {
 
     // Fetches the songs (max_pages of them) of a playlist or an album on the
     // Home page, by its net::HomeItem::href. They come out together, at the end. Returns at once,
-    // with the id state().item_songs has for it. A newer one replaces it.
-    std::uint64_t fetch_item_songs(std::string_view href);
+    // with the id state().item_songs (or queued_songs, for ItemUse::Queue) has
+    // for it. A newer one for the same use replaces it.
+    std::uint64_t fetch_item_songs(std::string_view href, ItemUse use = ItemUse::Play);
 
     // Drops cached playlists, tracks, the Home page, and in-memory tokens and cancels any
     // requests in flight (used when the user signs out).

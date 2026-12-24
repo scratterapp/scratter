@@ -11,7 +11,7 @@
 namespace am::client {
 
 void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
-                      std::string_view problem) {
+                      SongMenu& menu, std::string_view problem) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     const float left = ImGui::GetCursorScreenPos().x;
@@ -110,7 +110,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         // The page's own search number, not the newest search's: while a new
         // search is out the old page is still shown, and a click on it
         // belongs to it.
-        draw_songs(*found.page, link);
+        draw_songs(*found.page, link, menu);
     }
     const bool signed_in = state.has_auth && state.auth == common::AuthState::SignedIn;
     std::size_t which = 2; // not the first songs' stand-in covers again
@@ -126,7 +126,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
                        // Release dates are "2019-05-24", or just "1971".
                        .year = album.release_date.substr(0, 4),
                        .artwork = album.artwork},
-                      which++, signed_in);
+                      which++, signed_in, menu);
         }
     }
     if (!found.page->results.playlists.empty()) {
@@ -139,13 +139,13 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
                        .by = playlist.curator,
                        .year = {},
                        .artwork = playlist.artwork},
-                      which++, signed_in);
+                      which++, signed_in, menu);
         }
     }
     ImGui::Dummy({0.0f, em});
 }
 
-void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
+void SearchView::draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -180,9 +180,10 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
         const bool hovered = ImGui::IsItemHovered();
         // What SetItemTooltip() waits for: the hover held a moment.
         const bool held = ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip);
+        const bool menu_open = menu.draw(song, link);
         ImGui::PopID();
         const bool picked = asked_search_ == page.search && asked_row_ == index;
-        if (picked || hovered) {
+        if (picked || hovered || menu_open) {
             draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
                                {right + em * 0.6f, at.y + row_height - em * 0.1f},
                                to_u32(picked ? kRaised : kSurface), em * 0.4f);
@@ -247,7 +248,7 @@ void SearchView::forget_play() {
     }
 }
 
-void SearchView::draw_item(const Item& item, std::size_t which, bool signed_in) {
+void SearchView::draw_item(const Item& item, std::size_t which, bool signed_in, SongMenu& menu) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -271,8 +272,11 @@ void SearchView::draw_item(const Item& item, std::size_t which, bool signed_in) 
     }
     const bool hovered = ImGui::IsItemHovered();
     const bool waiting = player_ && player_->waiting_for(item.id);
+    // Without a library there are no songs to fetch, so no menu either.
+    const bool menu_open =
+        library_ != nullptr && menu.draw_item(item.href, item.name, signed_in, *library_);
     ImGui::PopID();
-    if (hovered) {
+    if (hovered || menu_open) {
         draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
                            {right + em * 0.6f, at.y + row_height - em * 0.1f}, to_u32(kSurface),
                            em * 0.4f);
