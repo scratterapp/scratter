@@ -26,6 +26,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <imgui.h>
+#include <imgui_internal.h> // the open menus, to find a submenu
 
 #include <algorithm>
 #include <chrono>
@@ -130,6 +131,14 @@ struct Scene {
         ImGui::Render();
     }
 
+    // A frame of Now playing: this view only follows.
+    void follow_only() {
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        view.follow(state);
+        ImGui::Render();
+    }
+
     void click(ImVec2 at) {
         ImGuiIO& io = ImGui::GetIO();
         io.AddMousePosEvent(at.x, at.y);
@@ -172,6 +181,38 @@ struct Scene {
             click(*item);
         }
         return item.has_value();
+    }
+
+    // Opens the first song's menu, then Add to playlist, and picks the first
+    // playlist in it. False when the list didn't open.
+    bool add_to_playlist(float x, int from_y, int to_y) {
+        for (int row = from_y; row < to_y; row += 8) {
+            const auto y = static_cast<float>(row);
+            right_click({x, y});
+            if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+                continue;
+            }
+            const float em = ImGui::GetFontSize();
+            const std::size_t before = open_popups();
+            for (int tenths = 16; tenths < 50 && open_popups() == before; tenths += 4) {
+                const float down = static_cast<float>(tenths) * 0.1f;
+                ImGui::GetIO().AddMousePosEvent(x + em * 1.5f, y + em * down);
+                for (int i = 0; i < 30; ++i) {
+                    frame(); // it opens after a short hover
+                }
+            }
+            if (open_popups() == before) {
+                return false;
+            }
+            const ImGuiWindow* list = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+            REQUIRE(list != nullptr);
+            click({list->Pos.x + em * 1.5f, list->Pos.y + em * 1.2f});
+            return true;
+        }
+        return false;
+    }
+    [[nodiscard]] static std::size_t open_popups() {
+        return static_cast<std::size_t>(ImGui::GetCurrentContext()->OpenPopupStack.Size);
     }
 
     void double_click(ImVec2 at) {
@@ -2236,6 +2277,78 @@ TEST_CASE("adding a song keeps naming the playlist that plays (#466)", "[library
     CHECK(scene.view.active_playlist_name().empty());
 }
 
+TEST_CASE("Add to playlist lists the playlists that can be edited and says how it went (#467)",
+          "[library][add]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene{nullptr, false};
+    // The first can't be edited, so the only one in the list is the second.
+    scene.server.answer(
+        am::net::library_playlists_request("dev", "usr", 100, "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"p.1","type":"library-playlists","attributes":{"name":"Theirs","canEdit":false}},)"
+                R"({"id":"p.2","type":"library-playlists","attributes":{"name":"Mine ## too","canEdit":true}}]})"});
+    scene.server.answer(am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "")->url,
+                        am::test::Answer{.body = std::string{kTracksP1Json}});
+    const std::string added_to = "/v1/me/library/playlists/p.2/tracks";
+    REQUIRE(scene.wait_until_loaded());
+    const int before = scene.server.requests();
+
+    auto wait_for_note = [&] {
+        for (int i = 0; i < 500 && scene.view.song_menu().note().empty(); ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return scene.view.song_menu().note();
+    };
+
+    SECTION("added") {
+        scene.server.answer(added_to, {.status = 204});
+        REQUIRE(scene.add_to_playlist(500.0f, 200, 420));
+        CHECK(wait_for_note() == "Added \xE2\x80\x9CSodium Lights\xE2\x80\x9D to "
+                                 "\xE2\x80\x9CMine ## too\xE2\x80\x9D");
+        CHECK(scene.server.requests() == before + 1);
+        CHECK(scene.server.last_request().ends_with(R"({"data":[{"id":"1001","type":"songs"}]})"));
+    }
+    SECTION("the answer waits for this view to be back") {
+        scene.server.answer(added_to, {.status = 204});
+        REQUIRE(scene.add_to_playlist(500.0f, 200, 420));
+        for (int i = 0; i < 500 && scene.view.song_menu().note().empty(); ++i) {
+            scene.follow_only();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        for (int i = 0; i < 60 * 10; ++i) {
+            scene.follow_only();
+        }
+        CHECK_FALSE(scene.view.song_menu().note().empty());
+        for (int i = 0; i < 60 * 4; ++i) {
+            scene.frame();
+        }
+        CHECK(scene.view.song_menu().note().empty()); // seen, and gone
+    }
+    SECTION("turned down") {
+        scene.server.answer(added_to, {.status = 403});
+        REQUIRE(scene.add_to_playlist(500.0f, 200, 420));
+        CHECK(wait_for_note() ==
+              "Didn't add \xE2\x80\x9CSodium Lights\xE2\x80\x9D: Apple didn't allow it (403)");
+    }
+    SECTION("no clear answer") {
+        scene.server.answer(added_to, {.hang_up = true});
+        REQUIRE(scene.add_to_playlist(500.0f, 200, 420));
+        CHECK(wait_for_note() ==
+              "No clear answer from Apple. Look in \xE2\x80\x9CMine ## too\xE2\x80\x9D for "
+              "\xE2\x80\x9CSodium Lights\xE2\x80\x9D before adding it again");
+        CHECK(scene.server.requests() == before + 1);
+    }
+}
+
+TEST_CASE("Add to playlist doesn't open when no playlist can be edited (#467)", "[library][add]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene; // its playlists don't say they can be edited
+    REQUIRE(scene.wait_until_loaded());
+    CHECK_FALSE(scene.add_to_playlist(500.0f, 200, 420));
+}
+
 namespace {
 
 using Ids = std::vector<std::uint64_t>;
@@ -2331,6 +2444,20 @@ TEST_CASE("Add to queue on an album or a playlist in Search adds all its songs (
         s.wait_for_sent({2001});
         CHECK_FALSE(s.scene.view.asked_queue_request());
     }
+}
+
+TEST_CASE("an album's menu doesn't offer Add to playlist (#467)", "[library][add]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ItemSearchScene s;
+    // One that could take a song, so it isn't just grayed out.
+    s.scene.server.answer(
+        am::net::library_playlists_request("dev", "usr", 100, "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"p.1","type":"library-playlists","attributes":{"name":"Mine","canEdit":true}}]})"});
+    s.show_items();
+    CHECK_FALSE(s.scene.add_to_playlist(960.0f * 0.6f, 100, 520));
+    CHECK(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)); // the menu itself is there
 }
 
 TEST_CASE("what's added to the queue goes in the order it was picked (#466)", "[library][queue]") {

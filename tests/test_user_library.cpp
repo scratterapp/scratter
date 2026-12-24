@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
@@ -28,6 +29,7 @@ using am::client::FetchStatus;
 using am::client::LibraryState;
 using am::client::LibraryStatus;
 using am::client::LibraryTokens;
+using am::client::SongAddStatus;
 using am::client::TracksStatus;
 using am::client::UserLibrary;
 using am::client::UserLibraryOptions;
@@ -603,6 +605,171 @@ TEST_CASE("the sign-in comes from the keyring entry asked for (#283)", "[library
     CHECK(tokens->user_token == "other-sign-in");
     REQUIRE(usual_tokens.has_value());
     CHECK(usual_tokens->user_token == "usual-sign-in");
+}
+
+// The answer to a POST that adds to `id`; the URL has no page limit.
+static std::string add_path(std::string_view id) {
+    return "/v1/me/library/playlists/" + std::string{id} + "/tracks";
+}
+
+static bool add_done(const LibraryState& s) {
+    return s.add.status != SongAddStatus::None && s.add.status != SongAddStatus::Adding;
+}
+
+TEST_CASE("add_song() adds once, says so and fetches the open playlist again (#467)",
+          "[library][add]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(playlists_path(), Answer{.body = std::string{kPlaylistsPage2}});
+    server.answer(tracks_path("p.2"), Answer{.body = std::string{kTracksP2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    lib.load();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    lib.open_playlist("p.2");
+    REQUIRE(wakes.wait_for(lib, tracks_done));
+    REQUIRE(lib.state().tracks->tracks.size() == 1);
+    CHECK(lib.state().add.status == SongAddStatus::None);
+
+    SECTION("added") {
+        server.answer(add_path("p.2"), Answer{.status = 204});
+        server.answer(tracks_path("p.2"),
+                      Answer{.body =
+                                 R"({"data":[{"id":"i.c","type":"library-songs","attributes":{}},)"
+                                 R"({"id":"i.d","type":"library-songs","attributes":{}}]})"});
+        const std::uint64_t id = lib.add_song("p.2", 1234);
+        REQUIRE(id != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.id == id);
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        // The songs shown stay until the new ones are here.
+        CHECK(lib.state().tracks_status == TracksStatus::Ready);
+        CHECK(wakes.wait_for(lib, [](const LibraryState& s) {
+            return s.tracks_status == TracksStatus::Ready && s.tracks &&
+                   s.tracks->tracks.size() == 2;
+        }));
+        CHECK(server.requests() == 4); // playlists, songs, one POST, songs again
+    }
+    SECTION("added, but the songs can't be fetched again: the ones shown stay") {
+        server.answer(add_path("p.2"), Answer{.status = 204});
+        server.answer(tracks_path("p.2"), Answer{.status = 500});
+        REQUIRE(lib.add_song("p.2", 1234) != 0);
+        REQUIRE(server.wait_for_requests(4, 5s));
+        std::this_thread::sleep_for(100ms); // the answer to the fourth
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        CHECK(lib.state().tracks_status == TracksStatus::Ready);
+        REQUIRE(lib.state().tracks);
+        CHECK(lib.state().tracks->tracks.size() == 1);
+    }
+    SECTION("added, and Apple says the playlist is empty: the songs shown stay") {
+        server.answer(add_path("p.2"), Answer{.status = 204});
+        server.answer(tracks_path("p.2"), Answer{.status = 404});
+        REQUIRE(lib.add_song("p.2", 1234) != 0);
+        REQUIRE(server.wait_for_requests(4, 5s));
+        std::this_thread::sleep_for(100ms);
+        CHECK(lib.state().tracks_status == TracksStatus::Ready);
+        REQUIRE(lib.state().tracks);
+        CHECK(lib.state().tracks->tracks.size() == 1);
+    }
+    SECTION("into another playlist: opened next, it isn't called empty") {
+        server.answer(add_path("p.1"), Answer{.status = 204});
+        server.answer(tracks_path("p.1"), Answer{.status = 404});
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        lib.open_playlist("p.1");
+        REQUIRE(wakes.wait_for(lib, tracks_done));
+        CHECK(lib.state().tracks_status == TracksStatus::Failed);
+    }
+    SECTION("into another playlist: the open one isn't fetched again") {
+        server.answer(add_path("p.1"), Answer{.status = 204});
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        std::this_thread::sleep_for(100ms);
+        CHECK(server.requests() == 3);
+        CHECK(server.last_request().starts_with("POST " + add_path("p.1") + " HTTP/1.1\r\n"));
+        CHECK(server.last_request().ends_with(R"({"data":[{"id":"1234","type":"songs"}]})"));
+    }
+}
+
+TEST_CASE("add_song() reports a refusal or an unclear answer and never sends twice (#467)",
+          "[library][add]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    struct Case {
+        Answer answer;
+        SongAddStatus status;
+        std::string_view message;
+    };
+    const Case cases[] = {
+        {{.status = 403}, SongAddStatus::NotAdded, "Apple didn't allow it (403)"},
+        {{.status = 404},
+         SongAddStatus::NotAdded,
+         "Apple can't find the playlist or the song (404)"},
+        {{.status = 429}, SongAddStatus::NotAdded, "too many requests (429), wait a moment"},
+        {{.status = 500}, SongAddStatus::Unknown, ""},
+        {{.hang_up = true}, SongAddStatus::Unknown, ""},
+    };
+    int sent = 0;
+    for (const Case& c : cases) {
+        INFO(c.answer.status);
+        server.answer(add_path("p.1"), c.answer);
+        const std::uint64_t id = lib.add_song("p.1", 1234);
+        REQUIRE(id != 0);
+        ++sent;
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.id == id);
+        CHECK(lib.state().add.status == c.status);
+        CHECK(lib.state().add.message == c.message);
+        std::this_thread::sleep_for(50ms); // a retry would come at once
+        CHECK(server.requests() == sent);
+    }
+    CHECK(keyring.reads() == 2); // again after the 403, as for a fetch
+}
+
+TEST_CASE("one add at a time, and signing out ends it (#467)", "[library][add]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(add_path("p.1"), Answer{.status = 204, .delay = 1s});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    CHECK(lib.add_song("", 1234) == 0);
+    CHECK(lib.add_song("p.1", 0) == 0);
+
+    SECTION("a second one is turned away") {
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        CHECK(lib.add_song("p.1", 1234) == 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        CHECK(server.requests() == 1);
+    }
+    SECTION("signing out once it's sent: it may still have happened") {
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        REQUIRE(server.wait_for_requests(1, 5s));
+        lib.clear();
+        CHECK(lib.state().add.status == SongAddStatus::Unknown);
+    }
+    SECTION("quitting waits for it, but not for ever") {
+        CHECK(lib.wait_for_add(0ms)); // nothing under way
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        CHECK_FALSE(lib.wait_for_add(20ms));
+        CHECK(lib.wait_for_add(5s));
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        CHECK(server.requests() == 1);
+    }
+    SECTION("no sign-in") {
+        keyring.set_has_tokens(false);
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.status == SongAddStatus::NotAdded);
+        CHECK(lib.state().add.message == "Sign in with your Apple ID to view your library");
+        CHECK(server.requests() == 0);
+    }
 }
 
 static std::string home_path() {

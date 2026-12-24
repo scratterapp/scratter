@@ -614,6 +614,12 @@ int run_window(int argc, char** argv) {
         update_window(keys);
     }
     searches_keeper.flush(search_view.recent());
+    // A song just added to a playlist is still on its way to Apple. The window
+    // goes at once; its answer doesn't show anywhere any more.
+    SDL_HideWindow(window.get());
+    if (!user_library.wait_for_add(std::chrono::seconds{3})) {
+        std::fprintf(stderr, "am-ui: quit before a song was added to a playlist\n");
+    }
     return 0;
 }
 
