@@ -679,7 +679,10 @@ RequestId DaemonLink::append_queue(std::vector<QueueItem> items) {
                            .play_if_paused = false});
 }
 RequestId DaemonLink::sign_in() { return ask(Command::SignIn, 0); }
-RequestId DaemonLink::sign_out() { return ask(Command::SignOut, 0); }
+RequestId DaemonLink::sign_out() {
+    ++sign_outs_;
+    return ask(Command::SignOut, 0);
+}
 RequestId DaemonLink::check_sign_in() { return ask(Command::CheckSignIn, 0); }
 RequestId DaemonLink::seek(std::uint64_t position_micros) {
     // More than SeekBody takes would only come back as BadRequest.

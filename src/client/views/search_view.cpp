@@ -10,6 +10,34 @@
 
 namespace am::client {
 
+namespace {
+
+// Whether the click that ends in this frame is a double-click's second. The
+// first may have been on a recent search, which put these results under it.
+bool ends_double_click() {
+    return ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+           ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] > 1;
+}
+
+} // namespace
+
+void SearchView::follow_sign_in(const DaemonState& state) {
+    if (!state.has_auth) {
+        return;
+    }
+    if (state.auth == common::AuthState::SignedIn) {
+        signed_out_ = false;
+    } else if (state.auth == common::AuthState::SignedOut && !signed_out_) {
+        signed_out_ = true;
+        recent_.clear();
+    }
+}
+
+void SearchView::search_for(std::string_view term) {
+    recent_.add(term);
+    search_.search(term);
+}
+
 void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
                       SongMenu& menu, std::string_view problem) {
     using namespace palette;
@@ -42,12 +70,13 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         focus_box_ = true;
     }
     if (entered || pressed) {
-        search_.search(box_.data());
+        search_for(box_.data());
     }
+    const bool box_empty = box_[0] == '\0';
 
     const SearchState found = search_.state();
     const std::string status = search_status_line(found);
-    if (!status.empty()) {
+    if (!status.empty() && !box_empty) {
         ImGui::Dummy({0.0f, em * 0.2f});
         ImGui::PushStyleColor(ImGuiCol_Text, found.status == SearchStatus::Searching ||
                                                      found.status == SearchStatus::Done
@@ -87,6 +116,10 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         }
     }
 
+    if (box_empty) {
+        draw_recent(fonts);
+        return;
+    }
     if (item_newest_ && !player_->waiting()) {
         const std::string_view why = player_->problem().empty() ? problem : player_->problem();
         if (!why.empty()) {
@@ -145,6 +178,82 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     ImGui::Dummy({0.0f, em});
 }
 
+void SearchView::draw_recent(const Fonts& fonts) {
+    using namespace palette;
+    if (recent_.terms().empty()) {
+        return;
+    }
+    const float em = ImGui::GetFontSize();
+    ImDrawList& draw = *ImGui::GetWindowDrawList();
+    ImGui::Dummy({0.0f, em * 1.2f});
+    const float left = ImGui::GetCursorScreenPos().x;
+    const float right = left + ImGui::GetContentRegionAvail().x;
+    // The heading level with the middle of the taller button beside it.
+    const float top = ImGui::GetCursorPosY();
+    ImGui::SetCursorPosY(top + em * 0.65f);
+    small_caps(fonts, "RECENT SEARCHES", kTextDim);
+    ImGui::SameLine(0.0f, em * 1.2f);
+    ImGui::SetCursorPosY(top);
+    const bool clear = chip("Clear", false);
+    ImGui::Dummy({0.0f, em * 0.3f});
+
+    const float row_height = em * 2.2f;
+    std::optional<std::size_t> picked;
+    std::optional<std::size_t> removed;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
+    for (std::size_t index = 0; index < recent_.terms().size(); ++index) {
+        const std::string& term = recent_.terms()[index];
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float cross_x = right - row_height; // a square at the row's end
+        ImGui::PushID(static_cast<int>(index));
+        if (ImGui::InvisibleButton("##search again", {std::max(em, cross_x - left), row_height},
+                                   ImGuiButtonFlags_EnableNav)) {
+            picked = index;
+        }
+        const bool hovered = ImGui::IsItemHovered();
+        ImGui::SameLine();
+        if (ImGui::InvisibleButton("##remove", {row_height, row_height},
+                                   ImGuiButtonFlags_EnableNav)) {
+            removed = index;
+        }
+        const bool cross_hovered = ImGui::IsItemHovered();
+        ImGui::SetItemTooltip("Remove this search");
+        ImGui::PopID();
+        if (hovered || cross_hovered) {
+            draw.AddRectFilled({left - em * 0.6f, at.y}, {right + em * 0.6f, at.y + row_height},
+                               to_u32(kSurface), em * 0.4f);
+        }
+        const bool cut = draw_fitted(draw, {left, at.y + (row_height - em) * 0.5f}, term,
+                                     cross_x - left - em, to_u32(kText));
+        if (cut && hovered) {
+            ImGui::SetTooltip("%s", term.c_str());
+        }
+        const ImVec2 middle{cross_x + row_height * 0.5f, at.y + row_height * 0.5f};
+        const float arm = em * 0.28f;
+        const ImU32 color = to_u32(cross_hovered ? kText : kTextDim);
+        draw.AddLine({middle.x - arm, middle.y - arm}, {middle.x + arm, middle.y + arm}, color,
+                     em * 0.1f);
+        draw.AddLine({middle.x - arm, middle.y + arm}, {middle.x + arm, middle.y - arm}, color,
+                     em * 0.1f);
+    }
+    ImGui::PopStyleVar();
+    ImGui::Dummy({0.0f, em});
+
+    // After the loop, which walks the list.
+    if (clear) {
+        recent_.clear();
+    } else if (removed) {
+        recent_.remove(*removed);
+    } else if (picked) {
+        const std::string term = recent_.terms()[*picked];
+        box_.fill('\0');
+        std::ranges::copy_n(term.begin(),
+                            static_cast<std::ptrdiff_t>(std::min(term.size(), box_.size() - 1)),
+                            box_.begin());
+        search_for(term);
+    }
+}
+
 void SearchView::draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
@@ -167,7 +276,7 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& 
         ImGui::PushID(static_cast<int>(index));
         if (ImGui::InvisibleButton("##song", {right - left, row_height},
                                    ImGuiButtonFlags_EnableNav) &&
-            song.catalog_id != 0) {
+            song.catalog_id != 0 && !ends_double_click()) {
             asked_search_ = page.search;
             asked_row_ = index;
             asked_title_ = song.title;
@@ -266,8 +375,7 @@ void SearchView::draw_item(const Item& item, std::size_t which, bool signed_in, 
     // Not at a double-click's second click: the first may have been on what was
     // there before these results.
     if (ImGui::InvisibleButton("##item", {right - left, row_height}, ImGuiButtonFlags_EnableNav) &&
-        (!ImGui::IsMouseReleased(ImGuiMouseButton_Left) ||
-         ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] < 2)) {
+        !ends_double_click()) {
         ask_for_item(item, signed_in);
     }
     const bool hovered = ImGui::IsItemHovered();

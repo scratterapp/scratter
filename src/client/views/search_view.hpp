@@ -13,10 +13,15 @@
 // couldn't start CEF. The page can still fail to play the song after the Ok;
 // that stops playback, not this answer. A right-click opens the song's menu
 // (views/song_menu.hpp).
+//
+// With the search box empty it lists the last searches instead (#483): a click
+// on one searches for it again, and each can be removed. main_client.cpp loads
+// and saves them (client/recent_searches.hpp).
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
 #include "client/item_player.hpp"
+#include "client/recent_searches.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/views/song_menu.hpp"
@@ -27,6 +32,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace am::client {
 
@@ -69,6 +75,20 @@ class SearchView {
     // view calls it when Search is opened.
     void focus_box() { focus_box_ = true; }
 
+    // The last searches: as saved, and as they are now.
+    void set_recent(RecentSearches recent) { recent_ = std::move(recent); }
+    [[nodiscard]] const RecentSearches& recent() const { return recent_; }
+
+    // Clears them when nobody is signed in any more, also when that's so from
+    // the start: whoever made them may have signed out with the window closed.
+    // The ones made while signed out stay until then. Call with every new
+    // state, drawn or not.
+    void follow_sign_in(const DaemonState& state);
+
+    // Clears them now: Sign out was pressed, and the window may be closed
+    // before the daemon has done it.
+    void clear_recent() { recent_.clear(); }
+
     // The catalog id of the song clicked last, for the tests. Empty again
     // when a newer command's answer came before the song's was seen.
     [[nodiscard]] std::optional<std::uint64_t> asked_for() const { return asked_song_; }
@@ -76,6 +96,8 @@ class SearchView {
     [[nodiscard]] RequestId asked_request() const { return asked_request_; }
 
   private:
+    void search_for(std::string_view term);
+    void draw_recent(const Fonts& fonts);
     void draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu);
     // An album or a playlist, as a row.
     struct Item {
@@ -94,6 +116,8 @@ class SearchView {
     CoverArt* covers_ = nullptr;
     std::array<char, 256> box_{}; // the search box's words, as ImGui wants them
     bool focus_box_ = false;
+    RecentSearches recent_;
+    bool signed_out_ = false; // and cleared for it
 
     // The song clicked last: its row in the page of search number
     // `asked_search_` (lit while that page is shown), its title and catalog

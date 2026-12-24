@@ -10,6 +10,8 @@ sent to the people who make it.
   never sees your Apple ID password: you type it on Apple's page in your own browser.
 - **An Apple Music developer token**, in the same place. It identifies the app to Apple, not
   you.
+- **Your last 10 searches**, in a plain file in Scratter's settings folder, so the Search page
+  can list them. You can remove them there, and signing out in Scratter's window clears them.
 - **Logs**, for finding out what went wrong. They can include the Apple Music numbers of songs
   you played. They're never sent anywhere, and no sign-in is written to them on purpose. Read
   one before you post it in a bug report.
@@ -39,7 +41,7 @@ computer can read that, such as one that shows it on Discord.
 
 - **Sign out** in Scratter deletes the sign-in from your keyring. It may stay valid at Apple
   for a while, and an old backup of your computer may still hold a copy.
-- **Uninstalling on Windows** asks whether to delete the sign-in and the logs too.
+- **Uninstalling on Windows** asks whether to delete the sign-in, the logs and the recent searches too.
 
 Questions, or something here that isn't true? Open an issue, or see
 [SECURITY.md](SECURITY.md) if it's a security problem.
