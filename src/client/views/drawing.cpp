@@ -134,6 +134,22 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
     return pressed && enabled;
 }
 
+void shade_behind(const char* popup) {
+    // ImGui's own (ModalWindowDimBg) fades in over about ten frames, and
+    // FramePacer draws only two after the click, so it would stop part way
+    // until the next event.
+    if (!ImGui::IsPopupOpen(popup)) {
+        return;
+    }
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImDrawList& behind = *ImGui::GetWindowDrawList();
+    behind.PushClipRectFullScreen();
+    behind.AddRectFilled(viewport->Pos,
+                         {viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y},
+                         to_u32(palette::kBackground, 0.65f));
+    behind.PopClipRect();
+}
+
 bool chip(const char* label, bool lit) {
     using namespace palette;
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ImGui::GetFrameHeight() * 0.5f);

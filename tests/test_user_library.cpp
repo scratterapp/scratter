@@ -772,6 +772,145 @@ TEST_CASE("one add at a time, and signing out ends it (#467)", "[library][add]")
     }
 }
 
+// Where a new playlist is posted: the playlists' address, with no page limit.
+static std::string create_path() { return "/v1/me/library/playlists"; }
+
+constexpr std::string_view kMadeJson =
+    R"({"data":[{"id":"p.new","type":"library-playlists","attributes":{"name":"Road"}}]})";
+
+constexpr std::string_view kBothPlaylists =
+    R"({"data":[{"id":"p.2","type":"library-playlists","attributes":{"name":"Second"}},)"
+    R"({"id":"p.new","type":"library-playlists","attributes":{"name":"Road"}}]})";
+
+static std::size_t playlist_count(const LibraryState& s) {
+    return s.playlists ? s.playlists->playlists.size() : 0;
+}
+
+TEST_CASE("create_playlist() posts once and fetches the playlists again (#467)", "[library][add]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(playlists_path(), Answer{.body = std::string{kPlaylistsPage2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    lib.load();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    REQUIRE(playlist_count(lib.state()) == 1);
+
+    SECTION("made") {
+        server.answer(create_path(), Answer{.status = 201, .body = std::string{kMadeJson}});
+        server.answer(playlists_path(),
+                      Answer{.body = std::string{kBothPlaylists}, .delay = 200ms});
+        const std::uint64_t id = lib.create_playlist("Road", 1234);
+        REQUIRE(id != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.id == id);
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        // The list shown stays until the new one is here.
+        CHECK(lib.state().status == LibraryStatus::Ready);
+        CHECK(playlist_count(lib.state()) == 1);
+        CHECK(wakes.wait_for(lib, [](const LibraryState& s) { return playlist_count(s) == 2; }));
+        CHECK(server.requests() == 3); // the list, one POST, the list again
+    }
+    SECTION("the body has the name and the song") {
+        server.answer(create_path(), Answer{.status = 403});
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(server.last_request().starts_with("POST " + create_path() + " HTTP/1.1\r\n"));
+        CHECK(server.last_request().ends_with(
+            R"({"attributes":{"name":"Road"},"relationships":{"tracks":{"data":[)"
+            R"({"id":"1234","type":"songs"}]}}})"));
+    }
+    SECTION("made, but Apple doesn't show its songs yet: it isn't called empty") {
+        server.answer(create_path(), Answer{.status = 201, .body = std::string{kMadeJson}});
+        server.answer(tracks_path("p.new"), Answer{.status = 404});
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        lib.open_playlist("p.new");
+        REQUIRE(wakes.wait_for(lib, tracks_done));
+        CHECK(lib.state().tracks_status == TracksStatus::Failed);
+    }
+    SECTION("made, but the list can't be fetched again: the one shown stays") {
+        server.answer(create_path(), Answer{.status = 201, .body = std::string{kMadeJson}});
+        server.answer(playlists_path(), Answer{.status = 500});
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(server.wait_for_requests(3, 5s));
+        std::this_thread::sleep_for(100ms); // the answer to the third
+        CHECK(lib.state().status == LibraryStatus::Ready);
+        CHECK(playlist_count(lib.state()) == 1);
+    }
+}
+
+TEST_CASE("create_playlist() reports a refusal or an unclear answer and never sends twice (#467)",
+          "[library][add]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    struct Case {
+        Answer answer;
+        SongAddStatus status;
+        std::string_view message;
+    };
+    const Case cases[] = {
+        {{.status = 403}, SongAddStatus::NotAdded, "Apple didn't allow it (403)"},
+        {{.status = 404}, SongAddStatus::NotAdded, "Apple can't find the song (404)"},
+        {{.status = 429}, SongAddStatus::NotAdded, "too many requests (429), wait a moment"},
+        {{.status = 500}, SongAddStatus::Unknown, ""},
+        {{.hang_up = true}, SongAddStatus::Unknown, ""},
+    };
+    int sent = 0;
+    for (const Case& c : cases) {
+        INFO(c.answer.status);
+        server.answer(create_path(), c.answer);
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        ++sent;
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.status == c.status);
+        CHECK(lib.state().add.message == c.message);
+        std::this_thread::sleep_for(50ms); // a retry would come at once
+        // The list was never asked for, so there's none to fetch again.
+        CHECK(server.requests() == sent);
+    }
+}
+
+TEST_CASE("a new playlist counts as the one add under way (#467)", "[library][add]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(create_path(), Answer{.status = 201, .delay = 1s});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    CHECK(lib.create_playlist("", 1234) == 0);
+    CHECK(lib.create_playlist("   ", 1234) == 0);
+    CHECK(lib.create_playlist("Road", 0) == 0);
+
+    SECTION("nothing else goes meanwhile, and quitting waits for it") {
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        CHECK(lib.create_playlist("Road", 1234) == 0);
+        CHECK(lib.add_song("p.1", 1234) == 0);
+        CHECK_FALSE(lib.wait_for_add(20ms));
+        CHECK(lib.wait_for_add(5s));
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        CHECK(server.requests() == 1);
+    }
+    SECTION("signing out once it's sent: it may still have happened") {
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(server.wait_for_requests(1, 5s));
+        lib.clear();
+        CHECK(lib.state().add.status == SongAddStatus::Unknown);
+    }
+    SECTION("no sign-in") {
+        keyring.set_has_tokens(false);
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.status == SongAddStatus::NotAdded);
+        CHECK(server.requests() == 0);
+    }
+}
+
 static std::string home_path() {
     return am::net::recommendations_request(kDevToken, kUserToken, "").url;
 }

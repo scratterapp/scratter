@@ -2,7 +2,8 @@
 
 // Requests to the Apple Music API (https://api.music.apple.com), ready for
 // HttpClient: catalog search, the signed-in user's library playlists and tracks,
-// and what's on their Home page (get()), and adding tracks to a playlist (post()).
+// and what's on their Home page (get()), and adding tracks to a playlist or
+// making a new one (post()).
 //
 //   const auto token = read_developer_token(*saved);  // developer_token.hpp
 //   http->get(catalog_search_request(token->text, "us", "daft punk", 5));
@@ -164,12 +165,29 @@ add_playlist_tracks_request(std::string_view developer_token, std::string_view u
                             std::string_view origin = kMusicApiOrigin);
 
 enum class AddTracksResult : std::uint8_t {
-    Added,    // Apple answered 2xx (204)
+    Added,    // Apple answered 2xx (204, or 201 for a new playlist)
     NotAdded, // never sent, or turned down with a 4xx
     Unknown,  // may or may not have happened: look before adding again
 };
 
-// What an add_playlist_tracks_request() came to.
+// The most a new playlist's name may be, in bytes. Apple doesn't say what it
+// takes; this is plenty for a name.
+inline constexpr std::size_t kMaxPlaylistNameBytes = 200;
+
+// Whether a new playlist can be called `name`: valid UTF-8, at most
+// kMaxPlaylistNameBytes, and more than spaces and control characters.
+[[nodiscard]] bool valid_playlist_name(std::string_view name) noexcept;
+
+// POST /v1/me/library/playlists, making a playlist called `name` with `tracks`
+// in it. Needs both tokens. Sent and read like add_playlist_tracks_request().
+// Refuses (HttpError::BadRequest) a name valid_playlist_name() does, no tracks,
+// or an empty track id.
+[[nodiscard]] std::expected<HttpRequest, HttpError>
+create_playlist_request(std::string_view developer_token, std::string_view user_token,
+                        std::string_view name, std::span<const TrackRef> tracks,
+                        std::string_view origin = kMusicApiOrigin);
+
+// What an add_playlist_tracks_request() or a create_playlist_request() came to.
 [[nodiscard]] AddTracksResult add_tracks_result(const HttpResponse& response) noexcept;
 
 } // namespace am::net

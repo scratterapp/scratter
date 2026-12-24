@@ -296,6 +296,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     }
 
     draw_player_bar(fonts, state, telemetry, link, screen);
+    song_menu_.draw_dialog();
     const ImVec2 window_at = ImGui::GetWindowPos();
     song_menu_.draw_note(window_at.x + size.x * 0.5f, window_at.y + gap + upper_height - em * 0.6f,
                          size.x - gap * 4.0f);
