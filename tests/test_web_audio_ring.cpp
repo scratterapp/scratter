@@ -159,6 +159,31 @@ TEST_CASE("the web audio ring lays out its header for the page") {
     CHECK(web_audio::kPokeWord * 4 % 64 == 0);
 }
 
+// What the page relies on: it checks the magic first, and the rest of the
+// header is in place once it's there.
+TEST_CASE("a page that sees the web audio ring's magic sees the whole header") {
+    const Memory memory;
+    std::vector<std::uint32_t> seen;
+    std::thread page([&] {
+        while (memory.word(web_audio::kMagicWord) != web_audio::kMagic) {
+            std::this_thread::yield();
+        }
+        for (const std::size_t index :
+             {web_audio::kGenerationWord, web_audio::kChannelsWord, web_audio::kCapacityWord,
+              web_audio::kSampleRateWord, web_audio::kDataOffsetWord}) {
+            seen.push_back(memory.word(index));
+        }
+    });
+    const auto reader = RingReader::create(memory.span(), 3, 44100);
+    if (!reader) {
+        memory.set_word(web_audio::kMagicWord, web_audio::kMagic); // let the thread end
+    }
+    page.join();
+    REQUIRE(reader);
+    CHECK(seen == std::vector<std::uint32_t>{3, 2, web_audio::kCapacityFrames, 44100,
+                                             std::uint32_t{web_audio::kHeaderBytes}});
+}
+
 TEST_CASE("the web audio ring refuses memory that won't do") {
     const Memory memory;
     CHECK(!RingReader::create(memory.span().first(web_audio::kRingBytes - 1), 1, 48000));
