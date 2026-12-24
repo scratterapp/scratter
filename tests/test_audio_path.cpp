@@ -654,6 +654,108 @@ TEST_CASE("stop fades out too", "[audio_path]") {
 
 namespace {
 
+// Plays a page that sends a constant `level` and then stops sending, in sound
+// card buffers of `sink_frames`, and returns what the left channel did once it
+// had faded in.
+struct CutOff {
+    float jump = 0.0f;       // the biggest
+    float end = 1.0f;        // the last sample
+    std::size_t sinking = 0; // frames strictly between the level and silence
+    std::uint64_t late_buffers = 0;
+};
+
+CutOff play_until_dry(float level, std::size_t sink_frames, std::size_t page_frames) {
+    auto audio = std::make_unique<AudioPath>(kRate);
+    const std::vector<float> page(page_frames, level);
+    const float* channels[] = {page.data(), page.data()};
+    CHECK(audio->write_planar(channels, page_frames) == page_frames);
+    std::vector<float> all;
+    std::vector<float> out(sink_frames * AudioPath::kChannels);
+    for (std::size_t played = 0; played < page_frames + kRate / 10; played += sink_frames) {
+        audio->render(out);
+        all.insert(all.end(), out.begin(), out.end());
+    }
+    const std::size_t faded_in = (audio->fade_frames() + 10) * AudioPath::kChannels;
+    all.erase(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(faded_in));
+    CutOff result;
+    result.jump = biggest_jump(all);
+    result.end = all.back();
+    result.late_buffers = audio->late_buffers();
+    for (std::size_t i = 0; i < all.size(); i += AudioPath::kChannels) {
+        if (all[i] > 1e-6f && all[i] < level * 0.999f) {
+            ++result.sinking;
+        }
+    }
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("running dry mid-sound sinks to silence instead of clicking (#333)", "[audio_path]") {
+    // Buffers that run dry partway, on their first frame, and that are shorter
+    // and longer than the 10 ms it takes.
+    for (const std::size_t sink_frames : {std::size_t{64}, std::size_t{256}, std::size_t{1000}}) {
+        for (const std::size_t page_frames : {std::size_t{5120}, std::size_t{5000}}) {
+            CAPTURE(sink_frames, page_frames);
+            const CutOff heard = play_until_dry(0.5f, sink_frames, page_frames);
+            CHECK(heard.late_buffers == 1);
+            CHECK(heard.jump < 0.002f); // 0.5 in one step without the fix
+            CHECK(heard.end == 0.0f);
+            CHECK(heard.sinking > 470);
+            CHECK(heard.sinking <= 480); // 10 ms at 48 kHz
+        }
+    }
+}
+
+TEST_CASE("sound that comes back at once fades in over what's still sinking", "[audio_path]") {
+    auto audio = std::make_unique<AudioPath>(kRate);
+    const std::vector<float> page(AudioPath::kTargetFrames + 200, 0.5f);
+    const float* channels[] = {page.data(), page.data()};
+    std::vector<float> all;
+    std::vector<float> out(64 * AudioPath::kChannels);
+    const auto render = [&](int buffers) {
+        for (int i = 0; i < buffers; ++i) {
+            audio->render(out);
+            all.insert(all.end(), out.begin(), out.end());
+        }
+    };
+    audio->write_planar(channels, page.size());
+    while (audio->late_buffers() == 0) {
+        render(1);
+    }
+    audio->write_planar(channels, page.size()); // the whole backlog, a buffer later
+    render(20);
+    CHECK(audio->late_buffers() == 1);
+    // The resampler's first 8 frames are silent while the fade-in already
+    // climbs, so every start has a step of 0.0085 here (-41 dB).
+    CHECK(biggest_jump(all) < 0.01f);
+    CHECK(loudest(all) < 0.501f); // the two together never louder than the sound
+    CHECK(std::abs(all.back() - 0.5f) < 1e-3f);
+}
+
+TEST_CASE("a pause just after running dry isn't quiet until it has sunk", "[audio_path]") {
+    auto audio = std::make_unique<AudioPath>(kRate);
+    const std::vector<float> page(AudioPath::kTargetFrames, 0.5f);
+    const float* channels[] = {page.data(), page.data()};
+    std::vector<float> out(64 * AudioPath::kChannels);
+    std::vector<float> all;
+    audio->write_planar(channels, page.size());
+    while (audio->late_buffers() == 0) {
+        audio->render(out);
+        all.insert(all.end(), out.begin(), out.end());
+    }
+    audio->set_state(PlaybackState::Paused);
+    for (int i = 0; i < 20 && !audio->quiet(); ++i) {
+        audio->render(out);
+        all.insert(all.end(), out.begin(), out.end());
+    }
+    CHECK(audio->quiet());
+    CHECK(all.back() == 0.0f);
+    CHECK(biggest_jump(all) < 0.01f); // the start again; 0.5 without the fix
+}
+
+namespace {
+
 // A page playing two tracks back to back in real time, the way CEF sends
 // audio: a 512-frame packet every 512 frames of time, while the sound card
 // asks for `sink_frames` at a time on its own schedule. Track one is a

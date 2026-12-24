@@ -58,6 +58,7 @@ enum class Command : std::uint8_t {
     SetVolume,
     LoadTrack,
     ReplaceQueue,
+    AppendQueue,
     Seek,
     SignIn,
     SignOut,

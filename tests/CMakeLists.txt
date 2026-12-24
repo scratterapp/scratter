@@ -38,6 +38,7 @@ set(AM_TESTS
     test_telemetry_seqlock
     test_resampler_drift
     test_audio_path
+    test_equalizer
     test_spectrum
     test_amctl_args
     test_credential_vault
@@ -69,6 +70,7 @@ set(AM_TESTS
     test_sign_in_http
     test_page_session
     test_web_view_page
+    test_sign_in_page_host
     test_token_reader
     test_play_queue
     test_tick_deadline
@@ -524,6 +526,7 @@ endif()
 # needs ImGui but not SDL's video. Built from the view's own sources: am-ui is
 # a program, not a library.
 add_executable(test_library_view test_library_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/home_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/queue_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/search_view.cpp
@@ -532,6 +535,7 @@ add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/settings_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/song_menu.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_client_library
                                                 am_client_covers am_imgui SDL3_image::SDL3_image
@@ -654,6 +658,13 @@ if(Python3_FOUND)
     # The report the nightly mutation job prints (tools/mutation/mutation_report.py).
     add_test(NAME mutation_report_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/mutation/test_mutation_report.py")
+    # What footprint.py and soak.py make of memory that's swapped out. Both read /proc.
+    if(LINUX)
+        add_test(NAME footprint_tests
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/perf/test_footprint.py")
+        add_test(NAME soak_tests
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/test_soak.py")
+    endif()
 endif()
 
 # Runs the player page's script under Node with a fake MusicKit and checks the

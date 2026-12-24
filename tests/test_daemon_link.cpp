@@ -233,6 +233,17 @@ TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[
     CHECK(window.wait_for(
         l, [rev_before](const DaemonState& st) { return st.queue_revision != rev_before; }));
 
+    // Adding at the end (#466) leaves what's there and what plays.
+    CHECK(outcome_of(window, l, l.append_queue({})) == CommandOutcome::BadRequest);
+    CHECK(outcome_of(window, l, l.append_queue({tone})) == CommandOutcome::Ok);
+    CHECK(window.wait_for(l, [](const DaemonState& st) {
+        return st.queue_list && st.queue_list->items.size() == 3 &&
+               st.queue_list->current_index == 1;
+    }));
+    CHECK(outcome_of(window, l,
+                     l.append_queue(std::vector<am::common::QueueItem>(
+                         am::common::kMaxQueueItems, tone))) == CommandOutcome::Failed);
+
     // play_if_paused resumes playback after a successful ReplaceQueue while
     // paused, without clobbering ReplaceQueue's CommandResult or unpausing on
     // failure.

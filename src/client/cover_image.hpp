@@ -46,7 +46,8 @@ struct ImageInfo {
 
 // Why a cover isn't shown; am-ui draws the stand-in instead.
 enum class CoverRefusal : std::uint8_t {
-    NotFetched,   // no answer, or one that wasn't 200 OK
+    NoAnswer,     // no answer, or "later" (408, 429, 5xx): worth another try
+    NotFetched,   // any other answer that wasn't 200 OK, such as a 404
     TooManyBytes, // over kMaxCoverBytes
     NotAnImage,   // not a JPEG or PNG we can read the size of
     BadSize,      // a side of 0 or over kMaxCoverSide
