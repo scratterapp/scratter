@@ -69,8 +69,9 @@ inline constexpr std::string_view kPlayerUrl = "https://player.invalid/player.ht
 
 // AM_APP_NAME (the root CMakeLists.txt) is the name MusicKit shows Apple as the
 // app's; it's spliced in between the first two pieces. The script is split
-// again before "What the daemon calls", since MSVC takes at most 16 KB in one
-// string literal (C2026); the pieces join with nothing in between.
+// twice more, since Visual Studio 2022 takes at most 16 KB in one string
+// literal (C2026, and CI's newer one doesn't mind); the pieces join with nothing
+// in between.
 inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
 <meta charset="utf-8">
 <title>Apple Music player</title>
@@ -312,7 +313,8 @@ function onPlaybackState(state) {
     sayState('buffering');
   }
 }
-
+)html"
+                                                R"html(
 // MusicKit's queue holds at most this many songs; at that, the page queues no
 // more, and the next song loads with setQueue, which starts the queue over.
 const kMostQueued = 100;
