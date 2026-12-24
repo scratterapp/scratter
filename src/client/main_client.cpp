@@ -58,6 +58,7 @@
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_sdlrenderer3.h>
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -578,7 +579,18 @@ int run_window(int argc, char** argv) {
         SDL_RenderClear(renderer.get());
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer.get());
         SDL_RenderPresent(renderer.get());
-        pacer.on_frame_drawn(SDL_GetTicks());
+        const std::uint64_t drawn_at = SDL_GetTicks();
+        pacer.on_frame_drawn(drawn_at);
+        // A cover that got no answer is asked for again by a frame drawn once its
+        // wait is over, and with nothing playing no other frame may come (#544).
+        std::optional<std::uint64_t> retry_at;
+        if (const auto retry = covers.next_retry()) {
+            const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+                *retry - std::chrono::steady_clock::now());
+            retry_at =
+                drawn_at + static_cast<std::uint64_t>(std::max<std::int64_t>(left.count(), 0));
+        }
+        pacer.set_wake_at(retry_at);
         startup.frame_presented(connected);
 
         ++frames_drawn;
