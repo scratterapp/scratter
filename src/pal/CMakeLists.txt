@@ -20,7 +20,7 @@ if(LINUX)
         linux/daemon_launch_none.cpp
         linux/web_view_none.cpp
         linux/tray_icon_none.cpp
-        linux/settings_files_none.cpp
+        linux/settings_files.cpp
     )
 elseif(WIN32)
     list(APPEND AM_PAL_SOURCES
