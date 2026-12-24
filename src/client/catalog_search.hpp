@@ -140,7 +140,11 @@ class CatalogSearch {
 
     // Which country's store to search and look songs up in from now on ("ca");
     // empty, or anything that isn't one, for CatalogSearchOptions::storefront.
+    // Song ids the last store didn't have may be looked up again in the new one.
     void set_storefront(std::string_view storefront);
+    // Goes up each time that changes the store: whoever kept which songs
+    // weren't found should forget them then.
+    [[nodiscard]] std::uint64_t store_changes() const;
 
     [[nodiscard]] SearchState state() const;
 

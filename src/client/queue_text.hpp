@@ -108,6 +108,9 @@ class KnownSongs {
         }
     }
 
+    // Another store is asked from now on, which may have what the last hadn't.
+    void forget_unknown() { unknown_.clear(); }
+
     // Whether a lookup came back without a name for this id.
     [[nodiscard]] bool is_unknown(std::uint64_t catalog_id) const {
         return unknown_.contains(catalog_id) && !songs_.contains(catalog_id);
