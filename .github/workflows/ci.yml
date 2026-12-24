@@ -134,7 +134,7 @@ jobs:
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Save ccache
-        if: github.ref == 'refs/heads/main'
+        if: true # TEMPORARY, to measure a warm cache
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
@@ -305,7 +305,7 @@ jobs:
       - name: Build
         run: cmake --build --preset linux-release
       - name: Save ccache
-        if: github.ref == 'refs/heads/main'
+        if: true # TEMPORARY, to measure a warm cache
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
@@ -387,7 +387,7 @@ jobs:
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Save ccache
-        if: github.ref == 'refs/heads/main'
+        if: true # TEMPORARY, to measure a warm cache
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
