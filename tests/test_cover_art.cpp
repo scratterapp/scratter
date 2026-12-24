@@ -11,6 +11,7 @@
 #include <SDL3/SDL_render.h>
 #include <SDL3/SDL_surface.h>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -233,6 +234,36 @@ TEST_CASE("a cover asked for in a frame is fetched, decoded and then drawn", "[c
     const int requests = server.requests();
     frames_until(covers, *soft.renderer, {missing}, [] { return false; }, 20);
     CHECK(server.requests() == requests);
+}
+
+TEST_CASE("a cover that got no answer is fetched again (#499)", "[cover]") {
+    SoftwareRenderer soft;
+    REQUIRE(soft.renderer);
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::string cover = server.url("/a.jpg");
+    const Answer good{.body = read_cover("baseline_4x3.jpg")};
+    const Answer none = GENERATE(Answer{.hang_up = true}, Answer{.status = 503});
+    server.answer("/a.jpg", none);
+
+    SECTION("at once, then not until the wait is over") {
+        CoverArt covers{kLocal, {}, CoverArt::kMaxTextureBytes, 1h};
+        frames_until(covers, *soft.renderer, {cover}, [&] { return covers.failed(cover); });
+        REQUIRE(covers.failed(cover));
+        CHECK(server.requests() == 2);
+        frames_until(covers, *soft.renderer, {cover}, [] { return false; }, 20);
+        CHECK(server.requests() == 2);
+    }
+    SECTION("and shown once it comes") {
+        CoverArt covers{kLocal, {}, CoverArt::kMaxTextureBytes, 20ms};
+        frames_until(covers, *soft.renderer, {cover}, [&] { return server.requests() >= 4; });
+        CHECK(server.requests() >= 4);
+        server.answer("/a.jpg", good);
+        frames_until(covers, *soft.renderer, {cover},
+                     [&] { return covers.texture(cover) != ImTextureID{}; });
+        CHECK(covers.texture(cover) != ImTextureID{});
+        CHECK_FALSE(covers.failed(cover));
+    }
 }
 
 TEST_CASE("a cover scrolled away before its fetch started isn't fetched", "[cover]") {

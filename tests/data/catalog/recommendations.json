@@ -1,0 +1,79 @@
+{
+  "next": "/v1/me/recommendations?offset=4",
+  "data": [
+    {
+      "id": "6-made-for",
+      "type": "personal-recommendation",
+      "href": "/v1/me/recommendations/6-made-for",
+      "attributes": {
+        "resourceTypes": ["playlists"],
+        "title": { "stringForDisplay": "Made for Sample" },
+        "kind": "music-recommendations",
+        "isGroupRecommendation": false,
+        "nextUpdateDate": "2026-01-02T03:04:05Z"
+      },
+      "relationships": {
+        "contents": {
+          "href": "/v1/me/recommendations/6-made-for/contents",
+          "data": [
+            {
+              "id": "pl.pm-0000000000000000000000000000000a",
+              "type": "playlists",
+              "href": "/v1/catalog/ca/playlists/pl.pm-0000000000000000000000000000000a",
+              "attributes": {
+                "name": "Sample Mix",
+                "curatorName": "Sample Curator",
+                "artwork": {
+                  "width": 4320,
+                  "height": 1080,
+                  "url": "https://is1-ssl.mzstatic.com/image/thumb/Features/sample/{w}x{h}bb.jpg"
+                },
+                "playParams": { "id": "pl.pm-0000000000000000000000000000000a", "kind": "playlist" }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "6-mixed",
+      "type": "personal-recommendation",
+      "attributes": { "title": { "stringForDisplay": "Recently Played" } },
+      "relationships": {
+        "contents": {
+          "data": [
+            {
+              "id": "1440857781",
+              "type": "albums",
+              "attributes": { "name": "Rooms Without Doors", "artistName": "The Sample Quartet" }
+            },
+            {
+              "id": "ra.1000000001",
+              "type": "stations",
+              "attributes": {
+                "name": "Sample Mood",
+                "isLive": false,
+                "playParams": { "id": "ra.1000000001", "kind": "radioStation", "format": "tracks" }
+              }
+            },
+            {
+              "id": "ra.1000000002",
+              "type": "stations",
+              "attributes": { "name": "Sample Radio One", "isLive": true }
+            },
+            { "id": "1000000003", "type": "music-videos", "attributes": { "name": "A Video" } }
+          ]
+        }
+      }
+    },
+    {
+      "id": "6-videos",
+      "type": "personal-recommendation",
+      "attributes": { "title": { "stringForDisplay": "Only Videos" } },
+      "relationships": {
+        "contents": { "data": [{ "id": "1000000004", "type": "music-videos" }] }
+      }
+    },
+    { "id": "6-bare", "type": "personal-recommendation" }
+  ]
+}

@@ -431,6 +431,7 @@ int run_daemon(int argc, char** argv) {
                      .set_page_token =
                          [&](std::string&& token) { return cef->set_user_token(std::move(token)); },
                      .cancel_sign_in = [&] { cef->cancel_sign_in(); },
+                     .sign_in_saved = [&](bool saved) { cef->sign_in_saved(saved); },
                      .forget_waiting =
                          [&] {
                              sign_in_wants_token = false;

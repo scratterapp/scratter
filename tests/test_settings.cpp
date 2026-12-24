@@ -192,6 +192,47 @@ TEST_CASE("a save that failed is tried again when quitting", "[settings]") {
     CHECK(load_settings(folder.path()) == changed);
 }
 
+TEST_CASE("a change back to one that couldn't be saved is saved", "[settings]") {
+    const Folder folder;
+    folder.write("volume=50\n");
+    SettingsKeeper keeper(folder.path());
+    const Settings before = keeper.load();
+    const Settings changed{.volume_percent = 20};
+    const auto in_the_way = folder.path() / "settings.ini.new";
+    std::error_code error;
+    std::filesystem::create_directory(in_the_way, error);
+    std::ofstream(in_the_way / "keep") << "x";
+
+    SettingsKeeper::Clock::time_point at{1h};
+    const auto settle = [&](const Settings& now) {
+        keeper.update(now, at);
+        at += SettingsKeeper::kSettle;
+        keeper.update(now, at);
+    };
+    settle(changed);
+    settle(before);
+    CHECK(load_settings(folder.path()) == before);
+
+    std::filesystem::remove_all(in_the_way, error);
+    settle(changed);
+    CHECK(load_settings(folder.path()) == changed);
+}
+
+TEST_CASE("a file that can't be read isn't replaced", "[settings]") {
+    const Folder folder;
+    // Too big to be ours, which is refused on every system.
+    const std::string theirs =
+        "volume=35\nrepeat=all\n" + std::string(am::daemon::kMaxSettingsBytes, '#');
+    folder.write(theirs);
+    SettingsKeeper keeper(folder.path());
+    CHECK(keeper.load() == Settings{});
+    const Settings changed{.volume_percent = 60};
+    keeper.update(changed, SettingsKeeper::Clock::time_point{1h});
+    keeper.update(changed, SettingsKeeper::Clock::time_point{1h} + SettingsKeeper::kSettle);
+    keeper.flush();
+    CHECK(folder.read() == theirs);
+}
+
 TEST_CASE("without a folder nothing is remembered", "[settings]") {
     SettingsKeeper keeper(std::nullopt);
     CHECK(keeper.load() == Settings{});

@@ -886,7 +886,7 @@ HRESULT Browser::set_up_common(ICoreWebView2* webview, WebViewWindow which) {
         // runs slow and stalls for up to half a second. The page's own output
         // is silent anyway: the bridge takes every media element into a
         // worklet with no outputs, and only adds a constant far below
-        // anything audible (web_audio_bridge.hpp).
+        // anything audible (web_audio_tap.hpp).
         hr = webview8->put_IsMuted(which == WebViewWindow::Page ? FALSE : TRUE);
     }
     if (FAILED(hr)) {

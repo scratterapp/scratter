@@ -24,8 +24,9 @@
 //
 // Samples are interleaved stereo floats, the same layout as the ring buffer.
 // The filter delays the audio by kTaps / 2 frames (8 frames, 0.17 ms at
-// 48 kHz). process() never allocates, locks or makes a syscall. This is plain
-// scalar code; a SIMD version can replace the inner loop later.
+// 48 kHz). process() never allocates, locks or makes a syscall. The inner
+// loop is plain C++ laid out in fours, so compilers turn it into SIMD on their
+// own (bench/audio_render.cpp times it).
 
 #include <array>
 #include <cmath>
@@ -116,16 +117,33 @@ class PolyphaseResampler {
             const auto row = static_cast<std::size_t>(scaled);
             const auto blend = static_cast<float>(scaled - static_cast<double>(row));
 
-            std::span<float> frame = output.subspan(result.frames_produced * kChannels, kChannels);
-            for (std::size_t ch = 0; ch < kChannels; ++ch) {
-                float a = 0.0f;
-                float b = 0.0f;
-                for (std::size_t k = 0; k < kTaps; ++k) {
-                    a += coefficient(row, k) * history_[ch][k];
-                    b += coefficient(row + 1, k) * history_[ch][k];
+            const std::span<const float> table(table_);
+            const auto low = table.subspan(row * kTaps).first<kTaps>();
+            const auto high = table.subspan((row + 1) * kTaps).first<kTaps>();
+            const auto left = std::span(history_[0]).subspan(oldest_).first<kTaps>();
+            const auto right = std::span(history_[1]).subspan(oldest_).first<kTaps>();
+
+            // Both channels use the same weights, so blend them once. Four
+            // running sums per channel, instead of one, let the compiler work
+            // on four taps at a time: it may not reorder float additions itself.
+            std::array<float, kLanes> left_sums{};
+            std::array<float, kLanes> right_sums{};
+            for (std::size_t k = 0; k < kTaps; k += kLanes) {
+                std::array<float, kLanes> weights{};
+                for (std::size_t i = 0; i < kLanes; ++i) {
+                    weights[i] = low[k + i] + blend * (high[k + i] - low[k + i]);
                 }
-                frame[ch] = a + blend * (b - a);
+                for (std::size_t i = 0; i < kLanes; ++i) {
+                    left_sums[i] += weights[i] * left[k + i];
+                }
+                for (std::size_t i = 0; i < kLanes; ++i) {
+                    right_sums[i] += weights[i] * right[k + i];
+                }
             }
+            const std::span<float> frame =
+                output.subspan(result.frames_produced * kChannels, kChannels);
+            frame[0] = add_up(left_sums);
+            frame[1] = add_up(right_sums);
 
             ++result.frames_produced;
             phase_ += ratio;
@@ -138,27 +156,38 @@ class PolyphaseResampler {
         for (auto& channel : history_) {
             channel.fill(0.0f);
         }
+        oldest_ = 0;
         phase_ = 1.0;
     }
 
   private:
+    static constexpr std::size_t kLanes = 4; // floats in one SSE or NEON register
+    static_assert(kTaps % kLanes == 0);
+    static_assert(kChannels == 2, "process() handles left and right by name");
+
+    // In pairs, the order SIMD adds them in; one after another is slower.
+    [[nodiscard]] static float add_up(const std::array<float, kLanes>& sums) noexcept {
+        return (sums[0] + sums[2]) + (sums[1] + sums[3]);
+    }
+
     float& coefficient(std::size_t phase_row, std::size_t tap) noexcept {
         return table_[phase_row * kTaps + tap];
     }
 
-    // Shifts one input frame into the history, dropping the oldest.
+    // Puts one input frame into the history in place of the oldest. Each is
+    // written twice, kTaps apart, so the last kTaps frames are always in one
+    // piece, oldest first, starting at oldest_.
     void push(std::span<const float> frame) noexcept {
         for (std::size_t ch = 0; ch < kChannels; ++ch) {
-            auto& h = history_[ch];
-            for (std::size_t k = 0; k + 1 < kTaps; ++k) {
-                h[k] = h[k + 1];
-            }
-            h[kTaps - 1] = frame[ch];
+            history_[ch][oldest_] = frame[ch];
+            history_[ch][oldest_ + kTaps] = frame[ch];
         }
+        oldest_ = (oldest_ + 1) % kTaps;
     }
 
     std::vector<float> table_; // (kPhases + 1) rows of kTaps coefficients
-    std::array<std::array<float, kTaps>, kChannels> history_{};
+    std::array<std::array<float, 2 * kTaps>, kChannels> history_{}; // see push()
+    std::size_t oldest_ = 0;                                        // always below kTaps
     // Output position past history frame kTaps/2 - 1, in input frames. Starts
     // at 1.0 so the first call pulls in a frame before producing anything.
     double phase_ = 1.0;
