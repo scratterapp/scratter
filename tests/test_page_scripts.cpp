@@ -1,5 +1,3 @@
-// The JavaScript the daemon runs in the player page (src/daemon/cef_host/page_scripts.hpp).
-
 #include "daemon/cef_host/page_scripts.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -16,7 +14,6 @@ TEST_CASE("amConfigure gets the token, and only a token", "[page]") {
     const std::string jwt = "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJURUFNIn0.c2lnbmF0dXJl-_";
     CHECK(configure_script(jwt) == "amConfigure(\"" + jwt + "\")");
 
-    // Anything a JWT can't hold could end the string and run something else.
     for (const char* bad :
          {"", "a\"b", "a'b", "a\\b", "a b", "a\nb", "a);evil(", "a`b", "a</script>"}) {
         INFO(bad);
@@ -35,7 +32,7 @@ TEST_CASE("amLoad gets the catalog id and the load's number as strings", "[page]
 TEST_CASE("amLoad gets the next song's catalog id too, when there is one (#329)", "[page]") {
     CHECK(load_song_script(617154366, 1, 617154367) ==
           "amLoad(\"617154366\", \"1\", \"617154367\")");
-    CHECK(load_song_script(617154366, 1, 0) == "amLoad(\"617154366\", \"1\")"); // none
+    CHECK(load_song_script(617154366, 1, 0) == "amLoad(\"617154366\", \"1\")");
     constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
     CHECK(load_song_script(1, 2, kMax) == "amLoad(\"1\", \"2\", \"18446744073709551615\")");
 }
@@ -43,7 +40,7 @@ TEST_CASE("amLoad gets the next song's catalog id too, when there is one (#329)"
 TEST_CASE("amSeek gets seconds without a decimal point", "[page]") {
     CHECK(seek_script(0us) == "amSeek(0 + 0 / 1000)");
     CHECK(seek_script(83'250'000us) == "amSeek(83 + 250 / 1000)");
-    CHECK(seek_script(999us) == "amSeek(0 + 0 / 1000)"); // under a millisecond
+    CHECK(seek_script(999us) == "amSeek(0 + 0 / 1000)");
 }
 
 TEST_CASE("amSetUserToken gets the token, or nothing to sign out", "[page]") {

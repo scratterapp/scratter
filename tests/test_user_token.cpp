@@ -1,8 +1,3 @@
-// The Music-User-Token's vault calls on a thread of their own
-// (src/daemon/user_token.hpp). Most tests hand UserToken their own vault; the
-// last ones use the real keyring under a throwaway service name, and skip
-// without one.
-
 #include "daemon/user_token.hpp"
 
 #include "reactor.hpp"
@@ -30,9 +25,6 @@ using am::common::CommandStatus;
 using am::daemon::SavedUserToken;
 using am::daemon::UserToken;
 
-// Runs the reactor until `user_token` has finished a vault call, or 5 s.
-// `states` gets the state after every pass of the reactor, so a test can
-// check what the daemon could have read on the way, told to clients or not.
 bool wait_for_finish(am::pal::Reactor& reactor, UserToken& user_token,
                      std::vector<AuthState>& states) {
     const auto deadline = std::chrono::steady_clock::now() + 5s;
@@ -54,7 +46,6 @@ bool wait_for_finish(am::pal::Reactor& reactor, UserToken& user_token) {
     return wait_for_finish(reactor, user_token, states);
 }
 
-// A vault call that waits until the test lets it go.
 struct Gate {
     std::mutex mutex;
     std::condition_variable cv;
@@ -87,7 +78,6 @@ SavedUserToken signed_out() {
     return {.state = AuthState::SignedOut, .token = {}, .problem = {}, .refused = false};
 }
 
-// What a fake vault was asked to save, and whether it says yes.
 struct Saves {
     std::mutex mutex;
     std::string last;
@@ -131,12 +121,12 @@ TEST_CASE("the state is Checking until the vault has been read", "[user-token]")
     REQUIRE(reactor.has_value());
     UserToken user_token(*reactor, vault_with(signed_in()));
     CHECK(user_token.state() == AuthState::Checking);
-    CHECK_FALSE(user_token.take_finished()); // nothing started
+    CHECK_FALSE(user_token.take_finished());
 
     user_token.start_reading();
     REQUIRE(wait_for_finish(*reactor, user_token));
     CHECK(user_token.state() == AuthState::SignedIn);
-    CHECK_FALSE(user_token.take_finished()); // taken once
+    CHECK_FALSE(user_token.take_finished());
 }
 
 TEST_CASE("nothing saved is SignedOut, and no vault is Unavailable", "[user-token]") {
@@ -156,7 +146,7 @@ TEST_CASE("nothing saved is SignedOut, and no vault is Unavailable", "[user-toke
         user_token.start_reading();
         REQUIRE(wait_for_finish(*reactor, user_token));
         CHECK(user_token.state() == AuthState::Unavailable);
-        CHECK(user_token.sign_out() == CommandStatus::Failed); // nowhere to remove it from
+        CHECK(user_token.sign_out() == CommandStatus::Failed);
     }
 }
 
@@ -169,14 +159,11 @@ TEST_CASE("signing out removes the token and says SignedOut", "[user-token]") {
     REQUIRE(wait_for_finish(*reactor, user_token));
 
     CHECK(user_token.sign_out() == CommandStatus::Ok);
-    CHECK(user_token.state() == AuthState::SignedIn); // until the vault says it's gone
+    CHECK(user_token.state() == AuthState::SignedIn);
     REQUIRE(wait_for_finish(*reactor, user_token));
     CHECK(user_token.state() == AuthState::SignedOut);
     CHECK(*removes == 1);
 
-    // Signing out again has nothing to do: Ok, but the vault isn't asked
-    // (a locked keyring would ask for its password for nothing), so there's
-    // no call to finish. The server tells the asker the state itself.
     CHECK(user_token.sign_out() == CommandStatus::Ok);
     CHECK_FALSE(wait_for_finish(*reactor, user_token));
     CHECK(user_token.state() == AuthState::SignedOut);
@@ -197,10 +184,8 @@ TEST_CASE("a sign-out the vault refuses leaves it signed in", "[user-token]") {
     CHECK(user_token.sign_out() == CommandStatus::Ok);
     REQUIRE(wait_for_finish(*reactor, user_token));
     CHECK(user_token.state() == AuthState::SignedIn);
-    // ...and says why, so the client that asked can say it failed.
     CHECK(user_token.problem() == AuthProblem::VaultRefused);
 
-    // The problem lasts until the next attempt starts.
     CHECK(user_token.sign_out() == CommandStatus::Ok);
     CHECK(user_token.problem() == AuthProblem::None);
     REQUIRE(wait_for_finish(*reactor, user_token));
@@ -214,8 +199,6 @@ TEST_CASE("a keyring that wouldn't open is read again on a query", "[user-token]
     UserToken user_token(*reactor,
                          {.read =
                               [reads] {
-                                  // Refused the first time (a dismissed
-                                  // password prompt), unlocked the second.
                                   if (++*reads == 1) {
                                       return SavedUserToken{.state = AuthState::Unavailable,
                                                             .token = {},
@@ -233,13 +216,12 @@ TEST_CASE("a keyring that wouldn't open is read again on a query", "[user-token]
 
     CHECK(user_token.read_again_if_refused());
     CHECK(user_token.state() == AuthState::Checking);
-    CHECK_FALSE(user_token.read_again_if_refused()); // one read at a time
+    CHECK_FALSE(user_token.read_again_if_refused());
     REQUIRE(wait_for_finish(*reactor, user_token));
     CHECK(user_token.state() == AuthState::SignedIn);
     CHECK(user_token.problem() == AuthProblem::None);
     CHECK(*reads == 2);
 
-    // Nothing to read again once it's worked, or with no keyring at all.
     CHECK_FALSE(user_token.read_again_if_refused());
 }
 
@@ -274,12 +256,12 @@ TEST_CASE("a sign-out while the vault is still read fails, a second one joins th
                                     },
                                     .save = {}});
     user_token.start_reading();
-    CHECK(user_token.sign_out() == CommandStatus::Failed); // still Checking
+    CHECK(user_token.sign_out() == CommandStatus::Failed);
     gate->release();
     REQUIRE(wait_for_finish(*reactor, user_token));
 
     CHECK(user_token.sign_out() == CommandStatus::Ok);
-    CHECK(user_token.sign_out() == CommandStatus::Ok); // already under way
+    CHECK(user_token.sign_out() == CommandStatus::Ok);
     REQUIRE(wait_for_finish(*reactor, user_token));
     CHECK(*removes == 1);
 }
@@ -289,12 +271,12 @@ TEST_CASE("a sign-in starts only from SignedOut", "[user-token]") {
     REQUIRE(reactor.has_value());
     {
         UserToken user_token(*reactor, vault_with(signed_in()));
-        CHECK_FALSE(user_token.begin_sign_in()); // still Checking
+        CHECK_FALSE(user_token.begin_sign_in());
         user_token.start_reading();
         REQUIRE(wait_for_finish(*reactor, user_token));
-        CHECK_FALSE(user_token.begin_sign_in()); // signed in already
+        CHECK_FALSE(user_token.begin_sign_in());
         CHECK(user_token.state() == AuthState::SignedIn);
-        CHECK_FALSE(user_token.take_finished()); // nothing changed
+        CHECK_FALSE(user_token.take_finished());
     }
     {
         UserToken user_token(*reactor, vault_with(signed_out()));
@@ -302,9 +284,9 @@ TEST_CASE("a sign-in starts only from SignedOut", "[user-token]") {
         REQUIRE(wait_for_finish(*reactor, user_token));
         CHECK(user_token.begin_sign_in());
         CHECK(user_token.state() == AuthState::SigningIn);
-        CHECK(user_token.take_finished()); // every client hears SigningIn
+        CHECK(user_token.take_finished());
         CHECK_FALSE(user_token.take_finished());
-        CHECK_FALSE(user_token.begin_sign_in()); // the window is open already
+        CHECK_FALSE(user_token.begin_sign_in());
     }
 }
 
@@ -321,10 +303,9 @@ TEST_CASE("a sign-in saves the token, and SignedIn once the vault has it", "[use
     std::string token = "music-user-token";
     const bool saved = user_token.save_sign_in(std::move(token));
     CHECK(saved);
-    // save_sign_in takes the token by rvalue reference and wipes it, so
-    // reading it after the move is the point of the check.
-    CHECK(token.empty());                              // NOLINT(bugprone-use-after-move)
-    CHECK(user_token.state() == AuthState::SigningIn); // until the vault has it
+    // save_sign_in() takes the token by rvalue reference and wipes it, which is what this checks.
+    CHECK(token.empty()); // NOLINT(bugprone-use-after-move)
+    CHECK(user_token.state() == AuthState::SigningIn);
     CHECK(user_token.token().empty());
     REQUIRE(wait_for_finish(*reactor, user_token));
     CHECK(user_token.state() == AuthState::SignedIn);
@@ -350,7 +331,6 @@ TEST_CASE("a token the vault won't keep is SignedOut with VaultRefused", "[user-
     CHECK(user_token.problem() == AuthProblem::VaultRefused);
     CHECK(user_token.token().empty());
 
-    // The problem lasts until the next attempt starts.
     CHECK(user_token.begin_sign_in());
     CHECK(user_token.problem() == AuthProblem::None);
 }
@@ -374,8 +354,6 @@ TEST_CASE("a sign-in that ends without a token says why", "[user-token]") {
     CHECK(user_token.state() == AuthState::SignedOut);
     CHECK(user_token.problem() == AuthProblem::SignInFailed);
 
-    // A second ending for the same sign-in (MusicKit and the window can both
-    // say so) changes nothing.
     user_token.end_sign_in(AuthProblem::SignInCancelled);
     CHECK(user_token.problem() == AuthProblem::SignInFailed);
 }
@@ -396,7 +374,7 @@ TEST_CASE("a token or an ending nobody asked for is ignored", "[user-token]") {
     CHECK(user_token.state() == AuthState::SignedOut);
     CHECK(user_token.problem() == AuthProblem::None);
     CHECK_FALSE(user_token.take_finished());
-    CHECK_FALSE(wait_for_finish(*reactor, user_token)); // the vault wasn't asked
+    CHECK_FALSE(wait_for_finish(*reactor, user_token));
     std::lock_guard lock(saves->mutex);
     CHECK(saves->count == 0);
 }
@@ -414,10 +392,9 @@ TEST_CASE("signing out during a sign-in ends it SignedOut", "[user-token]") {
     CHECK(user_token.sign_out() == CommandStatus::Ok);
     CHECK(user_token.state() == AuthState::SignedOut);
     CHECK(user_token.problem() == AuthProblem::None);
-    CHECK(user_token.take_finished()); // every client hears
-    CHECK(*removes == 0);              // nothing was saved, so nothing to remove
+    CHECK(user_token.take_finished());
+    CHECK(*removes == 0);
 
-    // The page's late answer for the closed window doesn't count.
     CHECK_FALSE(user_token.save_sign_in("late-token"));
     CHECK(user_token.state() == AuthState::SignedOut);
 }
@@ -437,10 +414,6 @@ TEST_CASE("a sign-out while the token is being saved takes it out again", "[user
 
     CHECK(user_token.sign_out() == CommandStatus::Ok);
     gate->release();
-    // The save is never told on its own: clients hear the sign-out's result
-    // only, and SignedIn is never there to be read (#155). The daemon would
-    // otherwise hand the page the token, and the client that asked for the
-    // sign-out would hear SignedIn first and say it failed.
     std::vector<AuthState> states;
     REQUIRE(wait_for_finish(*reactor, user_token, states));
     for (const AuthState state : states) {
@@ -450,8 +423,8 @@ TEST_CASE("a sign-out while the token is being saved takes it out again", "[user
     CHECK(user_token.problem() == AuthProblem::None);
     CHECK(user_token.token().empty());
     CHECK(*removes == 1);
-    CHECK_FALSE(user_token.take_finished()); // told once
-    CHECK(user_token.begin_sign_in());       // and no vault call is left under way
+    CHECK_FALSE(user_token.take_finished());
+    CHECK(user_token.begin_sign_in());
 }
 
 TEST_CASE("a sign-out during the save that the vault refuses stays signed in", "[user-token]") {
@@ -472,13 +445,11 @@ TEST_CASE("a sign-out during the save that the vault refuses stays signed in", "
 
     CHECK(user_token.sign_out() == CommandStatus::Ok);
     gate->release();
-    // One answer, the sign-out's: the token is still in the vault, so still
-    // signed in, here and at the next start, with the token for the page.
     REQUIRE(wait_for_finish(*reactor, user_token));
     CHECK(user_token.state() == AuthState::SignedIn);
     CHECK(user_token.problem() == AuthProblem::VaultRefused);
     CHECK(user_token.token() == "music-user-token");
-    CHECK_FALSE(user_token.take_finished()); // told once
+    CHECK_FALSE(user_token.take_finished());
 }
 
 TEST_CASE("a sign-out during a save the vault refuses has nothing to take out", "[user-token]") {
@@ -499,10 +470,10 @@ TEST_CASE("a sign-out during a save the vault refuses has nothing to take out", 
     gate->release();
     REQUIRE(wait_for_finish(*reactor, user_token));
     CHECK(user_token.state() == AuthState::SignedOut);
-    CHECK(user_token.problem() == AuthProblem::VaultRefused); // the save's
+    CHECK(user_token.problem() == AuthProblem::VaultRefused);
     CHECK(user_token.token().empty());
-    CHECK_FALSE(user_token.take_finished()); // told once
-    CHECK(user_token.begin_sign_in());       // and no Remove was started
+    CHECK_FALSE(user_token.take_finished());
+    CHECK(user_token.begin_sign_in());
     CHECK(*removes == 0);
 }
 
@@ -524,20 +495,18 @@ TEST_CASE("a UserToken that goes away first never touches the reactor", "[user-t
                                         .remove = {},
                                         .save = {}});
         user_token.start_reading();
-    } // gone while the read waits, like a daemon quitting during a keyring prompt
+    }
     gate->release();
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (!done->load() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(1ms);
     }
     REQUIRE(done->load());
-    (void)reactor->run_once(200ms); // time for the thread to finish what comes after the read
+    (void)reactor->run_once(200ms);
     CHECK_FALSE(woke);
 }
 
 TEST_CASE("the keyring's sign-in round-trips under a throwaway service", "[user-token]") {
-    // Like test_credential_vault.cpp: a service of its own, emptied first in
-    // case a crashed run left something behind.
     const std::string service = std::string(am::pal::kVaultService) + "-test-user-token";
     auto vault = am::pal::CredentialVault::open(service);
     if (!vault) {
@@ -576,7 +545,6 @@ TEST_CASE("PageAuthSync distinguishes cold boot from sign-out and refused tokens
         CHECK_FALSE(step.signed_in);
         CHECK(step.playback == Action::None);
 
-        // Already synced as SignedOut: no-op on SignedOut or Unavailable.
         CHECK_FALSE(sync.plan(AuthState::SignedOut).send_token);
         CHECK_FALSE(sync.plan(AuthState::Unavailable).send_token);
 
@@ -593,7 +561,6 @@ TEST_CASE("PageAuthSync distinguishes cold boot from sign-out and refused tokens
         CHECK(step.send_token);
         CHECK(step.signed_in);
         CHECK(step.playback == Action::SignedIn);
-        // Repeated SignedIn (e.g. refused sign-out with VaultRefused) is a no-op.
         CHECK_FALSE(sync.plan(AuthState::SignedIn).send_token);
     }
 

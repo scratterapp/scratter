@@ -1,6 +1,3 @@
-// The player page's am: lines (src/daemon/cef_host/page_events.hpp), as
-// docs/CEF.md lists them.
-
 #include "daemon/cef_host/page_events.hpp"
 #include "daemon/cef_host/page_scripts.hpp"
 
@@ -14,8 +11,6 @@ namespace {
 using namespace am::daemon;
 using am::common::PlaybackState;
 
-// A good am:track line, for amLoad number 12, with `fields` in place of the
-// usual ones when given.
 std::string track_line(std::string_view fields = {}) {
     if (!fields.empty()) {
         return "am:track 12 {" + std::string(fields) + "}";
@@ -26,7 +21,6 @@ std::string track_line(std::string_view fields = {}) {
            R"("duration_ms":369629,"preview":true})";
 }
 
-// The same fields with one changed, by name.
 std::string with(std::string_view key, std::string_view value) {
     std::string fields = R"("id":"1","title":"t","artist":"a","album":"b","artwork_url":"",)"
                          R"("duration_ms":1,"preview":false)";
@@ -47,8 +41,6 @@ static_assert(page_error_name(PageError::NotPlayable) == "not-playable");
 
 namespace {
 
-// The event a line that has to parse comes out as. A REQUIRE first, so a
-// line that stops parsing fails the test instead of reading an empty result.
 PageEvent parsed(const std::string& line) {
     auto event = parse_page_event(line);
     INFO(line);
@@ -65,7 +57,7 @@ TEST_CASE("the page's simple events", "[page]") {
     CHECK(ended->kind == PageEventKind::Ended);
     CHECK(ended->load == 3);
     CHECK(parsed("am:ended 18446744073709551615").load == 18446744073709551615u);
-    CHECK(parsed("am:ready").load == 0); // 0 for every kind but Ended and Error
+    CHECK(parsed("am:ready").load == 0);
     CHECK(parsed("am:state playing").load == 0);
 
     const auto playing = parse_page_event("am:state playing");
@@ -77,8 +69,7 @@ TEST_CASE("the page's simple events", "[page]") {
     CHECK(parsed("am:state buffering").state == PlaybackState::Buffering);
 
     CHECK_FALSE(parse_page_event("am:ready now").has_value());
-    CHECK_FALSE(parse_page_event("am:ready ").has_value()); // not even a space after it
-    // am:ended names its amLoad(), always: an end is never about none.
+    CHECK_FALSE(parse_page_event("am:ready ").has_value());
     CHECK_FALSE(parse_page_event("am:ended").has_value());
     CHECK_FALSE(parse_page_event("am:ended ").has_value());
     CHECK_FALSE(parse_page_event("am:ended -").has_value());
@@ -87,7 +78,6 @@ TEST_CASE("the page's simple events", "[page]") {
     CHECK_FALSE(parse_page_event("am:ended 3x").has_value());
     CHECK_FALSE(parse_page_event("am:ended +3").has_value());
     CHECK_FALSE(parse_page_event("am:ended 18446744073709551616").has_value());
-    // Exactly one space before the number, and nothing after it.
     CHECK_FALSE(parse_page_event("am:ended  3").has_value());
     CHECK_FALSE(parse_page_event("am:ended 3 ").has_value());
     CHECK_FALSE(parse_page_event("am:state").has_value());
@@ -96,7 +86,7 @@ TEST_CASE("the page's simple events", "[page]") {
     CHECK_FALSE(parse_page_event("am:readyy").has_value());
     CHECK_FALSE(parse_page_event("am:").has_value());
     CHECK_FALSE(parse_page_event("am:nothing").has_value());
-    CHECK_FALSE(parse_page_event("ready").has_value()); // not an am: line at all
+    CHECK_FALSE(parse_page_event("ready").has_value());
 }
 
 TEST_CASE("am:error names its amLoad, a kind and MusicKit's text", "[page]") {
@@ -118,7 +108,6 @@ TEST_CASE("am:error names its amLoad, a kind and MusicKit's text", "[page]") {
         CHECK(parsed->text.empty());
     }
 
-    // "-" is an error about no amLoad: amConfigure failed with none waiting.
     const auto no_song = parse_page_event("am:error - token Invalid token.");
     REQUIRE(no_song.has_value());
     CHECK(no_song->load == 0);
@@ -129,8 +118,6 @@ TEST_CASE("am:error names its amLoad, a kind and MusicKit's text", "[page]") {
     CHECK_FALSE(parse_page_event("am:error 7").has_value());
     CHECK_FALSE(parse_page_event("am:error 7 oops something").has_value());
     CHECK_FALSE(parse_page_event("am:error 7 Token").has_value());
-    // The load is a number from 1 or "-", always: a line without one is
-    // refused rather than read as being about whatever plays.
     CHECK_FALSE(parse_page_event("am:error token").has_value());
     CHECK_FALSE(parse_page_event("am:error not-found No such song.").has_value());
     CHECK_FALSE(parse_page_event("am:error 0 token").has_value());
@@ -142,15 +129,12 @@ TEST_CASE("am:error names its amLoad, a kind and MusicKit's text", "[page]") {
     CHECK_FALSE(parse_page_event("am:error  7 token").has_value());
     CHECK_FALSE(parse_page_event("am:error 7 ").has_value());
     CHECK_FALSE(parse_page_event("am:error 7  token").has_value());
-    // A kind with a space and no text is fine: MusicKit's text may be empty.
     const auto empty_text = parse_page_event("am:error - token ");
     REQUIRE(empty_text.has_value());
     CHECK(empty_text->error == PageError::Token);
     CHECK(empty_text->load == 0);
     CHECK(empty_text->text.empty());
 
-    // The text goes into the log, so it can't steer the terminal, and a long
-    // one is cut.
     const auto escape = parse_page_event("am:error 7 other \x1b[31mred\x1b[0m\ttab");
     REQUIRE(escape.has_value());
     CHECK(escape->text == "?[31mred?[0m?tab");
@@ -158,8 +142,6 @@ TEST_CASE("am:error names its amLoad, a kind and MusicKit's text", "[page]") {
     REQUIRE(long_text.has_value());
     CHECK(long_text->text == std::string(kMaxErrorTextBytes, 'x'));
 
-    // C1 controls (CSI is C2 9B), bytes that aren't UTF-8, and a character
-    // the cut would split.
     CHECK(parsed("am:error 7 other a\xC2\x9B"
                  "31mb")
               .text == "a?31mb");
@@ -196,8 +178,6 @@ TEST_CASE("am:track reads the song's details", "[page]") {
     CHECK(song.duration == std::chrono::milliseconds{369629});
     CHECK(song.preview);
 
-    // JSON escapes come out as the characters they stand for, the fields can
-    // come in any order, and a field a later page adds is skipped.
     const auto escaped = parse_page_event(track_line(
         R"("preview":false,"duration_ms":0,"artwork_url":"","album":"",)"
         R"("artist":"Sigur Rós","title":"\"Hoppípolla\"","id":"7","genre":["post-rock"])"));
@@ -208,8 +188,6 @@ TEST_CASE("am:track reads the song's details", "[page]") {
     CHECK(escaped->track.duration == std::chrono::milliseconds{0});
     CHECK_FALSE(escaped->track.preview);
 
-    // The titles reach MPRIS, the window and the log, so control characters
-    // in them are replaced like am:error's.
     const PageEvent controls = parsed(with("title", R"("a\u001b[2Jb\nc\u009bd")"));
     CHECK(controls.track.title == "a?[2Jb?c?d");
     CHECK(parsed(with("artist", R"("x\ty")")).track.artist == "x?y");
@@ -217,9 +195,8 @@ TEST_CASE("am:track reads the song's details", "[page]") {
 }
 
 TEST_CASE("am:track refuses a line that isn't exactly right", "[page]") {
-    CHECK(parse_page_event(with("id", R"("1")")).has_value()); // the helper's line is good
+    CHECK(parse_page_event(with("id", R"("1")")).has_value());
 
-    // The id: a string of digits, at least 1, that fits 64 bits.
     CHECK_FALSE(parse_page_event(with("id", "1440833098")).has_value()); // a number, not a string
     CHECK_FALSE(parse_page_event(with("id", R"("0")")).has_value());
     CHECK_FALSE(parse_page_event(with("id", R"("")")).has_value());
@@ -228,17 +205,15 @@ TEST_CASE("am:track refuses a line that isn't exactly right", "[page]") {
     CHECK_FALSE(parse_page_event(with("id", R"("18446744073709551616")")).has_value());
     CHECK(parse_page_event(with("id", R"("18446744073709551615")")).has_value());
 
-    // The other fields, with the wrong types or values.
     CHECK_FALSE(parse_page_event(with("title", "null")).has_value());
     CHECK_FALSE(parse_page_event(with("artist", "3")).has_value());
     CHECK_FALSE(parse_page_event(with("duration_ms", "-1")).has_value());
     CHECK_FALSE(parse_page_event(with("duration_ms", "1.5")).has_value());
     CHECK_FALSE(parse_page_event(with("duration_ms", R"("1")")).has_value());
-    CHECK_FALSE(parse_page_event(with("duration_ms", "86400001")).has_value()); // over a day
+    CHECK_FALSE(parse_page_event(with("duration_ms", "86400001")).has_value());
     CHECK(parse_page_event(with("duration_ms", "86400000")).has_value());
     CHECK_FALSE(parse_page_event(with("preview", "1")).has_value());
 
-    // Missing, twice, or not an object at all.
     CHECK_FALSE(parse_page_event(track_line(R"("id":"1","title":"t")")).has_value());
     CHECK_FALSE(parse_page_event(track_line(R"("id":"1","id":"2","title":"t","artist":"a",)"
                                             R"("album":"b","artwork_url":"","duration_ms":1,)"
@@ -248,9 +223,6 @@ TEST_CASE("am:track refuses a line that isn't exactly right", "[page]") {
     CHECK_FALSE(parse_page_event("am:track 12 []").has_value());
     CHECK_FALSE(parse_page_event("am:track 12 {").has_value());
 
-    // The amLoad's number, from 1, always: a line without one is refused
-    // rather than read as being about whatever plays (#204). Unlike
-    // am:error's, it's never "-": an am:track is always about a load.
     const std::string json = track_line().substr(track_line().find('{'));
     CHECK(parsed("am:track 1 " + json).load == 1);
     CHECK(parsed("am:track 18446744073709551615 " + json).load == 18446744073709551615U);
@@ -263,15 +235,13 @@ TEST_CASE("am:track refuses a line that isn't exactly right", "[page]") {
     CHECK_FALSE(parse_page_event("am:track 7").has_value());
     CHECK_FALSE(parse_page_event("am:track 7 ").has_value());
     CHECK_FALSE(parse_page_event("am:track 7  " + json).has_value());
-    CHECK_FALSE(parse_page_event(track_line() + " {}").has_value()); // something after it
+    CHECK_FALSE(parse_page_event(track_line() + " {}").has_value());
     CHECK_FALSE(parse_page_event(track_line() + "x").has_value());
 
-    // A field the parser doesn't know still has to be valid JSON.
     CHECK(parse_page_event(track_line().insert(13, R"("genre":[1,2,true],)")).has_value());
     CHECK_FALSE(parse_page_event(track_line().insert(13, R"("genre":[1 2 tru],)")).has_value());
     CHECK_FALSE(parse_page_event(track_line().insert(13, R"("genre":{"a" 1},)")).has_value());
 
-    // Too long to be real.
     CHECK_FALSE(parse_page_event(with("title", "\"" + std::string(kMaxPageEventBytes, 'x') + "\""))
                     .has_value());
 }
@@ -283,14 +253,14 @@ TEST_CASE("am:track only keeps a cover art link to Apple's covers", "[page]") {
              R"js("javascript:alert(1)")js",
              R"("file:///etc/passwd")",
              R"("http://a.mzstatic.com/x.jpg")",
-             R"("https://")",                                    // no host at all
-             R"("https://evil.example/x.jpg")",                  // another site
-             R"("https://music.apple.com/x.jpg")",               // Apple, but not its covers
-             R"("https://storage.googleapis.com/bucket/x.jpg")", // a film host
-             R"("https://a.mzstatic.com/x y.jpg")",              // a space
-             R"("https://a.mzstatic.com/x\ty.jpg")",             // a control character
-             R"("https://a.mzstatic.com/x\u007fy.jpg")",         // DEL
-             R"("data:image/png;base64,iVBORw0KGgo=")", // allowed in the browser, not as a link
+             R"("https://")",
+             R"("https://evil.example/x.jpg")",
+             R"("https://music.apple.com/x.jpg")",
+             R"("https://storage.googleapis.com/bucket/x.jpg")",
+             R"("https://a.mzstatic.com/x y.jpg")",
+             R"("https://a.mzstatic.com/x\ty.jpg")",
+             R"("https://a.mzstatic.com/x\u007fy.jpg")",
+             R"("data:image/png;base64,iVBORw0KGgo=")",
          }) {
         INFO(bad);
         CHECK(parsed(with("artwork_url", bad)).track.artwork_url.empty());
@@ -298,8 +268,6 @@ TEST_CASE("am:track only keeps a cover art link to Apple's covers", "[page]") {
 }
 
 TEST_CASE("am:sign-in is no longer a line the page sends", "[page]") {
-    // The player page's own sign-in is gone (#284): the sign-in is a page in
-    // the user's browser. A line like it is an unknown event.
     for (const char* line : {"am:sign-in ok abc", "am:sign-in cancelled", "am:sign-in failed x"}) {
         INFO(line);
         CHECK_FALSE(parse_page_event(line).has_value());

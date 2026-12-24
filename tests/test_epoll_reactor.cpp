@@ -1,7 +1,3 @@
-// Linux-only tests for watching file descriptors with the epoll reactor
-// (src/pal/linux/epoll_reactor.cpp). They use a pipe as the watched fd: the
-// IPC socket from #15 will behave the same way.
-
 #include "reactor.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -29,7 +25,6 @@ using am::pal::NativeHandle;
 using am::pal::Reactor;
 using namespace std::chrono_literals;
 
-// A non-blocking pipe that closes itself.
 struct Pipe {
     int read_fd = -1;
     int write_fd = -1;
@@ -87,7 +82,6 @@ TEST_CASE("a watched fd reports readable once data arrives", "[reactor][epoll]")
                                drain(pipe.read_fd);
                            }));
 
-    // Nothing written yet, so nothing to report.
     REQUIRE(reactor->run_once(10ms));
     CHECK(calls == 0);
 
@@ -96,7 +90,7 @@ TEST_CASE("a watched fd reports readable once data arrives", "[reactor][epoll]")
     CHECK(calls == 1);
     CHECK(seen.readable);
     CHECK_FALSE(seen.writable);
-    CHECK(seen.overlapped == nullptr); // the IOCP half stays empty on Linux
+    CHECK(seen.overlapped == nullptr);
 
     REQUIRE(reactor->unwatch(NativeHandle{pipe.read_fd}));
 }
@@ -108,7 +102,7 @@ TEST_CASE("level-triggered: undrained data is reported again", "[reactor][epoll]
 
     int calls = 0;
     REQUIRE(reactor->watch(NativeHandle{pipe.read_fd}, Interest{.readable = true},
-                           [&](const IoEvent&) { ++calls; })); // never reads
+                           [&](const IoEvent&) { ++calls; }));
     pipe.write_byte();
 
     REQUIRE(reactor->run_once(100ms));
@@ -121,7 +115,6 @@ TEST_CASE("modify switches what a watched fd reports", "[reactor][epoll]") {
     REQUIRE(reactor);
     Pipe pipe;
 
-    // An empty pipe's write end is always writable.
     int writable_calls = 0;
     REQUIRE(reactor->watch(NativeHandle{pipe.write_fd}, Interest{.writable = true},
                            [&](const IoEvent& event) {
@@ -132,15 +125,13 @@ TEST_CASE("modify switches what a watched fd reports", "[reactor][epoll]") {
     REQUIRE(reactor->run_once(100ms));
     CHECK(writable_calls == 1);
 
-    // With no interest left, it goes quiet.
     REQUIRE(reactor->modify(NativeHandle{pipe.write_fd}, Interest{}));
     REQUIRE(reactor->run_once(10ms));
     CHECK(writable_calls == 1);
 }
 
 TEST_CASE("a callback can unwatch its own fd", "[reactor][epoll]") {
-    // Run under linux-asan: a reactor that destroys the running callback
-    // shows up here as a use-after-free.
+    // Run under linux-asan: destroying the running callback shows up as a use-after-free.
     auto reactor = Reactor::create();
     REQUIRE(reactor);
     Pipe pipe;
@@ -154,7 +145,7 @@ TEST_CASE("a callback can unwatch its own fd", "[reactor][epoll]") {
     pipe.write_byte();
 
     REQUIRE(reactor->run_once(100ms));
-    REQUIRE(reactor->run_once(10ms)); // data is still there, but nobody's watching
+    REQUIRE(reactor->run_once(10ms));
     CHECK(calls == 1);
 }
 
@@ -164,8 +155,8 @@ TEST_CASE("a callback can unwatch another fd from the same batch", "[reactor][ep
     Pipe a;
     Pipe b;
 
-    // Both become readable at once, so both land in one epoll_wait. Whichever
-    // runs first unwatches the other, which must then not run.
+    // Both land in one epoll_wait; whichever runs first unwatches the other, which must then not
+    // run.
     int calls = 0;
     REQUIRE(
         reactor->watch(NativeHandle{a.read_fd}, Interest{.readable = true}, [&](const IoEvent&) {
@@ -187,11 +178,8 @@ TEST_CASE("a callback can unwatch another fd from the same batch", "[reactor][ep
 }
 
 TEST_CASE("a stale event for a reused fd number is not delivered", "[reactor][epoll]") {
-    // Two pipes become readable in the same batch. Whichever callback runs
-    // first closes the other pipe and opens a new one, which the kernel gives
-    // the lowest free fd: the number just closed. The batch still holds an
-    // event for the old fd with that number. It must not reach the new
-    // watcher, whose pipe is empty.
+    // The first callback closes the other pipe and opens one that reuses its fd number. The batch's
+    // stale event must not reach the new watcher.
     auto reactor = Reactor::create();
     REQUIRE(reactor);
     auto a = std::make_unique<Pipe>();
@@ -209,7 +197,7 @@ TEST_CASE("a stale event for a reused fd number is not delivered", "[reactor][ep
         REQUIRE(reactor->unwatch(NativeHandle{old_fd}));
         victim.reset();
         replacement = std::make_unique<Pipe>();
-        CHECK(replacement->read_fd == old_fd); // same number, new pipe
+        CHECK(replacement->read_fd == old_fd);
         REQUIRE(reactor->watch(NativeHandle{replacement->read_fd}, Interest{.readable = true},
                                [&](const IoEvent&) { ++replacement_calls; }));
     };
@@ -277,7 +265,7 @@ TEST_CASE("a posted event reaches the callback from the loop, not from post()",
     posted.bytes = 7;
     posted.error = 42;
     REQUIRE(reactor->post(NativeHandle{pipe.read_fd}, posted));
-    CHECK(calls == 0); // not inside post()
+    CHECK(calls == 0);
 
     REQUIRE(reactor->run_once(0ms));
     CHECK(calls == 1);
@@ -372,7 +360,6 @@ TEST_CASE("a posted event for a reused fd number is not delivered to the new wat
     REQUIRE(reactor->unwatch(NativeHandle{old_fd}));
     old_pipe.reset();
 
-    // The kernel hands out the lowest free number, so this is the one just closed.
     Pipe replacement;
     CHECK(replacement.read_fd == old_fd);
     REQUIRE(reactor->watch(NativeHandle{replacement.read_fd}, Interest{.readable = true},
@@ -383,9 +370,7 @@ TEST_CASE("a posted event for a reused fd number is not delivered to the new wat
     CHECK(new_calls == 0);
 }
 TEST_CASE("a signal that interrupts the wait isn't an error", "[reactor][epoll]") {
-    // A handler that does nothing, so SIGUSR1 interrupts epoll_wait (EINTR)
-    // instead of ending the test. epoll_wait is never restarted after a
-    // handler, whatever SA_RESTART says.
+    // A no-op handler, so SIGUSR1 interrupts epoll_wait with EINTR.
     struct sigaction quiet{};
     quiet.sa_handler = [](int) {};
     sigemptyset(&quiet.sa_mask);
@@ -397,8 +382,7 @@ TEST_CASE("a signal that interrupts the wait isn't an error", "[reactor][epoll]"
     const pthread_t waiting = pthread_self();
     std::atomic<bool> done{false};
     std::thread interrupter([&] {
-        // Until the wait has started and been interrupted. The first signal
-        // can land before epoll_wait, so keep sending until run_once returns.
+        // The first signal can land before epoll_wait, so keep sending.
         while (!done.load()) {
             std::this_thread::sleep_for(20ms);
             pthread_kill(waiting, SIGUSR1);
@@ -411,7 +395,7 @@ TEST_CASE("a signal that interrupts the wait isn't an error", "[reactor][epoll]"
     REQUIRE(sigaction(SIGUSR1, &old, nullptr) == 0);
 
     CHECK(result.has_value());
-    CHECK(std::chrono::steady_clock::now() - start < 5s); // it didn't wait it out
+    CHECK(std::chrono::steady_clock::now() - start < 5s);
 }
 
 TEST_CASE("a timer cancelled by an earlier callback in the same batch doesn't fire",
@@ -425,9 +409,8 @@ TEST_CASE("a timer cancelled by an earlier callback in the same batch doesn't fi
             drain(pipe.read_fd);
             reactor->cancel_timer();
         }));
-    // The pipe turns readable first, then the timer expires, so one
-    // epoll_wait reports both, the pipe first. Its callback cancels the timer,
-    // and the timer's expiry, already in the same batch, has to be ignored.
+    // One epoll_wait reports both, the pipe first; the cancelled timer's expiry in the same batch
+    // must be ignored.
     pipe.write_byte();
     REQUIRE(reactor->set_timer(1ms, [&] { fired = true; }));
     std::this_thread::sleep_for(20ms);
@@ -465,9 +448,6 @@ TEST_CASE("modify fails for an fd that isn't watched", "[reactor][epoll]") {
 }
 
 TEST_CASE("modify and unwatch report an fd closed while watched", "[reactor][epoll]") {
-    // Closing a watched fd takes it out of epoll by itself, so the reactor's
-    // epoll_ctl calls for it fail. That's the caller's bug (close after
-    // unwatch), and it's reported rather than ignored.
     auto reactor = Reactor::create();
     REQUIRE(reactor);
     Pipe pipe;

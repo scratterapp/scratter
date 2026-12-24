@@ -1,6 +1,3 @@
-// Tests for the linear arena (src/common/arena_allocator.hpp): what the
-// catalog parser (#105) copies a view's data into, and throws away at once.
-
 #include "common/arena_allocator.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -19,11 +16,10 @@ using am::common::LinearArena;
 
 std::uintptr_t address(const void* p) { return reinterpret_cast<std::uintptr_t>(p); }
 
-// A catalog-like record: plain data only, as the arena requires.
 struct Track {
     std::uint64_t id = 0;
     std::uint32_t duration_ms = 0;
-    std::string_view title; // points into the same arena
+    std::string_view title;
 };
 
 } // namespace
@@ -47,7 +43,6 @@ TEST_CASE("allocate() hands out aligned, non-overlapping slices", "[arena]") {
     REQUIRE(arena.has_value());
     for (std::size_t align = 1; align <= 64; align *= 2) {
         INFO("alignment " << align);
-        // An odd-sized slice first, so the next one has to be padded.
         const auto odd = arena->allocate(3, 1);
         REQUIRE(odd.has_value());
         const auto slice = arena->allocate(10, align);
@@ -64,16 +59,16 @@ TEST_CASE("allocate() refuses an alignment that isn't a power of two", "[arena]"
     CHECK_FALSE(arena->allocate(8, 0).has_value());
     CHECK_FALSE(arena->allocate(8, 3).has_value());
     CHECK_FALSE(arena->allocate(8, 24).has_value());
-    CHECK(arena->used() == 0); // and takes nothing for it
+    CHECK(arena->used() == 0);
 }
 
 TEST_CASE("the arena fills to exactly full, and not a byte more", "[arena]") {
     auto arena = LinearArena::create(100);
     REQUIRE(arena.has_value());
     REQUIRE(arena->allocate(60, 1).has_value());
-    CHECK_FALSE(arena->allocate(41, 1).has_value()); // one over
-    CHECK(arena->used() == 60);                      // a refusal takes nothing
-    REQUIRE(arena->allocate(40, 1).has_value());     // exactly the rest
+    CHECK_FALSE(arena->allocate(41, 1).has_value());
+    CHECK(arena->used() == 60);
+    REQUIRE(arena->allocate(40, 1).has_value());
     CHECK(arena->remaining() == 0);
     CHECK_FALSE(arena->allocate(1, 1).has_value());
 }
@@ -107,7 +102,7 @@ TEST_CASE("copy_string() copies the text in, and empty text too", "[arena]") {
     std::string source = "Tears of Steel";
     const auto copy = arena->copy_string(source);
     REQUIRE(copy.has_value());
-    source = "something else"; // the copy doesn't follow the original
+    source = "something else";
     CHECK(*copy == "Tears of Steel");
 
     const auto empty = arena->copy_string("");
@@ -120,7 +115,7 @@ TEST_CASE("copy_string() copies the text in, and empty text too", "[arena]") {
 TEST_CASE("make_array() gives value-initialized, aligned elements", "[arena]") {
     auto arena = LinearArena::create(1024);
     REQUIRE(arena.has_value());
-    REQUIRE(arena->allocate(1, 1).has_value()); // knock the next one off alignment
+    REQUIRE(arena->allocate(1, 1).has_value());
     const auto tracks = arena->make_array<Track>(5);
     REQUIRE(tracks.has_value());
     REQUIRE(tracks->size() == 5);
@@ -131,7 +126,6 @@ TEST_CASE("make_array() gives value-initialized, aligned elements", "[arena]") {
         CHECK(t.title.empty());
     }
 
-    // A view built in place: the records and their strings in one arena.
     const auto title = arena->copy_string("Crossing the Line");
     REQUIRE(title.has_value());
     (*tracks)[2] = Track{.id = 1440, .duration_ms = 215000, .title = *title};
@@ -160,13 +154,13 @@ TEST_CASE("an arena can be moved, and the moved-from one is empty", "[arena]") {
     LinearArena moved = std::move(*arena);
     CHECK(moved.capacity() == 128);
     CHECK(moved.used() == slice->size());
-    // Using it after the move is the point here: checking what a move leaves behind.
+    // Using it after the move is the point: it checks what a move leaves behind.
     // NOLINTBEGIN(bugprone-use-after-move)
     CHECK(arena->capacity() == 0);
     CHECK_FALSE(arena->allocate(1, 1).has_value());
     // NOLINTEND(bugprone-use-after-move)
 
     LinearArena other = std::move(moved);
-    moved = std::move(other); // move-assign back
+    moved = std::move(other);
     CHECK(moved.capacity() == 128);
 }

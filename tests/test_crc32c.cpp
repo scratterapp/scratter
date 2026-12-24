@@ -1,10 +1,3 @@
-// Tests for CRC32C (src/common/crc32c.hpp).
-//
-// Each known-answer vector runs through every implementation this build has:
-// the portable table version always, and the hardware version when the CPU has
-// it. The last test checks the two agree on every length and alignment, which is
-// what catches mistakes in the hardware version's 8-byte steps and leftover bytes.
-
 #include "common/crc32c.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -38,7 +31,6 @@ std::vector<std::byte> bytes_of(std::initializer_list<int> values) {
     return out;
 }
 
-// Runs `data` through every implementation and checks each gives `expected`.
 void check_all_paths(std::span<const std::byte> data, std::uint32_t expected) {
     CHECK(crc32c_portable(data) == expected);
     CHECK(crc32c(data) == expected);
@@ -70,7 +62,6 @@ TEST_CASE("standard check value: \"123456789\"", "[crc32c]") {
     check_all_paths(bytes_of("123456789"), 0xE3069283);
 }
 
-// RFC 3720 (iSCSI) appendix B.4.
 TEST_CASE("RFC 3720 test vectors", "[crc32c]") {
     std::array<std::byte, 32> data{};
 
@@ -134,8 +125,7 @@ TEST_CASE("hardware and portable agree on every length and alignment", "[crc32c]
         buffer[i] = static_cast<std::byte>(i * 37 + 11);
     }
 
-    // Starting at offsets 0..7 means the 8-byte loads are misaligned in every
-    // possible way; lengths 0..64 cover every count of leftover tail bytes.
+    // Offsets 0..7 misalign the 8-byte loads every way; lengths 0..64 cover every tail size.
     for (std::size_t offset = 0; offset < 8; ++offset) {
         for (std::size_t length = 0; length <= 64; ++length) {
             const auto slice = std::span<const std::byte>(buffer).subspan(offset, length);

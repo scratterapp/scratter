@@ -1,7 +1,3 @@
-// LiveRedraw (src/client/live_redraw.hpp, #411): draws on the event SDL sends
-// while a window is dragged on Windows, and on nothing else. The events are
-// pushed by hand, so it needs no window and runs on both platforms.
-
 #include "client/live_redraw.hpp"
 
 #include <SDL3/SDL.h>
@@ -43,7 +39,7 @@ TEST_CASE("other events are left to the main loop") {
     int frames = 0;
     const am::client::LiveRedraw live{[&frames] { ++frames; }};
 
-    push(SDL_EVENT_WINDOW_EXPOSED, 0); // uncovered, not dragged
+    push(SDL_EVENT_WINDOW_EXPOSED, 0);
     push(SDL_EVENT_WINDOW_RESIZED, 1);
     push(SDL_EVENT_USER, 1);
     CHECK(frames == 0);
@@ -79,7 +75,6 @@ TEST_CASE("a worker thread pushing wake events while registered does not race (#
     int frames = 0;
     am::client::LiveRedraw live;
 
-    // Disarmed before the loop: an exposed event does nothing.
     push(SDL_EVENT_WINDOW_EXPOSED, 1);
     CHECK(frames == 0);
 
@@ -95,7 +90,6 @@ TEST_CASE("a worker thread pushing wake events while registered does not race (#
         push(SDL_EVENT_WINDOW_EXPOSED, 1);
         CHECK(frames == 1);
     }
-    // Disarmed again after the guard ends, while the worker may still push.
     push(SDL_EVENT_WINDOW_EXPOSED, 1);
     CHECK(frames == 1);
     worker.join();

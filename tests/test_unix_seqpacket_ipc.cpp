@@ -1,15 +1,4 @@
-// Tests for the Linux IPC channel (src/pal/linux/unix_seqpacket_ipc.cpp).
-//
-// Both ends run in this one process on one reactor: the listener, the client
-// channel and the accepted server channel. Each test points $XDG_RUNTIME_DIR at
-// a fresh temporary directory, so tests don't see each other's socket files or
-// a real daemon.
-//
-// The tests that need a second user (a runtime dir owned by someone else, a
-// client or daemon running as someone else) need root to switch users. Run as
-// anyone else, they print AM_TEST_SKIPPED and pass, which ctest reports as
-// Skipped (Catch2's SKIP() needs exceptions, which this project builds without).
-// Run them with sudo to exercise them: sudo ./build/linux-debug/tests/test_unix_seqpacket_ipc
+// Tests needing a second user need root, and skip otherwise.
 
 #include "ipc_channel.hpp"
 #include "reactor.hpp"
@@ -51,7 +40,6 @@ using Clock = std::chrono::steady_clock;
 
 constexpr const char* kEndpoint = "am-test";
 
-// Makes a temporary directory and points $XDG_RUNTIME_DIR at it.
 struct TempRuntimeDir {
     std::string path;
 
@@ -71,14 +59,11 @@ struct TempRuntimeDir {
     [[nodiscard]] std::string socket_file() const { return path + "/" + kEndpoint + ".sock"; }
 };
 
-// The user the "other user" tests become: nobody, which every Linux system has.
 constexpr uid_t kOtherUser = 65534;
 constexpr gid_t kOtherGroup = 65534;
 
 bool can_switch_users() { return ::geteuid() == 0; }
 
-// The socket address of `path`, for the child processes below, which use the
-// raw socket calls instead of the code under test.
 sockaddr_un address_of(const std::string& path) {
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
@@ -86,12 +71,9 @@ sockaddr_un address_of(const std::string& path) {
     return address;
 }
 
-// Child process (after fork()): becomes the other user and returns the exit
-// code for _exit(). Only plain system calls from here on.
+// after fork(): only plain system calls from here
 bool become_other_user() { return ::setgid(kOtherGroup) == 0 && ::setuid(kOtherUser) == 0; }
 
-// Child: connects to `path` as the other user, then waits for the daemon's
-// side to hang up. Exit code 0 means it was hung up on.
 int connect_and_wait_for_hangup(const std::string& path) {
     if (!become_other_user()) {
         return 10;
@@ -107,8 +89,6 @@ int connect_and_wait_for_hangup(const std::string& path) {
     return ::recv(fd, &byte, 1, 0) == 0 ? 0 : 12;
 }
 
-// Child: listens on `path` as the other user, writes a byte to `ready`, then
-// keeps listening until `done` is closed.
 int listen_until_done(const std::string& path, int ready, int done) {
     if (!become_other_user()) {
         return 10;
@@ -124,11 +104,10 @@ int listen_until_done(const std::string& path, int ready, int done) {
         return 12;
     }
     char ignored = 0;
-    [[maybe_unused]] const ssize_t eof = ::read(done, &ignored, 1); // 0 once the test closes it
+    [[maybe_unused]] const ssize_t eof = ::read(done, &ignored, 1);
     return 0;
 }
 
-// Waits for a forked child and returns its exit code, or -1 if it didn't exit.
 int exit_code_of(pid_t child) {
     int status = 0;
     if (::waitpid(child, &status, 0) != child || !WIFEXITED(status)) {
@@ -152,7 +131,6 @@ std::vector<std::byte> message_of(std::size_t size, std::uint8_t fill) {
     return std::vector<std::byte>(size, static_cast<std::byte>(fill));
 }
 
-// A connected pair: the listener, the UI's channel and the daemon's channel.
 struct Connection {
     TempRuntimeDir dir;
     Reactor reactor = std::move(*Reactor::create());
@@ -203,8 +181,6 @@ TEST_CASE("bad endpoint names and a missing runtime dir are rejected", "[ipc]") 
     CHECK(no_dir.error() == std::errc::no_such_file_or_directory);
 }
 
-// $XDG_RUNTIME_DIR must be ours and closed to everyone else. Anyone who can
-// write to it could replace the socket file with their own.
 TEST_CASE("a runtime dir other users can open is refused", "[ipc]") {
     TempRuntimeDir dir;
     auto reactor = Reactor::create();
@@ -232,8 +208,6 @@ TEST_CASE("a runtime dir that isn't a directory is refused", "[ipc]") {
     auto reactor = Reactor::create();
     REQUIRE(reactor.has_value());
 
-    // Inside the temporary directory, so TempRuntimeDir's cleanup finds the
-    // directory empty again.
     const std::string file = dir.path + "/not-a-dir";
     const int fd = ::open(file.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
     REQUIRE(fd >= 0);
@@ -251,8 +225,6 @@ TEST_CASE("a runtime dir that isn't a directory is refused", "[ipc]") {
     CHECK(on_missing.error() == std::errc::no_such_file_or_directory);
 }
 
-// The check looks at where the socket ends up, so a symlink to a private
-// directory is fine.
 TEST_CASE("a symlink to a private runtime dir is accepted", "[ipc]") {
     TempRuntimeDir dir;
     auto reactor = Reactor::create();
@@ -282,9 +254,7 @@ TEST_CASE("a runtime dir owned by another user is refused", "[ipc]") {
     CHECK(listener.error() == std::errc::permission_denied);
 }
 
-// The socket file's 0600 already keeps other users out. This loosens it by
-// hand, as a mistake or another program might, so the other user's connect()
-// gets into the queue and only the SO_PEERCRED check in accept() is left.
+// The socket's 0600 already keeps others out; loosened here so only the SO_PEERCRED check is left.
 TEST_CASE("a client running as another user is turned away", "[ipc]") {
     if (!can_switch_users()) {
         WARN("AM_TEST_SKIPPED: needs root to run a client as another user");
@@ -314,11 +284,9 @@ TEST_CASE("a client running as another user is turned away", "[ipc]") {
 
     CHECK(run_until(*reactor, [&] { return refused.has_value(); }, 5000ms));
     CHECK(refused == std::make_error_code(std::errc::permission_denied));
-    CHECK(exit_code_of(child) == 0); // the child saw the hang-up
+    CHECK(exit_code_of(child) == 0);
 }
 
-// The other way round: a socket that another user is listening on, sitting in
-// our directory, must not be taken for the daemon.
 TEST_CASE("connect refuses a daemon running as another user", "[ipc]") {
     if (!can_switch_users()) {
         WARN("AM_TEST_SKIPPED: needs root to run a listener as another user");
@@ -425,14 +393,12 @@ TEST_CASE("a second listener on the same endpoint gets address_in_use", "[ipc]")
     REQUIRE_FALSE(second.has_value());
     CHECK(second.error() == std::errc::address_in_use);
 
-    // The failed attempt must not have removed the first listener's file.
     CHECK(IpcChannel::connect(*reactor, kEndpoint).has_value());
 }
 
 TEST_CASE("a socket file left by a crashed daemon is replaced", "[ipc]") {
     TempRuntimeDir dir;
 
-    // Bind a socket and close it without unlinking, like a crash would.
     {
         const int fd = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);
         REQUIRE(fd >= 0);
@@ -456,7 +422,6 @@ TEST_CASE("messages keep their boundaries in both directions", "[ipc]") {
     Connection c;
     std::array<std::byte, am::common::kMaxFrameBytes> buffer{};
 
-    // Three sends of different sizes must come out as three receives.
     for (const std::size_t size : {32UL, 1UL, am::common::kMaxFrameBytes}) {
         const auto message = message_of(size, static_cast<std::uint8_t>(size));
         const auto sent = c.client.send(message);
@@ -471,7 +436,6 @@ TEST_CASE("messages keep their boundaries in both directions", "[ipc]") {
         CHECK(buffer[size - 1] == static_cast<std::byte>(static_cast<std::uint8_t>(size)));
     }
 
-    // And back the other way.
     REQUIRE(c.server.send(message_of(40, 7)).value() == IoStatus::Done);
     const auto reply = c.client.receive(buffer);
     REQUIRE(reply.has_value());
@@ -552,7 +516,7 @@ TEST_CASE("a full socket gives WouldBlock, then the writable callback", "[ipc]")
             break;
         }
         ++sent;
-        REQUIRE(sent < 10000); // the kernel buffer is finite
+        REQUIRE(sent < 10000);
     }
     INFO(sent << " full-size frames fit before WouldBlock");
     CHECK(sent > 0);
@@ -560,7 +524,6 @@ TEST_CASE("a full socket gives WouldBlock, then the writable callback", "[ipc]")
     bool writable = false;
     c.client.set_writable_callback([&] { writable = true; });
 
-    // Nobody is reading yet, so the callback mustn't run.
     REQUIRE(c.reactor.run_once(20ms).has_value());
     CHECK_FALSE(writable);
 
@@ -592,13 +555,10 @@ TEST_CASE("the other end closing gives PeerClosed", "[ipc]") {
     REQUIRE(sent.has_value());
     CHECK(*sent == IoStatus::PeerClosed);
 
-    // The channel stops watching its socket after PeerClosed, so the reactor
-    // doesn't keep reporting the hang-up.
     readable = false;
     REQUIRE(c.reactor.run_once(20ms).has_value());
     CHECK_FALSE(readable);
 
-    // And it keeps saying PeerClosed without asking the socket again.
     const auto again = c.server.receive(buffer);
     REQUIRE(again.has_value());
     CHECK(again->status == IoStatus::PeerClosed);
@@ -610,8 +570,6 @@ TEST_CASE("a hang-up with no readable callback doesn't spin the reactor", "[ipc]
         [[maybe_unused]] IpcChannel gone = std::move(c.client);
     }
 
-    // The first loop sees the hang-up and the channel stops watching; after
-    // that, run_once() has nothing to report and waits out its timeout.
     REQUIRE(c.reactor.run_once(20ms).has_value());
     const auto start = Clock::now();
     REQUIRE(c.reactor.run_once(20ms).has_value());
@@ -623,10 +581,6 @@ TEST_CASE("a hang-up with no readable callback doesn't spin the reactor", "[ipc]
     CHECK(received->status == IoStatus::PeerClosed);
 }
 
-// The peer sends one last message and closes before we read it, so epoll
-// reports the message and the hang-up in the same loop. The message must still
-// come out of receive() before PeerClosed. (amctl watch used to lose the
-// daemon's last event this way when the daemon quit right after sending it.)
 TEST_CASE("messages sent just before a hang-up are still received", "[ipc]") {
     Connection c;
     REQUIRE(c.client.send(message_of(32, 7)).value() == IoStatus::Done);
@@ -634,7 +588,6 @@ TEST_CASE("messages sent just before a hang-up are still received", "[ipc]") {
         [[maybe_unused]] IpcChannel gone = std::move(c.client);
     }
 
-    // No readable callback, like amctl: the loop sees the hang-up first.
     REQUIRE(c.reactor.run_once(20ms).has_value());
 
     std::array<std::byte, 64> buffer{};
@@ -656,13 +609,12 @@ TEST_CASE("a channel can be destroyed from inside its own callback", "[ipc]") {
 
     server->set_readable_callback([&] {
         [[maybe_unused]] auto received = server->receive(buffer);
-        server.reset(); // ASan would catch any use of the channel after this
+        server.reset();
     });
 
     REQUIRE(c.client.send(message_of(32, 1)).value() == IoStatus::Done);
     CHECK(run_until(c.reactor, [&] { return !server.has_value(); }));
 
-    // The reactor must keep working with the channel gone.
     REQUIRE(c.reactor.run_once(10ms).has_value());
 }
 
@@ -670,14 +622,11 @@ TEST_CASE("moving channels and listeners keeps them working", "[ipc]") {
     Connection c;
     auto other_dir_listener = IpcListener::listen(c.reactor, "am-test-2");
     REQUIRE(other_dir_listener);
-    // Assigning over a live listener closes it (and removes its socket file)
-    // and takes the other one's place.
     c.listener = std::move(*other_dir_listener);
     CHECK(::access(c.dir.socket_file().c_str(), F_OK) != 0);
     auto second_client = IpcChannel::connect(c.reactor, "am-test-2");
     REQUIRE(second_client);
 
-    // Same for a channel: the old client goes, the new one talks.
     c.client = std::move(*second_client);
     auto accepted = c.listener.accept();
     REQUIRE(accepted);
@@ -694,8 +643,6 @@ TEST_CASE("moving channels and listeners keeps them working", "[ipc]") {
 
 namespace {
 
-// Lowers this process's file descriptor limit to the lowest free number, so the
-// next socket(), accept4() or open() fails with EMFILE, and puts it back after.
 class NoFreeFds {
   public:
     NoFreeFds() {
@@ -719,7 +666,6 @@ class NoFreeFds {
 
 TEST_CASE("running out of file descriptors is reported", "[ipc]") {
     Connection c;
-    // A second client waits in the listener's queue.
     auto waiting = IpcChannel::connect(c.reactor, kEndpoint);
     REQUIRE(waiting);
 

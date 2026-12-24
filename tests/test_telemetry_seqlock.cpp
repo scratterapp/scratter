@@ -1,10 +1,3 @@
-// Tests for TelemetryPage and TelemetrySnapshot (src/common/telemetry_shm.hpp).
-//
-// The single-threaded tests check the round trip. The stress test runs a writer
-// thread flat out against reader threads and checks that no reader ever sees a
-// snapshot mixing two writes. Run it under linux-tsan to prove there are no data
-// races (spec Phase 1 gate).
-
 #include "common/telemetry_shm.hpp"
 #include "telemetry_stamp.hpp"
 
@@ -76,7 +69,6 @@ TEST_CASE("a written snapshot reads back unchanged", "[seqlock]") {
 }
 
 TEST_CASE("readers work through a const reference", "[seqlock]") {
-    // am-ui maps the page read-only, so the whole reader API has to be const.
     auto page = std::make_unique<TelemetryPage>();
     page->write(stamped(7));
     const TelemetryPage& view = *page;
@@ -85,16 +77,13 @@ TEST_CASE("readers work through a const reference", "[seqlock]") {
 }
 
 TEST_CASE("readers never see a torn snapshot while the writer runs flat out", "[seqlock][stress]") {
-    // The real writer updates at 120 Hz. Writing back to back with no pause is
-    // the worst case for readers: the counter is odd as often as possible.
     constexpr std::uint64_t kWrites = 1'000'000;
     constexpr int kReaders = 2;
 
     auto page = std::make_unique<TelemetryPage>();
     std::atomic<bool> done{false};
 
-    // Catch2 assertions aren't thread-safe, so the threads only count, and the
-    // checks happen on the test thread after join().
+    // Catch2 assertions aren't thread-safe: threads count, checks happen after join().
     struct ReaderStats {
         std::uint64_t reads = 0;
         std::uint64_t torn = 0;
@@ -109,8 +98,6 @@ TEST_CASE("readers never see a torn snapshot while the writer runs flat out", "[
         readers.emplace_back([&page, &done, &st = stats[static_cast<std::size_t>(r)]] {
             const TelemetryPage& view = *page;
             std::uint64_t previous = 0;
-            // Read at least once after the writer finishes so the final value
-            // is always checked.
             bool last_pass = false;
             while (!last_pass) {
                 last_pass = done.load(std::memory_order_acquire);

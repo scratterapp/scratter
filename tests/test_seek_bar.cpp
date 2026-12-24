@@ -1,7 +1,3 @@
-// The position bar (src/client/views/seek_bar.cpp) on its own, in a headless
-// Dear ImGui (see tests/test_now_playing_view.cpp). The daemon state is
-// written by hand, so the tests decide which answers have come in.
-
 #include "client/daemon_link.hpp"
 #include "client/ui_state.hpp"
 #include "client/views/imgui_flags.hpp"
@@ -27,11 +23,9 @@ constexpr std::uint64_t kLength = 200'000'000;
 constexpr ImVec2 kBarAt{20.0f, 20.0f};
 constexpr float kBarWidth = 400.0f;
 constexpr float kBarHeight = 16.0f;
-// Halfway along the bar, and the point in the track that stands for.
 constexpr ImVec2 kMiddle{kBarAt.x + kBarWidth * 0.5f, kBarAt.y + kBarHeight * 0.5f};
 constexpr std::uint64_t kHalfway = kLength / 2;
 
-// One window with one bar in it, a click on the bar at a time.
 class Scene {
   public:
     Scene() {
@@ -67,8 +61,6 @@ class Scene {
         ImGui::Render();
     }
 
-    // A click in the middle of the bar: down, up, which sends one seek to
-    // halfway.
     void click_middle() {
         ImGuiIO& io = ImGui::GetIO();
         io.AddMousePosEvent(kMiddle.x, kMiddle.y);
@@ -80,7 +72,7 @@ class Scene {
     }
 
     DaemonState state;
-    std::uint64_t position = 0; // where the daemon says playback is
+    std::uint64_t position = 0;
     SeekBar bar;
     std::unique_ptr<am::client::DaemonLink> link;
 };
@@ -95,14 +87,12 @@ TEST_CASE("a click on the bar holds its place until the daemon is there", "[seek
     REQUIRE(scene.bar.asked());
     CHECK(scene.bar.shown(0) == kHalfway);
 
-    // The daemon is still at the old place: the bar stays where it was put.
     scene.frame();
     CHECK(scene.bar.asked());
 
-    // Its answer comes in, and then its position gets there.
     scene.state.last_result = CommandResult{1, Command::Seek, CommandOutcome::Ok};
     scene.frame();
-    CHECK(scene.bar.asked()); // the answer alone isn't the position
+    CHECK(scene.bar.asked());
     scene.position = kHalfway;
     scene.frame();
     CHECK_FALSE(scene.bar.asked());
@@ -110,20 +100,15 @@ TEST_CASE("a click on the bar holds its place until the daemon is there", "[seek
 
 TEST_CASE("a result from before a reconnect doesn't end a pending seek", "[seek_bar]") {
     Scene scene;
-    // The old connection's last answer, then a new connection, which the
-    // bar sees before the click.
     scene.state.last_result = CommandResult{5, Command::Pause, CommandOutcome::Ok};
     scene.state.connection_count = 2;
     scene.frame();
-    // The daemon's position is already where the click will ask for, so
-    // only the answer is missing.
     scene.position = kHalfway;
     scene.click_middle();
     REQUIRE(scene.bar.asked());
     scene.frame();
-    CHECK(scene.bar.asked()); // the old answer (5) isn't the answer to this seek
+    CHECK(scene.bar.asked());
 
-    // An answer newer than that one is.
     scene.state.last_result = CommandResult{6, Command::Seek, CommandOutcome::Ok};
     scene.frame();
     CHECK_FALSE(scene.bar.asked());

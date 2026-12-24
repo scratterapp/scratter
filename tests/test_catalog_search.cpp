@@ -1,8 +1,3 @@
-// Tests for am-ui's catalog search (src/client/catalog_search.hpp, issue #128),
-// against the local HTTP server in http_test_server.hpp answering with the
-// saved responses in tests/data/catalog/. The token comes from a stand-in for
-// the keyring, so nothing here needs one.
-
 #include "client/catalog_search.hpp"
 #include "net/music_api.hpp"
 
@@ -41,12 +36,10 @@ using am::test::TestServer;
 
 constexpr std::string_view kToken = "test-developer-token";
 
-// The path (with its query) a search for `term` asks the server for.
 std::string path_for(std::string_view term) {
     return am::net::catalog_search_request(kToken, "us", term, 25, "").url;
 }
 
-// A stand-in keyring: counts its reads, and has a token or not.
 class Keyring {
   public:
     am::client::TokenSource source() {
@@ -65,7 +58,6 @@ class Keyring {
     std::atomic<bool> has_token_{true};
 };
 
-// Counts the wake calls, and waits for the state to come to something.
 class Wakes {
   public:
     CatalogSearch::WakeCallback callback() {
@@ -81,7 +73,6 @@ class Wakes {
         const std::scoped_lock lock(mutex_);
         return count_;
     }
-    // Waits, a wake at a time, until `done` holds for the search's state.
     [[nodiscard]] bool wait_for(const CatalogSearch& search,
                                 const std::function<bool(const SearchState&)>& done,
                                 std::chrono::milliseconds timeout = 5s) {
@@ -127,7 +118,7 @@ TEST_CASE("a search shows what the catalog found, and wakes the window", "[searc
     search.search("  hallway light \n");
     const SearchState asked = search.state();
     CHECK(asked.searches == 1);
-    CHECK(asked.term == "hallway light"); // spaces dropped
+    CHECK(asked.term == "hallway light");
     CHECK(asked.status == SearchStatus::Searching);
     CHECK(search_status_line(asked) ==
           "Searching for \xE2\x80\x9Challway light\xE2\x80\x9D\xE2\x80\xA6");
@@ -198,9 +189,9 @@ TEST_CASE("without a token the search says how to save one, and asks again next 
     CHECK(s.status == SearchStatus::NoToken);
     CHECK(search_status_line(s) == "No developer token saved");
     CHECK_FALSE(s.page);
-    CHECK(server.requests() == 0); // nothing went out without one
+    CHECK(server.requests() == 0);
 
-    keyring.set_has_token(true); // as after `amapi token import`
+    keyring.set_has_token(true);
     search.search("rooms");
     REQUIRE(wakes.wait_for(search,
                            [](const SearchState& n) { return n.searches == 2 && finished(n); }));
@@ -253,7 +244,7 @@ TEST_CASE("a search fails with a line that says why", "[search]") {
         CHECK(search.state().message.find("429") != std::string::npos);
     }
     SECTION("another HTTP status") {
-        search.search("not answered"); // the server says 404
+        search.search("not answered");
         REQUIRE(wakes.wait_for(search, finished));
         CHECK(search.state().status == SearchStatus::Failed);
         CHECK(search.state().message == "Apple answered HTTP 404");
@@ -264,7 +255,6 @@ TEST_CASE("a search fails with a line that says why", "[search]") {
 TEST_CASE("an answer too big for the search's parser fails cleanly", "[search]") {
     TestServer server;
     REQUIRE(server.ok());
-    // Good JSON, just over 1 MiB of it.
     std::string huge = read_sample("search.json");
     huge.append(std::size_t{1024} * 1024, ' ');
     server.answer(path_for("rooms"), Answer{.body = huge});
@@ -280,7 +270,6 @@ TEST_CASE("an answer too big for the search's parser fails cleanly", "[search]")
     CHECK(s.message == "Can't read Apple's answer (the response is too large)");
     CHECK_FALSE(s.page);
 
-    // The next search works as before.
     search.search("hallway light");
     REQUIRE(wakes.wait_for(search,
                            [](const SearchState& n) { return n.searches == 2 && finished(n); }));
@@ -293,7 +282,7 @@ TEST_CASE("a search with no server to answer it fails", "[search]") {
         const TestServer gone;
         REQUIRE(gone.ok());
         origin = gone.url("");
-    } // closed: nothing listens there now
+    }
     Keyring keyring;
     Wakes wakes;
     CatalogSearch search{{.storefront = "us", .limit = 25, .origin = origin, .now = {}},
@@ -320,7 +309,6 @@ TEST_CASE("a newer search wins over a slow one before it", "[search]") {
     search.search("fast");
     REQUIRE(wakes.wait_for(search,
                            [](const SearchState& n) { return n.searches == 2 && finished(n); }));
-    // Past the slow one's answer: it must not replace the newer page.
     std::this_thread::sleep_for(600ms);
     const SearchState s = search.state();
     CHECK(s.term == "fast");
@@ -363,13 +351,10 @@ TEST_CASE("closing with a search out doesn't wait for its answer", "[search]") {
     CHECK(std::chrono::steady_clock::now() - start < 2s);
 }
 
-// ---- Song-name lookups for the queue (#379) ---------------------------------
-
 std::string songs_path(std::span<const std::uint64_t> ids) {
     return am::net::catalog_songs_request(kToken, "us", ids, "").url;
 }
 
-// A /songs?ids= answer naming each of `ids` "Song <id>".
 std::string songs_body(std::span<const std::uint64_t> ids) {
     std::string body = "{\"data\":[";
     for (std::size_t i = 0; i < ids.size(); ++i) {
@@ -390,7 +375,6 @@ std::vector<std::uint64_t> ids_from(std::uint64_t first, std::size_t count) {
     return ids;
 }
 
-// Collects lookups as they arrive, until `count` ids have answered.
 std::vector<am::client::LookedUpSong> wait_for_lookups(CatalogSearch& search, std::size_t count) {
     std::vector<am::client::LookedUpSong> got;
     const auto until = std::chrono::steady_clock::now() + 5s;
@@ -415,7 +399,7 @@ TEST_CASE("350 unknown ids are looked up in two requests, each id once", "[searc
     CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
 
     search.lookup_songs(ids);
-    search.lookup_songs(ids); // the same ids again: nothing new to ask
+    search.lookup_songs(ids);
     const auto got = wait_for_lookups(search, 350);
     REQUIRE(got.size() == 350);
     CHECK(server.requests() == 2);
@@ -427,7 +411,6 @@ TEST_CASE("350 unknown ids are looked up in two requests, each id once", "[searc
     }
     CHECK(wakes.count() >= 1);
 
-    // Answered ids are never asked again.
     search.lookup_songs(all.first(10));
     std::this_thread::sleep_for(100ms);
     CHECK(server.requests() == 2);
@@ -454,7 +437,7 @@ TEST_CASE("a song one store doesn't have is asked for again in the next (#199)",
         search.lookup_songs(ids);
         REQUIRE(wait_for_lookups(search, 2).size() == 2);
 
-        search.set_storefront("us"); // the one asked already: nothing changes
+        search.set_storefront("us");
         CHECK(search.store_changes() == 0);
         search.lookup_songs(ids);
         std::this_thread::sleep_for(50ms);
@@ -462,7 +445,7 @@ TEST_CASE("a song one store doesn't have is asked for again in the next (#199)",
 
         search.set_storefront("ca");
         CHECK(search.store_changes() == 1);
-        search.lookup_songs(ids); // only the one not found goes out
+        search.lookup_songs(ids);
         const auto got = wait_for_lookups(search, 1);
         REQUIRE(got.size() == 1);
         CHECK(got[0].catalog_id == ids[1]);
@@ -474,7 +457,7 @@ TEST_CASE("a song one store doesn't have is asked for again in the next (#199)",
         REQUIRE(wakes.wait_for(search, [&](const auto&) { return wakes.count() > 0; }));
         search.set_storefront("ca");
         const auto got = search.take_lookups();
-        REQUIRE(got.size() == 1); // the one with a name
+        REQUIRE(got.size() == 1);
         CHECK(got[0].catalog_id == ids[0]);
     }
     SECTION("answered after the store changed") {
@@ -483,7 +466,6 @@ TEST_CASE("a song one store doesn't have is asked for again in the next (#199)",
         search.lookup_songs(ids);
         REQUIRE(server.wait_for_requests(1, 5s));
         search.set_storefront("ca");
-        // As the queue does each frame while a name is missing.
         std::vector<am::client::LookedUpSong> got;
         for (int i = 0; i < 500 && got.size() < 2; ++i) {
             search.lookup_songs(ids);
@@ -504,7 +486,6 @@ TEST_CASE("the biggest lookup's answer fits the parser", "[search][lookup]") {
     TestServer server;
     REQUIRE(server.ok());
     const std::vector<std::uint64_t> ids = ids_from(1'000'000, 300);
-    // 3 KB of attributes nobody reads on each song: about 930 KB in all.
     std::string body = songs_body(ids);
     const std::string extra = ",\"unread\":\"" + std::string(3000, 'x') + "\"}}";
     for (std::size_t at = body.find("}}"); at != std::string::npos;
@@ -543,7 +524,6 @@ TEST_CASE("ids the catalog doesn't return come back not found", "[search][lookup
     }
 }
 
-// A clock the tests move by hand, so the retries' waits cost no time.
 class TestClock {
   public:
     am::client::CatalogSearchOptions options(const TestServer& server) {
@@ -559,7 +539,6 @@ class TestClock {
     std::atomic<std::int64_t> seconds_{1000};
 };
 
-// Waits for the server to have had `count` requests.
 bool wait_for_requests(const TestServer& server, int count) {
     const auto until = std::chrono::steady_clock::now() + 5s;
     while (server.requests() < count && std::chrono::steady_clock::now() < until) {
@@ -568,8 +547,8 @@ bool wait_for_requests(const TestServer& server, int count) {
     if (server.requests() != count) {
         return false;
     }
-    // The server counts a request before the client has the answer and notes
-    // when to retry: give it a moment, so a clock moved next is moved after.
+    // The server counts a request before the client has noted when to retry; wait, so the clock
+    // moves after that.
     std::this_thread::sleep_for(100ms);
     return server.requests() == count;
 }
@@ -605,7 +584,6 @@ TEST_CASE("a lookup that failed for a lasting reason isn't retried and counts as
 
 TEST_CASE("a lookup that failed for a reason that may pass is asked again after a wait",
           "[search][lookup]") {
-    // 429 and 5xx: Apple's side; 401: the token, read again before the retry.
     for (const int status : {429, 500, 503, 401}) {
         CAPTURE(status);
         TestServer server;
@@ -618,7 +596,6 @@ TEST_CASE("a lookup that failed for a reason that may pass is asked again after 
 
         search.lookup_songs(ids);
         REQUIRE(wait_for_requests(server, 1));
-        // Nothing is answered while it waits, and asking again changes nothing.
         clock.advance(1s);
         for (int frame = 0; frame < 5; ++frame) {
             search.lookup_songs(ids);
@@ -628,7 +605,7 @@ TEST_CASE("a lookup that failed for a reason that may pass is asked again after 
         CHECK(search.take_lookups().empty());
 
         server.answer(songs_path(ids), Answer{.body = songs_body(ids)});
-        clock.advance(1s); // two seconds since the failure
+        clock.advance(1s);
         const auto got = wait_for_lookups(search, 2);
         REQUIRE(got.size() == 2);
         CHECK(got[0].found);
@@ -654,7 +631,7 @@ TEST_CASE("the wait doubles from 2 s to a cap of 60 s, and the retries go on", "
         CAPTURE(wait);
         clock.advance(std::chrono::seconds{wait - 1});
         std::this_thread::sleep_for(250ms);
-        CHECK(server.requests() == requests); // not yet
+        CHECK(server.requests() == requests);
         clock.advance(1s);
         ++requests;
         REQUIRE(wait_for_requests(server, requests));
@@ -699,7 +676,7 @@ TEST_CASE("only the ids of a failed request wait; the rest are answered", "[sear
         CHECK(song.found);
     }
     CHECK(server.requests() == 2);
-    std::this_thread::sleep_for(100ms); // the failed batch's retry is noted by now
+    std::this_thread::sleep_for(100ms);
     server.answer(songs_path(all.first(300)), Answer{.body = songs_body(all.first(300))});
     clock.advance(2s);
     CHECK(wait_for_lookups(search, 300).size() == 300);
@@ -724,16 +701,13 @@ TEST_CASE("the newest call's ids are sent first", "[search][lookup]") {
     REQUIRE(server.ok());
     const std::vector<std::uint64_t> ids = ids_from(5'000'000, 600);
     const std::span<const std::uint64_t> all{ids};
-    // The rows on screen are the last ones; they're asked for last, so first.
     std::vector<std::uint64_t> screen(all.end() - 3, all.end());
     std::vector<std::uint64_t> first_batch = screen;
     for (std::size_t i = 0; first_batch.size() < 300; ++i) {
         first_batch.push_back(ids[i]);
     }
-    // The other batch gets a 404, and gets it first: the answers' order doesn't matter.
     server.answer(songs_path(first_batch),
                   Answer{.body = songs_body(first_batch), .delay = std::chrono::milliseconds{100}});
-    // Hold the keyring so both calls land before the first batch is taken.
     std::mutex gate;
     gate.lock();
     CatalogSearch search{options_for(server),
@@ -759,9 +733,7 @@ TEST_CASE("the newest call's ids are sent first", "[search][lookup]") {
     }
 }
 
-// A locked keyring's unlock prompt can wait as long as the person takes.
-// Closing the window meanwhile mustn't freeze it: the search thread is let
-// go, ends once the keyring answers, and calls nothing back.
+// An unlock prompt can wait indefinitely; closing the window meanwhile mustn't freeze.
 TEST_CASE("closing during a keyring read doesn't wait for the keyring", "[search]") {
     struct Prompt {
         std::mutex mutex;
@@ -789,8 +761,6 @@ TEST_CASE("closing during a keyring read doesn't wait for the keyring", "[search
     CHECK(std::chrono::steady_clock::now() - start < 2s);
     const int wakes_before = wakes.count();
 
-    // The keyring answers after the window has gone: the thread ends by
-    // itself, without a wake, and the count goes back to none.
     {
         const std::scoped_lock lock(prompt->mutex);
         prompt->answered = true;
@@ -825,7 +795,6 @@ TEST_CASE("a search goes to the store named, and to the usual one without it (#1
     CHECK(store_after("gb") == "gb/");
     CHECK(store_after("../") == "us/");
 
-    // Song names too.
     search.set_storefront("ca");
     const int before = server.requests();
     search.lookup_songs(std::array<std::uint64_t, 1>{1234});

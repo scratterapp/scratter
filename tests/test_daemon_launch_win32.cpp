@@ -1,7 +1,3 @@
-// launch_daemon() on Windows (src/pal/win32/daemon_launch.cpp, #407), with
-// cmd.exe as the daemon and log files of its own, so it never touches a real
-// daemon or its log.
-
 #include "daemon_launch.hpp"
 
 #include "common/app_name.hpp"
@@ -29,8 +25,6 @@ std::filesystem::path cmd_exe() {
     return std::filesystem::path(system) / L"cmd.exe";
 }
 
-// A log name of this test's own, and both files gone before and after. Makes
-// the folder: on a PC that has never run the app it isn't there yet.
 struct Log {
     std::string name;
     std::filesystem::path path;
@@ -86,7 +80,6 @@ TEST_CASE("launch_daemon logs what it prints and gives its exit code", "[daemon_
     CHECK(text.find("one") != std::string::npos);
     CHECK(text.find("two") != std::string::npos);
 
-    // The next start keeps that log as .old.
     const std::vector<std::string> second = {"/c", "echo three"};
     daemon = am::pal::launch_daemon(cmd_exe(), second, log.name);
     REQUIRE(daemon.has_value());
@@ -97,8 +90,7 @@ TEST_CASE("launch_daemon logs what it prints and gives its exit code", "[daemon_
 
 TEST_CASE("a second daemon leaves the running one's log alone", "[daemon_launch]") {
     const Log log("busy");
-    // Waits for input that never comes from NUL would end at once, so ping
-    // is what keeps it running: about four seconds.
+    // Waiting on input would end at once with NUL, so ping keeps it running, about four seconds.
     const std::vector<std::string> slow = {"/c", "echo first& ping -n 5 127.0.0.1 >nul& echo end"};
     auto running = am::pal::launch_daemon(cmd_exe(), slow, log.name);
     REQUIRE(running.has_value());
@@ -124,7 +116,7 @@ TEST_CASE("launch_daemon says what's wrong", "[daemon_launch]") {
         am::pal::launch_daemon(cmd_exe().parent_path() / "no-such-daemon.exe", {}, log.name);
     REQUIRE_FALSE(missing.has_value());
     CHECK(missing.error() == std::errc::no_such_file_or_directory);
-    CHECK(read(log.path) == "the last run"); // kept: nothing ran since
+    CHECK(read(log.path) == "the last run");
 
     for (const char* name : {"", "..", "a/b.log", "a\\b.log", "c:x.log", "\xff"}) {
         const auto bad = am::pal::launch_daemon(cmd_exe(), {}, name);

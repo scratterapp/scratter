@@ -1,19 +1,3 @@
-// libFuzzer target for the IPC frame parser (spec section 6, Phase 1 gate) and
-// the message-body decoders in ipc_messages.hpp.
-//
-// libFuzzer calls LLVMFuzzerTestOneInput() millions of times with byte strings
-// it keeps mutating, and keeps the mutations that reach new code. Built with
-// ASan and UBSan, any out-of-bounds read, overflow or other undefined behavior
-// in the parser stops the run with a report.
-//
-// Only built with Clang and -DAM_BUILD_FUZZERS=ON (the linux-fuzz preset):
-//
-//   cmake --preset linux-fuzz
-//   cmake --build --preset linux-fuzz
-//   ./build/linux-fuzz/tests/fuzz_ipc_framing -runs=10000000
-//
-// ctest --preset linux-fuzz runs a short smoke version.
-
 #include "common/ipc_messages.hpp"
 #include "common/ipc_protocol.hpp"
 
@@ -29,8 +13,6 @@ namespace {
 
 using namespace am::common;
 
-// A frame that passes validation must encode back to exactly the same header
-// bytes. Anything else means encode and validate disagree about the layout.
 void check_round_trip(std::span<const std::byte> input, const FrameHeader& header) {
     const FrameHeaderBytes again = encode_header(header);
     if (std::memcmp(again.data(), input.data(), kFrameHeaderBytes) != 0) {
@@ -38,8 +20,6 @@ void check_round_trip(std::span<const std::byte> input, const FrameHeader& heade
     }
 }
 
-// A body that decodes must encode back to the same bytes, and must pass the
-// same checks again.
 template <WireBody Body> void check_body(std::span<const std::byte> payload) {
     const auto body = decode_body<Body>(payload);
     if (!body) {
@@ -51,8 +31,6 @@ template <WireBody Body> void check_body(std::span<const std::byte> payload) {
     }
 }
 
-// A queue list that decodes must encode back to the same bytes (reserved
-// bytes aside, which the decoder doesn't read), and hold what the limits say.
 void check_queue_list(Opcode opcode, std::span<const std::byte> payload) {
     const auto list = decode_queue_list(opcode, payload);
     if (!list) {
@@ -65,7 +43,6 @@ void check_queue_list(Opcode opcode, std::span<const std::byte> payload) {
     } else if (list->items.size() > kMaxQueueItems || list->current_index >= list->items.size()) {
         std::abort();
     }
-    // Only the payload is compared, so the header just needs the same opcode.
     const FrameHeader header{.magic = 0,
                              .payload_bytes = 0,
                              .seq_id = 0,
@@ -87,8 +64,6 @@ void check_queue_list(Opcode opcode, std::span<const std::byte> payload) {
     }
 }
 
-// Decodes the payload as the body its opcode carries, the way the daemon and
-// client will. Opcodes with no body defined yet are skipped.
 void check_payload(Opcode opcode, std::span<const std::byte> payload) {
     switch (opcode) {
     case Opcode::HelloReq:
@@ -128,7 +103,6 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
                 track_artwork_url(*body).size() > kTrackArtworkUrlBytes) {
                 std::abort();
             }
-            // Nothing loaded means no text either (#253).
             if (body->source == TrackSource::None &&
                 (!track_title(*body).empty() || !track_artist(*body).empty() ||
                  !track_album(*body).empty() || !track_artwork_url(*body).empty())) {
@@ -183,9 +157,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         check_payload(header->opcode, input.subspan(kFrameHeaderBytes));
     }
 
-    // Random bytes almost never have a correct CRC, so on its own the fuzzer
-    // would rarely get past the checksum test. Also try the input with magic
-    // and checksum patched in, so it explores the checks after them too.
+    // Random bytes rarely have a valid CRC, so also patch in magic and checksum to reach the later
+    // checks.
     if (size >= kFrameHeaderBytes) {
         FrameHeaderBytes raw;
         std::memcpy(raw.data(), data, kFrameHeaderBytes);
@@ -199,9 +172,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         }
     }
 
-    // The same goes for the bodies: a fuzzed frame rarely has a valid header,
-    // so also feed the bytes after the first one straight to a decoder, using
-    // the first byte as the opcode.
+    // Also feed bodies straight to a decoder, the first byte as the opcode.
     if (size >= 1) {
         check_payload(static_cast<Opcode>(data[0]), input.subspan(1));
     }

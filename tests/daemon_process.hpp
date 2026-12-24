@@ -1,12 +1,5 @@
 #pragma once
 
-// Starting the real daemon from a test: a private $XDG_RUNTIME_DIR and a
-// daemon child process that's killed when the test ends. Shared by
-// test_daemon.cpp and test_daemon_link.cpp.
-//
-// Linux-only: it uses mkdtemp, posix_spawn and kill. AM_DAEMON_PATH comes from
-// tests/CMakeLists.txt.
-
 #include <catch2/catch_test_macros.hpp>
 
 #include <fcntl.h>
@@ -26,19 +19,15 @@
 #include <thread>
 #include <vector>
 
-// POSIX says the program declares environ itself; glibc only does it with _GNU_SOURCE.
+// POSIX has programs declare environ themselves.
 extern char** environ; // NOLINT(readability-redundant-declaration)
 
 namespace am::test {
 
 using namespace std::chrono_literals;
 
-// A name no other test process uses at the same time.
 inline std::string unique_name() { return "am-test-daemon-" + std::to_string(::getpid()); }
 
-// The telemetry pages of this test process's daemons still in /dev/shm: files
-// called unique_name(), or that and a '-' suffix. The pid ends at a '-' or '_',
-// so process 12 doesn't count process 123's.
 inline std::vector<std::string> leftover_telemetry_pages() {
     const std::string ours = unique_name();
     std::vector<std::string> found;
@@ -53,9 +42,6 @@ inline std::vector<std::string> leftover_telemetry_pages() {
     return found;
 }
 
-// A temporary $XDG_RUNTIME_DIR for this test process and the daemons it starts.
-// Declare it before them: once they're gone, its destructor checks that none
-// left its telemetry page behind (#328).
 struct RuntimeDir {
     std::filesystem::path path;
 
@@ -76,9 +62,7 @@ struct RuntimeDir {
     }
 };
 
-// A failed REQUIRE aborts the test process (no exceptions, so no destructors
-// run). Without this, the daemon child would keep running, and ctest would
-// wait forever for it to close the output it inherited.
+// A failed REQUIRE aborts without destructors; a surviving daemon child would hang ctest.
 inline volatile pid_t g_daemon_to_kill = -1;
 
 extern "C" inline void kill_daemon_on_abort(int) {
@@ -89,21 +73,13 @@ extern "C" inline void kill_daemon_on_abort(int) {
     ::raise(SIGABRT);
 }
 
-// How a test's daemon starts: playing the tone (--tone), which most tests
-// listen to, or quiet, as it does with no options (#166).
 enum class Start : std::uint8_t { Tone, Quiet };
 
-// A daemon child process. The destructor kills it if the test didn't stop it.
 struct Daemon {
     pid_t pid = -1;
-    std::string telemetry; // its page's shm_open() name, as posix_shm.cpp makes it
+    std::string telemetry;
 
-    // `extra` goes on the daemon's command line after the usual arguments,
-    // such as {"--tone-length", "60"}, so a --clear-film there plays the film
-    // instead of the tone. The Apple ID sign-in is looked for under a keyring
-    // service of the daemon's own, so a test never reads or signs out the
-    // real one. What the daemon prints goes to `log` if one is given, else to
-    // the test's output.
+    // The daemon gets its own keyring service, so tests never touch the real sign-in.
     explicit Daemon(const std::string& name, const std::vector<std::string>& extra = {},
                     Start start = Start::Tone, const std::filesystem::path& log = {})
         : telemetry("/" + name + "_telemetry_v2." + std::to_string(::geteuid())) {
@@ -129,7 +105,7 @@ struct Daemon {
             ::posix_spawn(&pid, AM_DAEMON_PATH, &actions, nullptr, argv.data(), environ);
         ::posix_spawn_file_actions_destroy(&actions);
         REQUIRE(spawned == 0);
-        if (g_daemon_to_kill <= 0) { // the first one; a second exits on its own
+        if (g_daemon_to_kill <= 0) {
             g_daemon_to_kill = pid;
             ::signal(SIGABRT, kill_daemon_on_abort);
         }
@@ -144,10 +120,8 @@ struct Daemon {
             exited(status);
         }
     }
-    // The process has been reaped, and `status` is what waitpid() said. One
-    // killed by a signal had no chance to unlink its telemetry page, so this
-    // does (#328). One that exited has to have done that itself, or never made
-    // the page: it may be another daemon's, still running under this name.
+    // A daemon killed by a signal couldn't unlink its telemetry page (#328); one that exited must
+    // have done it itself.
     void exited(int status) {
         if (WIFSIGNALED(status)) {
             ::shm_unlink(telemetry.c_str());
@@ -158,8 +132,6 @@ struct Daemon {
         pid = -1;
     }
 
-    // Waits for the process to exit and returns its exit code, or nothing if
-    // it didn't exit within `timeout` or was killed by a signal.
     std::optional<int> wait_for_exit(std::chrono::milliseconds timeout) {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         while (std::chrono::steady_clock::now() < deadline) {

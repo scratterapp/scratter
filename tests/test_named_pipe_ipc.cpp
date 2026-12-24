@@ -1,11 +1,3 @@
-// Tests for the Windows IPC channel (src/pal/win32/named_pipe_ipc.cpp).
-//
-// The same contract as test_unix_seqpacket_ipc.cpp, plus what's particular to
-// a named pipe: the SID in its name, its owner and DACL, a busy pipe, and a
-// message bigger than any frame from a client that isn't ours. Both ends run in
-// this one process on one reactor. The pipe namespace is machine-wide, so each
-// run uses an endpoint with its process id in it.
-
 #include "ipc_channel.hpp"
 #include "reactor.hpp"
 
@@ -57,7 +49,6 @@ std::vector<std::byte> message_of(std::size_t size, std::uint8_t fill) {
     return std::vector<std::byte>(size, static_cast<std::byte>(fill));
 }
 
-// The current user's SID, as text and as a SID.
 struct CurrentUser {
     alignas(TOKEN_USER) unsigned char buf[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
     std::wstring text;
@@ -79,7 +70,6 @@ std::wstring full_pipe_name() {
     return L"\\\\.\\pipe\\" + std::wstring(endpoint().begin(), endpoint().end()) + L"." + user.text;
 }
 
-// Opens the pipe without IpcChannel, as some other program would.
 HANDLE open_raw_client() {
     const HANDLE pipe = ::CreateFileW(full_pipe_name().c_str(), GENERIC_READ | GENERIC_WRITE, 0,
                                       nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
@@ -90,7 +80,6 @@ HANDLE open_raw_client() {
     return pipe;
 }
 
-// A connected pair: the listener, the UI's channel and the daemon's channel.
 struct Connection {
     Reactor reactor = std::move(*Reactor::create());
     IpcListener listener = std::move(*IpcListener::listen(reactor, endpoint()));
@@ -130,7 +119,6 @@ TEST_CASE("bad endpoint names are rejected", "[ipc]") {
         CHECK(channel.error() == std::errc::invalid_argument);
     }
 
-    // A pipe name, \\.\pipe\ and the SID included, is at most 256 characters.
     const std::string too_long(256, 'x');
     const auto long_listener = IpcListener::listen(*reactor, too_long);
     REQUIRE_FALSE(long_listener.has_value());
@@ -178,7 +166,6 @@ TEST_CASE("the pipe is named after the user and only they can open it", "[ipc]")
     auto listener = IpcListener::listen(*reactor, endpoint());
     REQUIRE(listener.has_value());
 
-    // \\.\pipe\<endpoint>.<SID> exists.
     const HANDLE pipe = open_raw_client();
     REQUIRE(pipe != INVALID_HANDLE_VALUE);
 
@@ -214,7 +201,6 @@ TEST_CASE("a second listener on the same endpoint gets address_in_use", "[ipc]")
     REQUIRE_FALSE(second.has_value());
     CHECK(second.error() == std::errc::address_in_use);
 
-    // The failed attempt must not have disturbed the first listener.
     CHECK(IpcChannel::connect(*reactor, endpoint()).has_value());
 }
 
@@ -231,7 +217,6 @@ TEST_CASE("the pipe goes away with the listener", "[ipc]") {
     REQUIRE_FALSE(channel.has_value());
     CHECK(channel.error() == std::errc::no_such_file_or_directory);
 
-    // And the name is free for the next daemon.
     CHECK(IpcListener::listen(*reactor, endpoint()).has_value());
 }
 
@@ -241,8 +226,6 @@ TEST_CASE("a busy pipe gives resource_unavailable_try_again until accept()", "[i
     auto listener = IpcListener::listen(*reactor, endpoint());
     REQUIRE(listener.has_value());
 
-    // Connect without accepting or running the reactor until every waiting
-    // instance is taken.
     std::vector<IpcChannel> clients;
     std::optional<std::error_code> refused;
     for (int i = 0; i < 64 && !refused; ++i) {
@@ -257,7 +240,6 @@ TEST_CASE("a busy pipe gives resource_unavailable_try_again until accept()", "[i
     CHECK(*refused == std::errc::resource_unavailable_try_again);
     CHECK_FALSE(clients.empty());
 
-    // Accepting makes room again.
     std::vector<IpcChannel> servers;
     for (;;) {
         auto accepted = listener->accept();
@@ -275,7 +257,6 @@ TEST_CASE("messages keep their boundaries in both directions", "[ipc]") {
     Connection c;
     std::array<std::byte, am::common::kMaxFrameBytes> buffer{};
 
-    // Three sends of different sizes must come out as three receives.
     for (const std::size_t size : {std::size_t{32}, std::size_t{1}, am::common::kMaxFrameBytes}) {
         const auto message = message_of(size, static_cast<std::uint8_t>(size));
         const auto sent = c.client.send(message);
@@ -290,7 +271,6 @@ TEST_CASE("messages keep their boundaries in both directions", "[ipc]") {
         CHECK(buffer[size - 1] == static_cast<std::byte>(static_cast<std::uint8_t>(size)));
     }
 
-    // And back the other way.
     REQUIRE(c.server.send(message_of(40, 7)).value() == IoStatus::Done);
     const auto reply = c.client.receive(buffer);
     REQUIRE(reply.has_value());
@@ -326,7 +306,6 @@ TEST_CASE("the readable callback runs when a message arrives", "[ipc]") {
     REQUIRE(c.client.send(message_of(32, 2)).value() == IoStatus::Done);
     CHECK(run_until(c.reactor, [&] { return messages == 2; }));
 
-    // And again, after the first ones were read from inside the callback.
     REQUIRE(c.client.send(message_of(32, 3)).value() == IoStatus::Done);
     CHECK(run_until(c.reactor, [&] { return messages == 3; }));
 }
@@ -334,7 +313,7 @@ TEST_CASE("the readable callback runs when a message arrives", "[ipc]") {
 TEST_CASE("a readable callback set after the message arrived still runs", "[ipc]") {
     Connection c;
     REQUIRE(c.client.send(message_of(32, 1)).value() == IoStatus::Done);
-    REQUIRE(c.reactor.run_once(20ms).has_value()); // the read finishes with nobody to tell
+    REQUIRE(c.reactor.run_once(20ms).has_value());
 
     bool readable = false;
     c.server.set_readable_callback([&] { readable = true; });
@@ -373,8 +352,6 @@ TEST_CASE("message size limits", "[ipc]") {
     }
 }
 
-// IpcChannel never sends more than kMaxFrameBytes, but another program on the
-// pipe can. The channel reads past it, reports message_size once, and goes on.
 TEST_CASE("a message bigger than any frame is dropped whole", "[ipc]") {
     auto reactor = Reactor::create();
     REQUIRE(reactor.has_value());
@@ -391,8 +368,6 @@ TEST_CASE("a message bigger than any frame is dropped whole", "[ipc]") {
     int readable = 0;
     server.set_readable_callback([&] { ++readable; });
 
-    // Overlapped writes, since nobody reads until they're all queued. Each
-    // gets its own OVERLAPPED, waited for at the end.
     const auto huge = message_of(3 * am::common::kMaxFrameBytes + 5, 1);
     const auto tiny = message_of(32, 2);
     const auto lead = message_of(16, 3);
@@ -413,9 +388,8 @@ TEST_CASE("a message bigger than any frame is dropped whole", "[ipc]") {
         write(tiny);
     }
     SECTION("already waiting when a read starts") {
-        // The lead message completes the pending read. The channel's next
-        // ReadFile starts only when receive() takes it, by which time the big
-        // one is in the pipe, so that ReadFile finishes at once with part of it.
+        // The channel's next ReadFile starts when receive() takes the lead message. By then the big
+        // one is in the pipe, so that read finishes at once with part of it.
         write(lead);
         write(huge);
         write(tiny);
@@ -450,8 +424,6 @@ TEST_CASE("a message bigger than any frame is dropped whole", "[ipc]") {
     CHECK(next == std::size_t{32});
     CHECK(buffer[0] == std::byte{2});
 
-    // The readable callback keeps working after the oversized message: no
-    // packet was miscounted on the way.
     readable = 0;
     write(tiny);
     CHECK(run_until(*reactor, [&] { return readable > 0; }));
@@ -480,7 +452,7 @@ TEST_CASE("a full pipe gives WouldBlock, then the writable callback", "[ipc]") {
             break;
         }
         ++sent;
-        REQUIRE(sent < 10000); // the pipe's buffer is finite
+        REQUIRE(sent < 10000);
     }
     INFO(sent << " full-size frames fit before WouldBlock");
     CHECK(sent > 0);
@@ -488,7 +460,6 @@ TEST_CASE("a full pipe gives WouldBlock, then the writable callback", "[ipc]") {
     bool writable = false;
     c.client.set_writable_callback([&] { writable = true; });
 
-    // Nobody is reading yet, so the callback mustn't run.
     REQUIRE(c.reactor.run_once(20ms).has_value());
     CHECK_FALSE(writable);
 
@@ -523,7 +494,6 @@ TEST_CASE("the other end closing gives PeerClosed", "[ipc]") {
     REQUIRE(sent.has_value());
     CHECK(*sent == IoStatus::PeerClosed);
 
-    // Nothing more is reported after PeerClosed.
     readable = false;
     REQUIRE(c.reactor.run_once(20ms).has_value());
     CHECK_FALSE(readable);
@@ -562,9 +532,6 @@ TEST_CASE("a hang-up with no readable callback doesn't spin the reactor", "[ipc]
     CHECK(received->status == IoStatus::PeerClosed);
 }
 
-// The peer sends one last message and closes before it is read. The message
-// must still come out of receive() before PeerClosed, in both directions
-// (amctl watch relies on getting the daemon's last event).
 TEST_CASE("messages sent just before a hang-up are still received", "[ipc]") {
     Connection c;
     std::array<std::byte, 64> buffer{};
@@ -622,7 +589,6 @@ TEST_CASE("a client that leaves before accept() is a channel that's already clos
     REQUIRE(received.has_value());
     CHECK(received->status == IoStatus::PeerClosed);
 
-    // The listener carries on.
     CHECK(IpcChannel::connect(*reactor, endpoint()).has_value());
 }
 
@@ -639,7 +605,6 @@ TEST_CASE("a channel can be destroyed from inside its own callback", "[ipc]") {
     REQUIRE(c.client.send(message_of(32, 1)).value() == IoStatus::Done);
     CHECK(run_until(c.reactor, [&] { return !server.has_value(); }));
 
-    // The reactor must keep working with the channel gone.
     REQUIRE(c.reactor.run_once(10ms).has_value());
 }
 

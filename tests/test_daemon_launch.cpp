@@ -1,8 +1,3 @@
-// Tests for starting the daemon from the window
-// (src/pal/interfaces/daemon_launch.hpp, #407) on Linux, which doesn't have it
-// yet: launch_daemon() has to say so, and the window keeps waiting as before.
-// Windows has test_daemon_launch_win32.cpp.
-
 #include "daemon_launch.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -13,7 +8,6 @@
 
 using am::pal::LaunchedDaemon;
 
-// Move-only, like the other interfaces: one LaunchedDaemon watches one process.
 static_assert(!std::is_copy_constructible_v<LaunchedDaemon>);
 static_assert(!std::is_copy_assignable_v<LaunchedDaemon>);
 static_assert(std::is_nothrow_move_constructible_v<LaunchedDaemon>);
