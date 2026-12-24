@@ -245,6 +245,8 @@ template <typename Listener> class SignInPageHost {
                 ended = std::move(result.ended);
                 end();
                 close_at_ = Clock::now() + (page_.saving() ? times_.saving : times_.linger);
+            } else if (result.ended) {
+                wipe_secrets(*result.ended); // too late: nobody waits for its token
             }
         }
         std::string bytes = sign_in_http_bytes(answer);

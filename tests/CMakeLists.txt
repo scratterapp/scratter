@@ -250,6 +250,11 @@ if(TARGET test_hot_path_allocations)
     target_link_libraries(test_hot_path_allocations PRIVATE am_page_events)
 endif()
 
+# test_sign_in_page_host replaces operator new too, to look for a token in what's
+# freed. It stays in the ThreadSanitizer build for its threads, without that part.
+target_compile_definitions(test_sign_in_page_host PRIVATE
+                           AM_COUNTS_FREES=$<NOT:$<BOOL:${AM_ENABLE_TSAN}>>)
+
 # Reading the developer token on its own thread (token_reader.hpp), and what
 # the daemon says about a song (song_info.hpp, in test_track_metadata).
 target_link_libraries(test_token_reader PRIVATE am_net)
