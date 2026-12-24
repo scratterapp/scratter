@@ -91,6 +91,7 @@ set(AM_TESTS
     test_tray_icon
     test_daemon_starter
     test_tray_actions
+    test_crash_dumps
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
