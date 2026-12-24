@@ -35,9 +35,13 @@ namespace {
 constexpr std::string_view kLateToken = "LateTokenLateTokenLateTokenLateTokenLateToken";
 
 // While `watching`, how many heap blocks were freed with kLateToken still in
-// them. operator new, below, keeps each block's size in front of it.
+// them. operator new, below, keeps each block's size in front of it. Not under
+// ThreadSanitizer (AM_COUNTS_FREES is 0): its runtime defines operator new
+// itself, so there the count stays 0 and only the threads are checked.
 std::atomic<bool> watching{false};
 std::atomic<int> freed_with_token{0};
+
+#if AM_COUNTS_FREES
 constexpr std::size_t kSizeRoom = alignof(std::max_align_t);
 
 void* allocate(std::size_t bytes) noexcept {
@@ -62,6 +66,7 @@ void release(void* memory) noexcept {
     }
     std::free(block);
 }
+#endif
 
 using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
@@ -315,6 +320,7 @@ struct SignIn {
 
 } // namespace
 
+#if AM_COUNTS_FREES
 void* operator new(std::size_t bytes) { return allocate(bytes); }
 void* operator new[](std::size_t bytes) { return allocate(bytes); }
 void* operator new(std::size_t bytes, const std::nothrow_t& /*unused*/) noexcept {
@@ -329,6 +335,7 @@ void operator delete(void* memory, std::size_t /*unused*/) noexcept { release(me
 void operator delete[](void* memory, std::size_t /*unused*/) noexcept { release(memory); }
 void operator delete(void* memory, const std::nothrow_t& /*unused*/) noexcept { release(memory); }
 void operator delete[](void* memory, const std::nothrow_t& /*unused*/) noexcept { release(memory); }
+#endif
 
 TEST_CASE("a sign-in from address to token, served without CEF", "[sign_in_page_host]") {
     SignIn sign_in;
