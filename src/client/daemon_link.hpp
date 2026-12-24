@@ -120,6 +120,11 @@ class DaemonLink {
     // view switches and volume adjustments without unpausing on failure).
     RequestId replace_queue(std::vector<common::QueueItem> items, std::size_t start_index = 0,
                             bool play_if_paused = false);
+    // Adds `items` (1 to kMaxQueueItems) at the end of the daemon's queue
+    // (QueueAppendReq, #466). What plays goes on; an empty queue starts with
+    // the first of them. Failed when the queue would grow past kMaxQueueItems,
+    // and, on an empty queue, when the first can't be started.
+    RequestId append_queue(std::vector<common::QueueItem> items);
     // Jumps to `position_micros` from the start of what plays. Ok once the
     // seek has started; the new position arrives in DaemonState (and the
     // telemetry page) when it's done. NotSupported when what plays has no
@@ -130,12 +135,16 @@ class DaemonLink {
     // NotSupported: it can't serve the sign-in page.
     RequestId sign_in();
     RequestId sign_out();
+    // How many times sign_out() was called. For the window's thread, which
+    // makes the calls.
+    [[nodiscard]] std::uint64_t sign_outs() const { return sign_outs_; }
     // Asks where sign-in stands. When the keyring wouldn't hand the sign-in
     // over (Unavailable with VaultRefused), the daemon reads it again:
     // DaemonState::auth goes to Checking, then to what it found.
     RequestId check_sign_in();
 
   private:
+    std::uint64_t sign_outs_ = 0;
     struct Impl;
     explicit DaemonLink(std::unique_ptr<Impl> impl);
     RequestId ask(Command command, std::uint8_t volume_percent,

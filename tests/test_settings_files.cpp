@@ -1,6 +1,6 @@
-// Tests for the settings folder (src/pal/interfaces/settings_files.hpp, #385).
-// Neither platform has it yet, so it has to say so. A platform that gets it
-// brings its own tests and takes this case off its list.
+// Tests for the settings folder (src/pal/interfaces/settings_files.hpp, #385)
+// where it isn't written yet, which is Linux: it has to say so. Windows has
+// test_settings_files_win32.cpp.
 
 #include "settings_files.hpp"
 

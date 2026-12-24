@@ -31,7 +31,7 @@ void text(std::string_view words, ImVec4 color) {
 
 } // namespace
 
-void HomeView::draw(const Fonts& fonts, std::string_view problem) {
+void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu) {
     using namespace palette;
     library_.load_home();
     const HomeState home = library_.state().home;
@@ -59,9 +59,10 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem) {
     }
     // At the top, where it's seen: the page is long, and only what was clicked
     // last matters.
-    if (const std::string_view why = problem_.empty() ? problem : problem_; !why.empty()) {
+    if (const std::string_view why = player_.problem().empty() ? problem : player_.problem();
+        !why.empty()) {
         ImGui::Dummy({0.0f, em * 0.3f});
-        text("\xE2\x80\x9C" + asked_name_ + "\xE2\x80\x9D: " + std::string{why}, kAlert);
+        text("\xE2\x80\x9C" + player_.name() + "\xE2\x80\x9D: " + std::string{why}, kAlert);
     }
     if (!home.page) {
         return;
@@ -95,7 +96,7 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem) {
             if (column != 0) {
                 ImGui::SameLine(0.0f, gap);
             }
-            draw_item(item, which++, side);
+            draw_item(item, which++, side, menu);
             column = (column + 1) % columns;
         }
     }
@@ -103,7 +104,7 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem) {
     text(any ? "Stations aren't shown yet." : "Nothing to show yet.", kTextDim);
 }
 
-void HomeView::draw_item(const net::HomeItem& item, std::size_t which, float side) {
+void HomeView::draw_item(const net::HomeItem& item, std::size_t which, float side, SongMenu& menu) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -112,19 +113,19 @@ void HomeView::draw_item(const net::HomeItem& item, std::size_t which, float sid
     ImGui::PushID(static_cast<int>(which));
     const bool clicked =
         ImGui::InvisibleButton("##item", {side, side + em * 3.0f}, ImGuiButtonFlags_EnableNav);
+    // Before the early return below: an open menu stays while its cover is
+    // scrolled out of view. The page is only drawn while signed in.
+    const bool menu_open = menu.draw_item(item.href, name, true, library_);
     ImGui::PopID();
-    const bool waiting = asked_ != 0 && asked_id_ == item.id;
+    const bool waiting = player_.waiting_for(item.id);
     if (clicked && !waiting) {
-        asked_id_ = std::string{item.id};
-        asked_name_ = std::string{name};
-        problem_.clear();
-        asked_ = library_.fetch_item_songs(item.href);
+        player_.ask(item.href, item.id, name);
     }
     if (!ImGui::IsItemVisible()) {
         return; // its cover isn't needed until it's scrolled to
     }
     const bool hovered = ImGui::IsItemHovered();
-    if (hovered || waiting) {
+    if (hovered || waiting || menu_open) {
         const float edge = em * 0.4f;
         draw.AddRectFilled({at.x - edge, at.y - edge},
                            {at.x + side + edge, at.y + side + em * 3.0f}, to_u32(kSurface),
@@ -141,34 +142,16 @@ void HomeView::draw_item(const net::HomeItem& item, std::size_t which, float sid
     }
 }
 
-std::optional<HomeView::Play> HomeView::take_play() {
+std::optional<ItemPlayer::Play> HomeView::take_play() {
     if (refresh_at_ && std::chrono::steady_clock::now() >= *refresh_at_) {
         refresh_at_.reset();
         library_.refresh_home_older_than({});
     }
-    if (asked_ == 0) {
-        return std::nullopt;
+    auto play = player_.take();
+    if (play) {
+        refresh_at_ = std::chrono::steady_clock::now() + refresh_after_play_;
     }
-    const ItemSongs songs = library_.state().item_songs;
-    if (songs.id == asked_ && songs.status == FetchStatus::Loading) {
-        return std::nullopt;
-    }
-    const bool ours = songs.id == asked_; // not cleared by a sign-out meanwhile
-    asked_ = 0;
-    if (!ours || songs.status == FetchStatus::Idle) {
-        return std::nullopt;
-    }
-    if (songs.status == FetchStatus::Failed || !songs.songs) {
-        problem_ = songs.message;
-        return std::nullopt;
-    }
-    PlaylistQueue queue = build_playlist_queue(songs.songs->tracks);
-    if (queue.items.empty()) {
-        problem_ = "none of its songs can be played";
-        return std::nullopt;
-    }
-    refresh_at_ = std::chrono::steady_clock::now() + refresh_after_play_;
-    return Play{.id = asked_id_, .name = asked_name_, .queue = std::move(queue)};
+    return play;
 }
 
 } // namespace am::client

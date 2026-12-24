@@ -11,6 +11,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -260,6 +261,32 @@ TEST_CASE("a search fails with a line that says why", "[search]") {
     CHECK_FALSE(search.state().page);
 }
 
+TEST_CASE("an answer too big for the search's parser fails cleanly", "[search]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    // Good JSON, just over 1 MiB of it.
+    std::string huge = read_sample("search.json");
+    huge.append(std::size_t{1024} * 1024, ' ');
+    server.answer(path_for("rooms"), Answer{.body = huge});
+    server.answer(path_for("hallway light"), Answer{.body = read_sample("search.json")});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    search.search("rooms");
+    REQUIRE(wakes.wait_for(search, finished));
+    const SearchState s = search.state();
+    CHECK(s.status == SearchStatus::Failed);
+    CHECK(s.message == "Can't read Apple's answer (the response is too large)");
+    CHECK_FALSE(s.page);
+
+    // The next search works as before.
+    search.search("hallway light");
+    REQUIRE(wakes.wait_for(search,
+                           [](const SearchState& n) { return n.searches == 2 && finished(n); }));
+    CHECK(search.state().status == SearchStatus::Done);
+}
+
 TEST_CASE("a search with no server to answer it fails", "[search]") {
     std::string origin;
     {
@@ -406,6 +433,97 @@ TEST_CASE("350 unknown ids are looked up in two requests, each id once", "[searc
     CHECK(server.requests() == 2);
     CHECK(search.take_lookups().empty());
     CHECK(keyring.reads() == 1);
+}
+
+TEST_CASE("a song one store doesn't have is asked for again in the next (#199)",
+          "[search][lookup]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::vector<std::uint64_t> ids = ids_from(1'000'000, 2);
+    const std::span<const std::uint64_t> all{ids};
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    const auto in_canada = [](std::span<const std::uint64_t> wanted) {
+        return am::net::catalog_songs_request(kToken, "ca", wanted, "").url;
+    };
+
+    SECTION("answered before the store changed") {
+        server.answer(songs_path(all), Answer{.body = songs_body(all.first(1))});
+        server.answer(in_canada(all.subspan(1)), Answer{.body = songs_body(all.subspan(1))});
+        search.lookup_songs(ids);
+        REQUIRE(wait_for_lookups(search, 2).size() == 2);
+
+        search.set_storefront("us"); // the one asked already: nothing changes
+        CHECK(search.store_changes() == 0);
+        search.lookup_songs(ids);
+        std::this_thread::sleep_for(50ms);
+        CHECK(server.requests() == 1);
+
+        search.set_storefront("ca");
+        CHECK(search.store_changes() == 1);
+        search.lookup_songs(ids); // only the one not found goes out
+        const auto got = wait_for_lookups(search, 1);
+        REQUIRE(got.size() == 1);
+        CHECK(got[0].catalog_id == ids[1]);
+        CHECK(got[0].found);
+    }
+    SECTION("answered, but not taken yet") {
+        server.answer(songs_path(all), Answer{.body = songs_body(all.first(1))});
+        search.lookup_songs(ids);
+        REQUIRE(wakes.wait_for(search, [&](const auto&) { return wakes.count() > 0; }));
+        search.set_storefront("ca");
+        const auto got = search.take_lookups();
+        REQUIRE(got.size() == 1); // the one with a name
+        CHECK(got[0].catalog_id == ids[0]);
+    }
+    SECTION("answered after the store changed") {
+        server.answer(songs_path(all), Answer{.body = songs_body(all.first(1)), .delay = 200ms});
+        server.answer(in_canada(all.subspan(1)), Answer{.body = songs_body(all.subspan(1))});
+        search.lookup_songs(ids);
+        REQUIRE(server.wait_for_requests(1, 5s));
+        search.set_storefront("ca");
+        // As the queue does each frame while a name is missing.
+        std::vector<am::client::LookedUpSong> got;
+        for (int i = 0; i < 500 && got.size() < 2; ++i) {
+            search.lookup_songs(ids);
+            for (auto& one : search.take_lookups()) {
+                got.push_back(std::move(one));
+            }
+            std::this_thread::sleep_for(10ms);
+        }
+        REQUIRE(got.size() == 2);
+        CHECK(got[0].found);
+        CHECK(got[1].found);
+        CHECK(got[1].catalog_id == ids[1]);
+        CHECK(server.requests() == 2);
+    }
+}
+
+TEST_CASE("the biggest lookup's answer fits the parser", "[search][lookup]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::vector<std::uint64_t> ids = ids_from(1'000'000, 300);
+    // 3 KB of attributes nobody reads on each song: about 930 KB in all.
+    std::string body = songs_body(ids);
+    const std::string extra = ",\"unread\":\"" + std::string(3000, 'x') + "\"}}";
+    for (std::size_t at = body.find("}}"); at != std::string::npos;
+         at = body.find("}}", at + extra.size())) {
+        body.replace(at, 2, extra);
+    }
+    REQUIRE(body.size() > std::size_t{900} * 1000);
+    REQUIRE(body.size() < std::size_t{1024} * 1024);
+    server.answer(songs_path(ids), Answer{.body = body});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    search.lookup_songs(ids);
+    const auto got = wait_for_lookups(search, 300);
+    REQUIRE(got.size() == 300);
+    for (const auto& song : got) {
+        CHECK(song.found);
+    }
 }
 
 TEST_CASE("ids the catalog doesn't return come back not found", "[search][lookup]") {
@@ -687,3 +805,30 @@ TEST_CASE("closing during a keyring read doesn't wait for the keyring", "[search
 }
 
 } // namespace
+
+TEST_CASE("a search goes to the store named, and to the usual one without it (#199)", "[search]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    const auto store_after = [&](std::string_view storefront) {
+        search.set_storefront(storefront);
+        search.search("hallway light");
+        CHECK(wakes.wait_for(search, finished));
+        const std::string request = server.last_request();
+        constexpr std::string_view kBefore = "GET /v1/catalog/";
+        return request.starts_with(kBefore) ? request.substr(kBefore.size(), 3) : request;
+    };
+    CHECK(store_after("ca") == "ca/");
+    CHECK(store_after("") == "us/");
+    CHECK(store_after("gb") == "gb/");
+    CHECK(store_after("../") == "us/");
+
+    // Song names too.
+    search.set_storefront("ca");
+    const int before = server.requests();
+    search.lookup_songs(std::array<std::uint64_t, 1>{1234});
+    REQUIRE(server.wait_for_requests(before + 1, 5s));
+    CHECK(server.last_request().starts_with("GET /v1/catalog/ca/songs?ids=1234 "));
+}

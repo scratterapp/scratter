@@ -211,6 +211,20 @@ TEST_CASE("an am:sign-in line from the page is no event") {
     CHECK(on.browser.take().empty());
 }
 
+TEST_CASE("an am:token line is handed over and wiped (#300)") {
+    OnPlayer on;
+    std::string line = "am:token made-up+token/0==";
+    on.session.page_line(line);
+    CHECK(line.empty());
+    REQUIRE(on.browser.events.size() == 1);
+    CHECK(on.browser.events[0].kind == PageEventKind::UserToken);
+    CHECK(on.browser.events[0].user_token == "made-up+token/0==");
+    std::string bad = "am:token made up";
+    on.session.page_line(bad);
+    CHECK(bad.empty());
+    CHECK(on.browser.events.size() == 1);
+}
+
 TEST_CASE("the page going away is loaded again after a wait") {
     OnPlayer on;
     const auto delay = on.session.page_gone(on.now + 1s);

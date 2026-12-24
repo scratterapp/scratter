@@ -3,6 +3,7 @@
 #include "common/https_url.hpp"
 #include "common/ipc_messages.hpp"
 #include "daemon/cef_host/page_policy.hpp"
+#include "daemon/cef_host/page_scripts.hpp"
 
 #include <simdjson.h>
 
@@ -75,6 +76,17 @@ using Result = std::expected<PageEvent, std::string_view>;
         return std::nullopt;
     }
     return value;
+}
+
+// am:token TOKEN. The token goes back into scripts, so it's held to the same
+// shape as the one from the sign-in.
+[[nodiscard]] Result renewed_token(std::string_view rest) {
+    if (!is_user_token_text(rest)) {
+        return bad("am:token needs a Music-User-Token");
+    }
+    PageEvent event = event_of(PageEventKind::UserToken);
+    event.user_token = rest;
+    return event;
 }
 
 // am:ended LOAD: the song amLoad() number LOAD loaded is over.
@@ -334,6 +346,9 @@ std::expected<PageEvent, std::string_view> parse_page_event(std::string_view lin
     const bool more = space != std::string_view::npos;
     if (name == "ready") {
         return simple(PageEventKind::Ready, more);
+    }
+    if (name == "token") {
+        return renewed_token(rest);
     }
     if (name == "ended") {
         return ended(rest);

@@ -75,7 +75,7 @@ struct BrowserHost::Impl {
         sign_in.reset(); // joins its thread, so nothing is pushed after this
         const std::lock_guard lock(sign_in_mutex);
         for (PageEvent& event : sign_in_events) {
-            net::wipe_secret(event.user_token);
+            wipe_secrets(event);
         }
         sign_in_events.clear();
     }
@@ -173,6 +173,9 @@ bool BrowserHost::set_user_token(std::string&& token) {
 }
 
 void BrowserHost::sign_in() {
+    if (impl_->sign_in && impl_->sign_in->saving()) {
+        return; // its page is still waiting to hear, and a second token would be turned down
+    }
     if (!impl_->sign_in || impl_->sign_in->ended()) {
         impl_->sign_in.reset(); // the last one's server, if it's still finishing
         auto fail = [&](std::string why) {

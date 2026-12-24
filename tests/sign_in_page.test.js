@@ -162,9 +162,13 @@ test('a token the daemon refuses stays on the page, to try again', async () => {
 });
 
 // After the daemon's ten minutes the server answers 404 for a moment, then is
-// gone, so trying again can't work (#301).
-for (const [what, sent] of [['has ended', { ok: false, status: 404 }], ['is gone', null]]) {
-    test(`once the sign-in ${what}, the page says to start again from the app`, async () => {
+// gone, so trying again can't work (#301). With no answer at all the page
+// can't tell whether the token arrived, and doesn't pretend to (#512).
+for (const [what, sent, says] of [
+    ['has ended', { ok: false, status: 404 }, /has ended\. Start it again from the app/],
+    ['doesn\'t answer', null, /didn't answer\. Check there whether you're signed in/],
+]) {
+    test(`once the sign-in ${what}, the page says to go back to the app`, async () => {
         const p = openPage({ sent });
         await settle();
         await p.go.onclick();
@@ -172,7 +176,7 @@ for (const [what, sent] of [['has ended', { ok: false, status: 404 }], ['is gone
         assert.equal(p.posts.length, 1);
         assert.deepEqual(p.replaced, []);
         assert.equal(p.go.hidden, true);
-        assert.match(p.note.textContent, /Start it again from the app/);
+        assert.match(p.note.textContent, says);
         assert.deepEqual(p.written, []);
         assert.equal(p.page.localStorage.length, 0);
         assert.equal(p.page.sessionStorage.length, 0);

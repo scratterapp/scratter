@@ -1,4 +1,5 @@
-// Tests for am-ui's embedded fonts and color emoji fallback (src/client/theme.cpp).
+// Tests for am-ui's themes, embedded fonts and color emoji fallback
+// (src/client/theme.cpp).
 // Runs Dear ImGui headless without a window or GPU, checking that 32-bit
 // codepoints and FreeType are enabled and that ASCII, non-Latin, and full-color
 // emoji codepoints all resolve from the expected merged source in every font.
@@ -9,7 +10,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <imgui.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <string_view>
 
 // Emoji above U+FFFF (fire, musical note, faces, etc.) require 32-bit ImWchar.
 static_assert(sizeof(ImWchar) == 4);
@@ -163,4 +167,64 @@ TEST_CASE("emoji playlist and track names measure and draw cleanly", "[theme][fo
 
     ImGui::End();
     ImGui::Render();
+}
+
+namespace {
+
+// WCAG 2's contrast between two colors, 1 to 21.
+float luminance(ImVec4 c) {
+    const auto channel = [](float v) {
+        return v <= 0.03928f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+    };
+    return 0.2126f * channel(c.x) + 0.7152f * channel(c.y) + 0.0722f * channel(c.z);
+}
+float contrast(ImVec4 a, ImVec4 b) {
+    const float la = luminance(a);
+    const float lb = luminance(b);
+    return (std::max(la, lb) + 0.05f) / (std::min(la, lb) + 0.05f);
+}
+
+} // namespace
+
+TEST_CASE("text can be read in every theme (#470)", "[theme]") {
+    CHECK(contrast({0, 0, 0, 1}, {1, 1, 1, 1}) > 20.9f); // the sum itself
+    for (const am::client::Theme& theme : am::client::kThemes) {
+        CAPTURE(theme.key);
+        const am::client::Palette& p = theme.colors;
+        // 4.5 to 1 is WCAG AA, what docs/release-checklist.md asks for.
+        for (const ImVec4 behind : {p.background, p.surface, p.raised}) {
+            CAPTURE(behind.x);
+            CHECK(contrast(p.text, behind) >= 4.5f);
+            CHECK(contrast(p.text_dim, behind) >= 4.5f);
+            // Progress bars aren't text: 3 to 1.
+            CHECK(contrast(p.accent, behind) >= 3.0f);
+        }
+        CHECK(contrast(p.alert, p.background) >= 4.5f);
+        CHECK(contrast(p.alert, p.surface) >= 4.5f);
+        CHECK(contrast(p.deep, p.text) >= 4.5f); // a lit chip
+    }
+}
+
+TEST_CASE("every theme has its own key and name (#470)", "[theme]") {
+    for (const am::client::Theme& theme : am::client::kThemes) {
+        CHECK(&am::client::theme_of(theme.id) == &theme);
+        CHECK(std::ranges::count_if(am::client::kThemes, [&](const am::client::Theme& other) {
+                  return std::string_view{other.key} == theme.key ||
+                         std::string_view{other.name} == theme.name;
+              }) == 1);
+    }
+}
+
+TEST_CASE("a theme put on changes the colors the views and ImGui draw with (#470)", "[theme]") {
+    const HeadlessImGui imgui;
+    am::client::apply_style(1.0f);
+    const float padding = ImGui::GetStyle().WindowPadding.x;
+    const am::client::Theme& paper = am::client::theme_of(am::client::ThemeId::Paper);
+    am::client::use_theme(paper.id);
+    CHECK(am::client::palette::kText.x == paper.colors.text.x);
+    CHECK(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x == paper.colors.background.x);
+    CHECK(ImGui::GetStyle().Colors[ImGuiCol_InputTextCursor].x == paper.colors.text.x);
+    CHECK(ImGui::GetStyle().WindowPadding.x == padding); // only the colors
+    am::client::use_theme(am::client::kThemes[0].id);
+    CHECK(am::client::palette::kText.x == am::client::kThemes[0].colors.text.x);
 }

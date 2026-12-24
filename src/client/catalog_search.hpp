@@ -89,8 +89,8 @@ struct LookedUpSong {
 };
 
 struct CatalogSearchOptions {
-    std::string storefront{"us"};
-    std::uint32_t limit = 25; // of each kind; Apple's most is net::kMaxSearchLimit
+    std::string storefront{"us"}; // until set_storefront() names the user's own
+    std::uint32_t limit = 25;     // of each kind; Apple's most is net::kMaxSearchLimit
     // Apple's, unless a test points it at a server on this machine.
     std::string origin{net::kMusicApiOrigin};
     // The clock the lookup retries wait by (steady_clock::now() when empty).
@@ -137,6 +137,14 @@ class CatalogSearch {
     // Spaces around it are dropped, and a term of nothing but spaces is
     // ignored.
     void search(std::string_view term);
+
+    // Which country's store to search and look songs up in from now on ("ca");
+    // empty, or anything that isn't one, for CatalogSearchOptions::storefront.
+    // Song ids the last store didn't have may be looked up again in the new one.
+    void set_storefront(std::string_view storefront);
+    // Goes up each time that changes the store: whoever kept which songs
+    // weren't found should forget them then.
+    [[nodiscard]] std::uint64_t store_changes() const;
 
     [[nodiscard]] SearchState state() const;
 

@@ -256,8 +256,9 @@ template <typename Browser> class PageSession {
     }
 
     // A line the page on show sent: an am: line is parsed and handed to the
-    // daemon (page_events.hpp), anything else only logged. The page never
-    // prints a token (docs/CEF.md), so the am: lines are logged too.
+    // daemon (page_events.hpp), anything else only logged. Only am:token
+    // carries a secret (docs/CEF.md): it's never logged, and `line` is wiped.
+    // Every other am: line is logged too.
     void page_line(std::string& line) {
         // Through loggable(): the page's code is Apple's, and a line could
         // hold terminal escapes.
@@ -266,12 +267,19 @@ template <typename Browser> class PageSession {
             return;
         }
         auto event = parse_page_event(line);
+        // Good or bad: whatever follows these words may be the token.
+        const bool secret = std::string_view{line}.starts_with("am:token");
+        if (secret) {
+            net::wipe_secret(line);
+        }
         if (!event) {
             std::fprintf(stderr, "the page sent a bad am: line (%.*s)\n",
                          static_cast<int>(event.error().size()), event.error().data());
             return;
         }
-        std::fprintf(stderr, "page: %s\n", loggable(line, 300).c_str());
+        if (!secret) {
+            std::fprintf(stderr, "page: %s\n", loggable(line, 300).c_str());
+        }
         browser_.hand_over(std::move(*event));
     }
 

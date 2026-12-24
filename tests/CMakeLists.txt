@@ -38,6 +38,7 @@ set(AM_TESTS
     test_telemetry_seqlock
     test_resampler_drift
     test_audio_path
+    test_equalizer
     test_spectrum
     test_amctl_args
     test_credential_vault
@@ -81,7 +82,9 @@ set(AM_TESTS
     test_theme
     test_web_view
     test_loopback_peer
-    test_settings_files
+    test_settings
+    test_window_settings
+    test_recent_searches
     test_web_audio_ring
     test_hot_path_allocations
     test_tray_icon
@@ -106,7 +109,7 @@ if(LINUX)
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
          test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
-         test_loopback_listener)
+         test_loopback_listener test_settings_files)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -122,12 +125,13 @@ endif()
 # takes it out again. test_daemon_launch_win32 starts cmd.exe as if it were the
 # daemon (#407). test_loopback_peer_win32 reads Windows's TCP tables and makes
 # real loopback connections, and test_loopback_listener_win32 makes them to the
-# sign-in page's server (#289).
+# sign-in page's server (#289). test_settings_files_win32 makes the real settings
+# folder (#385), and leaves it as it is.
 if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
          test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id
          test_notify_icon test_daemon_launch_win32 test_loopback_peer_win32
-         test_loopback_listener_win32)
+         test_loopback_listener_win32 test_settings_files_win32)
 endif()
 
 # The Linux web view on the system's QtWebEngine (#426), driven for real, and
@@ -214,6 +218,7 @@ target_link_libraries(test_imgui_flags PRIVATE am_imgui)
 
 # Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
 target_link_libraries(test_theme PRIVATE am_client_theme)
+target_link_libraries(test_window_settings PRIVATE am_client_theme)
 # SDL alone: LiveRedraw is an SDL event watcher.
 target_link_libraries(test_live_redraw PRIVATE SDL3::SDL3-static)
 
@@ -275,6 +280,11 @@ if(TARGET test_hot_path_allocations)
     target_sources(test_hot_path_allocations PRIVATE allocation_counter.cpp)
     target_link_libraries(test_hot_path_allocations PRIVATE am_page_events)
 endif()
+
+# test_sign_in_page_host replaces operator new too, to look for a token in what's
+# freed. It stays in the ThreadSanitizer build for its threads, without that part.
+target_compile_definitions(test_sign_in_page_host PRIVATE
+                           AM_COUNTS_FREES=$<NOT:$<BOOL:${AM_ENABLE_TSAN}>>)
 
 # Reading the developer token on its own thread (token_reader.hpp), and what
 # the daemon says about a song (song_info.hpp, in test_track_metadata).
@@ -563,6 +573,9 @@ add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/settings_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/song_menu.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_client_library
                                                 am_client_covers am_imgui SDL3_image::SDL3_image
@@ -600,6 +613,7 @@ catch_discover_tests(test_seek_bar)
 
 # The now-playing view, drawn the same way.
 add_executable(test_now_playing_view test_now_playing_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
@@ -643,7 +657,8 @@ catch_discover_tests(test_waiting_view)
 # SDL_FRAMEBUFFER_ACCELERATION=0 the offscreen driver copies frames out through
 # Mesa's EGL, which leaks a little of its own memory and fails that check.
 add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5)
-set_tests_properties(am_ui_opens_and_closes PROPERTIES
+add_test(NAME am_ui_takes_another_vault COMMAND am-ui --frames 5 --vault am-test-no-entry)
+set_tests_properties(am_ui_opens_and_closes am_ui_takes_another_vault PROPERTIES
                      ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
 
 # Task Manager names a process by the FileDescription in its exe's version
@@ -684,6 +699,13 @@ if(Python3_FOUND)
     # The report the nightly mutation job prints (tools/mutation/mutation_report.py).
     add_test(NAME mutation_report_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/mutation/test_mutation_report.py")
+    # What footprint.py and soak.py make of memory that's swapped out. Both read /proc.
+    if(LINUX)
+        add_test(NAME footprint_tests
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/perf/test_footprint.py")
+        add_test(NAME soak_tests
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/test_soak.py")
+    endif()
 endif()
 
 # Runs the player page's script under Node with a fake MusicKit and checks the
