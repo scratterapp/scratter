@@ -533,6 +533,7 @@ add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/settings_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/song_menu.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
@@ -572,6 +573,7 @@ catch_discover_tests(test_seek_bar)
 
 # The now-playing view, drawn the same way.
 add_executable(test_now_playing_view test_now_playing_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp

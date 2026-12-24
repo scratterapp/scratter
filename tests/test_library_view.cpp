@@ -1409,7 +1409,7 @@ TEST_CASE("Settings in the side bar opens the themes, and a click picks one (#47
     const ImVec2 size{960.0f, 600.0f};
     const Headless imgui{size};
     Scene scene;
-    am::client::SettingsView settings{am::client::kThemes[0].id};
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
     scene.view.set_settings(&settings);
     REQUIRE(scene.wait_until_loaded());
     for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
@@ -1438,7 +1438,7 @@ TEST_CASE("Settings in the side bar opens the themes, and a click picks one (#47
 TEST_CASE("Search and Settings take turns in the middle (#470)", "[library][settings]") {
     const Headless imgui{{960.0f, 600.0f}};
     SearchScene s;
-    am::client::SettingsView settings{am::client::kThemes[0].id};
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
     s.scene.view.set_settings(&settings);
     s.open_search();
     for (int y = 0; y < 300 && !s.scene.view.settings_open(); y += 6) {
@@ -1446,6 +1446,122 @@ TEST_CASE("Search and Settings take turns in the middle (#470)", "[library][sett
     }
     CHECK(s.scene.view.settings_open());
     CHECK_FALSE(s.scene.view.search_open());
+}
+
+TEST_CASE("the settings say why a sign-in or sign-out didn't work (#464)", "[library][settings]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    const Headless imgui{{960.0f, 900.0f}};
+    Scene scene;
+    scene.state.connection_count = 1;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.settings_open());
+    static std::string drawn;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        drawn = text;
+    };
+    const auto says = [&scene](std::string_view words) {
+        drawn.clear();
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        ImGui::LogToClipboard();
+        scene.view.draw(scene.fonts, scene.state, scene.telemetry, *scene.link, {}, scene.screen);
+        ImGui::LogFinish();
+        ImGui::Render();
+        CHECK(drawn.find("Settings") != std::string::npos);
+        return drawn.find(words) != std::string::npos;
+    };
+    CHECK_FALSE(says("keyring"));
+
+    SECTION("the keyring refuses the sign-out") {
+        scene.state.auth_problem = am::common::AuthProblem::VaultRefused;
+        CHECK(says("didn't let the daemon in"));
+        scene.state.auth_problem = am::common::AuthProblem::None;
+        CHECK_FALSE(says("didn't let the daemon in"));
+    }
+    SECTION("the daemon says no") {
+        scene.state.last_result = am::client::CommandResult{
+            .id = 7, .command = Command::SignOut, .outcome = CommandOutcome::Failed};
+        CHECK(says("Couldn't sign out"));
+        ++scene.state.connection_count; // another daemon didn't
+        CHECK_FALSE(says("Couldn't sign out"));
+        // Nothing about the rest: that has places of its own.
+        scene.state.last_result->id = 8;
+        scene.state.last_result->command = Command::Play;
+        CHECK_FALSE(says("Couldn't"));
+    }
+}
+
+TEST_CASE("the settings sign in, and ask before signing out (#464)", "[library][settings]") {
+    using am::client::Command;
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.settings_open());
+    const auto popup_open = [] { return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup); };
+    // The chip, down the left of the pane under the themes.
+    const float x = size.x * 0.24f + ImGui::GetFontSize() * 3.5f;
+
+    SECTION("signed in: a click asks first, and Escape sends nothing") {
+        for (int y = 200; y < 520 && !popup_open(); y += 6) {
+            scene.click({x, static_cast<float>(y)});
+        }
+        REQUIRE(popup_open());
+        const am::client::RequestId before = scene.link->stop();
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+        scene.frame();
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+        scene.frame();
+        CHECK_FALSE(popup_open());
+        CHECK(scene.view.settings_open());
+        CHECK(scene.link->stop() == before + 1); // nothing in between
+    }
+    SECTION("signed in: Sign out in the question signs out") {
+        for (int y = 200; y < 520 && !popup_open(); y += 6) {
+            scene.click({x, static_cast<float>(y)});
+        }
+        REQUIRE(popup_open());
+        // From the right, the first of its two buttons is Sign out.
+        for (int dy = -80; dy < 80 && popup_open(); dy += 6) {
+            for (int dx = 280; dx > -280 && popup_open(); dx -= 6) {
+                scene.click({size.x * 0.5f + static_cast<float>(dx),
+                             size.y * 0.5f + static_cast<float>(dy)});
+            }
+        }
+        CHECK_FALSE(popup_open());
+        CHECK(scene.wait_for_command(Command::SignOut).has_value());
+    }
+    SECTION("signed out: a click signs in") {
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        scene.frame();
+        std::optional<am::client::CommandResult> asked;
+        for (int y = 200; y < 520 && !asked; y += 6) {
+            scene.click({x, static_cast<float>(y)});
+            const auto last = scene.link->state().last_result;
+            if (last && last->command == Command::SignIn) {
+                asked = last;
+            }
+        }
+        if (!asked) {
+            asked = scene.wait_for_command(Command::SignIn);
+        }
+        CHECK(asked.has_value());
+        CHECK_FALSE(popup_open());
+    }
 }
 
 TEST_CASE("Home lists what Apple put together, and a click plays it (#484)", "[library][home]") {

@@ -1,29 +1,43 @@
 #pragma once
 
-// The settings pane (#464): for now, which theme the window has (#470). The
-// library view draws it in its middle pane while "Settings" is open in the side
-// bar.
+// The settings pane (#464): which theme the window has (#470), the Apple ID,
+// and the version. The library view draws it in its middle pane while "Settings" is open in the
+// side bar.
 //
-// It only says what was picked. main_client.cpp puts it on before the next
+// For the theme it only says what was picked. main_client.cpp puts it on before the next
 // frame, so no frame has two themes, and saves it (client/window_settings.hpp).
 
+#include "client/daemon_link.hpp"
 #include "client/theme.hpp"
+#include "client/ui_state.hpp"
+
+#include <cstdint>
+#include <string>
+#include <utility>
 
 namespace am::client {
 
 class SettingsView {
   public:
-    explicit SettingsView(ThemeId theme) : theme_(theme) {}
+    // `version` is the app's, for About.
+    SettingsView(ThemeId theme, std::string version)
+        : theme_(theme), version_(std::move(version)) {}
 
     // Draws into the current ImGui window, from the cursor down. Call between
     // ImGui::NewFrame() and ImGui::Render().
-    void draw(const Fonts& fonts);
+    void draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link);
 
     // The theme picked.
     [[nodiscard]] ThemeId theme() const { return theme_; }
 
   private:
+    void draw_themes();
+    void draw_auth_problems(const DaemonState& state) const;
+
     ThemeId theme_;
+    std::string version_;
+    std::uint64_t seen_connection_ = 0; // a new one closes the sign-out question
+    RequestId results_after_ = 0;       // the newest answer from before that connection
 };
 
 } // namespace am::client

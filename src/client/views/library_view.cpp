@@ -267,7 +267,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
             home_->forget_play(); // a song from the search plays instead
         }
     } else if (settings_open_ && settings_ != nullptr) {
-        settings_->draw(fonts);
+        settings_->draw(fonts, state, link);
     } else {
         draw_playlist(fonts, state, lib, link);
     }
