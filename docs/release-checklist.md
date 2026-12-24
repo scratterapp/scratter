@@ -8,8 +8,8 @@ the first three items are open questions, not chores. None of this is legal advi
 
 ## Making the draft
 
-Set the version in the root `CMakeLists.txt`, merge that, then tag it on `main` with a
-signed tag and push the tag:
+Set the version in the root `CMakeLists.txt` and in `packaging/linux/PKGBUILD`, merge
+that, then tag it on `main` with a signed tag and push the tag:
 
 ```sh
 git tag -s v0.1.0 -m "Scratter 0.1.0"
@@ -52,8 +52,9 @@ These have to be settled before the first public binary.
 - [ ] **Third-party notices file.** A binary release includes the license text of
   everything compiled or bundled into it, in `THIRD_PARTY_NOTICES.txt` next to the
   binaries. On Windows `packaging/windows/CMakeLists.txt` puts it together from the
-  sources being built. A Linux package needs the same file, with what its own build
-  links in. Catch2 is only for tests and shouldn't end up in a shipped binary.
+  sources being built. `packaging/linux/CMakeLists.txt` does the same for Linux, with what
+  that build links in, and `packaging/linux/PKGBUILD` installs it. Catch2 is only
+  for tests and shouldn't end up in a shipped binary.
 - [ ] **Qt's license terms are met** (Linux with QtWebEngine). We use Qt under the LGPL,
   version 3. It asks for these:
   - The notices say that Scratter uses Qt and that the LGPL covers it, and include the

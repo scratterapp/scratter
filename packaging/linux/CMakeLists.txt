@@ -2,6 +2,7 @@
 # normal desktop app (issue #41):
 #
 #   bin/scratterd, bin/am-ui                       the two programs, side by side
+#   bin/amctl                                      the command-line remote
 #   share/applications/scratter.desktop            the app launcher entry
 #   share/icons/hicolor/<size>/apps/scratter.png   its icon, from icons/
 #
@@ -14,7 +15,7 @@
 
 include(GNUInstallDirs)
 
-install(TARGETS ${AM_DAEMON_TARGET} am-ui RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS ${AM_DAEMON_TARGET} am-ui amctl RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # "scratter" -> "Scratter", the name people see in the launcher.
 string(SUBSTRING "${AM_APP_NAME}" 0 1 first)
@@ -41,3 +42,56 @@ install(CODE "
     file(INSTALL \"${desktop_out}\"
          DESTINATION \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/applications\")
 ")
+
+# THIRD_PARTY_NOTICES.txt: the license of everything built into the programs,
+# for a package to ship (PKGBUILD). A new library needs a line here; a license
+# file that moved stops the configure. licenses/ has the texts that their own
+# sources don't carry as a file.
+include(FetchContent)
+set(notices "${AM_DISPLAY_NAME} is built with the software and fonts below.\n")
+function(am_add_notice name file)
+    if(NOT EXISTS "${file}")
+        message(FATAL_ERROR "No license for ${name} at ${file}")
+    endif()
+    file(READ "${file}" text)
+    string(REPEAT "=" 78 rule)
+    set(notices "${notices}\n${rule}\n${name}\n${rule}\n\n${text}\n" PARENT_SCOPE)
+endfunction()
+
+foreach(library SDL3 SDL3_image imgui simdjson)
+    FetchContent_GetProperties(${library} SOURCE_DIR ${library}_dir)
+endforeach()
+set(fonts "${PROJECT_SOURCE_DIR}/src/client/fonts")
+set(licenses "${CMAKE_CURRENT_SOURCE_DIR}/licenses")
+am_add_notice("SDL" "${SDL3_dir}/LICENSE.txt")
+am_add_notice("HIDAPI (part of SDL)" "${SDL3_dir}/src/hidapi/LICENSE-orig.txt")
+am_add_notice("yuv2rgb (part of SDL)" "${SDL3_dir}/src/video/yuv2rgb/LICENSE")
+am_add_notice("X11 key names (part of SDL)" "${licenses}/SDL-keysyms.txt")
+am_add_notice("SDL_image" "${SDL3_image_dir}/LICENSE.txt")
+am_add_notice("Dear ImGui" "${imgui_dir}/LICENSE.txt")
+am_add_notice("ProggyClean and ProggyForever (part of Dear ImGui)" "${licenses}/Proggy-fonts.txt")
+am_add_notice("simdjson, under the MIT License" "${simdjson_dir}/LICENSE-MIT")
+FetchContent_GetProperties(freetype SOURCE_DIR freetype_dir)
+if(freetype_dir) # Only when the system has none (src/client/CMakeLists.txt).
+    am_add_notice("FreeType, under the FreeType License" "${freetype_dir}/docs/FTL.TXT")
+endif()
+am_add_notice("Atkinson Hyperlegible" "${fonts}/AtkinsonHyperlegible-OFL.txt")
+am_add_notice("Instrument Serif" "${fonts}/InstrumentSerif-OFL.txt")
+am_add_notice("Noto Sans and Noto Serif" "${fonts}/Noto-OFL.txt")
+am_add_notice("Twemoji" "${fonts}/Twemoji-LICENSE.txt")
+if(AM_WITH_QTWEBENGINE)
+    string(APPEND notices "
+${AM_DISPLAY_NAME} uses Qt, including Qt WebEngine, under the GNU Lesser General Public
+License, version 3. Qt is Copyright (C) The Qt Company Ltd. and other contributors. It isn't
+part of ${AM_DISPLAY_NAME}: it's a shared library from your system, and you can replace it with
+your own build. The LGPL 3 and the GPL 3, which it builds on, follow.
+")
+    am_add_notice("GNU Lesser General Public License, version 3" "${licenses}/LGPL-3.0.txt")
+    am_add_notice("GNU General Public License, version 3" "${licenses}/GPL-3.0.txt")
+endif()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/THIRD_PARTY_NOTICES.txt" "${notices}")
+
+file(STRINGS PKGBUILD pkgver REGEX "^pkgver=")
+if(NOT pkgver STREQUAL "pkgver=${PROJECT_VERSION}")
+    message(FATAL_ERROR "packaging/linux/PKGBUILD has ${pkgver}, but the version is ${PROJECT_VERSION}")
+endif()

@@ -1,0 +1,39 @@
+# Maintainer: robbie <284489448+cocoa55@users.noreply.github.com>
+
+pkgname=scratter
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Unofficial Apple Music player, not affiliated with Apple"
+arch=(x86_64)
+url="https://github.com/scratterapp/scratter"
+license=('MIT AND Zlib AND BSD-3-Clause AND OFL-1.1 AND Apache-2.0 AND CC-BY-4.0')
+depends=(
+  alsa-lib curl freetype2 glib2 glibc hicolor-icon-theme libgcc libjpeg-turbo
+  libpipewire libpng libsecret libstdc++ qt6-base qt6-webengine systemd-libs
+  # SDL loads these at run time, so namcap calls them unneeded.
+  libgl libx11 libxcursor libxext libxi libxkbcommon libxrandr wayland
+)
+makedepends=(cmake git libdecor libxss libxtst mesa ninja wayland-protocols)
+optdepends=(
+  'libdecor: title bar on GNOME Wayland'
+  'org.freedesktop.secrets: stay signed in between runs'
+  'rtkit: steadier audio, through real-time priority'
+)
+source=("git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+# Configuring downloads the libraries CMake pins. It can't move to prepare(),
+# where makepkg hasn't set Arch's compiler flags yet.
+build() {
+  cmake -S $pkgname -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DAM_WITH_QTWEBENGINE=ON
+  cmake --build build --target scratterd am-ui amctl
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" \
+    $pkgname/{LICENSE,LEGAL.md} build/packaging/linux/THIRD_PARTY_NOTICES.txt
+}
