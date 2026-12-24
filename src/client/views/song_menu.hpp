@@ -2,8 +2,9 @@
 
 // The menu a right-click opens on a song, in a playlist and in the search, and
 // on an album or a playlist, in the search and on the Home page (#466), and the
-// short note that says how it went. It has one item for now, Add to queue:
-// playing a song next needs a message the daemon doesn't have.
+// short note that says how it went: Add to queue, and for a song Add to
+// playlist (#467) with the user's playlists that can be edited. Playing a song
+// next needs a message the daemon doesn't have.
 //
 // The library view owns it and hands it to the search and the Home page, so
 // there's one note wherever the click was.
@@ -24,7 +25,11 @@ namespace am::client {
 
 class SongMenu {
   public:
-    // Reads the daemon's answer to the song added last. Call once a frame.
+    // `library` lists the playlists and adds to them; it must outlive the menu.
+    explicit SongMenu(UserLibrary& library) : library_(library) {}
+
+    // Reads the answers to the songs added last: the daemon's for the queue,
+    // Apple's for a playlist. Call once a frame.
     void follow(const DaemonState& state);
 
     // The menu for `song`, on the ImGui item just made. A song without a
@@ -51,7 +56,8 @@ class SongMenu {
     [[nodiscard]] bool eats_click() const { return eats_click_; }
 
     // The note, in a small box whose middle is `center_x` and whose lower edge
-    // is `bottom`, at most `max_width` wide. Gone after a few seconds.
+    // is `bottom`, at most `max_width` wide. Gone a few seconds after it was
+    // first drawn: an answer that comes while another view is up waits there.
     void draw_note(float center_x, float bottom, float max_width);
 
     // The request Add to queue sent in draw() or send_ready(), once: the library
@@ -65,6 +71,10 @@ class SongMenu {
     [[nodiscard]] const std::string& note() const { return note_; }
 
   private:
+    UserLibrary& library_;
+    std::string adding_title_;    // the song going into a playlist
+    std::string adding_playlist_; // that playlist's name
+    std::uint64_t adding_ = 0;    // UserLibrary::add_song()'s id; 0: none to wait for
     // Picked and not sent yet: a song, or an album or playlist whose songs
     // still have to be fetched.
     struct Waiting {
@@ -78,11 +88,15 @@ class SongMenu {
         bool open = false;
         bool picked = false;
     };
-    [[nodiscard]] Menu menu();
+    // Only a `song` can go into a playlist.
+    [[nodiscard]] Menu menu(bool song);
+    void draw_playlists();
     // Says how the request sent last went, once the daemon answered it.
     void read_answer(const DaemonState& state);
     void add_song(std::uint64_t catalog_id, std::string name, DaemonLink& link);
     void append(std::vector<common::QueueItem> items, std::string name, DaemonLink& link);
+    // The note, for `seconds` from when it's first drawn, or the usual time.
+    void say(std::string text, bool failed);
     void say(std::string text, bool failed, double seconds);
     // Drops what's waiting; an answer for what was already sent still counts.
     void call_off();
@@ -102,7 +116,8 @@ class SongMenu {
     std::uint64_t seen_connection_ = 0;
     std::string note_;
     bool note_failed_ = false;
-    double note_until_ = 0.0; // ImGui::GetTime()
+    double note_seconds_ = 0.0; // how long it stays
+    double note_until_ = 0.0;   // ImGui::GetTime(); 0: not drawn yet
 };
 
 } // namespace am::client
