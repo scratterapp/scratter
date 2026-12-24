@@ -63,6 +63,12 @@
 
 namespace am::daemon {
 
+// For an event nobody takes: its token, and the address with the page's secret.
+inline void wipe_secrets(PageEvent& event) noexcept {
+    net::wipe_secret(event.user_token);
+    net::wipe_secret(event.text);
+}
+
 // How long the host keeps serving the done page while the keyring makes up its
 // mind; it may be asking the user for a password.
 inline constexpr std::chrono::minutes kSignInSaveTimeout{2};

@@ -858,6 +858,67 @@ test('amPause and amStop on a loaded song pause and stop MusicKit, not before', 
     assert.equal(music.stopped, 1);
 });
 
+// --- am:token (#300) ------------------------------------------------------
+
+// A page signed in with 'token-1', as MusicKit would leave it.
+async function signedIn(options) {
+    const p = openPage(options);
+    p.page.amSetUserToken('token-1');
+    p.page.amConfigure('developer-token');
+    await settle();
+    const music = new FakeMusic();
+    music.isAuthorized = true;
+    p.configures[0].resolve(music);
+    await settle();
+    return { p, music };
+}
+
+const tokenLines = (lines) => lines.filter((line) => line.startsWith('am:token'));
+
+test('a token MusicKit renews is told once', async () => {
+    const { p, music } = await signedIn();
+    assert.deepEqual(tokenLines(p.am()), []);
+    music.musicUserToken = 'token-2';
+    music.fire('userTokenDidChange');
+    music.fire('userTokenDidChange');
+    music.state(S.playing);
+    assert.deepEqual(tokenLines(p.am()), ['am:token token-2']);
+    // The daemon hands it back, and nothing comes of that.
+    p.page.amSetUserToken('token-2');
+    await settle();
+    assert.equal(music.musicUserToken, 'token-2');
+    assert.deepEqual(tokenLines(p.am()), ['am:token token-2']);
+});
+
+test('a renewal with no event of its own is seen at the next play state', async () => {
+    const { p, music } = await signedIn();
+    music.musicUserToken = 'token-2';
+    music.state(S.playing);
+    assert.deepEqual(tokenLines(p.am()), ['am:token token-2']);
+});
+
+test('in WebView2 the renewed token is posted, never logged', async () => {
+    const { p, music } = await signedIn({ webView: true });
+    music.musicUserToken = 'token-2';
+    music.fire('userTokenDidChange');
+    assert.deepEqual(tokenLines(p.messages), ['am:token token-2']);
+    assert.ok(p.logs().every((line) => !line.includes('token-2')));
+});
+
+test('no am:token while MusicKit has an earlier token, or none', async () => {
+    const { p, music } = await signedIn();
+    // Another account's token, not yet applied: what MusicKit holds is old.
+    p.page.amSetUserToken('other-token');
+    music.fire('userTokenDidChange');
+    await settle();
+    music.musicUserToken = '';
+    music.fire('userTokenDidChange');
+    p.page.amSetUserToken('');
+    music.musicUserToken = 'kept-token';
+    music.fire('userTokenDidChange');
+    assert.deepEqual(tokenLines(p.am()), []);
+});
+
 // --- amSetUserToken ------------------------------------------------------
 
 test('amSetUserToken before amConfigure signs the new instance in', async () => {

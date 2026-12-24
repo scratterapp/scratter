@@ -481,13 +481,19 @@ int run_daemon(int argc, char** argv) {
     std::optional<am::pal::TrayIcon> tray;           // step 6
     std::function<void()> tick;                      // step 7
     // The sign-in's events from the host: an address of the sign-in page,
-    // which goes to the client that asked for it and nobody else, or how the
-    // sign-in ended (SignInSync::answered()).
+    // which goes to the client that asked for it and nobody else, how the
+    // sign-in ended (SignInSync::answered()), or a Music-User-Token the player
+    // page's MusicKit renewed (SignInSync::renewed()).
     auto is_sign_in_event = [](const am::daemon::PageEvent& event) {
         return event.kind == am::daemon::PageEventKind::SignIn ||
-               event.kind == am::daemon::PageEventKind::SignInPage;
+               event.kind == am::daemon::PageEventKind::SignInPage ||
+               event.kind == am::daemon::PageEventKind::UserToken;
     };
     auto on_sign_in_event = [&](am::daemon::PageEvent& event) {
+        if (event.kind == am::daemon::PageEventKind::UserToken) {
+            page_sign_in.renewed(event);
+            return;
+        }
         if (event.kind != am::daemon::PageEventKind::SignInPage) {
             page_sign_in.answered(event);
             return;

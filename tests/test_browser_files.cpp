@@ -31,6 +31,7 @@
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -301,14 +302,18 @@ pid_t gone_pid() {
     return child;
 }
 
-// A child process, killed and reaped at the end.
+// A child process, killed and reaped at the end. `input`, if given, is our end
+// of what it reads from, closed after.
 class ChildProcess {
   public:
-    explicit ChildProcess(pid_t pid) : pid_(pid) {}
+    explicit ChildProcess(pid_t pid, int input = -1) : pid_(pid), input_(input) {}
     ~ChildProcess() {
         if (pid_ > 0) {
             ::kill(pid_, SIGKILL);
             ::waitpid(pid_, nullptr, 0);
+        }
+        if (input_ >= 0) {
+            ::close(input_);
         }
     }
     ChildProcess(const ChildProcess&) = delete;
@@ -318,25 +323,35 @@ class ChildProcess {
 
   private:
     pid_t pid_;
+    int input_;
 };
 
-// Starts `sleep`, a program that isn't ours, with `open_file` open if given.
-pid_t start_other_program(const std::optional<fs::path>& open_file = std::nullopt) {
-    std::string name = "sleep";
-    std::string seconds = "60";
-    std::array<char*, 3> argv = {name.data(), seconds.data(), nullptr};
+// Starts `cat`, a program that isn't ours, with `open_file` open if given.
+// posix_spawnp() returns while the kernel is still switching the child to its
+// new program, when /proc/<pid>/exe can still name this one (#536). So this
+// sends `cat` a byte and waits for it to come back, which only `cat` does.
+ChildProcess start_other_program(const std::optional<fs::path>& open_file = std::nullopt) {
+    std::array<int, 2> ends{};
+    REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends.data()) == 0);
+    std::string name = "cat";
+    std::array<char*, 2> argv = {name.data(), nullptr};
     posix_spawn_file_actions_t actions;
     REQUIRE(::posix_spawn_file_actions_init(&actions) == 0);
+    CHECK(::posix_spawn_file_actions_adddup2(&actions, ends[1], STDIN_FILENO) == 0);
+    CHECK(::posix_spawn_file_actions_adddup2(&actions, ends[1], STDOUT_FILENO) == 0);
     if (open_file) {
         CHECK(::posix_spawn_file_actions_addopen(&actions, 9, open_file->c_str(), O_RDONLY, 0) ==
               0);
     }
     pid_t pid = -1;
-    // Returns once the child runs `sleep`, not this test program.
     const int error = ::posix_spawnp(&pid, name.c_str(), &actions, nullptr, argv.data(), environ);
     ::posix_spawn_file_actions_destroy(&actions);
+    ::close(ends[1]);
     REQUIRE(error == 0);
-    return pid;
+    char byte = 'x';
+    CHECK(::write(ends[0], &byte, 1) == 1);
+    CHECK(::read(ends[0], &byte, 1) == 1);
+    return ChildProcess(pid, ends[0]);
 }
 
 // Starts another process of this test program, as another daemon would be.
@@ -564,7 +579,7 @@ TEST_CASE("a SingletonLock says whether a browser still has the profile open") {
 TEST_CASE("a stale SingletonLock naming an unrelated process doesn't keep the profile (#311)") {
     const TempCacheHome home;
     const auto old = plant_old_profile(home.root());
-    const ChildProcess other(start_other_program());
+    const ChildProcess other = start_other_program();
     lock_profile(old, this_host() + "-" + std::to_string(other.pid()));
     CHECK(profile::profile_lock(old) == profile::ProfileLock::dead);
 
@@ -575,7 +590,7 @@ TEST_CASE("a stale SingletonLock naming an unrelated process doesn't keep the pr
 TEST_CASE("a browser of any name with the profile open keeps it (#311)") {
     const TempCacheHome home;
     const auto old = plant_old_profile(home.root());
-    const ChildProcess browser(start_other_program(old / "Default" / "Cookies"));
+    const ChildProcess browser = start_other_program(old / "Default" / "Cookies");
     lock_profile(old, this_host() + "-" + std::to_string(browser.pid()));
     CHECK(profile::profile_lock(old) == profile::ProfileLock::live);
 

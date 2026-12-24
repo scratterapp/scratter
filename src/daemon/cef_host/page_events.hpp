@@ -10,6 +10,7 @@
 //   am:state playing            (or paused, stopped, buffering)
 //   am:ended 12                 (the number the daemon gave the amLoad)
 //   am:error 12 not-playable This song isn't available in your country.
+//   am:token <Music-User-Token>   (MusicKit renewed it, #300; a secret)
 //
 // CEF hands the daemon each console line (PageClient::OnConsoleMessage); this
 // turns one into a PageEvent. No CEF types here, so the tests and fuzzer run
@@ -26,9 +27,11 @@
 // are treated as untrusted input: every field is checked, and a line that
 // isn't exactly right is refused whole rather than half used.
 //
-// No page line carries a secret: the sign-in is a page in the user's browser
-// (sign_in_server.hpp), which makes its own PageEvent, with the
-// Music-User-Token in PageEvent::user_token for whoever takes it to wipe.
+// One page line carries a secret: am:token, the Music-User-Token MusicKit
+// renewed by itself. The line is never printed, and it's wiped once parsed
+// (PageSession::page_line()). The sign-in itself is a page in the user's
+// browser (sign_in_server.hpp), which makes its own PageEvent. Either way the
+// token is in PageEvent::user_token for whoever takes it to wipe.
 
 #include "common/telemetry_shm.hpp"
 
@@ -52,6 +55,7 @@ enum class PageEventKind : std::uint8_t {
     // browser is ready, and PageEvent::text holds its address, a secret
     // that's never logged (#165, sign_in_server.hpp).
     SignInPage,
+    UserToken, // MusicKit renewed the Music-User-Token; see PageEvent::user_token
 };
 
 // How the sign-in ended.
@@ -90,7 +94,7 @@ struct PageEvent {
     std::string text; // Error and SignIn: MusicKit's own message, for the log; may be empty.
                       // SignInPage: the page's address
     PageSignIn sign_in = PageSignIn::Failed; // SignIn only
-    std::string user_token; // SignIn / SignedIn only: a secret, wiped once handed on
+    std::string user_token; // UserToken, and SignIn / SignedIn: a secret, wiped once handed on
     // Track, Ended and Error: the number the daemon gave the amLoad() it's about.
     // 0 for every other kind, and for an Error about none ("-": amConfigure
     // failed with no amLoad waiting). The daemon ignores one for another load.

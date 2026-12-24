@@ -297,7 +297,7 @@ class SignInHost final : public CefServerHandler {
     void OnHttpRequest(CefRefPtr<CefServer> server, int connection_id,
                        const CefString& client_address, CefRefPtr<CefRequest> request) override {
         std::string body = post_body(request);
-        const std::string url = request->GetURL().ToString();
+        std::string url = request->GetURL().ToString();
         const std::string method = request->GetMethod().ToString();
         const std::string host = request->GetHeaderByName("Host").ToString();
         const std::string origin = request->GetHeaderByName("Origin").ToString();
@@ -332,6 +332,7 @@ class SignInHost final : public CefServerHandler {
         }
         net::wipe_secret(body);
         net::wipe_secret(cookie);
+        net::wipe_secret(url); // the first page load has the secret in its address
 
         CefServer::HeaderMap headers;
         for (const auto& [name, value] : answer.headers) {
@@ -343,6 +344,9 @@ class SignInHost final : public CefServerHandler {
             server->SendRawData(connection_id, answer.body.data(), answer.body.size());
         }
         net::wipe_secret(answer.body); // the page holds the developer token
+        for (auto& [name, value] : answer.headers) {
+            net::wipe_secret(value); // and Set-Cookie the cookie
+        }
         if (ended) {
             push_(std::move(*ended));
         }
@@ -611,7 +615,7 @@ class PageClient final : public CefClient,
         {
             std::lock_guard lock(events_mutex_);
             for (PageEvent& event : events_) {
-                net::wipe_secret(event.user_token);
+                wipe_secrets(event);
             }
         }
         if (browser_) {

@@ -75,7 +75,7 @@ struct BrowserHost::Impl {
         sign_in.reset(); // joins its thread, so nothing is pushed after this
         const std::lock_guard lock(sign_in_mutex);
         for (PageEvent& event : sign_in_events) {
-            net::wipe_secret(event.user_token);
+            wipe_secrets(event);
         }
         sign_in_events.clear();
     }
