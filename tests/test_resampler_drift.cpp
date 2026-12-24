@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <memory>
 #include <numbers>
+#include <random>
 #include <span>
 #include <vector>
 
@@ -279,6 +280,52 @@ TEST_CASE("resampler reproduces a sine at the new rate", "[resampler]") {
         INFO("hz = " << hz << ", worst error = " << worst);
         CHECK(worst < 2e-3f);
     }
+}
+
+TEST_CASE("resampler matches the filter worked out by hand, each channel on its own",
+          "[resampler]") {
+    // Noise, different left and right, so a tap out of place or a channel
+    // mixed into the other can't cancel out the way it could in a sine.
+    constexpr std::size_t kFrames = 600;
+    std::mt19937 random(1); // NOLINT(bugprone-random-generator-seed) same noise every run
+    std::vector<float> input(kFrames * 2);
+    for (float& sample : input) {
+        sample = static_cast<float>(random() % 2001) / 1000.0f - 1.0f;
+    }
+
+    // Each step moves a whole number of the table's 256 phases (1.01171875 is
+    // 259 / 256), so its weights are exact and only float rounding is left.
+    constexpr double kRatio = 259.0 / 256.0;
+    std::vector<float> output(500 * 2);
+    PolyphaseResampler resampler;
+    const auto r = resampler.process(input, output, kRatio);
+    REQUIRE(r.frames_produced == 500);
+
+    double worst = 0.0;
+    for (std::size_t n = 0; n < r.frames_produced; ++n) {
+        const double at = static_cast<double>(n) * kRatio;
+        const auto newest = static_cast<std::size_t>(at);
+        const double phase = at - static_cast<double>(newest);
+        double sum = 0.0;
+        double left = 0.0;
+        double right = 0.0;
+        for (std::size_t back = 0; back < 16; ++back) {
+            // How far this input frame is from the output, which is 8 behind.
+            const double x = 8.0 - static_cast<double>(back) - phase;
+            const double angle = std::numbers::pi * 0.9 * x;
+            const double w = 2.0 * std::numbers::pi * (x + 8.0) / 16.0;
+            const double weight = (x == 0.0 ? 1.0 : std::sin(angle) / angle) *
+                                  (0.42 - 0.5 * std::cos(w) + 0.08 * std::cos(2.0 * w));
+            sum += weight;
+            if (back <= newest) { // silence before the first frame
+                left += weight * static_cast<double>(input[2 * (newest - back)]);
+                right += weight * static_cast<double>(input[2 * (newest - back) + 1]);
+            }
+        }
+        worst = std::max(worst, std::abs(static_cast<double>(output[2 * n]) - left / sum));
+        worst = std::max(worst, std::abs(static_cast<double>(output[2 * n + 1]) - right / sum));
+    }
+    CHECK(worst < 1e-6);
 }
 
 TEST_CASE("resampler gives the same output whether input comes in one piece or two",

@@ -3,6 +3,7 @@
 #include "common/app_name.hpp"
 #include "net/curl_features.hpp"
 #include "net/developer_token.hpp"
+#include "net/spare_buffers.hpp"
 
 #include <curl/curl.h>
 
@@ -26,6 +27,10 @@ namespace {
 // get(), cancel() and the destructor wake it early with curl_multi_wakeup(),
 // and curl wakes it for its own timeouts, so this is only a backstop.
 constexpr int kIdlePollMillis = 1000;
+
+// Easy handles kept for the next requests; any more are cleaned up. The
+// connections and caches they used stay with the multi and share handles.
+constexpr std::size_t kMaxSpareEasy = 2;
 
 // curl_global_init() has to run once, before any other curl call.
 bool curl_ready() {
@@ -291,7 +296,7 @@ struct HttpClient::Impl {
         transfer->url = std::move(url);
         transfer->headers = std::move(headers);
         transfer->want_headers = std::move(request.want_headers);
-        transfer->body = take_buffer();
+        transfer->body = spare_buffers.take();
         transfer->max_body = options.max_body_bytes;
 
         CURL* e = transfer->easy;
@@ -406,8 +411,8 @@ struct HttpClient::Impl {
     }
 
     // Spare easy handles and body buffers, so a steady stream of requests
-    // reuses the same memory. curl_easy_reset() keeps the handle's
-    // connections and caches; it only forgets the options.
+    // reuses the same memory, up to a few of each. curl_easy_reset() keeps
+    // the handle's connections and caches; it only forgets the options.
     CURL* take_easy() {
         if (spare_easy.empty()) {
             return curl_easy_init();
@@ -416,20 +421,15 @@ struct HttpClient::Impl {
         spare_easy.pop_back();
         return easy;
     }
-    std::vector<std::byte> take_buffer() {
-        if (spare_buffers.empty()) {
-            return {};
-        }
-        std::vector<std::byte> buffer = std::move(spare_buffers.back());
-        spare_buffers.pop_back();
-        return buffer;
-    }
     void give_back(Transfer& t) {
-        curl_easy_reset(t.easy);
-        spare_easy.push_back(t.easy);
+        if (spare_easy.size() < kMaxSpareEasy) {
+            curl_easy_reset(t.easy);
+            spare_easy.push_back(t.easy);
+        } else {
+            curl_easy_cleanup(t.easy);
+        }
         t.easy = nullptr;
-        t.body.clear(); // keeps its capacity
-        spare_buffers.push_back(std::move(t.body));
+        spare_buffers.give_back(std::move(t.body));
     }
 
     void run() {
@@ -482,7 +482,7 @@ struct HttpClient::Impl {
     CURLSH* const share;
     std::unordered_map<RequestId, std::unique_ptr<Transfer>> active;
     std::vector<CURL*> spare_easy;
-    std::vector<std::vector<std::byte>> spare_buffers;
+    SpareBuffers spare_buffers;
 
     // Shared with the threads calling get() and cancel().
     std::mutex mutex;

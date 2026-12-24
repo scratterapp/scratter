@@ -18,11 +18,12 @@
 //                       developer_token, push);
 //   host.new_address();                       // push() gets a SignInPage event
 //   ...                                       // push() gets the SignIn event
+//   host.saved(true);                         // its token is in the keyring
 //
 // Two threads use it. The daemon's reactor thread makes and destroys it, and
-// calls new_address() and ended(); the serving thread does the rest, and never
-// holds the lock while it waits for a client. push() is called on either one,
-// without the lock, and has to be safe from both.
+// calls new_address(), saved(), ended() and saving(); the serving thread does
+// the rest, and never holds the lock while it waits for a client. push() is
+// called on either one, without the lock, and has to be safe from both.
 //
 // One client is served at a time. The rules that keep one from holding up the
 // rest:
@@ -66,8 +67,10 @@ struct SignInPageTimes {
     std::chrono::milliseconds first_byte = std::chrono::seconds{1};
     std::chrono::milliseconds request = std::chrono::seconds{5};
     // After the sign-in has ended, so the page can load the done page it
-    // leaves for (sign_in_server.hpp).
+    // leaves for (sign_in_server.hpp). With a token, that's after saved().
     std::chrono::milliseconds linger = std::chrono::seconds{2};
+    // The longest to wait for saved().
+    std::chrono::milliseconds saving = kSignInSaveTimeout;
 };
 
 template <typename Listener> class SignInPageHost {
@@ -83,7 +86,8 @@ template <typename Listener> class SignInPageHost {
                    Push push, SignInPageTimes times = {})
         : push_(std::move(push)), peer_is_ours_(std::move(peer_is_ours)), times_(times),
           port_(listener.port()), developer_token_(std::move(developer_token)), page_(port_),
-          listener_(std::move(listener)), thread_([this] { serve(); }) {}
+          close_at_(Clock::now() + times.sign_in), listener_(std::move(listener)),
+          thread_([this] { serve(); }) {}
 
     // Stops serving at once, even in the middle of a request.
     ~SignInPageHost() {
@@ -121,10 +125,26 @@ template <typename Listener> class SignInPageHost {
         push_(std::move(event));
     }
 
+    // Whether the token of the SignedIn event is in the keyring now. The done
+    // page says so, and is served for a moment longer.
+    void saved(bool saved) {
+        const std::lock_guard lock(mutex_);
+        if (page_.saving()) {
+            page_.set_saved(saved);
+            close_at_ = Clock::now() + times_.linger;
+        }
+    }
+
     // Whether the sign-in is over. The done page may still be served.
     [[nodiscard]] bool ended() {
         const std::lock_guard lock(mutex_);
         return ended_;
+    }
+
+    // Whether a token was sent and saved() hasn't said yet if it's kept.
+    [[nodiscard]] bool saving() {
+        const std::lock_guard lock(mutex_);
+        return page_.saving();
     }
 
   private:
@@ -132,21 +152,17 @@ template <typename Listener> class SignInPageHost {
 
     // The serving thread.
     void serve() {
-        Clock::time_point give_up = Clock::now() + times_.sign_in;
-        bool lingering = false;
         while (true) {
-            // Only this thread takes the listener away (close()), so it needs
-            // no lock to use it.
-            auto client = listener_->accept(give_up);
-            if (!client) {
-                if (!lingering) {
-                    give_up_on(client.error());
+            // Only this thread takes the listener away, so it needs no lock to
+            // use it.
+            auto client = listener_->accept(look_up_at());
+            if (client) {
+                if (is_ours(client->peer_port())) {
+                    answer(*client);
                 }
+            } else if (client.error() != std::errc::timed_out || time_is_up()) {
+                give_up_on(client.error());
                 break;
-            }
-            if (is_ours(client->peer_port()) && answer(*client) && !lingering) {
-                lingering = true;
-                give_up = Clock::now() + times_.linger;
             }
         }
         // Closes the port, so a tab left open hears that nobody is there
@@ -155,7 +171,20 @@ template <typename Listener> class SignInPageHost {
         listener_.reset();
     }
 
-    // accept() failed before the sign-in ended.
+    // When to stop waiting for a client: when the port closes, or sooner
+    // while saved() may still move that.
+    [[nodiscard]] Clock::time_point look_up_at() {
+        constexpr std::chrono::milliseconds kLook{500};
+        const std::lock_guard lock(mutex_);
+        return page_.saving() ? std::min(close_at_, Clock::now() + kLook) : close_at_;
+    }
+    [[nodiscard]] bool time_is_up() {
+        const std::lock_guard lock(mutex_);
+        return Clock::now() >= close_at_;
+    }
+
+    // accept() failed, or the time is up. Says so unless the sign-in had ended
+    // already.
     void give_up_on(std::error_code error) {
         if (error == std::errc::operation_canceled) {
             return; // the destructor
@@ -194,14 +223,14 @@ template <typename Listener> class SignInPageHost {
         return *ours;
     }
 
-    // Reads one request and answers it. True if the sign-in ended with it.
-    template <typename Connection> [[nodiscard]] bool answer(Connection& client) {
+    // Reads one request and answers it.
+    template <typename Connection> void answer(Connection& client) {
         const Clock::time_point connected = Clock::now();
         const Clock::time_point deadline = connected + times_.request;
         SignInHttpReader reader;
         if (!read_request(client, reader, std::min(connected + times_.first_byte, deadline),
                           deadline)) {
-            return false;
+            return;
         }
 
         std::optional<PageEvent> ended;
@@ -215,6 +244,7 @@ template <typename Listener> class SignInPageHost {
             if (result.ended && !ended_) {
                 ended = std::move(result.ended);
                 end();
+                close_at_ = Clock::now() + (page_.saving() ? times_.saving : times_.linger);
             }
         }
         std::string bytes = sign_in_http_bytes(answer);
@@ -226,11 +256,9 @@ template <typename Listener> class SignInPageHost {
         // ended all the same.
         (void)client.write(bytes, deadline);
         net::wipe_secret(bytes);
-        if (!ended) {
-            return false;
+        if (ended) {
+            push_(std::move(*ended));
         }
-        push_(std::move(*ended));
-        return true;
     }
 
     // Fills `reader` until it has a request or refuses one. False if the
@@ -291,6 +319,7 @@ template <typename Listener> class SignInPageHost {
     std::string developer_token_;
     SignInServer page_;
     bool ended_ = false;
+    Clock::time_point close_at_;       // when the port closes
     std::optional<Listener> listener_; // until the thread is done with it
 
     std::thread thread_; // last, so everything it uses is there first
