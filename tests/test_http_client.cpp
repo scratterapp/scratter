@@ -5,6 +5,7 @@
 #include "net/http_client.hpp"
 #include "net/curl_features.hpp"
 #include "net/music_api.hpp"
+#include "net/spare_buffers.hpp"
 #include "http_test_server.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -292,6 +293,25 @@ TEST_CASE("50 requests at once all come back, each with its own body", "[http]")
         CHECK(r.padded);
         CHECK(r.body == expected[r.id]);
     }
+}
+
+TEST_CASE("only a few body buffers are kept, and no big ones", "[http]") {
+    using am::net::SpareBuffers;
+    SpareBuffers spares;
+    CHECK(spares.take().capacity() == 0);
+
+    spares.give_back(std::vector<std::byte>(SpareBuffers::kMaxCapacity + 1));
+    CHECK(spares.count() == 0);
+
+    for (std::size_t i = 0; i < SpareBuffers::kMaxCount + 3; ++i) {
+        spares.give_back(std::vector<std::byte>(1000));
+    }
+    CHECK(spares.count() == SpareBuffers::kMaxCount);
+
+    const std::vector<std::byte> again = spares.take();
+    CHECK(again.empty());
+    CHECK(again.capacity() >= 1000);
+    CHECK(spares.count() == SpareBuffers::kMaxCount - 1);
 }
 
 TEST_CASE("requests from many threads at once", "[http]") {

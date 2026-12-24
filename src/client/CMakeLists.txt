@@ -184,6 +184,7 @@ add_executable(am-ui
     views/cover_art.cpp
     views/auth_chip.cpp
     views/drawing.cpp
+    views/home_view.cpp
     views/library_view.cpp
     views/now_playing.cpp
     views/queue_view.cpp
@@ -191,6 +192,7 @@ add_executable(am-ui
     views/search_view.cpp
     views/seek_bar.cpp
     views/settings_view.cpp
+    views/song_menu.cpp
     views/spectrum.cpp
     views/waiting_view.cpp
 )

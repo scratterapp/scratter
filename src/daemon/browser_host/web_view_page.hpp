@@ -27,9 +27,6 @@
 //     is loaded in it.
 //   - No windows: allow_popup is left unset, so the web view refuses every
 //     popup the page asks for.
-//   - No Apple ID sign-in yet: CEF's host serves the sign-in page on a
-//     CefServer, and there's no listener without CEF until #289. sign_in()
-//     ends at once with PageSignIn::Failed.
 //   - No test films: they need CEF (BrowserHost::plays_films()).
 //
 // `View` is pal::WebView, or a test's fake with the same two calls:
@@ -60,9 +57,6 @@
 #include <vector>
 
 namespace am::daemon {
-
-// What the WebView2 host's sign_in() says, at once (see WebViewPage::sign_in()).
-inline constexpr std::string_view kWebViewNoSignIn = "sign-in isn't on WebView2 yet (#289)";
 
 // Our own pages' origin, as the web view wants it.
 inline constexpr std::string_view kWebViewPageOrigin = "https://player.invalid/";
@@ -273,21 +267,6 @@ template <typename View> class WebViewPage {
     void reload_now() { session_.reload_now(); }
     void load_song(std::string script) { session_.load_song(std::move(script)); }
     void seek(std::string script) { session_.seek(std::move(script)); }
-
-    // The Apple ID sign-in ends at once, failed: CEF's host serves its page
-    // on a CefServer, and the WebView2 host has nothing to serve it with
-    // until #289. The event waits in take_events() like any other.
-    void sign_in() {
-        std::fprintf(stderr, "sign-in failed: %.*s\n", static_cast<int>(kWebViewNoSignIn.size()),
-                     kWebViewNoSignIn.data());
-        PageEvent event;
-        event.kind = PageEventKind::SignIn;
-        event.sign_in = PageSignIn::Failed;
-        event.text = std::string(kWebViewNoSignIn);
-        hand_over(std::move(event));
-    }
-    // Nothing to stop: sign_in() has already ended.
-    void cancel_sign_in() {}
 
     // Takes the web view's news and acts on it, then on any deadline that has
     // passed by `now`. The daemon calls it after every pass of its loop

@@ -1,7 +1,7 @@
 #pragma once
 
-// The search pane (issue #128): a search box, then the songs and albums the
-// Apple Music catalog has for it. The library view draws it in its middle
+// The search pane (issue #128): a search box, then the songs, albums and
+// playlists the Apple Music catalog has for it. The library view draws it in its middle
 // pane while "Search" is open in the side bar.
 //
 // The search itself runs off the window's thread (client/catalog_search.hpp);
@@ -11,12 +11,15 @@
 // search box (until a newer command's answer overtakes it): Ok once it starts
 // the song, NotSupported from a daemon built without CEF, Failed when it
 // couldn't start CEF. The page can still fail to play the song after the Ok;
-// that stops playback, not this answer.
+// that stops playback, not this answer. A right-click opens the song's menu
+// (views/song_menu.hpp).
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
+#include "client/item_player.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
+#include "client/views/song_menu.hpp"
 
 #include <array>
 #include <cstddef>
@@ -38,7 +41,29 @@ class SearchView {
 
     // Draws into the current ImGui window, from the cursor down. Call between
     // ImGui::NewFrame() and ImGui::Render().
-    void draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link);
+    // `menu` is the one a right-click on a song opens. `problem` is why the last
+    // album or playlist played here didn't start, or empty.
+    void draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link, SongMenu& menu,
+              std::string_view problem = {});
+
+    // Lets a click on an album or a playlist play it, with its songs from `library`, which
+    // must outlive the view.
+    void set_library(UserLibrary& library) {
+        library_ = &library;
+        player_.emplace(library);
+    }
+
+    // The album or playlist clicked, once its songs are here. Call often, also while
+    // the search isn't shown. Each click comes out once.
+    [[nodiscard]] std::optional<ItemPlayer::Play> take_play();
+
+    // The id of the album or playlist clicked last, or empty.
+    [[nodiscard]] std::string_view asked_id() const {
+        return player_ ? std::string_view{player_->id()} : std::string_view{};
+    }
+
+    // Something else was played: a click still waiting for its songs is off.
+    void forget_play();
 
     // Puts the keyboard in the search box at the next draw(): the library
     // view calls it when Search is opened.
@@ -47,10 +72,23 @@ class SearchView {
     // The catalog id of the song clicked last, for the tests. Empty again
     // when a newer command's answer came before the song's was seen.
     [[nodiscard]] std::optional<std::uint64_t> asked_for() const { return asked_song_; }
+    // The newest click's request; another one after a click on a song.
+    [[nodiscard]] RequestId asked_request() const { return asked_request_; }
 
   private:
-    void draw_songs(const SearchPage& page, DaemonLink& link);
-    void draw_albums(const SearchPage& page);
+    void draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu);
+    // An album or a playlist, as a row.
+    struct Item {
+        std::string_view id;
+        std::string_view href;
+        std::string_view name;
+        std::string_view by;
+        std::string_view year; // empty for a playlist
+        const net::Artwork& artwork;
+    };
+    // `which` picks the stand-in for its cover, and tells the rows apart.
+    void draw_item(const Item& item, std::size_t which, bool signed_in, SongMenu& menu);
+    void ask_for_item(const Item& item, bool signed_in);
 
     CatalogSearch& search_;
     CoverArt* covers_ = nullptr;
@@ -66,6 +104,10 @@ class SearchView {
     std::optional<std::uint64_t> asked_song_;
     RequestId asked_request_ = 0;
     std::optional<CommandOutcome> asked_outcome_;
+
+    UserLibrary* library_ = nullptr;
+    std::optional<ItemPlayer> player_; // for albums and playlists
+    bool item_newest_ = false;         // one of them was clicked after the last song
 };
 
 } // namespace am::client
