@@ -78,6 +78,49 @@ Fonts load_fonts() {
     return fonts;
 }
 
+namespace {
+
+// ImGui's own colors, from the theme that's on.
+void apply_colors() {
+    using namespace palette;
+    ImVec4* colors = ImGui::GetStyle().Colors;
+    colors[ImGuiCol_Text] = kText;
+    colors[ImGuiCol_TextDisabled] = kTextDim;
+    colors[ImGuiCol_InputTextCursor] = kText;
+    colors[ImGuiCol_WindowBg] = kBackground;
+    colors[ImGuiCol_ChildBg] = kSurface;
+    colors[ImGuiCol_PopupBg] = kRaised;
+    colors[ImGuiCol_FrameBg] = kSurface;
+    colors[ImGuiCol_FrameBgHovered] = kRaised;
+    colors[ImGuiCol_FrameBgActive] = kRaised;
+    colors[ImGuiCol_Button] = kRaised;
+    colors[ImGuiCol_ButtonHovered] = kSurface;
+    colors[ImGuiCol_ButtonActive] = kSurface;
+    colors[ImGuiCol_Header] = kRaised;
+    colors[ImGuiCol_HeaderHovered] = kRaised;
+    colors[ImGuiCol_HeaderActive] = kRaised;
+    colors[ImGuiCol_SliderGrab] = kText;
+    colors[ImGuiCol_SliderGrabActive] = kTextDim;
+    colors[ImGuiCol_CheckMark] = kText;
+    colors[ImGuiCol_PlotHistogram] = kAccent;
+    colors[ImGuiCol_PlotHistogramHovered] = kAccentHover;
+    colors[ImGuiCol_ScrollbarBg] = kBackground;
+    colors[ImGuiCol_ScrollbarGrab] = kRaised;
+    colors[ImGuiCol_Separator] = kRaised;
+    colors[ImGuiCol_NavCursor] = kText;
+    colors[ImGuiCol_TextLink] = kText;
+    colors[ImGuiCol_TextSelectedBg] = {kText.x, kText.y, kText.z, 0.25f};
+}
+
+} // namespace
+
+void use_theme(ThemeId id) {
+    detail::current_colors = theme_of(id).colors;
+    if (ImGui::GetCurrentContext() != nullptr) {
+        apply_colors();
+    }
+}
+
 void apply_style(float scale) {
     using namespace palette;
     ImGuiStyle& style = ImGui::GetStyle();
@@ -102,32 +145,7 @@ void apply_style(float scale) {
     style.FrameBorderSize = 0.0f;
     style.PopupBorderSize = 0.0f;
     style.FontSizeBase = kBodySize;
-
-    ImVec4* colors = style.Colors;
-    colors[ImGuiCol_Text] = kText;
-    colors[ImGuiCol_TextDisabled] = kTextDim;
-    colors[ImGuiCol_WindowBg] = kBackground;
-    colors[ImGuiCol_ChildBg] = kSurface;
-    colors[ImGuiCol_PopupBg] = kRaised;
-    colors[ImGuiCol_FrameBg] = kSurface;
-    colors[ImGuiCol_FrameBgHovered] = kRaised;
-    colors[ImGuiCol_FrameBgActive] = kRaised;
-    colors[ImGuiCol_Button] = kRaised;
-    colors[ImGuiCol_ButtonHovered] = kSurface;
-    colors[ImGuiCol_ButtonActive] = kSurface;
-    colors[ImGuiCol_Header] = kRaised;
-    colors[ImGuiCol_HeaderHovered] = kRaised;
-    colors[ImGuiCol_HeaderActive] = kRaised;
-    colors[ImGuiCol_SliderGrab] = kText;
-    colors[ImGuiCol_SliderGrabActive] = kTextDim;
-    colors[ImGuiCol_CheckMark] = kText;
-    colors[ImGuiCol_PlotHistogram] = kAccent;
-    colors[ImGuiCol_PlotHistogramHovered] = kAccentHover;
-    colors[ImGuiCol_ScrollbarBg] = kBackground;
-    colors[ImGuiCol_ScrollbarGrab] = kRaised;
-    colors[ImGuiCol_Separator] = kRaised;
-    colors[ImGuiCol_NavCursor] = kText;
-    colors[ImGuiCol_TextSelectedBg] = {kText.x, kText.y, kText.z, 0.25f};
+    apply_colors();
 
     style.ScaleAllSizes(scale);
     style.FontScaleDpi = scale;

@@ -239,6 +239,13 @@ class SignInHost final : public CefServerHandler {
         return ended_;
     }
 
+    // Reactor thread. Whether a token was sent and saved() hasn't said yet if
+    // it's kept.
+    [[nodiscard]] bool saving() {
+        const std::lock_guard lock(mutex_);
+        return page_ && page_->saving();
+    }
+
     // Reactor thread, while CEF shuts down: waits until every server this
     // started has gone, as CEF can't shut down under a server thread.
     // False if one is still there after `timeout`.
@@ -290,7 +297,7 @@ class SignInHost final : public CefServerHandler {
     void OnHttpRequest(CefRefPtr<CefServer> server, int connection_id,
                        const CefString& client_address, CefRefPtr<CefRequest> request) override {
         std::string body = post_body(request);
-        const std::string url = request->GetURL().ToString();
+        std::string url = request->GetURL().ToString();
         const std::string method = request->GetMethod().ToString();
         const std::string host = request->GetHeaderByName("Host").ToString();
         const std::string origin = request->GetHeaderByName("Origin").ToString();
@@ -325,6 +332,7 @@ class SignInHost final : public CefServerHandler {
         }
         net::wipe_secret(body);
         net::wipe_secret(cookie);
+        net::wipe_secret(url); // the first page load has the secret in its address
 
         CefServer::HeaderMap headers;
         for (const auto& [name, value] : answer.headers) {
@@ -336,6 +344,9 @@ class SignInHost final : public CefServerHandler {
             server->SendRawData(connection_id, answer.body.data(), answer.body.size());
         }
         net::wipe_secret(answer.body); // the page holds the developer token
+        for (auto& [name, value] : answer.headers) {
+            net::wipe_secret(value); // and Set-Cookie the cookie
+        }
         if (ended) {
             push_(std::move(*ended));
         }
@@ -590,12 +601,21 @@ class PageClient final : public CefClient,
 
     void seek(const std::string& script) { session_.seek(script); }
 
+    // The reactor thread, before a seek plays on: Chromium's stream still
+    // delivers a little from before the seek's pause, which would be heard
+    // after it (#534). As after a switch, it's dropped until the silence the
+    // stream sends while the page moves.
+    void drop_old_sound() {
+        audio_.let_page_write(false);
+        audio_.let_page_write_after_silence();
+    }
+
     void close() {
         session_.close(); // wipes the tokens; the page isn't loaded again
         {
             std::lock_guard lock(events_mutex_);
             for (PageEvent& event : events_) {
-                net::wipe_secret(event.user_token);
+                wipe_secrets(event);
             }
         }
         if (browser_) {
@@ -1304,6 +1324,9 @@ bool BrowserHost::set_user_token(std::string&& token) {
 }
 
 void BrowserHost::sign_in() {
+    if (impl_->sign_in && impl_->sign_in->saving()) {
+        return; // its page is still waiting to hear, and a second token would be turned down
+    }
     if (!impl_->sign_in || impl_->sign_in->ended()) {
         impl_->stop_sign_in(); // the last one's server, if it's still finishing
         CefRefPtr<PageClient> client = impl_->client;
@@ -1338,6 +1361,7 @@ void BrowserHost::load_song(std::uint64_t catalog_id, std::uint64_t load, std::u
 std::vector<PageEvent> BrowserHost::take_page_events() { return impl_->client->take_events(); }
 
 void BrowserHost::seek(std::chrono::microseconds position) {
+    impl_->client->drop_old_sound();
     // Seconds, the unit video.currentTime and MusicKit take.
     CefPostTask(TID_UI, base::BindOnce(&PageClient::seek, impl_->client, seek_script(position)));
 }

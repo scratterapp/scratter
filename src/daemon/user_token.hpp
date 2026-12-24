@@ -19,6 +19,7 @@
 //   user_token.begin_sign_in();          // AuthEscalationReq / SignIn: SigningIn
 //   user_token.save_sign_in(std::move(token)); // the page signed in: into the vault
 //   user_token.end_sign_in(AuthProblem::SignInCancelled); // or it didn't
+//   user_token.save_renewed(std::move(token)); // MusicKit renewed it: into the vault
 //
 // Vault calls can block (a locked keyring asks the user first; see
 // credential_vault.hpp), so, like the developer token (token_reader.hpp),
@@ -201,7 +202,7 @@ class UserToken {
         if (job_ == Job::Remove) {
             return common::CommandStatus::Ok; // already going
         }
-        if (job_ == Job::Save) {
+        if (job_ == Job::Save || job_ == Job::Renew) {
             sign_out_after_save_ = true;
             return common::CommandStatus::Ok;
         }
@@ -252,6 +253,33 @@ class UserToken {
         return true;
     }
 
+    // The player page's MusicKit renewed the token (#300): the new one is
+    // token() from here, and goes into the vault on the thread. Clients hear
+    // nothing, since where sign-in stands doesn't change; one the vault won't
+    // keep is only logged, and used until the daemon quits. Ignored (and
+    // wiped) unless signed in with no sign-out on its way, and when it's the
+    // token already kept. `token` is moved from and left empty either way. True
+    // if it was taken.
+    bool save_renewed(std::string&& token) {
+        if (state_ != common::AuthState::SignedIn || (job_ != Job::None && job_ != Job::Renew) ||
+            sign_out_after_save_ || token.empty() || token == token_) {
+            net::wipe_secret(token);
+            return false;
+        }
+        net::wipe_secret(token_);
+        token_ = token;
+        net::wipe_secret(token);
+        if (job_ == Job::Renew) {
+            renew_again_ = true; // saved after the one on its way
+        } else {
+            run(Job::Renew, std::string{token_});
+        }
+        return true;
+    }
+
+    // Whether a vault call is under way.
+    [[nodiscard]] bool busy() const { return job_ != Job::None; }
+
     // Whether a sign-in is open and waiting to hear how it ended.
     [[nodiscard]] bool awaiting_sign_in() const {
         return job_ == Job::None && state_ == common::AuthState::SigningIn;
@@ -291,6 +319,10 @@ class UserToken {
         job_ = Job::None;
         if (done->job == Job::Save) {
             return finish_save(*done);
+        }
+        if (done->job == Job::Renew) {
+            finish_renewal(*done);
+            return false;
         }
         if (done->job == Job::Read) {
             state_ = done->read.state;
@@ -342,13 +374,13 @@ class UserToken {
     }
 
   private:
-    enum class Job : std::uint8_t { None, Read, Remove, Save };
+    enum class Job : std::uint8_t { None, Read, Remove, Save, Renew };
 
     struct Finished {
         Job job = Job::None;
         SavedUserToken read;                      // Job::Read
-        std::expected<void, std::string> written; // how Job::Remove or Job::Save went
-        std::string token;                        // Job::Save: the token, handed back
+        std::expected<void, std::string> written; // how Job::Remove, Save or Renew went
+        std::string token; // Job::Save and Job::Renew: the token, handed back
     };
 
     // True when clients should hear: not when a sign-out came during the
@@ -375,6 +407,22 @@ class UserToken {
         return true;
     }
 
+    void finish_renewal(Finished& done) {
+        net::wipe_secret(done.token);
+        if (done.written) {
+            std::fprintf(stderr, "saved the renewed Apple ID sign-in in the keyring\n");
+        } else {
+            std::fprintf(stderr, "couldn't save the renewed Apple ID sign-in in the keyring: %s\n",
+                         done.written.error().c_str());
+        }
+        const bool again = std::exchange(renew_again_, false);
+        if (std::exchange(sign_out_after_save_, false)) {
+            run(Job::Remove); // a sign-out came while it was being saved
+        } else if (again) {
+            run(Job::Renew, std::string{token_});
+        }
+    }
+
     // What this and its thread share. The thread holds it too, so it
     // outlives this if it has to.
     struct Shared {
@@ -385,7 +433,9 @@ class UserToken {
 
     void run(Job job, std::string token = {}) {
         job_ = job;
-        problem_ = common::AuthProblem::None; // a new attempt
+        if (job != Job::Renew) {
+            problem_ = common::AuthProblem::None; // a new attempt
+        }
         running_.fetch_add(1, std::memory_order_relaxed);
         std::thread([shared_in = shared_, vault_in = vault_, job,
                      token_in = std::move(token)] mutable {
@@ -397,7 +447,7 @@ class UserToken {
                 Finished done{.job = job, .read = {}, .written = {}, .token = std::move(token_in)};
                 if (job == Job::Read) {
                     done.read = vault.read();
-                } else if (job == Job::Save) {
+                } else if (job == Job::Save || job == Job::Renew) {
                     done.written = vault.save(done.token);
                 } else {
                     done.written = vault.remove();
@@ -425,6 +475,7 @@ class UserToken {
     std::string token_;                // for the player page, while SignedIn (token())
     bool changed_ = false;             // a sign-in started or ended: tell every client
     bool sign_out_after_save_ = false; // a sign-out came while the token was being saved
+    bool renew_again_ = false;         // another renewal came while one was being saved
 
     static inline std::atomic<int> running_{0}; // threads at the vault
 };

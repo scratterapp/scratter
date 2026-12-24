@@ -628,6 +628,18 @@ TEST_CASE("the Home page's answers: empty is fine, missing or wrong isn't", "[ca
     CHECK(f.parser.parse_stations(bad_live.span(), f.arena).error() == ParseError::WrongType);
 }
 
+TEST_CASE("an item of a kind we can't show doesn't need an id", "[catalog][home]") {
+    Fixture f;
+    const PaddedBody body(R"({"data":[{"id":"6-a","relationships":{"contents":{"data":[
+        {"type":"music-videos"},{"type":"something-new"},{"attributes":{"name":"No type"}},
+        {"id":"ra.1","type":"stations","attributes":{"name":"A Mood"}}]}}}]})");
+    const auto groups = f.parser.parse_recommendations(body.span(), f.arena);
+    REQUIRE(groups.has_value());
+    REQUIRE(groups->size() == 1);
+    REQUIRE((*groups)[0].items.size() == 1);
+    CHECK((*groups)[0].items[0].name == "A Mood");
+}
+
 TEST_CASE("recommendations cut short or in too small an arena are errors", "[catalog][home]") {
     Fixture f;
     const std::string json = read_sample("recommendations.json");
@@ -647,5 +659,16 @@ TEST_CASE("recommendations cut short or in too small an arena are errors", "[cat
         f.arena.reset();
         INFO("cut to " << length << " bytes");
         CHECK_FALSE(f.parser.parse_recommendations(body.span(), f.arena).has_value());
+    }
+}
+
+TEST_CASE("the user's store is two letters, or there isn't one (#199)", "[catalog]") {
+    Fixture f;
+    const PaddedBody ca(R"({"data":[{"id":"ca","type":"storefronts","attributes":{"name":"x"}}]})");
+    CHECK(f.parser.parse_storefront(ca.span(), f.arena) == "ca");
+    for (const char* bad : {R"({"data":[]})", R"({"data":[{"id":"../x"}]})", R"({"data":[{}]})"}) {
+        INFO(bad);
+        const PaddedBody body(bad);
+        CHECK(f.parser.parse_storefront(body.span(), f.arena).error() == ParseError::NoResource);
     }
 }

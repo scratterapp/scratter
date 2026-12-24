@@ -1,11 +1,11 @@
 #include "client/user_library.hpp"
 
 #include "client/catalog_search.hpp"
-#include "credential_vault.hpp"
 #include "net/developer_token.hpp"
 #include "net/http_client.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <chrono>
@@ -14,6 +14,7 @@
 #include <optional>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace am::client {
@@ -85,6 +86,32 @@ std::optional<Failure> check_http_status(const net::HttpResponse& response) {
     return std::nullopt;
 }
 
+// Why Apple's answer to an add means it didn't happen, in a few words.
+std::string not_added_reason(const net::HttpResponse& response) {
+    if (response.error != net::HttpError::None) {
+        return "couldn't reach Apple (" + std::string{net::to_string(response.error)} + ")";
+    }
+    switch (response.status) {
+    case 401:
+        return "Apple refused the developer token (401)";
+    case 403:
+        return "Apple didn't allow it (403)";
+    case 404:
+        return "Apple can't find the playlist or the song (404)";
+    case 429:
+        return "too many requests (429), wait a moment";
+    default:
+        return "Apple answered HTTP " + std::to_string(response.status);
+    }
+}
+
+// A song waiting for the worker thread to add it.
+struct WantedAdd {
+    std::uint64_t id = 0;
+    std::string playlist_id;
+    std::uint64_t catalog_id = 0;
+};
+
 // One in-flight paginated fetch. Owned either in Impl::pending_fetches (under
 // Impl::mutex) or locally on the HTTP thread inside on_response().
 struct PendingFetch {
@@ -98,12 +125,17 @@ struct PendingFetch {
 
 } // namespace
 
-std::expected<LibraryTokens, std::string> library_tokens_from_keyring() {
-    auto vault = pal::CredentialVault::open();
+std::expected<LibraryTokens, std::string>
+library_tokens_from_keyring(std::string_view user_service, std::string_view developer_service) {
+    auto developer_vault = pal::CredentialVault::open(developer_service);
+    if (!developer_vault) {
+        return std::unexpected("Can't open the keyring: " + developer_vault.error().message());
+    }
+    auto vault = pal::CredentialVault::open(user_service);
     if (!vault) {
         return std::unexpected("Can't open the keyring: " + vault.error().message());
     }
-    auto dev = developer_token_from_vault(*vault);
+    auto dev = developer_token_from_vault(*developer_vault);
     if (!dev) {
         return std::unexpected(std::move(dev.error()));
     }
@@ -117,6 +149,12 @@ std::expected<LibraryTokens, std::string> library_tokens_from_keyring() {
         return std::unexpected("Sign in with your Apple ID to view your library");
     }
     return LibraryTokens{.developer_token = std::move(*dev), .user_token = std::move(**user)};
+}
+
+LibraryTokenSource keyring_token_source(std::string user_service, std::string developer_service) {
+    return [user = std::move(user_service), developer = std::move(developer_service)] {
+        return library_tokens_from_keyring(user, developer);
+    };
 }
 
 bool has_item_songs(const net::HomeItem& item) noexcept {
@@ -139,6 +177,7 @@ struct UserLibrary::Impl {
     // Guards everything below it, apart from what's marked otherwise.
     mutable std::mutex mutex;
     std::condition_variable work_changed;
+    std::condition_variable add_done; // state.add isn't Adding any more
     LibraryState state;
     bool stopping = false;
     bool reading_tokens = false;
@@ -147,8 +186,32 @@ struct UserLibrary::Impl {
     // Work queued for the worker thread.
     bool want_playlists = false;
     std::optional<std::string> want_tracks;
+    std::optional<WantedAdd> want_add;
+
+    // The add under way (state.add.status is Adding): where it goes, and its
+    // request once it's sent.
+    std::string add_playlist_id;
+    net::RequestId add_request = 0;
+
     bool want_home = false;
-    std::optional<std::string> want_item; // an address, for state.item_songs
+
+    // One fetch of a playlist's or album's songs, for each ItemUse.
+    struct ItemFetch {
+        std::optional<std::string> want; // its address, until it's sent
+        net::RequestId request = 0;
+        std::shared_ptr<PlaylistTracksPage> songs; // what `request` adds to
+        std::size_t pages = 0;                     // how many pages of them have come
+    };
+    std::array<ItemFetch, 2> items;
+
+    // Must be called under `mutex`.
+    ItemSongs& item_state(std::size_t use) {
+        return use == static_cast<std::size_t>(ItemUse::Play) ? state.item_songs
+                                                              : state.queued_songs;
+    }
+    bool wants_item() const {
+        return std::ranges::any_of(items, [](const ItemFetch& f) { return f.want.has_value(); });
+    }
 
     // Goes up with every clear(): a token read that began before it may bring
     // the previous account's.
@@ -162,12 +225,16 @@ struct UserLibrary::Impl {
     // An answer counts only for these; there's one of each at a time.
     net::RequestId home_request = 0;
     std::chrono::steady_clock::time_point home_asked_at; // by the last refresh_home()
-    net::RequestId item_request = 0;
-    // The songs item_request adds to, and how many pages of them have come.
-    std::shared_ptr<PlaylistTracksPage> item_songs;
-    std::size_t item_pages = 0;
+    net::RequestId storefront_request = 0;
+    // When load_storefront() may ask (again); nothing while it needn't.
+    std::optional<std::chrono::steady_clock::time_point> storefront_due{
+        std::chrono::steady_clock::time_point{}};
+    bool want_storefront = false;
     std::unordered_map<net::RequestId, PendingFetch> pending_fetches;
     std::unordered_map<std::string, std::shared_ptr<const PlaylistTracksPage>> tracks_cache;
+    // Playlists a song was added to that have at least one: a 404 for their
+    // songs doesn't mean they're empty.
+    std::unordered_set<std::string> not_empty;
 
     // Created on the worker thread before the first request; then `parser` is
     // used only on the HTTP thread inside on_response().
@@ -195,6 +262,53 @@ struct UserLibrary::Impl {
     }
 
     // Must be called under `mutex`.
+    [[nodiscard]] bool adding(const std::optional<WantedAdd>& add) const {
+        return add && state.add.id == add->id && state.add.status == SongAddStatus::Adding;
+    }
+
+    // Must be called under `mutex`.
+    void finish_add(SongAddStatus status, std::string message = {}) {
+        state.add.status = status;
+        state.add.message = std::move(message);
+        add_request = 0;
+        add_playlist_id.clear();
+        want_add.reset();
+        add_done.notify_all();
+    }
+
+    // Must be called under `mutex`. Songs already shown (a playlist fetched
+    // again after an add) stay when the new ones can't be had.
+    void fail_tracks(std::string message) {
+        if (state.tracks_status == TracksStatus::Ready) {
+            return;
+        }
+        state.tracks_status = TracksStatus::Failed;
+        state.tracks_message = std::move(message);
+        state.tracks.reset();
+    }
+
+    // Must be called under `mutex`. Forgets the songs of `playlist_id`, and
+    // fetches them again when it's the open one.
+    void reload_tracks(const std::string& playlist_id) {
+        if (state.add.status == SongAddStatus::Added ||
+            (state.open_playlist_id == playlist_id && state.tracks &&
+             !state.tracks->tracks.empty())) {
+            not_empty.insert(playlist_id);
+        }
+        tracks_cache.erase(playlist_id);
+        if (state.open_playlist_id != playlist_id || state.tracks_status == TracksStatus::Idle) {
+            return;
+        }
+        ++tracks_gen;
+        cancel_request(tracks_request);
+        if (state.tracks_status != TracksStatus::Ready) {
+            state.tracks_status = TracksStatus::Loading;
+            state.tracks_message.clear();
+        }
+        want_tracks = playlist_id;
+    }
+
+    // Must be called under `mutex`.
     void ensure_thread_locked(const std::shared_ptr<Impl>& self) {
         if (!thread.joinable()) {
             thread = std::thread([owner = self] mutable {
@@ -208,13 +322,13 @@ struct UserLibrary::Impl {
     }
 
     // Worker thread: reads tokens if needed, starts HttpClient, and dispatches
-    // queued playlist / track fetches. Returns true if exiting mid token read.
+    // queued playlist / track fetches and adds. Returns true if exiting mid token read.
     bool run() {
         std::unique_lock lock(mutex);
         for (;;) {
             work_changed.wait(lock, [&] {
-                return stopping || want_playlists || want_tracks.has_value() || want_home ||
-                       want_item.has_value();
+                return stopping || want_playlists || want_tracks.has_value() ||
+                       want_add.has_value() || want_home || wants_item() || want_storefront;
             });
             if (stopping) {
                 return false;
@@ -225,6 +339,7 @@ struct UserLibrary::Impl {
             const std::uint64_t tr_gen = tracks_gen;
             want_playlists = false;
             want_tracks.reset();
+            const std::optional<WantedAdd> do_add = std::exchange(want_add, std::nullopt);
 
             if (!has_tokens(tokens)) {
                 const std::uint64_t reading_for = sign_in;
@@ -251,9 +366,10 @@ struct UserLibrary::Impl {
                 }
                 const bool pl_stale = !do_playlists || playlists_gen != pl_gen;
                 const bool tr_stale = !do_tracks || tracks_gen != tr_gen;
-                // want_home and want_item stay up until they're sent, so clear() and
-                // a newer fetch_item_songs() are seen here too.
-                if (pl_stale && tr_stale && !want_home && !want_item) {
+                // want_home and the items wanted stay up until they're sent, so clear()
+                // and a newer fetch_item_songs() are seen here too.
+                if (pl_stale && tr_stale && !adding(do_add) && !want_home && !wants_item() &&
+                    !want_storefront) {
                     if (read) {
                         wipe_tokens(*read);
                     }
@@ -270,11 +386,12 @@ struct UserLibrary::Impl {
                         state.message = err;
                         state.playlists.reset();
                     }
+                    if (adding(do_add)) {
+                        finish_add(SongAddStatus::NotAdded, err);
+                    }
                     fail_wanted_home(err);
                     if (!tr_stale) {
-                        state.tracks_status = TracksStatus::Failed;
-                        state.tracks_message = std::move(err);
-                        state.tracks.reset();
+                        fail_tracks(std::move(err));
                     }
                     lock.unlock();
                     wake();
@@ -295,18 +412,20 @@ struct UserLibrary::Impl {
                 if (started) {
                     const bool pl_active = do_playlists && playlists_gen == pl_gen;
                     const bool tr_active = do_tracks && tracks_gen == tr_gen;
+                    const bool add_active = adding(do_add);
                     if (pl_active) {
                         state.status = LibraryStatus::Failed;
                         state.message = started->message;
                         state.playlists.reset();
                     }
                     if (tr_active) {
-                        state.tracks_status = TracksStatus::Failed;
-                        state.tracks_message = started->message;
-                        state.tracks.reset();
+                        fail_tracks(started->message);
+                    }
+                    if (add_active) {
+                        finish_add(SongAddStatus::NotAdded, started->message);
                     }
                     const bool home_active = fail_wanted_home(started->message);
-                    if (pl_active || tr_active || home_active) {
+                    if (pl_active || tr_active || add_active || home_active) {
                         lock.unlock();
                         wake();
                         lock.lock();
@@ -326,15 +445,30 @@ struct UserLibrary::Impl {
                     tokens.developer_token, tokens.user_token, options.page_limit, options.origin));
                 pending_fetches.emplace(playlists_request, std::move(fetch));
             }
+            if (adding(do_add)) {
+                const std::string song = std::to_string(do_add->catalog_id);
+                const net::TrackRef track{.id = song, .kind = net::TrackKind::CatalogSong};
+                auto req = has_tokens(tokens)
+                               ? net::add_playlist_tracks_request(
+                                     tokens.developer_token, tokens.user_token, do_add->playlist_id,
+                                     {&track, 1}, options.origin)
+                               : std::unexpected(net::HttpError::BadRequest);
+                if (req) {
+                    add_request = http->post(std::move(*req));
+                } else {
+                    finish_add(SongAddStatus::NotAdded, "the request couldn't be made");
+                    lock.unlock();
+                    wake();
+                    lock.lock();
+                }
+            }
             if (do_tracks && tracks_gen == tr_gen && has_tokens(tokens)) {
                 cancel_request(tracks_request);
                 auto req = net::library_playlist_tracks_request(tokens.developer_token,
                                                                 tokens.user_token, *do_tracks,
                                                                 options.page_limit, options.origin);
                 if (!req) {
-                    state.tracks_status = TracksStatus::Failed;
-                    state.tracks_message = "Invalid playlist id";
-                    state.tracks.reset();
+                    fail_tracks("Invalid playlist id");
                     lock.unlock();
                     wake();
                     lock.lock();
@@ -355,14 +489,19 @@ struct UserLibrary::Impl {
     // Must be called under `mutex`. What the Home page wants can't be sent;
     // true when it wanted something.
     bool fail_wanted_home(const std::string& why) {
-        const bool wanted = want_home || want_item;
+        const bool wanted = want_home || wants_item();
+        if (std::exchange(want_storefront, false)) {
+            retry_storefront();
+        }
         if (std::exchange(want_home, false)) {
             state.home.status = FetchStatus::Failed;
             state.home.message = why;
         }
-        if (std::exchange(want_item, std::nullopt)) {
-            state.item_songs.status = FetchStatus::Failed;
-            state.item_songs.message = why;
+        for (std::size_t use = 0; use < items.size(); ++use) {
+            if (std::exchange(items[use].want, std::nullopt)) {
+                item_state(use).status = FetchStatus::Failed;
+                item_state(use).message = why;
+            }
         }
         return wanted;
     }
@@ -372,17 +511,23 @@ struct UserLibrary::Impl {
         if (!has_tokens(tokens)) {
             return;
         }
+        if (std::exchange(want_storefront, false)) {
+            storefront_request = http->get(
+                net::storefront_request(tokens.developer_token, tokens.user_token, options.origin));
+        }
         if (std::exchange(want_home, false)) {
             home_request = http->get(net::recommendations_request(
                 tokens.developer_token, tokens.user_token, options.origin));
         }
-        if (const auto href = std::exchange(want_item, std::nullopt)) {
-            // fetch_item_songs() checked the address.
-            if (auto request = net::item_tracks_request(tokens.developer_token, tokens.user_token,
-                                                        *href, options.origin)) {
-                item_request = http->get(std::move(*request));
-                item_songs = std::make_shared<PlaylistTracksPage>();
-                item_pages = 0;
+        for (ItemFetch& item : items) {
+            if (const auto href = std::exchange(item.want, std::nullopt)) {
+                // fetch_item_songs() checked the address.
+                if (auto request = net::item_tracks_request(
+                        tokens.developer_token, tokens.user_token, *href, options.origin)) {
+                    item.request = http->get(std::move(*request));
+                    item.songs = std::make_shared<PlaylistTracksPage>();
+                    item.pages = 0;
+                }
             }
         }
     }
@@ -390,16 +535,22 @@ struct UserLibrary::Impl {
     // On the HTTP thread. True when `response` was for the Home page.
     bool on_home_response(const net::HttpResponse& response) {
         bool is_home = false;
+        std::size_t use = 0; // which of `items`, when not the Home page
         std::shared_ptr<PlaylistTracksPage> songs;
         {
             const std::scoped_lock lock(mutex);
-            if (stopping || response.id == 0 ||
-                (response.id != home_request && response.id != item_request)) {
+            if (stopping || response.id == 0) {
                 return false;
             }
             is_home = response.id == home_request;
             if (!is_home) {
-                songs = std::move(item_songs);
+                while (use < items.size() && items[use].request != response.id) {
+                    ++use;
+                }
+                if (use == items.size()) {
+                    return false;
+                }
+                songs = std::move(items[use].songs);
             }
         }
 
@@ -419,16 +570,17 @@ struct UserLibrary::Impl {
         {
             const std::scoped_lock lock(mutex);
             // Cleared or replaced while it was being read.
-            if (stopping || response.id != (is_home ? home_request : item_request)) {
+            net::RequestId& current = is_home ? home_request : items[use].request;
+            if (stopping || response.id != current) {
                 return true;
             }
-            (is_home ? home_request : item_request) = 0;
-            if (!failure && !next.empty() && ++item_pages < options.max_pages) {
+            current = 0;
+            if (!failure && !next.empty() && ++items[use].pages < options.max_pages) {
                 auto request = net::item_next_request(tokens.developer_token, tokens.user_token,
                                                       next, options.origin);
                 if (request && has_tokens(tokens)) {
-                    item_request = http->get(std::move(*request));
-                    item_songs = std::move(songs);
+                    items[use].request = http->get(std::move(*request));
+                    items[use].songs = std::move(songs);
                     return true;
                 }
                 failure =
@@ -438,14 +590,14 @@ struct UserLibrary::Impl {
             if (failure && failure->wipe_cached_tokens) {
                 wipe_tokens(tokens);
             }
-            FetchStatus& status = is_home ? state.home.status : state.item_songs.status;
-            std::string& message = is_home ? state.home.message : state.item_songs.message;
+            FetchStatus& status = is_home ? state.home.status : item_state(use).status;
+            std::string& message = is_home ? state.home.message : item_state(use).message;
             status = failure ? FetchStatus::Failed : FetchStatus::Ready;
             message = failure ? std::move(failure->message) : std::string{};
             if (!failure && is_home) {
                 state.home.page = std::move(page);
             } else if (!failure) {
-                state.item_songs.songs = std::move(songs);
+                item_state(use).songs = std::move(songs);
             }
         }
         wake();
@@ -492,9 +644,77 @@ struct UserLibrary::Impl {
         return std::nullopt;
     }
 
+    // Must be called under `mutex`.
+    void retry_storefront() {
+        storefront_due = std::chrono::steady_clock::now() + kStorefrontRetry;
+    }
+
+    // On the HTTP thread. True when `response` is the storefront's.
+    bool on_storefront_response(const net::HttpResponse& response) {
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || response.id == 0 || response.id != storefront_request) {
+                return false;
+            }
+        }
+        std::string found;
+        if (!check_http_status(response)) {
+            if (auto arena = common::LinearArena::create(
+                    arena_bytes_for(response.body.size(), kMaxHomeArenaBytes))) {
+                found = parser->parse_storefront(response.body, *arena).value_or("");
+            }
+        }
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || response.id != storefront_request) {
+                return true; // signed out while it was being read
+            }
+            storefront_request = 0;
+            if (found.empty()) {
+                // Only the search's store depends on it, so nothing is shown.
+                retry_storefront();
+                return true;
+            }
+            state.storefront = std::move(found);
+        }
+        wake();
+        return true;
+    }
+
+    // On the HTTP thread. True when `response` answers the add under way.
+    bool on_add_response(const net::HttpResponse& response) {
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || add_request == 0 || response.id != add_request) {
+                return false;
+            }
+            if (response.status == 401 || response.status == 403) {
+                wipe_tokens(tokens); // read again next time, as for a fetch
+            }
+            const std::string playlist_id = add_playlist_id;
+            switch (net::add_tracks_result(response)) {
+            case net::AddTracksResult::Added:
+                finish_add(SongAddStatus::Added);
+                reload_tracks(playlist_id);
+                break;
+            case net::AddTracksResult::NotAdded:
+                finish_add(SongAddStatus::NotAdded, not_added_reason(response));
+                break;
+            case net::AddTracksResult::Unknown:
+                finish_add(SongAddStatus::Unknown);
+                reload_tracks(playlist_id);
+                break;
+            }
+        }
+        work_changed.notify_one();
+        wake();
+        return true;
+    }
+
     // On the HTTP thread.
     void on_response(const net::HttpResponse& response) {
-        if (on_home_response(response)) {
+        if (on_add_response(response) || on_storefront_response(response) ||
+            on_home_response(response)) {
             return;
         }
         PendingFetch fetch;
@@ -527,10 +747,21 @@ struct UserLibrary::Impl {
         }
 
         // Apple returns HTTP 404 for an empty library playlist's /tracks
-        // endpoint on the first page; treat that as an empty track list.
+        // endpoint on the first page; treat that as an empty track list,
+        // unless a song was just added to it.
         if (fetch.kind == FetchKind::Tracks && fetch.pages_fetched == 0 &&
             response.error == net::HttpError::None && response.status == 404) {
-            publish_tracks(fetch);
+            bool has_songs = false;
+            {
+                const std::scoped_lock lock(mutex);
+                has_songs = not_empty.contains(fetch.playlist_id);
+            }
+            if (has_songs) {
+                publish_failure(fetch, {.message = "Apple doesn't show its songs yet. Try again "
+                                                   "in a moment"});
+            } else {
+                publish_tracks(fetch);
+            }
             return;
         }
 
@@ -710,9 +941,7 @@ struct UserLibrary::Impl {
                 state.message = std::move(failure.message);
                 state.playlists.reset();
             } else {
-                state.tracks_status = TracksStatus::Failed;
-                state.tracks_message = std::move(failure.message);
-                state.tracks.reset();
+                fail_tracks(std::move(failure.message));
             }
         }
         wake();
@@ -823,6 +1052,38 @@ void UserLibrary::open_playlist(std::string_view playlist_id) {
     }
 }
 
+void UserLibrary::load_storefront() {
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        if (!impl_->storefront_due || std::chrono::steady_clock::now() < *impl_->storefront_due) {
+            return;
+        }
+        impl_->storefront_due.reset();
+        impl_->want_storefront = true;
+        impl_->ensure_thread_locked(impl_);
+    }
+    impl_->work_changed.notify_one();
+}
+
+std::uint64_t UserLibrary::add_song(std::string_view playlist_id, std::uint64_t catalog_id) {
+    std::uint64_t id = 0;
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        if (playlist_id.empty() || catalog_id == 0 ||
+            impl_->state.add.status == SongAddStatus::Adding) {
+            return 0;
+        }
+        id = impl_->state.add.id + 1;
+        impl_->state.add = {.id = id, .status = SongAddStatus::Adding, .message = {}};
+        impl_->add_playlist_id = std::string{playlist_id};
+        impl_->want_add =
+            WantedAdd{.id = id, .playlist_id = std::string{playlist_id}, .catalog_id = catalog_id};
+        impl_->ensure_thread_locked(impl_);
+    }
+    impl_->work_changed.notify_one();
+    return id;
+}
+
 void UserLibrary::load_home() {
     {
         const std::scoped_lock lock(impl_->mutex);
@@ -858,21 +1119,23 @@ void UserLibrary::refresh_home_older_than(std::chrono::steady_clock::duration ag
     refresh_home();
 }
 
-std::uint64_t UserLibrary::fetch_item_songs(std::string_view href) {
+std::uint64_t UserLibrary::fetch_item_songs(std::string_view href, ItemUse use) {
     std::uint64_t id = 0;
     {
         const std::scoped_lock lock(impl_->mutex);
-        impl_->cancel_request(impl_->item_request);
-        impl_->want_item.reset();
-        id = impl_->state.item_songs.id + 1;
-        impl_->state.item_songs = {
-            .id = id, .status = FetchStatus::Loading, .message = {}, .songs = {}};
+        const auto slot = static_cast<std::size_t>(use);
+        Impl::ItemFetch& item = impl_->items[slot];
+        impl_->cancel_request(item.request);
+        item.want.reset();
+        ItemSongs& songs = impl_->item_state(slot);
+        id = songs.id + 1;
+        songs = {.id = id, .status = FetchStatus::Loading, .message = {}, .songs = {}};
         if (!net::valid_item_href(href)) {
-            impl_->state.item_songs.status = FetchStatus::Failed;
-            impl_->state.item_songs.message = "Apple didn't say where its songs are";
+            songs.status = FetchStatus::Failed;
+            songs.message = "Apple didn't say where its songs are";
             return id;
         }
-        impl_->want_item = std::string{href};
+        item.want = std::string{href};
         impl_->ensure_thread_locked(impl_);
     }
     impl_->work_changed.notify_one();
@@ -889,27 +1152,55 @@ void UserLibrary::clear() {
         impl_->cancel_request(impl_->playlists_request);
         impl_->cancel_request(impl_->tracks_request);
         impl_->cancel_request(impl_->home_request);
-        impl_->cancel_request(impl_->item_request);
+        for (Impl::ItemFetch& item : impl_->items) {
+            impl_->cancel_request(item.request);
+            item.want.reset();
+        }
         impl_->want_playlists = false;
         impl_->want_tracks.reset();
         impl_->want_home = false;
-        impl_->want_item.reset();
+        impl_->cancel_request(impl_->storefront_request);
+        impl_->want_storefront = false;
+        impl_->storefront_due.emplace();
         impl_->tracks_cache.clear();
+        impl_->not_empty.clear();
         wipe_tokens(impl_->tokens);
-        changed = impl_->state.status != LibraryStatus::Idle ||
+        const bool was_adding = impl_->state.add.status == SongAddStatus::Adding;
+        if (was_adding) {
+            if (impl_->add_request != 0) {
+                impl_->http->cancel(impl_->add_request);
+                impl_->finish_add(SongAddStatus::Unknown);
+            } else {
+                impl_->finish_add(SongAddStatus::NotAdded,
+                                  "the sign-in or the player went away first");
+            }
+        }
+        changed = was_adding || !impl_->state.storefront.empty() ||
+                  impl_->state.status != LibraryStatus::Idle ||
                   impl_->state.tracks_status != TracksStatus::Idle ||
                   impl_->state.playlists != nullptr || impl_->state.tracks != nullptr ||
                   !impl_->state.open_playlist_id.empty() || !impl_->state.message.empty() ||
                   !impl_->state.tracks_message.empty() ||
                   impl_->state.home.status != FetchStatus::Idle ||
-                  impl_->state.item_songs.status != FetchStatus::Idle;
+                  impl_->state.item_songs.status != FetchStatus::Idle ||
+                  impl_->state.queued_songs.status != FetchStatus::Idle;
         const std::uint64_t item_id = impl_->state.item_songs.id;
+        const std::uint64_t queued_id = impl_->state.queued_songs.id;
+        SongAdd add = std::move(impl_->state.add); // whoever asked still hears how it went
         impl_->state = LibraryState{};
+        impl_->state.add = std::move(add);
         impl_->state.item_songs.id = item_id; // ids never come twice
+        impl_->state.queued_songs.id = queued_id;
     }
     if (changed) {
         impl_->wake();
     }
+}
+
+bool UserLibrary::wait_for_add(std::chrono::milliseconds most) const {
+    std::unique_lock lock(impl_->mutex);
+    return impl_->add_done.wait_for(
+        lock, most, [&] { return impl_->state.add.status != SongAddStatus::Adding; });
 }
 
 LibraryState UserLibrary::state() const {

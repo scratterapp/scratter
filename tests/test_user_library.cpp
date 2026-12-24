@@ -3,6 +3,7 @@
 // stand-in keyring, so nothing here needs a real keyring or Apple account.
 
 #include "client/user_library.hpp"
+#include "credential_vault.hpp"
 #include "net/music_api.hpp"
 
 #include "http_test_server.hpp"
@@ -12,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
@@ -27,6 +29,7 @@ using am::client::FetchStatus;
 using am::client::LibraryState;
 using am::client::LibraryStatus;
 using am::client::LibraryTokens;
+using am::client::SongAddStatus;
 using am::client::TracksStatus;
 using am::client::UserLibrary;
 using am::client::UserLibraryOptions;
@@ -565,6 +568,210 @@ TEST_CASE("half-empty tokens, bad playlist ids, and concurrent 401 during pagina
 
 } // namespace
 
+TEST_CASE("the sign-in comes from the keyring entry asked for (#283)", "[library][vault]") {
+    // Entries of this test's own, so it never reads the real ones.
+    const std::string usual = std::string{am::pal::kVaultService} + "-test-library-usual";
+    const std::string other = std::string{am::pal::kVaultService} + "-test-library-other";
+    auto usual_vault = am::pal::CredentialVault::open(usual);
+    auto other_vault = am::pal::CredentialVault::open(other);
+    if (!usual_vault || !other_vault) {
+        CHECK_FALSE(am::client::keyring_token_source(other, usual)().has_value());
+        WARN("no password store here, skipping the rest");
+        return;
+    }
+    // A made-up developer token that runs out in 2100, months after it's signed,
+    // as Apple wants, in the three parts of a JWT.
+    const std::string developer = std::string{"eyJhbGciOiJFUzI1NiIsImtpZCI6IksifQ"} + "." +
+                                  "eyJpc3MiOiJUIiwiaWF0Ijo0MDkyNDQ0ODAwLCJleHAiOjQxMDI0NDQ4MDB9" +
+                                  ".sig";
+    const auto clean_up = [&] {
+        CHECK(usual_vault->remove(am::pal::kDeveloperTokenSecret).has_value());
+        CHECK(usual_vault->remove(am::pal::kMusicUserTokenSecret).has_value());
+        CHECK(other_vault->remove(am::pal::kMusicUserTokenSecret).has_value());
+    };
+    clean_up(); // what a run that failed halfway left
+    CHECK(usual_vault->store(am::pal::kDeveloperTokenSecret, developer).has_value());
+    CHECK(usual_vault->store(am::pal::kMusicUserTokenSecret, "usual-sign-in").has_value());
+
+    // Signed out in the other entry, whatever the usual one holds.
+    CHECK_FALSE(am::client::keyring_token_source(other, usual)().has_value());
+
+    CHECK(other_vault->store(am::pal::kMusicUserTokenSecret, "other-sign-in").has_value());
+    const auto tokens = am::client::keyring_token_source(other, usual)();
+    const auto usual_tokens = am::client::library_tokens_from_keyring(usual, usual);
+    clean_up();
+    REQUIRE(tokens.has_value());
+    CHECK(tokens->developer_token == developer);
+    CHECK(tokens->user_token == "other-sign-in");
+    REQUIRE(usual_tokens.has_value());
+    CHECK(usual_tokens->user_token == "usual-sign-in");
+}
+
+// The answer to a POST that adds to `id`; the URL has no page limit.
+static std::string add_path(std::string_view id) {
+    return "/v1/me/library/playlists/" + std::string{id} + "/tracks";
+}
+
+static bool add_done(const LibraryState& s) {
+    return s.add.status != SongAddStatus::None && s.add.status != SongAddStatus::Adding;
+}
+
+TEST_CASE("add_song() adds once, says so and fetches the open playlist again (#467)",
+          "[library][add]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(playlists_path(), Answer{.body = std::string{kPlaylistsPage2}});
+    server.answer(tracks_path("p.2"), Answer{.body = std::string{kTracksP2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    lib.load();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    lib.open_playlist("p.2");
+    REQUIRE(wakes.wait_for(lib, tracks_done));
+    REQUIRE(lib.state().tracks->tracks.size() == 1);
+    CHECK(lib.state().add.status == SongAddStatus::None);
+
+    SECTION("added") {
+        server.answer(add_path("p.2"), Answer{.status = 204});
+        server.answer(tracks_path("p.2"),
+                      Answer{.body =
+                                 R"({"data":[{"id":"i.c","type":"library-songs","attributes":{}},)"
+                                 R"({"id":"i.d","type":"library-songs","attributes":{}}]})"});
+        const std::uint64_t id = lib.add_song("p.2", 1234);
+        REQUIRE(id != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.id == id);
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        // The songs shown stay until the new ones are here.
+        CHECK(lib.state().tracks_status == TracksStatus::Ready);
+        CHECK(wakes.wait_for(lib, [](const LibraryState& s) {
+            return s.tracks_status == TracksStatus::Ready && s.tracks &&
+                   s.tracks->tracks.size() == 2;
+        }));
+        CHECK(server.requests() == 4); // playlists, songs, one POST, songs again
+    }
+    SECTION("added, but the songs can't be fetched again: the ones shown stay") {
+        server.answer(add_path("p.2"), Answer{.status = 204});
+        server.answer(tracks_path("p.2"), Answer{.status = 500});
+        REQUIRE(lib.add_song("p.2", 1234) != 0);
+        REQUIRE(server.wait_for_requests(4, 5s));
+        std::this_thread::sleep_for(100ms); // the answer to the fourth
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        CHECK(lib.state().tracks_status == TracksStatus::Ready);
+        REQUIRE(lib.state().tracks);
+        CHECK(lib.state().tracks->tracks.size() == 1);
+    }
+    SECTION("added, and Apple says the playlist is empty: the songs shown stay") {
+        server.answer(add_path("p.2"), Answer{.status = 204});
+        server.answer(tracks_path("p.2"), Answer{.status = 404});
+        REQUIRE(lib.add_song("p.2", 1234) != 0);
+        REQUIRE(server.wait_for_requests(4, 5s));
+        std::this_thread::sleep_for(100ms);
+        CHECK(lib.state().tracks_status == TracksStatus::Ready);
+        REQUIRE(lib.state().tracks);
+        CHECK(lib.state().tracks->tracks.size() == 1);
+    }
+    SECTION("into another playlist: opened next, it isn't called empty") {
+        server.answer(add_path("p.1"), Answer{.status = 204});
+        server.answer(tracks_path("p.1"), Answer{.status = 404});
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        lib.open_playlist("p.1");
+        REQUIRE(wakes.wait_for(lib, tracks_done));
+        CHECK(lib.state().tracks_status == TracksStatus::Failed);
+    }
+    SECTION("into another playlist: the open one isn't fetched again") {
+        server.answer(add_path("p.1"), Answer{.status = 204});
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        std::this_thread::sleep_for(100ms);
+        CHECK(server.requests() == 3);
+        CHECK(server.last_request().starts_with("POST " + add_path("p.1") + " HTTP/1.1\r\n"));
+        CHECK(server.last_request().ends_with(R"({"data":[{"id":"1234","type":"songs"}]})"));
+    }
+}
+
+TEST_CASE("add_song() reports a refusal or an unclear answer and never sends twice (#467)",
+          "[library][add]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    struct Case {
+        Answer answer;
+        SongAddStatus status;
+        std::string_view message;
+    };
+    const Case cases[] = {
+        {{.status = 403}, SongAddStatus::NotAdded, "Apple didn't allow it (403)"},
+        {{.status = 404},
+         SongAddStatus::NotAdded,
+         "Apple can't find the playlist or the song (404)"},
+        {{.status = 429}, SongAddStatus::NotAdded, "too many requests (429), wait a moment"},
+        {{.status = 500}, SongAddStatus::Unknown, ""},
+        {{.hang_up = true}, SongAddStatus::Unknown, ""},
+    };
+    int sent = 0;
+    for (const Case& c : cases) {
+        INFO(c.answer.status);
+        server.answer(add_path("p.1"), c.answer);
+        const std::uint64_t id = lib.add_song("p.1", 1234);
+        REQUIRE(id != 0);
+        ++sent;
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.id == id);
+        CHECK(lib.state().add.status == c.status);
+        CHECK(lib.state().add.message == c.message);
+        std::this_thread::sleep_for(50ms); // a retry would come at once
+        CHECK(server.requests() == sent);
+    }
+    CHECK(keyring.reads() == 2); // again after the 403, as for a fetch
+}
+
+TEST_CASE("one add at a time, and signing out ends it (#467)", "[library][add]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(add_path("p.1"), Answer{.status = 204, .delay = 1s});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    CHECK(lib.add_song("", 1234) == 0);
+    CHECK(lib.add_song("p.1", 0) == 0);
+
+    SECTION("a second one is turned away") {
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        CHECK(lib.add_song("p.1", 1234) == 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        CHECK(server.requests() == 1);
+    }
+    SECTION("signing out once it's sent: it may still have happened") {
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        REQUIRE(server.wait_for_requests(1, 5s));
+        lib.clear();
+        CHECK(lib.state().add.status == SongAddStatus::Unknown);
+    }
+    SECTION("quitting waits for it, but not for ever") {
+        CHECK(lib.wait_for_add(0ms)); // nothing under way
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        CHECK_FALSE(lib.wait_for_add(20ms));
+        CHECK(lib.wait_for_add(5s));
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        CHECK(server.requests() == 1);
+    }
+    SECTION("no sign-in") {
+        keyring.set_has_tokens(false);
+        REQUIRE(lib.add_song("p.1", 1234) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.status == SongAddStatus::NotAdded);
+        CHECK(lib.state().add.message == "Sign in with your Apple ID to view your library");
+        CHECK(server.requests() == 0);
+    }
+}
+
 static std::string home_path() {
     return am::net::recommendations_request(kDevToken, kUserToken, "").url;
 }
@@ -626,6 +833,20 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
         lib.clear();
         lib.refresh_home_older_than(0s); // signed out
         CHECK(lib.state().home.status == FetchStatus::Idle);
+    }
+    SECTION("songs for the queue don't call off songs to play, or the other way round (#466)") {
+        const std::string_view href = page->groups[0].items[0].href;
+        const std::uint64_t play = lib.fetch_item_songs(href);
+        const std::uint64_t queued = lib.fetch_item_songs(href, am::client::ItemUse::Queue);
+        REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) {
+            return s.item_songs.status == FetchStatus::Ready &&
+                   s.queued_songs.status == FetchStatus::Ready;
+        }));
+        CHECK(lib.state().item_songs.id == play);
+        CHECK(lib.state().queued_songs.id == queued);
+        lib.clear();
+        CHECK(lib.state().queued_songs.status == FetchStatus::Idle);
+        CHECK(lib.state().queued_songs.id == queued); // ids never come twice
     }
     SECTION("an address that isn't Apple's shape is never fetched") {
         const std::uint64_t next = lib.fetch_item_songs("//example.invalid/v1");
@@ -704,6 +925,56 @@ TEST_CASE("the Home page says so when nobody is signed in (#484)", "[library][ho
         lib, [](const LibraryState& s) { return s.home.status == FetchStatus::Failed; }));
     CHECK(lib.state().home.message == "Sign in with your Apple ID to view your library");
     CHECK(server.requests() == 0);
+}
+
+TEST_CASE("the user's store is asked for once, and forgotten on sign-out (#199)", "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    const auto has_store = [](const LibraryState& s) { return !s.storefront.empty(); };
+    const Answer canada{.body = R"({"data":[{"id":"ca","type":"storefronts"}]})"};
+
+    SECTION("once") {
+        server.answer("/v1/me/storefront", canada);
+        UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+        lib.load_storefront();
+        lib.load_storefront();
+        REQUIRE(wakes.wait_for(lib, has_store));
+        lib.load_storefront();
+        std::this_thread::sleep_for(50ms);
+        CHECK(lib.state().storefront == "ca");
+        CHECK(server.requests() == 1);
+
+        lib.clear();
+        CHECK(lib.state().storefront.empty());
+        lib.load_storefront(); // someone else, perhaps
+        REQUIRE(wakes.wait_for(lib, has_store));
+        CHECK(server.requests() == 2);
+    }
+    SECTION("a failure isn't shown, nor asked again right away") {
+        server.answer("/v1/me/storefront", Answer{.status = 500});
+        UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+        lib.load_storefront();
+        REQUIRE(server.wait_for_requests(1, 5s));
+        std::this_thread::sleep_for(100ms);
+        lib.load_storefront();
+        std::this_thread::sleep_for(50ms);
+        CHECK(server.requests() == 1);
+        CHECK(lib.state().storefront.empty());
+        CHECK(lib.state().status == LibraryStatus::Idle);
+    }
+    SECTION("signed out while it's under way") {
+        Answer slow = canada;
+        slow.delay = 200ms;
+        server.answer("/v1/me/storefront", slow);
+        UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+        lib.load_storefront();
+        REQUIRE(server.wait_for_requests(1, 5s));
+        lib.clear();
+        std::this_thread::sleep_for(400ms);
+        CHECK(lib.state().storefront.empty());
+    }
 }
 
 TEST_CASE("a long mix comes with all its pages of songs (#501)", "[library][home]") {

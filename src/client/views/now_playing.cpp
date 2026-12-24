@@ -1,6 +1,7 @@
 #include "client/views/now_playing.hpp"
 
 #include "client/now_playing_text.hpp"
+#include "client/views/auth_chip.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/drawing.hpp"
 #include "client/views/imgui_flags.hpp"
@@ -16,74 +17,6 @@ namespace am::client {
 namespace {
 
 using common::PlaybackState;
-
-constexpr const char* kConfirmSignOut = "##confirm sign out";
-// The shade over the window behind the question: the background's colour,
-// two thirds covering.
-constexpr ImVec4 kScrim{palette::kBackground.x, palette::kBackground.y, palette::kBackground.z,
-                        0.65f};
-
-// The question the Signed in chip asks first (#261): signing out removes the
-// saved sign-in and empties the library, too much for one stray click.
-// Cancel or Escape closes it with nothing sent, and so does the Apple ID no
-// longer being signed in (signed out with amctl, say) while it's up. So does
-// a new connection: ImGui keeps an open popup it isn't drawing, so one left
-// up when the daemon went away would otherwise come back with it.
-//
-// Call it last in the view's window: the shade it draws over the window goes
-// in that window's draw list, over everything drawn there before it.
-void confirm_sign_out(const DaemonState& state, DaemonLink& link, bool new_connection) {
-    using namespace palette;
-    // The shade behind the question, drawn at full strength at once. ImGui's
-    // own (ModalWindowDimBg) fades in over about ten frames, and FramePacer
-    // draws only two after the click, so it would stop part way until the
-    // next event.
-    if (ImGui::IsPopupOpen(kConfirmSignOut)) {
-        const ImGuiViewport* viewport = ImGui::GetMainViewport();
-        ImDrawList& behind = *ImGui::GetWindowDrawList();
-        behind.PushClipRectFullScreen();
-        behind.AddRectFilled(
-            viewport->Pos, {viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y},
-            ImGui::ColorConvertFloat4ToU32(kScrim));
-        behind.PopClipRect();
-    }
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
-    constexpr ImGuiWindowFlags kQuestionFlags =
-        flags(ImGuiWindowFlags_NoTitleBar, ImGuiWindowFlags_AlwaysAutoResize,
-              ImGuiWindowFlags_NoMove, ImGuiWindowFlags_NoSavedSettings);
-    // A step darker than the popup's usual kRaised, so the Cancel chip
-    // (kRaised) shows on it.
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, kSurface);
-    ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, ImVec4{}); // the shade above instead
-    const bool open = ImGui::BeginPopupModal(kConfirmSignOut, nullptr, kQuestionFlags);
-    ImGui::PopStyleColor(2);
-    if (!open) {
-        return;
-    }
-    const bool still_applies =
-        state.has_auth && state.auth == common::AuthState::SignedIn && !new_connection;
-    ImGui::TextUnformatted("Sign out of Apple Music?");
-    // What sign-out does: the daemon stops a full song (#263), forgets the
-    // saved sign-in and empties the library.
-    ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
-    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 22.0f);
-    ImGui::TextUnformatted("A full song playing now stops. The saved sign-in is removed and "
-                           "the playlists are emptied until you sign in again.");
-    ImGui::PopTextWrapPos();
-    ImGui::PopStyleColor();
-    ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.4f});
-    if (chip("Cancel", false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || !still_applies) {
-        ImGui::CloseCurrentPopup();
-    }
-    // From the keyboard, Enter or space answers Cancel until the arrows move on.
-    ImGui::SetItemDefaultFocus();
-    ImGui::SameLine(0.0f, ImGui::GetFontSize() * 0.7f);
-    if (chip("Sign out", true) && still_applies) {
-        link.sign_out();
-        ImGui::CloseCurrentPopup();
-    }
-    ImGui::EndPopup();
-}
 
 } // namespace
 
@@ -199,28 +132,10 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     // "Signed in" once someone is (a click asks, then signs out), and a word
     // for the states in between.
     if (state.has_auth) {
-        const bool signed_in = state.auth == common::AuthState::SignedIn;
-        const bool signed_out = state.auth == common::AuthState::SignedOut;
-        const bool refused = keyring_refused(state.auth, state.auth_problem);
-        const char* label = signed_out ? "Sign in" : auth_label(state.auth, state.auth_problem);
-        const float auth_width = ImGui::CalcTextSize(label).x + em * 1.8f;
+        const float auth_width = auth_chip_width(state);
         chips_left -= em * 0.7f + auth_width;
         ImGui::SetCursorPos({chips_left, row_y});
-        if (chip(label, signed_in)) {
-            if (signed_out) {
-                link.sign_in();
-            } else if (signed_in) {
-                ImGui::OpenPopup(kConfirmSignOut);
-            } else if (refused) {
-                link.check_sign_in();
-            }
-        }
-        const std::string tip = std::string(auth_explanation(state.auth, state.auth_problem)) +
-                                (signed_out  ? " Click to sign in."
-                                 : signed_in ? " Click to sign out."
-                                 : refused   ? " Click to ask the keyring again."
-                                             : "");
-        ImGui::SetItemTooltip("%s", tip.c_str());
+        auth_chip(state, link);
     }
 
     // Top left: the playlist it's playing from, or the app's name when

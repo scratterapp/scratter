@@ -35,8 +35,8 @@ itself is plain C++ rather than a web page.
 **Where it is today:**
 
 - **Linux:** full songs play when you're signed in, with our CEF build and a developer token.
-- **Windows:** full songs play with a sign-in saved earlier. Signing in on Windows
-  isn't finished yet ([#289](https://github.com/scratterapp/scratter/issues/289)).
+- **Windows:** full songs play when you're signed in, through the system's WebView2, with
+  a developer token.
 - **No packaged release yet.** For now you build it from source, which is for developers.
 
 <p align="center">
@@ -264,10 +264,8 @@ previews into full songs). The token goes in the
 Secret Service keyring (libsecret) on Linux and DPAPI on Windows, and never goes over
 the control channel. After a restart, full songs play with nothing to open.
 
-This works on Linux for now. On Windows, signing in needs a sign-in page that doesn't
-run on CEF ([#289](https://github.com/scratterapp/scratter/issues/289)), so until then
-Windows can't sign in itself: a sign-in already in the keyring still plays full songs,
-otherwise it plays 30-second previews.
+This works on Linux and Windows. In a daemon built with CEF, CEF's own server serves the
+page; on Windows without CEF, a small server of ours does.
 
 ### Catalog and library (`src/net/`, `src/client/`)
 
@@ -312,9 +310,9 @@ hasn't been looked into yet.
 | Tray icon, to control playback with the window closed | Not yet | Yes |
 | Apple Music songs through MusicKit JS, a play queue | Yes | Yes (WebView2) |
 | Catalog search in the window | Yes | Yes |
-| Sign in with an Apple ID in your browser | Yes | Not yet ([#289](https://github.com/scratterapp/scratter/issues/289)) |
-| Full songs when signed in, not 30-second previews | Yes | Yes, through WebView2, with a sign-in saved earlier |
-| Your playlists in the window, played as a queue | Yes | Yes, with a sign-in saved earlier |
+| Sign in with an Apple ID in your browser | Yes | Yes |
+| Full songs when signed in, not 30-second previews | Yes | Yes, through WebView2 |
+| Your playlists in the window, played as a queue | Yes | Yes |
 | Previous and next from the media keys and desktop widget | Yes (MPRIS) | Yes (SMTC) |
 | Album artwork | In the window and the desktop widget | Same |
 | Gapless albums | Not started | Not started |
@@ -326,14 +324,12 @@ Each phase ends in a test gate:
 | --- | --- | --- |
 | 1 | Lock-free ring buffer, shared memory, the control channel | Done on both |
 | 2 | Real-time audio output and the clock-drift loop | Done on both |
-| 3 | Hidden browser, Widevine, sign-in, real music | Gate passed on Linux: sign in once, restart, a full song plays with no window. On Windows, WebView2 plays into our audio path; sign-in ([#289](https://github.com/scratterapp/scratter/issues/289)) comes before its gate ([#200](https://github.com/scratterapp/scratter/issues/200)) |
+| 3 | Hidden browser, Widevine, sign-in, real music | Gate passed on Linux: sign in once, restart, a full song plays with no window. On Windows, WebView2 plays full songs into our audio path and you can sign in; its gate ([#200](https://github.com/scratterapp/scratter/issues/200)) is still to run |
 | 4 | Network and catalog engine, media controls | Done on both, with Apple Music track info in MPRIS and SMTC |
 | 5 | The detachable window | Window, library, search, spectrum and the 50-relaunch gate done |
 
-The biggest open item on Windows is signing in without CEF: the sign-in page
-([#289](https://github.com/scratterapp/scratter/issues/289)) and then the gate in
-[#200](https://github.com/scratterapp/scratter/issues/200). After that comes
-re-running the 4-hour soak and the 50-relaunch gate with Apple Music instead of the
+The biggest open item on Windows is the gate in [#200](https://github.com/scratterapp/scratter/issues/200).
+After that comes re-running the 4-hour soak and the 50-relaunch gate with Apple Music instead of the
 test films. The live list of what's done and what's next is the pinned
 **[roadmap issue #6](https://github.com/scratterapp/scratter/issues/6)**.
 
@@ -402,8 +398,10 @@ for everyone, not just Claude.
   already installed on your machine (on Arch, the `chromium-widevine` AUR package).
 - **No borrowed identity.** No pretending to be another app, and no reusing the token
   Apple's web player uses.
-- **No binaries until the legal side is settled.** Our CEF is built with AAC support,
-  and the patent licensing for that has to be sorted out before anything is released.
+- **No binaries until the legal side is settled.** Our CEF build has an AAC decoder, and
+  AAC is patented, so we don't plan to release that build. Windows plays through the
+  system's WebView2 instead, and the plan for Linux is the system's QtWebEngine
+  ([#426](https://github.com/scratterapp/scratter/issues/426)).
   [docs/release-checklist.md](docs/release-checklist.md) lists everything that has to be
   true first.
 

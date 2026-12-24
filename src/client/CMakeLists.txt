@@ -66,6 +66,9 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/libsdl-org/SDL_image.git
     # release-3.4.10, by commit.
     GIT_TAG 9c8724d8d375b5576571ab1da7dd4ae384406308
+    # None of its submodules: they're the vendored decoders turned off above,
+    # and cloning them took most of the time configuring did.
+    GIT_SUBMODULES ""
     SYSTEM
 )
 # Static, like SDL: BUILD_SHARED_LIBS is ours to set only for this.
@@ -182,6 +185,7 @@ am_embed_file(am_client_theme ${CMAKE_CURRENT_SOURCE_DIR}/fonts/TwemojiMozilla.t
 add_executable(am-ui
     main_client.cpp
     views/cover_art.cpp
+    views/auth_chip.cpp
     views/drawing.cpp
     views/home_view.cpp
     views/library_view.cpp
@@ -190,6 +194,8 @@ add_executable(am-ui
     views/repeat_button.cpp
     views/search_view.cpp
     views/seek_bar.cpp
+    views/settings_view.cpp
+    views/song_menu.cpp
     views/spectrum.cpp
     views/waiting_view.cpp
 )
@@ -199,7 +205,10 @@ target_link_libraries(am-ui PRIVATE am_client_core am_client_search am_client_li
 am_enable_warnings(am-ui)
 # The daemon it starts when none is running (#407): its file name, with .exe on
 # Windows. The two sit side by side, as AM_UI_NAME relies on too.
-target_compile_definitions(am-ui PRIVATE AM_DAEMON_FILE="$<TARGET_FILE_NAME:${AM_DAEMON_TARGET}>")
+target_compile_definitions(am-ui PRIVATE AM_DAEMON_FILE="$<TARGET_FILE_NAME:${AM_DAEMON_TARGET}>"
+                                         # For About:
+                                         AM_CLIENT_VERSION="${PROJECT_VERSION}"
+                                         AM_REPO_URL="https://github.com/scratterapp/scratter")
 # Built next to the daemon (the top of the build folder), not in src/client/:
 # the daemon starts the am-ui that sits beside it when the desktop asks to see
 # the player and no window is open (issue #41), as it does once installed.
