@@ -63,6 +63,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -353,8 +354,14 @@ int run_window(int argc, char** argv) {
     // second; a steady one needs none while nothing happens.
     io.ConfigInputTextCursorBlink = false;
     // The theme picked last time (#470). Without a settings folder it's the usual
-    // one, and one picked is only for this run.
-    const auto settings_folder = am::pal::settings_dir();
+    // one, and one picked is only for this run. The same goes for a window with a
+    // --name of its own (#542).
+    std::optional<std::filesystem::path> settings_folder;
+    if (am::client::uses_settings_folder(options->daemon_name)) {
+        if (auto folder = am::pal::settings_dir()) {
+            settings_folder = std::move(*folder);
+        }
+    }
     am::client::WindowSettings settings = settings_folder
                                               ? am::client::load_window_settings(*settings_folder)
                                               : am::client::WindowSettings{};
@@ -411,8 +418,7 @@ int run_window(int argc, char** argv) {
     am::client::NowPlayingView now_playing{renderer_name, &covers};
     am::client::SearchView search_view{catalog_search, &covers};
     // Like the theme, only for this run when there's no settings folder.
-    am::client::RecentSearchesKeeper searches_keeper{
-        settings_folder ? std::optional{*settings_folder} : std::nullopt};
+    am::client::RecentSearchesKeeper searches_keeper{settings_folder};
     search_view.set_recent(searches_keeper.load());
     std::uint64_t sign_outs_seen = 0;
     am::client::LibraryView library{user_library, &search_view, &covers};

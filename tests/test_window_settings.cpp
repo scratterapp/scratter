@@ -2,6 +2,7 @@
 // of the test's own.
 
 #include "client/window_settings.hpp"
+#include "common/app_name.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -19,6 +20,7 @@ using am::client::read_window_settings_text;
 using am::client::save_window_settings;
 using am::client::Theme;
 using am::client::ThemeId;
+using am::client::uses_settings_folder;
 using am::client::window_settings_file;
 using am::client::window_settings_text;
 using am::client::WindowSettings;
@@ -48,6 +50,13 @@ class Folder {
 };
 
 } // namespace
+
+TEST_CASE("only the usual window uses the settings folder (#542)", "[window_settings]") {
+    CHECK(uses_settings_folder(am::common::kDaemonName));
+    CHECK_FALSE(uses_settings_folder("am-test-window"));
+    CHECK_FALSE(uses_settings_folder(std::string{am::common::kDaemonName} + "-2"));
+    CHECK_FALSE(uses_settings_folder(""));
+}
 
 TEST_CASE("every theme survives being saved and read", "[window_settings]") {
     const Folder folder;

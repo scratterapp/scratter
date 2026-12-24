@@ -12,6 +12,7 @@
 
 #include "client/small_file.hpp"
 #include "client/theme.hpp"
+#include "common/app_name.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -22,6 +23,14 @@
 #include <system_error>
 
 namespace am::client {
+
+// Whether a window for the daemon called `daemon_name` reads and saves what's in
+// the settings folder. Only the usual one does, like the daemon's own settings:
+// one started with --name is for a test or a try-out, and must leave the real
+// theme and searches alone (#542).
+[[nodiscard]] constexpr bool uses_settings_folder(std::string_view daemon_name) {
+    return daemon_name == common::kDaemonName;
+}
 
 struct WindowSettings {
     ThemeId theme = kThemes[0].id;
