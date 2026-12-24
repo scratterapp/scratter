@@ -39,6 +39,7 @@ set(AM_TESTS
     test_resampler_drift
     test_audio_path
     test_equalizer
+    test_latest_value
     test_spectrum
     test_amctl_args
     test_credential_vault
