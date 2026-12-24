@@ -144,6 +144,9 @@ struct LibraryState {
     HomeState home;
     ItemSongs item_songs;   // ItemUse::Play
     ItemSongs queued_songs; // ItemUse::Queue
+
+    // The user's store ("ca"), once load_storefront() has it.
+    std::string storefront;
 };
 
 struct UserLibraryOptions {
@@ -203,6 +206,11 @@ class UserLibrary {
     // from cache when already fetched, otherwise fetched on demand (cancelling
     // any older track fetch). Empty id is ignored.
     void open_playlist(std::string_view playlist_id);
+
+    // Asks Apple which country's store the user has, once. If that fails it's
+    // asked again after kStorefrontRetry. Safe to call each frame.
+    static constexpr std::chrono::seconds kStorefrontRetry{60};
+    void load_storefront();
 
     // Adds a catalog song to the end of a playlist the user can edit
     // (net::Playlist::can_edit) and returns at once; state().add says how it

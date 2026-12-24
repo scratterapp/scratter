@@ -225,6 +225,11 @@ struct UserLibrary::Impl {
     // An answer counts only for these; there's one of each at a time.
     net::RequestId home_request = 0;
     std::chrono::steady_clock::time_point home_asked_at; // by the last refresh_home()
+    net::RequestId storefront_request = 0;
+    // When load_storefront() may ask (again); nothing while it needn't.
+    std::optional<std::chrono::steady_clock::time_point> storefront_due{
+        std::chrono::steady_clock::time_point{}};
+    bool want_storefront = false;
     std::unordered_map<net::RequestId, PendingFetch> pending_fetches;
     std::unordered_map<std::string, std::shared_ptr<const PlaylistTracksPage>> tracks_cache;
     // Playlists a song was added to that have at least one: a 404 for their
@@ -323,7 +328,7 @@ struct UserLibrary::Impl {
         for (;;) {
             work_changed.wait(lock, [&] {
                 return stopping || want_playlists || want_tracks.has_value() ||
-                       want_add.has_value() || want_home || wants_item();
+                       want_add.has_value() || want_home || wants_item() || want_storefront;
             });
             if (stopping) {
                 return false;
@@ -363,7 +368,8 @@ struct UserLibrary::Impl {
                 const bool tr_stale = !do_tracks || tracks_gen != tr_gen;
                 // want_home and the items wanted stay up until they're sent, so clear()
                 // and a newer fetch_item_songs() are seen here too.
-                if (pl_stale && tr_stale && !adding(do_add) && !want_home && !wants_item()) {
+                if (pl_stale && tr_stale && !adding(do_add) && !want_home && !wants_item() &&
+                    !want_storefront) {
                     if (read) {
                         wipe_tokens(*read);
                     }
@@ -484,6 +490,9 @@ struct UserLibrary::Impl {
     // true when it wanted something.
     bool fail_wanted_home(const std::string& why) {
         const bool wanted = want_home || wants_item();
+        if (std::exchange(want_storefront, false)) {
+            retry_storefront();
+        }
         if (std::exchange(want_home, false)) {
             state.home.status = FetchStatus::Failed;
             state.home.message = why;
@@ -501,6 +510,10 @@ struct UserLibrary::Impl {
     void send_wanted_home() {
         if (!has_tokens(tokens)) {
             return;
+        }
+        if (std::exchange(want_storefront, false)) {
+            storefront_request = http->get(
+                net::storefront_request(tokens.developer_token, tokens.user_token, options.origin));
         }
         if (std::exchange(want_home, false)) {
             home_request = http->get(net::recommendations_request(
@@ -631,6 +644,43 @@ struct UserLibrary::Impl {
         return std::nullopt;
     }
 
+    // Must be called under `mutex`.
+    void retry_storefront() {
+        storefront_due = std::chrono::steady_clock::now() + kStorefrontRetry;
+    }
+
+    // On the HTTP thread. True when `response` is the storefront's.
+    bool on_storefront_response(const net::HttpResponse& response) {
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || response.id == 0 || response.id != storefront_request) {
+                return false;
+            }
+        }
+        std::string found;
+        if (!check_http_status(response)) {
+            if (auto arena = common::LinearArena::create(
+                    arena_bytes_for(response.body.size(), kMaxHomeArenaBytes))) {
+                found = parser->parse_storefront(response.body, *arena).value_or("");
+            }
+        }
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || response.id != storefront_request) {
+                return true; // signed out while it was being read
+            }
+            storefront_request = 0;
+            if (found.empty()) {
+                // Only the search's store depends on it, so nothing is shown.
+                retry_storefront();
+                return true;
+            }
+            state.storefront = std::move(found);
+        }
+        wake();
+        return true;
+    }
+
     // On the HTTP thread. True when `response` answers the add under way.
     bool on_add_response(const net::HttpResponse& response) {
         {
@@ -663,7 +713,8 @@ struct UserLibrary::Impl {
 
     // On the HTTP thread.
     void on_response(const net::HttpResponse& response) {
-        if (on_add_response(response) || on_home_response(response)) {
+        if (on_add_response(response) || on_storefront_response(response) ||
+            on_home_response(response)) {
             return;
         }
         PendingFetch fetch;
@@ -1001,6 +1052,19 @@ void UserLibrary::open_playlist(std::string_view playlist_id) {
     }
 }
 
+void UserLibrary::load_storefront() {
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        if (!impl_->storefront_due || std::chrono::steady_clock::now() < *impl_->storefront_due) {
+            return;
+        }
+        impl_->storefront_due.reset();
+        impl_->want_storefront = true;
+        impl_->ensure_thread_locked(impl_);
+    }
+    impl_->work_changed.notify_one();
+}
+
 std::uint64_t UserLibrary::add_song(std::string_view playlist_id, std::uint64_t catalog_id) {
     std::uint64_t id = 0;
     {
@@ -1095,6 +1159,9 @@ void UserLibrary::clear() {
         impl_->want_playlists = false;
         impl_->want_tracks.reset();
         impl_->want_home = false;
+        impl_->cancel_request(impl_->storefront_request);
+        impl_->want_storefront = false;
+        impl_->storefront_due.emplace();
         impl_->tracks_cache.clear();
         impl_->not_empty.clear();
         wipe_tokens(impl_->tokens);
@@ -1108,7 +1175,8 @@ void UserLibrary::clear() {
                                   "the sign-in or the player went away first");
             }
         }
-        changed = was_adding || impl_->state.status != LibraryStatus::Idle ||
+        changed = was_adding || !impl_->state.storefront.empty() ||
+                  impl_->state.status != LibraryStatus::Idle ||
                   impl_->state.tracks_status != TracksStatus::Idle ||
                   impl_->state.playlists != nullptr || impl_->state.tracks != nullptr ||
                   !impl_->state.open_playlist_id.empty() || !impl_->state.message.empty() ||

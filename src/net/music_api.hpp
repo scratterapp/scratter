@@ -115,6 +115,12 @@ library_next_request(std::string_view developer_token, std::string_view user_tok
                                                   std::string_view user_token,
                                                   std::string_view origin = kMusicApiOrigin);
 
+// GET /v1/me/storefront: which country's store the signed-in user has. Needs
+// both tokens. The answer goes to CatalogParser::parse_storefront().
+[[nodiscard]] HttpRequest storefront_request(std::string_view developer_token,
+                                             std::string_view user_token,
+                                             std::string_view origin = kMusicApiOrigin);
+
 // Whether `href` is a playlist's or an album's address as Apple writes it, in a
 // store's catalog or the user's library, and nothing else: "/v1/catalog/ca/
 // playlists/pl.x" or "/v1/me/library/albums/l.x".

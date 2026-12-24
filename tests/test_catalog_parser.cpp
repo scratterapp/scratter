@@ -661,3 +661,14 @@ TEST_CASE("recommendations cut short or in too small an arena are errors", "[cat
         CHECK_FALSE(f.parser.parse_recommendations(body.span(), f.arena).has_value());
     }
 }
+
+TEST_CASE("the user's store is two letters, or there isn't one (#199)", "[catalog]") {
+    Fixture f;
+    const PaddedBody ca(R"({"data":[{"id":"ca","type":"storefronts","attributes":{"name":"x"}}]})");
+    CHECK(f.parser.parse_storefront(ca.span(), f.arena) == "ca");
+    for (const char* bad : {R"({"data":[]})", R"({"data":[{"id":"../x"}]})", R"({"data":[{}]})"}) {
+        INFO(bad);
+        const PaddedBody body(bad);
+        CHECK(f.parser.parse_storefront(body.span(), f.arena).error() == ParseError::NoResource);
+    }
+}

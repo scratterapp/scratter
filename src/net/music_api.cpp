@@ -215,6 +215,14 @@ HttpRequest recent_stations_request(std::string_view developer_token, std::strin
     };
 }
 
+HttpRequest storefront_request(std::string_view developer_token, std::string_view user_token,
+                               std::string_view origin) {
+    return HttpRequest{
+        .url = std::string(origin) + "/v1/me/storefront",
+        .headers = auth_headers(developer_token, user_token),
+    };
+}
+
 bool valid_item_href(std::string_view href) noexcept {
     constexpr std::string_view kCatalog = "/v1/catalog/";
     constexpr std::string_view kLibrary = "/v1/me/library/";

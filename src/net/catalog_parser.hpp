@@ -221,6 +221,10 @@ class CatalogParser {
     [[nodiscard]] std::expected<std::span<const HomeItem>, ParseError>
     parse_stations(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
 
+    // GET /v1/me/storefront: the store's two letters ("ca"), or NoResource.
+    [[nodiscard]] std::expected<std::string_view, ParseError>
+    parse_storefront(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
+
   private:
     struct Impl;
     explicit CatalogParser(std::unique_ptr<Impl> impl) noexcept;

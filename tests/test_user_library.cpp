@@ -927,6 +927,56 @@ TEST_CASE("the Home page says so when nobody is signed in (#484)", "[library][ho
     CHECK(server.requests() == 0);
 }
 
+TEST_CASE("the user's store is asked for once, and forgotten on sign-out (#199)", "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    const auto has_store = [](const LibraryState& s) { return !s.storefront.empty(); };
+    const Answer canada{.body = R"({"data":[{"id":"ca","type":"storefronts"}]})"};
+
+    SECTION("once") {
+        server.answer("/v1/me/storefront", canada);
+        UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+        lib.load_storefront();
+        lib.load_storefront();
+        REQUIRE(wakes.wait_for(lib, has_store));
+        lib.load_storefront();
+        std::this_thread::sleep_for(50ms);
+        CHECK(lib.state().storefront == "ca");
+        CHECK(server.requests() == 1);
+
+        lib.clear();
+        CHECK(lib.state().storefront.empty());
+        lib.load_storefront(); // someone else, perhaps
+        REQUIRE(wakes.wait_for(lib, has_store));
+        CHECK(server.requests() == 2);
+    }
+    SECTION("a failure isn't shown, nor asked again right away") {
+        server.answer("/v1/me/storefront", Answer{.status = 500});
+        UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+        lib.load_storefront();
+        REQUIRE(server.wait_for_requests(1, 5s));
+        std::this_thread::sleep_for(100ms);
+        lib.load_storefront();
+        std::this_thread::sleep_for(50ms);
+        CHECK(server.requests() == 1);
+        CHECK(lib.state().storefront.empty());
+        CHECK(lib.state().status == LibraryStatus::Idle);
+    }
+    SECTION("signed out while it's under way") {
+        Answer slow = canada;
+        slow.delay = 200ms;
+        server.answer("/v1/me/storefront", slow);
+        UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+        lib.load_storefront();
+        REQUIRE(server.wait_for_requests(1, 5s));
+        lib.clear();
+        std::this_thread::sleep_for(400ms);
+        CHECK(lib.state().storefront.empty());
+    }
+}
+
 TEST_CASE("a long mix comes with all its pages of songs (#501)", "[library][home]") {
     TestServer server;
     REQUIRE(server.ok());
