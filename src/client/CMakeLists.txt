@@ -66,6 +66,9 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/libsdl-org/SDL_image.git
     # release-3.4.10, by commit.
     GIT_TAG 9c8724d8d375b5576571ab1da7dd4ae384406308
+    # None of its submodules: they're the vendored decoders turned off above,
+    # and cloning them took most of the time configuring did.
+    GIT_SUBMODULES ""
     SYSTEM
 )
 # Static, like SDL: BUILD_SHARED_LIBS is ours to set only for this.
