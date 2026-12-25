@@ -30,10 +30,13 @@
 #include "client/views/settings_view.hpp"
 #include "client/views/song_menu.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <random>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -79,6 +82,13 @@ class LibraryView {
 
     // Which playlist is open (its index in the loaded list), for the tests.
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
+    // The song row clicked last in the open playlist, for the tests.
+    [[nodiscard]] std::optional<std::size_t> picked_song() const { return picked_; }
+    // The rows of the open playlist its find box left, or none while the box is
+    // empty, for the tests.
+    [[nodiscard]] const std::optional<std::vector<std::size_t>>& found() const {
+        return find_.rows;
+    }
     // True while the search is shown instead of a playlist.
     [[nodiscard]] bool search_open() const { return search_open_; }
     // True while the settings are shown instead of a playlist.
@@ -134,6 +144,8 @@ class LibraryView {
     void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib);
     void draw_playlist(const Fonts& fonts, const DaemonState& state, const LibraryState& lib,
                        DaemonLink& link);
+    // The box above a playlist's songs (#623), and how many it found.
+    void draw_find_box(std::span<const net::Song> tracks);
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
                          const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
@@ -180,6 +192,15 @@ class LibraryView {
     std::size_t open_ = 0;              // index of the playlist shown
     std::string open_id_;               // id of the playlist shown, preserved across refresh
     std::optional<std::size_t> picked_; // the song row clicked last, in that playlist
+    // What's typed in the box above the songs, and what it found.
+    struct Find {
+        std::string playlist; // the one it's for: another one starts empty
+        std::array<char, 128> box{};
+        std::string words;                              // `rows` is for these...
+        std::weak_ptr<const PlaylistTracksPage> tracks; // ...in these songs
+        std::optional<std::vector<std::size_t>> rows;   // none while the box is empty
+    };
+    Find find_;
     bool scroll_to_top_ = false;        // a new playlist was opened
     std::uint64_t seen_connection_ = 0; // clears stale queue feedback on daemon reconnect
     RequestId results_after_ = 0;       // the newest answer from before that connection

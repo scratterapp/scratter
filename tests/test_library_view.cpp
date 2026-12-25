@@ -555,6 +555,69 @@ TEST_CASE("clicking a song doesn't leave the library") {
     CHECK(scene.screen == Screen::Library);
 }
 
+TEST_CASE("the box above a playlist's songs finds the ones with those words (#623)",
+          "[library][find]") {
+    using Rows = std::vector<std::size_t>;
+    const Headless imgui{{960.0f, 700.0f}};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    CHECK_FALSE(scene.view.found());
+    ImGuiIO& io = ImGui::GetIO();
+    const auto ctrl_f = [&] {
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        scene.press(ImGuiKey_F);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        scene.frame();
+    };
+    const auto type = [&](const char* words) {
+        io.AddInputCharactersUTF8(words);
+        scene.frame();
+        scene.frame();
+    };
+
+    ctrl_f();
+    REQUIRE(io.WantTextInput);
+    CHECK_FALSE(am::client::player_takes_keys());
+    type("unreasonable live");
+    REQUIRE(scene.view.found());
+    CHECK(*scene.view.found() == Rows{1});
+
+    SECTION("a found song plays the playlist from its own row") {
+        for (int y = 180; y < 480 && !scene.view.asked_queue_request(); y += 16) {
+            scene.double_click({500.0f, static_cast<float>(y)});
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        CHECK(scene.view.picked_song() == 1); // it's the only one shown, but not the first
+    }
+
+    SECTION("no match says so, and Escape empties the box") {
+        type(" nowhere");
+        REQUIRE(scene.view.found());
+        CHECK(scene.view.found()->empty());
+        scene.press(ImGuiKey_Escape);
+        CHECK_FALSE(scene.view.found());
+        scene.press(ImGuiKey_Escape);
+        CHECK_FALSE(io.WantTextInput); // the player has its keys back
+    }
+
+    SECTION("another playlist starts with an empty box") {
+        for (int y = 0; y < 400 && scene.view.open_playlist() != 1; y += 6) {
+            scene.click({80.0f, static_cast<float>(y)});
+        }
+        REQUIRE(scene.view.open_playlist() == 1);
+        REQUIRE(scene.wait_until_loaded());
+        CHECK_FALSE(scene.view.found());
+    }
+
+    SECTION("signing out empties it too") {
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        scene.state.auth = am::common::AuthState::SignedIn;
+        REQUIRE(scene.wait_until_loaded());
+        CHECK_FALSE(scene.view.found());
+    }
+}
+
 TEST_CASE("the player bar's title goes back to now playing") {
     const Headless imgui{{960.0f, 600.0f}};
     Scene scene;
