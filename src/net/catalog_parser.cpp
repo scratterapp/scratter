@@ -27,6 +27,7 @@
 
 #include <simdjson.h>
 
+#include <algorithm>
 #include <charconv>
 #include <limits>
 #include <new>
@@ -710,6 +711,19 @@ std::expected<Page<T>, ParseError> read_page(od::document& doc, LinearArena& are
     return page;
 }
 
+// A page of `kind`; anything else in it is left out.
+std::expected<Page<HomeItem>, ParseError> read_items(od::document& doc, LinearArena& arena,
+                                                     HomeItemKind kind) {
+    return read_page<HomeItem>(doc, arena,
+                               [&](od::value v, HomeItem& item) -> std::expected<bool, ParseError> {
+                                   const auto keep = read_home_item(v, arena, item);
+                                   if (!keep) {
+                                       return keep;
+                                   }
+                                   return *keep && item.kind == kind;
+                               });
+}
+
 } // namespace
 
 std::string_view to_string(ParseError error) noexcept {
@@ -771,6 +785,12 @@ CatalogParser::create(std::size_t max_body_bytes) noexcept {
         return fail(error);
     }
     return CatalogParser(std::move(impl));
+}
+
+std::expected<CatalogParser, ParseError>
+CatalogParser::create_for(std::size_t body_bytes, std::size_t max_body_bytes) noexcept {
+    // At least 1: an empty body is for the parse to complain about.
+    return create(std::min(std::max(body_bytes, std::size_t{1}), max_body_bytes));
 }
 
 CatalogParser::CatalogParser(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
@@ -915,19 +935,24 @@ CatalogParser::parse_recommendations(std::span<const std::byte> body, LinearAren
     return page->items;
 }
 
+std::expected<AlbumPage, ParseError>
+CatalogParser::parse_album_list(std::span<const std::byte> body, LinearArena& arena) noexcept {
+    if (Status status = impl_->open(body); !status) {
+        return std::unexpected(status.error());
+    }
+    const auto page = read_items(impl_->doc, arena, HomeItemKind::Album);
+    if (!page) {
+        return std::unexpected(page.error());
+    }
+    return AlbumPage{.albums = page->items, .next = page->next};
+}
+
 std::expected<std::span<const HomeItem>, ParseError>
 CatalogParser::parse_stations(std::span<const std::byte> body, LinearArena& arena) noexcept {
     if (Status status = impl_->open(body); !status) {
         return std::unexpected(status.error());
     }
-    const auto page = read_page<HomeItem>(
-        impl_->doc, arena, [&](od::value v, HomeItem& item) -> std::expected<bool, ParseError> {
-            const auto keep = read_home_item(v, arena, item);
-            if (!keep) {
-                return keep;
-            }
-            return *keep && item.kind == HomeItemKind::Station;
-        });
+    const auto page = read_items(impl_->doc, arena, HomeItemKind::Station);
     if (!page) {
         return std::unexpected(page.error());
     }

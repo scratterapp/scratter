@@ -1,66 +1,5 @@
 #pragma once
 
-// The page that plays Apple Music songs (issue #4): MusicKit JS v3, one song
-// at a time by catalog id. CEF serves it from memory at kPlayerUrl, on the
-// same made-up https host as the test film (test_film_page.hpp says why it
-// has to be https).
-//
-// docs/CEF.md, "The Apple Music player page", is the contract with the
-// daemon: the functions below (amConfigure, amLoad, amPlay, amPause, amStop,
-// amSeek, amSetUserToken) and the "am:" lines the page prints back
-// (am:ready, am:track, am:state, am:ended, am:error, am:token). Any other
-// line the page prints is only logged. The page never prints the developer
-// token, and the Music-User-Token only as am:token, which the daemon never
-// logs: every message from MusicKit goes through clean() first, which also
-// cuts out anything shaped like a token.
-//
-// The page has no Apple ID sign-in of its own: the user signs in on a page in
-// their browser (sign_in_server.hpp, #165). The daemon keeps the token in the
-// keyring and hands it back with amSetUserToken() each time the page loads, so
-// the keyring decides whether the page is signed in, never MusicKit's own copy
-// in the page's storage. MusicKit renews the token by itself when it expires
-// (POST .../renewMusicToken); the page then says am:token with the new one, so
-// the daemon can keep that one instead (#300, checkRenewedToken).
-//
-// The daemon stops or skips a song on am:error, so the page prints at most one
-// for each amLoad, and none for a song it has already moved on from
-// (songError below). The daemon numbers each amLoad, and am:track, am:error and
-// am:ended name the one they're about, so it can ignore what's left of an
-// earlier load, even of the same song (#139, #204; sendTrack, sayError,
-// configureFailed, onPlaybackState).
-//
-// Without an Apple ID sign-in MusicKit only plays Apple's 30-second preview,
-// so am:track says "preview":true until there is one, and its duration_ms is
-// the length of what actually plays. That length can arrive late, so a
-// preview's am:track can come twice (sendTrack below).
-//
-// The daemon names the song after this one in its queue too, and the page adds
-// it to MusicKit's queue once this one has loaded (playLater), so a Next to it
-// starts it from there (changeToMediaAtIndex) without setQueue looking it up
-// first, which is a few hundred milliseconds sooner (#329). The daemon's queue
-// still decides: a Next to anything else, a failed change, or MusicKit moving
-// past the song loads it with setQueue as before. Signed in, MusicKit plays the
-// queued song by itself when one ends; the page says am:ended all the same, also
-// if MusicKit moved on without an end (a seamless transition), and the daemon
-// then asks for that song as usual (queueNext, changeToNext, onItemChanged).
-//
-// am:track carries the catalog id the daemon asked for, never MusicKit's id
-// for the item: Apple can play an equivalent song under another id, and the
-// daemon ignores an am:track that isn't for the song it loaded, or is for a
-// load it has left.
-//
-// MusicKit JS comes from Apple's CDN without an integrity hash: Apple serves
-// it only at the moving v3 address and changes the file in place, so a hash
-// would break the page on Apple's next update. The daemon keeps the browser
-// to Apple's own sites instead.
-//
-// MusicKit's documented names and its runtime have differed between versions,
-// so where they might, the page listens for both names (nowPlayingItemDidChange
-// and mediaItemDidChange) and compares play states by name, never by number.
-//
-// tools/test_page/serve.py serves this page to an ordinary browser too, to try
-// it by hand with a real token.
-
 #include <string_view>
 
 namespace am::daemon {
@@ -446,6 +385,11 @@ async function load() {
 }
 
 async function play() {
+  // Playing an element that is at its end starts it over from 0.
+  if (element?.ended) {
+    sayEnded();
+    return;
+  }
   const mine = loads;
   try { await music.play(); } catch (e) { songError(mine, e); }
 }

@@ -65,6 +65,8 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
     const plays = [];    // the original play() calls
     let ringListener = null;
     const captureListeners = [];
+    const timers = new Map(); // setTimeout()s not run yet, run by runTimers()
+    let lastTimer = 0;
 
     class HTMLMediaElement {
         constructor() { this.paused = true; this.listeners = {}; this.crossOrigin = null; this.loads = []; }
@@ -81,12 +83,21 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
             this.sampleRate = contextRate ?? options.sampleRate;
             this.state = contextState;
             this.resumes = 0;
+            this.suspends = 0;
             this.sources = [];
             this.modules = [];
             this.audioWorklet = { addModule: (url) => { this.modules.push(url); return Promise.resolve(); } };
             this.destination = { name: 'destination' };
             this.constants = [];
+            this.listeners = { statechange: [], error: [] };
             contexts.push(this);
+        }
+        addEventListener(name, listener) { this.listeners[name].push(listener); }
+        fire(name) { for (const listener of this.listeners[name]) listener(); }
+        // The browser changing the state by itself.
+        become(state) {
+            this.state = state;
+            this.fire('statechange');
         }
         createConstantSource() {
             const source = {
@@ -98,6 +109,12 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
             return source;
         }
         resume() { ++this.resumes; this.state = 'running'; return Promise.resolve(); }
+        // Like the real one, it still says 'running' until it has suspended.
+        suspend() {
+            ++this.suspends;
+            const resumes = this.resumes;
+            return Promise.resolve().then(() => { if (this.resumes === resumes) this.state = 'suspended'; });
+        }
         close() { this.state = 'closed'; return Promise.resolve(); }
         createMediaElementSource(element) {
             if (this.sources.some((s) => s.element === element)) {
@@ -142,6 +159,8 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
         AudioContext,
         AudioWorkletNode,
         Blob,
+        setTimeout: (run, ms) => { timers.set(++lastTimer, { run, ms }); return lastTimer; },
+        clearTimeout: (id) => { timers.delete(id); },
         URL: { createObjectURL: () => 'blob:https://player.invalid/1', revokeObjectURL: () => {} },
     };
     page.window = page;
@@ -164,6 +183,13 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
     return {
         page, posted, released, logs, contexts, nodes, blobs, plays, captureListeners,
         hasRingListener: () => ringListener !== null,
+        timers,
+        // The time every timer set so far waits for passing.
+        runTimers() {
+            const due = [...timers.values()];
+            timers.clear();
+            for (const { run } of due) run();
+        },
         element: () => new HTMLMediaElement(),
         // A ring as web_audio_ring.hpp's RingReader::create() lays it out,
         // in the page's own realm. `change` can spoil the header.
@@ -388,6 +414,135 @@ test('a suspended context is resumed when something plays', async () => {
     p.contexts[0].state = 'suspended';
     element.fire('playing');
     assert.equal(p.contexts[0].resumes, 2);
+});
+
+test('the context is suspended once nothing has played for a while, and resumed to play', async () => {
+    const { p } = await ready();
+    const context = p.contexts[0];
+    assert.deepEqual([...p.timers.values()].map((t) => t.ms), [2000]);
+    p.runTimers(); // nothing has ever played
+    await settle();
+    assert.equal(context.state, 'suspended');
+    assert.equal(p.timers.size, 0); // and nothing is left ticking
+
+    const element = p.element();
+    element.play();
+    element.paused = false;
+    assert.equal(context.state, 'running'); // before it says playing
+    element.fire('playing');
+    assert.equal(p.timers.size, 0);
+
+    // A short pause, as in a seek, doesn't suspend it.
+    element.paused = true;
+    element.fire('pause');
+    assert.equal(p.timers.size, 1);
+    element.paused = false;
+    element.fire('playing');
+    assert.equal(p.timers.size, 0);
+    assert.equal(context.suspends, 1);
+    assert.equal(context.resumes, 1);
+
+    element.paused = true;
+    element.fire('pause');
+    p.runTimers();
+    assert.equal(context.suspends, 2);
+    // Played before the suspend is done: the state still says running.
+    assert.equal(context.state, 'running');
+    element.play();
+    element.paused = false;
+    assert.equal(context.resumes, 2);
+    await settle();
+    assert.equal(context.state, 'running');
+});
+
+test('a context that lost the sound card is resumed until it holds (#613)', async () => {
+    const { p } = await ready();
+    const context = p.contexts[0];
+    p.page.amAudioBridge.tap({ connect() {} });
+    const before = context.resumes;
+    context.become('suspended');
+    await settle();
+    // A resume does nothing after one that failed, unless it's suspended first.
+    assert.equal(context.suspends, 1);
+    assert.equal(context.resumes, before + 1);
+    // The card is still taken: once a second, not in a loop.
+    context.become('suspended');
+    context.become('suspended');
+    await settle();
+    assert.equal(context.resumes, before + 1);
+    assert.deepEqual([...p.timers.values()].map((t) => t.ms), [1000]);
+    p.runTimers();
+    await settle();
+    assert.equal(context.resumes, before + 2);
+    p.runTimers(); // it holds
+    await settle();
+    assert.equal(context.resumes, before + 2);
+    assert.equal(p.timers.size, 0);
+    // And the next time it's lost.
+    context.become('suspended');
+    await settle();
+    assert.equal(context.resumes, before + 3);
+});
+
+test('playing while the sound card is taken is tried again too (#613)', async () => {
+    const { p } = await ready();
+    const context = p.contexts[0];
+    context.become('suspended'); // lost while nothing plays
+    await settle();
+    assert.equal(context.resumes, 0);
+    const element = p.element();
+    element.play();
+    element.paused = false;
+    assert.equal(context.resumes, 1);
+    context.state = 'suspended'; // that one failed, which only an error says
+    context.fire('error');
+    await settle();
+    assert.equal(context.resumes, 2);
+    assert.equal(context.suspends, 1);
+    assert.equal(context.state, 'running');
+});
+
+test('a context that\'s suspended with nothing playing stays so', async () => {
+    const { p } = await ready();
+    const context = p.contexts[0];
+    const before = context.resumes;
+    context.become('suspended');
+    await settle();
+    assert.equal(context.resumes, before);
+    // Playing resumes it, as ever, and our own suspend isn't undone.
+    const element = p.element();
+    element.play();
+    element.paused = false;
+    element.fire('playing');
+    assert.equal(context.state, 'running');
+    element.paused = true;
+    element.fire('pause');
+    p.runTimers();
+    await settle();
+    const resumes = context.resumes;
+    context.become('suspended');
+    await settle();
+    assert.equal(context.resumes, resumes);
+});
+
+test('the context isn\'t suspended while an element is still loading', async () => {
+    const { p } = await ready();
+    const element = p.element();
+    element.play();
+    element.paused = false; // asked to play, no 'playing' yet
+    p.runTimers();
+    p.runTimers();
+    assert.equal(p.contexts[0].suspends, 0);
+    element.paused = true; // given up
+    p.runTimers();
+    assert.equal(p.contexts[0].suspends, 1);
+});
+
+test('a tapped node keeps the context running', async () => {
+    const { p } = await ready();
+    p.page.amAudioBridge.tap({ connect() {} });
+    assert.equal(p.timers.size, 0);
+    assert.equal(p.contexts[0].suspends, 0);
 });
 
 test('a context that can\'t run at the ring\'s rate taps nothing', async () => {

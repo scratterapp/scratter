@@ -20,6 +20,7 @@ if(LINUX)
         linux/daemon_launch_none.cpp
         linux/web_view_none.cpp
         linux/tray_icon_none.cpp
+        linux/crash_dumps.cpp
         linux/settings_files.cpp
     )
 elseif(WIN32)
@@ -40,6 +41,7 @@ elseif(WIN32)
         win32/webview2_view.cpp
         win32/tray_menu.cpp
         win32/notify_icon.cpp
+        win32/crash_dumps.cpp
         win32/settings_files.cpp
     )
 else()

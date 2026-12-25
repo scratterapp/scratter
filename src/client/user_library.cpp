@@ -26,6 +26,7 @@ namespace {
 constexpr std::size_t kMinPageArenaBytes = std::size_t{8} * 1024;
 constexpr std::size_t kMaxPlaylistPageArenaBytes = std::size_t{256} * 1024;
 constexpr std::size_t kMaxTrackPageArenaBytes = std::size_t{512} * 1024;
+constexpr std::size_t kMaxAlbumPageArenaBytes = std::size_t{256} * 1024;
 constexpr std::size_t kMaxHomeArenaBytes = std::size_t{1024} * 1024;
 constexpr std::size_t kMaxCachedPlaylists = 32;
 
@@ -202,16 +203,32 @@ struct UserLibrary::Impl {
         std::shared_ptr<PlaylistTracksPage> songs; // what `request` adds to
         std::size_t pages = 0;                     // how many pages of them have come
     };
-    std::array<ItemFetch, 2> items;
+    std::array<ItemFetch, 3> items;
 
     // Must be called under `mutex`.
     ItemSongs& item_state(std::size_t use) {
-        return use == static_cast<std::size_t>(ItemUse::Play) ? state.item_songs
-                                                              : state.queued_songs;
+        switch (static_cast<ItemUse>(use)) {
+        case ItemUse::Play:
+            break;
+        case ItemUse::Queue:
+            return state.queued_songs;
+        case ItemUse::Show:
+            return state.shown_songs;
+        }
+        return state.item_songs;
     }
     bool wants_item() const {
         return std::ranges::any_of(items, [](const ItemFetch& f) { return f.want.has_value(); });
     }
+
+    // The fetch of the library's albums.
+    bool want_albums = false;
+    net::RequestId albums_request = 0;
+    std::shared_ptr<AlbumListPage> albums_so_far; // what albums_request adds to
+    std::size_t albums_pages = 0;                 // how many pages have come
+
+    // Must be called under `mutex`.
+    bool wants_home() const { return want_home || want_albums || wants_item(); }
 
     // Goes up with every clear(): a token read that began before it may bring
     // the previous account's.
@@ -236,9 +253,6 @@ struct UserLibrary::Impl {
     // songs doesn't mean they're empty.
     std::unordered_set<std::string> not_empty;
 
-    // Created on the worker thread before the first request; then `parser` is
-    // used only on the HTTP thread inside on_response().
-    std::optional<net::CatalogParser> parser;
     std::unique_ptr<net::HttpClient> http;
     std::thread thread;
 
@@ -328,7 +342,7 @@ struct UserLibrary::Impl {
         for (;;) {
             work_changed.wait(lock, [&] {
                 return stopping || want_playlists || want_tracks.has_value() ||
-                       want_add.has_value() || want_home || wants_item() || want_storefront;
+                       want_add.has_value() || wants_home() || want_storefront;
             });
             if (stopping) {
                 return false;
@@ -366,10 +380,9 @@ struct UserLibrary::Impl {
                 }
                 const bool pl_stale = !do_playlists || playlists_gen != pl_gen;
                 const bool tr_stale = !do_tracks || tracks_gen != tr_gen;
-                // want_home and the items wanted stay up until they're sent, so clear()
-                // and a newer fetch_item_songs() are seen here too.
-                if (pl_stale && tr_stale && !adding(do_add) && !want_home && !wants_item() &&
-                    !want_storefront) {
+                // want_home, want_albums and the items wanted stay up until they're sent, so
+                // clear() and a newer fetch_item_songs() are seen here too.
+                if (pl_stale && tr_stale && !adding(do_add) && !wants_home() && !want_storefront) {
                     if (read) {
                         wipe_tokens(*read);
                     }
@@ -486,16 +499,20 @@ struct UserLibrary::Impl {
         }
     }
 
-    // Must be called under `mutex`. What the Home page wants can't be sent;
-    // true when it wanted something.
+    // Must be called under `mutex`. What the Home page and the albums want
+    // can't be sent; true when they wanted something.
     bool fail_wanted_home(const std::string& why) {
-        const bool wanted = want_home || wants_item();
+        const bool wanted = wants_home();
         if (std::exchange(want_storefront, false)) {
             retry_storefront();
         }
         if (std::exchange(want_home, false)) {
             state.home.status = FetchStatus::Failed;
             state.home.message = why;
+        }
+        if (std::exchange(want_albums, false)) {
+            state.albums.status = FetchStatus::Failed;
+            state.albums.message = why;
         }
         for (std::size_t use = 0; use < items.size(); ++use) {
             if (std::exchange(items[use].want, std::nullopt)) {
@@ -518,6 +535,12 @@ struct UserLibrary::Impl {
         if (std::exchange(want_home, false)) {
             home_request = http->get(net::recommendations_request(
                 tokens.developer_token, tokens.user_token, options.origin));
+        }
+        if (std::exchange(want_albums, false)) {
+            albums_request = http->get(net::library_albums_request(
+                tokens.developer_token, tokens.user_token, options.page_limit, options.origin));
+            albums_so_far = std::make_shared<AlbumListPage>();
+            albums_pages = 0;
         }
         for (ItemFetch& item : items) {
             if (const auto href = std::exchange(item.want, std::nullopt)) {
@@ -604,9 +627,97 @@ struct UserLibrary::Impl {
         return true;
     }
 
+    // On the HTTP thread. True when `response` was for the library's albums.
+    bool on_albums_response(const net::HttpResponse& response) {
+        std::shared_ptr<AlbumListPage> page;
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || response.id == 0 || response.id != albums_request) {
+                return false;
+            }
+            page = std::move(albums_so_far);
+        }
+        std::optional<Failure> failure = check_http_status(response);
+        std::string next;
+        if (!failure) {
+            auto parsed = append_albums_page(response.body, *page);
+            if (parsed) {
+                next = std::move(*parsed);
+            } else {
+                failure = std::move(parsed.error());
+            }
+        }
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || response.id != albums_request) {
+                return true; // cleared or asked for again while it was being read
+            }
+            albums_request = 0;
+            if (!failure && !next.empty() && ++albums_pages < options.max_pages) {
+                auto request = net::library_next_request(tokens.developer_token, tokens.user_token,
+                                                         next, options.page_limit, options.origin);
+                if (request && has_tokens(tokens)) {
+                    albums_request = http->get(std::move(*request));
+                    albums_so_far = std::move(page);
+                    return true;
+                }
+                failure =
+                    Failure{.message = request ? "The sign-in token was cleared; try again"
+                                               : "Can't read Apple's answer (invalid next link)"};
+            }
+            if (failure) {
+                if (failure->wipe_cached_tokens) {
+                    wipe_tokens(tokens);
+                }
+                state.albums.status = FetchStatus::Failed;
+                state.albums.message = std::move(failure->message);
+            } else {
+                state.albums.status = FetchStatus::Ready;
+                state.albums.message.clear();
+                state.albums.page = std::move(page);
+            }
+        }
+        wake();
+        return true;
+    }
+
+    std::expected<std::string, Failure> append_albums_page(std::span<const std::byte> body,
+                                                           AlbumListPage& page) {
+        std::size_t size = arena_bytes_for(body.size(), kMaxAlbumPageArenaBytes);
+        auto parser = net::CatalogParser::create_for(body.size());
+        if (!parser) {
+            return std::unexpected(Failure{.message = "Out of memory for the albums"});
+        }
+        for (;;) {
+            auto arena = common::LinearArena::create(size);
+            if (!arena) {
+                return std::unexpected(Failure{.message = "Out of memory for the albums"});
+            }
+            const auto parsed = parser->parse_album_list(body, *arena);
+            if (!parsed) {
+                if (parsed.error() == net::ParseError::ArenaFull &&
+                    size < kMaxAlbumPageArenaBytes) {
+                    size = kMaxAlbumPageArenaBytes;
+                    continue;
+                }
+                return std::unexpected(
+                    Failure{.message = "Can't read Apple's answer (" +
+                                       std::string{net::to_string(parsed.error())} + ")"});
+            }
+            std::string next{parsed->next};
+            page.arenas.push_back(std::move(*arena));
+            page.albums.insert(page.albums.end(), parsed->albums.begin(), parsed->albums.end());
+            return next;
+        }
+    }
+
     std::expected<std::string, Failure> parse_home(std::span<const std::byte> body,
                                                    HomePage& page) {
         std::size_t size = arena_bytes_for(body.size(), kMaxHomeArenaBytes);
+        auto parser = net::CatalogParser::create_for(body.size());
+        if (!parser) {
+            return std::unexpected(Failure{.message = "Out of memory for the Home page"});
+        }
         for (;;) {
             auto arena = common::LinearArena::create(size);
             if (!arena) {
@@ -629,11 +740,6 @@ struct UserLibrary::Impl {
     }
 
     std::optional<Failure> start_http() {
-        auto made = net::CatalogParser::create();
-        if (!made) {
-            return Failure{.message = "Out of memory for the library"};
-        }
-        parser.emplace(std::move(*made));
         auto client = net::HttpClient::create(
             [this](const net::HttpResponse& response) { on_response(response); });
         if (!client) {
@@ -659,8 +765,10 @@ struct UserLibrary::Impl {
         }
         std::string found;
         if (!check_http_status(response)) {
-            if (auto arena = common::LinearArena::create(
-                    arena_bytes_for(response.body.size(), kMaxHomeArenaBytes))) {
+            auto parser = net::CatalogParser::create_for(response.body.size());
+            auto arena = common::LinearArena::create(
+                arena_bytes_for(response.body.size(), kMaxHomeArenaBytes));
+            if (parser && arena) {
                 found = parser->parse_storefront(response.body, *arena).value_or("");
             }
         }
@@ -714,7 +822,7 @@ struct UserLibrary::Impl {
     // On the HTTP thread.
     void on_response(const net::HttpResponse& response) {
         if (on_add_response(response) || on_storefront_response(response) ||
-            on_home_response(response)) {
+            on_home_response(response) || on_albums_response(response)) {
             return;
         }
         PendingFetch fetch;
@@ -839,6 +947,10 @@ struct UserLibrary::Impl {
     std::expected<std::string, Failure> append_playlists_page(std::span<const std::byte> body,
                                                               PlaylistListPage& page) {
         std::size_t size = arena_bytes_for(body.size(), kMaxPlaylistPageArenaBytes);
+        auto parser = net::CatalogParser::create_for(body.size());
+        if (!parser) {
+            return std::unexpected(Failure{.message = "Out of memory for the playlists"});
+        }
         for (;;) {
             auto arena = common::LinearArena::create(size);
             if (!arena) {
@@ -866,6 +978,10 @@ struct UserLibrary::Impl {
     std::expected<std::string, Failure> append_tracks_page(std::span<const std::byte> body,
                                                            PlaylistTracksPage& page) {
         std::size_t size = arena_bytes_for(body.size(), kMaxTrackPageArenaBytes);
+        auto parser = net::CatalogParser::create_for(body.size());
+        if (!parser) {
+            return std::unexpected(Failure{.message = "Out of memory for the songs"});
+        }
         for (;;) {
             auto arena = common::LinearArena::create(size);
             if (!arena) {
@@ -1119,6 +1235,28 @@ void UserLibrary::refresh_home_older_than(std::chrono::steady_clock::duration ag
     refresh_home();
 }
 
+void UserLibrary::load_albums() {
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        if (impl_->state.albums.status != FetchStatus::Idle) {
+            return;
+        }
+    }
+    refresh_albums();
+}
+
+void UserLibrary::refresh_albums() {
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        impl_->cancel_request(impl_->albums_request);
+        impl_->state.albums.status = FetchStatus::Loading;
+        impl_->state.albums.message.clear();
+        impl_->want_albums = true;
+        impl_->ensure_thread_locked(impl_);
+    }
+    impl_->work_changed.notify_one();
+}
+
 std::uint64_t UserLibrary::fetch_item_songs(std::string_view href, ItemUse use) {
     std::uint64_t id = 0;
     {
@@ -1152,6 +1290,7 @@ void UserLibrary::clear() {
         impl_->cancel_request(impl_->playlists_request);
         impl_->cancel_request(impl_->tracks_request);
         impl_->cancel_request(impl_->home_request);
+        impl_->cancel_request(impl_->albums_request);
         for (Impl::ItemFetch& item : impl_->items) {
             impl_->cancel_request(item.request);
             item.want.reset();
@@ -1159,6 +1298,7 @@ void UserLibrary::clear() {
         impl_->want_playlists = false;
         impl_->want_tracks.reset();
         impl_->want_home = false;
+        impl_->want_albums = false;
         impl_->cancel_request(impl_->storefront_request);
         impl_->want_storefront = false;
         impl_->storefront_due.emplace();
@@ -1183,14 +1323,18 @@ void UserLibrary::clear() {
                   !impl_->state.tracks_message.empty() ||
                   impl_->state.home.status != FetchStatus::Idle ||
                   impl_->state.item_songs.status != FetchStatus::Idle ||
-                  impl_->state.queued_songs.status != FetchStatus::Idle;
+                  impl_->state.queued_songs.status != FetchStatus::Idle ||
+                  impl_->state.shown_songs.status != FetchStatus::Idle ||
+                  impl_->state.albums.status != FetchStatus::Idle;
         const std::uint64_t item_id = impl_->state.item_songs.id;
         const std::uint64_t queued_id = impl_->state.queued_songs.id;
+        const std::uint64_t shown_id = impl_->state.shown_songs.id;
         SongAdd add = std::move(impl_->state.add); // whoever asked still hears how it went
         impl_->state = LibraryState{};
         impl_->state.add = std::move(add);
         impl_->state.item_songs.id = item_id; // ids never come twice
         impl_->state.queued_songs.id = queued_id;
+        impl_->state.shown_songs.id = shown_id;
     }
     if (changed) {
         impl_->wake();
