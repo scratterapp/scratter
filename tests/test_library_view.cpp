@@ -2463,8 +2463,7 @@ TEST_CASE("New playlist... makes one with the song in it, and says how it went (
         scene.press(ImGuiKey_Enter);
         CHECK(Scene::dialog() == nullptr);
         CHECK(wait_for_note() ==
-              "Made \xE2\x80\x9CRoad \"trip\"\xE2\x80\x9D with "
-              "\xE2\x80\x9CSodium Lights\xE2\x80\x9D. It can take a moment to show");
+              "Made \xE2\x80\x9CRoad \"trip\"\xE2\x80\x9D. It can take a moment to show");
         CHECK(scene.server.wait_for_requests(before + 2, std::chrono::seconds{5}));
     }
     SECTION("the name and the song, as sent") {

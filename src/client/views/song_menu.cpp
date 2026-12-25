@@ -64,8 +64,7 @@ void SongMenu::follow(const DaemonState& state) {
             break;
         case SongAddStatus::Added:
             say(making_
-                    ? "Made " + in_quotes(adding_playlist_) + " with " + in_quotes(adding_title_) +
-                          ". It can take a moment to show"
+                    ? "Made " + in_quotes(adding_playlist_) + ". It can take a moment to show"
                     : "Added " + in_quotes(adding_title_) + " to " + in_quotes(adding_playlist_),
                 false);
             break;
