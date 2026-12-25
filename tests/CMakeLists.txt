@@ -585,12 +585,13 @@ add_executable(test_cover_art test_cover_art.cpp
 target_link_libraries(test_cover_art PRIVATE am_client_covers am_imgui SDL3_image::SDL3_image
                                              Catch2::Catch2WithMain)
 target_compile_definitions(test_cover_art PRIVATE
-    AM_COVER_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/covers")
+    AM_COVER_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/covers"
+    AM_WITH_TSAN=$<BOOL:${AM_ENABLE_TSAN}>)
 if(WIN32)
     target_link_libraries(test_cover_art PRIVATE ws2_32)
 endif()
 am_enable_warnings(test_cover_art)
-catch_discover_tests(test_cover_art)
+catch_discover_tests(test_cover_art PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
 
 # The position bar on its own.
 add_executable(test_seek_bar test_seek_bar.cpp
