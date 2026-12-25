@@ -241,9 +241,12 @@ function keepAlive(context) {
       if (!suspended && busy()) return context.resume();
     }).catch(() => {});
   };
-  context.addEventListener('statechange', () => {
+  const lost = () => {
     if (again === null) revive();
-  });
+  };
+  context.addEventListener('statechange', lost);
+  // Play pressed while the card is taken: wake()'s resume fails with only this.
+  context.addEventListener('error', lost);
 }
 
 webview.addEventListener('sharedbufferreceived', (e) => {

@@ -89,14 +89,15 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
             this.audioWorklet = { addModule: (url) => { this.modules.push(url); return Promise.resolve(); } };
             this.destination = { name: 'destination' };
             this.constants = [];
-            this.listeners = [];
+            this.listeners = { statechange: [], error: [] };
             contexts.push(this);
         }
-        addEventListener(name, listener) { if (name === 'statechange') this.listeners.push(listener); }
+        addEventListener(name, listener) { this.listeners[name].push(listener); }
+        fire(name) { for (const listener of this.listeners[name]) listener(); }
         // The browser changing the state by itself.
         become(state) {
             this.state = state;
-            for (const listener of this.listeners) listener();
+            this.fire('statechange');
         }
         createConstantSource() {
             const source = {
@@ -481,6 +482,24 @@ test('a context that lost the sound card is resumed until it holds (#613)', asyn
     context.become('suspended');
     await settle();
     assert.equal(context.resumes, before + 3);
+});
+
+test('playing while the sound card is taken is tried again too (#613)', async () => {
+    const { p } = await ready();
+    const context = p.contexts[0];
+    context.become('suspended'); // lost while nothing plays
+    await settle();
+    assert.equal(context.resumes, 0);
+    const element = p.element();
+    element.play();
+    element.paused = false;
+    assert.equal(context.resumes, 1);
+    context.state = 'suspended'; // that one failed, which only an error says
+    context.fire('error');
+    await settle();
+    assert.equal(context.resumes, 2);
+    assert.equal(context.suspends, 1);
+    assert.equal(context.state, 'running');
 });
 
 test('a context that\'s suspended with nothing playing stays so', async () => {
