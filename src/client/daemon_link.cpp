@@ -59,9 +59,11 @@ struct Request {
     TrackSource source = TrackSource::Tone;   // LoadTrack only
     std::uint64_t position_micros = 0;        // Seek only
     std::uint64_t catalog_id = 0;             // LoadTrack of TrackSource::Catalog only
-    std::vector<QueueItem> queue_items;       // ReplaceQueue and AppendQueue
-    std::size_t queue_index = 0;              // ReplaceQueue only
-    bool play_if_paused = false;              // ReplaceQueue only
+    std::vector<QueueItem> queue_items;       // ReplaceQueue, AppendQueue and PlayNext
+    std::size_t queue_index = 0;              // ReplaceQueue, and the item for the three below
+    std::size_t queue_to = 0;                 // MoveInQueue only
+    std::uint32_t queue_revision = 0;         // RemoveFromQueue, MoveInQueue and PlayFromQueue
+    bool play_if_paused = false;              // ReplaceQueue and PlayFromQueue
 };
 
 // A command that went out, waiting for its CommandAck or CommandNak.
@@ -69,7 +71,7 @@ struct Pending {
     RequestId id = 0;
     Command command = Command::Play;
     Clock::time_point deadline{};
-    bool play_if_paused = false; // ReplaceQueue: send PlayReq on Ok if not playing
+    bool play_if_paused = false; // send PlayReq on Ok if not playing
     bool silent = false;         // internal follow-up: don't overwrite DaemonState::last_result
 };
 
@@ -560,14 +562,36 @@ struct DaemonLink::Impl {
             }
             return transmit(*frame);
         }
-        case Command::AppendQueue: {
-            const auto frame =
-                encode_queue_message(make_header(Opcode::QueueAppendReq, r.id), 0, r.queue_items);
+        case Command::AppendQueue:
+        case Command::PlayNext: {
+            const Opcode opcode =
+                r.command == Command::PlayNext ? Opcode::QueuePlayNextReq : Opcode::QueueAppendReq;
+            const auto frame = encode_queue_message(make_header(opcode, r.id), 0, r.queue_items);
             if (!frame) {
                 return SendResult::BadRequest;
             }
             return transmit(*frame);
         }
+        // The window's positions come from a queue list, so they always fit.
+        case Command::RemoveFromQueue:
+            return transmit(
+                encode_message(make_header(Opcode::QueueRemoveReq, r.id),
+                               QueueRemoveBody{.index = static_cast<std::uint32_t>(r.queue_index),
+                                               .revision = r.queue_revision,
+                                               .reserved = {}}));
+        case Command::MoveInQueue:
+            return transmit(
+                encode_message(make_header(Opcode::QueueMoveReq, r.id),
+                               QueueMoveBody{.from = static_cast<std::uint32_t>(r.queue_index),
+                                             .to = static_cast<std::uint32_t>(r.queue_to),
+                                             .revision = r.queue_revision,
+                                             .reserved = {}}));
+        case Command::PlayFromQueue:
+            return transmit(
+                encode_message(make_header(Opcode::QueuePlayItemReq, r.id),
+                               QueuePlayItemBody{.index = static_cast<std::uint32_t>(r.queue_index),
+                                                 .revision = r.queue_revision,
+                                                 .reserved = {}}));
         case Command::Seek:
             return transmit(encode_message(make_header(Opcode::SeekReq, r.id),
                                            SeekBody{.position_micros = r.position_micros}));
@@ -690,6 +714,35 @@ RequestId DaemonLink::append_queue(std::vector<QueueItem> items) {
                            .queue_items = std::move(items),
                            .queue_index = 0,
                            .play_if_paused = false});
+}
+RequestId DaemonLink::play_next(std::vector<QueueItem> items) {
+    Request request;
+    request.command = Command::PlayNext;
+    request.queue_items = std::move(items);
+    return impl_->enqueue(std::move(request));
+}
+RequestId DaemonLink::remove_from_queue(std::size_t index, std::uint32_t revision) {
+    Request request;
+    request.command = Command::RemoveFromQueue;
+    request.queue_index = index;
+    request.queue_revision = revision;
+    return impl_->enqueue(std::move(request));
+}
+RequestId DaemonLink::move_in_queue(std::size_t from, std::size_t to, std::uint32_t revision) {
+    Request request;
+    request.command = Command::MoveInQueue;
+    request.queue_index = from;
+    request.queue_to = to;
+    request.queue_revision = revision;
+    return impl_->enqueue(std::move(request));
+}
+RequestId DaemonLink::play_from_queue(std::size_t index, std::uint32_t revision) {
+    Request request;
+    request.command = Command::PlayFromQueue;
+    request.queue_index = index;
+    request.queue_revision = revision;
+    request.play_if_paused = true;
+    return impl_->enqueue(std::move(request));
 }
 RequestId DaemonLink::sign_in() { return ask(Command::SignIn, 0); }
 RequestId DaemonLink::sign_out() {

@@ -553,7 +553,10 @@ int run_window(int argc, char** argv) {
                 !am::client::spectrum_at_rest(telemetry.snapshot().fft_magnitude_db);
             const bool spectrum_on_screen =
                 screen == am::client::Screen::NowPlaying && now_playing.spectrum_shown();
-            pacer.set_animating(connected && spectrum_on_screen && bars_can_move,
+            const bool queue_scrolls = screen == am::client::Screen::Library &&
+                                       library.queue_open() && queue_view.scrolling();
+            pacer.set_animating(connected &&
+                                    ((spectrum_on_screen && bars_can_move) || queue_scrolls),
                                 am::client::FramePacer::kSpectrumFrameMs);
         }
 

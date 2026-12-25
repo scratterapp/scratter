@@ -142,6 +142,18 @@ class DaemonLink {
     // the first of them. Failed when the queue would grow past kMaxQueueItems,
     // and, on an empty queue, when the first can't be started.
     RequestId append_queue(std::vector<common::QueueItem> items);
+    // The same, but right after the item playing (QueuePlayNextReq, #466).
+    RequestId play_next(std::vector<common::QueueItem> items);
+    // Change or play one item of the queue, by its position in the list
+    // (DaemonState::queue_list) whose revision is `revision` (#466). Failed,
+    // with nothing changed, when the queue has changed since. Removing the item
+    // that plays goes on to the next one; moving it leaves it playing.
+    RequestId remove_from_queue(std::size_t index, std::uint32_t revision);
+    RequestId move_in_queue(std::size_t from, std::size_t to, std::uint32_t revision);
+    // Plays it, like next(): the queue and its order stay as they are. When the
+    // daemon answers Ok while not playing, the link asks it to play, as for
+    // replace_queue() with `play_if_paused`.
+    RequestId play_from_queue(std::size_t index, std::uint32_t revision);
     // Jumps to `position_micros` from the start of what plays. Ok once the
     // seek has started; the new position arrives in DaemonState (and the
     // telemetry page) when it's done. NotSupported when what plays has no
