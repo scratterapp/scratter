@@ -247,13 +247,6 @@ struct Scene {
         return true;
     }
 
-    void press(ImGuiKey key) {
-        ImGui::GetIO().AddKeyEvent(key, true);
-        frame();
-        ImGui::GetIO().AddKeyEvent(key, false);
-        frame();
-    }
-
     void type(const char* text) {
         ImGui::GetIO().AddInputCharactersUTF8(text);
         frame();
