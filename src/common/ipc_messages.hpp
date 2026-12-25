@@ -19,8 +19,8 @@
 //   SeekReq              SeekBody             client, to jump to a point in the track
 //   CommandAck           CommandResultBody    daemon, when a request worked
 //   CommandNak           CommandResultBody    daemon, when it didn't
-//   PlaybackStateEvent   PlaybackStateBody    daemon, whenever play state, volume or repeat mode
-//                                             changes
+//   PlaybackStateEvent   PlaybackStateBody    daemon, whenever play state, volume, repeat mode
+//                                             or shuffle changes
 //   LoadTrackReq         LoadTrackBody        client, to switch what plays
 //   TrackChangedEvent    TrackChangedBody     daemon, after each switch and right after
 //                                             HelloAck, so a new client knows what plays
@@ -28,11 +28,16 @@
 //                                             desktop asks to raise the player (MPRIS Raise)
 //   QueueReplaceReq      queue list           client, to play a list (an album, a playlist)
 //   QueueAppendReq       queue list           client, to add to the end of the queue
+//   QueuePlayNextReq     queue list           client, to add right after the item playing
+//   QueueRemoveReq       QueueRemoveBody      client, to take one item out
+//   QueueMoveReq         QueueMoveBody        client, to move one item
+//   QueuePlayItemReq     QueuePlayItemBody    client, to play one item of the queue as it is
+//   QueueShuffleReq      QueueShuffleBody     client, to turn shuffle on or off
 //   NextTrackReq         (none)               client, to play the next item in the queue
 //   PreviousTrackReq     (none)               client, to go back an item or to the start
 //   QueueGetReq          (none)               client, to be sent the whole queue
-//   QueueChangedEvent    QueueStatusBody      daemon, to every client after each replace or
-//                                             append, and right after HelloAck
+//   QueueChangedEvent    QueueStatusBody      daemon, to every client after each change to
+//                                             the queue, and right after HelloAck
 //   QueueListEvent       queue list           daemon, the whole queue, only to the client
 //                                             that sent QueueGetReq
 //   AuthEscalationReq    AuthEscalationBody   client, about the Apple ID sign-in (#127)
@@ -62,8 +67,8 @@
 // then `count` QueueItems, each fixed-size the same way. It has its own pair
 // of functions, encode_queue_message() and decode_queue_list(), at the end.
 //
-// Other opcodes (QueueRemoveReq, QueueShuffleReq, ...) get bodies when the
-// code that needs them is written.
+// Other opcodes (SetAudioModeReq, ...) get bodies when the code that needs
+// them is written.
 
 #include "common/ipc_protocol.hpp"
 #include "common/telemetry_shm.hpp"
@@ -151,16 +156,18 @@ struct CommandResultBody {
     std::array<std::uint8_t, 6> reserved; // sent as zero; makes the size 16 with no padding
 };
 
-// PlaybackStateEvent. Sent when the play state, volume or repeat mode changes, so a client
-// doesn't have to poll. The smoothly moving position is in the telemetry page;
-// the one here is just where playback was when the event was sent. The repeat
-// mode is here too, so a client that sleeps while idle hears it change.
+// PlaybackStateEvent. Sent when the play state, volume, repeat mode or shuffle
+// changes, so a client doesn't have to poll. The smoothly moving position is
+// in the telemetry page; the one here is just where playback was when the
+// event was sent. The repeat mode and shuffle are here too, so a client that
+// sleeps while idle hears them change.
 struct PlaybackStateBody {
     std::uint64_t position_micros;
     PlaybackState state; // shared with the telemetry page (telemetry_shm.hpp)
     std::uint8_t volume_percent;
     RepeatMode repeat_mode; // shared with the telemetry page; an older daemon sends 0, Off
-    std::array<std::uint8_t, 5> reserved; // sent as zero; makes the size 16 with no padding
+    std::uint8_t shuffle;   // 1 on, 0 off; on the telemetry page too; an older daemon sends 0
+    std::array<std::uint8_t, 4> reserved; // sent as zero; makes the size 16 with no padding
 };
 
 // Where the audio comes from: the daemon's own test sources, a song from the
@@ -234,8 +241,8 @@ using QueueItem = LoadTrackBody;
 // and in QueueListHead::current_index (for an empty QueueListEvent).
 inline constexpr std::uint32_t kNoQueueIndex = 0xFFFF'FFFF;
 
-// The start of a queue list: QueueReplaceReq, QueueAppendReq and
-// QueueListEvent. `count` QueueItems follow it, with nothing in between.
+// The start of a queue list: QueueReplaceReq, QueueAppendReq, QueuePlayNextReq
+// and QueueListEvent. `count` QueueItems follow it, with nothing in between.
 //
 //   QueueReplaceReq   the new queue (1 to kMaxQueueItems); the daemon switches
 //                     to item `current_index`, and the play state carries over
@@ -247,10 +254,12 @@ inline constexpr std::uint32_t kNoQueueIndex = 0xFFFF'FFFF;
 //                     item 0 as for a QueueReplaceReq. If the queue would pass
 //                     kMaxQueueItems, nothing is added and the answer is
 //                     CommandNak / Failed.
+//   QueuePlayNextReq  the same as QueueAppendReq, but the items go right after
+//                     the one playing
 //   QueueListEvent    the whole queue (0 to kMaxQueueItems), the item playing
 //                     now (or the one a switch is on its way to), and its
 //                     revision; sent only to the client that asked with
-//                     QueueGetReq. When nothing is loaded yet, `count` is 0 and
+//                     QueueGetReq. When nothing is loaded, `count` is 0 and
 //                     `current_index` is kNoQueueIndex.
 //
 // A request's `revision` is sent as 0 and ignored.
@@ -267,19 +276,57 @@ struct QueueListHead {
 inline constexpr std::size_t kMaxQueueItems =
     (kMaxPayloadBytes - sizeof(QueueListHead)) / sizeof(QueueItem);
 
-// QueueChangedEvent. The queue changed (a replace, an append, or a
-// LoadTrackReq making it one item): how long it is now and its revision,
-// which goes up by one with every change. Sent to every client, and to each
-// right after HelloAck. It's small on purpose: a whole queue can be 64 KiB,
-// and sending that to every client on every change could fill the socket or
-// pipe of one that's slow to read, which the daemon treats as stuck and
-// disconnects. A client that shows the queue sends QueueGetReq when the
-// revision isn't the one it has, and only it gets the list. It keeps one
-// QueueGetReq in flight, waiting for the QueueListEvent before it asks again:
-// two unread lists can fill a Windows pipe the same way. If the revision in
-// that list is already behind, it asks once more.
+// QueueRemoveReq. Takes the item at `index` out of the queue. The same song can
+// be in it twice, so the request names a position, and `revision` is that of
+// the QueueListEvent the client got the position from. If the queue has changed
+// since, nothing happens and the answer is CommandNak / Failed; the client then
+// asks for the list again. Removing the item that plays moves on to the next
+// one; removing the last or the only item is in the spec ("Editing the queue").
+struct QueueRemoveBody {
+    std::uint32_t index;                  // below kMaxQueueItems
+    std::uint32_t revision;               // as in QueueListHead
+    std::array<std::uint8_t, 8> reserved; // sent as zero; makes the size 16 with no padding
+};
+
+// QueueMoveReq. Moves the item at `from` so that it ends up at `to`; the ones in
+// between shift by one. What plays keeps playing, even if it's the one moved.
+// `revision` as in QueueRemoveBody.
+struct QueueMoveBody {
+    std::uint32_t from;                   // below kMaxQueueItems
+    std::uint32_t to;                     // below kMaxQueueItems
+    std::uint32_t revision;               // as in QueueListHead
+    std::array<std::uint8_t, 4> reserved; // sent as zero; makes the size 16 with no padding
+};
+
+// QueuePlayItemReq. Plays the item at `index` of the queue as it is: the order,
+// shuffle and the revision stay, where a QueueReplaceReq with the same items
+// would shuffle them again. The play state carries over as for NextTrackReq, and
+// the item already playing starts again. `revision` as in QueueRemoveBody.
+struct QueuePlayItemBody {
+    std::uint32_t index;                  // below kMaxQueueItems
+    std::uint32_t revision;               // as in QueueListHead
+    std::array<std::uint8_t, 8> reserved; // sent as zero; makes the size 16 with no padding
+};
+
+// QueueShuffleReq. On keeps the item playing and shuffles what comes after it;
+// off goes back to the original order, from the item playing.
+struct QueueShuffleBody {
+    std::uint8_t on;                      // 0 or 1
+    std::array<std::uint8_t, 7> reserved; // sent as zero; makes the size 8
+};
+
+// QueueChangedEvent. The queue changed (its items or their order): how long it
+// is now and its revision, which goes up by one with every change. Sent to
+// every client, and to each right after HelloAck. It's small on purpose: a
+// whole queue can be 64 KiB, and sending that to every client on every change
+// could fill the socket or pipe of one that's slow to read, which the daemon
+// treats as stuck and disconnects. A client that shows the queue sends
+// QueueGetReq when the revision isn't the one it has, and only it gets the
+// list. It keeps one QueueGetReq in flight, waiting for the QueueListEvent
+// before it asks again: two unread lists can fill a Windows pipe the same way.
+// If the revision in that list is already behind, it asks once more.
 struct QueueStatusBody {
-    std::uint32_t count;                  // 0 to kMaxQueueItems (0 when nothing is loaded yet)
+    std::uint32_t count;                  // 0 to kMaxQueueItems (0 when nothing is loaded)
     std::uint32_t revision;               // wraps around after 2^32 changes
     std::array<std::uint8_t, 8> reserved; // sent as zero; makes the size 16 with no padding
 };
@@ -478,6 +525,7 @@ static_assert(WireBody<PlaybackStateBody> && sizeof(PlaybackStateBody) == 16);
 static_assert(offsetof(PlaybackStateBody, state) == 8);
 static_assert(offsetof(PlaybackStateBody, volume_percent) == 9);
 static_assert(offsetof(PlaybackStateBody, repeat_mode) == 10);
+static_assert(offsetof(PlaybackStateBody, shuffle) == 11);
 static_assert(WireBody<LoadTrackBody> && sizeof(LoadTrackBody) == 16);
 static_assert(offsetof(LoadTrackBody, source) == 8);
 static_assert(WireBody<AuthEscalationBody> && sizeof(AuthEscalationBody) == 8);
@@ -495,6 +543,14 @@ static_assert(offsetof(TrackChangedBody, artwork_url) == 792);
 static_assert(WireBody<QueueListHead> && sizeof(QueueListHead) == 16);
 static_assert(offsetof(QueueListHead, current_index) == 4);
 static_assert(offsetof(QueueListHead, revision) == 8);
+static_assert(WireBody<QueueRemoveBody> && sizeof(QueueRemoveBody) == 16);
+static_assert(offsetof(QueueRemoveBody, revision) == 4);
+static_assert(WireBody<QueueMoveBody> && sizeof(QueueMoveBody) == 16);
+static_assert(offsetof(QueueMoveBody, to) == 4);
+static_assert(offsetof(QueueMoveBody, revision) == 8);
+static_assert(WireBody<QueuePlayItemBody> && sizeof(QueuePlayItemBody) == 16);
+static_assert(offsetof(QueuePlayItemBody, revision) == 4);
+static_assert(WireBody<QueueShuffleBody> && sizeof(QueueShuffleBody) == 8);
 static_assert(WireBody<QueueStatusBody> && sizeof(QueueStatusBody) == 16);
 static_assert(offsetof(QueueStatusBody, revision) == 4);
 static_assert(kMaxQueueItems == 4095);
@@ -542,7 +598,8 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
 }
 
 [[nodiscard]] constexpr bool is_valid(const PlaybackStateBody& body) noexcept {
-    if (body.volume_percent > kMaxVolumePercent || !is_known(body.repeat_mode)) {
+    if (body.volume_percent > kMaxVolumePercent || !is_known(body.repeat_mode) ||
+        body.shuffle > 1) {
         return false;
     }
     switch (body.state) {
@@ -700,6 +757,24 @@ static_assert(is_valid(QueueStatusBody{.count = 1, .revision = 0, .reserved = {}
 static_assert(is_valid(QueueStatusBody{.count = 4095, .revision = 0xFFFF'FFFF, .reserved = {}}));
 static_assert(!is_valid(QueueStatusBody{.count = 4096, .revision = 1, .reserved = {}}));
 
+// The decoder doesn't know how long the queue is, only that no queue has an
+// item at kMaxQueueItems or past it. The daemon checks the rest.
+[[nodiscard]] constexpr bool is_valid(const QueueRemoveBody& body) noexcept {
+    return body.index < kMaxQueueItems;
+}
+
+[[nodiscard]] constexpr bool is_valid(const QueueMoveBody& body) noexcept {
+    return body.from < kMaxQueueItems && body.to < kMaxQueueItems;
+}
+
+[[nodiscard]] constexpr bool is_valid(const QueuePlayItemBody& body) noexcept {
+    return body.index < kMaxQueueItems;
+}
+
+[[nodiscard]] constexpr bool is_valid(const QueueShuffleBody& body) noexcept {
+    return body.on <= 1;
+}
+
 // Whether `count` items with `current_index` make a queue list: 1 to
 // kMaxQueueItems with the index on one of them, or (for QueueListEvent only,
 // when nothing is loaded yet) empty with `current_index == kNoQueueIndex`.
@@ -718,14 +793,15 @@ static_assert(is_valid_queue_list(0, kNoQueueIndex, true));
 static_assert(is_valid_queue_list(1, 0));
 static_assert(!is_valid_queue_list(1, kNoQueueIndex, true));
 
-// The three opcodes whose payload is a queue list.
+// The four opcodes whose payload is a queue list.
 [[nodiscard]] constexpr bool is_queue_list_opcode(Opcode opcode) noexcept {
     return opcode == Opcode::QueueReplaceReq || opcode == Opcode::QueueAppendReq ||
-           opcode == Opcode::QueueListEvent;
+           opcode == Opcode::QueuePlayNextReq || opcode == Opcode::QueueListEvent;
 }
 
 static_assert(is_queue_list_opcode(Opcode::QueueReplaceReq));
 static_assert(is_queue_list_opcode(Opcode::QueueAppendReq));
+static_assert(is_queue_list_opcode(Opcode::QueuePlayNextReq));
 static_assert(is_queue_list_opcode(Opcode::QueueListEvent));
 static_assert(!is_queue_list_opcode(Opcode::QueueGetReq));
 static_assert(!is_queue_list_opcode(static_cast<Opcode>(0xFF)));
