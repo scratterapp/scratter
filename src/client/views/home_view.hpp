@@ -2,7 +2,8 @@
 
 // The Home page (#484): what Apple puts together for the user, in its own
 // groups ("Playlists Made for You"), as covers in rows. A click plays that
-// playlist or album, and a right-click offers to add it to the queue (#466).
+// playlist or album, and a right-click offers to add it to the queue (#466)
+// or to show its songs (#638).
 // The library view draws it in its middle pane while "Home"
 // is open in the side bar.
 //

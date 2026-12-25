@@ -152,7 +152,8 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         small_caps(fonts, "ALBUMS", kTextDim);
         for (std::size_t i = 0; i < found.page->results.albums.size(); ++i) {
             const net::Album& album = found.page->results.albums[i];
-            draw_item({.id = album.id,
+            draw_item({.kind = net::HomeItemKind::Album,
+                       .id = album.id,
                        .href = album.href,
                        .name = album.title.empty() ? "Untitled album" : album.title,
                        .by = album.artist,
@@ -166,7 +167,8 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         ImGui::Dummy({0.0f, em * 1.2f});
         small_caps(fonts, "PLAYLISTS", kTextDim);
         for (const net::Playlist& playlist : found.page->results.playlists) {
-            draw_item({.id = playlist.id,
+            draw_item({.kind = net::HomeItemKind::Playlist,
+                       .id = playlist.id,
                        .href = playlist.href,
                        .name = playlist.name.empty() ? "Untitled playlist" : playlist.name,
                        .by = playlist.curator,
@@ -381,8 +383,13 @@ void SearchView::draw_item(const Item& item, std::size_t which, bool signed_in, 
     const bool hovered = ImGui::IsItemHovered();
     const bool waiting = player_ && player_->waiting_for(item.id);
     // Without a library there are no songs to fetch, so no menu either.
-    const bool menu_open =
-        library_ != nullptr && menu.draw_item(item.href, item.name, signed_in, *library_);
+    const bool menu_open = library_ != nullptr && menu.draw_item({.kind = item.kind,
+                                                                  .id = item.id,
+                                                                  .name = item.name,
+                                                                  .by = item.by,
+                                                                  .artwork = item.artwork,
+                                                                  .href = item.href},
+                                                                 item.name, signed_in, *library_);
     ImGui::PopID();
     if (hovered || menu_open) {
         draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},

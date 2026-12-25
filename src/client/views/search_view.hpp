@@ -102,6 +102,7 @@ class SearchView {
     void draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu);
     // An album or a playlist, as a row.
     struct Item {
+        net::HomeItemKind kind;
         std::string_view id;
         std::string_view href;
         std::string_view name;
