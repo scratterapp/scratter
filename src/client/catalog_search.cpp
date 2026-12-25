@@ -27,8 +27,8 @@ namespace {
 // playlists come to about 40 KB of strings and structs.
 constexpr std::size_t kPageArenaBytes = std::size_t{512} * 1024;
 
-// The biggest answer the parser takes; simdjson holds about 5.7 times this for
-// as long as the search lives. The biggest request asks for 300 songs' names
+// The biggest answer the parser takes; simdjson holds about 5.7 times the
+// answer while it's read. The biggest request asks for 300 songs' names
 // (net::kMaxSongIdsPerRequest), which leaves about 3.4 KiB a song; a search
 // (25 of each kind) needs far less. 512 KiB would leave a lookup only 1.7 KiB a
 // song.
@@ -195,9 +195,6 @@ struct CatalogSearch::Impl {
     std::vector<Retry> lookup_retries;
     std::unordered_map<std::uint64_t, int> lookup_failures;
 
-    // Made on the search thread before the first request; then the parser is
-    // used only on the HTTP thread, in its callback.
-    std::optional<net::CatalogParser> parser;
     std::unique_ptr<net::HttpClient> http;
     std::thread thread;
 
@@ -419,11 +416,6 @@ struct CatalogSearch::Impl {
 
     // Nothing when it worked.
     std::optional<Failure> start_http() {
-        auto made = net::CatalogParser::create(kMaxAnswerBytes);
-        if (!made) {
-            return Failure{.message = "Out of memory for the search"};
-        }
-        parser.emplace(std::move(*made));
         auto client = net::HttpClient::create(
             [this](const net::HttpResponse& response) { on_response(response); });
         if (!client) {
@@ -501,12 +493,12 @@ struct CatalogSearch::Impl {
             }
             return;
         }
+        auto parser = net::CatalogParser::create_for(response.body.size(), kMaxAnswerBytes);
         auto arena = common::LinearArena::create(kPageArenaBytes);
-        if (!arena) {
+        if (!parser || !arena) {
             finish_lookups(lookup, {});
             return;
         }
-        // `parser` is only ever used here and in read(), on the HTTP thread.
         // No `data` at all is a good answer: none of the ids is a song.
         const auto songs = parser->parse_songs(response.body, *arena);
         finish_lookups(lookup, songs ? *songs : std::span<const net::Song>{});
@@ -534,13 +526,13 @@ struct CatalogSearch::Impl {
             return std::unexpected(
                 Failure{.message = "Apple answered HTTP " + std::to_string(response.status)});
         }
+        auto parser = net::CatalogParser::create_for(response.body.size(), kMaxAnswerBytes);
         auto arena = common::LinearArena::create(kPageArenaBytes);
-        if (!arena) {
+        if (!parser || !arena) {
             return std::unexpected(Failure{.message = "Out of memory for the results"});
         }
         auto page = std::make_shared<SearchPage>(
             SearchPage{.search = 0, .term = {}, .arena = std::move(*arena), .results = {}});
-        // `parser` is only ever used here, on the HTTP thread.
         const auto results = parser->parse_search(response.body, page->arena);
         if (!results) {
             return std::unexpected(Failure{.message = "Can't read Apple's answer (" +

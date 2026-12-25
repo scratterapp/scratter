@@ -92,7 +92,7 @@ struct Window {
 
 DaemonLinkOptions options_for(const std::string& name) {
     // Faster retries than the window's 1 s, so the test doesn't crawl.
-    return {.name = name, .retry_interval = 100ms, .reply_timeout = 2s};
+    return {.name = name, .retry_interval = 100ms, .reply_timeout = 2s, .first_reply_timeout = 10s};
 }
 
 bool connected(const DaemonState& s) { return s.status == LinkStatus::Connected && s.has_playback; }

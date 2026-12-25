@@ -7,10 +7,10 @@
 // simdjson's On-Demand API and copies what the window shows (ids, titles,
 // artists, durations, artwork) into a LinearArena (#103):
 //
-//   auto parser = CatalogParser::create();          // once, at start-up
 //   auto arena = LinearArena::create(1024 * 1024);  // one per view
 //   ...
 //   // In the HttpClient callback, on the HTTP thread:
+//   auto parser = CatalogParser::create_for(response.body.size()); // per answer
 //   const auto playlist = parser->parse_playlist(response.body, *arena);
 //   if (!playlist) { log to_string(playlist.error()); }
 //   for (const Song& song : playlist->tracks) { ... }
@@ -172,6 +172,13 @@ class CatalogParser {
     // is refused with TooLarge.
     [[nodiscard]] static std::expected<CatalogParser, ParseError>
     create(std::size_t max_body_bytes = kDefaultMaxBodyBytes) noexcept;
+
+    // A parser just big enough for one body of `body_bytes`, to read an answer
+    // and drop again: simdjson holds about 5.7 bytes for each byte it can take,
+    // so one kept for the biggest answer is 24 MB that's mostly idle (#187).
+    // A body over `max_body_bytes` still gets TooLarge from the parse.
+    [[nodiscard]] static std::expected<CatalogParser, ParseError>
+    create_for(std::size_t body_bytes, std::size_t max_body_bytes = kDefaultMaxBodyBytes) noexcept;
 
     CatalogParser(CatalogParser&&) noexcept;
     CatalogParser& operator=(CatalogParser&&) noexcept;
