@@ -4,6 +4,7 @@
 #include "client/views/auth_chip.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/drawing.hpp"
+#include "client/views/volume_input.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/views/spectrum.hpp"
 #include "common/app_name.hpp"
@@ -92,6 +93,9 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     }
     if (keys.volume_steps != 0) {
         ask_volume(step_volume(volume, keys.volume_steps));
+    }
+    if (keys.mute) {
+        ask_volume(link.mute_or_unmute(volume));
     }
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -331,7 +335,9 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         const std::string percent = std::to_string(volume) + "%";
         const float percent_width = ImGui::CalcTextSize("100%").x;
         ImGui::SetCursorPos({left, y + (frame - em * 0.72f) * 0.5f});
-        small_caps(fonts, "VOL", kTextDim);
+        if (draw_volume_label(fonts, volume == 0)) {
+            ask_volume(link.mute_or_unmute(volume));
+        }
         const float bar_left = left + label_width + em * 0.8f;
         const float bar_width = std::max(right - percent_width - em * 0.8f - bar_left, em);
         ImGui::SetCursorPos({bar_left, y});
@@ -351,7 +357,10 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::PopStyleColor(5);
         slider_held_ = ImGui::IsItemActive();
         const bool hovered = ImGui::IsItemHovered() || slider_held_;
-        ImGui::SetItemTooltip("Volume (Up and Down)");
+        ImGui::SetItemTooltip("%s", kVolumeTip);
+        if (const int steps = wheel_steps(wheel_turned_); steps != 0 && !slider_held_) {
+            ask_volume(step_volume(volume, steps));
+        }
         const float shown = static_cast<float>(slider_held_ ? slider_volume_ : volume) / 100.0f;
         const float middle = origin.y + y + frame * 0.5f;
         const float x0 = origin.x + bar_left;

@@ -200,6 +200,7 @@ class LibraryView {
 
     // The volume slider's value while it's dragged, as in NowPlayingView.
     int slider_volume_ = 0;
+    float wheel_turned_ = 0.0f; // the part of a step the wheel has turned over it
     bool slider_held_ = false;
 
     // The menu on a song, here and in the search (#466).

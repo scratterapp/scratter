@@ -102,6 +102,17 @@ class DaemonLink {
     RequestId next();
     RequestId previous();
     RequestId set_volume(std::uint8_t percent); // 0 to 100; more gets BadRequest
+    // The volume to ask for to mute at `volume`, or, at 0, to go back to the one
+    // from before (#612). Only this window knows that one, so after a restart or
+    // a slider dragged to 0 it's a quiet one. For the window's thread, like
+    // sign_outs() below; here because both views share the link.
+    [[nodiscard]] std::uint8_t mute_or_unmute(std::uint8_t volume) {
+        if (volume == 0) {
+            return before_mute_;
+        }
+        before_mute_ = volume;
+        return 0;
+    }
     // What the play queue does at its end (#318): Off, All or One. Ok once the
     // daemon has it; DaemonState::repeat_mode follows. A daemon from before
     // repeat answers NotSupported.
@@ -151,6 +162,7 @@ class DaemonLink {
 
   private:
     std::uint64_t sign_outs_ = 0;
+    std::uint8_t before_mute_ = 25;
     struct Impl;
     explicit DaemonLink(std::unique_ptr<Impl> impl);
     RequestId ask(Command command, std::uint8_t volume_percent,
