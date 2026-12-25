@@ -123,7 +123,19 @@ void CoverArt::update(SDL_Renderer& renderer) {
     decode(renderer);
     start_fetches();
     evict();
+    find_next_retry();
     ++frame_;
+}
+
+void CoverArt::find_next_retry() {
+    next_retry_.reset();
+    for (const auto& [url, entry] : entries_) {
+        // One that's off screen isn't asked for, so it's nothing to wake for.
+        if (entry.retry_at && entry.last_used == frame_ &&
+            (!next_retry_ || *entry.retry_at < *next_retry_)) {
+            next_retry_ = entry.retry_at;
+        }
+    }
 }
 
 void CoverArt::take_fetched() {

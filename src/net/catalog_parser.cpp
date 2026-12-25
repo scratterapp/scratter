@@ -27,6 +27,7 @@
 
 #include <simdjson.h>
 
+#include <algorithm>
 #include <charconv>
 #include <limits>
 #include <new>
@@ -771,6 +772,12 @@ CatalogParser::create(std::size_t max_body_bytes) noexcept {
         return fail(error);
     }
     return CatalogParser(std::move(impl));
+}
+
+std::expected<CatalogParser, ParseError>
+CatalogParser::create_for(std::size_t body_bytes, std::size_t max_body_bytes) noexcept {
+    // At least 1: an empty body is for the parse to complain about.
+    return create(std::min(std::max(body_bytes, std::size_t{1}), max_body_bytes));
 }
 
 CatalogParser::CatalogParser(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}

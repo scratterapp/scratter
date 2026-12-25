@@ -39,6 +39,7 @@ set(AM_TESTS
     test_resampler_drift
     test_audio_path
     test_equalizer
+    test_latest_value
     test_spectrum
     test_amctl_args
     test_credential_vault
@@ -86,6 +87,7 @@ set(AM_TESTS
     test_window_settings
     test_recent_searches
     test_web_audio_ring
+    test_smtc_first_track
     test_hot_path_allocations
     test_tray_icon
     test_daemon_starter

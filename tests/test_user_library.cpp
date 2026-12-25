@@ -1036,3 +1036,50 @@ TEST_CASE("a long mix comes with all its pages of songs (#501)", "[library][home
         CHECK_FALSE(lib.state().item_songs.songs);
     }
 }
+
+// The answers are read with a parser made for each one (#187): big ones still
+// fit, and one over the parser's 4 MiB says so.
+TEST_CASE("a big answer is read, and one too big to read says so (#187)", "[library][home]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    const auto padded = [](std::string_view json, std::size_t mib) {
+        // Spaces after the document are still the same document.
+        return Answer{.body = std::string{json} + std::string(mib * 1024 * 1024, ' ')};
+    };
+    constexpr std::string_view kTooLarge = "Can't read Apple's answer (the response is too large)";
+    const auto home_done = [](const LibraryState& s) {
+        return s.home.status == FetchStatus::Ready || s.home.status == FetchStatus::Failed;
+    };
+
+    SECTION("a Home page of a few MiB") {
+        server.answer(home_path(), padded(kHomeJson, 3));
+        UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+        lib.load_home();
+        REQUIRE(wakes.wait_for(lib, home_done));
+        REQUIRE(lib.state().home.page);
+        CHECK(lib.state().home.page->groups.size() == 1);
+    }
+    SECTION("a Home page over the limit") {
+        server.answer(home_path(), padded(kHomeJson, 4));
+        UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+        lib.load_home();
+        REQUIRE(wakes.wait_for(lib, home_done));
+        CHECK(lib.state().home.status == FetchStatus::Failed);
+        CHECK(lib.state().home.message == kTooLarge);
+    }
+    SECTION("playlists and songs over the limit") {
+        server.answer(playlists_path(), padded(kPlaylistsPage2, 4));
+        server.answer(tracks_path("p.1"), padded(kTracksP1Page2, 4));
+        UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+        lib.load();
+        REQUIRE(wakes.wait_for(lib, playlists_done));
+        CHECK(lib.state().status == LibraryStatus::Failed);
+        CHECK(lib.state().message == kTooLarge);
+        lib.open_playlist("p.1");
+        REQUIRE(wakes.wait_for(lib, tracks_done));
+        CHECK(lib.state().tracks_status == TracksStatus::Failed);
+        CHECK(lib.state().tracks_message == kTooLarge);
+    }
+}

@@ -16,7 +16,8 @@
 // processor called 'am-tap', and a function that gets its AudioWorkletNode.
 // The node has one stereo input and no outputs, so nothing it gets plays out
 // loud, and its port is sent true while something tapped is playing and false
-// while nothing is. What the worklet does with its blocks is the platform's
+// while nothing is. The context is suspended while nothing has played for a
+// couple of seconds. What the worklet does with its blocks is the platform's
 // business, but they only ever go to our own output: never kept, saved or
 // sent anywhere else.
 //
@@ -35,7 +36,10 @@ let graph = null;          // { context, node }, once it's ready
 const waiting = [];        // taps from before the graph was ready
 const tapped = new WeakSet();
 const playing = new Set(); // tapped elements playing now
+const asked = new Set();   // elements play() was called on, until they're paused
 let nodes = 0;             // tapped AudioNodes, which are on while tapped
+let resting = null;        // the timer that suspends the context
+let suspended = false;     // whether rest() suspended it
 let contextReady = null;
 let contextFailed = null;
 const contextPromise = new Promise((resolve, reject) => {
@@ -46,9 +50,55 @@ contextPromise.catch(() => {});
 
 const log = (text) => console.log(`audio bridge: ${text}`);
 
+// How long nothing has to play before the context is suspended: longer than
+// a seek or the gap between two songs takes.
+const kRestMillis = 2000;
+
+// Whether anything plays, or is about to: an element still loading isn't
+// paused, but hasn't said 'playing' yet.
+function busy() {
+  for (const element of asked) if (element.paused) asked.delete(element);
+  return playing.size > 0 || nodes > 0 || asked.size > 0;
+}
+
+// Suspends the context once nothing has played for a while. A running one
+// costs about 270 wake-ups a second and 1% of a core even in silence, since
+// the constant in makeGraph() keeps the sound card asking for more.
+function rest() {
+  if (!graph || resting !== null) return;
+  resting = setTimeout(() => {
+    resting = null;
+    if (busy()) {
+      rest();
+      return;
+    }
+    suspended = true;
+    graph.context.suspend().catch(() => {});
+  }, kRestMillis);
+}
+
+// Gets the context running for something that plays or is about to. The
+// state alone doesn't say whether it has to: it still reads 'running' while
+// a suspend() is on its way.
+function wake() {
+  if (!graph) return;
+  if (resting !== null) {
+    clearTimeout(resting);
+    resting = null;
+  }
+  if (suspended || graph.context.state !== 'running') {
+    suspended = false;
+    graph.context.resume().catch(() => {});
+  }
+  if (playing.size === 0 && nodes === 0) rest(); // in case it never plays
+}
+
 // Tells the worklet whether anything tapped is playing.
 function update() {
-  if (graph) graph.node.port.postMessage(playing.size > 0 || nodes > 0);
+  if (!graph) return;
+  const on = playing.size > 0 || nodes > 0;
+  graph.node.port.postMessage(on);
+  if (on) wake(); else rest();
 }
 
 function connect(what) {
@@ -66,7 +116,7 @@ function connect(what) {
     return;
   }
   update();
-  if (context.state !== 'running') context.resume().catch(() => {});
+  wake();
 }
 
 function tap(what) {
@@ -76,7 +126,6 @@ function tap(what) {
     what.addEventListener('playing', () => {
       playing.add(what);
       update();
-      if (graph && graph.context.state !== 'running') graph.context.resume().catch(() => {});
     });
     const stopped = () => { playing.delete(what); update(); };
     what.addEventListener('pause', stopped);
@@ -155,7 +204,10 @@ Object.defineProperty(HTMLMediaElement.prototype, 'src', {
 const play = HTMLMediaElement.prototype.play;
 HTMLMediaElement.prototype.play = function (...args) {
   tap(this);
-  return play.apply(this, args);
+  const result = play.apply(this, args);
+  asked.add(this);
+  wake();
+  return result;
 };
 document.addEventListener('play', (e) => {
   if (e.target instanceof HTMLMediaElement) tap(e.target);
