@@ -52,13 +52,9 @@ namespace am::client {
     return SDL_GetWindowBordersSize(window, &height, nullptr, nullptr, nullptr) ? height : 0;
 }
 
-// Puts the still hidden `window` where `saved` says, as far as the screens there
-// are now allow. A window that was maximized is again once it's shown, and goes
-// back to the saved size from there. The system may refuse any of it, which only
-// means the window opens somewhere else. Returns the place asked for: a hidden
-// window's own size isn't up to date yet on X11. Nothing without screens.
-[[nodiscard]] inline std::optional<WindowPlace> restore_window_place(SDL_Window* window,
-                                                                     const WindowPlace& saved) {
+// `saved`, fitted to the screens there are now. Nothing without screens.
+[[nodiscard]] inline std::optional<WindowPlace> fitted_place(SDL_Window* window,
+                                                             const WindowPlace& saved) {
     const int title_bar = title_bar_height(window); // above the inside: must stay reachable
     std::vector<SDL_Rect> screens;
     int count = 0;
@@ -70,7 +66,17 @@ namespace am::client {
         }
     }
     SDL_free(displays);
-    const auto place = fit_to_screens(saved, screens);
+    return fit_to_screens(saved, screens);
+}
+
+// Puts the still hidden `window` where `saved` says, as far as the screens there
+// are now allow. A window that was maximized is again once it's shown, and goes
+// back to the saved size from there. The system may refuse any of it, which only
+// means the window opens somewhere else. Returns the place asked for: a hidden
+// window's own size isn't up to date yet on X11. Nothing without screens.
+[[nodiscard]] inline std::optional<WindowPlace> restore_window_place(SDL_Window* window,
+                                                                     const WindowPlace& saved) {
+    const auto place = fitted_place(window, saved);
     if (place) {
         SDL_SetWindowSize(window, place->width, place->height);
         SDL_SetWindowPosition(window, place->x, place->y);
@@ -87,17 +93,18 @@ namespace am::client {
 // bar's height is only known then, so a place that didn't leave room for it is
 // asked for again.
 inline void show_window_at(SDL_Window* window, std::optional<WindowPlace>& place) {
-    const int title_bar = title_bar_height(window);
     SDL_ShowWindow(window);
     if (!place) {
         return;
     }
     SDL_SyncWindow(window);
-    if (!place->maximized && title_bar_height(window) != title_bar) {
-        if (const auto again = restore_window_place(window, *place); again && again != place) {
-            place = again;
+    if (const auto fitted = fitted_place(window, *place); fitted && fitted != place) {
+        if (place->maximized) {
+            SDL_RestoreWindow(window); // a maximized window can't be moved
             SDL_SyncWindow(window);
         }
+        place = restore_window_place(window, *fitted);
+        SDL_SyncWindow(window);
     }
 }
 
