@@ -8,7 +8,8 @@
 //                        aren't UTF-8 become '?', so a line can't move the
 //                        terminal's cursor or change its colours, and a long
 //                        one is cut at a character boundary (printable_text()
-//                        in page_events.hpp)
+//                        in page_events.hpp). Anything as long as a token is
+//                        left out
 //   origin_for_log(url)  only "https://host": a path, query or fragment can
 //                        hold a token, and "user:password@" is dropped too.
 //                        Anything that doesn't start with a real scheme
@@ -17,7 +18,9 @@
 // No CEF types here, so the tests check both in every build.
 
 #include "daemon/cef_host/page_events.hpp"
+#include "daemon/cef_host/page_scripts.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -27,9 +30,27 @@ namespace am::daemon {
 // The longest page line the log keeps.
 inline constexpr std::size_t kMaxLoggedLineBytes = 512;
 
+// A run of base64 or JWT characters this long could be a token: Apple's are a
+// few hundred. A song's artwork address is hidden with it, which nobody misses.
+inline constexpr std::size_t kTokenLikeBytes = 64;
+
 [[nodiscard]] inline std::string loggable(std::string_view text,
                                           std::size_t max_bytes = kMaxLoggedLineBytes) {
-    return printable_text(text, max_bytes);
+    std::string shown;
+    while (!text.empty()) {
+        std::size_t run = 0;
+        while (run < text.size() && is_token_char(text[run])) {
+            ++run;
+        }
+        if (run >= kTokenLikeBytes) {
+            shown += "(hidden)";
+        } else {
+            run = std::max<std::size_t>(run, 1);
+            shown += text.substr(0, run);
+        }
+        text.remove_prefix(run);
+    }
+    return printable_text(shown, max_bytes);
 }
 
 // "https://api.music.apple.com" from a whole address. Anything that isn't
