@@ -4,7 +4,7 @@
 // on an album or a playlist, in the search and on the Home page (#466), and the
 // short note that says how it went: Add to queue, Play next, and for a song Add
 // to playlist (#467) with the user's playlists that can be edited and, above
-// them, New playlist..., which asks for its name in a dialog.
+// them, New playlist..., which asks for its name in a dialog, and Copy link (#637).
 //
 // The library view owns it and hands it to the search and the Home page, so
 // there's one note wherever the click was.
@@ -23,6 +23,10 @@
 #include <vector>
 
 namespace am::client {
+
+// The song's page at Apple. Without a country in it, it opens in the store of
+// whoever follows it.
+[[nodiscard]] std::string song_link(std::uint64_t catalog_id);
 
 class SongMenu {
   public:
