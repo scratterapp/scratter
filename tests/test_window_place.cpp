@@ -18,6 +18,7 @@ namespace {
 using am::client::fit_to_screens;
 using am::client::follow_window_place;
 using am::client::restore_window_place;
+using am::client::show_window_at;
 using am::client::WindowPlace;
 
 constexpr SDL_Rect kMain{0, 30, 1920, 1010};
@@ -106,6 +107,11 @@ TEST_CASE("a real window opens at the size and place saved", "[window_place]") {
 
     const WindowPlace saved{.x = 40, .y = 60, .width = 700, .height = 500};
     CHECK(restore_window_place(window.get(), saved) == saved);
+    follow_window_place(place, window.get());
+    CHECK(place == saved);
+
+    show_window_at(window.get(), place);
+    CHECK((SDL_GetWindowFlags(window.get()) & SDL_WINDOW_HIDDEN) == 0);
     follow_window_place(place, window.get());
     CHECK(place == saved);
 

@@ -370,10 +370,10 @@ int run_window(int argc, char** argv) {
     if (settings.place) {
         place = am::client::restore_window_place(window.get(), *settings.place);
     }
+    am::client::show_window_at(window.get(), place);
     if (!place) {
         am::client::follow_window_place(place, window.get());
     }
-    SDL_ShowWindow(window.get());
 
     IMGUI_CHECKVERSION();
     ImGuiSession imgui;

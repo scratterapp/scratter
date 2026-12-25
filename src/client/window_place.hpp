@@ -47,6 +47,11 @@ namespace am::client {
     return place;
 }
 
+[[nodiscard]] inline int title_bar_height(SDL_Window* window) {
+    int height = 0;
+    return SDL_GetWindowBordersSize(window, &height, nullptr, nullptr, nullptr) ? height : 0;
+}
+
 // Puts the still hidden `window` where `saved` says, as far as the screens there
 // are now allow. A window that was maximized is again once it's shown, and goes
 // back to the saved size from there. The system may refuse any of it, which only
@@ -54,11 +59,7 @@ namespace am::client {
 // window's own size isn't up to date yet on X11. Nothing without screens.
 [[nodiscard]] inline std::optional<WindowPlace> restore_window_place(SDL_Window* window,
                                                                      const WindowPlace& saved) {
-    // The title bar is above the window's inside, and must stay reachable.
-    int title_bar = 0;
-    if (!SDL_GetWindowBordersSize(window, &title_bar, nullptr, nullptr, nullptr)) {
-        title_bar = 0;
-    }
+    const int title_bar = title_bar_height(window); // above the inside: must stay reachable
     std::vector<SDL_Rect> screens;
     int count = 0;
     SDL_DisplayID* const displays = SDL_GetDisplays(&count); // the main one first
@@ -78,6 +79,26 @@ namespace am::client {
         }
     }
     return place;
+}
+
+// Shows the window that restore_window_place() put at `place`. On X11 the window
+// manager only moves, maximizes and frames it now, so this waits until it has:
+// following it before would lose where it goes back to from maximized. The title
+// bar's height is only known then, so a place that didn't leave room for it is
+// asked for again.
+inline void show_window_at(SDL_Window* window, std::optional<WindowPlace>& place) {
+    const int title_bar = title_bar_height(window);
+    SDL_ShowWindow(window);
+    if (!place) {
+        return;
+    }
+    SDL_SyncWindow(window);
+    if (!place->maximized && title_bar_height(window) != title_bar) {
+        if (const auto again = restore_window_place(window, *place); again && again != place) {
+            place = again;
+            SDL_SyncWindow(window);
+        }
+    }
 }
 
 // Brings `place` up to date with a window whose SDL flags are `flags` and whose
