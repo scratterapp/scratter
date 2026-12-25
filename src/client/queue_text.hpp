@@ -12,6 +12,7 @@
 // the catalog has none. The raw id is never shown.
 
 #include "client/catalog_search.hpp"
+#include "client/library.hpp"
 #include "client/now_playing_text.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
@@ -48,6 +49,7 @@ class KnownSongs {
                                     KnownSong{.title = std::string{song.title},
                                               .artist = std::string{song.artist},
                                               .duration_micros = song.duration_micros});
+            ++changes_;
         }
     }
 
@@ -95,6 +97,7 @@ class KnownSongs {
                                 KnownSong{.title = state.track_title,
                                           .artist = state.track_artist,
                                           .duration_micros = state.track_duration_micros});
+        ++changes_;
     }
 
     // What the catalog lookups (CatalogSearch::lookup_songs) came to: a song
@@ -107,6 +110,7 @@ class KnownSongs {
                                         KnownSong{.title = song.title,
                                                   .artist = song.artist,
                                                   .duration_micros = song.duration_micros});
+                ++changes_;
             } else if (song.catalog_id != 0) {
                 unknown_.insert(song.catalog_id);
             }
@@ -127,8 +131,11 @@ class KnownSongs {
     }
 
     [[nodiscard]] std::size_t size() const { return songs_.size(); }
+    // Goes up whenever a song is remembered, new or again.
+    [[nodiscard]] std::uint64_t changes() const { return changes_; }
 
   private:
+    std::uint64_t changes_ = 0;
     std::unordered_map<std::uint64_t, KnownSong> songs_;
     std::unordered_set<std::uint64_t> unknown_;
     // The pages read last. Held, not just compared by address, so a new page
@@ -199,16 +206,37 @@ struct QueueRowText {
     return std::nullopt;
 }
 
-// "12 songs", or "Song 3 of 12" with the row that plays.
+// How long all of `list` plays, or nothing while the length of any song in it
+// isn't known (#639).
+[[nodiscard]] inline std::optional<std::uint64_t> queue_length(const common::QueueList& list,
+                                                               const KnownSongs& known) {
+    std::uint64_t micros = 0;
+    for (const common::QueueItem& item : list.items) {
+        const KnownSong* song =
+            item.source == common::TrackSource::Catalog ? known.find(item.catalog_id) : nullptr;
+        if (song == nullptr || song->duration_micros == 0) {
+            return std::nullopt;
+        }
+        micros += song->duration_micros;
+    }
+    return micros;
+}
+
+// "12 songs", or "Song 3 of 12" with the row that plays, and then how long they
+// all are when that's known: "Song 3 of 12 · 44 minutes".
 [[nodiscard]] inline std::string queue_summary(std::size_t count,
-                                               std::optional<std::size_t> current) {
+                                               std::optional<std::size_t> current,
+                                               std::optional<std::uint64_t> length = {}) {
     if (count == 0) {
         return "Nothing in the queue";
     }
-    if (current) {
-        return "Song " + std::to_string(*current + 1) + " of " + std::to_string(count);
+    std::string text = current
+                           ? "Song " + std::to_string(*current + 1) + " of " + std::to_string(count)
+                           : std::to_string(count) + (count == 1 ? " song" : " songs");
+    if (length) {
+        text += " \xC2\xB7 " + total_length_text(*length); // ·
     }
-    return std::to_string(count) + (count == 1 ? " song" : " songs");
+    return text;
 }
 
 // The queue holds at most kMaxQueueItems, all one QueueListEvent can carry; a
