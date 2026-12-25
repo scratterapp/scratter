@@ -2349,6 +2349,29 @@ TEST_CASE("the settings sign in, and ask before signing out (#464)", "[library][
     }
 }
 
+TEST_CASE("the settings list the keyboard shortcuts (#640)", "[library][settings]") {
+    const Headless imgui{{960.0f, 700.0f}};
+    // ImGui's log of the words drawn ends up here, not on the real clipboard.
+    static std::string words;
+    words.clear();
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        words = text;
+    };
+    Scene scene;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize({900.0f, 2000.0f});
+    ImGui::Begin("settings");
+    ImGui::LogToClipboard();
+    settings.draw(scene.fonts, scene.state, *scene.link);
+    ImGui::LogFinish();
+    ImGui::End();
+    ImGui::Render();
+    for (const char* keys : {"Space", "Left, Right", "Up, Down", "Mute", "Tab", "Esc"}) {
+        CHECK(words.find(keys) != std::string::npos);
+    }
+}
+
 TEST_CASE("the settings link to the privacy page and the license (#464)", "[library][settings]") {
     const ImVec2 size{960.0f, 700.0f};
     const Headless imgui{size};
