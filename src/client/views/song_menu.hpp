@@ -58,6 +58,10 @@ class SongMenu {
     // under it: nothing else should take it.
     [[nodiscard]] bool eats_click() const { return eats_click_; }
 
+    // Something was picked from a menu drawn elsewhere (a queue row's): its
+    // second click is eaten the same way.
+    void picked_elsewhere();
+
     // The note, in a small box whose middle is `center_x` and whose lower edge
     // is `bottom`, at most `max_width` wide. Gone a few seconds after it was
     // first drawn: an answer that comes while another view is up waits there.

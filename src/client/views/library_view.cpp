@@ -126,6 +126,7 @@ void LibraryView::follow_active_playlist(const DaemonState& state) {
 }
 
 void LibraryView::play_when_ready(const DaemonState& state, DaemonLink& link) {
+    shuffle_.follow(state); // draw() may not have run since it changed
     std::mt19937_64* const shuffle = shuffle_.shown() ? &rng_ : nullptr;
     std::optional<ItemPlayer::Play> play =
         home_ != nullptr ? home_->take_play(shuffle) : std::nullopt;
@@ -482,6 +483,9 @@ void LibraryView::send_queue_edit(const QueueEdit& edit, const DaemonState& stat
     case QueueEdit::Kind::Move:
         request = link.move_in_queue(edit.index, edit.to, edit.revision);
         break;
+    }
+    if (edit.from_menu) {
+        song_menu_.picked_elsewhere();
     }
     last_queue_edit_ = SentQueueEdit{.request = request, .edit = edit};
     song_menu_.watch(request);

@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -1364,7 +1365,7 @@ ImVec2 queue_row_at(Scene& scene, std::size_t index) {
     // The rows end an em above the end of what the panel holds.
     const float bottom = panel->DC.CursorMaxPos.y - em;
     const auto below = static_cast<float>(scene.state.queue_list->items.size() - index);
-    return {820.0f, bottom - (below - 0.5f) * em * 2.7f};
+    return {820.0f, bottom - (below - 0.5f) * std::round(em * 2.7f)};
 }
 
 // Drags row `index` of the queue by `rows` rows, calling `held` before letting go.
@@ -1372,7 +1373,7 @@ void drag_queue_row(Scene& scene, std::size_t index, float rows,
                     const std::function<void()>& held = {}) {
     ImGuiIO& io = ImGui::GetIO();
     const ImVec2 from = queue_row_at(scene, index);
-    const float row = ImGui::GetFontSize() * 2.7f;
+    const float row = std::round(ImGui::GetFontSize() * 2.7f);
     io.AddMousePosEvent(from.x, from.y);
     scene.frame();
     io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
@@ -1391,15 +1392,30 @@ void drag_queue_row(Scene& scene, std::size_t index, float rows,
 }
 
 // Opens the menu of row `index` of the queue and picks its item `item`.
-void pick_queue_menu(Scene& scene, std::size_t index, int item) {
+void pick_queue_menu(Scene& scene, std::size_t index, int item, bool twice = false) {
     const ImVec2 at = queue_row_at(scene, index);
     scene.right_click(at);
     REQUIRE(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup));
     const ImGuiWindow* menu = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
     REQUIRE(menu != nullptr);
     const float em = ImGui::GetFontSize();
-    scene.click(
-        {menu->Pos.x + em * 1.5f, menu->Pos.y + em * (1.2f + 1.6f * static_cast<float>(item))});
+    const ImVec2 on_it{menu->Pos.x + em * 1.5f,
+                       menu->Pos.y + em * (1.2f + 1.6f * static_cast<float>(item))};
+    scene.click(on_it);
+    if (twice) {
+        scene.click(on_it);
+    }
+}
+
+ImGuiWindow& queue_panel() {
+    ImGuiWindow* panel = nullptr;
+    for (ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (std::string_view{window->Name}.find("##queue_") != std::string_view::npos) {
+            panel = window;
+        }
+    }
+    REQUIRE(panel != nullptr);
+    return *panel;
 }
 
 QueueEdit last_edit(const Scene& scene) {
@@ -1785,6 +1801,88 @@ TEST_CASE("a row dragged to the edge of a long queue scrolls it (#466)", "[libra
     CHECK_FALSE(queue.scrolling());
 }
 
+TEST_CASE("the queue's list stays where the user put it (#466)", "[library][view][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 200, 100, 2);
+    scene.state.has_track = true;
+    scene.state.track_queue_index = 100;
+    scene.state.track_queue_revision = 2;
+    scene.click(toggle_at(size, true));
+    scene.frame();
+    scene.frame();
+    REQUIRE(queue_panel().Scroll.y > 1000.0f); // at the song that plays
+    ImGui::SetScrollY(&queue_panel(), 0.0f);
+    scene.frame();
+    scene.frame();
+    REQUIRE(queue_panel().Scroll.y == 0.0f);
+
+    SECTION("when a song before the one that plays is taken out") {
+        auto list = std::make_shared<am::common::QueueList>(*scene.state.queue_list);
+        list->items.erase(list->items.begin() + 3);
+        list->current_index = 99;
+        list->revision = 3;
+        scene.state.queue_list = list;
+        scene.state.queue_revision = 3;
+        scene.frame();
+        scene.frame();
+        CHECK(queue.current_row() == 99);
+        CHECK(queue_panel().Scroll.y == 0.0f);
+    }
+    SECTION("but follows the song that plays out of sight") {
+        scene.state.track_queue_index = 101;
+        scene.frame();
+        scene.frame();
+        CHECK(queue_panel().Scroll.y > 1000.0f);
+    }
+    SECTION("when the song ends while a row is dragged") {
+        drag_queue_row(scene, 2, 2.0f, [&] {
+            scene.state.track_queue_index = 101;
+            scene.frame();
+            scene.frame();
+        });
+        CHECK(queue.current_row() == 101);
+        CHECK(last_edit(scene).index == 2);
+        CHECK(last_edit(scene).to == 4);
+    }
+}
+
+TEST_CASE("a press on a queue row is dropped when the queue changes under it (#466)",
+          "[library][view][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 5, 0, 2);
+    scene.click(toggle_at(size, true));
+    ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 at = queue_row_at(scene, 3);
+    io.AddMousePosEvent(at.x, at.y);
+    scene.frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    scene.frame();
+    set_queue_state(scene.state, 5, 0, 3);
+    scene.frame();
+    SECTION("let go") {}
+    SECTION("dragged") {
+        io.AddMousePosEvent(at.x, at.y - ImGui::GetFontSize() * 5.4f);
+        scene.frame();
+        scene.frame();
+    }
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    scene.frame();
+    CHECK_FALSE(scene.view.last_queue_edit().has_value());
+    // The next one counts again.
+    scene.click(at);
+    CHECK(last_edit(scene).kind == QueueEdit::Kind::Play);
+}
+
 TEST_CASE("a queue row's menu plays it next or removes it (#466)", "[library][view][queue]") {
     const ImVec2 size{960.0f, 600.0f};
     const Headless imgui{size};
@@ -1819,6 +1917,10 @@ TEST_CASE("a queue row's menu plays it next or removes it (#466)", "[library][vi
         pick_queue_menu(scene, 3, 0);
         CHECK(last_edit(scene).kind == QueueEdit::Kind::Remove);
         CHECK(last_edit(scene).index == 3);
+    }
+    SECTION("double-clicking an item does only that") {
+        pick_queue_menu(scene, 3, 0, true);
+        CHECK(last_edit(scene).kind == QueueEdit::Kind::Remove);
     }
     SECTION("the queue changes with it open: it closes") {
         scene.right_click(queue_row_at(scene, 4));
