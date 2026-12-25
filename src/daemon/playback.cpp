@@ -112,7 +112,7 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
     // A song that stopped by itself (it ended, or the page couldn't play it)
     // wasn't stopped by anyone, and neither was a switch that a sign-out
     // stopped or a daemon that started quiet: whatever comes next plays.
-    const bool switch_stopped_itself = switching_ && switching_->stopped_on_sign_out;
+    const bool switch_stopped_itself = switching_ && switching_->stopped_itself;
     if ((song_stopped_itself_ || switch_stopped_itself || started_quiet_) &&
         resume == PlaybackState::Stopped) {
         resume = PlaybackState::Playing;
@@ -224,17 +224,15 @@ CommandStatus Playback::remove(std::size_t index, std::uint32_t revision) {
     // Unlike Next, this doesn't ask for a song: what's stopped stays stopped.
     // If nobody had asked for that Stop, what's loaded next still plays.
     const bool stopped = state() == PlaybackState::Stopped;
-    const bool stopped_itself =
-        song_stopped_itself_ || started_quiet_ || (switching_ && switching_->stopped_on_sign_out);
+    const bool stopped_itself = stopped && (song_stopped_itself_ || started_quiet_ ||
+                                            (switching_ && switching_->stopped_itself));
     settle_next_ = note_press(); // removing one song after another skips like Next does
     start_switch(queue_.current(), queue_.index());
     settle_next_ = false;
-    if (stopped) {
-        switching_->resume = PlaybackState::Stopped;
-        song_stopped_itself_ = stopped_itself;
-    } else if (*removal == QueueRemoval::Stop) {
+    if (stopped || *removal == QueueRemoval::Stop) {
         switching_->resume = PlaybackState::Stopped;
     }
+    switching_->stopped_itself = stopped_itself;
     return CommandStatus::Ok;
 }
 
@@ -461,7 +459,7 @@ bool Playback::set_state(PlaybackState wanted) noexcept {
     song_stopped_itself_ = false; // someone asked for this state, a Stop too
     if (switching_) {
         switching_->resume = wanted;
-        switching_->stopped_on_sign_out = false;
+        switching_->stopped_itself = false;
     } else if (seeking_) {
         seeking_->resume = wanted;
     } else {
@@ -552,6 +550,7 @@ void Playback::finish_switch() {
     switching_.reset();
     source_ = done.to;
     playing_index_ = done.to == TrackSource::None ? std::nullopt : std::optional{done.queue_index};
+    song_stopped_itself_ = done.stopped_itself;
     if (done.to == TrackSource::Catalog) {
         song_id_ = done.catalog_id;
         song_ = {}; // until the page says what it is
@@ -559,8 +558,7 @@ void Playback::finish_switch() {
         // Off the film page now, before the play state is sent below:
         // otherwise the film would play on while the keyring is read.
         call(hooks_.show_page, done.to);
-        if (done.stopped_on_sign_out) {
-            song_stopped_itself_ = true;
+        if (done.stopped_itself) {
             song_needs_reload_ = true;
             silent_since_.reset();
         } else if (done.settle) {
@@ -715,7 +713,7 @@ bool Playback::on_signed_out() {
         if (switching_->to == TrackSource::Catalog &&
             switching_->resume != PlaybackState::Stopped) {
             switching_->resume = PlaybackState::Stopped;
-            switching_->stopped_on_sign_out = true;
+            switching_->stopped_itself = true;
             return true;
         }
         return false;

@@ -309,7 +309,9 @@ class Playback {
         std::uint64_t catalog_id; // for a song
         std::size_t queue_index;  // which item of the queue it is
         PlaybackState resume;
-        bool stopped_on_sign_out = false; // on_signed_out() stopped this catalog switch
+        // Nobody asked for the Stop it ends in: a sign-out did it, or the song it
+        // left had stopped by itself. The page isn't asked for the song until Play.
+        bool stopped_itself = false;
         // The page was playing when the switch began, so Chromium still
         // sends the old source for a while (#329).
         bool page_was_sending = false;
