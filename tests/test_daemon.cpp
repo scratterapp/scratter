@@ -490,7 +490,7 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
     }
 
     SECTION("requests it can't handle yet get NotSupported") {
-        auto seq = client.send(Opcode::QueueShuffleReq);
+        auto seq = client.send(Opcode::SetAudioModeReq);
         auto nak = client.wait_for_result(Opcode::CommandNak, seq);
         REQUIRE(nak.has_value());
         CHECK(nak->status == CommandStatus::NotSupported);
