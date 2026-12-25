@@ -138,8 +138,18 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
         break;
     case Opcode::QueueReplaceReq:
     case Opcode::QueueAppendReq:
+    case Opcode::QueuePlayNextReq:
     case Opcode::QueueListEvent:
         check_queue_list(opcode, payload);
+        break;
+    case Opcode::QueueRemoveReq:
+        check_body<QueueRemoveBody>(payload);
+        break;
+    case Opcode::QueueMoveReq:
+        check_body<QueueMoveBody>(payload);
+        break;
+    case Opcode::QueueShuffleReq:
+        check_body<QueueShuffleBody>(payload);
         break;
     case Opcode::QueueChangedEvent:
         check_body<QueueStatusBody>(payload);

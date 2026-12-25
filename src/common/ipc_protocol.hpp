@@ -79,8 +79,10 @@ enum class Opcode : std::uint8_t {
     QueueReplaceReq = 0x20,
     QueueAppendReq = 0x21,
     QueueRemoveReq = 0x22,
-    QueueShuffleReq = 0x23,
-    QueueGetReq = 0x24, // send me the whole queue (a QueueListEvent)
+    QueueShuffleReq = 0x23,  // shuffle on or off
+    QueueGetReq = 0x24,      // send me the whole queue (a QueueListEvent)
+    QueuePlayNextReq = 0x25, // add right after the item playing
+    QueueMoveReq = 0x26,
 
     // Asynchronous daemon events (0x80 - 0xFF)
     CommandAck = 0x80,
@@ -119,6 +121,8 @@ enum class Opcode : std::uint8_t {
     case Opcode::QueueRemoveReq:
     case Opcode::QueueShuffleReq:
     case Opcode::QueueGetReq:
+    case Opcode::QueuePlayNextReq:
+    case Opcode::QueueMoveReq:
     case Opcode::CommandAck:
     case Opcode::CommandNak:
     case Opcode::TrackChangedEvent:
