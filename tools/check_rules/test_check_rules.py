@@ -448,6 +448,42 @@ class PullRequest(unittest.TestCase):
         self.assertEqual((good.returncode, bad.returncode), (0, 1))
 
 
+class CleanPullRequest(unittest.TestCase):
+    MARKER = "<!-- claude-" + 'projects-attribution: {"github_login":"cocoa55"} -->'
+    FOOTER = f"---\n_{GENERATED} by [Claude Code](https://{SESSION_HOST}/code)_"
+
+    def test_removes_only_the_marker_and_footer(self):
+        body = "Part of #1\n\n---\n\n- [x] Done  \n"
+        for text, want in (
+            (f"{self.MARKER}\n{body}", body),
+            (f"{self.MARKER}\n\n{body}", body),
+            (f"{body}\n\n{self.FOOTER}", body.rstrip("\n")),
+            (f"{self.MARKER}\n{body}\n{self.FOOTER}\n\n{self.FOOTER}\n", body.rstrip("\n")),
+            (f"{self.MARKER}\nA\n\nB\n\n{self.FOOTER}".replace("\n", "\r\n"), "A\r\n\r\nB"),
+            (self.MARKER, ""),
+            (self.FOOTER, ""),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(check_rules.clean_pr(text), want)
+
+    def test_leaves_other_text_alone(self):
+        for text in (
+            "",
+            "Closes #1\r\n\r\ntrailing spaces  \r\n\r\n",
+            f"This removes:\n\n{self.MARKER}\n\nand\n\n{self.FOOTER}\n\nfrom descriptions.",
+            f"Closes #1\n\n{GENERATED} with [Claude Code](https://x)",
+            "<!-- What changed and why? -->\nCloses #1\n\n---\n_Thanks_",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(check_rules.clean_pr(text), text)
+
+    def test_command_line_keeps_the_bytes(self):
+        script = str(Path(check_rules.__file__))
+        run = subprocess.run([sys.executable, "-I", script, "clean-pr"],
+                             input=f"{self.MARKER}\r\nCaf\u00e9\r\n".encode(), capture_output=True)
+        self.assertEqual((run.returncode, run.stdout), (0, "Caf\u00e9\r\n".encode()))
+
+
 class Banned(unittest.TestCase):
     def names(self, text, folder="src/daemon"):
         return [(line, name) for line, name, _ in check_rules.banned_in(text, folder)]
