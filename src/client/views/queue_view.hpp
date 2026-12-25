@@ -40,6 +40,7 @@ struct QueueEdit {
     std::size_t index = 0;
     std::size_t to = 0; // Move only: where it ends up
     std::uint32_t revision = 0;
+    bool from_menu = false;
 };
 
 class QueueView {
@@ -92,8 +93,8 @@ class QueueView {
     std::optional<std::size_t> shown_current_; // the row that played at the last draw()
     bool scroll_to_current_ = true;
     std::shared_ptr<const common::QueueList> shown_list_; // at the last draw()
-    // The list a menu or a drag is about: once another one is here, the row
-    // under the mouse is another song's, so both are dropped.
+    // The list a press, a menu or a drag is about: once another one is here, the
+    // row under the mouse is another song's, so they're dropped.
     std::shared_ptr<const common::QueueList> edited_list_;
     std::optional<std::size_t> dragged_;
     bool scrolling_ = false;

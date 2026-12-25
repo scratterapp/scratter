@@ -221,10 +221,18 @@ CommandStatus Playback::remove(std::size_t index, std::uint32_t revision) {
         started_quiet_ = true; // so what's loaded next plays, as at start
         return CommandStatus::Ok;
     }
+    // Unlike Next, this doesn't ask for a song: what's stopped stays stopped.
+    // If nobody had asked for that Stop, what's loaded next still plays.
+    const bool stopped = state() == PlaybackState::Stopped;
+    const bool stopped_itself =
+        song_stopped_itself_ || started_quiet_ || (switching_ && switching_->stopped_on_sign_out);
     settle_next_ = note_press(); // removing one song after another skips like Next does
     start_switch(queue_.current(), queue_.index());
     settle_next_ = false;
-    if (*removal == QueueRemoval::Stop) {
+    if (stopped) {
+        switching_->resume = PlaybackState::Stopped;
+        song_stopped_itself_ = stopped_itself;
+    } else if (*removal == QueueRemoval::Stop) {
         switching_->resume = PlaybackState::Stopped;
     }
     return CommandStatus::Ok;

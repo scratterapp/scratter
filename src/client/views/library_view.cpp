@@ -483,6 +483,9 @@ void LibraryView::send_queue_edit(const QueueEdit& edit, const DaemonState& stat
         request = link.move_in_queue(edit.index, edit.to, edit.revision);
         break;
     }
+    if (edit.from_menu) {
+        song_menu_.picked_elsewhere();
+    }
     last_queue_edit_ = SentQueueEdit{.request = request, .edit = edit};
     song_menu_.watch(request);
     // The rest of the songs are still the playlist's. Playing one doesn't change

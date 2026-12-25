@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace am::client {
@@ -53,11 +54,15 @@ bool QueueView::draw_menu(std::size_t index, std::optional<std::size_t> current,
                 edit = QueueEdit{.kind = QueueEdit::Kind::Move,
                                  .index = index,
                                  .to = index < *current ? *current : *current + 1,
-                                 .revision = revision};
+                                 .revision = revision,
+                                 .from_menu = true};
             }
             if (ImGui::MenuItem("Remove from queue")) {
-                edit = QueueEdit{
-                    .kind = QueueEdit::Kind::Remove, .index = index, .to = 0, .revision = revision};
+                edit = QueueEdit{.kind = QueueEdit::Kind::Remove,
+                                 .index = index,
+                                 .to = 0,
+                                 .revision = revision,
+                                 .from_menu = true};
             }
         }
         ImGui::EndPopup();
@@ -132,7 +137,8 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
     ImGui::TextUnformatted("Queue");
     ImGui::PopFont();
 
-    shown_list_ = state.queue_list;
+    const std::shared_ptr<const common::QueueList> last_list =
+        std::exchange(shown_list_, state.queue_list);
     const common::QueueList* list = shown_list_.get();
     if (list == nullptr) {
         // Asked for straight after the hello; here in a moment.
@@ -190,14 +196,21 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
 
     // Follow the song that plays: to it when the pane opens, and again when
     // it moves on out of sight. One moving on to the next row in view leaves
-    // the list where the user put it.
-    const float row_height = em * 2.7f;
+    // the list where the user put it, and so does an edit that only gives the
+    // same song another place. A list that moved under a dragged row would drop
+    // it somewhere else.
+    const float row_height = std::round(em * 2.7f); // ImGui lays rows out in whole pixels
     if (current) {
+        const bool same_song =
+            last_list != shown_list_ && last_list && shown_current_ &&
+            *shown_current_ < last_list->items.size() && *current < list->items.size() &&
+            last_list->items[*shown_current_].catalog_id == list->items[*current].catalog_id;
+        const bool moved_on = current != shown_current_ && !same_song && !dragged_;
         const float row_y = ImGui::GetCursorPosY() + static_cast<float>(*current) * row_height;
         const float view_top = ImGui::GetScrollY();
         const float view_bottom = view_top + ImGui::GetWindowHeight();
         const bool in_view = row_y >= view_top && row_y + row_height <= view_bottom;
-        if (scroll_to_current_ || (current != shown_current_ && !in_view)) {
+        if (scroll_to_current_ || (moved_on && !in_view)) {
             ImGui::SetScrollY(std::max(0.0f, row_y - ImGui::GetWindowHeight() * 0.3f));
         }
     }
@@ -234,15 +247,18 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
             const bool hovered = ImGui::IsItemHovered();
             if (ImGui::IsItemActivated()) {
                 moved_ = false;
+                edited_list_ = shown_list_;
                 grabbed_at_ = ImGui::GetMousePos().y - at.y;
             }
-            if (can_edit && !moved_ && ImGui::IsItemActive() &&
+            const bool same_list = edited_list_ == shown_list_; // as when it was pressed
+            if (can_edit && !moved_ && same_list && ImGui::IsItemActive() &&
                 ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                 moved_ = true;
                 dragged_ = index;
-                edited_list_ = shown_list_;
             }
-            if (clicked && can_edit && !moved_ && !playing) {
+            // A key presses and lets go at once.
+            const bool by_key = !ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+            if (clicked && can_edit && !moved_ && (same_list || by_key) && !playing) {
                 edit = QueueEdit{.kind = QueueEdit::Kind::Play,
                                  .index = index,
                                  .to = 0,
