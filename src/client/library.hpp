@@ -128,22 +128,19 @@ build_playlist_queue(std::span<const net::Song> tracks,
 }
 
 template <std::uniform_random_bit_generator Rng>
-[[nodiscard]] PlaylistQueue build_shuffled_queue(std::span<const net::Song> tracks, Rng& rng) {
-    PlaylistQueue queue;
-    queue.items.reserve(tracks.size());
-    for (const net::Song& song : tracks) {
-        if (song.catalog_id == 0) {
-            continue;
-        }
-        queue.items.push_back(common::QueueItem{
-            .catalog_id = song.catalog_id, .source = common::TrackSource::Catalog, .reserved = {}});
+[[nodiscard]] std::optional<std::size_t> random_playable_row(std::span<const net::Song> tracks,
+                                                             Rng& rng) {
+    const auto playable =
+        std::ranges::count_if(tracks, [](const net::Song& song) { return song.catalog_id != 0; });
+    if (playable == 0) {
+        return std::nullopt;
     }
-    std::ranges::shuffle(queue.items, rng);
-    if (queue.items.size() > common::kMaxQueueItems) {
-        queue.items.resize(common::kMaxQueueItems);
+    auto skip = std::uniform_int_distribution<std::ptrdiff_t>{0, playable - 1}(rng);
+    std::size_t row = 0;
+    while (tracks[row].catalog_id == 0 || skip-- > 0) {
+        ++row;
     }
-    queue.start_index = 0;
-    return queue;
+    return row;
 }
 
 } // namespace am::client

@@ -513,6 +513,10 @@ class PageClient final : public CefClient,
 
     void load_song(const std::string& script) { session_.load_song(script); }
 
+    void set_next_song(const std::string& song_script, const std::string& next_script) {
+        session_.set_next_song(song_script, next_script);
+    }
+
     void seek(const std::string& script) { session_.seek(script); }
 
     // Chromium still delivers a little pre-seek audio after the pause (#534), so drop it until the
@@ -1136,6 +1140,12 @@ void BrowserHost::cancel_sign_in() { impl_->stop_sign_in(); }
 void BrowserHost::load_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next) {
     CefPostTask(TID_UI, base::BindOnce(&PageClient::load_song, impl_->client,
                                        load_song_script(catalog_id, load, next)));
+}
+
+void BrowserHost::set_next_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next) {
+    CefPostTask(TID_UI,
+                base::BindOnce(&PageClient::set_next_song, impl_->client,
+                               load_song_script(catalog_id, load, next), next_song_script(next)));
 }
 
 std::vector<PageEvent> BrowserHost::take_page_events() { return impl_->client->take_events(); }

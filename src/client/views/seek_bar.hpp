@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 namespace am::client {
 
@@ -25,12 +26,19 @@ class SeekBar {
         return asked_.value_or(daemon_position);
     }
     [[nodiscard]] bool asked() const noexcept { return asked_.has_value(); }
+    // True while dragging or moving it with the arrows. In the frame of an
+    // escape that's still so until draw().
+    [[nodiscard]] bool held() const noexcept { return held_; }
 
   private:
     std::optional<std::uint64_t> asked_;
     RequestId asked_id_ = 0;
     double asked_at_ = 0.0;
-    bool held_ = false;
+    bool held_ = false;    // also while it has the arrow keys
+    bool dropped_ = false; // the song changed under it: nothing until it's let go
+    std::uint64_t slider_ = 0;
+    std::uint64_t song_id_ = 0;
+    std::string song_title_;
 
     std::uint64_t seen_connection_ = 0;
     RequestId results_after_ = 0;

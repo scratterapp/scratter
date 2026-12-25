@@ -3,6 +3,7 @@
 #include "client/daemon_link.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
+#include "client/views/equalizer_panel.hpp"
 
 #include <cstdint>
 #include <string>
@@ -19,11 +20,14 @@ class SettingsView {
 
     [[nodiscard]] ThemeId theme() const { return theme_; }
 
+    [[nodiscard]] const EqualizerPanel& equalizer() const { return equalizer_; }
+
   private:
     void draw_themes();
     void draw_auth_problems(const DaemonState& state) const;
 
     ThemeId theme_;
+    EqualizerPanel equalizer_;
     std::string version_;
     std::string repo_url_;
     std::uint64_t seen_connection_ = 0;

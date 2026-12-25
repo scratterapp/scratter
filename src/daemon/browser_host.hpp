@@ -73,6 +73,10 @@ class BrowserHost {
     // `next` is the song after it, or 0: the page gets it ready (#329).
     void load_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next);
 
+    // The song after the one load_song() last gave changed (0: none). `catalog_id` and `load` are
+    // that song's, for when its page loads again.
+    void set_next_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next);
+
     // Empty when signed out, so songs play as previews. `token` is moved from; false if it isn't a
     // token.
     [[nodiscard]] bool set_user_token(std::string&& token);

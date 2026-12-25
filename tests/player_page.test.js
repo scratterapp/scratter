@@ -78,7 +78,17 @@ class FakeMusic {
     addEventListener(name, listener) { (this.listeners[name] ??= []).push(listener); }
     fire(name, event) { for (const listener of this.listeners[name] ?? []) listener(event); }
     state(state) { this.fire('playbackStateDidChange', { state }); }
-    get queue() { return { items: this.items, item: (index) => this.items[index] }; }
+    get queue() {
+        return {
+            items: this.items,
+            item: (index) => this.items[index],
+            remove: (index) => {
+                this.calls.push(`remove ${index}`);
+                assert.notEqual(index, this.position); // MusicKit refuses that
+                this.items.splice(index, 1);
+            },
+        };
+    }
     get nowPlayingItem() { return this.items[this.position]; }
     get nowPlayingItemIndex() { return this.position; }
     // `token` is the Music-User-Token the song loads with. The queue becomes
@@ -608,6 +618,36 @@ test('a seek moves the audio element itself, and play after it doesn\'t wait (#5
     p.page.amSeek(120);
     assert.equal(element.currentTime, 120);
     assert.deepEqual(music.seeks, []);
+});
+
+// An audio element `seconds` long, which has ended once it's at its end.
+const elementLasting = (seconds) => ({
+    readyState: 4,
+    currentTime: 40,
+    get ended() { return this.currentTime >= seconds; },
+});
+
+test('a seek to the end ends the song instead of playing it from the start', async () => {
+    const { p, music } = await playingThrough(elementLasting(200));
+    p.page.amPause();
+    p.page.amSeek(200);
+    p.page.amPlay();
+    assert.equal(music.played, 0);
+    assert.equal(p.am().filter((line) => line === 'am:ended 1').length, 1);
+    p.page.amLoad('2', '2');
+    await load(music);
+    assert.equal(music.played, 1);
+});
+
+test('a paused song moved to its end ends once it\'s played, unless it\'s moved back', async () => {
+    const { p, music } = await playingThrough(elementLasting(200));
+    p.page.amPause();
+    p.page.amSeek(200);
+    assert.ok(!p.am().includes('am:ended 1'));
+    p.page.amSeek(120);
+    p.page.amPlay();
+    assert.equal(music.played, 1);
+    assert.ok(!p.am().includes('am:ended 1'));
 });
 
 test('an element that doesn\'t keep the song\'s time is left alone (#534)', async () => {
@@ -1246,6 +1286,64 @@ test('amLoad with the next song queues it in MusicKit once the song has loaded',
     assert.deepEqual(music.calls, ['setQueue', 'playLater']);
     assert.equal(music.laters[0].song, '2');
     assert.equal(music.played, 1);
+});
+
+test('amNext takes the queued song out of MusicKit\'s queue and queues the new one', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    p.page.amNext('3');
+    assert.deepEqual(music.calls, ['setQueue', 'playLater', 'remove 1', 'playLater']);
+    music.laters.at(-1).resolve();
+    await settle();
+    assert.deepEqual(music.items.slice(1).map((i) => i.id), ['3']);
+    p.page.amNext('3'); // the same: nothing to do
+    next(p, '3', '2');
+    await settle();
+    assert.deepEqual(music.calls.slice(4), ['change 1']);
+});
+
+test('amNext without a song leaves nothing for MusicKit to move on to', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    p.page.amNext();
+    await settle();
+    assert.deepEqual(music.calls, ['setQueue', 'playLater', 'remove 1']);
+    assert.equal(music.items.length, 1);
+    p.page.amNext('2'); // and back
+    assert.equal(music.calls.at(-1), 'playLater');
+});
+
+test('amNext while the song loads is queued after it', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await settle();
+    p.page.amNext('3');
+    await load(music);
+    assert.deepEqual(music.calls, ['setQueue', 'playLater']);
+    assert.equal(music.laters[0].song, '3');
+});
+
+test('amNext while the song before it is being queued replaces it after', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await load(music);
+    p.page.amNext('3');
+    p.page.amNext('4');
+    assert.deepEqual(music.calls, ['setQueue', 'playLater']); // one at a time
+    music.laters[0].resolve();
+    await settle();
+    assert.deepEqual(music.calls, ['setQueue', 'playLater', 'remove 1', 'playLater']);
+    assert.equal(music.laters[1].song, '4');
+
+    // The same when that song can't be queued.
+    p.page.amNext('5');
+    music.laters[1].reject(new Error('no'));
+    await settle();
+    assert.equal(music.laters[2].song, '5');
 });
 
 test('amLoad without a next song queues nothing', async () => {

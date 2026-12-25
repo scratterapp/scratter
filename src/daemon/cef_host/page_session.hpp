@@ -139,6 +139,18 @@ template <typename Browser> class PageSession {
         }
     }
 
+    // `song_script` is for later loads of the page. Nothing without a song: the next load_song()
+    // names its own.
+    void set_next_song(std::string song_script, const std::string& next_script) {
+        if (song_script_.empty()) {
+            return;
+        }
+        song_script_ = std::move(song_script);
+        if (loaded_) {
+            browser_.run(next_script);
+        }
+    }
+
     // Only the newest seek is kept, and only until it has run.
     void seek(std::string script) {
         seek_script_ = std::move(script);

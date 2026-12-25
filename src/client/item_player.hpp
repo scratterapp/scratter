@@ -5,9 +5,11 @@
 
 #include <cstdint>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace am::client {
 
@@ -36,7 +38,8 @@ class ItemPlayer {
         problem_ = std::string{why};
     }
 
-    [[nodiscard]] std::optional<Play> take() {
+    // With `shuffle` it starts at any song: the daemon shuffles only the ones after it.
+    [[nodiscard]] std::optional<Play> take(std::mt19937_64* shuffle) {
         if (asked_ == 0) {
             return std::nullopt;
         }
@@ -53,7 +56,9 @@ class ItemPlayer {
             problem_ = songs.message;
             return std::nullopt;
         }
-        PlaylistQueue queue = build_playlist_queue(songs.songs->tracks);
+        const std::vector<net::Song>& tracks = songs.songs->tracks;
+        PlaylistQueue queue = build_playlist_queue(
+            tracks, shuffle != nullptr ? random_playable_row(tracks, *shuffle) : std::nullopt);
         if (queue.items.empty()) {
             problem_ = "none of its songs can be played";
             return std::nullopt;

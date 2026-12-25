@@ -4,6 +4,7 @@
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/views/repeat_button.hpp"
+#include "client/views/shuffle_button.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/seek_bar.hpp"
 
@@ -21,10 +22,16 @@ struct PlayerKeys {
     int next_presses = 0;
     int previous_presses = 0;
     int volume_steps = 0;
+    bool mute = false;
 };
 
 // Ask before taking these keys: ImGui needs them for keyboard navigation, text fields and popups.
 [[nodiscard]] bool player_takes_keys();
+
+// Call right after ImGui::NewFrame(). Escape takes ImGui's focus off a button,
+// and Tab then goes nowhere: it looks for what comes after nothing. With this
+// it starts from the first one again.
+void restart_tab_after_escape();
 
 class CoverArt;
 
@@ -40,6 +47,11 @@ class NowPlayingView {
     [[nodiscard]] bool spectrum_shown() const { return spectrum_shown_; }
 
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+    [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
+    // See ShuffleButton::take_request().
+    [[nodiscard]] std::optional<RequestId> take_shuffle_request() {
+        return shuffle_.take_request();
+    }
 
   private:
     std::string renderer_;
@@ -49,6 +61,7 @@ class NowPlayingView {
     RequestId asked_volume_id_ = 0;
 
     RepeatButton repeat_;
+    ShuffleButton shuffle_;
 
     std::uint64_t seen_connection_ = 0;
     RequestId results_after_ = 0;
@@ -56,6 +69,7 @@ class NowPlayingView {
     SeekBar seek_;
 
     int slider_volume_ = 0;
+    float wheel_turned_ = 0.0f; // the part of a step the wheel has turned over it
     bool slider_held_ = false;
 
     // Off to begin with, so an idle window doesn't draw 33 frames a second.

@@ -9,6 +9,7 @@
 #include "client/views/now_playing.hpp"
 #include "client/views/queue_view.hpp"
 #include "client/views/repeat_button.hpp"
+#include "client/views/shuffle_button.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/seek_bar.hpp"
 #include "client/views/search_view.hpp"
@@ -51,19 +52,21 @@ class LibraryView {
     [[nodiscard]] bool settings_open() const { return settings_open_; }
     [[nodiscard]] bool home_open() const { return home_open_; }
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+    [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
     [[nodiscard]] const SongMenu& song_menu() const { return song_menu_; }
 
     [[nodiscard]] bool note_shown() const { return !song_menu_.note().empty(); }
     [[nodiscard]] bool queue_open() const { return queue_open_; }
+    // `request` changes the queue but not what it came from.
+    void keep_active_playlist(RequestId request, const DaemonState& state);
     [[nodiscard]] float volume_width() const { return volume_width_; }
     [[nodiscard]] float volume_gap() const { return volume_gap_; }
-    struct QueueJump {
+    struct SentQueueEdit {
         RequestId request = 0;
-        std::size_t index = 0;
-        std::size_t items = 0;
+        QueueEdit edit;
     };
-    [[nodiscard]] const std::optional<QueueJump>& last_queue_jump() const {
-        return last_queue_jump_;
+    [[nodiscard]] const std::optional<SentQueueEdit>& last_queue_edit() const {
+        return last_queue_edit_;
     }
     [[nodiscard]] std::optional<RequestId> asked_queue_request() const {
         return asked_request_ == 0 ? std::nullopt : std::optional<RequestId>{asked_request_};
@@ -84,8 +87,7 @@ class LibraryView {
                          const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
     void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_id,
                         std::string_view playlist_name, const DaemonState& state, DaemonLink& link);
-    void jump_to_queue_row(std::size_t index, const DaemonState& state, DaemonLink& link);
-    void keep_active_playlist(RequestId request, const DaemonState& state);
+    void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);
     void close_panes();
     void forget_clicks();
     void clear_asked_queue();
@@ -105,7 +107,7 @@ class LibraryView {
     bool search_open_ = false;
     bool settings_open_ = false;
     bool queue_open_ = false;
-    std::optional<QueueJump> last_queue_jump_;
+    std::optional<SentQueueEdit> last_queue_edit_;
     std::size_t open_ = 0;
     std::string open_id_;
     std::optional<std::size_t> picked_;
@@ -132,11 +134,13 @@ class LibraryView {
     std::mt19937_64 rng_;
 
     int slider_volume_ = 0;
+    float wheel_turned_ = 0.0f; // the part of a step the wheel has turned over it
     bool slider_held_ = false;
 
     SongMenu song_menu_{library_};
 
     RepeatButton repeat_;
+    ShuffleButton shuffle_;
 
     SeekBar seek_;
     float volume_width_ = 0.0f;

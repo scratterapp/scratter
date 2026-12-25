@@ -11,7 +11,7 @@
 //   ./build/linux-fuzz/tests/fuzz_cover_image -runs=10000000 tests/data/covers
 //
 // ctest --preset linux-fuzz runs a short smoke version, starting from the
-// pictures in tests/data/covers/.
+// pictures in tests/data/covers/. CI runs it for 5 minutes.
 
 #include "client/cover_image.hpp"
 #include "client/views/cover_art.hpp"

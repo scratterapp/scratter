@@ -4,6 +4,7 @@
 #include "client/views/auth_chip.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/drawing.hpp"
+#include "client/views/volume_input.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/views/spectrum.hpp"
 #include "common/app_name.hpp"
@@ -23,6 +24,12 @@ using common::PlaybackState;
 bool player_takes_keys() {
     const ImGuiIO& io = ImGui::GetIO();
     return !io.NavVisible && !io.WantTextInput && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
+}
+
+void restart_tab_after_escape() {
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemFocused()) {
+        ImGui::SetNavCursorVisible(false);
+    }
 }
 
 void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
@@ -60,6 +67,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     };
 
     repeat_.follow(state);
+    shuffle_.follow(state);
 
     const bool loaded = has_loaded_track(state);
     const std::uint64_t daemon_position =
@@ -78,6 +86,9 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     }
     if (keys.volume_steps != 0) {
         ask_volume(step_volume(volume, keys.volume_steps));
+    }
+    if (keys.mute) {
+        ask_volume(link.mute_or_unmute(volume));
     }
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -105,7 +116,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     const float back_radius = frame * 0.5f;
     float chips_left = size.x - edge - back_radius * 2.0f;
     ImGui::SetCursorPos({chips_left, row_y});
-    const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
+    const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !seek_.held() &&
                          !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
     if (round_button("##library toggle", "Back to the library (Esc)", Icon::Expand, back_radius,
                      true, true) ||
@@ -238,7 +249,11 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
 
     const float middle_x = (left + right) * 0.5f;
     const float gap = em * 1.2f;
-    ImGui::SetCursorPos({middle_x - big - gap - small * 2.0f, y + big - small});
+    const float previous_left = middle_x - big - gap - small * 2.0f;
+    ImGui::SetCursorPos(
+        {std::min(previous_left - small * 2.0f - em * 0.8f, left), y + big - small});
+    shuffle_.draw("##shuffle", small, link);
+    ImGui::SetCursorPos({previous_left, y + big - small});
     if (round_button("##previous", "Previous (Left)", Icon::Previous, small, false, loaded)) {
         link.previous();
     }
@@ -268,7 +283,9 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         const std::string percent = std::to_string(volume) + "%";
         const float percent_width = ImGui::CalcTextSize("100%").x;
         ImGui::SetCursorPos({left, y + (frame - em * 0.72f) * 0.5f});
-        small_caps(fonts, "VOL", kTextDim);
+        if (draw_volume_label(fonts, volume == 0)) {
+            ask_volume(link.mute_or_unmute(volume));
+        }
         const float bar_left = left + label_width + em * 0.8f;
         const float bar_width = std::max(right - percent_width - em * 0.8f - bar_left, em);
         ImGui::SetCursorPos({bar_left, y});
@@ -288,7 +305,10 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::PopStyleColor(5);
         slider_held_ = ImGui::IsItemActive();
         const bool hovered = ImGui::IsItemHovered() || slider_held_;
-        ImGui::SetItemTooltip("Volume (Up and Down)");
+        ImGui::SetItemTooltip("%s", kVolumeTip);
+        if (const int steps = wheel_steps(wheel_turned_); steps != 0 && !slider_held_) {
+            ask_volume(step_volume(volume, steps));
+        }
         const float shown = static_cast<float>(slider_held_ ? slider_volume_ : volume) / 100.0f;
         const float middle = origin.y + y + frame * 0.5f;
         const float x0 = origin.x + bar_left;

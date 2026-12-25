@@ -55,6 +55,7 @@ TEST_CASE("a written snapshot reads back unchanged", "[seqlock]") {
     in.exclusive_mode_active = 1;
     in.volume_percent = 65;
     in.repeat_mode = RepeatMode::One;
+    in.shuffle = 1;
     for (std::size_t i = 0; i < in.fft_magnitude_db.size(); ++i) {
         in.fft_magnitude_db[i] = -static_cast<float>(i);
     }
@@ -72,6 +73,8 @@ TEST_CASE("a written snapshot reads back unchanged", "[seqlock]") {
     CHECK(out.volume_percent == in.volume_percent);
     CHECK(out.repeat_mode == RepeatMode::One);
     CHECK(TelemetrySnapshot{}.repeat_mode == RepeatMode::Off);
+    CHECK(out.shuffle == 1);
+    CHECK(TelemetrySnapshot{}.shuffle == 0);
     CHECK(out.fft_magnitude_db == in.fft_magnitude_db);
 }
 

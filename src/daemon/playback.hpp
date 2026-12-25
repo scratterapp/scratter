@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <random>
 #include <span>
 
 namespace am::daemon {
@@ -50,6 +51,8 @@ struct PlaybackHooks {
     std::function<void()> drop_page_events;
     std::function<void(TrackSource to)> show_page;
     std::function<void(std::uint64_t catalog_id, std::uint64_t load, bool again)> request_song;
+    // next_song_id() changed under a song the page already has.
+    std::function<void(std::uint64_t catalog_id)> next_song_changed;
     std::function<void(std::chrono::microseconds to)> seek_page;
     std::function<void()> sync_outputs;
     // So the request's ack goes out before what the switch or seek announces.
@@ -74,6 +77,7 @@ struct PlaybackSetup {
     std::chrono::microseconds tone_length{0};
     bool has_output = true;
     PlaybackState state = PlaybackState::Playing;
+    std::uint64_t shuffle_seed = 0; // the daemon passes a random one
 };
 
 // Presses within this of each other only move the queue: a burst of loads wedges MusicKit (#373).
@@ -105,6 +109,19 @@ class Playback {
     [[nodiscard]] CommandStatus load(const common::LoadTrackBody& item);
     [[nodiscard]] CommandStatus replace(const common::QueueList& list);
     [[nodiscard]] CommandStatus append(std::span<const common::QueueItem> items);
+    // Editing the queue (#466). `revision` is the one the client saw: Failed if
+    // the queue has changed since, BadRequest for an index past the end.
+    [[nodiscard]] CommandStatus play_next(std::span<const common::QueueItem> items);
+    // Removing the item that plays goes to the next one as press_next() does,
+    // or stops on the new last item. Removing the only one leaves nothing
+    // loaded (TrackSource::None), as at start.
+    [[nodiscard]] CommandStatus remove(std::size_t index, std::uint32_t revision);
+    [[nodiscard]] CommandStatus move_item(std::size_t from, std::size_t to, std::uint32_t revision);
+    // Plays that item with the queue as it is, as press_next() does the next one.
+    [[nodiscard]] CommandStatus play_from_queue(std::size_t index, std::uint32_t revision);
+    // Shuffle (#468), the daemon's like the repeat mode. True if that changed it.
+    [[nodiscard]] bool shuffled() const noexcept { return queue_.shuffled(); }
+    [[nodiscard]] bool set_shuffle(bool on);
     [[nodiscard]] CommandStatus next();
     [[nodiscard]] CommandStatus previous();
     // Next on the last item is a Stop, or wraps with repeat All or One (#318).
@@ -151,7 +168,8 @@ class Playback {
         std::uint64_t catalog_id;
         std::size_t queue_index;
         PlaybackState resume;
-        bool stopped_on_sign_out = false;
+        // Nobody asked for the Stop it ends in. The page isn't asked for the song until Play.
+        bool stopped_itself = false;
         bool page_was_sending = false;
         bool settle = false;
     };
@@ -169,6 +187,8 @@ class Playback {
     [[nodiscard]] CommandStatus ready_for(TrackSource to) const;
     void start_switch(const common::QueueItem& item, std::size_t index);
     [[nodiscard]] CommandStatus play_item(std::size_t index);
+    void queue_edited();
+    void refresh_next_song();
     void finish_switch();
     void finish_seek();
     void end_song_if_stuck();
@@ -188,6 +208,8 @@ class Playback {
     // the old index could be past the new queue's end.
     PlayQueue queue_;
     std::optional<std::size_t> playing_index_ = 0;
+    std::mt19937_64 shuffle_rng_;
+    std::uint64_t page_next_ = 0; // the next song the page was last told
     common::RepeatMode repeat_ = common::RepeatMode::Off;
     // Until am:track arrives, `song_` is for another id or empty.
     std::uint64_t song_id_ = 0;

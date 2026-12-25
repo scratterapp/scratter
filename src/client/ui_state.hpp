@@ -33,6 +33,10 @@ enum class Command : std::uint8_t {
     LoadTrack,
     ReplaceQueue,
     AppendQueue,
+    PlayNext,
+    RemoveFromQueue,
+    MoveInQueue,
+    PlayFromQueue,
     Seek,
     SignIn,
     SignOut,
@@ -40,6 +44,8 @@ enum class Command : std::uint8_t {
     Next,
     Previous,
     SetRepeatMode,
+    SetShuffle,
+    SetEqualizer,
     GetQueue,
 };
 
@@ -79,6 +85,7 @@ struct DaemonState {
     common::PlaybackState playback = common::PlaybackState::Stopped;
     std::uint8_t volume_percent = 0;
     common::RepeatMode repeat_mode = common::RepeatMode::Off;
+    bool shuffle = false;
     std::uint64_t position_micros = 0;
 
     bool has_track = false;
@@ -97,6 +104,10 @@ struct DaemonState {
     std::uint32_t queue_revision = 0;
     // Never changed once made, so copying the state is cheap and == compares the pointer.
     std::shared_ptr<const common::QueueList> queue_list;
+
+    // Stays false with a daemon that has no equalizer.
+    bool has_equalizer = false;
+    common::EqualizerBody equalizer{};
 
     bool has_auth = false;
     common::AuthState auth = common::AuthState::Checking;

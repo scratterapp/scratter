@@ -1,7 +1,7 @@
 #pragma once
 
-// The daemon's side of the control IPC (spec 3.2.1; message answers are listed in
-// ipc_messages.hpp). `on_change` runs before the CommandAck so the telemetry page is current.
+// The daemon's side of the control IPC (the answer to each message is in spec 3.2.1's table).
+// `on_change` runs before the CommandAck so the telemetry page is current.
 // Everything runs on the reactor thread. A client that stops reading is disconnected, not queued
 // for.
 
@@ -24,6 +24,7 @@ namespace am::daemon {
 struct QueueView {
     std::size_t current_index = 0;
     std::span<const common::QueueItem> items;
+    std::uint32_t revision = 0;
 };
 
 // Every hook returning CommandStatus changes nothing unless it returns Ok.
@@ -36,6 +37,11 @@ struct TrackHooks {
     std::function<common::CommandStatus(std::chrono::microseconds)> seek;
     std::function<common::CommandStatus(const common::QueueList&)> replace;
     std::function<common::CommandStatus(std::span<const common::QueueItem>)> append;
+    // `remove` can change the play state too: removing the last item stops.
+    std::function<common::CommandStatus(std::span<const common::QueueItem>)> play_next;
+    std::function<common::CommandStatus(const common::QueueRemoveBody&)> remove;
+    std::function<common::CommandStatus(const common::QueueMoveBody&)> move;
+    std::function<common::CommandStatus(const common::QueuePlayItemBody&)> play_item;
     struct NextAnswer {
         common::CommandStatus status = common::CommandStatus::Ok;
         bool at_end = false;
@@ -45,6 +51,8 @@ struct TrackHooks {
     std::function<common::CommandStatus()> previous;
     std::function<bool(common::RepeatMode)> set_repeat;
     std::function<common::RepeatMode()> repeat;
+    std::function<bool(bool)> set_shuffle;
+    std::function<bool()> shuffled;
     std::function<QueueView()> queue;
 };
 
@@ -83,6 +91,10 @@ class ControlServer {
 
     void broadcast_auth();
 
+    // Tells no client: main() calls it before any connects.
+    void set_equalizer(const common::EqualizerBody& wanted);
+    [[nodiscard]] const common::EqualizerBody& equalizer() const { return equalizer_; }
+
     int raise_windows();
 
     bool send_sign_in_page(ClientId asker, std::string_view url);
@@ -101,6 +113,10 @@ class ControlServer {
     void read_from(Client& client);
     void handle(Client& client, const common::FrameHeader& header,
                 std::span<const std::byte> payload);
+    // Runs a request that edits the queue, answers it, and tells everyone
+    // what it changed.
+    void edit_queue(Client& client, const common::FrameHeader& request,
+                    const std::function<common::CommandStatus()>& edit);
 
     void reply(Client& client, const common::FrameHeader& request, common::CommandStatus status);
     void send_state(Client& client);
@@ -108,6 +124,7 @@ class ControlServer {
     void send_queue_status(Client& client);
     void send_queue_list(Client& client);
     void send_auth(Client& client);
+    void send_equalizer(Client& client);
     void send(Client& client, std::span<const std::byte> frame);
     void remove_closed_clients();
 
@@ -115,6 +132,7 @@ class ControlServer {
 
     pal::IpcListener listener_;
     audio::AudioPath& audio_;
+    common::EqualizerBody equalizer_{}; // what audio_ plays with; it can't be asked
     std::function<void()> on_change_;
     TrackHooks tracks_;
     AuthHooks auth_;
@@ -123,7 +141,6 @@ class ControlServer {
     std::vector<std::byte> receive_buffer_;
     std::uint64_t next_seq_id_ = 1;
     ClientId next_client_id_ = 1;
-    std::uint32_t queue_revision_ = 0;
 };
 
 } // namespace am::daemon

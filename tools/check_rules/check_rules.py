@@ -5,7 +5,7 @@
     tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | doc-paths | app-name | banned
     tools/check_rules/check_rules.py commits BASE HEAD
     tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
-    tools/check_rules/check_rules.py clean-pr < description
+    tools/check_rules/check_rules.py clean-description < description
 
 all runs every check except commits; ctest runs it too (the check_rules test),
 so a local test run catches what CI's rules job would.
@@ -74,9 +74,10 @@ words) for an issue it finishes, "Part of #N" for one it doesn't, unless
 --no-issue says the PR has the no-issue label. Dependabot's
 PRs close no issue. CI runs it again when the description or labels change.
 
-clean-pr: prints the description without the hidden marker line and the footer
-that Claude's GitHub connection adds, everything else byte for byte the same.
-CI saves the result as the description and runs pr on it.
+clean-description: prints a pull request's or issue's description without the
+hidden marker line and the footer that Claude's GitHub connection adds,
+everything else byte for byte the same. CI saves the result as the
+description, and for a pull request runs pr on it.
 
 Exits 0 when clean and 1 with one line per problem otherwise. Needs Python 3
 and git, nothing else. Run the tests with
@@ -578,7 +579,7 @@ def attribution_in(message: str) -> list[str]:
     return found
 
 
-def clean_pr(description: str) -> str:
+def clean_description(description: str) -> str:
     return PR_FOOTER.sub("", PR_MARKER.sub("", description))
 
 
@@ -631,9 +632,9 @@ def main(argv: list[str]) -> int:
             print(f"{what}: {len(problems)} found")
             failed |= bool(problems)
         return 1 if failed else 0
-    if argv == ["clean-pr"]:
+    if argv == ["clean-description"]:
         # Bytes, because text mode would turn GitHub's \r\n into \n.
-        sys.stdout.buffer.write(clean_pr(sys.stdin.buffer.read().decode()).encode())
+        sys.stdout.buffer.write(clean_description(sys.stdin.buffer.read().decode()).encode())
         return 0
     if len(argv) == 1 and argv[0] in LOCAL_CHECKS:
         check, what = LOCAL_CHECKS[argv[0]]

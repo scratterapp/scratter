@@ -1,8 +1,9 @@
 #pragma once
 
-// Volume and repeat mode across restarts (#385). The file may be edited or from another version, so
-// bad lines are skipped.
+// Volume, repeat, shuffle and equalizer across restarts (#385). The file may be edited or from
+// another version, so bad lines are skipped.
 
+#include "common/ipc_messages.hpp"
 #include "common/telemetry_shm.hpp"
 
 #include <algorithm>
@@ -26,6 +27,9 @@ namespace am::daemon {
 struct Settings {
     std::uint8_t volume_percent = 100;
     common::RepeatMode repeat = common::RepeatMode::Off;
+    bool shuffle = false;
+    bool equalizer_on = false;
+    std::array<std::int16_t, common::kEqualizerBands> equalizer_gains{};
 
     friend bool operator==(const Settings&, const Settings&) = default;
 };
@@ -45,8 +49,37 @@ inline constexpr std::array<std::pair<std::string_view, common::RepeatMode>, 3> 
             text += name;
         }
     }
+    text += settings.shuffle ? "\nshuffle=on\n" : "\nshuffle=off\n";
+    text += settings.equalizer_on ? "equalizer=on\n" : "equalizer=off\n";
+    text += "equalizer_gains=";
+    for (std::size_t band = 0; band < settings.equalizer_gains.size(); ++band) {
+        text += (band == 0 ? "" : ",") + std::to_string(settings.equalizer_gains[band]);
+    }
     text += '\n';
     return text;
+}
+
+// "40,25,0,..." : one gain for each band, or nothing if it isn't that.
+[[nodiscard]] inline std::optional<std::array<std::int16_t, common::kEqualizerBands>>
+read_gains(std::string_view text) {
+    std::array<std::int16_t, common::kEqualizerBands> gains{};
+    const char* at = text.data();
+    const char* const last = at + text.size();
+    for (std::size_t band = 0; band < gains.size(); ++band) {
+        if (band > 0) {
+            if (at == last || *at != ',') {
+                return std::nullopt;
+            }
+            ++at;
+        }
+        const auto [stop, error] = std::from_chars(at, last, gains[band]);
+        if (error != std::errc{} || gains[band] < -common::kMaxEqualizerGain ||
+            gains[band] > common::kMaxEqualizerGain) {
+            return std::nullopt;
+        }
+        at = stop;
+    }
+    return at == last ? std::optional{gains} : std::nullopt;
 }
 
 [[nodiscard]] inline Settings read_settings_text(std::string_view text) {
@@ -76,6 +109,16 @@ inline constexpr std::array<std::pair<std::string_view, common::RepeatMode>, 3> 
                 if (name == value) {
                     settings.repeat = mode;
                 }
+            }
+        } else if (key == "shuffle" && (value == "on" || value == "off")) {
+            settings.shuffle = value == "on";
+        } else if (key == "equalizer") {
+            if (value == "on" || value == "off") {
+                settings.equalizer_on = value == "on";
+            }
+        } else if (key == "equalizer_gains") {
+            if (const auto gains = read_gains(value)) {
+                settings.equalizer_gains = *gains;
             }
         }
     }

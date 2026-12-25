@@ -1,7 +1,9 @@
 #pragma once
 
 #include "daemon/cef_host/page_events.hpp"
+#include "daemon/cef_host/page_scripts.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -10,9 +12,28 @@ namespace am::daemon {
 
 inline constexpr std::size_t kMaxLoggedLineBytes = 512;
 
+// A run of base64 or JWT characters this long could be a token: Apple's are a
+// few hundred. Inside a web address its +, / and = are %2B, %2F and %3D. A
+// song's artwork address is hidden with it, which nobody misses.
+inline constexpr std::size_t kTokenLikeBytes = 64;
+
 [[nodiscard]] inline std::string loggable(std::string_view text,
                                           std::size_t max_bytes = kMaxLoggedLineBytes) {
-    return printable_text(text, max_bytes);
+    std::string shown;
+    while (!text.empty()) {
+        std::size_t run = 0;
+        while (run < text.size() && (is_token_char(text[run]) || text[run] == '%')) {
+            ++run;
+        }
+        if (run >= kTokenLikeBytes) {
+            shown += "(hidden)";
+        } else {
+            run = std::max<std::size_t>(run, 1);
+            shown += text.substr(0, run);
+        }
+        text.remove_prefix(run);
+    }
+    return printable_text(shown, max_bytes);
 }
 
 // The scheme is checked per RFC 3986, so "javascript:...&u=https://x" isn't read as one.

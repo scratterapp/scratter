@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <random>
 #include <string_view>
 
 namespace am::client {
@@ -30,7 +31,7 @@ class HomeView {
 
     void draw(const Fonts& fonts, std::string_view problem, SongMenu& menu);
 
-    [[nodiscard]] std::optional<ItemPlayer::Play> take_play();
+    [[nodiscard]] std::optional<ItemPlayer::Play> take_play(std::mt19937_64* shuffle);
 
     void forget_play() { player_.forget(); }
 

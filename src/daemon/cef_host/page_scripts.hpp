@@ -34,16 +34,18 @@ namespace am::daemon {
 
 inline constexpr std::size_t kMaxUserTokenBytes = 4096;
 
+[[nodiscard]] constexpr bool is_token_char(char c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' ||
+           c == '/' || c == '=' || c == '-' || c == '_' || c == '.';
+}
+
 // Base64 and dots only, so it can't end the string it sits in.
 [[nodiscard]] constexpr bool is_user_token_text(std::string_view token) noexcept {
     if (token.empty() || token.size() > kMaxUserTokenBytes) {
         return false;
     }
     for (const char c : token) {
-        const bool base64 = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                            (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=' ||
-                            c == '-' || c == '_' || c == '.';
-        if (!base64) {
+        if (!is_token_char(c)) {
             return false;
         }
     }
@@ -76,6 +78,10 @@ static_assert(!is_user_token_text("a b"));
         script += ", \"" + std::to_string(next) + "\"";
     }
     return script + ")";
+}
+
+[[nodiscard]] inline std::string next_song_script(std::uint64_t next) {
+    return next != 0 ? "amNext(\"" + std::to_string(next) + "\")" : "amNext()";
 }
 
 // Whole numbers, because %f prints a comma under some locales and JavaScript would read two

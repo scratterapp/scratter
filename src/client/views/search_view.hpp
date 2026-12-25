@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -34,7 +35,7 @@ class SearchView {
         player_.emplace(library);
     }
 
-    [[nodiscard]] std::optional<ItemPlayer::Play> take_play();
+    [[nodiscard]] std::optional<ItemPlayer::Play> take_play(std::mt19937_64* shuffle);
 
     [[nodiscard]] std::string_view asked_id() const {
         return player_ ? std::string_view{player_->id()} : std::string_view{};

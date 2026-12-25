@@ -7,6 +7,8 @@
 
 #include "common/ipc_protocol.hpp"
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -95,6 +97,7 @@ bool peer_is_same_user(int fd) {
 struct SocketPath {
     sockaddr_un address;
     std::string path;
+    std::string lock_path;
 };
 
 std::expected<SocketPath, std::error_code> socket_path(std::string_view endpoint) {
@@ -113,6 +116,7 @@ std::expected<SocketPath, std::error_code> socket_path(std::string_view endpoint
 
     SocketPath result{};
     result.path = std::string(runtime_dir) + "/" + std::string(endpoint) + ".sock";
+    result.lock_path = std::string(runtime_dir) + "/" + std::string(endpoint) + ".lock";
 
     if (result.path.size() >= sizeof(result.address.sun_path)) {
         return fail(std::errc::filename_too_long);
@@ -314,13 +318,15 @@ void IpcChannel::set_writable_callback(Callback callback) {
 }
 
 struct IpcListener::Impl {
+    UniqueFd lock; // released after ~Impl has removed the socket file
     Reactor* reactor;
     int fd;
     std::string path;
     std::shared_ptr<Callback> on_accept;
 
-    Impl(Reactor& r, int socket_fd, std::string socket_file) noexcept
-        : reactor(&r), fd(socket_fd), path(std::move(socket_file)) {}
+    Impl(UniqueFd endpoint_lock, Reactor& r, int socket_fd, std::string socket_file) noexcept
+        : lock(std::move(endpoint_lock)), reactor(&r), fd(socket_fd), path(std::move(socket_file)) {
+    }
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
 
@@ -341,6 +347,23 @@ struct IpcListener::Impl {
 };
 
 namespace {
+
+// Held for the daemon's life. The file stays: deleting it would let two daemons lock different
+// files.
+std::expected<UniqueFd, std::error_code> lock_endpoint(const std::string& lock_path) {
+    UniqueFd lock(
+        ::open(lock_path.c_str(), O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR));
+    if (lock.get() < 0) {
+        return std::unexpected(errno_code());
+    }
+    if (::flock(lock.get(), LOCK_EX | LOCK_NB) < 0) {
+        if (errno == EWOULDBLOCK) {
+            return fail(std::errc::address_in_use);
+        }
+        return std::unexpected(errno_code());
+    }
+    return lock;
+}
 
 // A crashed daemon's leftover file refuses the connection.
 bool is_stale_socket_file(const sockaddr_un& address) {
@@ -365,6 +388,11 @@ std::expected<IpcListener, std::error_code> IpcListener::listen(Reactor& reactor
         return std::unexpected(where.error());
     }
 
+    auto lock = lock_endpoint(where->lock_path);
+    if (!lock) {
+        return std::unexpected(lock.error());
+    }
+
     UniqueFd fd = open_socket();
     if (fd.get() < 0) {
         return std::unexpected(errno_code());
@@ -374,8 +402,6 @@ std::expected<IpcListener, std::error_code> IpcListener::listen(Reactor& reactor
         if (errno != EADDRINUSE) {
             return std::unexpected(errno_code());
         }
-        // Known gap: two daemons starting at once can both judge the file stale and unlink each
-        // other's socket. A flock() would close it.
         if (!is_stale_socket_file(where->address)) {
             return fail(std::errc::address_in_use);
         }
@@ -392,7 +418,8 @@ std::expected<IpcListener, std::error_code> IpcListener::listen(Reactor& reactor
         return std::unexpected(error);
     }
 
-    auto impl = std::make_unique<Impl>(reactor, fd.release(), std::move(where->path));
+    auto impl =
+        std::make_unique<Impl>(std::move(*lock), reactor, fd.release(), std::move(where->path));
     Impl* self = impl.get();
     auto watched = reactor.watch(handle_of(self->fd), Interest{.readable = true},
                                  [self](const IoEvent& event) { self->on_event(event); });
