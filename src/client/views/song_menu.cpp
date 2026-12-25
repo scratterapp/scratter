@@ -23,6 +23,8 @@ std::string_view shown_name(const net::Playlist& playlist) {
 
 } // namespace
 
+void SongMenu::picked_elsewhere() { picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left); }
+
 void SongMenu::follow(const DaemonState& state) {
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         picked_ = picked_ && ImGui::GetMouseClickedCount(ImGuiMouseButton_Left) > 1;
