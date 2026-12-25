@@ -44,6 +44,19 @@ struct SetRepeatModeBody {
     RepeatMode mode;
 };
 
+inline constexpr std::size_t kEqualizerBands = 10; // an octave apart, 31 Hz to 16 kHz
+inline constexpr std::int16_t kMaxEqualizerGain = 120;
+
+// Off keeps the gains.
+struct EqualizerBody {
+    std::uint8_t on;
+    std::uint8_t reserved;
+    std::array<std::int16_t, kEqualizerBands> gains; // tenths of a dB, lowest band first
+    std::array<std::uint8_t, 2> reserved_tail;
+
+    bool operator==(const EqualizerBody&) const = default;
+};
+
 // Absolute position; the daemon clamps one past the end.
 struct SeekBody {
     std::uint64_t position_micros;
@@ -254,6 +267,8 @@ concept WireBody = std::is_trivially_copyable_v<T> && std::has_unique_object_rep
 static_assert(WireBody<HelloBody> && sizeof(HelloBody) == 32);
 static_assert(WireBody<SetVolumeBody> && sizeof(SetVolumeBody) == 1);
 static_assert(WireBody<SetRepeatModeBody> && sizeof(SetRepeatModeBody) == 1);
+static_assert(WireBody<EqualizerBody> && sizeof(EqualizerBody) == 24);
+static_assert(offsetof(EqualizerBody, gains) == 2);
 static_assert(WireBody<SeekBody> && sizeof(SeekBody) == 8);
 static_assert(WireBody<CommandResultBody> && sizeof(CommandResultBody) == 16);
 static_assert(offsetof(CommandResultBody, request_opcode) == 8);
@@ -311,6 +326,12 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
 
 [[nodiscard]] constexpr bool is_valid(const SetRepeatModeBody& body) noexcept {
     return is_known(body.mode);
+}
+
+[[nodiscard]] constexpr bool is_valid(const EqualizerBody& body) noexcept {
+    return body.on <= 1 && std::ranges::all_of(body.gains, [](std::int16_t gain) {
+               return gain >= -kMaxEqualizerGain && gain <= kMaxEqualizerGain;
+           });
 }
 
 [[nodiscard]] constexpr bool is_valid(const SeekBody& body) noexcept {

@@ -50,6 +50,7 @@ enum class Opcode : std::uint8_t {
     NextTrackReq = 0x17,
     PreviousTrackReq = 0x18,
     SetRepeatModeReq = 0x19,
+    SetEqualizerReq = 0x1A,
 
     // Queue mutation (0x20 - 0x2F)
     QueueReplaceReq = 0x20,
@@ -71,6 +72,7 @@ enum class Opcode : std::uint8_t {
     QueueChangedEvent = 0x86,
     QueueListEvent = 0x87,
     SignInPageEvent = 0x88,
+    EqualizerEvent = 0x89,
 };
 
 [[nodiscard]] constexpr bool is_known_opcode(Opcode opcode) noexcept {
@@ -91,6 +93,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::NextTrackReq:
     case Opcode::PreviousTrackReq:
     case Opcode::SetRepeatModeReq:
+    case Opcode::SetEqualizerReq:
     case Opcode::QueueReplaceReq:
     case Opcode::QueueAppendReq:
     case Opcode::QueueRemoveReq:
@@ -108,6 +111,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::QueueChangedEvent:
     case Opcode::QueueListEvent:
     case Opcode::SignInPageEvent:
+    case Opcode::EqualizerEvent:
         return true;
     }
     return false;

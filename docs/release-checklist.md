@@ -78,6 +78,8 @@ These have to be settled before the first public binary.
 
 ## What we say about it
 
+- [ ] **The release notes carry this:** the text about old copies of the sign-in, in
+  [`old-sign-in-copies.md`](old-sign-in-copies.md). For the first release.
 - [ ] **No claim that Apple makes or endorses it.** The README, release notes,
   AUR description and app's About text say Scratter is unofficial and not
   affiliated with Apple (as `LEGAL.md` already does). Use "Apple Music" only to
