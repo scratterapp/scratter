@@ -253,6 +253,16 @@ TEST_CASE("a cover that got no answer is fetched again (#499)", "[cover]") {
         CHECK(server.requests() == 2);
         frames_until(covers, *soft.renderer, {cover}, [] { return false; }, 20);
         CHECK(server.requests() == 2);
+        // It says when to draw again, or an idle window would never ask (#544).
+        const auto retry = covers.next_retry();
+        CHECK(retry.has_value());
+        if (retry) {
+            CHECK(*retry > std::chrono::steady_clock::now() + 50min);
+            CHECK(*retry <= std::chrono::steady_clock::now() + 1h);
+        }
+        // Off screen, there's nothing to wake for.
+        frames_until(covers, *soft.renderer, {}, [] { return false; }, 1);
+        CHECK_FALSE(covers.next_retry().has_value());
     }
     SECTION("and shown once it comes") {
         CoverArt covers{kLocal, {}, CoverArt::kMaxTextureBytes, 20ms};
@@ -263,6 +273,7 @@ TEST_CASE("a cover that got no answer is fetched again (#499)", "[cover]") {
                      [&] { return covers.texture(cover) != ImTextureID{}; });
         CHECK(covers.texture(cover) != ImTextureID{});
         CHECK_FALSE(covers.failed(cover));
+        CHECK_FALSE(covers.next_retry().has_value());
     }
 }
 
