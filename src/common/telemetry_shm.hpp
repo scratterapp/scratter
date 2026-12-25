@@ -42,8 +42,9 @@ struct alignas(64) TelemetrySnapshot {
     std::uint8_t volume_percent{0};
     RepeatMode repeat_mode{RepeatMode::Off};
     std::array<float, kFftBandCount> fft_magnitude_db{};
+    std::uint8_t shuffle{0};
     // Spelled out so there's no compiler padding: every byte on the page has a defined value.
-    std::array<std::uint8_t, 24> reserved_tail{};
+    std::array<std::uint8_t, 23> reserved_tail{};
 };
 
 static_assert(sizeof(TelemetrySnapshot) == 320, "TelemetrySnapshot layout changed");
@@ -51,7 +52,8 @@ static_assert(offsetof(TelemetrySnapshot, fft_magnitude_db) == 40,
               "unexpected padding before fft_magnitude_db");
 static_assert(offsetof(TelemetrySnapshot, repeat_mode) == 39,
               "unexpected padding before repeat_mode");
-static_assert(offsetof(TelemetrySnapshot, reserved_tail) == 296,
+static_assert(offsetof(TelemetrySnapshot, shuffle) == 296, "unexpected padding before shuffle");
+static_assert(offsetof(TelemetrySnapshot, reserved_tail) == 297,
               "unexpected padding before reserved_tail");
 static_assert(std::is_trivially_copyable_v<TelemetrySnapshot>);
 

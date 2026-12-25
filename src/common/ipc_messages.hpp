@@ -71,7 +71,8 @@ struct PlaybackStateBody {
     PlaybackState state;
     std::uint8_t volume_percent;
     RepeatMode repeat_mode;
-    std::array<std::uint8_t, 5> reserved;
+    std::uint8_t shuffle;
+    std::array<std::uint8_t, 4> reserved;
 };
 
 enum class TrackSource : std::uint8_t {
@@ -113,7 +114,8 @@ using QueueItem = LoadTrackBody;
 
 inline constexpr std::uint32_t kNoQueueIndex = 0xFFFF'FFFF;
 
-// Followed by `count` QueueItems. An append ignores current_index; requests send revision 0.
+// Followed by `count` QueueItems. An append or play-next ignores current_index; requests send
+// revision 0.
 struct QueueListHead {
     std::uint32_t count;
     std::uint32_t current_index;
@@ -124,6 +126,33 @@ struct QueueListHead {
 // As many as fit in one frame.
 inline constexpr std::size_t kMaxQueueItems =
     (kMaxPayloadBytes - sizeof(QueueListHead)) / sizeof(QueueItem);
+
+// An index is a position in the list `revision` came from; a stale revision is nak'd as Failed.
+struct QueueRemoveBody {
+    std::uint32_t index;
+    std::uint32_t revision;
+    std::array<std::uint8_t, 8> reserved;
+};
+
+// What plays keeps playing, even if it's the item moved. `revision` as in QueueRemoveBody.
+struct QueueMoveBody {
+    std::uint32_t from;
+    std::uint32_t to;
+    std::uint32_t revision;
+    std::array<std::uint8_t, 4> reserved;
+};
+
+// Unlike a QueueReplaceReq, keeps the order and shuffle. `revision` as in QueueRemoveBody.
+struct QueuePlayItemBody {
+    std::uint32_t index;
+    std::uint32_t revision;
+    std::array<std::uint8_t, 8> reserved;
+};
+
+struct QueueShuffleBody {
+    std::uint8_t on;
+    std::array<std::uint8_t, 7> reserved;
+};
 
 // Only the revision is broadcast: whole queues could fill a slow client's pipe, and the daemon then
 // drops it. A client keeps one QueueGetReq in flight.
@@ -233,6 +262,7 @@ static_assert(WireBody<PlaybackStateBody> && sizeof(PlaybackStateBody) == 16);
 static_assert(offsetof(PlaybackStateBody, state) == 8);
 static_assert(offsetof(PlaybackStateBody, volume_percent) == 9);
 static_assert(offsetof(PlaybackStateBody, repeat_mode) == 10);
+static_assert(offsetof(PlaybackStateBody, shuffle) == 11);
 static_assert(WireBody<LoadTrackBody> && sizeof(LoadTrackBody) == 16);
 static_assert(offsetof(LoadTrackBody, source) == 8);
 static_assert(WireBody<AuthEscalationBody> && sizeof(AuthEscalationBody) == 8);
@@ -250,6 +280,14 @@ static_assert(offsetof(TrackChangedBody, artwork_url) == 792);
 static_assert(WireBody<QueueListHead> && sizeof(QueueListHead) == 16);
 static_assert(offsetof(QueueListHead, current_index) == 4);
 static_assert(offsetof(QueueListHead, revision) == 8);
+static_assert(WireBody<QueueRemoveBody> && sizeof(QueueRemoveBody) == 16);
+static_assert(offsetof(QueueRemoveBody, revision) == 4);
+static_assert(WireBody<QueueMoveBody> && sizeof(QueueMoveBody) == 16);
+static_assert(offsetof(QueueMoveBody, to) == 4);
+static_assert(offsetof(QueueMoveBody, revision) == 8);
+static_assert(WireBody<QueuePlayItemBody> && sizeof(QueuePlayItemBody) == 16);
+static_assert(offsetof(QueuePlayItemBody, revision) == 4);
+static_assert(WireBody<QueueShuffleBody> && sizeof(QueueShuffleBody) == 8);
 static_assert(WireBody<QueueStatusBody> && sizeof(QueueStatusBody) == 16);
 static_assert(offsetof(QueueStatusBody, revision) == 4);
 static_assert(kMaxQueueItems == 4095);
@@ -291,7 +329,8 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
 }
 
 [[nodiscard]] constexpr bool is_valid(const PlaybackStateBody& body) noexcept {
-    if (body.volume_percent > kMaxVolumePercent || !is_known(body.repeat_mode)) {
+    if (body.volume_percent > kMaxVolumePercent || !is_known(body.repeat_mode) ||
+        body.shuffle > 1) {
         return false;
     }
     switch (body.state) {
@@ -425,6 +464,23 @@ static_assert(is_valid(QueueStatusBody{.count = 1, .revision = 0, .reserved = {}
 static_assert(is_valid(QueueStatusBody{.count = 4095, .revision = 0xFFFF'FFFF, .reserved = {}}));
 static_assert(!is_valid(QueueStatusBody{.count = 4096, .revision = 1, .reserved = {}}));
 
+// Only the daemon knows the queue's length and checks against it.
+[[nodiscard]] constexpr bool is_valid(const QueueRemoveBody& body) noexcept {
+    return body.index < kMaxQueueItems;
+}
+
+[[nodiscard]] constexpr bool is_valid(const QueueMoveBody& body) noexcept {
+    return body.from < kMaxQueueItems && body.to < kMaxQueueItems;
+}
+
+[[nodiscard]] constexpr bool is_valid(const QueuePlayItemBody& body) noexcept {
+    return body.index < kMaxQueueItems;
+}
+
+[[nodiscard]] constexpr bool is_valid(const QueueShuffleBody& body) noexcept {
+    return body.on <= 1;
+}
+
 [[nodiscard]] constexpr bool is_valid_queue_list(std::size_t count, std::size_t current_index,
                                                  bool allow_empty = false) noexcept {
     if (count == 0) {
@@ -442,11 +498,12 @@ static_assert(!is_valid_queue_list(1, kNoQueueIndex, true));
 
 [[nodiscard]] constexpr bool is_queue_list_opcode(Opcode opcode) noexcept {
     return opcode == Opcode::QueueReplaceReq || opcode == Opcode::QueueAppendReq ||
-           opcode == Opcode::QueueListEvent;
+           opcode == Opcode::QueuePlayNextReq || opcode == Opcode::QueueListEvent;
 }
 
 static_assert(is_queue_list_opcode(Opcode::QueueReplaceReq));
 static_assert(is_queue_list_opcode(Opcode::QueueAppendReq));
+static_assert(is_queue_list_opcode(Opcode::QueuePlayNextReq));
 static_assert(is_queue_list_opcode(Opcode::QueueListEvent));
 static_assert(!is_queue_list_opcode(Opcode::QueueGetReq));
 static_assert(!is_queue_list_opcode(static_cast<Opcode>(0xFF)));
