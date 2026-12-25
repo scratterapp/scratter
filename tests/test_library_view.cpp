@@ -918,8 +918,7 @@ TEST_CASE("left and right skip from the library view", "[library][view]") {
     }
 }
 
-TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (#258)",
-          "[library][view]") {
+TEST_CASE("Play and double-clicking a track queue through the daemon (#258)", "[library][view]") {
     using am::client::Command;
     using am::client::CommandOutcome;
     const Headless imgui{{960.0f, 600.0f}};
@@ -938,19 +937,6 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
         CHECK(answer->id == *scene.view.asked_queue_request());
         scene.state.last_result = answer;
         scene.frame();
-    }
-
-    SECTION("Shuffle chip sends ReplaceQueue") {
-        Scene scene;
-        REQUIRE(scene.wait_until_loaded());
-        // Shuffle sits to the right of Play (disjoint x range from Play).
-        for (int y = 90; y < 220 && !scene.view.asked_queue_request(); y += 8) {
-            for (int x = 445; x < 530 && !scene.view.asked_queue_request(); x += 12) {
-                scene.click({static_cast<float>(x), static_cast<float>(y)});
-            }
-        }
-        REQUIRE(scene.view.asked_queue_request());
-        CHECK(scene.wait_for_command(Command::ReplaceQueue).has_value());
     }
 
     SECTION("single-click selects a song, double-click queues and plays it") {
@@ -997,7 +983,7 @@ TEST_CASE("Play, Shuffle, and double-clicking a track queue through the daemon (
         CHECK(scene.wait_for_command(Command::ReplaceQueue).has_value());
     }
 
-    SECTION("unplayable playlists keep Play and Shuffle disabled and ignore double-click") {
+    SECTION("unplayable playlists keep Play disabled and ignore double-click") {
         Scene scene{nullptr, false};
         scene.server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
                             am::test::Answer{.body = std::string{kPlaylistsJson}});
@@ -1222,6 +1208,41 @@ TEST_CASE("the player bar's repeat button asks for the next mode", "[library][re
     REQUIRE(answer.has_value());
     CHECK(answer->id == before + 1);
     CHECK(answer->command == am::client::Command::SetRepeatMode);
+    CHECK(scene.screen == Screen::Library);
+}
+
+// Shuffle (#468) is as far left of the middle as repeat is right of it.
+TEST_CASE("the player bar's shuffle button turns shuffle on and off", "[library][shuffle]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    const ImVec2 size{960.0f, 640.0f};
+    const Headless imgui{size};
+    Scene scene;
+    scene.frame();
+    const float em = ImGui::GetFontSize();
+    const float top = size.y - em * 0.5f - em * 4.6f;
+    const ImVec2 shuffle{size.x * 0.5f - em * 4.05f - em * 0.75f, top + em * 4.6f * 0.40f};
+    CHECK_FALSE(scene.view.shuffle_shown());
+    const am::client::RequestId before = scene.link->stop();
+    scene.click(shuffle);
+    CHECK(scene.view.shuffle_shown());
+    auto answer = scene.wait_for_command(Command::SetShuffle);
+    REQUIRE(answer);
+    CHECK(answer->id == before + 1);
+
+    // On until the daemon says otherwise: it refused, so off again.
+    answer->outcome = CommandOutcome::NotSupported;
+    scene.state.last_result = answer;
+    scene.frame();
+    CHECK_FALSE(scene.view.shuffle_shown());
+
+    // Turned on elsewhere (amctl), a click asks for off.
+    scene.state.shuffle = true;
+    scene.frame();
+    CHECK(scene.view.shuffle_shown());
+    scene.click(shuffle);
+    CHECK_FALSE(scene.view.shuffle_shown());
+    CHECK(scene.link->stop() == before + 3); // the click's request came before
     CHECK(scene.screen == Screen::Library);
 }
 
@@ -1632,8 +1653,16 @@ TEST_CASE("a jump in the queue keeps naming the playlist it came from (#376)",
     CHECK(scene.view.active_playlist_id() == "p.1");
     CHECK(scene.view.active_playlist_name() == "Late Night Drive");
 
-    // Another window's change doesn't.
+    // And so does shuffling them (revision 7), from either view.
+    scene.view.keep_active_playlist(100'000, scene.state);
+    scene.state.last_result = am::client::CommandResult{
+        .id = 100'000, .command = Command::SetShuffle, .outcome = CommandOutcome::Ok};
     set_queue_state(scene.state, 2, 0, 7);
+    scene.frame();
+    CHECK(scene.view.active_playlist_id() == "p.1");
+
+    // Another window's change doesn't.
+    set_queue_state(scene.state, 2, 0, 8);
     scene.frame();
     CHECK(scene.view.active_playlist_id().empty());
 }

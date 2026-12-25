@@ -563,6 +563,9 @@ int run_window(int argc, char** argv) {
             library.follow(state);
             now_playing.draw(fonts, state, telemetry, **link, keys, screen,
                              library.active_playlist_name());
+            if (const auto asked = now_playing.take_shuffle_request()) {
+                library.keep_active_playlist(*asked, state);
+            }
         } else {
             am::client::draw_waiting_view(fonts, state, starter);
         }

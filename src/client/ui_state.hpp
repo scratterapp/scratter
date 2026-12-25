@@ -70,6 +70,7 @@ enum class Command : std::uint8_t {
     Next,
     Previous,
     SetRepeatMode,
+    SetShuffle,
     GetQueue,
 };
 
@@ -124,6 +125,8 @@ struct DaemonState {
     std::uint8_t volume_percent = 0;
     // From the same event; Off from a daemon that does not know repeat yet (#318).
     common::RepeatMode repeat_mode = common::RepeatMode::Off;
+    // From the same event: whether the queue is shuffled (#468).
+    bool shuffle = false;
     std::uint64_t position_micros = 0; // where playback was when the event was sent
 
     // From the newest TrackChangedEvent: what plays. has_track works like

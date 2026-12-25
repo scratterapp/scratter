@@ -66,6 +66,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     };
 
     repeat_.follow(state);
+    shuffle_.follow(state);
 
     // The position to show, the same way: what this window seeked to, until
     // the daemon's position is there (SeekBar).
@@ -281,13 +282,17 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::PopFont();
     y += em + em * 0.9f;
 
-    // The controls: previous, play/pause and next in the middle, repeat at
-    // the right end. Previous and Next work through the
+    // The controls: shuffle at the left end, previous, play/pause and next in
+    // the middle, repeat at the right end. Previous and Next work through the
     // daemon's play queue (#290), and like play/pause they need something
     // loaded.
     const float middle_x = (left + right) * 0.5f;
     const float gap = em * 1.2f;
-    ImGui::SetCursorPos({middle_x - big - gap - small * 2.0f, y + big - small});
+    const float previous_left = middle_x - big - gap - small * 2.0f;
+    ImGui::SetCursorPos(
+        {std::min(previous_left - small * 2.0f - em * 0.8f, left), y + big - small});
+    shuffle_.draw("##shuffle", small, link);
+    ImGui::SetCursorPos({previous_left, y + big - small});
     if (round_button("##previous", "Previous (Left)", Icon::Previous, small, false, loaded)) {
         link.previous();
     }
