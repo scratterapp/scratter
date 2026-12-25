@@ -63,6 +63,18 @@ TEST_CASE("a redraw that causes another one doesn't nest") {
     CHECK(frames == 1);
 }
 
+TEST_CASE("a window that's only moved redraws ten times a second, a resized one each time (#569)") {
+    am::client::DragPacer pacer;
+    CHECK(pacer.should_draw(960, 600, 5000));
+    CHECK_FALSE(pacer.should_draw(960, 600, 5016));
+    CHECK_FALSE(pacer.should_draw(960, 600, 5099));
+    CHECK(pacer.should_draw(960, 600, 5100));
+    // Either side changing size is a resize.
+    CHECK(pacer.should_draw(961, 600, 5101));
+    CHECK(pacer.should_draw(961, 601, 5102));
+    CHECK_FALSE(pacer.should_draw(961, 601, 5103));
+}
+
 TEST_CASE("nothing is drawn once it is gone") {
     const SdlEvents sdl;
     int frames = 0;

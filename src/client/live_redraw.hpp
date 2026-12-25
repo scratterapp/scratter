@@ -19,10 +19,35 @@
 
 #include <SDL3/SDL.h>
 
+#include <cstdint>
 #include <functional>
 #include <utility>
 
 namespace am::client {
+
+// Which of a drag's redraws to do. A frame holds up the thread that also moves
+// the window, for 50 to 100 ms on some screens (#569). So a window that's only
+// being moved redraws kMovingFrameMs apart, which is enough for its clock,
+// and one that changes size redraws every time.
+class DragPacer {
+  public:
+    static constexpr std::uint64_t kMovingFrameMs = 100;
+
+    [[nodiscard]] bool should_draw(int width, int height, std::uint64_t now_ms) noexcept {
+        if (width == width_ && height == height_ && now_ms - drawn_at_ms_ < kMovingFrameMs) {
+            return false;
+        }
+        width_ = width;
+        height_ = height;
+        drawn_at_ms_ = now_ms;
+        return true;
+    }
+
+  private:
+    int width_ = 0;
+    int height_ = 0;
+    std::uint64_t drawn_at_ms_ = 0;
+};
 
 class LiveRedraw {
   public:
