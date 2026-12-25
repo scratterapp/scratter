@@ -477,11 +477,15 @@ struct Coverage {
     case Opcode::SetRepeatModeReq:
         return {Kind::Command, "repeat"};
 
-    // The audio mode, removing from and shuffling the queue: not in the
-    // daemon yet.
+    // The audio mode, the equalizer, editing and shuffling the queue: not in
+    // the daemon yet.
     case Opcode::SetAudioModeReq:
+    case Opcode::SetEqualizerReq:
     case Opcode::QueueRemoveReq:
     case Opcode::QueueShuffleReq:
+    case Opcode::QueuePlayNextReq:
+    case Opcode::QueueMoveReq:
+    case Opcode::QueuePlayItemReq:
         return {Kind::NotYet, {}};
 
     case Opcode::HelloAck:
@@ -496,6 +500,7 @@ struct Coverage {
     case Opcode::QueueChangedEvent:
     case Opcode::QueueListEvent:
     case Opcode::SignInPageEvent:
+    case Opcode::EqualizerEvent:
         return {Kind::FromDaemon, {}};
     }
     return {Kind::FromDaemon, {}}; // not a listed opcode at all
