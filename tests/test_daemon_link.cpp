@@ -364,6 +364,21 @@ TEST_CASE("the window's link asks for a repeat mode and follows the state",
         l, [](const DaemonState& s) { return s.repeat_mode == am::common::RepeatMode::One; }));
 }
 
+TEST_CASE("the window's link turns shuffle on and follows the state", "[daemon_link][shuffle]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-shuffle";
+    Daemon daemon(name);
+
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(window.wait_for(l, connected, 10s));
+    CHECK_FALSE(l.state().shuffle);
+    CHECK(outcome_of(window, l, l.set_shuffle(true)) == CommandOutcome::Ok);
+    CHECK(window.wait_for(l, [](const DaemonState& s) { return s.shuffle; }));
+}
+
 TEST_CASE("the window's link fetches the play queue when it changes, and follows its index",
           "[daemon_link][queue]") {
     RuntimeDir dir;
