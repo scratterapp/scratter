@@ -39,6 +39,7 @@ elseif(WIN32)
         win32/process_launch.cpp
         win32/daemon_launch.cpp
         win32/webview2_view.cpp
+        win32/tray_menu.cpp
         win32/notify_icon.cpp
         win32/crash_dumps.cpp
         win32/settings_files.cpp
@@ -79,6 +80,10 @@ if(WIN32)
     # sign-in page's server (loopback_listener.cpp). COM, Credential Manager and
     # the rest come from libraries MSVC links by default.
     target_link_libraries(am_pal PRIVATE avrt runtimeobject crypt32 iphlpapi ws2_32)
+
+    # A screen's DPI and a menu's rounded corners, for the tray menu
+    # (win32/tray_menu.hpp).
+    target_link_libraries(am_pal PRIVATE shcore dwmapi)
 
     # The WebView2 SDK, fetched from NuGet (cmake/WebView2.cmake), for
     # win32/webview2_view.cpp (#200).
