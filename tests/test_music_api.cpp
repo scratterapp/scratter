@@ -262,3 +262,12 @@ TEST_CASE("the next songs of a playlist or album come from its own address only"
               am::net::HttpError::BadRequest);
     }
 }
+
+TEST_CASE("library albums request asks for a page of the user's albums (#607)", "[music-api]") {
+    const auto request = am::net::library_albums_request("dev", "usr", 250);
+    CHECK(request.url == "https://api.music.apple.com/v1/me/library/albums?limit=100");
+    REQUIRE(request.headers.size() == 2);
+    CHECK(request.headers[1].name == "Music-User-Token");
+    CHECK(request.headers[1].value == "usr");
+    CHECK(am::net::library_albums_request("d", "u", 0, "").url == "/v1/me/library/albums?limit=1");
+}
