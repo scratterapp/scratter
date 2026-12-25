@@ -27,8 +27,8 @@
 
 namespace am::client {
 
-// The keys main_client.cpp caught this frame for the player (space, up/down
-// and left/right).
+// The keys main_client.cpp caught this frame for the player (space, up/down,
+// left/right and M).
 struct PlayerKeys {
     bool toggle = false;
     // Presses of right and left. Each one is sent: Previous twice quickly
@@ -36,9 +36,10 @@ struct PlayerKeys {
     int next_presses = 0;
     int previous_presses = 0;
     int volume_steps = 0; // +1 per press of up, -1 per press of down
+    bool mute = false;    // M: mute, or the volume from before
 };
 
-// Whether space, up/down and left/right are the player's this frame rather
+// Whether space, up/down, left/right and M are the player's this frame rather
 // than ImGui's. Not while the keyboard is moving between buttons (after Tab,
 // ImGui shows a highlight and these keys work the focused item), while text
 // is typed, or while a popup such as the sign-out question is up, which has
@@ -103,6 +104,7 @@ class NowPlayingView {
     // as it happens; this keeps the slider under the mouse meanwhile, rather
     // than following the daemon's answers a frame or two behind.
     int slider_volume_ = 0;
+    float wheel_turned_ = 0.0f; // the part of a step the wheel has turned over it
     bool slider_held_ = false;
 
     // The Spectrum chip. Off to begin with, so an idle window doesn't draw

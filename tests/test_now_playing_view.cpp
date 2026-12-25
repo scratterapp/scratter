@@ -916,3 +916,43 @@ TEST_CASE("no button switches to a test source", "[now_playing][view]") {
         CHECK(command != Command::LoadTrack);
     }
 }
+
+TEST_CASE("the volume mutes and follows the wheel (#612)", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    scene.frame();
+    RequestId before = scene.mark();
+    scene.keys.mute = true;
+    scene.frame();
+    CHECK(scene.link->stop() == before + 2);
+    CHECK(scene.link->mute_or_unmute(0) == 40);
+
+    // Down over the view until the wheel changes something: only the volume
+    // follows it.
+    ImVec2 at{size.x * 0.5f, 0.0f};
+    bool found = false;
+    for (int y = 180; y < 600 && !found; y += 4) {
+        at.y = static_cast<float>(y);
+        ImGui::GetIO().AddMousePosEvent(at.x, at.y);
+        scene.frame();
+        before = scene.link->stop();
+        ImGui::GetIO().AddMouseWheelEvent(0.0f, -1.0f);
+        scene.frame();
+        found = scene.link->stop() == before + 2;
+    }
+    REQUIRE(found);
+    // An answer to something later: the view is back to the daemon's 40.
+    scene.state.last_result = {.id = scene.link->stop(), .command = Command::Stop};
+    scene.frame();
+    // "VOL" is at the left end of the same row.
+    at.y += 6.0f;
+    bool muted = false;
+    for (int x = 240; x < 480 && !muted; x += 6) {
+        at.x = static_cast<float>(x);
+        CHECK(scene.link->mute_or_unmute(99) == 0);
+        scene.click(at);
+        muted = scene.link->mute_or_unmute(0) != 99;
+    }
+    CHECK(muted);
+}

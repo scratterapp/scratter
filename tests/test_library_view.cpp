@@ -129,7 +129,8 @@ struct Scene {
         view.play_when_ready(state, *link); // the window's loop does, before it draws
         ImGui::NewFrame();
         am::client::restart_tab_after_escape(); // and this
-        view.draw(fonts, state, telemetry, *link, {}, screen);
+        view.draw(fonts, state, telemetry, *link, keys, screen);
+        keys = {}; // caught for one frame, as main_client.cpp does
         ImGui::Render();
     }
 
@@ -314,6 +315,7 @@ struct Scene {
     am::client::UserLibrary library;
     am::client::Fonts fonts; // all null: the built-in font at each size
     am::client::DaemonState state;
+    am::client::PlayerKeys keys;
     am::client::TelemetryReader telemetry{"no_daemon_lv"};
     std::unique_ptr<am::client::DaemonLink> link;
     LibraryView view;
@@ -2886,4 +2888,76 @@ TEST_CASE("Add to queue on Home adds a mix, and a station has no menu (#466)",
     CHECK(scene.view.song_menu().last_sent() == Ids{1001, 1002});
     CHECK(scene.library.state().item_songs.id == 0);
     CHECK_FALSE(scene.view.asked_queue_request());
+}
+
+TEST_CASE("the player bar's volume mutes and follows the wheel (#612)", "[library][view]") {
+    const ImVec2 size{1024.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    scene.frame();
+    // How many requests `act` makes: their ids only go up.
+    const auto sends = [&](const auto& act) {
+        const am::client::RequestId before = scene.link->stop();
+        act();
+        return scene.link->stop() - before - 1;
+    };
+    CHECK(sends([&] { scene.frame(); }) == 0);
+    CHECK(sends([&] {
+              scene.keys.mute = true;
+              scene.frame();
+          }) == 1);
+    CHECK(scene.link->mute_or_unmute(0) == 40); // it remembered the volume
+
+    // Along the player bar, from the right: the wheel only counts over the
+    // volume.
+    const float em = ImGui::GetFontSize();
+    const float y = size.y - em * 2.8f;
+    float left = 0.0f;
+    int over = 0;
+    for (int column = 1020; column > 512; column -= 4) {
+        const auto x = static_cast<float>(column);
+        ImGui::GetIO().AddMousePosEvent(x, y);
+        scene.frame();
+        const auto sent = sends([&] {
+            ImGui::GetIO().AddMouseWheelEvent(0.0f, 1.0f);
+            scene.frame();
+            scene.frame();
+        });
+        CHECK(sent <= 1);
+        if (sent == 1) {
+            left = x;
+            ++over;
+        }
+    }
+    REQUIRE(over > 0);
+    CHECK(static_cast<float>(over) * 4.0f <= scene.view.volume_width() + 8.0f);
+
+    // Parts of a step, from a touchpad, add up.
+    ImGui::GetIO().AddMousePosEvent(left + 8.0f, y);
+    scene.frame();
+    CHECK(sends([&] {
+              for (int i = 0; i < 5; ++i) {
+                  ImGui::GetIO().AddMouseWheelEvent(0.0f, 0.25f);
+                  scene.frame();
+              }
+          }) == 1);
+
+    // "VOL" is just left of it.
+    CHECK(scene.link->mute_or_unmute(77) == 0);
+    scene.state.volume_percent = 30;
+    CHECK(sends([&] { scene.click({left - em * 2.0f, y}); }) == 1);
+    CHECK(scene.link->mute_or_unmute(0) == 30);
+    scene.state.volume_percent = 0;
+    CHECK(sends([&] { scene.click({left - em * 2.0f, y}); }) == 1);
+
+    // Turned down to 0 by hand after that, the loud volume from before the mute
+    // is forgotten.
+    CHECK(scene.link->mute_or_unmute(90) == 0);
+    (void)scene.link->set_volume(0);
+    CHECK(scene.link->mute_or_unmute(0) == 90);
+    (void)scene.link->set_volume(90);
+    (void)scene.link->set_volume(10);
+    (void)scene.link->set_volume(0);
+    CHECK(scene.link->mute_or_unmute(0) == 25);
 }
