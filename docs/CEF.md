@@ -356,6 +356,7 @@ reaches clients as a `TrackChangedEvent` or a `PlaybackStateEvent`.
 | --- | --- |
 | `amConfigure(developerToken)` | Sets up MusicKit with the developer token. Called once after each page load, before anything else, and again on the same page when a new token arrives after `am:error token`. If it fails it prints one `am:error` (`token` when MusicKit won't take the token, `network` when MusicKit JS didn't load). |
 | `amLoad(catalogId, load, next)` | Loads the song and starts it in the play state last asked for. `load` is the daemon's number for this request (`Playback::song_load()`), counting from 1 and new for every `amLoad`, the same song's again too; the page's `am:track`, `am:ended` and `am:error` name it. `next` is the song after it in the daemon's play queue (`Playback::next_song_id()`), left out when the next item isn't a song or there is none; see "The next song" below. All three are strings (`"1440833098"`, `"12"`): they can be bigger than a JavaScript number holds exactly. On a page whose `amConfigure()` failed, it answers with that same `am:error` again, naming this load. A page loaded again after its renderer died gets the same `amLoad`, number and all: it's still the load the daemon waits on. |
+| `amNext(next)` | The song after the one loaded changed, because the queue was edited or shuffled: `next` as in `amLoad`, left out when there is none now. |
 | `amPlay()`, `amPause()`, `amStop()` | As for the film page. |
 | `amSeek(seconds)` | Jumps to `seconds` from the start of the song. It moves MusicKit's audio element, which takes effect at once. If no element keeps the song's time, it uses MusicKit's `seekToTime()`, which takes about 250 ms. An `amPlay()` before then waits for it, for 5 seconds at most, so the old spot isn't heard (#534). |
 | `amSetUserToken(token)` | Signs MusicKit in with the saved Music-User-Token, so songs play in full, or out with `""`, so they play as previews. Called after `amConfigure()` on every load, and again when the keyring's sign-in changes. The keyring decides; MusicKit's own copy lives only in the page's in-memory storage (#266). MusicKit keeps playing a song it has already loaded as it was, so after a sign-in the daemon loads a preview again from the start, in the same play state, to play it in full (`Playback::on_signed_in`, #163), and after a sign-out it stops active full-song playback instead of letting it play on (`Playback::on_signed_out`, #263); an `amLoad` waits for a sign-out to finish. A sign-out whose `unauthorize()` fails, or hasn't finished in 5 seconds, drops MusicKit's token instead, so songs still play as previews (#242) and `am:ready`, loads and sign-ins don't wait forever (#243). Given the token the page just sent as `am:token`, it does nothing. |
@@ -382,6 +383,9 @@ ever holds the songs the daemon named, in order:
   can't play or moves past, and an `amLoad` after `amSetUserToken()` or
   `amConfigure()` load the song with `setQueue` as before, which also starts
   MusicKit's queue over, as does a queue that has reached 100 songs.
+- `amNext()` takes the song queued before out of MusicKit's queue
+  (`queue.remove`) and adds the new one. Left there, MusicKit would start it
+  for a moment when this one ends.
 - A `playLater` that fails is only logged; the song's own `amLoad` reports
   the error.
 - `changeToMediaAtIndex` plays the song at once, and the play state comes

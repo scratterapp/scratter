@@ -204,6 +204,56 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         }
         return;
     }
+    case Opcode::QueuePlayNextReq: {
+        const auto list = common::decode_queue_list(header.opcode, payload);
+        if (!list) {
+            reply(client, header, CommandStatus::BadRequest);
+            return;
+        }
+        edit_queue(client, header, [&] { return tracks_.play_next(list->items); });
+        return;
+    }
+    case Opcode::QueueRemoveReq: {
+        const auto body = common::decode_body<common::QueueRemoveBody>(payload);
+        if (!body) {
+            reply(client, header, CommandStatus::BadRequest); // wrong size, or no queue is so long
+            return;
+        }
+        edit_queue(client, header, [&] { return tracks_.remove(*body); });
+        return;
+    }
+    case Opcode::QueueMoveReq: {
+        const auto body = common::decode_body<common::QueueMoveBody>(payload);
+        if (!body) {
+            reply(client, header, CommandStatus::BadRequest);
+            return;
+        }
+        edit_queue(client, header, [&] { return tracks_.move(*body); });
+        return;
+    }
+    case Opcode::QueuePlayItemReq: {
+        const auto body = common::decode_body<common::QueuePlayItemBody>(payload);
+        // main() broadcasts the TrackChangedEvent once the switch is done.
+        reply(client, header, body ? tracks_.play_item(*body) : CommandStatus::BadRequest);
+        return;
+    }
+    case Opcode::QueueShuffleReq: {
+        const auto body = common::decode_body<common::QueueShuffleBody>(payload);
+        if (!body) {
+            reply(client, header, CommandStatus::BadRequest); // wrong size, or not 0 or 1
+            return;
+        }
+        const bool changed = tracks_.set_shuffle(body->on == 1);
+        if (changed) {
+            on_change_();
+        }
+        reply(client, header, CommandStatus::Ok);
+        if (changed) {
+            broadcast_state();
+            broadcast_queue();
+        }
+        return;
+    }
     case Opcode::NextTrackReq:
     case Opcode::PreviousTrackReq: {
         if (!common::expect_no_body(payload)) {
@@ -276,6 +326,26 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
     }
 }
 
+void ControlServer::edit_queue(Client& client, const FrameHeader& request,
+                               const std::function<CommandStatus()>& edit) {
+    const PlaybackState state = tracks_.state();
+    const std::uint32_t revision = tracks_.queue().revision;
+    const CommandStatus status = edit();
+    // Removing the last item stops, published like a StopReq.
+    const bool stopped =
+        state != PlaybackState::Stopped && tracks_.state() == PlaybackState::Stopped;
+    if (stopped) {
+        on_change_();
+    }
+    reply(client, request, status);
+    if (stopped) {
+        broadcast_state();
+    }
+    if (tracks_.queue().revision != revision) { // not a move to where it was
+        broadcast_queue();
+    }
+}
+
 void ControlServer::reply(Client& client, const FrameHeader& request, CommandStatus status) {
     const auto frame = common::encode_message(
         next_header(status == CommandStatus::Ok ? Opcode::CommandAck : Opcode::CommandNak),
@@ -289,15 +359,16 @@ void ControlServer::reply(Client& client, const FrameHeader& request, CommandSta
 void ControlServer::send_state(Client& client) {
     // The state a switch or a seek under way ends in, not the audio path's,
     // which it holds at Stopped or Paused until it's done.
-    const auto frame = common::encode_message(next_header(Opcode::PlaybackStateEvent),
-                                              common::PlaybackStateBody{
-                                                  .position_micros = audio_.position_micros(),
-                                                  .state = tracks_.state(),
-                                                  .volume_percent = audio_.volume(),
-                                                  .repeat_mode = tracks_.repeat(),
-                                                  .shuffle = 0,
-                                                  .reserved = {},
-                                              });
+    const auto frame =
+        common::encode_message(next_header(Opcode::PlaybackStateEvent),
+                               common::PlaybackStateBody{
+                                   .position_micros = audio_.position_micros(),
+                                   .state = tracks_.state(),
+                                   .volume_percent = audio_.volume(),
+                                   .repeat_mode = tracks_.repeat(),
+                                   .shuffle = static_cast<std::uint8_t>(tracks_.shuffled() ? 1 : 0),
+                                   .reserved = {},
+                               });
     send(client, frame);
 }
 
@@ -310,14 +381,14 @@ void ControlServer::send_queue_status(Client& client) {
     send(client, common::encode_message(
                      next_header(Opcode::QueueChangedEvent),
                      common::QueueStatusBody{.count = static_cast<std::uint32_t>(view.items.size()),
-                                             .revision = queue_revision_,
+                                             .revision = view.revision,
                                              .reserved = {}}));
 }
 
 void ControlServer::send_queue_list(Client& client) {
     const QueueView view = tracks_.queue();
-    const auto frame = common::encode_queue_message(
-        next_header(Opcode::QueueListEvent), view.current_index, view.items, queue_revision_);
+    const auto frame = common::encode_queue_message(next_header(Opcode::QueueListEvent),
+                                                    view.current_index, view.items, view.revision);
     if (!frame) {
         // main() keeps the queue valid, so this can't happen.
         std::fprintf(stderr, "the play queue can't be sent (error %d)\n",
@@ -328,7 +399,6 @@ void ControlServer::send_queue_list(Client& client) {
 }
 
 void ControlServer::broadcast_queue() {
-    ++queue_revision_;
     for (auto& client : clients_) {
         if (!client->closed) {
             send_queue_status(*client);
