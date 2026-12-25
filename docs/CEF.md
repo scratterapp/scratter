@@ -335,6 +335,16 @@ calls and MusicKit's answers can come in, and checks the `am:` lines it prints.
 It's left out of the build where CMake finds no Node (18 or newer). What
 MusicKit itself does is still for the hand test below.
 
+MusicKit JS loads from Apple's CDN without an integrity hash. Apple serves it
+only at the moving v3 address and changes the file in place, so a hash would
+break the page on Apple's next update. The daemon keeps the browser to Apple's
+own sites instead.
+
+MusicKit's documented names and the ones it uses at runtime have differed
+between versions. Where they might, the page listens for both
+(`nowPlayingItemDidChange` and `mediaItemDidChange`), and it compares play
+states by name, never by number.
+
 `amctl load song ID` and the window send a `LoadTrackReq` with
 `source = TrackSource::Catalog` and the catalog id. The daemon acks it at once
 (within the 2 s every request gets), then starts the page; what happens next

@@ -42,4 +42,9 @@ enum class OldProfile {
 [[nodiscard]] std::expected<OldProfile, std::error_code>
 remove_old(const std::filesystem::path& old_dir);
 
+// Deletes the crash dumps WebView2 saved in the user data folder `dir` (#581),
+// as a dump of the page can hold the tokens. Does nothing while a browser has
+// the folder open. What can't be deleted now is at the next start.
+void remove_crash_dumps(const std::filesystem::path& dir);
+
 } // namespace am::pal::webview2_profile

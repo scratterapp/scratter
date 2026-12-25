@@ -278,3 +278,26 @@ TEST_CASE("full-scale noise with everything at the top stays finite", "[equalize
     CHECK(std::all_of(samples.begin(), samples.end(),
                       [](float s) { return std::isfinite(s) && std::abs(s) < 4.0F; }));
 }
+
+TEST_CASE("one bad sample doesn't silence what comes after it", "[equalizer]") {
+    const float bad =
+        GENERATE(std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                 -std::numeric_limits<float>::infinity(), 3e38F);
+    // While it fades in, and once it's settled.
+    const std::size_t at = GENERATE(std::size_t{1'001}, std::size_t{9'000});
+    CAPTURE(bad, at);
+    Equalizer equalizer(kRate);
+    equalizer.move_to(equalizer_curve(every_band(12.0), kRate));
+    std::vector<float> samples = tone(1'000.0, 48'000);
+    std::vector<float> clean = samples;
+    samples.at(at) = bad;
+    clean.at(at) = 0.0F;
+    equalizer.process(samples);
+    CHECK(std::all_of(samples.begin(), samples.end(), [](float s) { return std::isfinite(s); }));
+
+    // It plays as one silent sample.
+    Equalizer other(kRate);
+    other.move_to(equalizer_curve(every_band(12.0), kRate));
+    other.process(clean);
+    CHECK(samples == clean);
+}

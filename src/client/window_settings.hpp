@@ -12,16 +12,34 @@
 
 #include "client/small_file.hpp"
 #include "client/theme.hpp"
+#include "common/app_name.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <expected>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 namespace am::client {
+
+// The folder a window for the daemon called `daemon_name` reads and saves in:
+// what `find` (pal::settings_dir()) gives, or none. Only the usual window has one,
+// like the daemon's own settings: one started with --name is for a test or a
+// try-out, and must leave the real theme and searches alone (#542). `find` makes
+// the folder, so for that one it isn't even called.
+template <typename Find>
+[[nodiscard]] std::optional<std::filesystem::path>
+window_settings_folder(std::string_view daemon_name, Find find) {
+    if (daemon_name != common::kDaemonName) {
+        return std::nullopt;
+    }
+    auto folder = find();
+    return folder ? std::optional{*std::move(folder)} : std::nullopt;
+}
 
 struct WindowSettings {
     ThemeId theme = kThemes[0].id;
