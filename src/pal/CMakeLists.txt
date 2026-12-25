@@ -20,7 +20,7 @@ if(LINUX)
         linux/daemon_launch_none.cpp
         linux/web_view_none.cpp
         linux/tray_icon_none.cpp
-        linux/crash_dumps_none.cpp
+        linux/crash_dumps.cpp
         linux/settings_files.cpp
     )
 elseif(WIN32)

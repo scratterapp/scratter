@@ -93,7 +93,6 @@ set(AM_TESTS
     test_daemon_starter
     test_daemon_link_slow
     test_tray_actions
-    test_crash_dumps
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
@@ -113,7 +112,7 @@ if(LINUX)
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
          test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
-         test_loopback_listener test_settings_files)
+         test_loopback_listener test_settings_files test_crash_dumps_linux)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -135,7 +134,7 @@ if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
          test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id
          test_notify_icon test_daemon_launch_win32 test_loopback_peer_win32
-         test_loopback_listener_win32 test_settings_files_win32)
+         test_loopback_listener_win32 test_settings_files_win32 test_crash_dumps)
 endif()
 
 
