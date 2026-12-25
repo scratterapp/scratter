@@ -412,6 +412,59 @@ TEST_CASE("the window's link fetches the play queue when it changes, and follows
     CHECK(l.state().status == LinkStatus::Connected);
 }
 
+// Editing the queue (#466), against a real daemon: each request reaches it as
+// the change it names.
+TEST_CASE("the window's link changes the play queue song by song", "[daemon_link][queue]") {
+    using am::common::QueueItem;
+    using am::common::TrackSource;
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-queue-edit";
+    Daemon daemon(name, {"--tone-length", "60"});
+
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(window.wait_for(l, connected, 10s));
+
+    // Told apart by their ids; the tone plays, so no browser is needed.
+    const auto song = [](std::uint64_t id) {
+        return QueueItem{.catalog_id = id, .source = TrackSource::Catalog, .reserved = {}};
+    };
+    const QueueItem tone{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}};
+    const auto becomes = [&](const std::vector<std::uint64_t>& ids) {
+        return window.wait_for(l, [&](const DaemonState& s) {
+            return s.queue_list && s.queue_list->revision == s.queue_revision &&
+                   std::ranges::equal(s.queue_list->items, ids, {}, &QueueItem::catalog_id);
+        });
+    };
+    REQUIRE(outcome_of(window, l, l.replace_queue({tone, song(1), song(2), tone}, 0)) ==
+            CommandOutcome::Ok);
+    REQUIRE(becomes({0, 1, 2, 0}));
+
+    CHECK(outcome_of(window, l, l.play_next({song(3)})) == CommandOutcome::Ok);
+    REQUIRE(becomes({0, 3, 1, 2, 0}));
+    CHECK(outcome_of(window, l, l.move_in_queue(3, 1, l.state().queue_revision)) ==
+          CommandOutcome::Ok);
+    REQUIRE(becomes({0, 2, 3, 1, 0}));
+    const std::uint32_t before = l.state().queue_revision;
+    CHECK(outcome_of(window, l, l.remove_from_queue(2, before)) == CommandOutcome::Ok);
+    REQUIRE(becomes({0, 2, 1, 0}));
+
+    // The list it was about is gone: nothing happens.
+    CHECK(outcome_of(window, l, l.remove_from_queue(2, before)) == CommandOutcome::Failed);
+
+    // Playing another item leaves the queue as it is, and plays when paused.
+    CHECK(outcome_of(window, l, l.pause()) == CommandOutcome::Ok);
+    const std::uint32_t revision = l.state().queue_revision;
+    CHECK(outcome_of(window, l, l.play_from_queue(3, revision)) == CommandOutcome::Ok);
+    CHECK(window.wait_for(l, [](const DaemonState& s) {
+        return s.track_queue_index == 3 && s.playback == PlaybackState::Playing;
+    }));
+    CHECK(l.state().queue_revision == revision);
+    CHECK(becomes({0, 2, 1, 0}));
+}
+
 TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]") {
     using am::common::AuthState;
     RuntimeDir dir;
