@@ -15,8 +15,8 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
-# ccache keeps what a Linux job compiled, so the next run compiles only what
-# changed (#537). A job turns it on with its CMAKE_*_COMPILER_LAUNCHER variables.
+# ccache keeps what a job compiled, so the next run compiles only what changed
+# (#537). A job turns it on with its CMAKE_*_COMPILER_LAUNCHER variables.
 # Only main saves its cache: pull requests can read main's, and theirs would push
 # it out of the repo's 10 GB.
 
@@ -437,15 +437,53 @@ jobs:
     if: needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Finds the headers from what the compiler prints anyway, not by running the
+      # preprocessor first: a file that isn't in the cache then costs no more
+      # than without ccache.
+      CCACHE_DEPEND: 1
+      # Twice what one build needs.
+      CCACHE_MAXSIZE: 250M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Install Ninja
         run: choco install ninja --no-progress -y
+      - name: Install ccache
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          name=ccache-4.14.4-windows-x86_64
+          curl -fsSL --retry 3 "https://github.com/ccache/ccache/releases/download/v4.14.4/$name.zip" -o ccache.zip
+          echo "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e  ccache.zip" | sha256sum -c -
+          7z x ccache.zip > /dev/null
+          cygpath -w "$PWD/$name" >> "$GITHUB_PATH"
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-windows-msvc-debug-${{ github.sha }}
+          restore-keys: ccache-windows-msvc-debug-
       - name: Configure
-        run: cmake --preset windows-msvc-debug
+        # ccache can't cache MSVC's defaults: debug info in a shared .pdb (/Zi)
+        # and precompiled headers. The policy makes the dependencies follow the
+        # debug info setting too.
+        run: >-
+          cmake --preset windows-msvc-debug
+          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+          -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
+          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
       - name: Build
         run: cmake --build --preset windows-msvc-debug
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-windows-msvc-debug-${{ github.sha }}
       - name: Test
         # --timeout fails a single test that runs over 5 minutes (the slowest
         # take seconds), so a hang names the test that hung.
@@ -464,14 +502,46 @@ jobs:
     runs-on: windows-latest
     # Instrumented code builds and runs slower than windows-build.
     timeout-minutes: 45
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_DEPEND: 1
+      CCACHE_MAXSIZE: 250M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Install Ninja
         run: choco install ninja --no-progress -y
+      - name: Install ccache
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          name=ccache-4.14.4-windows-x86_64
+          curl -fsSL --retry 3 "https://github.com/ccache/ccache/releases/download/v4.14.4/$name.zip" -o ccache.zip
+          echo "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e  ccache.zip" | sha256sum -c -
+          7z x ccache.zip > /dev/null
+          cygpath -w "$PWD/$name" >> "$GITHUB_PATH"
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-windows-msvc-asan-${{ github.sha }}
+          restore-keys: ccache-windows-msvc-asan-
       - name: Configure
-        run: cmake --preset windows-msvc-asan
+        # The flags are for ccache, as in windows-build.
+        run: >-
+          cmake --preset windows-msvc-asan
+          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+          -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
+          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
       - name: Build
         run: cmake --build --preset windows-msvc-asan
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-windows-msvc-asan-${{ github.sha }}
       - name: Test
         run: ctest --preset windows-msvc-asan -j $env:NUMBER_OF_PROCESSORS --timeout 300
