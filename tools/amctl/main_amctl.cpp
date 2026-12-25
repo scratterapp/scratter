@@ -52,6 +52,7 @@ namespace {
 
 using namespace std::chrono_literals;
 using am::amctl::Arguments;
+using am::amctl::auth_state_text;
 using am::amctl::Command;
 using am::amctl::status_name;
 using namespace am::common;
@@ -274,13 +275,20 @@ std::optional<Frame> wait_for(Connection& c, Opcode opcode,
 }
 
 // Waits for the CommandAck or CommandNak answering request `seq_id`.
-std::optional<CommandResultBody> wait_for_answer(Connection& c, std::uint64_t seq_id) {
+std::optional<CommandResultBody> wait_for_answer(Connection& c, std::uint64_t seq_id,
+                                                 AuthStatusBody* auth = nullptr) {
     const auto deadline = Clock::now() + kReplyTimeout;
     for (;;) {
         auto frame = next_frame(c, deadline);
         if (!frame) {
             report(frame.error());
             return std::nullopt;
+        }
+        if (auth != nullptr && frame->header.opcode == Opcode::AuthStatusEvent) {
+            if (const auto status = decode_body<AuthStatusBody>(frame->payload)) {
+                *auth = *status;
+            }
+            continue;
         }
         if (frame->header.opcode != Opcode::CommandAck &&
             frame->header.opcode != Opcode::CommandNak) {
@@ -590,25 +598,6 @@ int show_queue(Connection& c) {
 
 // ---- auth ------------------------------------------------------------------
 
-std::string_view auth_state_text(AuthState state, AuthProblem problem) {
-    if (state == AuthState::Unavailable && problem == AuthProblem::VaultRefused) {
-        return "the keyring wouldn't hand over the sign-in (`amctl auth` asks it again)";
-    }
-    switch (state) {
-    case AuthState::Checking:
-        return "the daemon is still reading the keyring";
-    case AuthState::SignedOut:
-        return "signed out: songs play as 30-second previews";
-    case AuthState::SigningIn:
-        return "signing in";
-    case AuthState::SignedIn:
-        return "signed in with an Apple ID: songs play in full";
-    case AuthState::Unavailable:
-        return "there's no keyring to keep a sign-in in (the daemon's log says why)";
-    }
-    return "unknown";
-}
-
 // What went wrong on the way, after the state (AuthStatusBody::problem). A
 // value a later daemon adds still says that something failed.
 std::string_view auth_problem_text(AuthProblem problem) {
@@ -691,23 +680,15 @@ int auth(Connection& c, const Arguments& args) {
                            AuthEscalationBody{.action = args.auth_action, .reserved = {}}))) {
         return kExitFailed;
     }
-    const auto answer = wait_for_answer(c, kRequestSeqId);
+    AuthStatusBody auth_now{}; // Checking, until the daemon says
+    const auto answer = wait_for_answer(c, kRequestSeqId, &auth_now);
     if (!answer) {
         return kExitFailed;
     }
     if (answer->status != CommandStatus::Ok) {
-        const bool sign_in = args.auth_action == AuthAction::SignIn;
-        const std::string_view result =
-            sign_in && answer->status == CommandStatus::NotSupported
-                ? "this daemon was built without CEF, so it can't serve the sign-in page"
-            : sign_in && answer->status == CommandStatus::Failed
-                ? "the daemon is still reading the keyring, there's no keyring, or CEF didn't "
-                  "start (the daemon's log says which)"
-            : answer->status == CommandStatus::Failed
-                ? "the daemon is still reading the keyring, or there's no keyring (`amctl auth` "
-                  "says which)"
-                : status_name(answer->status);
-        std::printf("%s: %s\n", what.data(), result.data());
+        std::printf(
+            "%s: %s\n", what.data(),
+            am::amctl::auth_refusal_text(args.auth_action, answer->status, auth_now).data());
         return kExitFailed;
     }
     const bool signing_out = args.auth_action == AuthAction::SignOut;
