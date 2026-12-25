@@ -268,10 +268,10 @@ TEST_CASE("the Previous and Next buttons ask the daemon to skip", "[now_playing]
     const Headless imgui{size};
     Scene scene{size};
     scene.state.has_auth = false;
-    const std::vector<Command> asked = scene.tab_through(6);
+    const std::vector<Command> asked = scene.tab_through(7);
     // No Stop button (#346): Play/Pause does what it was for.
-    CHECK(asked == std::vector<Command>{Command::Previous, Command::Pause, Command::Next,
-                                        Command::SetRepeatMode});
+    CHECK(asked == std::vector<Command>{Command::SetShuffle, Command::Previous, Command::Pause,
+                                        Command::Next, Command::SetRepeatMode});
 }
 
 // The volume comes after Repeat for the keyboard too: Tab to it, space to
@@ -284,9 +284,9 @@ TEST_CASE("Tab reaches the volume after Repeat, and the arrows change it", "[now
     Scene scene{size};
     scene.state.has_auth = false;
     const RequestId before = scene.mark();
-    // The first press shows the keyboard's place; the next six go past
-    // Library, Previous, play/pause, Next and Repeat to the volume.
-    for (int i = 0; i < 7; ++i) {
+    // The first press shows the keyboard's place; the next seven go past
+    // Library, shuffle, Previous, play/pause, Next and Repeat to the volume.
+    for (int i = 0; i < 8; ++i) {
         scene.press(ImGuiKey_Tab);
     }
     scene.press(ImGuiKey_Space);
@@ -345,11 +345,11 @@ TEST_CASE("with nothing loaded Previous and Next are off", "[now_playing][view]"
     CHECK(scene.link->stop() == before + 1); // nothing asked since the mark
 
     // Tab passes over every button that's off. What's left that
-    // asks for anything is the repeat button, which never is off.
+    // asks for anything is shuffle and repeat, which never are off.
     const std::vector<Command> asked = scene.tab_through(12);
     CHECK_FALSE(asked.empty());
     for (const Command command : asked) {
-        CHECK(command == Command::SetRepeatMode);
+        CHECK((command == Command::SetRepeatMode || command == Command::SetShuffle));
     }
 }
 
@@ -655,16 +655,16 @@ TEST_CASE("stand-in covers have rounded corners and a light-to-dark fade", "[now
 }
 
 // The repeat button (#318) sits after Next, so with no Apple ID chip Tab
-// reaches it on the fifth press after a first frame: Library, Previous, Play,
-// Next, then repeat. Space then clicks it, as many times as asked.
+// reaches it on the sixth press after a first frame: Library, shuffle, Previous,
+// Play, Next, then repeat. Space then clicks it, as many times as asked.
 namespace {
 
 using am::common::RepeatMode;
 
 // Moves the keyboard focus along `tabs` Tab presses from the first frame, and
-// returns whether it ended on the repeat button (five presses do; any other
+// returns whether it ended on the repeat button (six presses do; any other
 // number is somewhere else).
-[[nodiscard]] bool focus_repeat(Scene& scene, int tabs = 5) {
+[[nodiscard]] bool focus_repeat(Scene& scene, int tabs = 6) {
     scene.state.has_auth = false;
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
@@ -791,6 +791,25 @@ TEST_CASE("the repeat button goes back to the daemon's mode when the request fai
     }
 }
 
+TEST_CASE("the shuffle button turns shuffle on, one request a click (#468)",
+          "[now_playing][shuffle]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    REQUIRE_FALSE(focus_repeat(scene, 2)); // Library's chip, then shuffle
+    CHECK_FALSE(scene.view.shuffle_shown());
+    const RequestId before = scene.mark();
+    scene.press(ImGuiKey_Space);
+    CHECK(scene.view.shuffle_shown());
+    CHECK(command_of(scene, before + 1) == Command::SetShuffle);
+    CHECK(scene.view.take_shuffle_request() == std::optional{before + 1});
+    CHECK_FALSE(scene.view.take_shuffle_request().has_value());
+    scene.state.shuffle = true;
+    scene.press(ImGuiKey_Space);
+    CHECK_FALSE(scene.view.shuffle_shown());
+    CHECK(command_of(scene, before + 2) == Command::SetShuffle);
+}
+
 TEST_CASE("a newer answer lets the repeat button go", "[now_playing][repeat]") {
     const ImVec2 size{960.0f, 600.0f};
     const Headless imgui{size};
@@ -898,7 +917,7 @@ TEST_CASE("the position bar comes after Library for the keyboard", "[now_playing
 // the tests that press Space on it could be pressing something else.
 TEST_CASE("focus_repeat says when the focus is somewhere else", "[now_playing][repeat]") {
     const ImVec2 size{960.0f, 600.0f};
-    for (const int tabs : {2, 4, 6}) {
+    for (const int tabs : {2, 5, 7}) {
         const Headless imgui{size};
         Scene scene{size};
         CHECK_FALSE(focus_repeat(scene, tabs));
@@ -915,4 +934,44 @@ TEST_CASE("no button switches to a test source", "[now_playing][view]") {
     for (const Command command : asked) {
         CHECK(command != Command::LoadTrack);
     }
+}
+
+TEST_CASE("the volume mutes and follows the wheel (#612)", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    scene.frame();
+    RequestId before = scene.mark();
+    scene.keys.mute = true;
+    scene.frame();
+    CHECK(scene.link->stop() == before + 2);
+    CHECK(scene.link->mute_or_unmute(0) == 40);
+
+    // Down over the view until the wheel changes something: only the volume
+    // follows it.
+    ImVec2 at{size.x * 0.5f, 0.0f};
+    bool found = false;
+    for (int y = 180; y < 600 && !found; y += 4) {
+        at.y = static_cast<float>(y);
+        ImGui::GetIO().AddMousePosEvent(at.x, at.y);
+        scene.frame();
+        before = scene.link->stop();
+        ImGui::GetIO().AddMouseWheelEvent(0.0f, -1.0f);
+        scene.frame();
+        found = scene.link->stop() == before + 2;
+    }
+    REQUIRE(found);
+    // An answer to something later: the view is back to the daemon's 40.
+    scene.state.last_result = {.id = scene.link->stop(), .command = Command::Stop};
+    scene.frame();
+    // "VOL" is at the left end of the same row.
+    at.y += 6.0f;
+    bool muted = false;
+    for (int x = 240; x < 480 && !muted; x += 6) {
+        at.x = static_cast<float>(x);
+        CHECK(scene.link->mute_or_unmute(99) == 0);
+        scene.click(at);
+        muted = scene.link->mute_or_unmute(0) != 99;
+    }
+    CHECK(muted);
 }

@@ -43,6 +43,8 @@ void BrowserHost::cancel_sign_in() {}
 
 void BrowserHost::load_song(std::uint64_t, std::uint64_t, std::uint64_t) {}
 
+void BrowserHost::set_next_song(std::uint64_t, std::uint64_t, std::uint64_t) {}
+
 std::vector<PageEvent> BrowserHost::take_page_events() { return {}; }
 
 void BrowserHost::seek(std::chrono::microseconds) {}

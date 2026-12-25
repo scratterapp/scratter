@@ -273,6 +273,9 @@ template <typename View> class WebViewPage {
     void show_player() { session_.show_player(); }
     void reload_now() { session_.reload_now(); }
     void load_song(std::string script) { session_.load_song(std::move(script)); }
+    void set_next_song(std::string song_script, const std::string& next_script) {
+        session_.set_next_song(std::move(song_script), next_script);
+    }
     void seek(std::string script) { session_.seek(std::move(script)); }
 
     // Takes the web view's news and acts on it, then on any deadline that has

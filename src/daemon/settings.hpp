@@ -1,11 +1,14 @@
 #pragma once
 
-// What the daemon remembers across restarts (#385): the volume and the repeat
-// mode. They're lines of key=value in settings.ini, in the folder
+// What the daemon remembers across restarts (#385): the volume, the repeat
+// mode, shuffle and the equalizer. They're lines of key=value in settings.ini, in the folder
 // pal::settings_dir() gives:
 //
 //   volume=35
 //   repeat=all
+//   shuffle=on
+//   equalizer=on
+//   equalizer_gains=40,25,0,0,0,0,0,0,-15,-20    tenths of a dB, the lowest band first
 //
 //   SettingsKeeper keeper(folder);          // nullopt: remembers nothing
 //   const Settings settings = keeper.load();
@@ -16,6 +19,7 @@
 // nothing in it stops the daemon: a line it doesn't know is skipped, and a
 // value that makes no sense leaves that setting at its default.
 
+#include "common/ipc_messages.hpp"
 #include "common/telemetry_shm.hpp"
 
 #include <algorithm>
@@ -39,11 +43,14 @@ namespace am::daemon {
 struct Settings {
     std::uint8_t volume_percent = 100;
     common::RepeatMode repeat = common::RepeatMode::Off;
+    bool shuffle = false;
+    bool equalizer_on = false;
+    std::array<std::int16_t, common::kEqualizerBands> equalizer_gains{};
 
     friend bool operator==(const Settings&, const Settings&) = default;
 };
 
-// Ours is two short lines; anything bigger isn't ours.
+// Ours is a few short lines; anything bigger isn't ours.
 inline constexpr std::size_t kMaxSettingsBytes = 4096;
 
 inline constexpr std::array<std::pair<std::string_view, common::RepeatMode>, 3> kRepeatNames{{
@@ -59,8 +66,37 @@ inline constexpr std::array<std::pair<std::string_view, common::RepeatMode>, 3> 
             text += name;
         }
     }
+    text += settings.shuffle ? "\nshuffle=on\n" : "\nshuffle=off\n";
+    text += settings.equalizer_on ? "equalizer=on\n" : "equalizer=off\n";
+    text += "equalizer_gains=";
+    for (std::size_t band = 0; band < settings.equalizer_gains.size(); ++band) {
+        text += (band == 0 ? "" : ",") + std::to_string(settings.equalizer_gains[band]);
+    }
     text += '\n';
     return text;
+}
+
+// "40,25,0,..." : one gain for each band, or nothing if it isn't that.
+[[nodiscard]] inline std::optional<std::array<std::int16_t, common::kEqualizerBands>>
+read_gains(std::string_view text) {
+    std::array<std::int16_t, common::kEqualizerBands> gains{};
+    const char* at = text.data();
+    const char* const last = at + text.size();
+    for (std::size_t band = 0; band < gains.size(); ++band) {
+        if (band > 0) {
+            if (at == last || *at != ',') {
+                return std::nullopt;
+            }
+            ++at;
+        }
+        const auto [stop, error] = std::from_chars(at, last, gains[band]);
+        if (error != std::errc{} || gains[band] < -common::kMaxEqualizerGain ||
+            gains[band] > common::kMaxEqualizerGain) {
+            return std::nullopt;
+        }
+        at = stop;
+    }
+    return at == last ? std::optional{gains} : std::nullopt;
 }
 
 [[nodiscard]] inline Settings read_settings_text(std::string_view text) {
@@ -90,6 +126,16 @@ inline constexpr std::array<std::pair<std::string_view, common::RepeatMode>, 3> 
                 if (name == value) {
                     settings.repeat = mode;
                 }
+            }
+        } else if (key == "shuffle" && (value == "on" || value == "off")) {
+            settings.shuffle = value == "on";
+        } else if (key == "equalizer") {
+            if (value == "on" || value == "off") {
+                settings.equalizer_on = value == "on";
+            }
+        } else if (key == "equalizer_gains") {
+            if (const auto gains = read_gains(value)) {
+                settings.equalizer_gains = *gains;
             }
         }
     }

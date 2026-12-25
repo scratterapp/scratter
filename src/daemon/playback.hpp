@@ -37,6 +37,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <random>
 #include <span>
 
 namespace am::daemon {
@@ -90,6 +91,9 @@ struct PlaybackHooks {
     // `again` when it's the same song once more, after it stopped by itself
     // (after_state_change()).
     std::function<void(std::uint64_t catalog_id, std::uint64_t load, bool again)> request_song;
+    // The song after the one playing changed (next_song_id()): an edit or
+    // shuffle moved the queue under a song the page already has.
+    std::function<void(std::uint64_t catalog_id)> next_song_changed;
     // A seek in a film or a song: the page jumps there.
     std::function<void(std::chrono::microseconds to)> seek_page;
     // The page follows the audio path's state, the media widget and the
@@ -137,6 +141,7 @@ struct PlaybackSetup {
     // What `first` starts in. The daemon starts Stopped unless it was asked
     // to play something (--tone, --test-film, --clear-film; #166).
     PlaybackState state = PlaybackState::Playing;
+    std::uint64_t shuffle_seed = 0; // the daemon passes a random one
 };
 
 // Next and Previous pressed again within this long of the last press only
@@ -192,6 +197,19 @@ class Playback {
     [[nodiscard]] CommandStatus load(const common::LoadTrackBody& item); // queue of one
     [[nodiscard]] CommandStatus replace(const common::QueueList& list);
     [[nodiscard]] CommandStatus append(std::span<const common::QueueItem> items);
+    // Editing the queue (#466). `revision` is the one the client saw: Failed if
+    // the queue has changed since, BadRequest for an index past the end.
+    [[nodiscard]] CommandStatus play_next(std::span<const common::QueueItem> items);
+    // Removing the item that plays goes to the next one as press_next() does,
+    // or stops on the new last item. Removing the only one leaves nothing
+    // loaded (TrackSource::None), as at start.
+    [[nodiscard]] CommandStatus remove(std::size_t index, std::uint32_t revision);
+    [[nodiscard]] CommandStatus move_item(std::size_t from, std::size_t to, std::uint32_t revision);
+    // Plays that item with the queue as it is, as press_next() does the next one.
+    [[nodiscard]] CommandStatus play_from_queue(std::size_t index, std::uint32_t revision);
+    // Shuffle (#468), the daemon's like the repeat mode. True if that changed it.
+    [[nodiscard]] bool shuffled() const noexcept { return queue_.shuffled(); }
+    [[nodiscard]] bool set_shuffle(bool on);
     [[nodiscard]] CommandStatus next();
     [[nodiscard]] CommandStatus previous();
     // Next pressed, by a client's NextTrackReq or the media keys (#290): the
@@ -291,7 +309,9 @@ class Playback {
         std::uint64_t catalog_id; // for a song
         std::size_t queue_index;  // which item of the queue it is
         PlaybackState resume;
-        bool stopped_on_sign_out = false; // on_signed_out() stopped this catalog switch
+        // Nobody asked for the Stop it ends in: a sign-out did it, or the song it
+        // left had stopped by itself. The page isn't asked for the song until Play.
+        bool stopped_itself = false;
         // The page was playing when the switch began, so Chromium still
         // sends the old source for a while (#329).
         bool page_was_sending = false;
@@ -312,6 +332,8 @@ class Playback {
     [[nodiscard]] CommandStatus ready_for(TrackSource to) const;
     void start_switch(const common::QueueItem& item, std::size_t index);
     [[nodiscard]] CommandStatus play_item(std::size_t index);
+    void queue_edited();
+    void refresh_next_song();
     void finish_switch();
     void finish_seek();
     void end_song_if_stuck();
@@ -335,6 +357,8 @@ class Playback {
     // queue, and its old index could point past the new queue's end.
     PlayQueue queue_;
     std::optional<std::size_t> playing_index_ = 0;
+    std::mt19937_64 shuffle_rng_;
+    std::uint64_t page_next_ = 0; // the next song the page was last told
     common::RepeatMode repeat_ = common::RepeatMode::Off;
     // The song, when source_ is Catalog: its catalog id, and what the player
     // page said about it (am:track), once it has. Until then `song_` is for
