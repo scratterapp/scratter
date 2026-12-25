@@ -160,6 +160,10 @@ foreach(test ${AM_TESTS})
         set(extra_properties ENVIRONMENT_MODIFICATION
                              "ASAN_OPTIONS=string_append::fast_unwind_on_malloc=0")
     endif()
+    # Its exclusive cases take the whole sound card, so one case at a time.
+    if(test STREQUAL "test_wasapi_sink")
+        list(APPEND extra_properties RESOURCE_LOCK sound_card)
+    endif()
     # Registers each TEST_CASE as its own ctest test. PRE_TEST lists them when
     # ctest runs instead of at build time. A test that can't run here (say, it
     # needs root) prints AM_TEST_SKIPPED and returns instead of calling Catch2's
