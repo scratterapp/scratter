@@ -165,7 +165,6 @@ class RingReader {
             return std::nullopt;
         }
         RingReader reader(memory.data(), generation);
-        reader.store(kMagicWord, kMagic);
         reader.store(kGenerationWord, generation);
         reader.store(kChannelsWord, kChannels);
         reader.store(kCapacityWord, kCapacityFrames);
@@ -175,9 +174,12 @@ class RingReader {
         reader.store(kDroppedWord, 0);
         reader.store(kReadWord, 0);
         reader.store(kPokeWord, 0);
-        // The header is in place before the page can see the ring: the
-        // buffer is posted to it after this.
-        std::atomic_thread_fence(std::memory_order_seq_cst);
+        // The magic last: a page that reads it (Atomics.load) sees the rest
+        // of the header. The buffer is posted to the page after this; the
+        // order hangs on these stores, not on a std::atomic_thread_fence,
+        // which GCC's ThreadSanitizer refuses (#445). On x86-64 a
+        // sequentially consistent store is a full barrier, as that fence was.
+        reader.store(kMagicWord, kMagic);
         return reader;
     }
 
@@ -250,7 +252,7 @@ class RingReader {
         return std::atomic_ref<std::uint32_t>(words_[index]);
     }
     void store(std::size_t index, std::uint32_t value) const noexcept {
-        word(index).store(value, std::memory_order_relaxed);
+        word(index).store(value, std::memory_order_seq_cst);
     }
 
     // A sample as on_audio() promises them: -1 to 1, and silence for

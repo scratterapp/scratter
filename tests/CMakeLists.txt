@@ -91,6 +91,7 @@ set(AM_TESTS
     test_hot_path_allocations
     test_tray_icon
     test_daemon_starter
+    test_daemon_link_slow
     test_tray_actions
 )
 
@@ -175,6 +176,9 @@ if(LINUX)
     # Plays a broken keyring with sd-bus, and resets libsecret between tests.
     target_link_libraries(test_secret_vault PRIVATE PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
 endif()
+
+# am-ui's waits for the daemon's answers, against a fake daemon.
+target_link_libraries(test_daemon_link_slow PRIVATE am_client_core)
 
 # The HTTP client, against a server the test starts on 127.0.0.1 with plain
 # sockets (Winsock on Windows).
