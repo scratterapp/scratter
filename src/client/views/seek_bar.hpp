@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 namespace am::client {
 
@@ -24,10 +25,12 @@ class SeekBar {
     // once it's done with. `length` is 0 when nothing with a length plays.
     void follow(const DaemonState& state, std::uint64_t daemon_position, std::uint64_t length);
 
-    // The bar: an InvisibleButton `id` with its top left at `at` (screen
+    // The bar: a slider `id` with its top left at `at` (screen
     // coordinates), `width` wide and `height` tall, drawn as a line through
     // its middle that thickens, with a knob, under the mouse or while dragged.
-    // Call only when `length` > 0.
+    // From the keyboard: Tab to it, space to take it, the arrows to move and
+    // space again to let go, or escape to leave the song where it is. A new
+    // song takes the bar out of the hand that holds it. Call only when `length` > 0.
     void draw(const char* id, ImDrawList& draw, ImVec2 at, float width, float height,
               std::uint64_t daemon_position, std::uint64_t length, DaemonLink& link);
 
@@ -40,12 +43,19 @@ class SeekBar {
     }
     // True while dragging, or until the seek is done with.
     [[nodiscard]] bool asked() const noexcept { return asked_.has_value(); }
+    // True while dragging or moving it with the arrows. In the frame of an
+    // escape that's still so until draw().
+    [[nodiscard]] bool held() const noexcept { return held_; }
 
   private:
     std::optional<std::uint64_t> asked_;
     RequestId asked_id_ = 0;
-    double asked_at_ = 0.0; // ImGui::GetTime() when the seek was sent
-    bool held_ = false;     // the bar is being dragged
+    double asked_at_ = 0.0;    // ImGui::GetTime() when the seek was sent
+    bool held_ = false;        // the bar is being dragged, or has the arrow keys
+    bool dropped_ = false;     // the song changed under it: nothing until it's let go
+    std::uint64_t slider_ = 0; // where the slider is
+    std::uint64_t song_id_ = 0;
+    std::string song_title_;
 
     // The connection the bar last saw, and the newest answer from before it.
     // Answers up to that id are not the answer to a seek.

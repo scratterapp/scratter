@@ -142,6 +142,13 @@ struct HomeItem {
     bool is_live = false;
 };
 
+// One page of the user's albums (GET /v1/me/library/albums). `albums` may be
+// empty; `next` is the relative URL of the next page, or empty on the last.
+struct AlbumPage {
+    std::span<const HomeItem> albums;
+    std::string_view next;
+};
+
 // One group of Home, with the title Apple gives it ("Stations for You").
 struct Recommendation {
     std::string_view id;
@@ -215,6 +222,11 @@ class CatalogParser {
     // music videos are left out), with its `next` pagination path if any.
     [[nodiscard]] std::expected<SongPage, ParseError>
     parse_song_list(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
+
+    // GET /v1/me/library/albums: a page of the user's albums (may be empty),
+    // with its `next` pagination path if any.
+    [[nodiscard]] std::expected<AlbumPage, ParseError>
+    parse_album_list(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
 
     // GET /v1/me/recommendations: the groups of the user's Home page, in
     // Apple's order (may be empty). Kinds we can't show are left out, and so

@@ -31,6 +31,8 @@
 
 #include "common/ipc_protocol.hpp"
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -128,10 +130,12 @@ bool peer_is_same_user(int fd) {
     return peer.uid == ::geteuid();
 }
 
-// Where the socket file for `endpoint` lives, as a socket address.
+// Where the socket file for `endpoint` lives, as a socket address, and the lock
+// file next to it.
 struct SocketPath {
     sockaddr_un address;
     std::string path;
+    std::string lock_path;
 };
 
 std::expected<SocketPath, std::error_code> socket_path(std::string_view endpoint) {
@@ -152,6 +156,7 @@ std::expected<SocketPath, std::error_code> socket_path(std::string_view endpoint
 
     SocketPath result{};
     result.path = std::string(runtime_dir) + "/" + std::string(endpoint) + ".sock";
+    result.lock_path = std::string(runtime_dir) + "/" + std::string(endpoint) + ".lock";
 
     // sun_path is a fixed 108-byte array that needs room for the final '\0'.
     if (result.path.size() >= sizeof(result.address.sun_path)) {
@@ -381,13 +386,15 @@ void IpcChannel::set_writable_callback(Callback callback) {
 // --- IpcListener -----------------------------------------------------------
 
 struct IpcListener::Impl {
+    UniqueFd lock; // released after ~Impl has removed the socket file
     Reactor* reactor;
     int fd;
     std::string path;
     std::shared_ptr<Callback> on_accept;
 
-    Impl(Reactor& r, int socket_fd, std::string socket_file) noexcept
-        : reactor(&r), fd(socket_fd), path(std::move(socket_file)) {}
+    Impl(UniqueFd endpoint_lock, Reactor& r, int socket_fd, std::string socket_file) noexcept
+        : lock(std::move(endpoint_lock)), reactor(&r), fd(socket_fd), path(std::move(socket_file)) {
+    }
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
 
@@ -409,6 +416,24 @@ struct IpcListener::Impl {
 };
 
 namespace {
+
+// Only one daemon at a time gets past this for an endpoint. The kernel drops the
+// lock when the daemon exits or crashes. The file itself stays: deleting it would
+// let one daemon lock the old file and another a new one.
+std::expected<UniqueFd, std::error_code> lock_endpoint(const std::string& lock_path) {
+    UniqueFd lock(
+        ::open(lock_path.c_str(), O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR));
+    if (lock.get() < 0) {
+        return std::unexpected(errno_code());
+    }
+    if (::flock(lock.get(), LOCK_EX | LOCK_NB) < 0) {
+        if (errno == EWOULDBLOCK) {
+            return fail(std::errc::address_in_use);
+        }
+        return std::unexpected(errno_code());
+    }
+    return lock;
+}
 
 // bind() failed with EADDRINUSE: the socket file exists. Either a daemon is
 // listening on it, or one crashed and left the file behind. Connecting tells
@@ -435,6 +460,11 @@ std::expected<IpcListener, std::error_code> IpcListener::listen(Reactor& reactor
         return std::unexpected(where.error());
     }
 
+    auto lock = lock_endpoint(where->lock_path);
+    if (!lock) {
+        return std::unexpected(lock.error());
+    }
+
     UniqueFd fd = open_socket();
     if (fd.get() < 0) {
         return std::unexpected(errno_code());
@@ -444,10 +474,6 @@ std::expected<IpcListener, std::error_code> IpcListener::listen(Reactor& reactor
         if (errno != EADDRINUSE) {
             return std::unexpected(errno_code());
         }
-        // Known gap: two daemons starting at the same instant can both decide
-        // the file is stale, and the second unlink() removes the first one's
-        // live socket. A flock() on a "<endpoint>.lock" file next to the socket
-        // would close it, if that ever turns out to matter.
         if (!is_stale_socket_file(where->address)) {
             return fail(std::errc::address_in_use); // another daemon is running
         }
@@ -465,7 +491,8 @@ std::expected<IpcListener, std::error_code> IpcListener::listen(Reactor& reactor
         return std::unexpected(error);
     }
 
-    auto impl = std::make_unique<Impl>(reactor, fd.release(), std::move(where->path));
+    auto impl =
+        std::make_unique<Impl>(std::move(*lock), reactor, fd.release(), std::move(where->path));
     Impl* self = impl.get();
     auto watched = reactor.watch(handle_of(self->fd), Interest{.readable = true},
                                  [self](const IoEvent& event) { self->on_event(event); });
