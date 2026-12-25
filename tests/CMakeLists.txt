@@ -628,10 +628,11 @@ catch_discover_tests(test_waiting_view)
 # linux-asan that also checks start-up and shutdown leak nothing. Without
 # SDL_FRAMEBUFFER_ACCELERATION=0 the offscreen driver copies frames out through
 # Mesa's EGL, which leaks a little of its own memory and fails that check.
-# XDG_STATE_HOME keeps them off the real settings folder on Linux: a window that
-# starts with nobody signed in clears the recent searches there.
-add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5)
-add_test(NAME am_ui_takes_another_vault COMMAND am-ui --frames 5 --vault am-test-no-entry)
+# --name keeps them away from a running player and the real settings (#542), and
+# XDG_STATE_HOME from that folder on Linux whatever they do.
+add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5 --name am-test-window)
+add_test(NAME am_ui_takes_another_vault
+         COMMAND am-ui --frames 5 --name am-test-window-vault --vault am-test-no-entry)
 set_tests_properties(am_ui_opens_and_closes am_ui_takes_another_vault PROPERTIES
                      ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0;XDG_STATE_HOME=${CMAKE_CURRENT_BINARY_DIR}/state")
 
