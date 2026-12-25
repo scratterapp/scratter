@@ -40,6 +40,7 @@
 
 #include <csignal>
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -1940,6 +1941,24 @@ AuthStatusBody settled_auth_status(Client& client) {
 }
 
 } // namespace
+
+TEST_CASE("a daemon with --crash-dumps leaves the system's crash dumps on (#299)", "[daemon]") {
+    rlimit ours{};
+    REQUIRE(::getrlimit(RLIMIT_CORE, &ours) == 0);
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-dumps-kept";
+    Daemon daemon(name, {"--crash-dumps"});
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name)); // so it's past its start
+    rlimit limit{};
+    REQUIRE(::prlimit(daemon.pid, RLIMIT_CORE, nullptr, &limit) == 0);
+    CHECK(limit.rlim_cur == ours.rlim_cur);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
 
 TEST_CASE("a signed-in daemon signs out, and only asks the keyring once", "[daemon][auth]") {
     SignedInKeyring keys("daemon-auth-signed-in");
