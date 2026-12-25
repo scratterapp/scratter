@@ -2011,8 +2011,8 @@ TEST_CASE("the equalizer's switch, presets and sliders set it (#422)",
     frame();
     const float presets_y = chips - chip_row * 0.6f;
     std::set<std::size_t> picked;
-    for (float x = em; x < 600.0f; x += em) {
-        press({x, presets_y});
+    for (int step = 1; static_cast<float>(step) * em < 600.0f; ++step) {
+        press({static_cast<float>(step) * em, presets_y});
         release();
         for (std::size_t i = 0; i < am::client::kEqualizerPresets.size(); ++i) {
             if (panel.shown().on == 1 &&
