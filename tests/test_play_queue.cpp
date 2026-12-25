@@ -59,7 +59,7 @@ PlayQueue queue_of(std::span<const QueueItem> items, std::size_t current) {
 
 // What the queue goes back to with shuffle off. The queue itself is a copy.
 PlayQueue unshuffled(PlayQueue queue) {
-    std::mt19937_64 rng{0};
+    std::mt19937_64 rng{0}; // NOLINT(bugprone-random-generator-seed) same order every run
     CHECK(queue.set_shuffle(false, rng));
     return queue;
 }
@@ -211,7 +211,7 @@ TEST_CASE("appending nothing changes nothing", "[queue]") {
 }
 
 TEST_CASE("every change to the queue raises its revision by one", "[queue]") {
-    std::mt19937_64 rng{1};
+    std::mt19937_64 rng{1}; // NOLINT(bugprone-random-generator-seed) same order every run
     PlayQueue queue;
     CHECK(queue.revision() == 0);
     queue.replace(album(3), 0);
@@ -383,7 +383,7 @@ TEST_CASE("next, previous and repeat All follow the queue after an edit", "[queu
 }
 
 TEST_CASE("shuffle on keeps the current item and shuffles what's after it", "[queue]") {
-    std::mt19937_64 rng{1};
+    std::mt19937_64 rng{1}; // NOLINT(bugprone-random-generator-seed) same order every run
     const auto songs = album(50);
     PlayQueue queue = queue_of(songs, 10);
     const Ids before = ids(queue);
@@ -400,7 +400,7 @@ TEST_CASE("shuffle on keeps the current item and shuffles what's after it", "[qu
 }
 
 TEST_CASE("shuffle off goes back to the original order from the current item", "[queue]") {
-    std::mt19937_64 rng{2};
+    std::mt19937_64 rng{2}; // NOLINT(bugprone-random-generator-seed) same order every run
     PlayQueue queue = queue_of(album(20), 3);
     const Ids before = ids(queue);
     CHECK(queue.set_shuffle(true, rng));
@@ -414,7 +414,7 @@ TEST_CASE("shuffle off goes back to the original order from the current item", "
 }
 
 TEST_CASE("setting shuffle to what it is changes nothing", "[queue]") {
-    std::mt19937_64 rng{3};
+    std::mt19937_64 rng{3}; // NOLINT(bugprone-random-generator-seed) same order every run
     PlayQueue queue = queue_of(album(20), 0);
     CHECK_FALSE(queue.set_shuffle(false, rng));
     CHECK(queue.revision() == 1);
@@ -426,8 +426,8 @@ TEST_CASE("setting shuffle to what it is changes nothing", "[queue]") {
 }
 
 TEST_CASE("a new queue with shuffle on plays the chosen song first", "[queue]") {
-    std::mt19937_64 rng{4};
-    PlayQueue queue; // shuffle can go on with nothing loaded
+    std::mt19937_64 rng{4}; // NOLINT(bugprone-random-generator-seed) same order every run
+    PlayQueue queue;        // shuffle can go on with nothing loaded
     CHECK(queue.set_shuffle(true, rng));
     CHECK(queue.empty());
     CHECK(queue.index() == am::common::kNoQueueIndex);
@@ -456,7 +456,7 @@ TEST_CASE("a new queue with shuffle on plays the chosen song first", "[queue]") 
 }
 
 TEST_CASE("the replace without a random source keeps the order it's given", "[queue]") {
-    std::mt19937_64 rng{5};
+    std::mt19937_64 rng{5}; // NOLINT(bugprone-random-generator-seed) same order every run
     PlayQueue queue = queue_of(album(20), 0);
     CHECK(queue.set_shuffle(true, rng));
     queue.replace(album(5), 2);
@@ -467,7 +467,7 @@ TEST_CASE("the replace without a random source keeps the order it's given", "[qu
 }
 
 TEST_CASE("edits while shuffled reach the original order as they should", "[queue]") {
-    std::mt19937_64 rng{6};
+    std::mt19937_64 rng{6}; // NOLINT(bugprone-random-generator-seed) same order every run
     PlayQueue queue = queue_of(album(10), 0);
     CHECK(queue.set_shuffle(true, rng));
     queue.move_to(4);
@@ -510,7 +510,7 @@ TEST_CASE("edits while shuffled reach the original order as they should", "[queu
 }
 
 TEST_CASE("shuffle stays on when the queue empties", "[queue]") {
-    std::mt19937_64 rng{7};
+    std::mt19937_64 rng{7}; // NOLINT(bugprone-random-generator-seed) same order every run
     PlayQueue queue(song(1));
     CHECK(queue.set_shuffle(true, rng));
     CHECK(queue.remove(0, queue.revision()) == QueueRemoval::Emptied);
@@ -526,14 +526,14 @@ namespace {
 // more than once, with a number in the reserved bytes to tell them apart.
 QueueItem tagged(std::uint32_t tag) {
     QueueItem item = song(1 + tag % 5);
-    item.reserved[0] = static_cast<std::uint8_t>(tag & 0xFF);
-    item.reserved[1] = static_cast<std::uint8_t>((tag >> 8) & 0xFF);
+    item.reserved[0] = static_cast<std::uint8_t>(tag & 0xFFU);
+    item.reserved[1] = static_cast<std::uint8_t>((tag >> 8U) & 0xFFU);
     return item;
 }
 
 std::uint32_t tag_of(const QueueItem& item) {
     return static_cast<std::uint32_t>(item.reserved[0]) |
-           (static_cast<std::uint32_t>(item.reserved[1]) << 8);
+           (static_cast<std::uint32_t>(item.reserved[1]) << 8U);
 }
 
 using Tags = std::vector<std::uint32_t>;
@@ -560,7 +560,7 @@ void insert_after(Tags& all, std::uint32_t after, const Tags& added) {
 // Thousands of random changes, against two plain lists of what each order
 // should be.
 TEST_CASE("both orders hold the same items through any changes", "[queue]") {
-    std::mt19937_64 rng{466};
+    std::mt19937_64 rng{466}; // NOLINT(bugprone-random-generator-seed) same order every run
     const auto below = [&rng](std::size_t limit) {
         return static_cast<std::size_t>(rng() % limit);
     };

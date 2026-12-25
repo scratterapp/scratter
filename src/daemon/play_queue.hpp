@@ -251,7 +251,7 @@ class PlayQueue {
 
   private:
     template <typename T>
-    static typename std::vector<T>::iterator iterator_at(std::vector<T>& list, std::size_t index) {
+    static std::vector<T>::iterator iterator_at(std::vector<T>& list, std::size_t index) {
         return list.begin() + static_cast<std::ptrdiff_t>(index);
     }
 
