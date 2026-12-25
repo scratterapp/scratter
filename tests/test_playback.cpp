@@ -123,6 +123,7 @@ struct Fixture {
     std::vector<std::pair<std::uint64_t, bool>> songs_requested;
     std::vector<std::uint64_t> loads_requested; // the number each request_song() gave its amLoad
     std::vector<microseconds> page_seeks;
+    std::vector<std::uint64_t> next_songs; // what next_song_changed() was given
     // What the audio path said when switched(), seeked() or stopped_itself()
     // ran: what the daemon tells everyone.
     PlaybackState state_when_done = PlaybackState::Stopped;
@@ -160,6 +161,7 @@ struct Fixture {
                         playback->page_asked();
                     }
                 },
+            .next_song_changed = [this](std::uint64_t id) { next_songs.push_back(id); },
             .seek_page =
                 [this](microseconds to) {
                     calls.emplace_back("seek_page");
@@ -1916,6 +1918,293 @@ TEST_CASE("next_song_id is the song after the one playing, if the next item is o
         SongFixture f({song(5), song(5)});
         CHECK(f.playback->next_song_id() == 5);
     }
+}
+
+// Editing the queue (#466) and shuffle (#468).
+
+namespace {
+
+std::vector<std::uint64_t> ids(const Playback& playback) {
+    std::vector<std::uint64_t> all;
+    for (const QueueItem& item : playback.queue().items()) {
+        all.push_back(item.catalog_id);
+    }
+    return all;
+}
+
+using Ids = std::vector<std::uint64_t>;
+
+std::uint32_t revision(const Fixture& f) { return f.playback->queue().revision(); }
+
+} // namespace
+
+TEST_CASE("an edit around the song that plays leaves it playing", "[playback][queue][edit]") {
+    SongFixture f({song(1), song(2), song(3)}, 1);
+    const std::vector<QueueItem> more{song(7)};
+    CHECK(f.playback->play_next(more) == CommandStatus::Ok);
+    CHECK(ids(*f.playback) == Ids{1, 2, 7, 3});
+    CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok);
+    CHECK(f.playback->current_track().queue_index == 0);
+    CHECK(f.playback->move_item(0, 2, revision(f)) == CommandStatus::Ok);
+    CHECK(ids(*f.playback) == Ids{7, 3, 2});
+    CHECK(f.playback->current_track().queue_index == 2);
+    CHECK(f.playback->song_id() == 2);
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    CHECK(f.songs_requested.empty());
+}
+
+TEST_CASE("an edit that's refused changes nothing", "[playback][queue][edit]") {
+    SongFixture f({song(1), song(2)});
+    const std::uint32_t now = revision(f);
+    CHECK(f.playback->remove(0, now - 1) == CommandStatus::Failed);
+    CHECK(f.playback->remove(2, now - 1) == CommandStatus::Failed);
+    CHECK(f.playback->remove(2, now) == CommandStatus::BadRequest);
+    CHECK(f.playback->move_item(0, 1, now - 1) == CommandStatus::Failed);
+    CHECK(f.playback->move_item(0, 2, now) == CommandStatus::BadRequest);
+    CHECK(f.playback->play_from_queue(1, now - 1) == CommandStatus::Failed);
+    CHECK(f.playback->play_from_queue(2, now) == CommandStatus::BadRequest);
+    const std::vector<QueueItem> many(am::common::kMaxQueueItems - 1, song(7));
+    CHECK(f.playback->play_next(many) == CommandStatus::Failed);
+    CHECK(ids(*f.playback) == Ids{1, 2});
+    CHECK(revision(f) == now);
+    CHECK(f.calls.empty());
+    CHECK_FALSE(f.playback->switching());
+}
+
+TEST_CASE("play next with nothing loaded plays, as append does", "[playback][queue][edit]") {
+    Fixture f({.first = TrackSource::None, .has_output = false, .state = PlaybackState::Stopped});
+    const std::vector<QueueItem> items{song(1), song(2)};
+    CHECK(f.playback->play_next(items) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 1);
+    CHECK(f.playback->state() == PlaybackState::Playing);
+}
+
+TEST_CASE("removing the song that plays goes to the next one in its play state",
+          "[playback][queue][edit]") {
+    for (const PlaybackState state :
+         {PlaybackState::Playing, PlaybackState::Paused, PlaybackState::Stopped}) {
+        SongFixture f({song(1), song(2), song(3)}, 1);
+        f.command(state);
+        CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+        CHECK(f.playback->switching());
+        CHECK(f.playback->state() == state);
+        // Until the switch is done, what plays isn't in the queue.
+        CHECK(f.playback->current_track().queue_index == am::common::kNoQueueIndex);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 3);
+        CHECK(f.playback->current_track().queue_index == 1);
+        CHECK(f.playback->state() == state);
+    }
+}
+
+TEST_CASE("removing the last song while it plays stops on the new last one",
+          "[playback][queue][edit]") {
+    SongFixture f({song(1), song(2)}, 1);
+    CHECK(f.playback->set_repeat(RepeatMode::All)); // whatever the repeat mode
+    CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 1);
+    CHECK(f.playback->current_track().queue_index == 0);
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    // Play plays it: the page has it already.
+    f.command(PlaybackState::Playing);
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{1, false}});
+}
+
+TEST_CASE("removing the only song leaves nothing loaded", "[playback][queue][edit]") {
+    SongFixture f({song(1)});
+    CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK_FALSE(f.playback->set_state(PlaybackState::Playing)); // nothing to play
+
+    SECTION("and stays that way") {
+        f.playback->tick();
+        CHECK(f.playback->source() == TrackSource::None);
+        CHECK(f.called("switched"));
+        const auto track = f.playback->current_track();
+        CHECK(track.source == TrackSource::None);
+        CHECK(track.queue_index == am::common::kNoQueueIndex);
+        CHECK(track.duration_micros == 0);
+        CHECK(f.playback->queue().empty());
+        CHECK_FALSE(f.playback->set_state(PlaybackState::Playing));
+        CHECK(f.playback->next() == CommandStatus::Failed);
+        CHECK(f.playback->previous() == CommandStatus::Failed);
+        CHECK(f.playback->seek(1s) == CommandStatus::NotSupported);
+        CHECK(f.playback->remove(0, revision(f)) == CommandStatus::BadRequest);
+        CHECK(f.playback->play_from_queue(0, revision(f)) == CommandStatus::BadRequest);
+    }
+    SECTION("until something is loaded, which plays as at start") {
+        f.playback->tick();
+        CHECK(f.playback->load(song(2)) == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.playback->state() == PlaybackState::Playing);
+    }
+    SECTION("or added before the switch is done") {
+        const std::vector<QueueItem> items{song(2)};
+        CHECK(f.playback->append(items) == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.playback->state() == PlaybackState::Playing);
+    }
+}
+
+TEST_CASE("a browser that won't start keeps the song from being removed",
+          "[playback][queue][edit]") {
+    Fixture f({.first = TrackSource::Tone, .has_output = false});
+    const std::vector<QueueItem> more{song(1)};
+    CHECK(f.playback->append(more) == CommandStatus::Ok);
+    f.page_answer = CommandStatus::Failed;
+    const std::uint32_t now = revision(f);
+    CHECK(f.playback->remove(0, now) == CommandStatus::Failed);
+    CHECK(f.playback->play_from_queue(1, now) == CommandStatus::Failed);
+    CHECK(f.playback->queue().size() == 2);
+    CHECK(f.playback->queue().index() == 0);
+    CHECK(revision(f) == now);
+    CHECK_FALSE(f.playback->switching());
+
+    // Only the song that plays needs another one to start.
+    CHECK(f.playback->remove(1, now) == CommandStatus::Ok);
+    CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok); // to nothing: no browser
+}
+
+TEST_CASE("an edit during a switch moves where it's going", "[playback][queue][edit][switch]") {
+    SongFixture f({song(1), song(2), song(3), song(4)});
+    CHECK(f.playback->next() == CommandStatus::Ok); // to song 2
+
+    SECTION("a song before it is removed") {
+        CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok);
+        CHECK(f.playback->current_track().queue_index == am::common::kNoQueueIndex);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.playback->current_track().queue_index == 0);
+    }
+    SECTION("it's moved itself") {
+        CHECK(f.playback->move_item(1, 3, revision(f)) == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.playback->current_track().queue_index == 3);
+    }
+    SECTION("it's removed itself, so the switch goes to the one after") {
+        CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 3);
+        CHECK(f.playback->current_track().queue_index == 1);
+        CHECK(f.playback->state() == PlaybackState::Playing);
+    }
+    CHECK(f.songs_requested.size() == 1);
+}
+
+TEST_CASE("removing the song that plays drops a seek in it", "[playback][queue][edit][seek]") {
+    SongFixture f({song(1), song(2)});
+    f.playback->take_song(track_of(1).track);
+    CHECK(f.playback->seek(30s) == CommandStatus::Ok);
+    CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok);
+    CHECK_FALSE(f.playback->seeking());
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 2);
+    CHECK(f.position() == 0us);
+    CHECK(f.playback->state() == PlaybackState::Playing);
+}
+
+TEST_CASE("removing one song after another loads only the one it ends on",
+          "[playback][queue][edit][settle]") {
+    SongFixture f({song(1), song(2), song(3), song(4), song(5)}, 0, true);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok);
+        f.playback->tick();
+        f.advance(50ms);
+    }
+    f.advance(am::daemon::kSettleTime);
+    f.playback->tick();
+    // The first at once, as for a single Next.
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{2, false}, {5, false}});
+}
+
+TEST_CASE("play_from_queue() plays that item and leaves the queue", "[playback][queue][edit]") {
+    SongFixture f({song(1), song(2), song(3)});
+    const std::uint32_t now = revision(f);
+    f.command(PlaybackState::Paused);
+    CHECK(f.playback->play_from_queue(2, now) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 3);
+    CHECK(f.playback->state() == PlaybackState::Paused);             // carries over, as for Next
+    CHECK(f.playback->play_from_queue(2, now) == CommandStatus::Ok); // it starts again
+    f.playback->tick();
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{3, false}, {3, false}});
+    CHECK(ids(*f.playback) == Ids{1, 2, 3});
+    CHECK(revision(f) == now);
+}
+
+TEST_CASE("the page hears when another song is next", "[playback][queue][edit]") {
+    SongFixture f({song(1), song(2), song(3)});
+    const std::vector<QueueItem> more{song(7)};
+    CHECK(f.playback->play_next(more) == CommandStatus::Ok);
+    CHECK(f.next_songs == Ids{7});
+    CHECK(f.playback->append(more) == CommandStatus::Ok); // not next: nothing to say
+    CHECK(f.playback->remove(3, revision(f)) == CommandStatus::Ok);
+    CHECK(f.next_songs == Ids{7});
+    CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+    CHECK(f.next_songs == Ids{7, 2});
+    CHECK(f.playback->move_item(0, 2, revision(f)) == CommandStatus::Ok); // the last now
+    CHECK(f.next_songs == Ids{7, 2, 0});
+    CHECK(f.playback->append(more) == CommandStatus::Ok);
+    CHECK(f.next_songs == Ids{7, 2, 0, 7});
+
+    // A switch asks for its song with the next one, so there's nothing to add.
+    CHECK(f.playback->previous() == CommandStatus::Ok);
+    CHECK(f.playback->remove(f.playback->queue().index() + 1, revision(f)) == CommandStatus::Ok);
+    CHECK(f.next_songs.size() == 4);
+    f.playback->tick();
+    CHECK(f.next_songs.size() == 4);
+}
+
+TEST_CASE("shuffle keeps the song that plays, and a new queue starts with the chosen one",
+          "[playback][queue][shuffle]") {
+    std::vector<QueueItem> items;
+    Ids original;
+    for (std::uint64_t id = 1; id <= 20; ++id) {
+        items.push_back(song(id));
+        original.push_back(id);
+    }
+    SongFixture f(items, 4);
+    CHECK_FALSE(f.playback->shuffled());
+    CHECK_FALSE(f.playback->set_shuffle(false));
+    CHECK(f.playback->set_shuffle(true));
+    CHECK(f.playback->shuffled());
+    CHECK(f.playback->current_track().queue_index == 4);
+    CHECK(f.playback->song_id() == 5);
+    CHECK_FALSE(f.playback->switching());
+    CHECK(ids(*f.playback) != original);
+    CHECK(f.playback->next_song_id() == f.playback->queue().at(5).catalog_id);
+
+    CHECK(f.playback->next() == CommandStatus::Ok);
+    f.playback->tick();
+    const std::uint64_t playing = f.playback->song_id();
+    CHECK(f.playback->set_shuffle(false));
+    CHECK(ids(*f.playback) == original);
+    CHECK(f.playback->current_track().queue_index == playing - 1);
+
+    CHECK(f.playback->set_shuffle(true));
+    const QueueList list = list_of(items, 9);
+    CHECK(f.playback->replace(list) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 10);
+    CHECK(f.playback->current_track().queue_index == 0);
+    CHECK(f.playback->shuffled());
+    CHECK(f.playback->set_shuffle(false));
+    CHECK(f.playback->current_track().queue_index == 9);
+}
+
+TEST_CASE("shuffle can be set with nothing loaded", "[playback][queue][shuffle]") {
+    Fixture f({.first = TrackSource::None, .has_output = false, .state = PlaybackState::Stopped});
+    CHECK(f.playback->set_shuffle(true));
+    CHECK(f.playback->shuffled());
+    CHECK(f.playback->current_track().queue_index == am::common::kNoQueueIndex);
 }
 
 // Fast skipping (#373).

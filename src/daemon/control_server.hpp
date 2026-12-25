@@ -2,8 +2,8 @@
 
 // The daemon's side of the control IPC: accepts clients (am-ui, amctl, the
 // tests), answers their requests, and tells all of them when the play state,
-// volume or repeat mode changes. It also tells the windows among them to come
-// to the front when the desktop asks (raise_windows()).
+// volume, repeat mode or shuffle changes. It also tells the windows among them
+// to come to the front when the desktop asks (raise_windows()).
 //
 //   Client sends          Daemon answers
 //   HelloReq              HelloAck with its name, then a PlaybackStateEvent, a
@@ -23,6 +23,16 @@
 //   QueueAppendReq        CommandAck and a QueueChangedEvent to every client;
 //                         a CommandNak with Failed if the queue would grow past
 //                         kMaxQueueItems
+//   QueuePlayNextReq      the same
+//   QueueRemoveReq/       CommandAck, then a QueueChangedEvent to every client
+//   QueueMoveReq          if the queue changed; a CommandNak with Failed if it
+//                         had changed since the client's revision. Removing
+//                         what plays switches, as NextTrackReq does, or stops
+//   QueuePlayItemReq      as NextTrackReq, but to the item it names; refused as
+//                         the two above
+//   QueueShuffleReq       CommandAck, then if that changed it a
+//                         PlaybackStateEvent and a QueueChangedEvent to every
+//                         client
 //   NextTrackReq/         CommandAck once the switch to the next item (or the
 //   PreviousTrackReq      one before) has started, then a TrackChangedEvent as
 //                         for LoadTrackReq; a Previous that restarts what plays
@@ -54,10 +64,10 @@
 // only to clients that said hello as a window; send_sign_in_page() sends
 // the sign-in page's address only to the client that asked to sign in.
 //
-// When a request changes the play state, volume or repeat mode, the server
-// calls `on_change` before it sends the CommandAck. main() uses it to republish the
-// telemetry page, so a client that reads the page as soon as its ack arrives
-// (`amctl pause` then `amctl status`) already sees the new state.
+// When a request changes the play state, volume, repeat mode or shuffle, the
+// server calls `on_change` before it sends the CommandAck. main() uses it to
+// republish the telemetry page, so a client that reads the page as soon as its
+// ack arrives (`amctl pause` then `amctl status`) already sees the new state.
 //
 // Everything runs on the reactor thread. Requests are handled in the order
 // they arrive, one at a time, so there's nothing to lock.
@@ -87,6 +97,7 @@ namespace am::daemon {
 struct QueueView {
     std::size_t current_index = 0;
     std::span<const common::QueueItem> items;
+    std::uint32_t revision = 0;
 };
 
 // What the server asks main() about tracks: loading one, the play queue
@@ -114,6 +125,13 @@ struct TrackHooks {
     std::function<common::CommandStatus(const common::QueueList&)> replace;
     // QueueAppendReq. Failed if the queue would grow too long.
     std::function<common::CommandStatus(std::span<const common::QueueItem>)> append;
+    // QueuePlayNextReq, QueueRemoveReq, QueueMoveReq and QueuePlayItemReq
+    // (Playback::play_next(), remove(), move_item() and play_from_queue()).
+    // `remove` can change the play state too: removing the last item stops.
+    std::function<common::CommandStatus(std::span<const common::QueueItem>)> play_next;
+    std::function<common::CommandStatus(const common::QueueRemoveBody&)> remove;
+    std::function<common::CommandStatus(const common::QueueMoveBody&)> move;
+    std::function<common::CommandStatus(const common::QueuePlayItemBody&)> play_item;
     // NextTrackReq (Playback::press_next()): the status, whether it was the
     // last item and so a Stop, and whether that Stop changed the play state,
     // which the server then publishes like a StopReq's. An asker whose Stop
@@ -131,6 +149,9 @@ struct TrackHooks {
     std::function<bool(common::RepeatMode)> set_repeat;
     // The repeat mode, for every PlaybackStateEvent.
     std::function<common::RepeatMode()> repeat;
+    // QueueShuffleReq (Playback::set_shuffle()), and shuffle, the same way.
+    std::function<bool(bool)> set_shuffle;
+    std::function<bool()> shuffled;
     // The queue, for the QueueChangedEvent after each HelloAck and change,
     // and the QueueListEvent a QueueGetReq asks for.
     std::function<QueueView()> queue;
@@ -174,8 +195,8 @@ class ControlServer {
     ControlServer& operator=(const ControlServer&) = delete;
     ~ControlServer() = default;
 
-    // Sends every client a PlaybackStateEvent with the current state, volume
-    // and repeat mode. The server does this itself after its own commands;
+    // Sends every client a PlaybackStateEvent with the current state, volume,
+    // repeat mode and shuffle. The server does this itself after its own commands;
     // main() calls it when something else (a media key) changed them.
     void broadcast_state();
 
@@ -183,8 +204,8 @@ class ControlServer {
     // calls it when a switch is done.
     void broadcast_track();
 
-    // The queue changed: one more revision, and every client gets a
-    // QueueChangedEvent with its length and the new revision. The server
+    // The queue changed: every client gets a QueueChangedEvent with its
+    // length and its revision (PlayQueue::revision()). The server
     // does this itself after the requests that change it. The items only go
     // to a client that asks (QueueGetReq): a whole queue is up to 64 KiB, and
     // sending that to every client on every change could fill a slow one's
@@ -222,6 +243,10 @@ class ControlServer {
     void read_from(Client& client);
     void handle(Client& client, const common::FrameHeader& header,
                 std::span<const std::byte> payload);
+    // Runs a request that edits the queue, answers it, and tells everyone
+    // what it changed.
+    void edit_queue(Client& client, const common::FrameHeader& request,
+                    const std::function<common::CommandStatus()>& edit);
 
     void reply(Client& client, const common::FrameHeader& request, common::CommandStatus status);
     void send_state(Client& client);
@@ -246,7 +271,6 @@ class ControlServer {
     std::vector<std::byte> receive_buffer_;
     std::uint64_t next_seq_id_ = 1;
     ClientId next_client_id_ = 1;
-    std::uint32_t queue_revision_ = 0; // one more with every change to the queue
 };
 
 } // namespace am::daemon

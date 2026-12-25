@@ -1,11 +1,12 @@
 #pragma once
 
-// What the daemon remembers across restarts (#385): the volume and the repeat
-// mode. They're lines of key=value in settings.ini, in the folder
+// What the daemon remembers across restarts (#385): the volume, the repeat
+// mode and shuffle. They're lines of key=value in settings.ini, in the folder
 // pal::settings_dir() gives:
 //
 //   volume=35
 //   repeat=all
+//   shuffle=on
 //
 //   SettingsKeeper keeper(folder);          // nullopt: remembers nothing
 //   const Settings settings = keeper.load();
@@ -39,11 +40,12 @@ namespace am::daemon {
 struct Settings {
     std::uint8_t volume_percent = 100;
     common::RepeatMode repeat = common::RepeatMode::Off;
+    bool shuffle = false;
 
     friend bool operator==(const Settings&, const Settings&) = default;
 };
 
-// Ours is two short lines; anything bigger isn't ours.
+// Ours is three short lines; anything bigger isn't ours.
 inline constexpr std::size_t kMaxSettingsBytes = 4096;
 
 inline constexpr std::array<std::pair<std::string_view, common::RepeatMode>, 3> kRepeatNames{{
@@ -59,7 +61,7 @@ inline constexpr std::array<std::pair<std::string_view, common::RepeatMode>, 3> 
             text += name;
         }
     }
-    text += '\n';
+    text += settings.shuffle ? "\nshuffle=on\n" : "\nshuffle=off\n";
     return text;
 }
 
@@ -90,6 +92,10 @@ inline constexpr std::array<std::pair<std::string_view, common::RepeatMode>, 3> 
                 if (name == value) {
                     settings.repeat = mode;
                 }
+            }
+        } else if (key == "shuffle") {
+            if (value == "on" || value == "off") {
+                settings.shuffle = value == "on";
             }
         }
     }
