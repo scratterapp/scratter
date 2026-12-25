@@ -1322,6 +1322,46 @@ TEST_CASE("WebView keeps no cookie, local storage or IndexedDB past its browser"
     CHECK(!seen.has_line("am:seen failed"));
 }
 
+// A dump of the page can hold the tokens (#581).
+TEST_CASE("WebView2's crash dumps are deleted when the web view starts and closes") {
+    const TempProfile profile;
+    const std::filesystem::path crashes = profile.path() / "EBWebView" / "Crashpad" / "reports";
+    const std::filesystem::path planted = crashes / "old.dmp";
+    plant(planted, kStorageMarker);
+    const auto dumps = [&crashes] {
+        int count = 0;
+        std::error_code error;
+        for (const auto& file : std::filesystem::directory_iterator(crashes, error)) {
+            count += file.path().extension() == ".dmp" ? 1 : 0;
+        }
+        return count;
+    };
+    Seen seen;
+    const Pages pages = test_pages();
+    {
+        WebView::Options options = options_for(seen, pages, profile.path());
+        // Chromium's own address that crashes the page's renderer.
+        options.allows = [](const UrlRequest& request) {
+            return request.url.starts_with(kOrigin) || request.url == "edge://crash/";
+        };
+        auto view = start(std::move(options));
+        if (!view) {
+            return;
+        }
+        CHECK(!std::filesystem::exists(planted));
+        REQUIRE(load_page(*view, seen, "a.html"));
+        view->navigate("edge://crash/");
+        REQUIRE(seen.wait([&] { return !seen.gone.empty(); }));
+        for (int tries = 0; tries < 50 && dumps() == 0; ++tries) {
+            std::this_thread::sleep_for(100ms);
+        }
+        if (dumps() == 0) {
+            WARN("WebView2 saved no dump here, so deleting one of its own isn't checked");
+        }
+    }
+    CHECK(dumps() == 0);
+}
+
 TEST_CASE("the user data folder older builds kept is deleted once, and never while it's open") {
     using am::pal::webview2_profile::OldProfile;
     using am::pal::webview2_profile::remove_old;

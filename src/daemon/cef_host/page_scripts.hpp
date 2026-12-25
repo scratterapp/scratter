@@ -43,6 +43,12 @@ namespace am::daemon {
 // The longest Music-User-Token taken. Apple's are a few hundred characters.
 inline constexpr std::size_t kMaxUserTokenBytes = 4096;
 
+// The characters of a JWT and of base64, plain or for addresses.
+[[nodiscard]] constexpr bool is_token_char(char c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' ||
+           c == '/' || c == '=' || c == '-' || c == '_' || c == '.';
+}
+
 // Whether `token` looks like a Music-User-Token: base64 (either alphabet,
 // with its padding) and dots, nothing else, so it can't end the string it
 // sits in. MusicKit's own validateToken() is looser about what it takes, but
@@ -52,10 +58,7 @@ inline constexpr std::size_t kMaxUserTokenBytes = 4096;
         return false;
     }
     for (const char c : token) {
-        const bool base64 = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                            (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=' ||
-                            c == '-' || c == '_' || c == '.';
-        if (!base64) {
+        if (!is_token_char(c)) {
             return false;
         }
     }

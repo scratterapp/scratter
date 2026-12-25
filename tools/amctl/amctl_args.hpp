@@ -554,8 +554,9 @@ struct Coverage {
     case Opcode::QueueShuffleReq:
         return {Kind::Command, "shuffle"};
 
-    // The audio mode: not in the daemon yet.
+    // The audio mode and the equalizer: not in the daemon yet.
     case Opcode::SetAudioModeReq:
+    case Opcode::SetEqualizerReq:
         return {Kind::NotYet, {}};
 
     case Opcode::HelloAck:
@@ -570,6 +571,7 @@ struct Coverage {
     case Opcode::QueueChangedEvent:
     case Opcode::QueueListEvent:
     case Opcode::SignInPageEvent:
+    case Opcode::EqualizerEvent:
         return {Kind::FromDaemon, {}};
     }
     return {Kind::FromDaemon, {}}; // not a listed opcode at all
