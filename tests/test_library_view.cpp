@@ -2462,8 +2462,9 @@ TEST_CASE("New playlist... makes one with the song in it, and says how it went (
         scene.type("Road \"trip\"");
         scene.press(ImGuiKey_Enter);
         CHECK(Scene::dialog() == nullptr);
-        CHECK(wait_for_note() == "Made \xE2\x80\x9CRoad \"trip\"\xE2\x80\x9D with "
-                                 "\xE2\x80\x9CSodium Lights\xE2\x80\x9D");
+        CHECK(wait_for_note() ==
+              "Made \xE2\x80\x9CRoad \"trip\"\xE2\x80\x9D with "
+              "\xE2\x80\x9CSodium Lights\xE2\x80\x9D. It can take a moment to show");
         CHECK(scene.server.wait_for_requests(before + 2, std::chrono::seconds{5}));
     }
     SECTION("the name and the song, as sent") {
@@ -2482,7 +2483,7 @@ TEST_CASE("New playlist... makes one with the song in it, and says how it went (
         scene.server.answer(create_at, {.hang_up = true});
         scene.type("Road");
         scene.press(ImGuiKey_Enter);
-        CHECK(wait_for_note() == "No clear answer from Apple. Look in your playlists for "
+        CHECK(wait_for_note() == "No clear answer from Apple. Press Refresh and look for "
                                  "\xE2\x80\x9CRoad\xE2\x80\x9D before trying again");
         // Sent once; then the playlists are fetched again, to see.
         CHECK(scene.server.wait_for_requests(before + 2, std::chrono::seconds{5}));

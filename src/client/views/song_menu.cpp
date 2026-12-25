@@ -64,7 +64,8 @@ void SongMenu::follow(const DaemonState& state) {
             break;
         case SongAddStatus::Added:
             say(making_
-                    ? "Made " + in_quotes(adding_playlist_) + " with " + in_quotes(adding_title_)
+                    ? "Made " + in_quotes(adding_playlist_) + " with " + in_quotes(adding_title_) +
+                          ". It can take a moment to show"
                     : "Added " + in_quotes(adding_title_) + " to " + in_quotes(adding_playlist_),
                 false);
             break;
@@ -76,7 +77,7 @@ void SongMenu::follow(const DaemonState& state) {
             break;
         case SongAddStatus::Unknown:
             // Never just "try again": it may already be there.
-            say(making_ ? "No clear answer from Apple. Look in your playlists for " +
+            say(making_ ? "No clear answer from Apple. Press Refresh and look for " +
                               in_quotes(adding_playlist_) + " before trying again"
                         : "No clear answer from Apple. Look in " + in_quotes(adding_playlist_) +
                               " for " + in_quotes(adding_title_) + " before adding it again",
