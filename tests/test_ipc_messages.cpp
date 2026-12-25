@@ -129,6 +129,42 @@ TEST_CASE("SetRepeatModeBody round-trips Off, All and One and refuses any other 
     }
 }
 
+TEST_CASE("EqualizerBody carries ten gains and refuses any past 12 dB", "[ipc][messages]") {
+    const EqualizerBody sent{
+        .on = 1,
+        .reserved = 0,
+        .gains = {-120, 120, 0, 1, -1, 35, -35, 60, -60, 119},
+        .reserved_tail = {},
+    };
+    for (const Opcode opcode : {Opcode::SetEqualizerReq, Opcode::EqualizerEvent}) {
+        const auto received = round_trip(opcode, sent);
+        REQUIRE(received.has_value());
+        CHECK(same_bytes(*received, sent));
+    }
+    const auto bytes = std::bit_cast<std::array<std::byte, 24>>(sent);
+    CHECK(bytes[0] == std::byte{1});
+    CHECK(bytes[2] == std::byte{0x88}); // -120, little-endian
+    CHECK(bytes[3] == std::byte{0xFF});
+    CHECK(bytes[20] == std::byte{119}); // the last band
+    CHECK(bytes[21] == std::byte{0});
+
+    // Off keeps its gains.
+    EqualizerBody body = sent;
+    body.on = 0;
+    CHECK(round_trip(Opcode::EqualizerEvent, body).has_value());
+    body.on = 2;
+    CHECK(round_trip(Opcode::EqualizerEvent, body).error() == BodyError::BadValue);
+
+    for (std::size_t band = 0; band < kEqualizerBands; ++band) {
+        for (const int gain : {-32768, -121, 121, 32767}) {
+            INFO("band " << band << ", gain " << gain);
+            body = sent;
+            body.gains[band] = static_cast<std::int16_t>(gain);
+            CHECK(round_trip(Opcode::SetEqualizerReq, body).error() == BodyError::BadValue);
+        }
+    }
+}
+
 TEST_CASE("CommandResultBody round-trips and lands at the spec offsets", "[ipc][messages]") {
     const CommandResultBody sent{
         .request_seq_id = 0x0102030405060708,
@@ -626,6 +662,7 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     check_sizes(std::type_identity<HelloBody>{});
     check_sizes(std::type_identity<SetVolumeBody>{});
     check_sizes(std::type_identity<SetRepeatModeBody>{});
+    check_sizes(std::type_identity<EqualizerBody>{});
     check_sizes(std::type_identity<SeekBody>{});
     check_sizes(std::type_identity<CommandResultBody>{});
     check_sizes(std::type_identity<PlaybackStateBody>{});

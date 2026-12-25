@@ -1,8 +1,4 @@
-# Line and branch coverage (linux-coverage preset). Built with GCC's gcov
-# format, which both GCC and Clang can write; read it with gcovr (see CLAUDE.md).
-# Like the sanitizers, it's added to every target before any is created.
-#
-#   AM_ENABLE_COVERAGE  instrument everything for coverage
+# Must be included before any target is created.
 
 if(NOT AM_ENABLE_COVERAGE)
     return()

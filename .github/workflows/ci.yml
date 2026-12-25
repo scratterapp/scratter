@@ -20,6 +20,11 @@ concurrency:
 # Only main saves its cache: pull requests can read main's, and theirs would push
 # it out of the repo's 10 GB.
 
+# The fuzzers, the debug CEF build and the Windows ASan build run on main, not on
+# every pull request, to leave runners free. The main-branch ruleset requires the
+# first two by name. A skipped job passes that, but only if its name has no
+# ${{ matrix }} in it: GitHub doesn't fill that in for a job it skips.
+
 # Every action is pinned to a full commit SHA, with its version in a comment.
 # A tag like v4 can be moved by whoever controls the action, so a pin is the
 # only way to be sure which code runs here. Dependabot (.github/dependabot.yml)
@@ -32,6 +37,8 @@ jobs:
     outputs:
       linux: ${{ steps.filter.outputs.linux }}
       windows: ${{ steps.filter.outputs.windows }}
+      fuzzed: ${{ steps.filter.outputs.fuzzed }}
+      win32: ${{ steps.filter.outputs.win32 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: filter
@@ -44,6 +51,14 @@ jobs:
             windows:
               - '**'
               - '!src/pal/linux/**'
+            fuzzed:
+              - 'src/common/{ipc_,crc32c,https_url,arena_allocator}*'
+              - 'src/net/catalog_parser*'
+              - 'src/daemon/cef_host/{page_,sign_in_http}*'
+              - 'tests/fuzz_*'
+              - 'tests/data/**'
+            win32:
+              - 'src/pal/win32/**'
 
   # The repo rules a compiler can't check, by tools/check_rules/check_rules.py
   # (its docstring lists them), and no AI attribution in the commit messages
@@ -179,11 +194,12 @@ jobs:
   # fuzzed inputs under ASan and UBSan. The TSan and ASan test runs in the job
   # above cover the rest of the gate. The catalog and page-event parsers are
   # fuzzed here too; the job keeps its old name because the main-branch
-  # ruleset requires a check called "Fuzz IPC frame parser".
+  # ruleset requires a check called "Fuzz IPC frame parser". A pull request
+  # runs it only when it changes the "fuzzed" paths above.
   ipc-fuzz:
     name: Fuzz IPC frame parser
     needs: changes
-    if: needs.changes.outputs.linux == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.fuzzed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -336,25 +352,22 @@ jobs:
   # as ours: that one can't decode AAC, but it builds and links the same.
   # Nothing here plays anything; the hand test on a machine with our AAC build
   # does that.
-  linux-cef-build:
-    name: Linux build (${{ matrix.preset }})
+  linux-cef-release-build:
+    name: Linux build (linux-cef-release)
     needs: changes
     if: needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-latest
     # A normal run takes about 5 minutes. Without a limit, a test that hangs
     # holds the job for GitHub's 6 hours.
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [linux-cef, linux-cef-release]
     env:
+      PRESET: linux-cef-release
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 500M
       CEF_VERSION: 150.0.22
-    steps:
+    steps: &cef-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install build tools
         run: |
@@ -397,26 +410,26 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
-          key: ccache-${{ matrix.preset }}-${{ github.sha }}
-          restore-keys: ccache-${{ matrix.preset }}-
+          key: ccache-${{ env.PRESET }}-${{ github.sha }}
+          restore-keys: ccache-${{ env.PRESET }}-
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }} -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
+        run: cmake --preset ${{ env.PRESET }} -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
       - name: Build
-        run: cmake --build --preset ${{ matrix.preset }}
+        run: cmake --build --preset ${{ env.PRESET }}
       - name: Save ccache
         if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
-          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+          key: ccache-${{ env.PRESET }}-${{ github.sha }}
       - name: Test
         # The usual tests, with a daemon that links CEF but plays the tone.
-        run: dbus-run-session -- ctest --preset ${{ matrix.preset }} -j "$(nproc)" --timeout 300
+        run: dbus-run-session -- ctest --preset ${{ env.PRESET }} -j "$(nproc)" --timeout 300
       - name: Check hardening
         # The only Release build in CI, so the only one with every flag from
         # cmake/Hardening.cmake (FORTIFY_SOURCE needs optimization). Each grep
         # fails the step if its mark is missing.
-        if: matrix.preset == 'linux-cef-release'
+        if: env.PRESET == 'linux-cef-release'
         run: |
           daemon=build/linux-cef-release/scratterd
           readelf -hW "$daemon" | grep -q 'Position-Independent Executable'
@@ -424,6 +437,20 @@ jobs:
           readelf -dW "$daemon" | grep -q BIND_NOW
           nm -D "$daemon" | grep -q __stack_chk_fail
           nm -D "$daemon" | grep -q '_chk@'
+
+  linux-cef-build:
+    name: Linux build (linux-cef)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PRESET: linux-cef
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+      CEF_VERSION: 150.0.22
+    steps: *cef-steps
 
   windows-build:
     name: Windows build
@@ -454,7 +481,7 @@ jobs:
   windows-asan:
     name: Windows build (windows-msvc-asan)
     needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.win32 == 'true'
     runs-on: windows-latest
     # Instrumented code builds and runs slower than windows-build.
     timeout-minutes: 45
