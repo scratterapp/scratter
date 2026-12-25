@@ -25,6 +25,14 @@ A file listed in UNREACHABLE_STUBS isn't counted either, even though this
 build compiles it: it's a stub whose lines no code can reach, so no test can
 run them.
 
+A single line CI can't reach (no sound card, no PipeWire session) is skipped by
+ending it with `// coverage: <reason>`. It marks that line only, and a changed
+line with the marker and no reason fails the check. The check prints what it
+skipped. Put the marker on the line listed as never run, and run clang-format
+afterwards: if the line gets too long it can wrap the statement, leaving the
+marker on only one of the pieces, or push the end of the reason onto the next
+line, so keep the reason short.
+
 The --gcov tool must match the compiler: `llvm-cov gcov` (or llvm-cov-20 gcov)
 for Clang, `gcov` for GCC. Linux only. Needs Python 3, git and gcov. Exits 0
 when the changed lines are covered enough, 1 when not.
@@ -62,6 +70,10 @@ UNREACHABLE_STUBS = {
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 GCOV_LINE = re.compile(r"^\s*([^:]+):\s*(\d+):")
+# Strings, chars and /* */ comments are matched so a // inside one isn't taken
+# for a comment. A char is one character or escape, so 1'000'000 isn't one.
+TOKEN = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\[^']+|[^'\\])'|/\*.*?\*/|//(.*)""")
+MARKER = re.compile(r"\s*coverage:[\s:;,.\-]*(.*)")
 
 
 def changed_lines(base: str) -> dict[str, set[int]]:
@@ -79,6 +91,26 @@ def changed_lines(base: str) -> dict[str, set[int]]:
             start, count = int(hunk.group(1)), int(hunk.group(2) or "1")
             lines.setdefault(path, set()).update(range(start, start + count))
     return {path: numbers for path, numbers in lines.items() if numbers}
+
+
+def marker_reason(line: str) -> str | None:
+    """The reason of the line's `// coverage:` comment ("" if it gives none), or None."""
+    for token in TOKEN.finditer(line):
+        if token.group(1) is not None:
+            marker = MARKER.match(token.group(1))
+            return marker.group(1).strip() if marker else None
+    return None
+
+
+def markers(path: str, numbers: set[int]) -> dict[int, str]:
+    """Line number -> reason, for the changed lines of a file that carry the marker."""
+    file = REPO / path
+    if not file.is_file():
+        return {}
+    text = file.read_text(encoding="utf-8", errors="replace").split("\n")
+    found = {number: marker_reason(text[number - 1].rstrip("\r"))
+             for number in sorted(numbers) if number <= len(text)}
+    return {number: why for number, why in found.items() if why is not None}
 
 
 def parse_gcov(text: str, counts: dict[str, dict[int, bool]]) -> None:
@@ -137,9 +169,14 @@ def main() -> int:
     changed = changed_lines(args.base)
     counts = line_counts(args.build, shlex.split(args.gcov))
 
-    total = ran_total = 0
+    total = ran_total = skipped = 0
     problems = 0
     for path, numbers in sorted(changed.items()):
+        marked = markers(path, numbers)
+        for number, why in marked.items():
+            if not why:
+                print(f"{path}:{number}: `// coverage:` without a reason")
+                problems += 1
         lines = counts.get(str((REPO / path).resolve()))
         reason = reason_not_counted(path, built=lines is not None)
         if reason:
@@ -152,6 +189,11 @@ def main() -> int:
                 problems += 1
             continue
         code = sorted(number for number in numbers if number in lines)
+        for number in code:
+            if marked.get(number):
+                print(f"{path}:{number}: skipped ({marked[number]})")
+                skipped += 1
+        code = [number for number in code if not marked.get(number)]
         missed = [number for number in code if not lines[number]]
         total += len(code)
         ran_total += len(code) - len(missed)
@@ -159,6 +201,8 @@ def main() -> int:
             print(f"{path}: {len(code) - len(missed)} of {len(code)} changed lines ran"
                   + (f"; never ran: {', '.join(map(str, missed))}" if missed else ""))
 
+    if skipped:
+        print(f"skipped {skipped} changed line{'' if skipped == 1 else 's'} marked // coverage:")
     if total == 0:
         print("no changed line compiles to code this build runs")
         share = 100.0

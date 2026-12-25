@@ -1,23 +1,7 @@
 #pragma once
 
-// Lock-free single-producer, single-consumer ring buffer for interleaved PCM
-// audio (spec section 3.1.3).
-//
-// One thread writes (the CEF audio callback), one thread reads (the PipeWire or
-// WASAPI callback). Neither side ever blocks, allocates, or makes a syscall, so
-// both are safe to call from a real-time audio thread.
-//
-// Both sides work in two steps: reserve a region, fill or drain it in place,
-// then commit. Because the buffer wraps around, a region can be split in two:
-// `first` runs to the end of storage and `second` continues from the start.
-//
-//   Producer:                              Consumer:
-//     auto w = buf.reserve_write(n);         auto r = buf.reserve_read(n);
-//     copy into w.first, then w.second       copy out of r.first, then r.second
-//     buf.commit_write(w.frames_reserved);   buf.commit_read(r.frames_reserved);
-//
-// Calling a producer method from two threads at once (or a consumer method from
-// two threads at once) is a data race. The class does not detect it.
+// Lock-free single-producer, single-consumer (spec 3.1.3). Two producers or two consumers at once
+// is an undetected data race.
 
 #include <algorithm>
 #include <atomic>
@@ -53,16 +37,11 @@ class alignas(kCacheLineSize) LockFreeSpscAudioBuffer {
         std::size_t frames_reserved;
     };
 
-    // --- Producer side -----------------------------------------------------
-
-    // Reserves up to `requested_frames` of free space. May return fewer frames
-    // (or zero) when the buffer is nearly full. Nothing becomes visible to the
-    // consumer until commit_write().
+    // Nothing is visible to the consumer until commit_write().
     [[nodiscard]] WriteReservation reserve_write(std::size_t requested_frames) noexcept {
         const std::size_t write = write_frame_idx_.load(std::memory_order_relaxed);
         std::size_t free_frames = FrameCapacity - (write - cached_read_frame_idx_);
 
-        // Only touch the consumer's cache line when the stale copy says we're short.
         if (free_frames < requested_frames) {
             cached_read_frame_idx_ = read_frame_idx_.load(std::memory_order_acquire);
             free_frames = FrameCapacity - (write - cached_read_frame_idx_);
@@ -84,29 +63,22 @@ class alignas(kCacheLineSize) LockFreeSpscAudioBuffer {
         };
     }
 
-    // Publishes `written_frames` to the consumer. Must not exceed the
-    // frames_reserved of the last reserve_write().
+    // At most what reserve_write() returned.
     void commit_write(std::size_t written_frames) noexcept {
         const std::size_t next = write_frame_idx_.load(std::memory_order_relaxed) + written_frames;
         write_frame_idx_.store(next, std::memory_order_release);
     }
 
-    // --- Consumer side -----------------------------------------------------
-
-    // Number of committed frames waiting to be read.
     [[nodiscard]] std::size_t available_read_frames() noexcept {
         const std::size_t read = read_frame_idx_.load(std::memory_order_relaxed);
         cached_write_frame_idx_ = write_frame_idx_.load(std::memory_order_acquire);
         return cached_write_frame_idx_ - read;
     }
 
-    // Reserves up to `requested_frames` of committed audio for reading in place.
-    // May return fewer frames (or zero) when the buffer is nearly empty.
     [[nodiscard]] ReadReservation reserve_read(std::size_t requested_frames) noexcept {
         const std::size_t read = read_frame_idx_.load(std::memory_order_relaxed);
         std::size_t ready_frames = cached_write_frame_idx_ - read;
 
-        // Only touch the producer's cache line when the stale copy says we're short.
         if (ready_frames < requested_frames) {
             cached_write_frame_idx_ = write_frame_idx_.load(std::memory_order_acquire);
             ready_frames = cached_write_frame_idx_ - read;
@@ -128,29 +100,22 @@ class alignas(kCacheLineSize) LockFreeSpscAudioBuffer {
         };
     }
 
-    // Hands `consumed_frames` back to the producer. Must not exceed the
-    // frames_reserved of the last reserve_read() (or available_read_frames()).
+    // At most what reserve_read() or available_read_frames() returned.
     void commit_read(std::size_t consumed_frames) noexcept {
         const std::size_t next = read_frame_idx_.load(std::memory_order_relaxed) + consumed_frames;
         read_frame_idx_.store(next, std::memory_order_release);
     }
 
   private:
-    // Indices count frames since construction and are never masked; they wrap
-    // at SIZE_MAX, and because FrameCapacity is a power of two the unsigned
-    // subtraction `write - read` stays correct across that wrap.
+    // Indices are never masked; unsigned subtraction stays correct across the wrap because
+    // FrameCapacity is a power of two.
 
-    // Producer's cache line. The consumer only reads write_frame_idx_ when it
-    // has run out of data, so the line rarely bounces between cores.
     alignas(kCacheLineSize) std::atomic<std::size_t> write_frame_idx_{0};
     std::size_t cached_read_frame_idx_{0};
 
-    // Consumer's cache line, mirrored.
     alignas(kCacheLineSize) std::atomic<std::size_t> read_frame_idx_{0};
     std::size_t cached_write_frame_idx_{0};
 
-    // The daemon pins this with mlock()/VirtualLock() through the PAL; this
-    // header stays OS-agnostic.
     alignas(kCacheLineSize) SampleT storage_[kSampleCapacity]{};
 };
 

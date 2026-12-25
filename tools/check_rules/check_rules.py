@@ -5,6 +5,7 @@
     tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | doc-paths | app-name | banned
     tools/check_rules/check_rules.py commits BASE HEAD
     tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
+    tools/check_rules/check_rules.py clean-description < description
 
 all runs every check except commits; ctest runs it too (the check_rules test),
 so a local test run catches what CI's rules job would.
@@ -73,6 +74,11 @@ words) for an issue it finishes, "Part of #N" for one it doesn't, unless
 --no-issue says the PR has the no-issue label. Dependabot's
 PRs close no issue. CI runs it again when the description or labels change.
 
+clean-description: prints a pull request's or issue's description without the
+hidden marker line and the footer that Claude's GitHub connection adds,
+everything else byte for byte the same. CI saves the result as the
+description, and for a pull request runs pr on it.
+
 Exits 0 when clean and 1 with one line per problem otherwise. Needs Python 3
 and git, nothing else. Run the tests with
     python3 tools/check_rules/test_check_rules.py
@@ -112,6 +118,11 @@ COAUTHOR = re.compile(r"^\s*co-" + r"authored-by:.*" + AI_NAMES, re.IGNORECASE)
 # so that a line that mentions a name later on doesn't count.
 GENERATED = re.compile(r"\bgener" + r"ated (?:with|by)\W{0,4}" + AI_NAMES, re.IGNORECASE)
 SESSION_LINK = re.compile(r"\bclaude" + r"\.ai/", re.IGNORECASE)
+
+# Only at the very start and the very end, so a description can still quote them.
+PR_MARKER = re.compile(r"\A<!-- claude-" + r"projects-attribution: [^\r\n]*-->[ \t]*(?:\r?\n)*")
+PR_FOOTER = re.compile(
+    r"(?:(?:\A|(?:\r?\n)+)---\r?\n_Gener" + r"ated by \[Claude Code\]\(https://claude" + r"\.ai/code\)_\s*)+\Z")
 
 
 def os_conditionals_in(text: str) -> list[tuple[int, str]]:
@@ -568,6 +579,10 @@ def attribution_in(message: str) -> list[str]:
     return found
 
 
+def clean_description(description: str) -> str:
+    return PR_FOOTER.sub("", PR_MARKER.sub("", description))
+
+
 def commit_messages(base: str, head: str, repo: Path = REPO) -> list[tuple[str, str]]:
     """Returns (hash, message) for each commit in base..head. git's errors go to stderr."""
     out = subprocess.run(
@@ -617,6 +632,10 @@ def main(argv: list[str]) -> int:
             print(f"{what}: {len(problems)} found")
             failed |= bool(problems)
         return 1 if failed else 0
+    if argv == ["clean-description"]:
+        # Bytes, because text mode would turn GitHub's \r\n into \n.
+        sys.stdout.buffer.write(clean_description(sys.stdin.buffer.read().decode()).encode())
+        return 0
     if len(argv) == 1 and argv[0] in LOCAL_CHECKS:
         check, what = LOCAL_CHECKS[argv[0]]
         problems = check(REPO)
