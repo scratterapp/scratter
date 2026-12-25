@@ -122,6 +122,7 @@ let atEnd = false;        // the last amSeek() was to the song's end
 let element = null;       // the audio element this load plays through, once a seek has found it
 let nextId = null;        // the song after songId in the daemon's queue, if there is one
 let queued = null;        // nextId in MusicKit's queue: { id, index, item }
+let queueing = false;     // a playLater() for this load hasn't answered yet
 let endSent = false;      // am:ended has been printed for this load
 let ready = false;        // the song has loaded and can play, pause and seek
 let loads = 0;            // counts loads, so a superseded one gives up
@@ -269,11 +270,35 @@ function queueNext(mine) {
   const id = nextId;
   const instance = music;
   if (!id || (instance.queue?.items?.length ?? kMostQueued) >= kMostQueued) return;
+  queueing = true;
   instance.playLater({ song: id }).then(() => {
     if (mine !== loads || music !== instance) return; // the page has moved on
+    queueing = false;
     const items = instance.queue?.items ?? [];
     queued = { id, index: items.length - 1, item: items.at(-1) };
-  }, (e) => console.log(`next song ${id}: ${clean(e?.errorCode ?? '')} ${clean(e?.message ?? e)}`));
+    if (id !== nextId) replaceNext(mine); // amNext() came meanwhile
+  }, (e) => {
+    console.log(`next song ${id}: ${clean(e?.errorCode ?? '')} ${clean(e?.message ?? e)}`);
+    if (mine !== loads || music !== instance) return;
+    queueing = false;
+    if (id !== nextId) queueNext(mine);
+  });
+}
+
+// Takes the song queued before out of MusicKit's queue, or MusicKit would move
+// on to it when this one ends, and queues nextId instead.
+function replaceNext(mine) {
+  const old = queued;
+  queued = null;
+  if (old && old.index !== music.nowPlayingItemIndex &&
+      music.queue?.item?.(old.index) === old.item) {
+    try {
+      music.queue.remove(old.index);
+    } catch (e) {
+      console.log(`next song ${old.id}: ${clean(e?.message ?? e)}`);
+    }
+  }
+  queueNext(mine);
 }
 
 // Plays the queued song from MusicKit's queue, if it's songId and still there.
@@ -344,6 +369,7 @@ async function load() {
   endSent = false;
   const next = queued;
   queued = null;
+  queueing = false;
   // A sign-out finishes first, so the song doesn't load still signed in.
   await tokenApplied;
   if (mine !== loads) return;
@@ -573,6 +599,15 @@ window.amLoad = (catalogId, number, next) => {
   } else {
     waiting = true; // amConfigure is still running, and loads the song when it's done
   }
+};
+
+// The song after this one in the daemon's queue changed: `next` now, or none if
+// it's missing. While the song loads it's only noted, and queued after it.
+window.amNext = (next) => {
+  const id = next ? String(next) : null;
+  if (id === nextId) return;
+  nextId = id;
+  if (music && ready && !queueing) replaceNext(loads);
 };
 
 window.amPlay = () => {

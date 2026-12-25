@@ -133,6 +133,31 @@ TEST_CASE("the page's scripts wait for it to load, in order") {
           Strings{"run amSetUserToken(\"u\")", "run amLoad(\"5\", \"6\")", "run amPlay()"});
 }
 
+TEST_CASE("a new next song goes to the page, and with the song when it loads again") {
+    FakeBrowser browser;
+    PageSession<FakeBrowser> session(browser);
+    const auto now = Clock::now();
+    CHECK(session.opening(kPlayerUrl) == kPlayer);
+    session.set_next_song("amLoad(1, 2)", "amNext(2)"); // no song yet
+    session.page_loaded(kPlayerUrl, now);
+    CHECK(browser.take().empty());
+
+    session.load_song("amLoad(1)");
+    CHECK(browser.take() == Strings{"run amLoad(1)"});
+    session.set_next_song("amLoad(1, 2)", "amNext(2)");
+    CHECK(browser.take() == Strings{"run amNext(2)"});
+    session.page_loaded(kPlayerUrl, now);
+    CHECK(browser.take() == Strings{"run amLoad(1, 2)"});
+
+    // While the page is on its way only the song keeps it.
+    session.reload_now();
+    browser.take();
+    session.set_next_song("amLoad(1, 3)", "amNext(3)");
+    CHECK(browser.take().empty());
+    session.page_loaded(kPlayerUrl, now);
+    CHECK(browser.take() == Strings{"run amLoad(1, 3)"});
+}
+
 TEST_CASE("a page asked for before the browser is up is the one it opens") {
     FakeBrowser browser;
     PageSession<FakeBrowser> session(browser);

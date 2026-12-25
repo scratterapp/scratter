@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <random>
 #include <string_view>
 
 namespace am::client {
@@ -48,8 +49,8 @@ class HomeView {
     void draw(const Fonts& fonts, std::string_view problem, SongMenu& menu);
 
     // Call often, also while the page isn't shown: songs can come in after the
-    // user has moved on. Each click comes out once.
-    [[nodiscard]] std::optional<ItemPlayer::Play> take_play();
+    // user has moved on. Each click comes out once. `shuffle` as in ItemPlayer::take().
+    [[nodiscard]] std::optional<ItemPlayer::Play> take_play(std::mt19937_64* shuffle);
 
     // Something else was played: a click still waiting for its songs is off.
     void forget_play() { player_.forget(); }
