@@ -126,6 +126,7 @@ void LibraryView::follow_active_playlist(const DaemonState& state) {
 }
 
 void LibraryView::play_when_ready(const DaemonState& state, DaemonLink& link) {
+    shuffle_.follow(state); // draw() may not have run since it changed
     std::mt19937_64* const shuffle = shuffle_.shown() ? &rng_ : nullptr;
     std::optional<ItemPlayer::Play> play =
         home_ != nullptr ? home_->take_play(shuffle) : std::nullopt;
