@@ -31,6 +31,7 @@
 //   QueuePlayNextReq     queue list           client, to add right after the item playing
 //   QueueRemoveReq       QueueRemoveBody      client, to take one item out
 //   QueueMoveReq         QueueMoveBody        client, to move one item
+//   QueuePlayItemReq     QueuePlayItemBody    client, to play one item of the queue as it is
 //   QueueShuffleReq      QueueShuffleBody     client, to turn shuffle on or off
 //   NextTrackReq         (none)               client, to play the next item in the queue
 //   PreviousTrackReq     (none)               client, to go back an item or to the start
@@ -297,6 +298,16 @@ struct QueueMoveBody {
     std::array<std::uint8_t, 4> reserved; // sent as zero; makes the size 16 with no padding
 };
 
+// QueuePlayItemReq. Plays the item at `index` of the queue as it is: the order,
+// shuffle and the revision stay, where a QueueReplaceReq with the same items
+// would shuffle them again. The play state carries over as for NextTrackReq, and
+// the item already playing starts again. `revision` as in QueueRemoveBody.
+struct QueuePlayItemBody {
+    std::uint32_t index;                  // below kMaxQueueItems
+    std::uint32_t revision;               // as in QueueListHead
+    std::array<std::uint8_t, 8> reserved; // sent as zero; makes the size 16 with no padding
+};
+
 // QueueShuffleReq. On keeps the item playing and shuffles what comes after it;
 // off goes back to the original order, from the item playing.
 struct QueueShuffleBody {
@@ -537,6 +548,8 @@ static_assert(offsetof(QueueRemoveBody, revision) == 4);
 static_assert(WireBody<QueueMoveBody> && sizeof(QueueMoveBody) == 16);
 static_assert(offsetof(QueueMoveBody, to) == 4);
 static_assert(offsetof(QueueMoveBody, revision) == 8);
+static_assert(WireBody<QueuePlayItemBody> && sizeof(QueuePlayItemBody) == 16);
+static_assert(offsetof(QueuePlayItemBody, revision) == 4);
 static_assert(WireBody<QueueShuffleBody> && sizeof(QueueShuffleBody) == 8);
 static_assert(WireBody<QueueStatusBody> && sizeof(QueueStatusBody) == 16);
 static_assert(offsetof(QueueStatusBody, revision) == 4);
@@ -752,6 +765,10 @@ static_assert(!is_valid(QueueStatusBody{.count = 4096, .revision = 1, .reserved 
 
 [[nodiscard]] constexpr bool is_valid(const QueueMoveBody& body) noexcept {
     return body.from < kMaxQueueItems && body.to < kMaxQueueItems;
+}
+
+[[nodiscard]] constexpr bool is_valid(const QueuePlayItemBody& body) noexcept {
+    return body.index < kMaxQueueItems;
 }
 
 [[nodiscard]] constexpr bool is_valid(const QueueShuffleBody& body) noexcept {

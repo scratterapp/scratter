@@ -483,6 +483,7 @@ struct Coverage {
     case Opcode::QueueShuffleReq:
     case Opcode::QueuePlayNextReq:
     case Opcode::QueueMoveReq:
+    case Opcode::QueuePlayItemReq:
         return {Kind::NotYet, {}};
 
     case Opcode::HelloAck:
