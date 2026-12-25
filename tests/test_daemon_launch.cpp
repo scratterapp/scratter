@@ -22,6 +22,7 @@
 #include <type_traits>
 #include <vector>
 
+#include <fcntl.h>
 #include <unistd.h>
 
 using namespace std::chrono_literals;
@@ -140,6 +141,18 @@ TEST_CASE("the daemon is on its own: session, folder, input and signals", "[daem
     CHECK(wait_for_exit(*daemon) == 0);
     CHECK(read(state.log) == "own session\n" + fs::canonical(kShell.parent_path()).string() +
                                  "\nno input\nSigBlk:\t0000000000000000\n");
+}
+
+TEST_CASE("the daemon doesn't keep the window's open files", "[daemon_launch]") {
+    const StateFolder state;
+    // Without O_CLOEXEC, like one a launcher left open in the window.
+    const int fd = ::open("/dev/null", O_RDONLY);
+    REQUIRE(fd > STDERR_FILENO);
+    auto daemon = launch_script("[ -e /proc/$$/fd/" + std::to_string(fd) + " ] || echo closed");
+    ::close(fd);
+    REQUIRE(daemon.has_value());
+    CHECK(wait_for_exit(*daemon) == 0);
+    CHECK(read(state.log) == "closed\n");
 }
 
 TEST_CASE("letting go of a LaunchedDaemon leaves it running", "[daemon_launch]") {

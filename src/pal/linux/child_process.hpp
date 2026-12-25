@@ -21,7 +21,7 @@ extern char** environ; // NOLINT(readability-redundant-declaration)
 namespace am::pal::child_process {
 
 // posix_spawn's two option objects, set up for a program that lives on its
-// own. Three things it would otherwise inherit from us are reset:
+// own. Four things it would otherwise inherit from us are reset:
 //
 //   - The signals. A new process starts with its parent's blocked set, and the
 //     daemon blocks SIGINT and SIGTERM to read them from a signalfd
@@ -30,6 +30,8 @@ namespace am::pal::child_process {
 //     a Ctrl-C meant for us, or by our terminal closing.
 //   - Standard input, which reads /dev/null: a background process that reads
 //     the terminal gets stopped.
+//   - Every other open file: one without O_CLOEXEC, such as a launcher's lock
+//     or pipe, would stay open for as long as the program runs.
 struct SpawnOptions {
     posix_spawn_file_actions_t actions{};
     posix_spawnattr_t attributes{};
@@ -46,6 +48,7 @@ struct SpawnOptions {
         ::posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF |
                                                     POSIX_SPAWN_SETSID);
         ::posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        ::posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1);
     }
     ~SpawnOptions() {
         ::posix_spawnattr_destroy(&attributes);
