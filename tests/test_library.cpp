@@ -251,10 +251,17 @@ TEST_CASE("finding songs doesn't mind capitals, accents or curly apostrophes (#6
 TEST_CASE("a song is found by words from its title, artist and album (#623)", "[library]") {
     using am::client::rows_with;
     using Rows = std::vector<std::size_t>;
-    const std::array<Song, 3> songs{
-        Song{.title = "Halo", .artist = "Beyonc\xC3\xA9", .album = "I Am"},
-        Song{.title = "Get Lucky", .artist = "Daft Punk", .album = "Random Access Memories"},
-        Song{.title = "One More Time", .artist = "Daft Punk", .album = "Discovery"},
+    const auto song = [](std::string_view title, std::string_view artist, std::string_view album) {
+        Song made;
+        made.title = title;
+        made.artist = artist;
+        made.album = album;
+        return made;
+    };
+    const std::array songs{
+        song("Halo", "Beyonc\xC3\xA9", "I Am"),
+        song("Get Lucky", "Daft Punk", "Random Access Memories"),
+        song("One More Time", "Daft Punk", "Discovery"),
     };
     CHECK(rows_with(songs, "beyonce") == Rows{0});
     CHECK(rows_with(songs, "daft") == Rows{1, 2});

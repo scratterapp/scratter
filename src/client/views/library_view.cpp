@@ -579,7 +579,7 @@ void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
 
 void LibraryView::draw_find_box(std::span<const net::Song> tracks) {
     const float em = ImGui::GetFontSize();
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_F) &&
+    if (ImGui::IsKeyChordPressed(flags(ImGuiMod_Ctrl, ImGuiKey_F)) &&
         !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
         ImGui::SetKeyboardFocusHere();
     }
