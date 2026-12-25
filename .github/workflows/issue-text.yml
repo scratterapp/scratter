@@ -1,0 +1,41 @@
+name: Issue text
+
+# Takes the lines Claude's GitHub connection adds out of issue descriptions, as
+# pr-text.yml does for pull requests. The save doesn't start this again: GitHub
+# starts no workflows for edits made with the workflow's own token.
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  clean-description:
+    name: Clean the description
+    if: contains(github.event.issue.body, 'claude')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Issue events check out main, so only merged code runs with this token.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Clean it, unless someone has edited it since
+        # The text goes through env, never into the script itself, so nothing
+        # in a description can run as shell.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: repos/${{ github.repository }}/issues/${{ github.event.issue.number }}
+          DESCRIPTION: ${{ github.event.issue.body }}
+        run: |
+          printf '%s' "$DESCRIPTION" > "$RUNNER_TEMP/original"
+          python3 -I tools/check_rules/check_rules.py clean-description < "$RUNNER_TEMP/original" > "$RUNNER_TEMP/cleaned"
+          if cmp -s "$RUNNER_TEMP/original" "$RUNNER_TEMP/cleaned"; then exit 0; fi
+          current=$(gh api "$ISSUE" --jq '.body // ""')
+          if [ "$current" != "$(printf '%s' "$DESCRIPTION")" ]; then
+            echo "The description changed since this run started; the newer run cleans it."
+            exit 0
+          fi
+          gh api -X PATCH "$ISSUE" -F body=@"$RUNNER_TEMP/cleaned" --silent

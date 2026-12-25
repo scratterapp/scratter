@@ -159,9 +159,13 @@ TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
     CHECK(kPlayer.starts_with(view.page_origin));
     CHECK(view.user_data_dir == "profile");
     CHECK(view.sample_rate_hz == 44100);
-    Strings switches{"--disable-background-timer-throttling", "--disable-renderer-backgrounding",
-                     "--disable-backgrounding-occluded-windows", "--disable-gpu",
-                     "--disable-features=HardwareMediaKeyHandling"};
+    Strings switches{"--disable-background-timer-throttling",
+                     "--disable-renderer-backgrounding",
+                     "--disable-backgrounding-occluded-windows",
+                     "--disable-gpu",
+                     "--disable-features=HardwareMediaKeyHandling",
+                     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                     "--webrtc-ip-handling-policy=disable_non_proxied_udp"};
     CHECK(view.browser_arguments == switches);
     REQUIRE(view.page);
     CHECK(view.page(kPlayerUrl).has_value());

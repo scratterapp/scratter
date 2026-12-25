@@ -295,6 +295,7 @@ void ControlServer::send_state(Client& client) {
                                                   .state = tracks_.state(),
                                                   .volume_percent = audio_.volume(),
                                                   .repeat_mode = tracks_.repeat(),
+                                                  .shuffle = 0,
                                                   .reserved = {},
                                               });
     send(client, frame);
