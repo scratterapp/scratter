@@ -1958,6 +1958,8 @@ TEST_CASE("a release build turns crash dumps off, unless it's told not to (#299)
         REQUIRE(client.connect(name)); // so it's past its start
         rlimit limit{};
         REQUIRE(::prlimit(daemon.pid, RLIMIT_CORE, nullptr, &limit) == 0);
+        REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+        CHECK(daemon.wait_for_exit(10s) == 0);
         return limit.rlim_cur;
     };
     RuntimeDir dir;

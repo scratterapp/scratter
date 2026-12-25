@@ -9,8 +9,9 @@
 
 namespace am::pal {
 
-// From here on, a crash of this process, or of one it starts, leaves no dump.
-// Call it before a token is read. There's no way to turn dumps back on.
+// From here on, a crash of this process leaves no dump. Each platform's file
+// says what happens to the programs it starts. Call it before a token is read.
+// There's no way to turn dumps back on.
 //
 //   std::errc::function_not_supported   this platform's version isn't written
 //                                       yet: dumps stay as the system has them
