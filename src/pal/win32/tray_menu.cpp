@@ -215,6 +215,16 @@ void TrayMenu::draw(const DRAWITEMSTRUCT& item) const {
     RECT inside{area.left + px(kPad), area.top, area.right - px(kPad), area.bottom};
     constexpr UINT kOneLine = DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
 
+    // The song too: the arrow keys stop on it, though it can't be picked.
+    if ((item.itemState & ODS_SELECTED) != 0 && row.kind != Kind::Line) {
+        ::SelectObject(dc, highlight_.get());
+        ::SelectObject(dc, ::GetStockObject(NULL_PEN));
+        const int inset = px(4);
+        const int corner = px(8);
+        ::RoundRect(dc, area.left + inset, area.top + px(1), area.right - inset + 1,
+                    area.bottom - px(1) + 1, corner, corner);
+    }
+
     switch (row.kind) {
     case Kind::Song: {
         ::SelectObject(dc, bold_font_.get());
@@ -239,14 +249,6 @@ void TrayMenu::draw(const DRAWITEMSTRUCT& item) const {
         break;
     }
     case Kind::Item: {
-        if ((item.itemState & ODS_SELECTED) != 0) {
-            ::SelectObject(dc, highlight_.get());
-            ::SelectObject(dc, ::GetStockObject(NULL_PEN));
-            const int inset = px(4);
-            const int corner = px(8);
-            ::RoundRect(dc, area.left + inset, area.top + px(1), area.right - inset + 1,
-                        area.bottom - px(1) + 1, corner, corner);
-        }
         ::SetTextColor(dc, kText);
         ::SelectObject(dc, icon_font_.get());
         ::DrawTextW(dc, &row.icon, 1, &inside, kOneLine | DT_VCENTER);

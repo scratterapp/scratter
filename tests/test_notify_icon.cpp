@@ -344,9 +344,11 @@ TEST_CASE("the tray menu is dark, and the item under the mouse stands out (#471)
         const bool line = i == 1 || i == 5;
         CHECK((drawn.light() == 0) == line);
     }
-    const Drawn lit = draw_item(menu, 2, ODS_SELECTED);
-    CHECK(lit.at(lit.width / 2, 4) != kDark);
-    CHECK(draw_item(menu, 2, 0).at(lit.width / 2, 4) == kDark);
+    for (const UINT i : {0U, 2U}) { // the arrow keys stop on the song too
+        const Drawn lit = draw_item(menu, i, ODS_SELECTED);
+        CHECK(lit.at(lit.width / 2, 2) != kDark);
+        CHECK(draw_item(menu, i, 0).at(lit.width / 2, 2) == kDark);
+    }
 }
 
 TEST_CASE("a long title doesn't stretch the tray menu, and no song says so (#471)",
