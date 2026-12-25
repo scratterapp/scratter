@@ -123,8 +123,8 @@ The October 2026 security audit found these.
   CEF branch, at most two weeks behind Chrome's latest security update, and the
   release notes name the version. Chromium fixes security bugs every week or
   two, so plan to put out a new build after each Chrome security release.
-- [ ] **The GPU decision is made.** Proposed: keep what each browser does. Kero agreed on
-  2026-12-25, Robbie still has to.
+- [x] **The GPU decision is made.** We keep what each browser does. Robbie and Kero both
+  agreed on 2026-12-25.
   - **Windows:** WebView2 runs its GPU and audio code in processes of its own, never in ours.
   - **Linux:** QtWebEngine draws on threads of the daemon, which also holds the login (seen
     with QtWebEngine 6.12: no GPU process). Its audio service has a process of its own. The GPU is off
