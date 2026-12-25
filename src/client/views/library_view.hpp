@@ -95,15 +95,14 @@ class LibraryView {
     // The space between the repeat button and the volume's label last frame,
     // for the tests; 0 if the volume didn't fit.
     [[nodiscard]] float volume_gap() const { return volume_gap_; }
-    // The newest "play this queue row now" sent from the queue panel, for the
-    // tests: its ReplaceQueue request, the row, and how many items it carried.
-    struct QueueJump {
+    // The newest change or jump sent from the queue panel and its request, for
+    // the tests.
+    struct SentQueueEdit {
         RequestId request = 0;
-        std::size_t index = 0;
-        std::size_t items = 0;
+        QueueEdit edit;
     };
-    [[nodiscard]] const std::optional<QueueJump>& last_queue_jump() const {
-        return last_queue_jump_;
+    [[nodiscard]] const std::optional<SentQueueEdit>& last_queue_edit() const {
+        return last_queue_edit_;
     }
     // The newest ReplaceQueue request sent from this view (if still tracked),
     // for the tests.
@@ -138,7 +137,7 @@ class LibraryView {
     // items, that row as current. The daemon moves the queue's revision
     // (QueueChangedEvent), the link fetches the list again, and the playlist
     // the queue came from stays the one "Playing from" names.
-    void jump_to_queue_row(std::size_t index, const DaemonState& state, DaemonLink& link);
+    void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);
     // `request` changes the queue but not what it came from: when the daemon
     // has done it, the playlist that plays now is still the one named.
     void keep_active_playlist(RequestId request, const DaemonState& state);
@@ -167,7 +166,7 @@ class LibraryView {
     bool search_open_ = false;
     bool settings_open_ = false;
     bool queue_open_ = false; // the queue panel is open on the right
-    std::optional<QueueJump> last_queue_jump_;
+    std::optional<SentQueueEdit> last_queue_edit_;
     std::size_t open_ = 0;              // index of the playlist shown
     std::string open_id_;               // id of the playlist shown, preserved across refresh
     std::optional<std::size_t> picked_; // the song row clicked last, in that playlist

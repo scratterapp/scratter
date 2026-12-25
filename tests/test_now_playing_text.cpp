@@ -94,6 +94,17 @@ TEST_CASE("a refused switch says why, and each source has a label", "[now_playin
               {.id = 8, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Failed}) ==
           "Couldn't play the queue: the daemon couldn't start its browser (CEF).");
 
+    // Changing the queue (#466).
+    CHECK(command_failure_text(
+              {.id = 9, .command = Command::PlayNext, .outcome = CommandOutcome::Failed}) ==
+          "Couldn't add to the queue: the queue is full, or the song couldn't start.");
+    CHECK(command_failure_text(
+              {.id = 10, .command = Command::MoveInQueue, .outcome = CommandOutcome::Failed}) ==
+          "Couldn't move it in the queue: the queue had just changed.");
+    CHECK(command_failure_text(
+              {.id = 11, .command = Command::PlayFromQueue, .outcome = CommandOutcome::Failed}) ==
+          "Couldn't play it: the queue had just changed, or the song couldn't start.");
+
     CHECK(std::string(source_label(am::common::TrackSource::Tone)) == "Tone");
     CHECK(std::string(source_label(am::common::TrackSource::ClearFilm)) == "Clear film");
     CHECK(std::string(source_label(am::common::TrackSource::WidevineFilm)) == "Widevine film");

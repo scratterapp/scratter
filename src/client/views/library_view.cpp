@@ -281,8 +281,8 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, em * 1.5f});
         ImGui::BeginChild("##queue", {queue_width - gap, upper_height},
                           ImGuiChildFlags_AlwaysUseWindowPadding);
-        if (const std::optional<std::size_t> row = queue_->draw(fonts, state)) {
-            jump_to_queue_row(*row, state, link);
+        if (const std::optional<QueueEdit> edit = queue_->draw(fonts, state)) {
+            send_queue_edit(*edit, state, link);
         }
         ImGui::EndChild();
         ImGui::PopStyleVar();
@@ -466,16 +466,30 @@ void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
     }
 }
 
-void LibraryView::jump_to_queue_row(std::size_t index, const DaemonState& state, DaemonLink& link) {
-    const common::QueueList* list = state.queue_list.get();
-    if (list == nullptr || index >= list->items.size()) {
-        return;
+void LibraryView::send_queue_edit(const QueueEdit& edit, const DaemonState& state,
+                                  DaemonLink& link) {
+    RequestId request = 0;
+    switch (edit.kind) {
+    case QueueEdit::Kind::Play:
+        forget_clicks();
+        request = link.play_from_queue(edit.index, edit.revision);
+        break;
+    case QueueEdit::Kind::Remove:
+        request = link.remove_from_queue(edit.index, edit.revision);
+        break;
+    case QueueEdit::Kind::Move:
+        request = link.move_in_queue(edit.index, edit.to, edit.revision);
+        break;
     }
-    forget_clicks();
-    const RequestId request = link.replace_queue(list->items, index, /*play_if_paused=*/true);
-    last_queue_jump_ = QueueJump{.request = request, .index = index, .items = list->items.size()};
-    // The same songs, so the playlist they came from is still the one playing.
-    keep_active_playlist(request, state);
+    last_queue_edit_ = SentQueueEdit{.request = request, .edit = edit};
+    song_menu_.watch(request);
+    // The rest of the songs are still the playlist's. Playing one doesn't change
+    // the queue, so there's no new revision to wait for; taking the only one out
+    // leaves nothing of the playlist.
+    const bool last_one = state.queue_list && state.queue_list->items.size() == 1;
+    if (edit.kind != QueueEdit::Kind::Play && !last_one) {
+        keep_active_playlist(request, state);
+    }
 }
 
 void LibraryView::keep_active_playlist(RequestId request, const DaemonState& state) {

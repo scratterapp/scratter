@@ -16,7 +16,8 @@
 // Only the rows on screen are laid out (ImGuiListClipper), so a full queue of
 // 4095 costs the same per frame as one of ten. When the song that plays moves
 // out of sight (Next, Previous, a song ending), the list scrolls to it.
-// Reordering and removing songs come later.
+// A song can be dragged to another place, and its right-click menu plays it next
+// or takes it out (#466).
 
 #include "client/catalog_search.hpp"
 #include "client/queue_text.hpp"
@@ -25,10 +26,21 @@
 #include "client/user_library.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 
 namespace am::client {
+
+// What the user asked of the queue: play, remove or move the item at `index` of
+// the list at `revision`.
+struct QueueEdit {
+    enum class Kind : std::uint8_t { Play, Remove, Move };
+    Kind kind = Kind::Play;
+    std::size_t index = 0;
+    std::size_t to = 0; // Move only: where it ends up
+    std::uint32_t revision = 0;
+};
 
 class QueueView {
   public:
@@ -44,22 +56,34 @@ class QueueView {
     void follow(const DaemonState& state);
 
     // Draws into the current ImGui window, from the cursor down. Call between
-    // ImGui::NewFrame() and ImGui::Render(), while connected. Returns the row
-    // that was clicked to play now, for the caller to send (the library view
-    // sends ReplaceQueue with the same items, #376). Nothing for a click on the
-    // song that plays already, nor while the list shown is a revision behind
-    // the daemon's queue: it's not the queue the daemon has now.
-    [[nodiscard]] std::optional<std::size_t> draw(const Fonts& fonts, const DaemonState& state);
+    // ImGui::NewFrame() and ImGui::Render(), while connected. Returns what
+    // was asked for, for the caller to send. Nothing for a click on the song
+    // that plays already, nor while the list shown is a revision behind the
+    // daemon's queue: it's not the queue the daemon has now.
+    [[nodiscard]] std::optional<QueueEdit> draw(const Fonts& fonts, const DaemonState& state);
 
     // Scrolls to the song that plays at the next draw(): the library view
     // calls it when the pane is opened.
     void scroll_to_current() { scroll_to_current_ = true; }
+
+    // True while a song held near the panel's edge scrolls the list: the window
+    // has to keep drawing, though the mouse doesn't move.
+    [[nodiscard]] bool scrolling() const { return scrolling_; }
 
     // For the tests: the names known so far, and the row lit at the last draw().
     [[nodiscard]] const KnownSongs& known() const { return known_; }
     [[nodiscard]] std::optional<std::size_t> current_row() const { return shown_current_; }
 
   private:
+    // The right-click menu of row `index`, on the ImGui item just made. True
+    // while it's open.
+    bool draw_menu(std::size_t index, std::optional<std::size_t> current,
+                   std::optional<QueueEdit>& edit);
+    // While a row is dragged: the line where it would go, scrolling near the
+    // panel's edges, and the move once it's let go. `top` is where row 0 is.
+    void draw_drag(float left, float right, float top, float row_height,
+                   std::optional<QueueEdit>& edit);
+
     const UserLibrary* library_ = nullptr;
     CatalogSearch* search_ = nullptr;
     std::shared_ptr<const common::QueueList> asked_list_; // the list whose names were all asked for
@@ -67,6 +91,14 @@ class QueueView {
     std::uint64_t store_changes_ = 0;          // the search's, when known_ last followed it
     std::optional<std::size_t> shown_current_; // the row that played at the last draw()
     bool scroll_to_current_ = true;
+    std::shared_ptr<const common::QueueList> shown_list_; // at the last draw()
+    // The list a menu or a drag is about: once another one is here, the row
+    // under the mouse is another song's, so both are dropped.
+    std::shared_ptr<const common::QueueList> edited_list_;
+    std::optional<std::size_t> dragged_;
+    bool scrolling_ = false;
+    float grabbed_at_ = 0.0f; // how far below the row's top the mouse took it
+    bool moved_ = false;      // this press became a drag, so letting go isn't a click
 };
 
 } // namespace am::client

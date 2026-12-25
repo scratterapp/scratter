@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -42,6 +43,7 @@
 #include <vector>
 
 using am::client::LibraryView;
+using am::client::QueueEdit;
 using am::client::Screen;
 
 namespace {
@@ -1299,16 +1301,75 @@ void set_queue_state(am::client::DaemonState& state, std::size_t count, std::uin
 std::vector<std::size_t> click_down_the_queue(Scene& scene) {
     std::vector<std::size_t> jumped;
     for (int y = 30; y < 480; y += 4) {
-        const auto before = scene.view.last_queue_jump();
+        const auto before = scene.view.last_queue_edit();
         scene.click({820.0f, static_cast<float>(y)});
-        const auto& after = scene.view.last_queue_jump();
+        const auto& after = scene.view.last_queue_edit();
         if (after && (!before || after->request != before->request)) {
-            if (jumped.empty() || jumped.back() != after->index) {
-                jumped.push_back(after->index);
+            CHECK(after->edit.kind == QueueEdit::Kind::Play);
+            if (jumped.empty() || jumped.back() != after->edit.index) {
+                jumped.push_back(after->edit.index);
             }
         }
     }
     return jumped;
+}
+
+// Where row `index` of the queue panel is in a 960 wide window, for a queue that
+// isn't scrolled.
+ImVec2 queue_row_at(Scene& scene, std::size_t index) {
+    scene.frame(); // the click that opened the panel only draws it now
+    const ImGuiWindow* panel = nullptr;
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (std::string_view{window->Name}.find("##queue_") != std::string_view::npos) {
+            panel = window;
+        }
+    }
+    REQUIRE(panel != nullptr);
+    const float em = ImGui::GetFontSize();
+    // The rows end an em above the end of what the panel holds.
+    const float bottom = panel->DC.CursorMaxPos.y - em;
+    const auto below = static_cast<float>(scene.state.queue_list->items.size() - index);
+    return {820.0f, bottom - (below - 0.5f) * em * 2.7f};
+}
+
+// Drags row `index` of the queue by `rows` rows, calling `held` before letting go.
+void drag_queue_row(Scene& scene, std::size_t index, float rows,
+                    const std::function<void()>& held = {}) {
+    ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 from = queue_row_at(scene, index);
+    const float row = ImGui::GetFontSize() * 2.7f;
+    io.AddMousePosEvent(from.x, from.y);
+    scene.frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    scene.frame();
+    // Past what counts as a drag, then to where it goes.
+    io.AddMousePosEvent(from.x, from.y + row * 0.4f);
+    scene.frame();
+    io.AddMousePosEvent(from.x, from.y + row * rows);
+    scene.frame();
+    if (held) {
+        held();
+        scene.frame();
+    }
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    scene.frame();
+}
+
+// Opens the menu of row `index` of the queue and picks its item `item`.
+void pick_queue_menu(Scene& scene, std::size_t index, int item) {
+    const ImVec2 at = queue_row_at(scene, index);
+    scene.right_click(at);
+    REQUIRE(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup));
+    const ImGuiWindow* menu = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+    REQUIRE(menu != nullptr);
+    const float em = ImGui::GetFontSize();
+    scene.click(
+        {menu->Pos.x + em * 1.5f, menu->Pos.y + em * (1.2f + 1.6f * static_cast<float>(item))});
+}
+
+QueueEdit last_edit(const Scene& scene) {
+    REQUIRE(scene.view.last_queue_edit().has_value());
+    return scene.view.last_queue_edit()->edit;
 }
 
 } // namespace
@@ -1453,7 +1514,7 @@ TEST_CASE("the queue panel and the player bar draw cleanly at the smallest size 
     }
 }
 
-TEST_CASE("clicking a queue row plays it now: ReplaceQueue with the same items (#376)",
+TEST_CASE("clicking a queue row plays it, and leaves the queue as it is (#376, #466)",
           "[library][view][queue]") {
     using am::client::Command;
     const ImVec2 size{960.0f, 600.0f};
@@ -1465,17 +1526,17 @@ TEST_CASE("clicking a queue row plays it now: ReplaceQueue with the same items (
     set_queue_state(scene.state, 3, 1, 2);
     scene.click(toggle_at(size, true));
     REQUIRE(scene.view.queue_open());
-    CHECK_FALSE(scene.view.last_queue_jump().has_value());
+    CHECK_FALSE(scene.view.last_queue_edit().has_value());
 
     // Rows 0 and 2 each jump; row 1 plays already, and nothing is sent for it.
     const std::vector<std::size_t> jumped = click_down_the_queue(scene);
     CHECK(jumped == std::vector<std::size_t>{0, 2});
-    REQUIRE(scene.view.last_queue_jump().has_value());
-    CHECK(scene.view.last_queue_jump()->index == 2);
-    CHECK(scene.view.last_queue_jump()->items == 3);
-    const auto answer = scene.wait_for_command(Command::ReplaceQueue);
+    REQUIRE(scene.view.last_queue_edit().has_value());
+    CHECK(scene.view.last_queue_edit()->edit.index == 2);
+    CHECK(scene.view.last_queue_edit()->edit.revision == 2);
+    const auto answer = scene.wait_for_command(Command::PlayFromQueue);
     REQUIRE(answer);
-    CHECK(answer->id == scene.view.last_queue_jump()->request);
+    CHECK(answer->id == scene.view.last_queue_edit()->request);
 }
 
 TEST_CASE("clicking the row that plays sends nothing (#376)", "[library][view][queue]") {
@@ -1489,7 +1550,7 @@ TEST_CASE("clicking the row that plays sends nothing (#376)", "[library][view][q
     scene.click(toggle_at(size, true));
     REQUIRE(scene.view.queue_open());
     CHECK(click_down_the_queue(scene).empty());
-    CHECK_FALSE(scene.view.last_queue_jump().has_value());
+    CHECK_FALSE(scene.view.last_queue_edit().has_value());
 }
 
 TEST_CASE("a queue row only jumps on the newest list, and the list after a jump is again one "
@@ -1506,7 +1567,7 @@ TEST_CASE("a queue row only jumps on the newest list, and the list after a jump 
     REQUIRE(scene.view.queue_open());
 
     // The daemon's queue has moved on (revision 3) but its list hasn't come
-    // yet: the rows shown are not the queue to send back.
+    // yet: the rows shown are not the ones the daemon has.
     scene.state.queue_revision = 3;
     CHECK(click_down_the_queue(scene).empty());
 
@@ -1548,18 +1609,180 @@ TEST_CASE("a jump in the queue keeps naming the playlist it came from (#376)",
     scene.frame();
     REQUIRE(scene.view.active_playlist_id() == "p.1");
 
-    // Jump to its second song; the daemon answers and the revision moves to 6.
+    // Jump to its second song: the queue is the same, so its revision stays.
     scene.click(toggle_at(size, true));
     REQUIRE(scene.view.queue_open());
     CHECK(click_down_the_queue(scene) == std::vector<std::size_t>{1});
-    REQUIRE(scene.view.last_queue_jump().has_value());
-    scene.state.last_result = am::client::CommandResult{.id = scene.view.last_queue_jump()->request,
-                                                        .command = Command::ReplaceQueue,
+    REQUIRE(scene.view.last_queue_edit().has_value());
+    scene.state.last_result = am::client::CommandResult{.id = scene.view.last_queue_edit()->request,
+                                                        .command = Command::PlayFromQueue,
                                                         .outcome = CommandOutcome::Ok};
-    set_queue_state(scene.state, 2, 1, 6);
+    set_queue_state(scene.state, 2, 1, 5);
+    scene.frame();
+    CHECK(scene.view.active_playlist_id() == "p.1");
+
+    // Moving a song (revision 6) leaves it that playlist's too.
+    drag_queue_row(scene, 1, -1.0f);
+    REQUIRE(scene.view.last_queue_edit()->edit.kind == QueueEdit::Kind::Move);
+    scene.state.last_result = am::client::CommandResult{.id = scene.view.last_queue_edit()->request,
+                                                        .command = Command::MoveInQueue,
+                                                        .outcome = CommandOutcome::Ok};
+    set_queue_state(scene.state, 2, 0, 6);
     scene.frame();
     CHECK(scene.view.active_playlist_id() == "p.1");
     CHECK(scene.view.active_playlist_name() == "Late Night Drive");
+
+    // Another window's change doesn't.
+    set_queue_state(scene.state, 2, 0, 7);
+    scene.frame();
+    CHECK(scene.view.active_playlist_id().empty());
+}
+
+TEST_CASE("a queue row dragged to another place moves there (#466)", "[library][view][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 5, 0, 2);
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+
+    SECTION("down") {
+        drag_queue_row(scene, 1, 2.0f);
+        const QueueEdit edit = last_edit(scene);
+        CHECK(edit.kind == QueueEdit::Kind::Move);
+        CHECK(edit.index == 1);
+        CHECK(edit.to == 3);
+        CHECK(edit.revision == 2);
+        CHECK(scene.wait_for_command(am::client::Command::MoveInQueue));
+    }
+    SECTION("up, the one that plays too") {
+        drag_queue_row(scene, 3, -2.0f);
+        CHECK(last_edit(scene).index == 3);
+        CHECK(last_edit(scene).to == 1);
+        drag_queue_row(scene, 0, 1.0f);
+        CHECK(last_edit(scene).index == 0);
+        CHECK(last_edit(scene).to == 1);
+    }
+    SECTION("past either end") {
+        drag_queue_row(scene, 1, -9.0f);
+        CHECK(last_edit(scene).to == 0);
+        drag_queue_row(scene, 1, 9.0f);
+        CHECK(last_edit(scene).to == 4);
+    }
+    SECTION("back to where it was: nothing, and no click either") {
+        drag_queue_row(scene, 2, 0.2f);
+        CHECK_FALSE(scene.view.last_queue_edit().has_value());
+    }
+    SECTION("the queue changes meanwhile: nothing") {
+        drag_queue_row(scene, 1, 2.0f, [&] { set_queue_state(scene.state, 5, 0, 3); });
+        CHECK_FALSE(scene.view.last_queue_edit().has_value());
+    }
+    SECTION("a list behind the daemon's queue: nothing") {
+        scene.state.queue_revision = 3;
+        drag_queue_row(scene, 1, 2.0f);
+        CHECK_FALSE(scene.view.last_queue_edit().has_value());
+    }
+}
+
+TEST_CASE("a row dragged to the edge of a long queue scrolls it (#466)", "[library][view][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 200, 0, 2);
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+    // Held at the bottom for two seconds: far past the rows that were in view.
+    drag_queue_row(scene, 1, 20.0f, [&] {
+        for (int i = 0; i < 120; ++i) {
+            scene.frame();
+        }
+        CHECK(queue.scrolling());
+    });
+    CHECK(last_edit(scene).index == 1);
+    CHECK(last_edit(scene).to > 25);
+    CHECK_FALSE(queue.scrolling());
+}
+
+TEST_CASE("a queue row's menu plays it next or removes it (#466)", "[library][view][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 5, 2, 2);
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+
+    SECTION("Play next") {
+        pick_queue_menu(scene, 4, 0);
+        CHECK(last_edit(scene).kind == QueueEdit::Kind::Move);
+        CHECK(last_edit(scene).index == 4);
+        CHECK(last_edit(scene).to == 3);
+        // One from before the song that plays: that one moves up a place.
+        pick_queue_menu(scene, 0, 0);
+        CHECK(last_edit(scene).index == 0);
+        CHECK(last_edit(scene).to == 2);
+    }
+    SECTION("Remove from queue") {
+        pick_queue_menu(scene, 4, 1);
+        CHECK(last_edit(scene).kind == QueueEdit::Kind::Remove);
+        CHECK(last_edit(scene).index == 4);
+        CHECK(last_edit(scene).revision == 2);
+        CHECK(scene.wait_for_command(am::client::Command::RemoveFromQueue));
+        // The song that plays and the one after it have only this.
+        pick_queue_menu(scene, 2, 0);
+        CHECK(last_edit(scene).kind == QueueEdit::Kind::Remove);
+        CHECK(last_edit(scene).index == 2);
+        pick_queue_menu(scene, 3, 0);
+        CHECK(last_edit(scene).kind == QueueEdit::Kind::Remove);
+        CHECK(last_edit(scene).index == 3);
+    }
+    SECTION("the queue changes with it open: it closes") {
+        scene.right_click(queue_row_at(scene, 4));
+        REQUIRE(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup));
+        set_queue_state(scene.state, 5, 2, 3);
+        scene.frame();
+        scene.frame();
+        CHECK_FALSE(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup));
+        CHECK_FALSE(scene.view.last_queue_edit().has_value());
+    }
+    SECTION("a change the daemon refuses is said") {
+        pick_queue_menu(scene, 4, 1);
+        scene.state.last_result =
+            am::client::CommandResult{.id = scene.view.last_queue_edit()->request,
+                                      .command = am::client::Command::RemoveFromQueue,
+                                      .outcome = am::client::CommandOutcome::Failed};
+        scene.frame();
+        CHECK(scene.view.song_menu().note() ==
+              "Couldn't remove it from the queue: the queue had just changed.");
+    }
+}
+
+TEST_CASE("Play next on a playlist's song sends it and says so (#466)", "[library][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const auto item = scene.open_song_menu(500.0f, 200, 420);
+    REQUIRE(item.has_value());
+    const am::client::RequestId before = scene.link->stop();
+    scene.click({item->x, item->y + ImGui::GetFontSize() * 1.6f});
+    const auto answer = scene.wait_for_command(am::client::Command::PlayNext);
+    REQUIRE(answer);
+    CHECK(answer->id == before + 1);
+    CHECK(scene.view.song_menu().last_sent() == std::vector<std::uint64_t>{1001});
+    scene.state.last_result = am::client::CommandResult{.id = answer->id,
+                                                        .command = am::client::Command::PlayNext,
+                                                        .outcome = am::client::CommandOutcome::Ok};
+    scene.frame();
+    CHECK(scene.view.song_menu().note() == "\xE2\x80\x9CSodium Lights\xE2\x80\x9D plays next");
 }
 
 TEST_CASE("the player bar keeps its volume at the default and the smallest window (#388)",
