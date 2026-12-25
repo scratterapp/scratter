@@ -64,10 +64,11 @@ struct alignas(64) TelemetrySnapshot {
     std::uint8_t volume_percent{0};                      // Output volume, 0 to 100
     RepeatMode repeat_mode{RepeatMode::Off};             // the queue's repeat mode
     std::array<float, kFftBandCount> fft_magnitude_db{}; // [-96.0, 0.0] dB per band
-    // The fields above take 296 bytes. Spelling out the rest of the cache line
+    std::uint8_t shuffle{0};                             // 1 if the queue is shuffled
+    // The fields above take 297 bytes. Spelling out the rest of the cache line
     // means the struct has no compiler-inserted padding, so every byte that
     // crosses the page has a defined value.
-    std::array<std::uint8_t, 24> reserved_tail{};
+    std::array<std::uint8_t, 23> reserved_tail{};
 };
 
 static_assert(sizeof(TelemetrySnapshot) == 320, "TelemetrySnapshot layout changed");
@@ -75,7 +76,8 @@ static_assert(offsetof(TelemetrySnapshot, fft_magnitude_db) == 40,
               "unexpected padding before fft_magnitude_db");
 static_assert(offsetof(TelemetrySnapshot, repeat_mode) == 39,
               "unexpected padding before repeat_mode");
-static_assert(offsetof(TelemetrySnapshot, reserved_tail) == 296,
+static_assert(offsetof(TelemetrySnapshot, shuffle) == 296, "unexpected padding before shuffle");
+static_assert(offsetof(TelemetrySnapshot, reserved_tail) == 297,
               "unexpected padding before reserved_tail");
 static_assert(std::is_trivially_copyable_v<TelemetrySnapshot>);
 
