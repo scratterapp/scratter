@@ -21,10 +21,10 @@ namespace am::client {
 // which Apple's titles have, becomes the one on the keyboard.
 [[nodiscard]] inline std::string plain_letters(std::string_view text) {
     // U+00C0 to U+00DF; U+00E0 to U+00FF are their small letters. The empty ones
-    // aren't a letter with an accent.
+    // aren't a letter with an accent, or (ß and ÿ) don't come as such a pair.
     static constexpr std::array<std::string_view, 32> kPlain{
-        "a", "a", "a", "a", "a", "a", "ae", "c", "e", "e", "e", "e", "i", "i", "i", "i",
-        "d", "n", "o", "o", "o", "o", "o",  "",  "o", "u", "u", "u", "u", "y", "",  "",
+        "a", "a", "a", "a", "a", "a", "ae", "c", "e", "e", "e", "e", "i", "i", "i",  "i",
+        "d", "n", "o", "o", "o", "o", "o",  "",  "o", "u", "u", "u", "u", "y", "th", "",
     };
     constexpr std::string_view kCurly = "\xE2\x80\x99"; // ’
     std::string plain;

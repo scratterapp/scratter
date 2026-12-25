@@ -571,6 +571,7 @@ TEST_CASE("the box above a playlist's songs finds the ones with those words (#62
     REQUIRE(scene.wait_until_loaded());
     CHECK_FALSE(scene.view.found());
     ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
     const auto ctrl_f = [&] {
         io.AddKeyEvent(ImGuiMod_Ctrl, true);
         scene.press(ImGuiKey_F);
@@ -605,7 +606,14 @@ TEST_CASE("the box above a playlist's songs finds the ones with those words (#62
         scene.press(ImGuiKey_Escape);
         CHECK_FALSE(scene.view.found());
         scene.press(ImGuiKey_Escape);
-        CHECK_FALSE(io.WantTextInput); // the player has its keys back
+        CHECK_FALSE(io.WantTextInput);
+        CHECK(am::client::player_takes_keys());
+    }
+
+    SECTION("Enter leaves the words, and gives the player its keys back") {
+        scene.press(ImGuiKey_Enter);
+        CHECK(scene.view.found());
+        CHECK(am::client::player_takes_keys());
     }
 
     SECTION("another playlist starts with an empty box") {

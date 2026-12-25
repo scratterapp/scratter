@@ -614,6 +614,13 @@ void LibraryView::draw_find_box(std::span<const net::Song> tracks) {
     ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, em * 16.0f));
     ImGui::InputTextWithHint("##find", "Find in this playlist", find_.box.data(), find_.box.size(),
                              ImGuiInputTextFlags_EscapeClearsAll);
+    // Ctrl+F shows ImGui's focus, which keeps the player's keys from it: done
+    // here, they're the player's again (player_takes_keys()).
+    if (ImGui::IsItemDeactivated() && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+                                       ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+                                       ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {
+        ImGui::SetNavCursorVisible(false);
+    }
     ImGui::SetItemTooltip("Ctrl+F");
     if (find_.rows) {
         ImGui::SameLine(0.0f, em * 0.8f);

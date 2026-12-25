@@ -219,6 +219,8 @@ TEST_CASE("finding songs doesn't mind capitals, accents or curly apostrophes (#6
     CHECK(plain_letters("\xC3\x89toile, \xC3\x86ther, S\xC3\xB8rensen") ==
           "etoile, aether, sorensen");
     CHECK(plain_letters("Don\xE2\x80\x99t") == "don't");
+    CHECK(plain_letters("\xC3\x9E"
+                        "orn \xC3\xBE") == "thorn th");
     // Not letters with an accent, and letters it doesn't know, stay as they are.
     CHECK(plain_letters("2 \xC3\x97 2, Stra\xC3\x9F"
                         "e") == "2 \xC3\x97 2, stra\xC3\x9F"
