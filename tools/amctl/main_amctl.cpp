@@ -9,9 +9,13 @@
 //   amctl seek 1:23      sends SeekReq (seek +10 jumps from where it is)
 //   amctl next           sends NextTrackReq (previous: PreviousTrackReq)
 //   amctl repeat all     sends SetRepeatModeReq (off, all or one)
-//   amctl queue song 1 2 sends QueueReplaceReq (queue add: QueueAppendReq);
-//                        plain `amctl queue` sends QueueGetReq and prints the
-//                        play queue
+//   amctl shuffle on     sends QueueShuffleReq
+//   amctl queue song 1 2 sends QueueReplaceReq (queue add: QueueAppendReq,
+//                        queue next: QueuePlayNextReq); plain `amctl queue` sends QueueGetReq and
+//                        prints the play queue
+//   amctl queue remove 3 sends QueueGetReq for the queue's revision, then
+//                        QueueRemoveReq (queue move: QueueMoveReq, queue play:
+//                        QueuePlayItemReq)
 //   amctl ping           sends Ping and prints how long the Pong took
 //   amctl auth           sends AuthEscalationReq and prints where the Apple
 //                        ID sign-in stands (auth sign-out forgets it)
@@ -124,13 +128,14 @@ int show_status(const Arguments& args) {
         // needs escaping. sample_rate_hz is 0 when there's no audio output.
         std::printf(
             "{\"state\":\"%s\",\"position_micros\":%llu,\"duration_micros\":%llu,"
-            "\"volume_percent\":%u,\"repeat\":\"%s\","
+            "\"volume_percent\":%u,\"repeat\":\"%s\",\"shuffle\":%s,"
             "\"sample_rate_hz\":%u,\"exclusive\":%s,\"ring_buffer_fill\":%.3f,"
             "\"clock_drift_ppm\":%.3f}\n",
             state_name(s.playback_state).data(), static_cast<unsigned long long>(s.pts_micros),
             static_cast<unsigned long long>(s.duration_micros),
             static_cast<unsigned>(s.volume_percent), am::amctl::repeat_name(s.repeat_mode).data(),
-            s.sample_rate_hz, s.exclusive_mode_active != 0 ? "true" : "false",
+            s.shuffle != 0 ? "true" : "false", s.sample_rate_hz,
+            s.exclusive_mode_active != 0 ? "true" : "false",
             static_cast<double>(s.ring_buffer_fill_pct), static_cast<double>(s.clock_drift_ppm));
         return kExitOk;
     }
@@ -144,6 +149,7 @@ int show_status(const Arguments& args) {
     }
     std::printf("volume:   %u%%\n", static_cast<unsigned>(s.volume_percent));
     std::printf("repeat:   %s\n", am::amctl::repeat_name(s.repeat_mode).data());
+    std::printf("shuffle:  %s\n", s.shuffle != 0 ? "on" : "off");
     if (s.sample_rate_hz == 0) {
         std::printf("output:   none (daemon started with --no-audio)\n");
     } else {
@@ -386,16 +392,18 @@ int ping(Connection& c) {
 void print_state(const PlaybackStateBody& state, bool json) {
     if (json) {
         std::printf("{\"state\":\"%s\",\"position_micros\":%llu,\"volume_percent\":%u,"
-                    "\"repeat\":\"%s\"}\n",
+                    "\"repeat\":\"%s\",\"shuffle\":%s}\n",
                     state_name(state.state).data(),
                     static_cast<unsigned long long>(state.position_micros),
                     static_cast<unsigned>(state.volume_percent),
-                    am::amctl::repeat_name(state.repeat_mode).data());
+                    am::amctl::repeat_name(state.repeat_mode).data(),
+                    state.shuffle != 0 ? "true" : "false");
     } else {
-        std::printf("%-9s %s  volume %u%%  repeat %s\n", state_name(state.state).data(),
+        std::printf("%-9s %s  volume %u%%  repeat %s  shuffle %s\n", state_name(state.state).data(),
                     minutes_seconds(state.position_micros).c_str(),
                     static_cast<unsigned>(state.volume_percent),
-                    am::amctl::repeat_name(state.repeat_mode).data());
+                    am::amctl::repeat_name(state.repeat_mode).data(),
+                    state.shuffle != 0 ? "on" : "off");
     }
     std::fflush(stdout); // so a script reading the pipe sees each line at once
 }
@@ -572,23 +580,27 @@ int watch(Connection& c, bool json) {
 // ---- amctl queue (no items) -------------------------------------------------
 
 // QueueGetReq: an ack, then the queue.
-int show_queue(Connection& c) {
+std::optional<QueueList> get_queue(Connection& c) {
     if (!ask_for_queue(c)) {
-        return kExitFailed;
+        return std::nullopt;
     }
     const auto answer = wait_for_answer(c, kRequestSeqId);
     if (!answer) {
-        return kExitFailed;
+        return std::nullopt;
     }
     if (answer->status != CommandStatus::Ok) {
         std::printf("queue: %s\n", status_name(answer->status).data());
-        return kExitFailed;
+        return std::nullopt;
     }
     auto frame = wait_for(c, Opcode::QueueListEvent);
     if (!frame) {
-        return kExitFailed;
+        return std::nullopt;
     }
-    auto queue = read_queue(*frame);
+    return read_queue(*frame);
+}
+
+int show_queue(Connection& c) {
+    const auto queue = get_queue(c);
     if (!queue) {
         return kExitFailed;
     }
@@ -759,6 +771,59 @@ std::optional<std::uint64_t> seek_target(Connection& c, const Arguments& args) {
     return std::min(from + jump, kMaxSeekMicros);
 }
 
+// `queue play`, `queue remove` and `queue move` name a place in the queue as it
+// is now, so they ask for it first and send its revision along.
+int edit_queue(Connection& c, const Arguments& args) {
+    constexpr std::uint64_t kEditSeqId = kRequestSeqId + 1; // the QueueGetReq was kRequestSeqId
+    const auto queue = get_queue(c);
+    if (!queue) {
+        return kExitFailed;
+    }
+    const std::string place = std::to_string(args.queue_index + 1);
+    std::string what;
+    bool sent = false;
+    // Whether it switches to another item, or to none.
+    bool moves = false;
+    if (args.command == Command::QueueMove) {
+        what = "queue move " + place + " " + std::to_string(args.move_to + 1);
+        sent = send_frame(*c.channel, encode_message(make_header(Opcode::QueueMoveReq, kEditSeqId),
+                                                     QueueMoveBody{.from = args.queue_index,
+                                                                   .to = args.move_to,
+                                                                   .revision = queue->revision,
+                                                                   .reserved = {}}));
+    } else if (args.command == Command::QueueRemove) {
+        what = "queue remove " + place;
+        moves = args.queue_index == queue->current_index;
+        sent =
+            send_frame(*c.channel, encode_message(make_header(Opcode::QueueRemoveReq, kEditSeqId),
+                                                  QueueRemoveBody{.index = args.queue_index,
+                                                                  .revision = queue->revision,
+                                                                  .reserved = {}}));
+    } else {
+        what = "queue play " + place;
+        moves = true;
+        sent =
+            send_frame(*c.channel, encode_message(make_header(Opcode::QueuePlayItemReq, kEditSeqId),
+                                                  QueuePlayItemBody{.index = args.queue_index,
+                                                                    .revision = queue->revision,
+                                                                    .reserved = {}}));
+    }
+    if (!sent) {
+        return kExitFailed;
+    }
+    const auto answer = wait_for_answer(c, kEditSeqId);
+    if (!answer) {
+        return kExitFailed;
+    }
+    // The switch is done when its TrackChangedEvent arrives.
+    if (moves && answer->status == CommandStatus::Ok && !wait_for(c, Opcode::TrackChangedEvent)) {
+        return kExitFailed;
+    }
+    std::printf("%s: %s\n", what.c_str(),
+                am::amctl::answer_text(args.command, answer->status).data());
+    return answer->status == CommandStatus::Ok ? kExitOk : kExitFailed;
+}
+
 int send_request(Connection& c, const Arguments& args) {
     Command command = args.command;
     if (command == Command::Toggle) {
@@ -802,6 +867,14 @@ int send_request(Connection& c, const Arguments& args) {
                           encode_message(make_header(Opcode::SetRepeatModeReq, kRequestSeqId),
                                          SetRepeatModeBody{.mode = args.repeat_mode}));
         break;
+    case Command::Shuffle:
+        what = args.shuffle ? "shuffle on" : "shuffle off";
+        sent = send_frame(
+            *c.channel,
+            encode_message(make_header(Opcode::QueueShuffleReq, kRequestSeqId),
+                           QueueShuffleBody{.on = static_cast<std::uint8_t>(args.shuffle ? 1 : 0),
+                                            .reserved = {}}));
+        break;
     case Command::Load:
         what = "load " + std::string(am::amctl::source_name(args.source));
         if (args.source == TrackSource::Catalog) {
@@ -834,13 +907,20 @@ int send_request(Connection& c, const Arguments& args) {
                           encode_header(make_header(Opcode::PreviousTrackReq, kRequestSeqId)));
         break;
     case Command::ReplaceQueue:
-    case Command::AppendToQueue: {
+    case Command::AppendToQueue:
+    case Command::QueueNext: {
         const bool replace = command == Command::ReplaceQueue;
-        what = (replace ? "queue " : "queue add ") + std::to_string(args.queue_items.size()) +
+        const bool next = command == Command::QueueNext;
+        const Opcode opcode = replace ? Opcode::QueueReplaceReq
+                              : next  ? Opcode::QueuePlayNextReq
+                                      : Opcode::QueueAppendReq;
+        what = (replace ? "queue "
+                : next  ? "queue next "
+                        : "queue add ") +
+               std::to_string(args.queue_items.size()) +
                (args.queue_items.size() == 1 ? " item" : " items");
-        const auto frame = encode_queue_message(
-            make_header(replace ? Opcode::QueueReplaceReq : Opcode::QueueAppendReq, kRequestSeqId),
-            0, args.queue_items);
+        const auto frame =
+            encode_queue_message(make_header(opcode, kRequestSeqId), 0, args.queue_items);
         if (!frame) {
             std::fprintf(stderr, "amctl can't send that queue\n"); // parse_queue_items() checked it
             return kExitFailed;
@@ -853,6 +933,9 @@ int send_request(Connection& c, const Arguments& args) {
     case Command::Status:
     case Command::Watch:
     case Command::ShowQueue:
+    case Command::QueueRemove:
+    case Command::QueueMove:
+    case Command::QueuePlay:
     case Command::Auth:
         return kExitFailed;
     }
@@ -904,6 +987,10 @@ int main(int argc, char** argv) {
         return watch(*connection, args->json);
     case Command::ShowQueue:
         return show_queue(*connection);
+    case Command::QueueRemove:
+    case Command::QueueMove:
+    case Command::QueuePlay:
+        return edit_queue(*connection, *args);
     case Command::Auth:
         return auth(*connection, *args);
     default:

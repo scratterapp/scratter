@@ -72,11 +72,13 @@ class Folder {
 
 TEST_CASE("settings read back as they were written", "[settings]") {
     CHECK(settings_text({.volume_percent = 35, .repeat = RepeatMode::All}) ==
-          "volume=35\nrepeat=all\n");
+          "volume=35\nrepeat=all\nshuffle=off\n");
+    CHECK(settings_text({.shuffle = true}) == "volume=100\nrepeat=off\nshuffle=on\n");
     for (const RepeatMode repeat : {RepeatMode::Off, RepeatMode::All, RepeatMode::One}) {
         for (const int volume : {0, 1, 35, 100}) {
             const Settings settings{.volume_percent = static_cast<std::uint8_t>(volume),
-                                    .repeat = repeat};
+                                    .repeat = repeat,
+                                    .shuffle = volume == 35};
             CHECK(read_settings_text(settings_text(settings)) == settings);
         }
     }
@@ -84,16 +86,35 @@ TEST_CASE("settings read back as they were written", "[settings]") {
 
 TEST_CASE("a line that makes no sense leaves its setting alone", "[settings]") {
     const Settings defaults;
-    for (const char* text :
-         {"", "\n\n", "volume", "volume=", "volume=101", "volume=-1", "volume=300", "volume=5x",
-          "volume= 5", "volume=99999999999999999999", "Volume=5", "=5", "repeat=", "repeat=ALL",
-          "repeat=2", "[settings]", "\x01\xFF=\x02", "equalizer=rock"}) {
+    for (const char* text : {"",
+                             "\n\n",
+                             "volume",
+                             "volume=",
+                             "volume=101",
+                             "volume=-1",
+                             "volume=300",
+                             "volume=5x",
+                             "volume= 5",
+                             "volume=99999999999999999999",
+                             "Volume=5",
+                             "=5",
+                             "repeat=",
+                             "repeat=ALL",
+                             "repeat=2",
+                             "shuffle=",
+                             "shuffle=1",
+                             "shuffle=ON",
+                             "[settings]",
+                             "\x01\xFF=\x02",
+                             "equalizer=rock"}) {
         INFO(text);
         CHECK(read_settings_text(text) == defaults);
     }
     // The other lines still count, whatever their order and line ends.
     CHECK(read_settings_text("repeat=one\r\nnew-thing=1\r\nvolume=7") ==
           Settings{.volume_percent = 7, .repeat = RepeatMode::One});
+    CHECK(read_settings_text("shuffle=on\nvolume=7") ==
+          Settings{.volume_percent = 7, .shuffle = true});
     CHECK(read_settings_text("volume=500\nrepeat=all\n") == Settings{.repeat = RepeatMode::All});
 }
 
