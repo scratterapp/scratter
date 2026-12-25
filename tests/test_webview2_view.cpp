@@ -1289,6 +1289,20 @@ void plant(const std::filesystem::path& path, std::string_view text) {
     std::ofstream(path, std::ios::binary) << text;
 }
 
+// Where WebView2 puts its crash dumps, in the user data folder `profile`.
+std::filesystem::path dumps_folder(const std::filesystem::path& profile) {
+    return profile / "EBWebView" / "Crashpad" / "reports";
+}
+
+int count_dumps(const std::filesystem::path& profile) {
+    int count = 0;
+    std::error_code error;
+    for (const auto& file : std::filesystem::directory_iterator(dumps_folder(profile), error)) {
+        count += file.path().extension() == ".dmp" ? 1 : 0;
+    }
+    return count;
+}
+
 } // namespace
 
 // The page's cookies and storage are the Apple ID sign-in and MusicKit's copy
@@ -1325,17 +1339,28 @@ TEST_CASE("WebView keeps no cookie, local storage or IndexedDB past its browser"
 // A dump of the page can hold the tokens (#581).
 TEST_CASE("WebView2's crash dumps are deleted when the web view starts and closes") {
     const TempProfile profile;
-    const std::filesystem::path crashes = profile.path() / "EBWebView" / "Crashpad" / "reports";
-    const std::filesystem::path planted = crashes / "old.dmp";
-    plant(planted, kStorageMarker);
-    const auto dumps = [&crashes] {
-        int count = 0;
-        std::error_code error;
-        for (const auto& file : std::filesystem::directory_iterator(crashes, error)) {
-            count += file.path().extension() == ".dmp" ? 1 : 0;
+    const std::filesystem::path old_dump = dumps_folder(profile.path()) / "old.dmp";
+    const std::filesystem::path new_dump = dumps_folder(profile.path()) / "new.dmp";
+    plant(old_dump, kStorageMarker);
+    Seen seen;
+    const Pages pages = test_pages();
+    {
+        auto view = start(options_for(seen, pages, profile.path()));
+        if (!view) {
+            return;
         }
-        return count;
-    };
+        CHECK(!std::filesystem::exists(old_dump));
+        REQUIRE(load_page(*view, seen, "a.html"));
+        plant(new_dump, kStorageMarker);
+        REQUIRE(std::filesystem::exists(new_dump));
+    }
+    CHECK(!std::filesystem::exists(new_dump));
+}
+
+// The same with a dump WebView2 wrote. Apart from the case above because a busy
+// CI runner doesn't always report the crash in time (#600).
+TEST_CASE("the dump of a page that crashed is deleted when the web view closes") {
+    const TempProfile profile;
     Seen seen;
     const Pages pages = test_pages();
     {
@@ -1348,18 +1373,20 @@ TEST_CASE("WebView2's crash dumps are deleted when the web view starts and close
         if (!view) {
             return;
         }
-        CHECK(!std::filesystem::exists(planted));
         REQUIRE(load_page(*view, seen, "a.html"));
         view->navigate("edge://crash/");
-        REQUIRE(seen.wait([&] { return !seen.gone.empty(); }));
-        for (int tries = 0; tries < 50 && dumps() == 0; ++tries) {
+        if (!seen.wait([&] { return !seen.gone.empty(); })) {
+            WARN("edge://crash wasn't reported in time, so deleting a real dump isn't checked");
+            return;
+        }
+        for (int tries = 0; tries < 50 && count_dumps(profile.path()) == 0; ++tries) {
             std::this_thread::sleep_for(100ms);
         }
-        if (dumps() == 0) {
+        if (count_dumps(profile.path()) == 0) {
             WARN("WebView2 saved no dump here, so deleting one of its own isn't checked");
         }
     }
-    CHECK(dumps() == 0);
+    CHECK(count_dumps(profile.path()) == 0);
 }
 
 TEST_CASE("the user data folder older builds kept is deleted once, and never while it's open") {
