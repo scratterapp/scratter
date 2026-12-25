@@ -20,10 +20,9 @@
 // start one each at the same moment; the second daemon finds the first one's
 // endpoint taken and exits with 3 by itself.
 //
-//   Linux:    not written yet; launch_daemon() fails with
-//             function_not_supported (src/pal/linux/daemon_launch_none.cpp),
-//             and the window waits for a daemon as it always has.
-//             A systemd user service may suit Linux better.
+//   Linux:    posix_spawn, in a session of its own. If two daemons are
+//             started at once, the second one's log takes the place of the
+//             first one's, which goes on in the ".old" file.
 //   Windows:  CreateProcessW with a console nobody sees. While a daemon runs,
 //             its log can't be replaced, so a second one that loses the race
 //             logs nothing.
@@ -74,8 +73,8 @@ class LaunchedDaemon {
     [[nodiscard]] const std::filesystem::path& log_path() const noexcept;
 
   private:
-    // Platform state (the process handle on Windows) lives in Impl, defined
-    // in each platform's .cpp.
+    // Platform state (the process handle on Windows, the pid on Linux) lives
+    // in Impl, defined in each platform's .cpp.
     struct Impl;
     explicit LaunchedDaemon(std::unique_ptr<Impl> impl) noexcept;
     std::unique_ptr<Impl> impl_;

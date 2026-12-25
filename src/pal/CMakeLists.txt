@@ -17,7 +17,7 @@ if(LINUX)
         linux/loopback_peer.cpp
         linux/loopback_listener_none.cpp
         linux/process_launch.cpp
-        linux/daemon_launch_none.cpp
+        linux/daemon_launch.cpp
         linux/web_view_none.cpp
         linux/tray_icon_none.cpp
         linux/settings_files.cpp
