@@ -103,8 +103,8 @@ class DaemonLink {
     RequestId previous();
     RequestId set_volume(std::uint8_t percent); // 0 to 100; more gets BadRequest
     // The volume to ask for to mute at `volume`, or, at 0, to go back to the one
-    // from before (#612). Only this window knows that one, so after a restart or
-    // a slider dragged to 0 it's a quiet one. For the window's thread, like
+    // from before (#612). Only this window knows that one, so after a restart, or
+    // once the volume was turned down to 0 instead, it's a quiet one. For the window's thread, like
     // sign_outs() below; here because both views share the link.
     [[nodiscard]] std::uint8_t mute_or_unmute(std::uint8_t volume) {
         if (volume == 0) {
@@ -162,7 +162,8 @@ class DaemonLink {
 
   private:
     std::uint64_t sign_outs_ = 0;
-    std::uint8_t before_mute_ = 25;
+    static constexpr std::uint8_t kQuietVolume = 25;
+    std::uint8_t before_mute_ = kQuietVolume;
     struct Impl;
     explicit DaemonLink(std::unique_ptr<Impl> impl);
     RequestId ask(Command command, std::uint8_t volume_percent,

@@ -644,7 +644,12 @@ RequestId DaemonLink::stop() { return ask(Command::Stop, 0); }
 RequestId DaemonLink::toggle() { return ask(Command::Toggle, 0); }
 RequestId DaemonLink::next() { return ask(Command::Next, 0); }
 RequestId DaemonLink::previous() { return ask(Command::Previous, 0); }
-RequestId DaemonLink::set_volume(std::uint8_t percent) { return ask(Command::SetVolume, percent); }
+RequestId DaemonLink::set_volume(std::uint8_t percent) {
+    if (percent != 0) {
+        before_mute_ = kQuietVolume; // set by hand: the last mute is over
+    }
+    return ask(Command::SetVolume, percent);
+}
 RequestId DaemonLink::set_repeat_mode(common::RepeatMode mode) {
     return impl_->enqueue({.id = 0,
                            .command = Command::SetRepeatMode,

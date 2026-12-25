@@ -2802,4 +2802,14 @@ TEST_CASE("the player bar's volume mutes and follows the wheel (#612)", "[librar
     CHECK(scene.link->mute_or_unmute(0) == 30);
     scene.state.volume_percent = 0;
     CHECK(sends([&] { scene.click({left - em * 2.0f, y}); }) == 1);
+
+    // Turned down to 0 by hand after that, the loud volume from before the mute
+    // is forgotten.
+    CHECK(scene.link->mute_or_unmute(90) == 0);
+    (void)scene.link->set_volume(0);
+    CHECK(scene.link->mute_or_unmute(0) == 90);
+    (void)scene.link->set_volume(90);
+    (void)scene.link->set_volume(10);
+    (void)scene.link->set_volume(0);
+    CHECK(scene.link->mute_or_unmute(0) == 25);
 }
