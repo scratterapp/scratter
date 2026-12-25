@@ -1,8 +1,8 @@
 #pragma once
 
 // Requests to the Apple Music API (https://api.music.apple.com), ready for
-// HttpClient::get(): catalog search and the signed-in user's library playlists
-// and tracks.
+// HttpClient: catalog search, the signed-in user's library playlists and tracks,
+// and what's on their Home page (get()), and adding tracks to a playlist (post()).
 //
 //   const auto token = read_developer_token(*saved);  // developer_token.hpp
 //   http->get(catalog_search_request(token->text, "us", "daft punk", 5));
@@ -34,6 +34,10 @@ inline constexpr std::string_view kMusicApiOrigin = "https://api.music.apple.com
 // most 100 items.
 inline constexpr std::uint32_t kMaxSearchLimit = 25;
 inline constexpr std::uint32_t kMaxLibraryLimit = 100;
+// Home comes in at most this many groups, and the stations played lately in at
+// most this many.
+inline constexpr std::uint32_t kMaxRecommendations = 30;
+inline constexpr std::uint32_t kMaxRecentStations = 10;
 // Apple answers /songs?ids= for at most this many ids at once.
 inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
 
@@ -96,5 +100,76 @@ inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
 library_next_request(std::string_view developer_token, std::string_view user_token,
                      std::string_view next_path, std::uint32_t limit = kMaxLibraryLimit,
                      std::string_view origin = kMusicApiOrigin);
+
+// GET /v1/me/recommendations: the groups of albums, playlists and stations on
+// the signed-in user's Home page. Needs both tokens. The answer goes to
+// CatalogParser::parse_recommendations().
+[[nodiscard]] HttpRequest recommendations_request(std::string_view developer_token,
+                                                  std::string_view user_token,
+                                                  std::string_view origin = kMusicApiOrigin);
+
+// GET /v1/me/recent/radio-stations: the stations the user played lately, the
+// mood ones (Feel Good) too. Needs both tokens. The answer goes to
+// CatalogParser::parse_stations().
+[[nodiscard]] HttpRequest recent_stations_request(std::string_view developer_token,
+                                                  std::string_view user_token,
+                                                  std::string_view origin = kMusicApiOrigin);
+
+// GET /v1/me/storefront: which country's store the signed-in user has. Needs
+// both tokens. The answer goes to CatalogParser::parse_storefront().
+[[nodiscard]] HttpRequest storefront_request(std::string_view developer_token,
+                                             std::string_view user_token,
+                                             std::string_view origin = kMusicApiOrigin);
+
+// Whether `href` is a playlist's or an album's address as Apple writes it, in a
+// store's catalog or the user's library, and nothing else: "/v1/catalog/ca/
+// playlists/pl.x" or "/v1/me/library/albums/l.x".
+[[nodiscard]] bool valid_item_href(std::string_view href) noexcept;
+
+// GET {href}/tracks for the first kMaxLibraryLimit songs of a playlist or an
+// album from the Home page (HomeItem::href). Needs both tokens: a mix made for
+// the user is nobody else's. Refuses (HttpError::BadRequest) what
+// valid_item_href() does. The answer goes to CatalogParser::parse_song_list().
+[[nodiscard]] std::expected<HttpRequest, HttpError>
+item_tracks_request(std::string_view developer_token, std::string_view user_token,
+                    std::string_view href, std::string_view origin = kMusicApiOrigin);
+
+// Whether `path` is where Apple says the next songs of such a playlist or album
+// are: a valid_item_href(), then "/tracks?" and a plain query.
+[[nodiscard]] bool valid_item_next(std::string_view path) noexcept;
+
+// Follows the `next` address in an answer to item_tracks_request(), as
+// library_next_request() does for the library's. Refuses (HttpError::BadRequest)
+// what valid_item_next() does.
+[[nodiscard]] std::expected<HttpRequest, HttpError>
+item_next_request(std::string_view developer_token, std::string_view user_token,
+                  std::string_view next_path, std::string_view origin = kMusicApiOrigin);
+
+// What a track's id names: a catalog song's number, or a library song ("i.x").
+enum class TrackKind : std::uint8_t { CatalogSong, LibrarySong };
+
+struct TrackRef {
+    std::string_view id;
+    TrackKind kind = TrackKind::CatalogSong;
+};
+
+// POST /v1/me/library/playlists/{playlist_id}/tracks, adding `tracks` to the
+// end of a playlist the user can edit (Playlist::can_edit). Needs both tokens.
+// Send it with HttpClient::post(), which sends it once, and read the answer
+// with add_tracks_result(). Refuses (HttpError::BadRequest) an empty, "." or
+// ".." playlist_id, no tracks, or an empty track id.
+[[nodiscard]] std::expected<HttpRequest, HttpError>
+add_playlist_tracks_request(std::string_view developer_token, std::string_view user_token,
+                            std::string_view playlist_id, std::span<const TrackRef> tracks,
+                            std::string_view origin = kMusicApiOrigin);
+
+enum class AddTracksResult : std::uint8_t {
+    Added,    // Apple answered 2xx (204)
+    NotAdded, // never sent, or turned down with a 4xx
+    Unknown,  // may or may not have happened: look before adding again
+};
+
+// What an add_playlist_tracks_request() came to.
+[[nodiscard]] AddTracksResult add_tracks_result(const HttpResponse& response) noexcept;
 
 } // namespace am::net

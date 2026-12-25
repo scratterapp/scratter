@@ -38,7 +38,7 @@ std::string read_cover(std::string_view name) {
 
 // The test server's addresses, as well as Apple's, may be fetched.
 bool local_or_apple(std::string_view url) {
-    return url.starts_with("http://127.0.0.1:") || am::common::is_cover_art_url(url);
+    return url.starts_with("http://127.0.0.1:") || am::client::may_fetch_cover(url);
 }
 
 CoverFetcherOptions local_options(std::size_t in_flight = 4) {
@@ -105,7 +105,7 @@ TEST_CASE("what isn't a small JPEG or PNG is refused before the window sees it",
     TestServer server;
     REQUIRE(server.ok());
     server.answer("/gif", Answer{.body = std::string("GIF89a\x01\x00\x01\x00", 10)});
-    server.answer("/wide", Answer{.body = read_cover("too_wide_1201x2.png")});
+    server.answer("/wide", Answer{.body = read_cover("too_wide_4097x2.png")});
     server.answer("/huge", Answer{.body = std::string(am::client::kMaxCoverBytes + 1, 'x')});
     server.answer("/gone", Answer{.status = 404, .body = read_cover("rgb_3x4.png")});
     CoverFetcher fetcher{local_options(), {}};

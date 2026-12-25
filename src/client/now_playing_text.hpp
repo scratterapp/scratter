@@ -136,6 +136,9 @@ inline std::string command_failure_text(const CommandResult& result,
     case Command::ReplaceQueue:
         verb = "play the queue";
         break;
+    case Command::AppendQueue:
+        verb = "add to the queue";
+        break;
     case Command::Seek:
         verb = "seek";
         break;
@@ -173,8 +176,8 @@ inline std::string command_failure_text(const CommandResult& result,
         // alike, and the one seek it refuses is in something with no length.
         why = result.command == Command::LoadTrack
                   ? "this daemon was built without CEF, so it can only play the tone"
-              : result.command == Command::ReplaceQueue || result.command == Command::Next ||
-                      result.command == Command::Previous
+              : result.command == Command::ReplaceQueue || result.command == Command::AppendQueue ||
+                      result.command == Command::Next || result.command == Command::Previous
                   ? "this daemon was built without CEF, so it can't play Apple Music songs"
               : result.command == Command::Seek ? "the tone has no length to seek in"
               : result.command == Command::SignIn
@@ -193,18 +196,24 @@ inline std::string command_failure_text(const CommandResult& result,
              result.command == Command::Next || result.command == Command::Previous)) {
             return std::string{"Couldn't "} + verb + ": " + std::string{kWebView2Help};
         }
-        why = result.command == Command::SignIn && browser == SongBrowser::WebView2
-                  ? "the daemon is still reading the keyring, there's no keyring, or WebView2 "
-                    "didn't start"
-              : result.command == Command::SignIn
-                  ? "the daemon is still reading the keyring, there's no keyring, or CEF "
-                    "didn't start"
-              : result.command == Command::SignOut || result.command == Command::CheckSignIn
-                  ? "the daemon is still reading the keyring, or there's no keyring"
-              : result.command == Command::LoadTrack || result.command == Command::ReplaceQueue ||
-                      result.command == Command::Next || result.command == Command::Previous
-                  ? "the daemon couldn't start its browser (CEF)"
-                  : "the daemon tried and it went wrong";
+        why =
+            result.command == Command::AppendQueue
+                // A full queue is the usual one. An empty one also starts the song,
+                // and that fails when the browser does.
+                ? "the queue is full, or the song couldn't start"
+                : result.command == Command::SignIn && browser == SongBrowser::WebView2
+                      ? "the daemon is still reading the keyring, there's no keyring, or WebView2 "
+                        "didn't start"
+                  : result.command == Command::SignIn
+                      ? "the daemon is still reading the keyring, there's no keyring, or CEF "
+                        "didn't start"
+                  : result.command == Command::SignOut || result.command == Command::CheckSignIn
+                      ? "the daemon is still reading the keyring, or there's no keyring"
+                  : result.command == Command::LoadTrack ||
+                          result.command == Command::ReplaceQueue ||
+                          result.command == Command::Next || result.command == Command::Previous
+                      ? "the daemon couldn't start its browser (CEF)"
+                      : "the daemon tried and it went wrong";
         break;
     case CommandOutcome::NotConnected:
         why = "the daemon isn't running";
@@ -306,7 +315,7 @@ inline std::string auth_problem_text(common::AuthProblem problem) {
     return "Something went wrong with the sign-in; the daemon's log says what.";
 }
 
-// What the source picker calls each source.
+// What the window calls a source that has no song title.
 inline const char* source_label(common::TrackSource source) {
     switch (source) {
     case common::TrackSource::Tone:
@@ -340,7 +349,7 @@ inline const char* source_label(common::TrackSource source) {
 [[nodiscard]] inline std::string displayed_track_subtitle(const DaemonState& state,
                                                           std::string_view daemon) {
     if (!has_loaded_track(state)) {
-        return "Pick a song in Library, or a source below";
+        return "Pick a song in Library";
     }
     if (!state.track_artist.empty()) {
         std::string from = state.track_artist;

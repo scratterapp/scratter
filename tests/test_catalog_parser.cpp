@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -356,6 +357,25 @@ TEST_CASE("a full arena is an error at any point", "[catalog]") {
     CHECK(f.parser.parse_album(body.span(), *exact).has_value());
 }
 
+TEST_CASE("a library playlist says whether it can be edited", "[catalog]") {
+    Fixture f;
+    const auto can_edit = [&](std::string_view attributes) {
+        const PaddedBody body(R"({"data":[{"id":"p.a","type":"library-playlists","attributes":)" +
+                              std::string(attributes) + "}]}");
+        const auto page = f.parser.parse_playlist_list(body.span(), f.arena);
+        REQUIRE(page.has_value());
+        REQUIRE(page->playlists.size() == 1);
+        return page->playlists[0].can_edit;
+    };
+    CHECK(can_edit(R"({"name":"Mine","canEdit":true})"));
+    CHECK_FALSE(can_edit(R"({"name":"Theirs","canEdit":false})"));
+    CHECK_FALSE(can_edit(R"({"name":"Unsaid"})"));
+    CHECK_FALSE(can_edit(R"({"canEdit":null})"));
+
+    const PaddedBody bad(R"({"data":[{"id":"p.a","attributes":{"canEdit":"yes"}}]})");
+    CHECK(f.parser.parse_playlist_list(bad.span(), f.arena).error() == ParseError::WrongType);
+}
+
 TEST_CASE("a 500-track playlist comes out whole", "[catalog]") {
     Fixture f;
     const std::string json = make_playlist_json(500);
@@ -527,4 +547,128 @@ TEST_CASE("parse_playlist_list and parse_song_list allow empty data and reject m
     const PaddedBody empty_body("");
     CHECK(f.parser.parse_playlist_list(empty_body.span(), f.arena).error() == ParseError::NotJson);
     CHECK(f.parser.parse_song_list(empty_body.span(), f.arena).error() == ParseError::NotJson);
+}
+
+TEST_CASE("recommendations come out as titled groups of albums, playlists and stations",
+          "[catalog][home]") {
+    using am::net::HomeItemKind;
+    Fixture f;
+    const PaddedBody body(read_sample("recommendations.json"));
+    const auto groups = f.parser.parse_recommendations(body.span(), f.arena);
+    REQUIRE(groups.has_value());
+    // The group of videos and the one with no contents are left out.
+    REQUIRE(groups->size() == 2);
+
+    const auto& made_for = (*groups)[0];
+    CHECK(made_for.id == "6-made-for");
+    CHECK(made_for.title == "Made for Sample");
+    REQUIRE(made_for.items.size() == 1);
+    CHECK(made_for.items[0].kind == HomeItemKind::Playlist);
+    CHECK(made_for.items[0].id == "pl.pm-0000000000000000000000000000000a");
+    CHECK(made_for.items[0].name == "Sample Mix");
+    CHECK(made_for.items[0].href ==
+          "/v1/catalog/ca/playlists/pl.pm-0000000000000000000000000000000a");
+    CHECK(made_for.items[0].by == "Sample Curator");
+    CHECK(made_for.items[0].artwork.width == 4320);
+    CHECK(made_for.items[0].artwork.url_template ==
+          "https://is1-ssl.mzstatic.com/image/thumb/Features/sample/{w}x{h}bb.jpg");
+
+    const auto& mixed = (*groups)[1];
+    CHECK(mixed.title == "Recently Played");
+    REQUIRE(mixed.items.size() == 3); // not the music video
+    CHECK(mixed.items[0].kind == HomeItemKind::Album);
+    CHECK(mixed.items[0].by == "The Sample Quartet");
+    CHECK(mixed.items[1].kind == HomeItemKind::Station);
+    CHECK(mixed.items[1].id == "ra.1000000001");
+    CHECK(mixed.items[1].by.empty());
+    CHECK_FALSE(mixed.items[1].is_live);
+    CHECK(mixed.items[2].is_live);
+}
+
+TEST_CASE("stations come out in order, without anything else", "[catalog][home]") {
+    Fixture f;
+    const PaddedBody body(R"({"data":[
+        {"id":"ra.2","type":"stations","attributes":{"name":"Second Mood","isLive":false}},
+        {"id":"pl.x","type":"playlists","attributes":{"name":"Not a station"}},
+        {"attributes":{"name":"First Mood"},"type":"stations","id":"ra.1"}]})");
+    const auto stations = f.parser.parse_stations(body.span(), f.arena);
+    REQUIRE(stations.has_value());
+    REQUIRE(stations->size() == 2);
+    CHECK((*stations)[0].id == "ra.2");
+    CHECK((*stations)[1].name == "First Mood");
+}
+
+TEST_CASE("the Home page's answers: empty is fine, missing or wrong isn't", "[catalog][home]") {
+    Fixture f;
+    const PaddedBody empty(R"({"data":[]})");
+    const auto groups = f.parser.parse_recommendations(empty.span(), f.arena);
+    REQUIRE(groups.has_value());
+    CHECK(groups->empty());
+    CHECK(f.parser.parse_stations(empty.span(), f.arena).has_value());
+
+    const auto group_error = [&](std::string_view json) {
+        const PaddedBody body(json);
+        const auto parsed = f.parser.parse_recommendations(body.span(), f.arena);
+        return parsed ? std::nullopt : std::optional{parsed.error()};
+    };
+    CHECK(group_error(R"({"errors":[]})") == ParseError::NoResource);
+    CHECK(group_error(R"({"data":[{"type":"personal-recommendation"}]})") ==
+          ParseError::NoResource);
+    CHECK(group_error(R"({"data":[{"id":"6-a","attributes":{"title":"plain"}}]})") ==
+          ParseError::WrongType);
+    CHECK(
+        group_error(
+            R"({"data":[{"id":"6-a","relationships":{"contents":{"data":[{"type":"stations"}]}}}]})") ==
+        ParseError::NoResource);
+    CHECK(group_error(R"({"data":[{"id":"6-a","attributes":null,"relationships":null}]})") ==
+          std::nullopt);
+
+    const PaddedBody bad_live(
+        R"({"data":[{"id":"ra.1","type":"stations","attributes":{"isLive":"no"}}]})");
+    CHECK(f.parser.parse_stations(bad_live.span(), f.arena).error() == ParseError::WrongType);
+}
+
+TEST_CASE("an item of a kind we can't show doesn't need an id", "[catalog][home]") {
+    Fixture f;
+    const PaddedBody body(R"({"data":[{"id":"6-a","relationships":{"contents":{"data":[
+        {"type":"music-videos"},{"type":"something-new"},{"attributes":{"name":"No type"}},
+        {"id":"ra.1","type":"stations","attributes":{"name":"A Mood"}}]}}}]})");
+    const auto groups = f.parser.parse_recommendations(body.span(), f.arena);
+    REQUIRE(groups.has_value());
+    REQUIRE(groups->size() == 1);
+    REQUIRE((*groups)[0].items.size() == 1);
+    CHECK((*groups)[0].items[0].name == "A Mood");
+}
+
+TEST_CASE("recommendations cut short or in too small an arena are errors", "[catalog][home]") {
+    Fixture f;
+    const std::string json = read_sample("recommendations.json");
+    const PaddedBody whole(json);
+    REQUIRE(f.parser.parse_recommendations(whole.span(), f.arena).has_value());
+    const std::size_t needed = f.arena.used();
+    for (std::size_t size = 1; size < needed; ++size) {
+        auto small = LinearArena::create(size);
+        REQUIRE(small.has_value());
+        INFO("arena of " << size << " bytes");
+        CHECK(f.parser.parse_recommendations(whole.span(), *small).error() ==
+              ParseError::ArenaFull);
+    }
+    const std::size_t end = json.find_last_not_of(" \r\n") + 1;
+    for (std::size_t length = 0; length < end; ++length) {
+        const PaddedBody body(std::string_view(json).substr(0, length));
+        f.arena.reset();
+        INFO("cut to " << length << " bytes");
+        CHECK_FALSE(f.parser.parse_recommendations(body.span(), f.arena).has_value());
+    }
+}
+
+TEST_CASE("the user's store is two letters, or there isn't one (#199)", "[catalog]") {
+    Fixture f;
+    const PaddedBody ca(R"({"data":[{"id":"ca","type":"storefronts","attributes":{"name":"x"}}]})");
+    CHECK(f.parser.parse_storefront(ca.span(), f.arena) == "ca");
+    for (const char* bad : {R"({"data":[]})", R"({"data":[{"id":"../x"}]})", R"({"data":[{}]})"}) {
+        INFO(bad);
+        const PaddedBody body(bad);
+        CHECK(f.parser.parse_storefront(body.span(), f.arena).error() == ParseError::NoResource);
+    }
 }

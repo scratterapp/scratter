@@ -11,6 +11,7 @@
 #include <expected>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -37,6 +38,8 @@ struct VaultCalls {
     Tokens saved;
     int removes = 0;
     bool refuse_remove = false;
+    bool refuse_save = false;
+    Tokens order; // "save <token>" and "remove", as they happened
 };
 
 UserToken::Vault vault(AuthState found, const std::shared_ptr<VaultCalls>& calls) {
@@ -50,6 +53,7 @@ UserToken::Vault vault(AuthState found, const std::shared_ptr<VaultCalls>& calls
             .remove = [calls] -> std::expected<void, std::string> {
                 std::lock_guard lock(calls->mutex);
                 ++calls->removes;
+                calls->order.emplace_back("remove");
                 if (calls->refuse_remove) {
                     return std::unexpected("the keyring is locked");
                 }
@@ -57,7 +61,11 @@ UserToken::Vault vault(AuthState found, const std::shared_ptr<VaultCalls>& calls
             },
             .save = [calls](const std::string& token) -> std::expected<void, std::string> {
                 std::lock_guard lock(calls->mutex);
+                if (calls->refuse_save) {
+                    return std::unexpected("the keyring is locked");
+                }
                 calls->saved.push_back(token);
+                calls->order.push_back("save " + token);
                 return {};
             }};
 }
@@ -76,6 +84,25 @@ bool wait_for_finish(am::pal::Reactor& reactor, UserToken& user_token) {
     return false;
 }
 
+// Runs the reactor until `user_token` has no vault call left, or 5 s. How
+// often it had something for the clients; nothing if it never finished.
+std::optional<int> wait_until_idle(am::pal::Reactor& reactor, UserToken& user_token) {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    int news = 0;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (!user_token.busy()) {
+            return news;
+        }
+        if (!reactor.run_once(50ms)) {
+            break;
+        }
+        if (user_token.take_finished()) {
+            ++news;
+        }
+    }
+    return std::nullopt;
+}
+
 // What the daemon would have done.
 struct Page {
     bool there = true;
@@ -83,6 +110,7 @@ struct Page {
     Tokens given; // every token handed to the page, "" for signed out
     int cancels = 0;
     int forgets = 0;
+    std::vector<bool> saved; // what the sign-in page was told
 
     SignInHooks hooks() {
         return {.has_page = [this] { return there; },
@@ -92,6 +120,7 @@ struct Page {
                         return takes_tokens;
                     },
                 .cancel_sign_in = [this] { ++cancels; },
+                .sign_in_saved = [this](bool ok) { saved.push_back(ok); },
                 .forget_waiting = [this] { ++forgets; }};
     }
 };
@@ -132,6 +161,13 @@ PageEvent answer(PageSignIn how, std::string token = {}, std::string text = {}) 
     event.sign_in = how;
     event.user_token = std::move(token);
     event.text = std::move(text);
+    return event;
+}
+
+PageEvent renewal(std::string token) {
+    PageEvent event;
+    event.kind = am::daemon::PageEventKind::UserToken;
+    event.user_token = std::move(token);
     return event;
 }
 
@@ -221,6 +257,23 @@ TEST_CASE("a sign-in that is closed or fails leaves the page signed out", "[sign
     }
 }
 
+TEST_CASE("the sign-in page hears whether the keyring kept the token, once", "[sign-in-sync]") {
+    for (const bool refuses : {false, true}) {
+        CAPTURE(refuses);
+        Fixture f(AuthState::SignedOut);
+        f.calls->refuse_save = refuses;
+        f.open_sign_in();
+        PageEvent event = answer(PageSignIn::SignedIn, "new-token");
+        f.sign_in->answered(event);
+        (void)f.sign_in->sync();
+        CHECK(f.page.saved.empty()); // not before the keyring has answered
+        f.finish();
+        (void)f.sign_in->sync();
+        (void)f.sign_in->sync();
+        CHECK(f.page.saved == std::vector<bool>{!refuses});
+    }
+}
+
 TEST_CASE("signing out takes the token from the keyring and the page", "[sign-in-sync]") {
     Fixture f(AuthState::SignedIn);
     f.read();
@@ -286,6 +339,7 @@ TEST_CASE("a sign-out during a sign-in closes it, and late answers change nothin
     CHECK(f.sign_in->sync() == Action::None);
     CHECK(f.page.given == Tokens{""}); // it never had the late token
     CHECK(f.calls->saved.empty());
+    CHECK(f.page.saved == std::vector<bool>{false}); // the late token isn't kept
 }
 
 TEST_CASE("a sign-out while the token is being saved takes it out again", "[sign-in-sync]") {
@@ -296,11 +350,126 @@ TEST_CASE("a sign-out while the token is being saved takes it out again", "[sign
     CHECK_FALSE(f.user_token->awaiting_sign_in());
 
     CHECK(f.sign_in->sign_out().status == CommandStatus::Ok);
-    CHECK(f.page.cancels == 1);
+    CHECK(f.page.cancels == 0); // the page stays up to hear how it went (#512)
+    CHECK(f.sign_in->sync() == Action::None);
+    CHECK(f.page.saved.empty());
     f.finish(); // the save, then the remove it starts
 
     CHECK(f.user_token->state() == AuthState::SignedOut);
     CHECK(f.calls->removes == 1);
     CHECK(f.sign_in->sync() == Action::None);
     CHECK(f.page.given == Tokens{""});
+    CHECK(f.page.saved == std::vector<bool>{false});
+}
+
+TEST_CASE("a sign-out the keyring refuses after a save says it's signed in", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedOut);
+    f.open_sign_in();
+    PageEvent event = answer(PageSignIn::SignedIn, "new-token");
+    f.sign_in->answered(event);
+    {
+        const std::lock_guard lock(f.calls->mutex);
+        f.calls->refuse_remove = true;
+    }
+    CHECK(f.sign_in->sign_out().status == CommandStatus::Ok);
+    f.finish();
+
+    // The token is still in the keyring, and the page says what the app does.
+    CHECK(f.user_token->state() == AuthState::SignedIn);
+    (void)f.sign_in->sync();
+    CHECK(f.page.saved == std::vector<bool>{true});
+}
+
+TEST_CASE("a renewed token goes into the keyring and to the host (#300)", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedIn);
+    f.read();
+    CHECK(f.sign_in->sync() == Action::SignedIn);
+
+    PageEvent event = renewal("renewed-token");
+    f.sign_in->renewed(event);
+    CHECK(event.user_token.empty());
+    CHECK(f.user_token->token() == "renewed-token");
+    CHECK(f.page.given == Tokens{"user-token", "renewed-token"});
+    // Where sign-in stands didn't change: clients hear nothing, the song plays on.
+    CHECK(wait_until_idle(*f.reactor, *f.user_token) == 0);
+    CHECK(f.calls->saved == Tokens{"renewed-token"});
+    CHECK(f.sign_in->sync() == Action::None);
+    CHECK(f.page.given.size() == 2);
+    f.sign_in->new_page(); // and a new page gets the new one
+    CHECK(f.page.given.back() == "renewed-token");
+
+    PageEvent same = renewal("renewed-token");
+    f.sign_in->renewed(same);
+    CHECK(same.user_token.empty());
+    CHECK_FALSE(f.user_token->busy());
+    CHECK(f.page.given.size() == 3);
+}
+
+TEST_CASE("a renewed token nobody is signed in for is dropped (#300)", "[sign-in-sync]") {
+    for (const AuthState found : {AuthState::SignedOut, AuthState::Unavailable}) {
+        Fixture f(found);
+        f.read();
+        CHECK(f.sign_in->sync() == Action::None);
+        PageEvent event = renewal("renewed-token");
+        f.sign_in->renewed(event);
+        CHECK(event.user_token.empty());
+        CHECK_FALSE(f.user_token->busy());
+        CHECK(f.calls->saved.empty());
+        CHECK(f.page.given == Tokens{""});
+    }
+}
+
+TEST_CASE("a renewed token doesn't undo a sign-out (#300)", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedIn);
+    f.read();
+    CHECK(f.sign_in->sync() == Action::SignedIn);
+
+    SECTION("one that comes while signing out") {
+        CHECK(f.sign_in->sign_out().status == CommandStatus::Ok);
+        PageEvent late = renewal("renewed-token");
+        f.sign_in->renewed(late);
+        f.finish();
+        CHECK(f.calls->order == Tokens{"remove"});
+    }
+    SECTION("a sign-out while it's being saved takes it out after") {
+        PageEvent event = renewal("renewed-token");
+        f.sign_in->renewed(event);
+        const auto signed_out = f.sign_in->sign_out();
+        CHECK(signed_out.status == CommandStatus::Ok);
+        CHECK_FALSE(signed_out.answer_now);
+        PageEvent late = renewal("renewed-again");
+        f.sign_in->renewed(late);
+        // Clients hear once: how the sign-out went.
+        CHECK(wait_until_idle(*f.reactor, *f.user_token) == 1);
+        CHECK(f.calls->order == Tokens{"save renewed-token", "remove"});
+    }
+    CHECK(f.user_token->state() == AuthState::SignedOut);
+    CHECK(f.sign_in->sync() == Action::SignedOut);
+    CHECK(f.page.given.back().empty());
+}
+
+TEST_CASE("renewals in quick succession save the newest (#300)", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedIn);
+    f.read();
+    CHECK(f.sign_in->sync() == Action::SignedIn);
+    PageEvent first = renewal("renewed-1");
+    f.sign_in->renewed(first);
+    PageEvent second = renewal("renewed-2");
+    f.sign_in->renewed(second);
+    REQUIRE(wait_until_idle(*f.reactor, *f.user_token));
+    CHECK(f.calls->saved == Tokens{"renewed-1", "renewed-2"});
+    CHECK(f.user_token->token() == "renewed-2");
+}
+
+TEST_CASE("a renewed token the keyring won't keep is still used (#300)", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedIn);
+    f.read();
+    CHECK(f.sign_in->sync() == Action::SignedIn);
+    f.calls->refuse_save = true;
+    PageEvent event = renewal("renewed-token");
+    f.sign_in->renewed(event);
+    CHECK(wait_until_idle(*f.reactor, *f.user_token) == 0);
+    CHECK(f.user_token->state() == AuthState::SignedIn);
+    CHECK(f.user_token->problem() == AuthProblem::None);
+    CHECK(f.user_token->token() == "renewed-token");
 }

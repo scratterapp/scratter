@@ -57,7 +57,7 @@ function storageWindow() {
 
 // The whole page, as a browser runs it. MusicKit's authorize() stores the
 // token in the page's storage, as the real one does, and answers with
-// `authorize`'s result; fetch() answers with `sent`.
+// `authorize`'s result; fetch() answers with `sent`, or fails without one.
 function openPage({ configures = true, authorize = () => kUserToken, sent = { ok: true } } = {}) {
     const { context, written } = browserWindow();
     const elements = {
@@ -82,6 +82,7 @@ function openPage({ configures = true, authorize = () => kUserToken, sent = { ok
     };
     context.fetch = async (url, options) => {
         posts.push({ url, method: options.method, body: options.body });
+        if (!sent) throw new TypeError('Failed to fetch');
         return sent;
     };
     context.location = { replace: (url) => replaced.push(url) };
@@ -146,7 +147,7 @@ test('a sign-in posts the token and leaves for /done in the page\'s place', asyn
 });
 
 test('a token the daemon refuses stays on the page, to try again', async () => {
-    const p = openPage({ sent: { ok: false } });
+    const p = openPage({ sent: { ok: false, status: 400 } });
     await settle();
     await p.go.onclick();
     await settle();
@@ -159,6 +160,28 @@ test('a token the daemon refuses stays on the page, to try again', async () => {
     assert.equal(p.page.localStorage.length, 0);
     assert.equal(p.page.sessionStorage.length, 0);
 });
+
+// After the daemon's ten minutes the server answers 404 for a moment, then is
+// gone, so trying again can't work (#301). With no answer at all the page
+// can't tell whether the token arrived, and doesn't pretend to (#512).
+for (const [what, sent, says] of [
+    ['has ended', { ok: false, status: 404 }, /has ended\. Start it again from the app/],
+    ['doesn\'t answer', null, /didn't answer\. Check there whether you're signed in/],
+]) {
+    test(`once the sign-in ${what}, the page says to go back to the app`, async () => {
+        const p = openPage({ sent });
+        await settle();
+        await p.go.onclick();
+        await settle();
+        assert.equal(p.posts.length, 1);
+        assert.deepEqual(p.replaced, []);
+        assert.equal(p.go.hidden, true);
+        assert.match(p.note.textContent, says);
+        assert.deepEqual(p.written, []);
+        assert.equal(p.page.localStorage.length, 0);
+        assert.equal(p.page.sessionStorage.length, 0);
+    });
+}
 
 test('a sign-in Apple doesn\'t finish posts nothing and stays on the page', async () => {
     const p = openPage({ authorize: () => { throw new Error('closed'); } });

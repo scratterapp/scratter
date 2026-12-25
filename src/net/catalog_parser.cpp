@@ -21,6 +21,8 @@
 
 #include "net/catalog_parser.hpp"
 
+#include "net/music_api.hpp"
+
 #include "net/http_client.hpp" // kBodyPadding
 
 #include <simdjson.h>
@@ -28,6 +30,7 @@
 #include <charconv>
 #include <limits>
 #include <new>
+#include <optional>
 #include <system_error>
 #include <utility>
 
@@ -181,6 +184,22 @@ Status read_u32(od::value value, std::uint32_t& out) {
         return status;
     }
     out = static_cast<std::uint32_t>(number);
+    return {};
+}
+
+// true or false; null is false.
+Status read_bool(od::value value, bool& out) {
+    const auto null = is_null(value);
+    if (!null) {
+        return std::unexpected(null.error());
+    }
+    if (*null) {
+        out = false;
+        return {};
+    }
+    if (const auto error = value.get_bool().get(out)) {
+        return fail(error);
+    }
     return {};
 }
 
@@ -386,6 +405,9 @@ std::expected<bool, ParseError> read_album(od::value value, LinearArena& arena, 
         if (key == "id") {
             return read_string(field, arena, album.id);
         }
+        if (key == "href") {
+            return read_string(field, arena, album.href);
+        }
         if (key == "attributes") {
             return for_each_field(field, [&](std::string_view attribute, od::value v) -> Status {
                 if (attribute == "name") {
@@ -443,6 +465,9 @@ std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& aren
         if (key == "id") {
             return read_string(field, arena, playlist.id);
         }
+        if (key == "href") {
+            return read_string(field, arena, playlist.href);
+        }
         if (key == "type") {
             std::string_view type;
             Status peeked = peek_string(field, type);
@@ -463,6 +488,9 @@ std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& aren
                 if (attribute == "artwork") {
                     return read_artwork(v, arena, playlist.artwork);
                 }
+                if (attribute == "canEdit") {
+                    return read_bool(v, playlist.can_edit);
+                }
                 return {};
             });
         }
@@ -478,6 +506,115 @@ std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& aren
         return std::unexpected(ParseError::NoResource);
     }
     return is_playlist;
+}
+
+// The kind a resource's type names, or nullopt for one Home can't show.
+[[nodiscard]] std::optional<HomeItemKind> home_item_kind(std::string_view type) noexcept {
+    if (type == "albums" || type == "library-albums") {
+        return HomeItemKind::Album;
+    }
+    if (type == "playlists" || type == "library-playlists") {
+        return HomeItemKind::Playlist;
+    }
+    if (type == "stations") {
+        return HomeItemKind::Station;
+    }
+    return std::nullopt;
+}
+
+// An album, playlist or station; anything else is left out.
+std::expected<bool, ParseError> read_home_item(od::value value, LinearArena& arena,
+                                               HomeItem& item) {
+    std::optional<HomeItemKind> kind;
+    Status status = for_each_field(value, [&](std::string_view key, od::value field) -> Status {
+        if (key == "id") {
+            return read_string(field, arena, item.id);
+        }
+        if (key == "href") {
+            return read_string(field, arena, item.href);
+        }
+        if (key == "type") {
+            std::string_view type;
+            Status peeked = peek_string(field, type);
+            kind = home_item_kind(type);
+            return peeked;
+        }
+        if (key == "attributes") {
+            return for_each_field(field, [&](std::string_view attribute, od::value v) -> Status {
+                if (attribute == "name") {
+                    return read_string(v, arena, item.name);
+                }
+                if (attribute == "artistName" || attribute == "curatorName") {
+                    return read_string(v, arena, item.by);
+                }
+                if (attribute == "artwork") {
+                    return read_artwork(v, arena, item.artwork);
+                }
+                if (attribute == "isLive") {
+                    return read_bool(v, item.is_live);
+                }
+                return {};
+            });
+        }
+        return {};
+    });
+    if (!status) {
+        return std::unexpected(status.error());
+    }
+    if (!kind) {
+        return false; // a kind we can't show, whatever else it lacks
+    }
+    if (item.id.empty()) {
+        return std::unexpected(ParseError::NoResource);
+    }
+    item.kind = *kind;
+    return true;
+}
+
+// {"id": "...", "attributes": {"title": {"stringForDisplay": "..."}},
+//  "relationships": {"contents": {"data": [...]}}}
+std::expected<bool, ParseError> read_recommendation(od::value value, LinearArena& arena,
+                                                    Recommendation& group) {
+    Status status = for_each_field(value, [&](std::string_view key, od::value field) -> Status {
+        if (key == "id") {
+            return read_string(field, arena, group.id);
+        }
+        if (key == "attributes") {
+            return for_each_field(field, [&](std::string_view attribute, od::value v) -> Status {
+                if (attribute != "title") {
+                    return {};
+                }
+                return for_each_field(v, [&](std::string_view part, od::value text) -> Status {
+                    return part == "stringForDisplay" ? read_string(text, arena, group.title)
+                                                      : Status{};
+                });
+            });
+        }
+        if (key == "relationships") {
+            return for_each_field(field, [&](std::string_view name, od::value v) -> Status {
+                if (name != "contents") {
+                    return {};
+                }
+                return for_each_field(v, [&](std::string_view part, od::value data) -> Status {
+                    if (part != "data") {
+                        return {};
+                    }
+                    return read_array<HomeItem>(data, arena, group.items,
+                                                [&](od::value e, HomeItem& item) {
+                                                    return read_home_item(e, arena, item);
+                                                });
+                });
+            });
+        }
+        return {};
+    });
+    if (!status) {
+        return std::unexpected(status.error());
+    }
+    if (group.id.empty()) {
+        return std::unexpected(ParseError::NoResource);
+    }
+    return !group.items.empty();
 }
 
 // The object every response is. Something that isn't JSON at all (an HTML
@@ -761,6 +898,65 @@ std::expected<SongPage, ParseError> CatalogParser::parse_song_list(std::span<con
         return std::unexpected(page.error());
     }
     return SongPage{.songs = page->items, .next = page->next};
+}
+
+std::expected<std::span<const Recommendation>, ParseError>
+CatalogParser::parse_recommendations(std::span<const std::byte> body, LinearArena& arena) noexcept {
+    if (Status status = impl_->open(body); !status) {
+        return std::unexpected(status.error());
+    }
+    const auto page =
+        read_page<Recommendation>(impl_->doc, arena, [&](od::value v, Recommendation& group) {
+            return read_recommendation(v, arena, group);
+        });
+    if (!page) {
+        return std::unexpected(page.error());
+    }
+    return page->items;
+}
+
+std::expected<std::span<const HomeItem>, ParseError>
+CatalogParser::parse_stations(std::span<const std::byte> body, LinearArena& arena) noexcept {
+    if (Status status = impl_->open(body); !status) {
+        return std::unexpected(status.error());
+    }
+    const auto page = read_page<HomeItem>(
+        impl_->doc, arena, [&](od::value v, HomeItem& item) -> std::expected<bool, ParseError> {
+            const auto keep = read_home_item(v, arena, item);
+            if (!keep) {
+                return keep;
+            }
+            return *keep && item.kind == HomeItemKind::Station;
+        });
+    if (!page) {
+        return std::unexpected(page.error());
+    }
+    return page->items;
+}
+
+std::expected<std::string_view, ParseError>
+CatalogParser::parse_storefront(std::span<const std::byte> body, LinearArena& arena) noexcept {
+    if (Status status = impl_->open(body); !status) {
+        return std::unexpected(status.error());
+    }
+    const auto page = read_page<std::string_view>(
+        impl_->doc, arena,
+        [&](od::value v, std::string_view& id) -> std::expected<bool, ParseError> {
+            const Status status = for_each_field(v, [&](std::string_view key, od::value field) {
+                return key == "id" ? read_string(field, arena, id) : Status{};
+            });
+            if (!status) {
+                return std::unexpected(status.error());
+            }
+            return valid_storefront(id);
+        });
+    if (!page) {
+        return std::unexpected(page.error());
+    }
+    if (page->items.empty()) {
+        return std::unexpected(ParseError::NoResource);
+    }
+    return page->items.front();
 }
 
 } // namespace am::net

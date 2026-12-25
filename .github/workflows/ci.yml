@@ -9,6 +9,17 @@ permissions:
   contents: read
   pull-requests: read # dorny/paths-filter lists PR files through the API
 
+# A new push to a pull request cancels the run of the commit it replaces. Runs
+# on main all finish: each has a group of its own.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# ccache keeps what a Linux job compiled, so the next run compiles only what
+# changed (#537). A job turns it on with its CMAKE_*_COMPILER_LAUNCHER variables.
+# Only main saves its cache: pull requests can read main's, and theirs would push
+# it out of the repo's 10 GB.
+
 # Every action is pinned to a full commit SHA, with its version in a comment.
 # A tag like v4 can be moved by whoever controls the action, so a pin is the
 # only way to be sure which code runs here. Dependabot (.github/dependabot.yml)
@@ -88,6 +99,11 @@ jobs:
       fail-fast: false
       matrix:
         preset: [linux-debug, linux-asan, linux-tsan, linux-rtsan]
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install build tools
@@ -97,7 +113,7 @@ jobs:
           # std::expected (it reports C++20 concepts as incomplete). 20 can.
           # Sanitizer runtimes ship separately from clang on Ubuntu.
           # dbus gives the tests a session bus (see Test below).
-          sudo apt-get install --no-install-recommends -y clang-20 libclang-rt-20-dev ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev dbus
+          sudo apt-get install --no-install-recommends -y ccache clang-20 libclang-rt-20-dev ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev dbus
           # What SDL3 needs to build its X11 and Wayland drivers for am-ui
           # (docs/SETUP.md). The test runs it with SDL's offscreen driver.
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
@@ -105,16 +121,28 @@ jobs:
         if: matrix.preset == 'linux-tsan'
         # TSan aborts on Ubuntu's default ASLR entropy ("unexpected memory mapping").
         run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.preset }}-
       - name: Configure
         # The C compiler too, for SDL3: sanitized C and C++ must come from the
         # same compiler.
         run: cmake --preset ${{ matrix.preset }} -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
       - name: Test
         # dbus-run-session starts a private D-Bus session bus for the run, so
         # the media keys (MPRIS) tests have one to talk over.
-        run: dbus-run-session -- ctest --preset ${{ matrix.preset }} --timeout 300
+        run: dbus-run-session -- ctest --preset ${{ matrix.preset }} -j "$(nproc)" --timeout 300
 
   # Of the C++ lines a pull request adds or changes under src/, at least 80%
   # must run in the tests (#223), by tools/coverage/check_coverage.py on the
@@ -143,7 +171,7 @@ jobs:
         run: cmake --build --preset linux-coverage
       - name: Test
         # A failing test fails the Linux build jobs; here only the counts matter.
-        run: dbus-run-session -- ctest --preset linux-coverage --timeout 300 || true
+        run: dbus-run-session -- ctest --preset linux-coverage -j "$(nproc)" --timeout 300 || true
       - name: Check the changed lines ran
         run: python3 -I tools/coverage/check_coverage.py --base "origin/${{ github.base_ref }}" --gcov "llvm-cov-20 gcov"
 
@@ -157,7 +185,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install build tools
@@ -175,31 +203,48 @@ jobs:
       - name: Build
         run: cmake --build --preset linux-fuzz --target fuzz_ipc_framing fuzz_catalog_parser fuzz_page_events fuzz_sign_in_http
       - name: Fuzz
+        # All four at once, one per core, so the job takes as long as the
+        # slowest and not the sum. How long that is varies a lot with the
+        # runner, so the last three also stop after 15 minutes, with the inputs
+        # they got through (#522). The first doesn't: the phase 1 gate is a count.
+        #
         # On a crash libFuzzer writes the input that caused it to crash-<hash>
-        # in the working directory; the next step uploads it. -max_len is a
-        # whole frame and one byte more, so a full-size queue list (4095
-        # items) is reachable; libFuzzer's default stops at 4096 bytes.
-        working-directory: build/linux-fuzz
-        run: ./tests/fuzz_ipc_framing -runs=10000000 -max_len=65569 -print_final_stats=1
-      - name: Fuzz the catalog parser
-        # Not part of the phase 1 gate, but the parser reads what comes from
-        # the internet (#105). A million inputs takes about two minutes,
+        # in the working directory; the next step uploads it.
+        #
+        # fuzz_ipc_framing: -max_len is a whole frame and one byte more, so a
+        # full-size queue list (4095 items) is reachable; libFuzzer's default
+        # stops at 4096 bytes.
+        # fuzz_catalog_parser reads what comes from the internet (#105),
         # starting from the saved responses.
+        # fuzz_page_events: the am: lines and addresses come from a web page
+        # (#221), starting from the contract's words in the dictionary.
+        # fuzz_sign_in_http: any program on the machine can connect to it (#289).
+        # -max_len is the largest request it takes and a little more.
         working-directory: build/linux-fuzz
         run: |
           mkdir -p catalog-corpus
-          ./tests/fuzz_catalog_parser -runs=1000000 -print_final_stats=1 catalog-corpus ../../tests/data/catalog
-      - name: Fuzz the page-event parser
-        # The am: lines and addresses come from a web page (#221). A million
-        # inputs takes about a minute and a half, starting from the contract's
-        # words in the dictionary.
-        working-directory: build/linux-fuzz
-        run: ./tests/fuzz_page_events -runs=1000000 -print_final_stats=1 -dict=../../tests/data/page_events.dict
-      - name: Fuzz the sign-in page's HTTP reader
-        # Any program on the machine can connect to it (#289). -max_len is the
-        # largest request it takes and a little more.
-        working-directory: build/linux-fuzz
-        run: ./tests/fuzz_sign_in_http -runs=1000000 -max_len=24800 -print_final_stats=1 -dict=../../tests/data/sign_in_http.dict
+          declare -A pids
+          fuzz() {
+            "./tests/$1" "${@:2}" -print_final_stats=1 > "$1.log" 2>&1 &
+            pids[$1]=$!
+          }
+          fuzz fuzz_ipc_framing -runs=10000000 -max_len=65569
+          fuzz fuzz_catalog_parser -runs=1000000 -max_total_time=900 catalog-corpus ../../tests/data/catalog
+          fuzz fuzz_page_events -runs=1000000 -max_total_time=900 -dict=../../tests/data/page_events.dict
+          fuzz fuzz_sign_in_http -runs=1000000 -max_total_time=900 -max_len=24800 -dict=../../tests/data/sign_in_http.dict
+          failed=0
+          for name in "${!pids[@]}"; do
+            status=0
+            wait "${pids[$name]}" || status=$?
+            echo "::group::$name (exit $status)"
+            cat "$name.log"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::$name failed with exit code $status"
+              failed=1
+            fi
+          done
+          exit "$failed"
       - name: Upload crashing input
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -239,10 +284,9 @@ jobs:
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
       - name: Configure
         run: cmake --preset linux-debug -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
-      - name: Build
-        # Builds first so generated headers exist when clang-tidy reads the code.
-        run: cmake --build --preset linux-debug
       - name: clang-tidy
+        # Needs no build: the only files the build generates are .cpp files
+        # (cmake/EmbedFile.cmake), which aren't in the folders checked here.
         run: run-clang-tidy-23 -p build/linux-debug -quiet -j "$(nproc)" "$PWD/(src|tests|tools|bench)/"
 
   # Fails a change that makes the player bigger than tools/perf/budgets.json
@@ -255,17 +299,34 @@ jobs:
     if: needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y clang-20 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev
+          sudo apt-get install --no-install-recommends -y ccache clang-20 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-linux-release-${{ github.sha }}
+          restore-keys: ccache-linux-release-
       - name: Configure
         run: cmake --preset linux-release -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
       - name: Build
         run: cmake --build --preset linux-release
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-linux-release-${{ github.sha }}
       - name: Check the budgets
         run: python3 -I tools/perf/check_budgets.py --build build/linux-release
 
@@ -288,6 +349,10 @@ jobs:
       matrix:
         preset: [linux-cef, linux-cef-release]
     env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
       CEF_VERSION: 150.0.22
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -296,7 +361,7 @@ jobs:
           sudo apt-get update
           # libx11-dev because CEF's Linux build links X11. The second line is
           # for SDL3 (am-ui), as in linux-build.
-          sudo apt-get install --no-install-recommends -y clang-20 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev libx11-dev dbus
+          sudo apt-get install --no-install-recommends -y ccache clang-20 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev libx11-dev dbus
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
       - name: Cache CEF
         id: cache-cef
@@ -328,13 +393,25 @@ jobs:
           mkdir linux64
           tar -xjf "$name" -C linux64 --strip-components=1
           rm "$name" index.json
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.preset }}-
       - name: Configure
         run: cmake --preset ${{ matrix.preset }} -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
       - name: Test
         # The usual tests, with a daemon that links CEF but plays the tone.
-        run: dbus-run-session -- ctest --preset ${{ matrix.preset }} --timeout 300
+        run: dbus-run-session -- ctest --preset ${{ matrix.preset }} -j "$(nproc)" --timeout 300
       - name: Check hardening
         # The only Release build in CI, so the only one with every flag from
         # cmake/Hardening.cmake (FORTIFY_SOURCE needs optimization). Each grep
@@ -366,7 +443,7 @@ jobs:
       - name: Test
         # --timeout fails a single test that runs over 5 minutes (the slowest
         # take seconds), so a hang names the test that hung.
-        run: ctest --preset windows-msvc-debug --timeout 300
+        run: ctest --preset windows-msvc-debug -j $env:NUMBER_OF_PROCESSORS --timeout 300
 
   # The same tests under MSVC's AddressSanitizer (#276). Its standard library
   # annotates std::string and std::vector under /fsanitize=address, so a write
@@ -391,4 +468,4 @@ jobs:
       - name: Build
         run: cmake --build --preset windows-msvc-asan
       - name: Test
-        run: ctest --preset windows-msvc-asan --timeout 300
+        run: ctest --preset windows-msvc-asan -j $env:NUMBER_OF_PROCESSORS --timeout 300

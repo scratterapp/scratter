@@ -4,6 +4,8 @@
 
 #include "net/http_client.hpp"
 #include "net/curl_features.hpp"
+#include "net/music_api.hpp"
+#include "net/spare_buffers.hpp"
 #include "http_test_server.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -31,6 +33,7 @@ using am::net::HttpError;
 using am::net::HttpResponse;
 using am::net::kBodyPadding;
 using am::net::RequestId;
+using am::test::Answer;
 using am::test::TestServer;
 
 // ---- What the client's callback saw -------------------------------------------
@@ -42,6 +45,7 @@ struct Seen {
     int http_version = 0;
     std::string body;
     bool padded = false; // kBodyPadding zero bytes after the body
+    bool maybe_sent = false;
     std::vector<am::net::HttpHeader> headers;
     std::string detail;
 };
@@ -57,6 +61,7 @@ class Recorder {
                       .body =
                           std::string(reinterpret_cast<const char*>(r.body.data()), r.body.size()),
                       .padded = true,
+                      .maybe_sent = r.maybe_sent,
                       .headers = r.headers,
                       .detail = r.detail};
             if (r.body.data() != nullptr) {
@@ -290,6 +295,25 @@ TEST_CASE("50 requests at once all come back, each with its own body", "[http]")
     }
 }
 
+TEST_CASE("only a few body buffers are kept, and no big ones", "[http]") {
+    using am::net::SpareBuffers;
+    SpareBuffers spares;
+    CHECK(spares.take().capacity() == 0);
+
+    spares.give_back(std::vector<std::byte>(SpareBuffers::kMaxCapacity + 1));
+    CHECK(spares.count() == 0);
+
+    for (std::size_t i = 0; i < SpareBuffers::kMaxCount + 3; ++i) {
+        spares.give_back(std::vector<std::byte>(1000));
+    }
+    CHECK(spares.count() == SpareBuffers::kMaxCount);
+
+    const std::vector<std::byte> again = spares.take();
+    CHECK(again.empty());
+    CHECK(again.capacity() >= 1000);
+    CHECK(spares.count() == SpareBuffers::kMaxCount - 1);
+}
+
 TEST_CASE("requests from many threads at once", "[http]") {
     TestServer server;
     REQUIRE(server.ok());
@@ -428,4 +452,176 @@ TEST_CASE("an https answer comes over HTTP/2 (needs the internet)", "[.][network
     INFO(r.detail);
     CHECK(r.error == HttpError::None);
     CHECK(r.http_version == 2);
+}
+
+// ---- POST (#467) ---------------------------------------------------------------
+// A POST changes something on the server, so it goes out once: never again by
+// itself, however it ends.
+
+TEST_CASE("a POST sends its body and headers, and a 204 comes back", "[http][post]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/add", {.status = 204});
+    Recorder seen;
+    auto http = HttpClient::create(seen.callback());
+    REQUIRE(http.has_value());
+
+    const std::string body = R"({"data":[{"id":"1","type":"songs"}]})";
+    const RequestId id = (*http)->post(
+        {.url = server.url("/add"),
+         .headers = {{"Content-Type", "application/json"}, {"Music-User-Token", "user-token"}},
+         .body = body});
+    const auto done = seen.wait_for(1);
+    REQUIRE(done.has_value());
+    CHECK(done->front().id == id);
+    CHECK(done->front().error == HttpError::None);
+    CHECK(done->front().status == 204);
+    CHECK(done->front().maybe_sent);
+
+    const std::string request = server.last_request();
+    CHECK(request.starts_with("POST /add HTTP/1.1\r\n"));
+    CHECK(request.find("\r\nContent-Type: application/json\r\n") != std::string::npos);
+    CHECK(request.find("\r\nMusic-User-Token: user-token\r\n") != std::string::npos);
+    CHECK(request.find("\r\nContent-Length: " + std::to_string(body.size()) + "\r\n") !=
+          std::string::npos);
+    CHECK(request.ends_with("\r\n\r\n" + body));
+}
+
+TEST_CASE("a big POST doesn't stop to ask whether to send its body", "[http][post]") {
+    // "Expect: 100-continue" lets a 417 answer make curl send the POST again.
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/add", {.status = 204});
+    Recorder seen;
+    auto http = HttpClient::create(seen.callback());
+    REQUIRE(http.has_value());
+
+    const std::string body(std::size_t{2} * 1024 * 1024, 'x');
+    (void)(*http)->post({.url = server.url("/add"), .body = body});
+    const auto done = seen.wait_for(1);
+    REQUIRE(done.has_value());
+    CHECK(done->front().status == 204);
+    const std::string request = server.last_request();
+    CHECK(request.find("\r\nExpect:") == std::string::npos);
+    CHECK(request.ends_with("\r\n\r\n" + body));
+}
+
+TEST_CASE("a POST that fails makes exactly one request", "[http][post]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/500", {.status = 500, .body = "boom"});
+    server.answer("/moved", {.status = 307, .headers = {{"Location", "/500"}}});
+    server.answer("/417", {.status = 417});
+    server.answer("/hang-up", {.hang_up = true});
+    server.answer("/slow", {.delay = 5s});
+    Recorder seen;
+    auto http = HttpClient::create(seen.callback());
+    REQUIRE(http.has_value());
+
+    int calls = 0;
+    for (const char* path : {"/500", "/moved", "/417", "/hang-up", "/slow"}) {
+        INFO(path);
+        (void)(*http)->post({.url = server.url(path), .timeout = 500ms, .body = "{}"});
+        ++calls;
+        const auto done = seen.wait_for(static_cast<std::size_t>(calls));
+        REQUIRE(done.has_value());
+        CHECK(done->back().maybe_sent);
+        CHECK(server.requests() == calls);
+    }
+}
+
+TEST_CASE("a POST never reuses a connection, so curl can't send it again", "[http][post]") {
+    // On a kept-alive connection that dies before answering, curl sends the
+    // request again on a new one by itself.
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/keep", {.body = "ok", .keep_alive = true});
+    server.answer("/hang-up", {.hang_up = true});
+    Recorder seen;
+    auto http = HttpClient::create(seen.callback());
+    REQUIRE(http.has_value());
+
+    (void)(*http)->get({.url = server.url("/keep")});
+    REQUIRE(seen.wait_for(1).has_value());
+    (void)(*http)->post({.url = server.url("/hang-up"), .body = "{}"});
+    const auto done = seen.wait_for(2);
+    REQUIRE(done.has_value());
+    CHECK(done->back().error == HttpError::Network);
+    CHECK(done->back().maybe_sent);
+    CHECK(server.requests() == 2); // the GET and one POST
+}
+
+TEST_CASE("a POST that never left says it wasn't sent", "[http][post]") {
+    std::string url;
+    {
+        TestServer gone;
+        REQUIRE(gone.ok());
+        url = gone.url("/add");
+    }
+    Recorder seen;
+    auto http = HttpClient::create(seen.callback());
+    REQUIRE(http.has_value());
+
+    (void)(*http)->post({.url = url, .body = "{}"});
+    (void)(*http)->post({.url = "http://example.com/add", .body = "{}"});
+    const auto done = seen.wait_for(2, 15s);
+    REQUIRE(done.has_value());
+    for (const Seen& r : *done) {
+        CHECK(r.error != HttpError::None);
+        CHECK_FALSE(r.maybe_sent);
+    }
+}
+
+TEST_CASE("a GET doesn't take a body", "[http][post]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Recorder seen;
+    auto http = HttpClient::create(seen.callback());
+    REQUIRE(http.has_value());
+
+    (void)(*http)->get({.url = server.url("/x"), .body = "{}"});
+    const auto done = seen.wait_for(1);
+    REQUIRE(done.has_value());
+    CHECK(done->front().error == HttpError::BadRequest);
+    CHECK(server.requests() == 0);
+}
+
+TEST_CASE("adding tracks says added, not added, or unknown", "[http][post]") {
+    using am::net::AddTracksResult;
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::array<am::net::TrackRef, 1> tracks{{{.id = "1440857786"}}};
+    const auto one = [&](Answer how) {
+        server.answer("/v1/me/library/playlists/p.abc/tracks", std::move(how));
+        auto request =
+            am::net::add_playlist_tracks_request("dev", "usr", "p.abc", tracks, server.url(""));
+        REQUIRE(request.has_value());
+        request->timeout = 500ms;
+        std::mutex mutex;
+        std::condition_variable done;
+        std::optional<AddTracksResult> answered;
+        auto client = HttpClient::create([&](const HttpResponse& r) {
+            const std::lock_guard lock(mutex);
+            answered = am::net::add_tracks_result(r);
+            done.notify_all();
+        });
+        REQUIRE(client.has_value());
+        (void)(*client)->post(std::move(*request));
+        std::unique_lock lock(mutex);
+        REQUIRE(done.wait_for(lock, 10s, [&] { return answered.has_value(); }));
+        return *answered;
+    };
+    CHECK(one({.status = 204}) == AddTracksResult::Added);
+    CHECK(one({.status = 401}) == AddTracksResult::NotAdded);
+    CHECK(one({.status = 403}) == AddTracksResult::NotAdded);
+    CHECK(one({.status = 429}) == AddTracksResult::NotAdded);
+    CHECK(one({.status = 500}) == AddTracksResult::Unknown);
+    CHECK(one({.status = 307}) == AddTracksResult::Unknown);
+    CHECK(one({.hang_up = true}) == AddTracksResult::Unknown);
+    CHECK(one({.delay = 5s}) == AddTracksResult::Unknown);
+    CHECK(server.requests() == 8);
+
+    HttpResponse unsent;
+    unsent.error = HttpError::Network;
+    CHECK(am::net::add_tracks_result(unsent) == AddTracksResult::NotAdded);
 }

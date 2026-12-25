@@ -5,6 +5,7 @@
 //   producer             ring buffer        render()  (audio thread)
 //   (the sine, or CEF) -> 16384 frames  ->   drift controller picks a ratio
 //                                            resampler plays at that ratio
+//                                            equalizer, if it's on
 //                                            volume, then into the sink's buffer
 //
 // Three kinds of thread touch an AudioPath, and each member function says which:
@@ -58,6 +59,11 @@
 // Pause or Stop keeps playing for those 10 ms while it fades out, then goes
 // silent. Pressing play again during a fade-out just fades back in.
 //
+// When the ring runs dry there's no sound left to fade out. render() then lets
+// the last sample it played sink to 0 over the same 10 ms, instead of dropping
+// from it to silence at once (#333). That needs no audio kept in hand, so it
+// costs no latency.
+//
 // Once the fade-out is over, quiet() says so, and the daemon stops the sink
 // so the sound system can sleep too. Play starts it again. While the sink is
 // stopped nothing calls render(), which is why write_planar() has to drop the
@@ -77,7 +83,8 @@
 // switch from a song that was playing lets the page back in with
 // let_page_write_after_silence(): write_planar() drops what the page sends
 // until a packet is silent, or until kSilenceWaitMillis of sound has gone by,
-// or a new stream starts (page_stream_started()).
+// or a new stream starts (page_stream_started()). A seek on CEF does the same
+// (#534). The other web views stop sending when the page pauses.
 //
 // Seeking (SeekReq) works like a short switch: the daemon pauses the audio
 // path, waits for quiet() so the old audio has faded out and been thrown
@@ -87,11 +94,16 @@
 // with AtTheEnd::Hold its position stops at the length, and the page says
 // when it's over (am:ended).
 //
+// The equalizer (equalizer.hpp, #422) is off until set_equalizer(). The reactor
+// thread works the filters out and leaves them in a LatestValue
+// (latest_value.hpp), where render() finds them with its next buffer.
+//
 // render() also copies what it plays, mixed to mono, into a second small
 // ring, the tap, for the spectrum (spectrum.hpp, #40). The reactor thread
-// empties it with take_played(). The copy comes after the fade and before
-// the volume, so the bars fall away on pause but don't shrink when the
-// volume goes down. If nobody empties it, it fills up and render() skips it.
+// empties it with take_played(). The copy comes after the
+// equalizer and the fade and before the volume, so the bars show what the
+// equalizer does and fall away on pause, but don't shrink when the volume
+// goes down. If nobody empties it, it fills up and render() skips it.
 //
 // Construct it on the heap (std::make_unique): the ring buffer alone is 128 KiB.
 
@@ -99,14 +111,18 @@
 #include "common/spsc_ring_buffer.hpp"
 #include "common/telemetry_shm.hpp"
 #include "daemon/audio_engine/drift_controller.hpp"
+#include "daemon/audio_engine/equalizer.hpp"
+#include "daemon/audio_engine/latest_value.hpp"
 #include "daemon/audio_engine/polyphase_resampler.hpp"
 #include "daemon/audio_engine/sine_generator.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <thread>
 
@@ -156,7 +172,7 @@ class AudioPath {
           gain_coeff_(static_cast<float>(
               1.0 - std::exp(-1000.0 / (static_cast<double>(kVolumeMillis) * sample_rate_hz)))),
           target_frames_(std::min(target_frames, kMaxTargetFrames)),
-          drift_(drift_config(target_frames_)) {}
+          drift_(drift_config(target_frames_)), equalizer_(sample_rate_hz) {}
 
     // --- Producer: the reactor thread (tone) --------------------------------
 
@@ -313,8 +329,9 @@ class AudioPath {
         }
     }
 
-    // Like let_page_write(true), after a switch from a song that was playing:
-    // write_planar() drops the old song's last packets first (see the top).
+    // Like let_page_write(true), after a switch from a song that was playing
+    // or for a seek: write_planar() drops the old sound's last packets first
+    // (see the top).
     // Call it only while the page is shut out.
     void let_page_write_after_silence() noexcept {
         silence_wait_left_.store(silence_wait_frames_, std::memory_order_relaxed);
@@ -338,6 +355,18 @@ class AudioPath {
 
     void set_volume(std::uint8_t percent) noexcept {
         volume_percent_.store(percent, std::memory_order_relaxed);
+    }
+
+    // Turns the equalizer on with these gains in dB, one per band
+    // (kEqualizerHz), or off with nullopt. It's heard from render()'s next
+    // buffer, fading over (see equalizer.hpp).
+    void
+    set_equalizer(const std::optional<std::array<double, kEqualizerBands>>& gains_db) noexcept {
+        std::optional<EqualizerCurve> curve;
+        if (gains_db) {
+            curve = equalizer_curve(*gains_db, sample_rate_hz_);
+        }
+        new_curve_.put(curve);
     }
 
     // How long the source is, so position_frames() goes round to 0 at the
@@ -447,18 +476,30 @@ class AudioPath {
         const std::uint64_t changes = state_changes_.load(std::memory_order_acquire);
         const PlaybackState state = state_.load(std::memory_order_acquire);
         const bool playing = state == PlaybackState::Playing;
+        if (const auto* curve = new_curve_.take()) {
+            if (*curve) {
+                equalizer_.move_to(**curve);
+            } else {
+                equalizer_.turn_off();
+            }
+        }
         if (!playing && fade_ == 0.0f) {
             // Paused or stopped, and done fading out: silence, and throw away
             // what's in the ring buffer (see the top). Playing again fills up
             // afresh. Until the fade-out is done, play on below.
             std::ranges::fill(out, 0.0f);
+            sink_to_silence(out);
+            last_ = {};
             ring_.commit_read(ring_.available_read_frames());
             resampler_.reset(); // its history is the old audio, not the next
+            equalizer_.reset(); // the same
             filling_up_ = true;
             if (state == PlaybackState::Stopped) {
                 position_frames_.store(0, std::memory_order_relaxed);
             }
-            quiet_after_.store(changes, std::memory_order_release); // see quiet()
+            if (sinking_ == 0.0f) { // or the sink could stop halfway down
+                quiet_after_.store(changes, std::memory_order_release); // see quiet()
+            }
             return;
         }
 
@@ -467,6 +508,8 @@ class AudioPath {
         if (filling_up_) {
             if (fill < target_frames_) {
                 std::ranges::fill(out, 0.0f); // still filling: silence, nothing consumed
+                sink_to_silence(out);
+                last_ = {};
                 return;
             }
             filling_up_ = false;
@@ -482,6 +525,7 @@ class AudioPath {
         ring_.commit_read(a.frames_consumed + b.frames_consumed);
 
         const std::size_t produced = a.frames_produced + b.frames_produced;
+        equalizer_.process(out.first(produced * kChannels));
         if (produced * kChannels < out.size()) {
             // Ran dry: pad with silence, count it, and wait for the ring
             // buffer to fill up again before playing on.
@@ -535,6 +579,19 @@ class AudioPath {
             out[i + 1] = right * gain_;
         }
         tap_.commit_write(tap.frames_reserved);
+
+        // A run-dry just before this one may still be sinking under the sound.
+        sink_to_silence(out.first(produced * kChannels));
+        if (filling_up_) {
+            // Ran dry: sink from the last sample played, which was in the
+            // buffer before when this one got none.
+            sinking_from_ = produced > 0 ? frame_at(out, produced - 1) : last_;
+            sinking_ = 1.0f;
+            sink_to_silence(out.subspan(produced * kChannels));
+        }
+        if (out.size() >= kChannels) {
+            last_ = frame_at(out, out.size() / kChannels - 1);
+        }
         if (filling_up_) {
             fade_ = 0.0f; // ran dry: fade in again once it's filled up
         }
@@ -548,6 +605,23 @@ class AudioPath {
         DriftController::Config config;
         config.target_fill_frames = static_cast<double>(target_frames);
         return config;
+    }
+
+    using Frame = std::array<float, kChannels>;
+
+    [[nodiscard]] static Frame frame_at(std::span<const float> samples,
+                                        std::size_t frame) noexcept AM_NONBLOCKING {
+        return {samples[frame * kChannels], samples[frame * kChannels + 1]};
+    }
+
+    // Adds what's left of the last run-dry's sinking to `out` (see the top).
+    // Added, not written, as the next sound may already be fading in.
+    void sink_to_silence(std::span<float> out) noexcept AM_NONBLOCKING {
+        for (std::size_t i = 0; i + 1 < out.size() && sinking_ > 0.0f; i += kChannels) {
+            sinking_ = std::max(0.0f, sinking_ - fade_step_);
+            out[i] += sinking_from_[0] * sinking_;
+            out[i + 1] += sinking_from_[1] * sinking_;
+        }
     }
 
     // Fills the first `frames` frames of `space` with the tone and commits
@@ -582,12 +656,19 @@ class AudioPath {
     // Set once at construction; the producer and the audio thread read it.
     const std::size_t target_frames_;
 
+    // From the reactor thread to the audio thread; no curve means off.
+    LatestValue<std::optional<EqualizerCurve>> new_curve_;
+
     // Only the audio thread touches these.
     DriftController drift_;
     PolyphaseResampler resampler_;
+    Equalizer equalizer_;
     bool filling_up_ = true; // waiting for target_frames_ before playing
     float fade_ = 0.0f;      // 0 is silent, 1 is full volume; see render()
     float gain_ = 1.0f;      // the volume as heard, ramping towards volume_percent_
+    Frame last_{};           // the last frame render() wrote while playing
+    Frame sinking_from_{};   // the last frame before the ring ran dry
+    float sinking_ = 0.0f;   // how much of it is left, 1 to 0; see sink_to_silence()
 
     // Written by the audio thread, read by the reactor thread. Also written
     // by set_position_frames(), while render() leaves it alone.

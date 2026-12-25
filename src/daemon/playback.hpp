@@ -256,7 +256,7 @@ class Playback {
 
     // The repeat mode (#318): Off, as at start, All or One. It's the
     // daemon's, not the queue's, so replacing or loading the queue keeps it.
-    // It's kept in memory only, for now. True if that changed it.
+    // main_daemon.cpp keeps it across restarts (settings.hpp). True if that changed it.
     [[nodiscard]] common::RepeatMode repeat() const noexcept { return repeat_; }
     [[nodiscard]] bool set_repeat(common::RepeatMode mode) noexcept;
 

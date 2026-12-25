@@ -10,7 +10,36 @@
 
 namespace am::client {
 
-void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link) {
+namespace {
+
+// Whether the click that ends in this frame is a double-click's second. The
+// first may have been on a recent search, which put these results under it.
+bool ends_double_click() {
+    return ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+           ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] > 1;
+}
+
+} // namespace
+
+void SearchView::follow_sign_in(const DaemonState& state) {
+    if (!state.has_auth) {
+        return;
+    }
+    if (state.auth == common::AuthState::SignedIn) {
+        signed_out_ = false;
+    } else if (state.auth == common::AuthState::SignedOut && !signed_out_) {
+        signed_out_ = true;
+        recent_.clear();
+    }
+}
+
+void SearchView::search_for(std::string_view term) {
+    recent_.add(term);
+    search_.search(term);
+}
+
+void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
+                      SongMenu& menu, std::string_view problem) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     const float left = ImGui::GetCursorScreenPos().x;
@@ -30,8 +59,8 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         focus_box_ = false;
     }
     const bool entered =
-        ImGui::InputTextWithHint("##search", "Songs, albums and artists", box_.data(), box_.size(),
-                                 ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::InputTextWithHint("##search", "Songs, albums, artists and playlists", box_.data(),
+                                 box_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine(0.0f, em * 0.7f);
     const bool pressed = chip("Search", true);
     // Enter deactivates the box; keep the keyboard in it so typing goes on.
@@ -41,12 +70,13 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         focus_box_ = true;
     }
     if (entered || pressed) {
-        search_.search(box_.data());
+        search_for(box_.data());
     }
+    const bool box_empty = box_[0] == '\0';
 
     const SearchState found = search_.state();
     const std::string status = search_status_line(found);
-    if (!status.empty()) {
+    if (!status.empty() && !box_empty) {
         ImGui::Dummy({0.0f, em * 0.2f});
         ImGui::PushStyleColor(ImGuiCol_Text, found.status == SearchStatus::Searching ||
                                                      found.status == SearchStatus::Done
@@ -86,6 +116,24 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         }
     }
 
+    if (box_empty) {
+        draw_recent(fonts);
+        return;
+    }
+    if (item_newest_ && !player_->waiting()) {
+        const std::string_view why = player_->problem().empty() ? problem : player_->problem();
+        if (!why.empty()) {
+            const std::string line =
+                "\xE2\x80\x9C" + player_->name() + "\xE2\x80\x9D: " + std::string{why};
+            ImGui::Dummy({0.0f, em * 0.2f});
+            ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(line.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+        }
+    }
+
     if (!found.page) {
         return;
     }
@@ -95,17 +143,118 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         // The page's own search number, not the newest search's: while a new
         // search is out the old page is still shown, and a click on it
         // belongs to it.
-        draw_songs(*found.page, link);
+        draw_songs(*found.page, link, menu);
     }
+    const bool signed_in = state.has_auth && state.auth == common::AuthState::SignedIn;
+    std::size_t which = 2; // not the first songs' stand-in covers again
     if (!found.page->results.albums.empty()) {
         ImGui::Dummy({0.0f, em * 1.2f});
         small_caps(fonts, "ALBUMS", kTextDim);
-        draw_albums(*found.page);
+        for (std::size_t i = 0; i < found.page->results.albums.size(); ++i) {
+            const net::Album& album = found.page->results.albums[i];
+            draw_item({.id = album.id,
+                       .href = album.href,
+                       .name = album.title.empty() ? "Untitled album" : album.title,
+                       .by = album.artist,
+                       // Release dates are "2019-05-24", or just "1971".
+                       .year = album.release_date.substr(0, 4),
+                       .artwork = album.artwork},
+                      which++, signed_in, menu);
+        }
+    }
+    if (!found.page->results.playlists.empty()) {
+        ImGui::Dummy({0.0f, em * 1.2f});
+        small_caps(fonts, "PLAYLISTS", kTextDim);
+        for (const net::Playlist& playlist : found.page->results.playlists) {
+            draw_item({.id = playlist.id,
+                       .href = playlist.href,
+                       .name = playlist.name.empty() ? "Untitled playlist" : playlist.name,
+                       .by = playlist.curator,
+                       .year = {},
+                       .artwork = playlist.artwork},
+                      which++, signed_in, menu);
+        }
     }
     ImGui::Dummy({0.0f, em});
 }
 
-void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
+void SearchView::draw_recent(const Fonts& fonts) {
+    using namespace palette;
+    if (recent_.terms().empty()) {
+        return;
+    }
+    const float em = ImGui::GetFontSize();
+    ImDrawList& draw = *ImGui::GetWindowDrawList();
+    ImGui::Dummy({0.0f, em * 1.2f});
+    const float left = ImGui::GetCursorScreenPos().x;
+    const float right = left + ImGui::GetContentRegionAvail().x;
+    // The heading level with the middle of the taller button beside it.
+    const float top = ImGui::GetCursorPosY();
+    ImGui::SetCursorPosY(top + em * 0.65f);
+    small_caps(fonts, "RECENT SEARCHES", kTextDim);
+    ImGui::SameLine(0.0f, em * 1.2f);
+    ImGui::SetCursorPosY(top);
+    const bool clear = chip("Clear", false);
+    ImGui::Dummy({0.0f, em * 0.3f});
+
+    const float row_height = em * 2.2f;
+    std::optional<std::size_t> picked;
+    std::optional<std::size_t> removed;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
+    for (std::size_t index = 0; index < recent_.terms().size(); ++index) {
+        const std::string& term = recent_.terms()[index];
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float cross_x = right - row_height; // a square at the row's end
+        ImGui::PushID(static_cast<int>(index));
+        if (ImGui::InvisibleButton("##search again", {std::max(em, cross_x - left), row_height},
+                                   ImGuiButtonFlags_EnableNav)) {
+            picked = index;
+        }
+        const bool hovered = ImGui::IsItemHovered();
+        ImGui::SameLine();
+        if (ImGui::InvisibleButton("##remove", {row_height, row_height},
+                                   ImGuiButtonFlags_EnableNav)) {
+            removed = index;
+        }
+        const bool cross_hovered = ImGui::IsItemHovered();
+        ImGui::SetItemTooltip("Remove this search");
+        ImGui::PopID();
+        if (hovered || cross_hovered) {
+            draw.AddRectFilled({left - em * 0.6f, at.y}, {right + em * 0.6f, at.y + row_height},
+                               to_u32(kSurface), em * 0.4f);
+        }
+        const bool cut = draw_fitted(draw, {left, at.y + (row_height - em) * 0.5f}, term,
+                                     cross_x - left - em, to_u32(kText));
+        if (cut && hovered) {
+            ImGui::SetTooltip("%s", term.c_str());
+        }
+        const ImVec2 middle{cross_x + row_height * 0.5f, at.y + row_height * 0.5f};
+        const float arm = em * 0.28f;
+        const ImU32 color = to_u32(cross_hovered ? kText : kTextDim);
+        draw.AddLine({middle.x - arm, middle.y - arm}, {middle.x + arm, middle.y + arm}, color,
+                     em * 0.1f);
+        draw.AddLine({middle.x - arm, middle.y + arm}, {middle.x + arm, middle.y - arm}, color,
+                     em * 0.1f);
+    }
+    ImGui::PopStyleVar();
+    ImGui::Dummy({0.0f, em});
+
+    // After the loop, which walks the list.
+    if (clear) {
+        recent_.clear();
+    } else if (removed) {
+        recent_.remove(*removed);
+    } else if (picked) {
+        const std::string term = recent_.terms()[*picked];
+        box_.fill('\0');
+        std::ranges::copy_n(term.begin(),
+                            static_cast<std::ptrdiff_t>(std::min(term.size(), box_.size() - 1)),
+                            box_.begin());
+        search_for(term);
+    }
+}
+
+void SearchView::draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -127,20 +276,23 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
         ImGui::PushID(static_cast<int>(index));
         if (ImGui::InvisibleButton("##song", {right - left, row_height},
                                    ImGuiButtonFlags_EnableNav) &&
-            song.catalog_id != 0) {
+            song.catalog_id != 0 && !ends_double_click()) {
             asked_search_ = page.search;
             asked_row_ = index;
             asked_title_ = song.title;
             asked_song_ = song.catalog_id;
             asked_request_ = link.load_song(song.catalog_id);
             asked_outcome_.reset();
+            item_newest_ = false;
+            forget_play();
         }
         const bool hovered = ImGui::IsItemHovered();
         // What SetItemTooltip() waits for: the hover held a moment.
         const bool held = ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip);
+        const bool menu_open = menu.draw(song, link);
         ImGui::PopID();
         const bool picked = asked_search_ == page.search && asked_row_ == index;
-        if (picked || hovered) {
+        if (picked || hovered || menu_open) {
             draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
                                {right + em * 0.6f, at.y + row_height - em * 0.1f},
                                to_u32(picked ? kRaised : kSurface), em * 0.4f);
@@ -181,7 +333,31 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link) {
     ImGui::PopStyleVar();
 }
 
-void SearchView::draw_albums(const SearchPage& page) {
+void SearchView::ask_for_item(const Item& item, bool signed_in) {
+    if (!player_ || player_->waiting_for(item.id)) {
+        return;
+    }
+    asked_song_.reset();
+    asked_row_.reset();
+    item_newest_ = true;
+    if (signed_in) {
+        player_->ask(item.href, item.id, item.name);
+    } else {
+        player_->refuse(item.name, "sign in to play whole albums and playlists");
+    }
+}
+
+std::optional<ItemPlayer::Play> SearchView::take_play() {
+    return player_ ? player_->take() : std::nullopt;
+}
+
+void SearchView::forget_play() {
+    if (player_) {
+        player_->forget();
+    }
+}
+
+void SearchView::draw_item(const Item& item, std::size_t which, bool signed_in, SongMenu& menu) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -194,39 +370,42 @@ void SearchView::draw_albums(const SearchPage& page) {
     const float title_width = right - year_width - title_x - em;
 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
-    for (std::size_t index = 0; index < page.results.albums.size(); ++index) {
-        const net::Album& album = page.results.albums[index];
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        ImGui::PushID(static_cast<int>(index));
-        // Opening an album's tracks comes later; for now a row only hovers.
-        ImGui::Dummy({right - left, row_height});
-        const bool hovered = ImGui::IsItemHovered();
-        ImGui::PopID();
-        if (hovered) {
-            draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
-                               {right + em * 0.6f, at.y + row_height - em * 0.1f}, to_u32(kSurface),
-                               em * 0.4f);
-        }
-        draw_cover(draw, {left, at.y + (row_height - cover) * 0.5f}, cover, index + 2, covers_,
-                   album.artwork.url_template, album.artwork.width);
-        const float title_y = at.y + row_height * 0.5f - em * 1.0f;
-        bool cut = draw_fitted(draw, {title_x, title_y}, album.title, title_width, to_u32(kText));
-        ImGui::PushFont(nullptr, kBodySize * 0.82f);
-        cut = draw_fitted(draw, {title_x, title_y + em * 1.15f}, album.artist, title_width,
-                          to_u32(kTextDim)) ||
-              cut;
-        ImGui::PopFont();
-        if (cut && hovered) {
-            ImGui::SetTooltip("%.*s\n%.*s", static_cast<int>(album.title.size()),
-                              album.title.data(), static_cast<int>(album.artist.size()),
-                              album.artist.data());
-        }
-        // The year: release dates are "2019-05-24", or just "1971".
-        const std::string year{album.release_date.substr(0, 4)};
-        const float year_text = ImGui::CalcTextSize(year.c_str()).x;
-        draw.AddText({right - year_text, at.y + (row_height - em) * 0.5f}, to_u32(kTextDim),
-                     year.c_str());
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::PushID(static_cast<int>(which));
+    // Not at a double-click's second click: the first may have been on what was
+    // there before these results.
+    if (ImGui::InvisibleButton("##item", {right - left, row_height}, ImGuiButtonFlags_EnableNav) &&
+        !ends_double_click()) {
+        ask_for_item(item, signed_in);
     }
+    const bool hovered = ImGui::IsItemHovered();
+    const bool waiting = player_ && player_->waiting_for(item.id);
+    // Without a library there are no songs to fetch, so no menu either.
+    const bool menu_open =
+        library_ != nullptr && menu.draw_item(item.href, item.name, signed_in, *library_);
+    ImGui::PopID();
+    if (hovered || menu_open) {
+        draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
+                           {right + em * 0.6f, at.y + row_height - em * 0.1f}, to_u32(kSurface),
+                           em * 0.4f);
+    }
+    draw_cover(draw, {left, at.y + (row_height - cover) * 0.5f}, cover, which, covers_,
+               item.artwork.url_template, item.artwork.width);
+    const float title_y = at.y + row_height * 0.5f - em * 1.0f;
+    bool cut = draw_fitted(draw, {title_x, title_y}, item.name, title_width, to_u32(kText));
+    ImGui::PushFont(nullptr, kBodySize * 0.82f);
+    cut = draw_fitted(draw, {title_x, title_y + em * 1.15f},
+                      waiting ? "Loading\xE2\x80\xA6" : item.by, title_width, to_u32(kTextDim)) ||
+          cut;
+    ImGui::PopFont();
+    if (cut && hovered) {
+        ImGui::SetTooltip("%.*s\n%.*s", static_cast<int>(item.name.size()), item.name.data(),
+                          static_cast<int>(item.by.size()), item.by.data());
+    }
+    const std::string year{item.year};
+    const float year_text = ImGui::CalcTextSize(year.c_str()).x;
+    draw.AddText({right - year_text, at.y + (row_height - em) * 0.5f}, to_u32(kTextDim),
+                 year.c_str());
     ImGui::PopStyleVar();
 }
 

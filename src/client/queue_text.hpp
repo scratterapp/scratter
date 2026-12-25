@@ -58,6 +58,11 @@ class KnownSongs {
             tracks_seen_ = library.tracks;
             remember(library.tracks->tracks);
         }
+        // And what was last played from the Home page.
+        if (library.item_songs.songs && library.item_songs.songs != item_songs_seen_) {
+            item_songs_seen_ = library.item_songs.songs;
+            remember(library.item_songs.songs->tracks);
+        }
     }
 
     // The newest search's songs, the same way.
@@ -103,6 +108,9 @@ class KnownSongs {
         }
     }
 
+    // Another store is asked from now on, which may have what the last hadn't.
+    void forget_unknown() { unknown_.clear(); }
+
     // Whether a lookup came back without a name for this id.
     [[nodiscard]] bool is_unknown(std::uint64_t catalog_id) const {
         return unknown_.contains(catalog_id) && !songs_.contains(catalog_id);
@@ -121,6 +129,7 @@ class KnownSongs {
     // The pages read last. Held, not just compared by address, so a new page
     // made where a freed one was can't be mistaken for it.
     std::shared_ptr<const PlaylistTracksPage> tracks_seen_;
+    std::shared_ptr<const PlaylistTracksPage> item_songs_seen_;
     std::shared_ptr<const SearchPage> search_seen_;
 };
 

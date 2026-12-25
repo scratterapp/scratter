@@ -17,12 +17,14 @@ namespace {
 
 using am::daemon::base64url;
 using am::daemon::loopback_client_port;
+using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
 using am::daemon::PageSignIn;
 using am::daemon::SignInAnswer;
 using am::daemon::SignInRequest;
 using am::daemon::SignInSecret;
 using am::daemon::SignInServer;
+using am::daemon::wipe_secrets;
 
 constexpr std::uint16_t kPort = 8080;
 constexpr std::string_view kHost = "127.0.0.1:8080";
@@ -187,6 +189,18 @@ TEST_CASE("a text answer has the headers every answer carries", "[sign_in_server
     CHECK(answer.content_type == "text/plain; charset=utf-8");
     CHECK(answer.body == "Not found");
     CHECK(answer.headers == am::daemon::sign_in_answer_headers());
+}
+
+TEST_CASE("an event nobody takes loses its token and its address (#511)", "[sign_in_server]") {
+    PageEvent event;
+    event.kind = PageEventKind::SignIn;
+    event.sign_in = PageSignIn::SignedIn;
+    event.user_token = kUserToken;
+    event.text = std::string(kOrigin) + "/" + base64url(secret_of(1));
+    wipe_secrets(event);
+    CHECK(event.user_token.empty());
+    CHECK(event.text.empty());
+    CHECK(event.kind == PageEventKind::SignIn); // the rest is nobody's secret
 }
 
 TEST_CASE("a refused token leaves the cookie alone", "[sign_in_server]") {
@@ -397,6 +411,35 @@ TEST_CASE("the done page has no script and nothing secret", "[sign_in_server]") 
         CHECK(done.answer.body.find(am::common::kAppName) != std::string::npos);
         CHECK_FALSE(header(done.answer, "Set-Cookie"));
         CHECK_FALSE(done.ended);
+    }
+}
+
+// "You're signed in" only once the keyring has the token (#301).
+TEST_CASE("the done page says where the token stands", "[sign_in_server]") {
+    const auto done = [](SignInServer& server) {
+        return server.answer(get("/done"), true, kDeveloperToken).answer.body;
+    };
+    constexpr std::string_view kReload = "http-equiv=\"refresh\"";
+    for (const bool saved : {true, false}) {
+        CAPTURE(saved);
+        SignInServer server(kPort);
+        const auto cookie = load_page(server);
+        CHECK(done(server).contains("You're not signed in yet"));
+        server.set_saved(true); // nothing to save yet, so it changes nothing
+        CHECK(done(server).contains("You're not signed in yet"));
+        CHECK_FALSE(server.saving());
+
+        REQUIRE(server.answer(post_token(cookie), true, kDeveloperToken).ended);
+        CHECK(server.saving());
+        CHECK(done(server).contains("Saving your sign-in"));
+        CHECK(done(server).contains(kReload)); // it finds out by itself
+
+        server.set_saved(saved);
+        CHECK_FALSE(server.saving());
+        CHECK(done(server).contains(saved ? "You're signed in" : "Your sign-in wasn't saved"));
+        CHECK_FALSE(done(server).contains(kReload));
+        server.set_saved(!saved); // the first answer stands
+        CHECK(done(server).contains(saved ? "You're signed in" : "Your sign-in wasn't saved"));
     }
 }
 

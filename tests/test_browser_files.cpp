@@ -15,7 +15,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <cerrno>
 #include <climits>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <expected>
@@ -26,6 +28,10 @@
 #include <string_view>
 #include <system_error>
 
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -296,6 +302,87 @@ pid_t gone_pid() {
     return child;
 }
 
+// A child process, killed and reaped at the end. `input`, if given, is our end
+// of what it reads from, closed after.
+class ChildProcess {
+  public:
+    explicit ChildProcess(pid_t pid, int input = -1) : pid_(pid), input_(input) {}
+    ~ChildProcess() {
+        if (pid_ > 0) {
+            ::kill(pid_, SIGKILL);
+            ::waitpid(pid_, nullptr, 0);
+        }
+        if (input_ >= 0) {
+            ::close(input_);
+        }
+    }
+    ChildProcess(const ChildProcess&) = delete;
+    ChildProcess& operator=(const ChildProcess&) = delete;
+
+    [[nodiscard]] pid_t pid() const { return pid_; }
+
+  private:
+    pid_t pid_;
+    int input_;
+};
+
+// Starts `cat`, a program that isn't ours, with `open_file` open if given.
+// posix_spawnp() returns while the kernel is still switching the child to its
+// new program, when /proc/<pid>/exe can still name this one (#536). So this
+// sends `cat` a byte and waits for it to come back, which only `cat` does.
+ChildProcess start_other_program(const std::optional<fs::path>& open_file = std::nullopt) {
+    std::array<int, 2> ends{};
+    REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends.data()) == 0);
+    std::string name = "cat";
+    std::array<char*, 2> argv = {name.data(), nullptr};
+    posix_spawn_file_actions_t actions;
+    REQUIRE(::posix_spawn_file_actions_init(&actions) == 0);
+    CHECK(::posix_spawn_file_actions_adddup2(&actions, ends[1], STDIN_FILENO) == 0);
+    CHECK(::posix_spawn_file_actions_adddup2(&actions, ends[1], STDOUT_FILENO) == 0);
+    if (open_file) {
+        CHECK(::posix_spawn_file_actions_addopen(&actions, 9, open_file->c_str(), O_RDONLY, 0) ==
+              0);
+    }
+    pid_t pid = -1;
+    const int error = ::posix_spawnp(&pid, name.c_str(), &actions, nullptr, argv.data(), environ);
+    ::posix_spawn_file_actions_destroy(&actions);
+    ::close(ends[1]);
+    REQUIRE(error == 0);
+    char byte = 'x';
+    CHECK(::write(ends[0], &byte, 1) == 1);
+    CHECK(::read(ends[0], &byte, 1) == 1);
+    return ChildProcess(pid, ends[0]);
+}
+
+// Starts another process of this test program, as another daemon would be.
+// `hidden` keeps others from reading its /proc/<pid>/exe and fd, and `name`
+// renames it.
+pid_t start_own_program(bool hidden = false, const char* name = nullptr) {
+    std::array<int, 2> ready{};
+    REQUIRE(::pipe(ready.data()) == 0);
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (hidden) {
+            ::prctl(PR_SET_DUMPABLE, 0);
+        }
+        if (name != nullptr) {
+            ::prctl(PR_SET_NAME, name);
+        }
+        ::close(ready[0]);
+        ::close(ready[1]);
+        for (;;) {
+            ::pause();
+        }
+    }
+    ::close(ready[1]);
+    char byte = 0;
+    CHECK(::read(ready[0], &byte, 1) == 0); // the end of the pipe: the child is set up
+    ::close(ready[0]);
+    REQUIRE(pid > 0);
+    return pid;
+}
+
 // Facts for usable_runtime_dir(), without a real folder.
 template <bool Directory, bool Tmpfs, bool Ours, bool Private>
 std::expected<profile::FolderFacts, std::error_code> facts_of(const fs::path& /*dir*/) {
@@ -421,7 +508,8 @@ TEST_CASE("an old profile a running browser has open is kept until the next star
     const char* cache = std::getenv("XDG_CACHE_HOME");
     REQUIRE(cache != nullptr);
     const auto old = plant_old_profile(cache);
-    lock_profile(old, this_host() + "-" + std::to_string(::getpid()));
+    const ChildProcess browser(start_own_program());
+    lock_profile(old, this_host() + "-" + std::to_string(browser.pid()));
 
     REQUIRE(am::pal::browser_profile_dir().has_value());
     CHECK(fs::is_regular_file(old / "Default" / "Cookies"));
@@ -450,7 +538,8 @@ TEST_CASE("with the profile on disk and a browser using it, nothing is deleted")
     // Another daemon (another --name) shares the profile.
     const TempCacheHome home;
     const auto old = plant_old_profile(home.root());
-    lock_profile(old, this_host() + "-" + std::to_string(::getpid()));
+    const ChildProcess browser(start_own_program());
+    lock_profile(old, this_host() + "-" + std::to_string(browser.pid()));
 
     REQUIRE(am::pal::browser_profile_dir().has_value());
     CHECK(fs::is_regular_file(old / "Default" / "Cookies"));
@@ -463,7 +552,8 @@ TEST_CASE("a SingletonLock says whether a browser still has the profile open") {
     REQUIRE(fs::create_directory(dir));
     CHECK(profile::profile_lock(dir) == profile::ProfileLock::none);
 
-    lock_profile(dir, this_host() + "-" + std::to_string(::getpid()));
+    const ChildProcess browser(start_own_program());
+    lock_profile(dir, this_host() + "-" + std::to_string(browser.pid()));
     CHECK(profile::profile_lock(dir) == profile::ProfileLock::live);
     fs::remove(dir / "SingletonLock");
 
@@ -484,6 +574,78 @@ TEST_CASE("a SingletonLock says whether a browser still has the profile open") {
         CHECK(profile::profile_lock(dir) == profile::ProfileLock::live);
         fs::remove(dir / "SingletonLock");
     }
+}
+
+TEST_CASE("a stale SingletonLock naming an unrelated process doesn't keep the profile (#311)") {
+    const TempCacheHome home;
+    const auto old = plant_old_profile(home.root());
+    const ChildProcess other = start_other_program();
+    lock_profile(old, this_host() + "-" + std::to_string(other.pid()));
+    CHECK(profile::profile_lock(old) == profile::ProfileLock::dead);
+
+    REQUIRE(am::pal::browser_profile_dir().has_value());
+    CHECK_FALSE(exists_as_link_or_file(old / "Default"));
+}
+
+TEST_CASE("a browser of any name with the profile open keeps it (#311)") {
+    const TempCacheHome home;
+    const auto old = plant_old_profile(home.root());
+    const ChildProcess browser = start_other_program(old / "Default" / "Cookies");
+    lock_profile(old, this_host() + "-" + std::to_string(browser.pid()));
+    CHECK(profile::profile_lock(old) == profile::ProfileLock::live);
+
+    REQUIRE(am::pal::browser_profile_dir().has_value());
+    CHECK(fs::is_regular_file(old / "Default" / "Cookies"));
+}
+
+TEST_CASE("a SingletonLock naming the process that's asking is stale (#311)") {
+    const TempCacheHome home;
+    lock_profile(home.root(), this_host() + "-" + std::to_string(::getpid()));
+    CHECK(profile::profile_lock(home.root()) == profile::ProfileLock::dead);
+}
+
+TEST_CASE("a process that hides its files counts only if it has our name (#311)") {
+    const TempCacheHome home;
+    const ChildProcess ours(start_own_program(true));
+    const ChildProcess other(start_own_program(true, "ssh-agent"));
+    std::error_code error;
+    const auto exe = fs::read_symlink("/proc/" + std::to_string(other.pid()) + "/exe", error);
+    if (!exe.empty()) {
+        std::puts("AM_TEST_SKIPPED: this user can look into any process");
+        return;
+    }
+    lock_profile(home.root(), this_host() + "-" + std::to_string(ours.pid()));
+    CHECK(profile::profile_lock(home.root()) == profile::ProfileLock::live);
+    fs::remove(home.root() / "SingletonLock");
+
+    lock_profile(home.root(), this_host() + "-" + std::to_string(other.pid()));
+    CHECK(profile::profile_lock(home.root()) == profile::ProfileLock::dead);
+}
+
+TEST_CASE("our SingletonLock naming another user's process is stale (#311)") {
+    if (::kill(1, 0) == 0 || errno != EPERM) {
+        std::puts("AM_TEST_SKIPPED: process 1 isn't another user's here");
+        return;
+    }
+    const TempCacheHome home;
+    lock_profile(home.root(), this_host() + "-1");
+    CHECK(profile::profile_lock(home.root()) == profile::ProfileLock::dead);
+}
+
+TEST_CASE("a SingletonLock naming a browser that exited but wasn't reaped is stale (#311)") {
+    const TempCacheHome home;
+    const pid_t child = ::fork();
+    if (child == 0) {
+        ::_exit(0);
+    }
+    REQUIRE(child > 0);
+    siginfo_t info{};
+    // WNOWAIT leaves it a zombie.
+    const int waited = ::waitid(P_PID, static_cast<id_t>(child), &info, WEXITED | WNOWAIT);
+    lock_profile(home.root(), this_host() + "-" + std::to_string(child));
+    CHECK(waited == 0);
+    CHECK(profile::profile_lock(home.root()) == profile::ProfileLock::dead);
+    CHECK(::waitpid(child, nullptr, 0) == child);
 }
 
 TEST_CASE("what happens to the old profile depends on the lock and where the new one is") {

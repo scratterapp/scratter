@@ -15,10 +15,12 @@ if(LINUX)
         linux/mpris_controls.cpp
         linux/posix_shm.cpp
         linux/loopback_peer.cpp
+        linux/loopback_listener_none.cpp
         linux/process_launch.cpp
         linux/daemon_launch_none.cpp
         linux/web_view_none.cpp
         linux/tray_icon_none.cpp
+        linux/settings_files.cpp
     )
 elseif(WIN32)
     list(APPEND AM_PAL_SOURCES
@@ -32,11 +34,13 @@ elseif(WIN32)
         win32/win32_shm.cpp
         win32/console_shutdown.cpp
         win32/loopback_peer.cpp
+        win32/loopback_listener.cpp
         win32/process_launch.cpp
         win32/daemon_launch.cpp
         win32/webview2_view.cpp
         win32/tray_menu.cpp
         win32/notify_icon.cpp
+        win32/settings_files.cpp
     )
 else()
     message(FATAL_ERROR "Unsupported platform: only Linux and Windows are supported")
@@ -69,9 +73,11 @@ if(WIN32)
     target_link_libraries(am_pal PUBLIC am_win32_headers)
 
     # thread, runtimeobject has WinRT activation for the media controls (SMTC),
-    # and crypt32 has DPAPI (CryptProtectData) for the vault. COM, Credential
-    # Manager and the rest come from libraries MSVC links by default.
-    target_link_libraries(am_pal PRIVATE avrt runtimeobject crypt32)
+    # crypt32 has DPAPI (CryptProtectData) for the vault, iphlpapi has the TCP
+    # tables for loopback_peer.cpp, and ws2_32 is Winsock, for that and the
+    # sign-in page's server (loopback_listener.cpp). COM, Credential Manager and
+    # the rest come from libraries MSVC links by default.
+    target_link_libraries(am_pal PRIVATE avrt runtimeobject crypt32 iphlpapi ws2_32)
 
     # A screen's DPI and a menu's rounded corners, for the tray menu
     # (win32/tray_menu.hpp).

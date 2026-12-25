@@ -22,7 +22,8 @@ Files:
 | `src/daemon/browser_host.hpp` | The `BrowserHost` class `main_daemon.cpp` uses, the hidden browser: CEF (on Windows only with `AM_WITH_CEF`, for debugging; WebView2 through `src/pal/interfaces/web_view.hpp` is being written there, #200, spec 3.1.1). No CEF types in it. |
 | `src/daemon/cef_host/cef_host.cpp` | The CEF host: settings, the page, the audio handler. Built only with CEF on. |
 | `src/daemon/cef_host/cef_host_off.cpp` | Stands in when CEF is off; `start()` says how to turn it on. |
-| `src/daemon/browser_host/web_view_host.cpp` | Windows' host when CEF is off: WebView2 (#200) through the PAL web view. The player page, and its audio through a Web Audio tap (step 4, spec 3.1.2); no sign-in yet (`sign_in()` fails at once until a loopback listener without CEF, #289), and no test films (they need CEF). |
+| `src/daemon/browser_host/web_view_host.cpp` | Windows' host when CEF is off: WebView2 (#200) through the PAL web view. The player page, and its audio through a Web Audio tap (step 4, spec 3.1.2); the Apple ID sign-in, served to the user's own browser; no test films (they need CEF). |
+| `src/daemon/browser_host/sign_in_page_host.hpp` | Serves the Apple ID sign-in page without CEF (#289), on `src/pal/interfaces/loopback_listener.hpp` and a thread of its own. Tested with a fake listener on every platform. |
 | `src/daemon/browser_host/web_view_page.hpp` | The WebView2 host's logic without WebView2: which load's lines count, reloading the page or remaking the web view when they go. It refuses every popup. Tested with a fake view on every platform. |
 | `src/daemon/cef_host/page_session.hpp` | What the page is doing, shared by both hosts: the page it's on, the scripts waiting for it, the page's lines, the wait before loading it again. |
 | `src/daemon/cef_host/cef_helper_main.cpp` | The helper program CEF runs for its subprocesses. |
@@ -229,7 +230,9 @@ systemd-logind makes it, so nothing in it reaches the disk (#266). Otherwise
 it's `~/.cache/scratter/browser`, with a warning, and each start deletes the
 cookies and storage in its `Default/`. With the profile in memory, a start
 deletes the whole profile older builds left in `~/.cache`. Neither delete
-runs while that profile's `SingletonLock` names a running process. The
+runs while that profile's `SingletonLock` names another running daemon, or a
+process with files open in the profile; one left by a crash can name an
+unrelated process, which doesn't count. The
 folder holds cookies, the browser cache (capped at 32 MB), the hint file, and
 `cef.log`, Chromium's own log, which is the first place to look when CEF
 misbehaves. The player page also keeps MusicKit's `localStorage` and
@@ -344,8 +347,8 @@ reaches clients as a `TrackChangedEvent` or a `PlaybackStateEvent`.
 | `amConfigure(developerToken)` | Sets up MusicKit with the developer token. Called once after each page load, before anything else, and again on the same page when a new token arrives after `am:error token`. If it fails it prints one `am:error` (`token` when MusicKit won't take the token, `network` when MusicKit JS didn't load). |
 | `amLoad(catalogId, load, next)` | Loads the song and starts it in the play state last asked for. `load` is the daemon's number for this request (`Playback::song_load()`), counting from 1 and new for every `amLoad`, the same song's again too; the page's `am:track`, `am:ended` and `am:error` name it. `next` is the song after it in the daemon's play queue (`Playback::next_song_id()`), left out when the next item isn't a song or there is none; see "The next song" below. All three are strings (`"1440833098"`, `"12"`): they can be bigger than a JavaScript number holds exactly. On a page whose `amConfigure()` failed, it answers with that same `am:error` again, naming this load. A page loaded again after its renderer died gets the same `amLoad`, number and all: it's still the load the daemon waits on. |
 | `amPlay()`, `amPause()`, `amStop()` | As for the film page. |
-| `amSeek(seconds)` | Jumps to `seconds` from the start of the song. |
-| `amSetUserToken(token)` | Signs MusicKit in with the saved Music-User-Token, so songs play in full, or out with `""`, so they play as previews. Called after `amConfigure()` on every load, and again when the keyring's sign-in changes. The keyring decides; MusicKit's own copy lives only in the page's in-memory storage (#266). MusicKit keeps playing a song it has already loaded as it was, so after a sign-in the daemon loads a preview again from the start, in the same play state, to play it in full (`Playback::on_signed_in`, #163), and after a sign-out it stops active full-song playback instead of letting it play on (`Playback::on_signed_out`, #263); an `amLoad` waits for a sign-out to finish. A sign-out whose `unauthorize()` fails, or hasn't finished in 5 seconds, drops MusicKit's token instead, so songs still play as previews (#242) and `am:ready`, loads and sign-ins don't wait forever (#243). |
+| `amSeek(seconds)` | Jumps to `seconds` from the start of the song. It moves MusicKit's audio element, which takes effect at once. If no element keeps the song's time, it uses MusicKit's `seekToTime()`, which takes about 250 ms. An `amPlay()` before then waits for it, for 5 seconds at most, so the old spot isn't heard (#534). |
+| `amSetUserToken(token)` | Signs MusicKit in with the saved Music-User-Token, so songs play in full, or out with `""`, so they play as previews. Called after `amConfigure()` on every load, and again when the keyring's sign-in changes. The keyring decides; MusicKit's own copy lives only in the page's in-memory storage (#266). MusicKit keeps playing a song it has already loaded as it was, so after a sign-in the daemon loads a preview again from the start, in the same play state, to play it in full (`Playback::on_signed_in`, #163), and after a sign-out it stops active full-song playback instead of letting it play on (`Playback::on_signed_out`, #263); an `amLoad` waits for a sign-out to finish. A sign-out whose `unauthorize()` fails, or hasn't finished in 5 seconds, drops MusicKit's token instead, so songs still play as previews (#242) and `am:ready`, loads and sign-ins don't wait forever (#243). Given the token the page just sent as `am:token`, it does nothing. |
 
 Volume isn't here: the daemon sets it in its own audio path, after the page.
 
@@ -391,9 +394,12 @@ after `am:` saying which. Any other line is only logged, as today.
 | `am:state playing`, `paused`, `stopped`, `buffering` | MusicKit's play state changed. |
 | `am:ended LOAD` | The song amLoad number `LOAD` loaded played to its end. |
 | `am:error LOAD KIND text` | Something failed. `LOAD` is the number of the `amLoad` it's about, or `-` when it's about none (an `amConfigure` that failed with no `amLoad` waiting for it). `KIND` is one word: `token` (Apple refused the developer token, or it ran out), `not-found` (no such song), `not-playable` (the song exists but can't play here, for example in this country), `network` (also when a MusicKit call the load waits for hasn't answered in 15 seconds, #425), `license` (the Widevine license request failed, which is the VMP question in spec 3.1.1), or `other`. `text` is MusicKit's own message, for the log. |
+| `am:token TOKEN` | MusicKit renewed the Music-User-Token by itself (#300): `TOKEN` is the new one. The page compares after MusicKit's `userTokenDidChange` and each play state change, and says it once for each new token, only when MusicKit already had the daemon's latest. The daemon keeps it in the keyring and hands it back with `amSetUserToken()`; it's ignored unless someone is signed in with no sign-out on its way. |
 
 The JSON after `am:track LOAD` is a single line. The page never prints the
-developer token or the Music-User-Token in any line.
+developer token in any line, and the Music-User-Token only as `am:token`. That
+line is never logged, and the daemon wipes it once it has read it
+(`PageSession::page_line()`).
 
 The daemon reads these lines with `parse_page_event()`
 (`src/daemon/cef_host/page_events.hpp`). It refuses a line that isn't exactly

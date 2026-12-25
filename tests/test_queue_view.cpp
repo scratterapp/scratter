@@ -226,7 +226,7 @@ TEST_CASE("the queue pane looks up the names it lacks, and never shows an id (#3
     REQUIRE(server.ok());
 
     constexpr std::size_t kCount = 350;
-    constexpr std::size_t kMissing = 5; // the catalog doesn't know this row's song
+    constexpr std::size_t kMissing = 200; // off screen; the store doesn't have its song
     std::vector<std::uint64_t> ids;
     ids.reserve(kCount);
     for (std::size_t i = 0; i < kCount; ++i) {
@@ -293,4 +293,20 @@ TEST_CASE("the queue pane looks up the names it lacks, and never shows an id (#3
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(server.requests() == 2);
+
+    // The user's own store turns out to be another, which has the one missing.
+    const std::vector<std::uint64_t> wanted{kFirstId + kMissing};
+    server.answer(
+        am::net::catalog_songs_request("t", "ca", wanted, "").url,
+        am::test::Answer{
+            .body = "{\"data\":[{\"id\":\"" + std::to_string(wanted[0]) +
+                    "\",\"type\":\"songs\",\"attributes\":{\"name\":\"Only in Canada\"}}]}"});
+    search.set_storefront("ca");
+    for (int i = 0; i < 1000 && scene.view.known().find(wanted[0]) == nullptr; ++i) {
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    REQUIRE(scene.view.known().find(wanted[0]) != nullptr);
+    CHECK(scene.view.known().find(wanted[0])->title == "Only in Canada");
+    CHECK(server.requests() == 3);
 }

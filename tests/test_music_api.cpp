@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <string>
 
 namespace {
@@ -153,4 +154,111 @@ TEST_CASE("library next links stay inside /v1/me/library/ and preserve limit", "
         am::net::library_next_request("dev", "usr", "/v1/me/library/playlists/p.1/tracks", 50, "");
     REQUIRE(no_query.has_value());
     CHECK(no_query->url == "/v1/me/library/playlists/p.1/tracks?limit=50");
+}
+
+TEST_CASE("adding tracks to a library playlist is a JSON request with both tokens", "[music-api]") {
+    const std::array<am::net::TrackRef, 2> tracks{{
+        {.id = "1440857786"},
+        {.id = "i.abc123", .kind = am::net::TrackKind::LibrarySong},
+    }};
+    const auto request = am::net::add_playlist_tracks_request("dev", "usr", "p.abc123", tracks);
+    REQUIRE(request.has_value());
+    CHECK(request->url == "https://api.music.apple.com/v1/me/library/playlists/p.abc123/tracks");
+    CHECK(request->body == R"({"data":[{"id":"1440857786","type":"songs"},)"
+                           R"({"id":"i.abc123","type":"library-songs"}]})");
+    REQUIRE(request->headers.size() == 3);
+    CHECK(request->headers[0].name == "Authorization");
+    CHECK(request->headers[0].value == "Bearer dev");
+    CHECK(request->headers[1].name == "Music-User-Token");
+    CHECK(request->headers[1].value == "usr");
+    CHECK(request->headers[2].name == "Content-Type");
+    CHECK(request->headers[2].value == "application/json");
+}
+
+TEST_CASE("a track id can't break out of the JSON body", "[music-api]") {
+    const std::array<am::net::TrackRef, 1> tracks{{{.id = "a\"b\\c\n\x01/é"}}};
+    const auto request = am::net::add_playlist_tracks_request("d", "u", "p.a/b", tracks, "");
+    REQUIRE(request.has_value());
+    CHECK(request->url == "/v1/me/library/playlists/p.a%2Fb/tracks");
+    CHECK(request->body ==
+          "{\"data\":[{\"id\":\"a\\\"b\\\\c\\u000a\\u0001/é\",\"type\":\"songs\"}]}");
+}
+
+TEST_CASE("adding tracks refuses a bad playlist, no tracks or an empty id", "[music-api]") {
+    const std::array<am::net::TrackRef, 1> one{{{.id = "1"}}};
+    const std::array<am::net::TrackRef, 2> empty_id{{{.id = "1"}, {.id = ""}}};
+    for (const std::string_view bad : {"", ".", ".."}) {
+        INFO(bad);
+        CHECK(am::net::add_playlist_tracks_request("d", "u", bad, one).error() ==
+              am::net::HttpError::BadRequest);
+    }
+    CHECK_FALSE(am::net::add_playlist_tracks_request("d", "u", "p.a", {}).has_value());
+    CHECK_FALSE(am::net::add_playlist_tracks_request("d", "u", "p.a", empty_id).has_value());
+}
+
+TEST_CASE("the Home page's requests carry both tokens", "[music-api]") {
+    const auto home = am::net::recommendations_request("dev-tok", "user-tok");
+    CHECK(home.url == "https://api.music.apple.com/v1/me/recommendations?limit=30");
+    const auto stations = am::net::recent_stations_request("dev-tok", "user-tok");
+    CHECK(stations.url == "https://api.music.apple.com/v1/me/recent/radio-stations?limit=10");
+    for (const auto& request : {home, stations}) {
+        REQUIRE(request.headers.size() == 2);
+        CHECK(request.headers[0].value == "Bearer dev-tok");
+        CHECK(request.headers[1].name == "Music-User-Token");
+        CHECK(request.headers[1].value == "user-tok");
+    }
+    CHECK(am::net::recommendations_request("d", "u", "http://127.0.0.1:8080")
+              .url.starts_with("http://127.0.0.1:8080/v1/me/"));
+}
+
+TEST_CASE("a Home item's songs are asked for at the address Apple gave", "[music-api]") {
+    const auto request =
+        am::net::item_tracks_request("dev", "usr", "/v1/catalog/ca/playlists/pl.pm-0a");
+    REQUIRE(request.has_value());
+    CHECK(request->url ==
+          "https://api.music.apple.com/v1/catalog/ca/playlists/pl.pm-0a/tracks?limit=100");
+    REQUIRE(request->headers.size() == 2);
+    CHECK(request->headers[1].value == "usr");
+
+    for (const std::string_view good :
+         {"/v1/catalog/us/albums/1440857781", "/v1/me/library/playlists/p.x",
+          "/v1/me/library/albums/l.x"}) {
+        INFO(good);
+        CHECK(am::net::valid_item_href(good));
+    }
+    // The tokens go with it, so nothing but Apple's own shapes gets through.
+    for (const std::string_view bad :
+         {"", "/", "https://example.invalid/v1/catalog/us/albums/1", "//example.invalid/x",
+          "/v1/catalog/us/stations/ra.1", "/v1/catalog/USA/albums/1", "/v1/catalog/us/albums/",
+          "/v1/catalog/us/albums/..", "/v1/catalog/us/albums/1/../2", "/v1/catalog/us/albums/1?x=2",
+          "/v1/me/library/playlists/p.x#y", "/v1/me/library/playlists/p%2Fx", "/v1/catalog/us/",
+          "/v1/catalog/us", "/v1/me/library/songs/i.x"}) {
+        INFO(bad);
+        CHECK_FALSE(am::net::valid_item_href(bad));
+        CHECK_FALSE(am::net::valid_item_next(std::string{bad} + "/tracks?offset=100"));
+        CHECK(am::net::item_tracks_request("dev", "usr", bad).error() ==
+              am::net::HttpError::BadRequest);
+    }
+}
+
+TEST_CASE("the next songs of a playlist or album come from its own address only", "[music_api]") {
+    const auto next = am::net::item_next_request(
+        "dev", "usr", "/v1/catalog/ca/playlists/pl.pm-0a/tracks?offset=100", "http://127.0.0.1:1");
+    REQUIRE(next.has_value());
+    CHECK(next->url ==
+          "http://127.0.0.1:1/v1/catalog/ca/playlists/pl.pm-0a/tracks?offset=100&limit=100");
+    CHECK(next->headers.size() == 2);
+    CHECK(am::net::valid_item_next("/v1/me/library/albums/l.x/tracks?offset=100&l=en-US"));
+
+    for (const char* bad :
+         {"", "/v1/catalog/ca/playlists/pl.x", "/v1/catalog/ca/playlists/pl.x/tracks",
+          "/v1/catalog/ca/playlists/pl.x/tracks?", "/v1/catalog/ca/playlists/pl.x/tracks?a#b",
+          "/v1/catalog/ca/playlists/pl.x/tracks?a/../b", "/v1/catalog/ca/playlists/pl.x/tracks?a b",
+          "https://example.invalid/v1/catalog/ca/playlists/pl.x/tracks?offset=100",
+          "/v1/catalog/ca/playlists/../../me/tracks?offset=100"}) {
+        INFO(bad);
+        CHECK_FALSE(am::net::valid_item_next(bad));
+        CHECK(am::net::item_next_request("dev", "usr", bad).error() ==
+              am::net::HttpError::BadRequest);
+    }
 }

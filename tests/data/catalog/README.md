@@ -12,6 +12,8 @@ are made up.
 - `songs.json`: GET /v1/catalog/us/songs?ids=..., two songs.
 - `search.json`: GET /v1/catalog/us/search?types=songs,albums,playlists.
 - `search-empty.json`: a search with no matches.
+- `recommendations.json`: GET /v1/me/recommendations, a group of playlists, a
+  mixed one, one with only music videos and one with nothing in it.
 - `not-found.json`: what Apple sends with a 404.
 
 The 500-track playlist for the benchmark is made in code
