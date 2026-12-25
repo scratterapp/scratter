@@ -19,9 +19,9 @@ sent to the people who make it.
 The hidden browser that unlocks the songs runs in private mode on Windows, and keeps its
 profile in memory on most Linux systems, so its cookies aren't kept either.
 
-If Scratter crashes on Windows, your system may save a crash dump, and that can contain the
-sign-in. Don't share one publicly
-([#299](https://github.com/scratterapp/scratter/issues/299) is about preventing it).
+A crash dump could contain the sign-in, so Scratter turns them off for itself. The exception is
+Microsoft's WebView2 on Windows, which saves its own in `%LOCALAPPDATA%\scratter\webview2` when it
+crashes. Don't share one publicly.
 
 ## Who it talks to
 

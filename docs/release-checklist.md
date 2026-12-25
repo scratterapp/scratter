@@ -140,8 +140,8 @@ yet (Apple Music in the daemon, `src/net/`), so they're checks for then.
   confirms it on the shipped binary.
 - [ ] **Crash dumps are decided.** A crash dump holds the token. Either mark
   release builds non-dumpable or say in the privacy note where dumps go.
-  (Linux: decided. Release builds write none, unless started with `--crash-dumps`. Windows
-  still writes them, and `PRIVACY.md` says where.)
+  (Decided: release builds write none, unless started with `--crash-dumps`. WebView2 still
+  writes its own on Windows, and `PRIVACY.md` says where.)
 - [ ] **Downloads can be checked.** Each release lists SHA-256 checksums of its
   files, and the release tag is signed.
 - [ ] **GitHub's safety switches are on.** Secret scanning with push

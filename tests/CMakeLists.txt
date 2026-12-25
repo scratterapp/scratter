@@ -133,7 +133,7 @@ if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
          test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id
          test_notify_icon test_daemon_launch_win32 test_loopback_peer_win32
-         test_loopback_listener_win32 test_settings_files_win32 test_crash_dumps)
+         test_loopback_listener_win32 test_settings_files_win32 test_crash_dumps_win32)
 endif()
 
 
