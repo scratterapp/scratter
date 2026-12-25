@@ -77,6 +77,7 @@ set(AM_TESTS
     test_tick_deadline
     test_browser_warm_up
     test_playback
+    test_control_server
     test_user_token
     test_sign_in_sync
     test_imgui_flags
@@ -278,6 +279,9 @@ target_link_libraries(test_sign_in_sync PRIVATE am_net)
 target_link_libraries(test_track_metadata PRIVATE am_page_events)
 # What plays, and the switches and seeks on their way (playback.hpp).
 target_link_libraries(test_playback PRIVATE am_playback)
+# The daemon's answers to clients (control_server.hpp), with Playback behind it.
+target_sources(test_control_server PRIVATE "${PROJECT_SOURCE_DIR}/src/daemon/control_server.cpp")
+target_link_libraries(test_control_server PRIVATE am_playback)
 
 # amapi run as a process (Linux only for now: it uses posix_spawn, like
 # test_daemon). It never gets as far as the keyring.
@@ -555,8 +559,10 @@ add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/search_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/shuffle_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/equalizer_panel.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/settings_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/song_menu.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/song_rows.cpp
@@ -603,6 +609,7 @@ add_executable(test_now_playing_view test_now_playing_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/volume_input.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/shuffle_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_now_playing_view PRIVATE am_client_core am_client_covers am_imgui

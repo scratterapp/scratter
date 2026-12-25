@@ -83,6 +83,7 @@ void AlbumsView::draw_all(const Fonts& fonts, SongMenu& menu) {
     const float em = ImGui::GetFontSize();
     if (restore_scroll_) {
         ImGui::SetScrollY(covers_scroll_);
+        scrolled_ = true;
         restore_scroll_ = false;
     }
     ImGui::PushFont(fonts.display, kBodySize * 2.6f);

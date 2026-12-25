@@ -12,7 +12,10 @@
 #include "common/app_name.hpp"
 #include "common/ipc_messages.hpp"
 
+#include <array>
 #include <charconv>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -36,12 +39,22 @@ enum class Command : std::uint8_t {
     ShowQueue,     // prints the play queue
     ReplaceQueue,  // needs queue_items; plays from the first
     AppendToQueue, // needs queue_items
+    QueueNext,     // needs queue_items; right after what plays
+    QueueRemove,   // needs queue_index
+    QueueMove,     // needs queue_index and move_to
+    QueuePlay,     // needs queue_index
     Ping,          // checks the daemon is alive and answering
     Status,        // reads the telemetry page, no IPC
     Watch,         // prints every state change until the daemon quits
     Auth,          // needs auth_action: where the Apple ID sign-in stands, or a change to it
     Repeat,        // needs repeat_mode
+    Shuffle,       // needs shuffle
+    Equalizer,     // needs equalizer: show it, on, off, or on with these gains
 };
+
+// The equalizer's bands, as `amctl equalizer` shows them.
+inline constexpr std::array<int, am::common::kEqualizerBands> kBandHz{
+    31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
 
 struct Arguments {
     Command command = Command::Status;
@@ -50,11 +63,17 @@ struct Arguments {
     std::uint64_t catalog_id = 0;     // Load of a song (TrackSource::Catalog) only
     std::uint64_t seek_seconds = 0;   // only for Command::Seek
     int seek_direction = 0;           // Seek: 0 jumps to seek_seconds, +1 or -1 that far from here
-    std::vector<am::common::QueueItem> queue_items; // ReplaceQueue and AppendToQueue
+    std::vector<am::common::QueueItem> queue_items; // ReplaceQueue, AppendToQueue and QueueNext
+    std::uint32_t queue_index = 0;                  // QueueRemove, QueueMove and QueuePlay; from 0
+    std::uint32_t move_to = 0;                      // only for QueueMove; from 0
     am::common::AuthAction auth_action{};           // only for Command::Auth
     am::common::RepeatMode repeat_mode{};           // only for Command::Repeat
-    bool json = false;                              // only for Status and Watch
-    std::string name{am::common::kDaemonName};      // the daemon's --name
+    bool shuffle = false;                           // only for Command::Shuffle
+    // Only for Command::Equalizer: neither shows it. In tenths of a dB.
+    std::optional<bool> equalizer_on;
+    std::optional<std::array<std::int16_t, am::common::kEqualizerBands>> equalizer_gains;
+    bool json = false;                         // only for Status and Watch
+    std::string name{am::common::kDaemonName}; // the daemon's --name
 };
 
 inline constexpr std::string_view kUsage =
@@ -75,16 +94,28 @@ inline constexpr std::string_view kUsage =
     "  previous         go back one item, or to the start of this one if it's\n"
     "                   more than 3 seconds in\n"
     "  repeat MODE      off, all (loop the queue) or one (loop the song)\n"
+    "  shuffle on|off   shuffle what comes after this item, or go back to the\n"
+    "                   original order\n"
+    "  equalizer        show how the equalizer is set\n"
+    "  equalizer on|off turn it on or off; it keeps its gains\n"
+    "  equalizer DB...  turn it on with these ten gains in dB, -12 to 12, for 31,\n"
+    "                   62, 125, 250, 500, 1000, 2000, 4000, 8000 and 16000 Hz\n"
     "  queue            show the play queue, with what plays marked\n"
     "  queue ITEM...    play these, one after the other, from the first\n"
     "  queue add ITEM...\n"
     "                   add these to the end of the play queue\n"
+    "  queue next ITEM...\n"
+    "                   add these right after what plays\n"
     "                   (an ITEM is tone, clear-film, widevine-film or song ID;\n"
     "                   song ID ID... is several songs)\n"
+    "  queue play N     play item N, numbered as `queue` shows them\n"
+    "  queue remove N   take item N out of the play queue\n"
+    "  queue move N TO  move item N, so that it's item TO\n"
     "  ping             check the daemon is answering, and how fast\n"
-    "  status [--json]  show the play state, position, volume and repeat mode\n"
+    "  status [--json]  show the play state, position, volume, repeat mode and\n"
+    "                   shuffle\n"
     "  watch [--json]   print what's playing, then each change of track, play\n"
-    "                   state, volume or repeat mode until the daemon quits\n"
+    "                   state, volume, repeat mode or shuffle until the daemon quits\n"
     "                   (Ctrl-C stops)\n"
     "  auth             say whether an Apple ID is signed in (full songs) or not\n"
     "                   (30-second previews)\n"
@@ -174,7 +205,44 @@ inline constexpr std::uint64_t kMaxSeekSeconds = 100ULL * 24 * 3600;
     return value;
 }
 
-// The items of `amctl queue` and `amctl queue add`: tone, clear-film,
+// The gains of `amctl equalizer`: one for each band, in dB from -12 to 12, given
+// back in tenths. Nothing if there aren't ten, or one isn't such a number.
+[[nodiscard]] inline std::optional<std::array<std::int16_t, am::common::kEqualizerBands>>
+parse_gains(std::span<const std::string_view> words) {
+    std::array<std::int16_t, am::common::kEqualizerBands> gains{};
+    if (words.size() != gains.size()) {
+        return std::nullopt;
+    }
+    for (std::size_t band = 0; band < gains.size(); ++band) {
+        std::string_view word = words[band];
+        if (word.starts_with('+') && !word.starts_with("+-")) {
+            word.remove_prefix(1);
+        }
+        double db = 0.0;
+        const auto [end, error] = std::from_chars(word.data(), word.data() + word.size(), db);
+        // Written so that NaN fails too.
+        if (error != std::errc{} || end != word.data() + word.size() ||
+            !(std::abs(db) * 10.0 <= am::common::kMaxEqualizerGain)) {
+            return std::nullopt;
+        }
+        gains[band] = static_cast<std::int16_t>(std::lround(db * 10.0));
+    }
+    return gains;
+}
+
+// An item's place in the queue as `amctl queue` numbers them, from 1. Gives the
+// index the daemon knows it by, from 0.
+[[nodiscard]] inline std::optional<std::uint32_t> parse_queue_place(std::string_view text) {
+    std::uint32_t value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end != text.data() + text.size() || value == 0 ||
+        value > am::common::kMaxQueueItems) {
+        return std::nullopt;
+    }
+    return value - 1;
+}
+
+// The items of `amctl queue`, `amctl queue add` and `amctl queue next`: tone, clear-film,
 // widevine-film, or song followed by one or more catalog ids. At least one,
 // and no more than the daemon's queue holds.
 [[nodiscard]] inline std::expected<std::vector<am::common::QueueItem>, std::string>
@@ -214,7 +282,7 @@ parse_queue_items(std::span<const std::string_view> words) {
         }
     }
     if (items.empty()) {
-        return std::unexpected("queue add needs items to add");
+        return std::unexpected("queue add and queue next need items to add");
     }
     if (items.size() > am::common::kMaxQueueItems) {
         return std::unexpected("the play queue holds at most " +
@@ -258,11 +326,33 @@ parse_arguments(std::span<const std::string_view> args) {
         parsed.command = Command::Next;
     } else if (command == "previous") {
         parsed.command = Command::Previous;
+    } else if (command == "queue" && i < args.size() &&
+               (args[i] == "play" || args[i] == "remove" || args[i] == "move")) {
+        const std::string_view edit = args[i];
+        const bool move = edit == "move";
+        parsed.command = move               ? Command::QueueMove
+                         : edit == "remove" ? Command::QueueRemove
+                                            : Command::QueuePlay;
+        operands = move ? 3 : 2;
+        const auto place = [&](std::size_t word) {
+            return parse_queue_place(i + word < args.size() ? args[i + word] : std::string_view{});
+        };
+        const auto index = place(1);
+        const auto to = move ? place(2) : index;
+        if (!index || !to) {
+            return std::unexpected(
+                "queue " + std::string(edit) + " needs " +
+                (move ? "two numbers, like queue move 5 2" : "a number, as queue shows them"));
+        }
+        parsed.queue_index = *index;
+        parsed.move_to = move ? *to : 0;
     } else if (command == "queue") {
-        // queue, queue ITEM..., queue add ITEM...
+        // queue, queue ITEM..., queue add ITEM..., queue next ITEM...
         const bool add = i < args.size() && args[i] == "add";
-        const auto words = args.subspan(add ? i + 1 : i);
+        const bool next = i < args.size() && args[i] == "next";
+        const auto words = args.subspan(add || next ? i + 1 : i);
         parsed.command = add             ? Command::AppendToQueue
+                         : next          ? Command::QueueNext
                          : words.empty() ? Command::ShowQueue
                                          : Command::ReplaceQueue;
         operands = args.size() - i;
@@ -351,6 +441,26 @@ parse_arguments(std::span<const std::string_view> args) {
         if (!found) {
             return std::unexpected("repeat needs off, all or one");
         }
+    } else if (command == "shuffle") {
+        parsed.command = Command::Shuffle;
+        operands = 1;
+        const std::string_view text = i < args.size() ? args[i] : std::string_view{};
+        if (text != "on" && text != "off") {
+            return std::unexpected("shuffle needs on or off");
+        }
+        parsed.shuffle = text == "on";
+    } else if (command == "equalizer") {
+        parsed.command = Command::Equalizer;
+        operands = args.size() - i;
+        if (operands == 1 && (args[i] == "on" || args[i] == "off")) {
+            parsed.equalizer_on = args[i] == "on";
+        } else if (operands != 0) {
+            parsed.equalizer_on = true;
+            parsed.equalizer_gains = parse_gains(args.subspan(i));
+            if (!parsed.equalizer_gains) {
+                return std::unexpected("equalizer needs on, off or ten gains from -12 to 12 dB");
+            }
+        }
     } else if (command == "seek") {
         parsed.command = Command::Seek;
         operands = 1;
@@ -403,7 +513,10 @@ parse_arguments(std::span<const std::string_view> args) {
                                                      am::common::CommandStatus status) noexcept {
     using am::common::CommandStatus;
     const bool loads = command == Command::Load || command == Command::ReplaceQueue;
-    const bool can_load = loads || command == Command::AppendToQueue;
+    const bool adds = command == Command::AppendToQueue || command == Command::QueueNext;
+    const bool by_place = command == Command::QueueRemove || command == Command::QueueMove ||
+                          command == Command::QueuePlay;
+    const bool can_load = loads || adds || by_place;
     if (can_load && status == CommandStatus::NotSupported) {
         return "this daemon was built without CEF, so it can only play the tone";
     }
@@ -418,8 +531,14 @@ parse_arguments(std::span<const std::string_view> args) {
         status == CommandStatus::Failed) {
         return "nothing is loaded, or the daemon couldn't start its browser (CEF)";
     }
-    if (command == Command::AppendToQueue && status == CommandStatus::Failed) {
+    if (adds && status == CommandStatus::Failed) {
         return "the queue would be too long, or the daemon couldn't start its browser (CEF)";
+    }
+    if (by_place && status == CommandStatus::Failed) {
+        return "the queue has just changed, or the daemon couldn't start its browser (CEF)";
+    }
+    if (by_place && status == CommandStatus::BadRequest) {
+        return "the queue has no such item";
     }
     return status_name(status);
 }
@@ -525,16 +644,21 @@ struct Coverage {
         return {Kind::Command, "auth"};
     case Opcode::SetRepeatModeReq:
         return {Kind::Command, "repeat"};
-
-    // The audio mode, the equalizer, editing and shuffling the queue: not in
-    // the daemon yet.
-    case Opcode::SetAudioModeReq:
-    case Opcode::SetEqualizerReq:
-    case Opcode::QueueRemoveReq:
-    case Opcode::QueueShuffleReq:
     case Opcode::QueuePlayNextReq:
+        return {Kind::Command, "queue next"};
+    case Opcode::QueueRemoveReq:
+        return {Kind::Command, "queue remove"};
     case Opcode::QueueMoveReq:
+        return {Kind::Command, "queue move"};
     case Opcode::QueuePlayItemReq:
+        return {Kind::Command, "queue play"};
+    case Opcode::QueueShuffleReq:
+        return {Kind::Command, "shuffle"};
+    case Opcode::SetEqualizerReq:
+        return {Kind::Command, "equalizer"};
+
+    // The audio mode: not in the daemon yet.
+    case Opcode::SetAudioModeReq:
         return {Kind::NotYet, {}};
 
     case Opcode::HelloAck:

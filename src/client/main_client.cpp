@@ -555,7 +555,10 @@ int run_window(int argc, char** argv) {
                 !am::client::spectrum_at_rest(telemetry.snapshot().fft_magnitude_db);
             const bool spectrum_on_screen =
                 screen == am::client::Screen::NowPlaying && now_playing.spectrum_shown();
-            pacer.set_animating(connected && spectrum_on_screen && bars_can_move,
+            const bool queue_scrolls = screen == am::client::Screen::Library &&
+                                       library.queue_open() && queue_view.scrolling();
+            pacer.set_animating(connected &&
+                                    ((spectrum_on_screen && bars_can_move) || queue_scrolls),
                                 am::client::FramePacer::kSpectrumFrameMs);
         }
 
@@ -590,6 +593,9 @@ int run_window(int argc, char** argv) {
             library.follow(state);
             now_playing.draw(fonts, state, telemetry, **link, keys, screen,
                              library.active_playlist_name());
+            if (const auto asked = now_playing.take_shuffle_request()) {
+                library.keep_active_playlist(*asked, state);
+            }
         } else {
             am::client::draw_waiting_view(fonts, state, starter);
         }
@@ -612,6 +618,9 @@ int run_window(int argc, char** argv) {
         SDL_RenderPresent(renderer.get());
         const std::uint64_t drawn_at = SDL_GetTicks();
         pacer.on_frame_drawn(drawn_at);
+        if (albums_view.take_scrolled()) {
+            pacer.on_event(); // ImGui only scrolls in the frame after it's asked to
+        }
         // A cover that got no answer is asked for again by a frame drawn once its
         // wait is over, and with nothing playing no other frame may come (#544).
         std::optional<std::uint64_t> retry_at;

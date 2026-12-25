@@ -16,6 +16,7 @@
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/views/repeat_button.hpp"
+#include "client/views/shuffle_button.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/seek_bar.hpp"
 
@@ -78,6 +79,11 @@ class NowPlayingView {
     // The repeat mode the button showed last frame: what it asked for until
     // the daemon answers, then the daemon's own (#318).
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+    [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
+    // See ShuffleButton::take_request().
+    [[nodiscard]] std::optional<RequestId> take_shuffle_request() {
+        return shuffle_.take_request();
+    }
 
   private:
     std::string renderer_;
@@ -91,6 +97,7 @@ class NowPlayingView {
 
     // The repeat button, which shows the mode it asked for the same way.
     RepeatButton repeat_;
+    ShuffleButton shuffle_;
 
     // The connection the view last drew, and the newest answer from before
     // it. Answers up to that id are hidden.
