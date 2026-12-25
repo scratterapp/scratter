@@ -863,6 +863,37 @@ TEST_CASE("a click on the position bar sends one seek", "[now_playing][view]") {
     CHECK(asked->command == Command::Seek);
 }
 
+TEST_CASE("the position bar comes after Library for the keyboard", "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    Scene scene{size};
+    scene.state.has_auth = false;
+    scene.state.track_duration_micros = 263'000'000;
+    scene.state.position_micros = 83'000'000;
+    const RequestId before = scene.mark();
+    // The first press shows the keyboard's place.
+    for (int i = 0; i < 3; ++i) {
+        scene.press(ImGuiKey_Tab);
+    }
+    scene.press(ImGuiKey_Space);
+    scene.press(ImGuiKey_RightArrow);
+    CHECK(scene.link->stop() == before + 1); // nothing asked while it's held
+    scene.press(ImGuiKey_Space);
+    const auto answer = scene.answer_to(before + 2);
+    REQUIRE(answer.has_value());
+    CHECK(answer->command == Command::Seek);
+
+    // Escape on a held bar only lets go of it. The next one leaves (#376).
+    scene.press(ImGuiKey_Space);
+    scene.press(ImGuiKey_RightArrow);
+    scene.press(ImGuiKey_Escape);
+    CHECK(scene.screen == Screen::NowPlaying);
+    scene.press(ImGuiKey_Escape);
+    CHECK(scene.screen == Screen::Library);
+}
+
 // The helper above has to tell the repeat button from the ones before it, or
 // the tests that press Space on it could be pressing something else.
 TEST_CASE("focus_repeat says when the focus is somewhere else", "[now_playing][repeat]") {
