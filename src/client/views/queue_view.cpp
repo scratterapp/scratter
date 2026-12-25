@@ -82,7 +82,12 @@ void QueueView::draw_drag(float left, float right, float top, float row_height,
     const float at = std::clamp(std::round((mouse_y - grabbed_at_ - top) / row_height), 0.0f,
                                 static_cast<float>(count - 1));
     const auto to = static_cast<std::size_t>(at);
-    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    const bool dropped = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    if (!dropped && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        dragged_.reset(); // the window lost the focus, and with it where the mouse was
+        return;
+    }
+    if (dropped) {
         if (to != *dragged_) {
             edit = QueueEdit{.kind = QueueEdit::Kind::Move,
                              .index = *dragged_,

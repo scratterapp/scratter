@@ -1680,6 +1680,11 @@ TEST_CASE("a queue row dragged to another place moves there (#466)", "[library][
         drag_queue_row(scene, 1, 2.0f, [&] { set_queue_state(scene.state, 5, 0, 3); });
         CHECK_FALSE(scene.view.last_queue_edit().has_value());
     }
+    SECTION("the window loses the focus meanwhile: nothing") {
+        // ImGui lets go of the button and forgets where the mouse was.
+        drag_queue_row(scene, 2, 1.0f, [] { ImGui::GetIO().AddFocusEvent(false); });
+        CHECK_FALSE(scene.view.last_queue_edit().has_value());
+    }
     SECTION("a list behind the daemon's queue: nothing") {
         scene.state.queue_revision = 3;
         drag_queue_row(scene, 1, 2.0f);
