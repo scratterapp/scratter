@@ -152,7 +152,8 @@ The October 2026 security audit found these.
 - [ ] **Crash dumps are decided.** A crash dump holds the token. Either mark
   release builds non-dumpable or say in the privacy note where dumps go.
   (Decided: release builds write none, unless started with `--crash-dumps`. WebView2 still
-  writes its own on Windows, and `PRIVACY.md` says where.)
+  writes its own on Windows. The daemon deletes them when it quits or next starts, and
+  `PRIVACY.md` says so.)
 - [ ] **Downloads can be checked.** Each release lists SHA-256 checksums of its
   files, and the release tag is signed.
 - [ ] **GitHub's safety switches are on.** Secret scanning with push

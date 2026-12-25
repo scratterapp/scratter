@@ -21,7 +21,7 @@ profile in memory on most Linux systems, so its cookies aren't kept either.
 
 A crash dump could contain the sign-in, so Scratter turns them off for itself. The exception is
 Microsoft's WebView2 on Windows, which saves its own in `%LOCALAPPDATA%\scratter\webview2` when it
-crashes. Don't share one publicly.
+crashes. Scratter deletes those when it quits, or the next time it starts. Don't share one publicly.
 
 ## Who it talks to
 
