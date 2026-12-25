@@ -97,6 +97,11 @@ static_assert(!is_user_token_text("a b"));
     return script + ")";
 }
 
+// amNext("1440833099"): the song after the one loaded, or amNext() if it's 0.
+[[nodiscard]] inline std::string next_song_script(std::uint64_t next) {
+    return next != 0 ? "amNext(\"" + std::to_string(next) + "\")" : "amNext()";
+}
+
 // amSeek(<seconds>), written as a sum of whole numbers: %f would print a comma
 // instead of a point under a locale that uses one, and JavaScript would read
 // that as two arguments. The films and the player page take the same call.

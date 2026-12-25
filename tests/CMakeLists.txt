@@ -77,6 +77,7 @@ set(AM_TESTS
     test_tick_deadline
     test_browser_warm_up
     test_playback
+    test_control_server
     test_user_token
     test_sign_in_sync
     test_imgui_flags
@@ -272,6 +273,9 @@ target_link_libraries(test_sign_in_sync PRIVATE am_net)
 target_link_libraries(test_track_metadata PRIVATE am_page_events)
 # What plays, and the switches and seeks on their way (playback.hpp).
 target_link_libraries(test_playback PRIVATE am_playback)
+# The daemon's answers to clients (control_server.hpp), with Playback behind it.
+target_sources(test_control_server PRIVATE "${PROJECT_SOURCE_DIR}/src/daemon/control_server.cpp")
+target_link_libraries(test_control_server PRIVATE am_playback)
 
 # amapi run as a process (Linux only for now: it uses posix_spawn, like
 # test_daemon). It never gets as far as the keyring.

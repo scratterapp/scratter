@@ -116,8 +116,13 @@ TEST_CASE("every request amctl claims to send has a command that parses", "[amct
                       : c.command == "queue"      ? parse({c.command, "tone"})
                       : c.command == "queue add"  ? parse({"queue", "add", "tone"})
                       : c.command == "queue show" ? parse({"queue"})
-                      : c.command == "repeat"     ? parse({c.command, "all"})
-                                                  : parse({c.command});
+                      : c.command == "queue next" ? parse({"queue", "next", "tone"})
+                      : c.command == "queue move" ? parse({"queue", "move", "1", "2"})
+                      : c.command == "queue remove" || c.command == "queue play"
+                          ? parse({"queue", c.command.substr(6), "1"})
+                      : c.command == "shuffle" ? parse({c.command, "on"})
+                      : c.command == "repeat"  ? parse({c.command, "all"})
+                                               : parse({c.command});
         CHECK(parsed.has_value());
     }
 }
@@ -195,6 +200,14 @@ TEST_CASE("other refusals keep their words", "[amctl]") {
           "the queue would be too long, or the daemon couldn't start its browser (CEF)");
     CHECK(answer_text(Command::AppendToQueue, CommandStatus::NotSupported) ==
           "this daemon was built without CEF, so it can only play the tone");
+    CHECK(answer_text(Command::QueueNext, CommandStatus::Failed) ==
+          "the queue would be too long, or the daemon couldn't start its browser (CEF)");
+    for (const Command command : {Command::QueueRemove, Command::QueueMove, Command::QueuePlay}) {
+        CHECK(answer_text(command, CommandStatus::Failed) ==
+              "the queue has just changed, or the daemon couldn't start its browser (CEF)");
+        CHECK(answer_text(command, CommandStatus::BadRequest) == "the queue has no such item");
+        CHECK(answer_text(command, CommandStatus::Ok) == "ok");
+    }
     CHECK(answer_text(Command::Pause, CommandStatus::NotSupported) ==
           "the daemon can't do that yet");
     CHECK(answer_text(Command::Volume, CommandStatus::Failed) == "the daemon tried and failed");
@@ -268,6 +281,49 @@ TEST_CASE("queue takes test sources and songs, several ids after one song", "[am
     CHECK(added->queue_items[1].source == TrackSource::WidevineFilm);
 
     CHECK(parse({"queue"})->queue_items.empty());
+}
+
+TEST_CASE("queue's edits take items, or places counted from 1 (#466)", "[amctl][queue]") {
+    const auto next = parse({"queue", "next", "song", "7", "8"});
+    REQUIRE(next.has_value());
+    CHECK(next->command == Command::QueueNext);
+    REQUIRE(next->queue_items.size() == 2);
+    CHECK(next->queue_items[1].catalog_id == 8);
+
+    const auto play = parse({"queue", "play", "1"});
+    REQUIRE(play.has_value());
+    CHECK(play->command == Command::QueuePlay);
+    CHECK(play->queue_index == 0);
+    const auto removed = parse({"queue", "remove", "4095"});
+    REQUIRE(removed.has_value());
+    CHECK(removed->command == Command::QueueRemove);
+    CHECK(removed->queue_index == 4094);
+    const auto moved = parse({"queue", "move", "5", "2"});
+    REQUIRE(moved.has_value());
+    CHECK(moved->command == Command::QueueMove);
+    CHECK(moved->queue_index == 4);
+    CHECK(moved->move_to == 1);
+
+    CHECK_FALSE(parse({"queue", "next"}).has_value());
+    for (const std::string_view place : {"", "0", "-1", "4096", "2x", "99999999999"}) {
+        CHECK_FALSE(parse({"queue", "play", place}).has_value());
+        CHECK_FALSE(parse({"queue", "remove", place}).has_value());
+        CHECK_FALSE(parse({"queue", "move", "1", place}).has_value());
+        CHECK_FALSE(parse({"queue", "move", place, "1"}).has_value());
+    }
+    CHECK_FALSE(parse({"queue", "remove"}).has_value());
+    CHECK_FALSE(parse({"queue", "remove", "1", "2"}).has_value());
+    CHECK_FALSE(parse({"queue", "move", "1"}).has_value());
+    CHECK_FALSE(parse({"queue", "move", "1", "2", "3"}).has_value());
+}
+
+TEST_CASE("shuffle takes on or off (#468)", "[amctl]") {
+    CHECK(parse({"shuffle", "on"})->command == Command::Shuffle);
+    CHECK(parse({"shuffle", "on"})->shuffle);
+    CHECK_FALSE(parse({"shuffle", "off"})->shuffle);
+    CHECK_FALSE(parse({"shuffle"}).has_value());
+    CHECK_FALSE(parse({"shuffle", "yes"}).has_value());
+    CHECK_FALSE(parse({"shuffle", "on", "off"}).has_value());
 }
 
 TEST_CASE("queue refuses what isn't an item", "[amctl][queue]") {
