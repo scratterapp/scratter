@@ -473,6 +473,9 @@ void TrayIcon::Impl::show_wanted() {
 }
 
 void TrayIcon::Impl::show_menu(int x, int y) {
+    if (open_menu != nullptr) {
+        return; // asked again while it's open: only one menu can be
+    }
     // The screen it opens on says how big things are there.
     UINT dpi = USER_DEFAULT_SCREEN_DPI;
     UINT same_dpi = 0;
