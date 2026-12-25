@@ -2785,7 +2785,7 @@ struct AlbumsScene {
         });
     }
 
-    template <typename F> void wait(F&& done) {
+    template <typename F> void wait(const F& done) {
         for (int i = 0; i < 500 && !done(); ++i) {
             scene.frame();
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -2796,10 +2796,10 @@ struct AlbumsScene {
     }
 
     // Clicks over the album's page, from the top, until `done`.
-    template <typename F> bool click_page_until(float from_x, float to_x, F&& done) {
-        for (float y = 20.0f; y < kSize.y - 120.0f; y += 8.0f) {
-            for (float x = from_x; x < to_x; x += 24.0f) {
-                scene.click({x, y});
+    template <typename F> bool click_page_until(int from_x, int to_x, const F& done) {
+        for (int y = 20; y < 480; y += 8) {
+            for (int x = from_x; x < to_x; x += 24) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
                 if (done()) {
                     return true;
                 }
@@ -2830,8 +2830,8 @@ TEST_CASE("Albums lists the library's, and a click opens one with its songs (#60
 
     SECTION("All albums goes back") {
         const float left = AlbumsScene::kSize.x * 0.24f + ImGui::GetFontSize() * 2.6f;
-        for (float y = 20.0f; y < 120.0f && !s.albums.open_id().empty(); y += 6.0f) {
-            s.scene.click({left, y});
+        for (int y = 20; y < 120 && !s.albums.open_id().empty(); y += 6) {
+            s.scene.click({left, static_cast<float>(y)});
         }
         CHECK(s.albums.open_id().empty());
         CHECK(s.scene.view.albums_open());
@@ -2865,12 +2865,14 @@ TEST_CASE("an album plays from Play and from a double-clicked song (#607)", "[li
     s.scene.state.queue_revision = 4;
     s.open();
     s.open_first();
-    const float pane = AlbumsScene::kSize.x * 0.24f;
     const float em = ImGui::GetFontSize();
+    const auto from_pane = [em](float ems) {
+        return static_cast<int>(AlbumsScene::kSize.x * 0.24f + em * ems);
+    };
 
     SECTION("Play") {
         // Right of the cover, left of where the songs' lengths are.
-        REQUIRE(s.click_page_until(pane + em * 12.0f, pane + em * 19.0f,
+        REQUIRE(s.click_page_until(from_pane(12.0f), from_pane(19.0f),
                                    [&] { return s.scene.view.asked_queue_request().has_value(); }));
         const auto answer = s.scene.wait_for_command(Command::ReplaceQueue);
         REQUIRE(answer);
@@ -2885,8 +2887,8 @@ TEST_CASE("an album plays from Play and from a double-clicked song (#607)", "[li
         s.scene.frame();
     }
     SECTION("a song") {
-        for (float y = 200.0f; y < 460.0f && !s.scene.view.asked_queue_request(); y += 12.0f) {
-            s.scene.double_click({AlbumsScene::kSize.x - em * 14.0f, y});
+        for (int y = 200; y < 460 && !s.scene.view.asked_queue_request(); y += 12) {
+            s.scene.double_click({AlbumsScene::kSize.x - em * 14.0f, static_cast<float>(y)});
         }
         REQUIRE(s.scene.view.asked_queue_request());
         // A daemon that says no is worded on the page.
@@ -2909,10 +2911,9 @@ TEST_CASE("albums that can't be shown say why and can be tried again (#607)", "[
         s.open();
         CHECK(s.scene.library.state().albums.status == FetchStatus::Failed);
         s.scene.server.answer(std::string{AlbumsScene::kAlbums}, {.body = R"({"data":[]})"});
-        for (float y = 40.0f;
-             y < 260.0f && s.scene.library.state().albums.status == FetchStatus::Failed;
-             y += 6.0f) {
-            s.scene.click({left, y});
+        for (int y = 40; y < 260 && s.scene.library.state().albums.status == FetchStatus::Failed;
+             y += 6) {
+            s.scene.click({left, static_cast<float>(y)});
         }
         s.wait([&] { return s.scene.library.state().albums.status == FetchStatus::Ready; });
         CHECK(s.scene.library.state().albums.page->albums.empty());
@@ -2924,9 +2925,8 @@ TEST_CASE("albums that can't be shown say why and can be tried again (#607)", "[
         CHECK(s.scene.library.state().shown_songs.status == FetchStatus::Failed);
         const std::uint64_t first = s.scene.library.state().shown_songs.id;
         s.scene.server.answer(std::string{AlbumsScene::kSongs}, {.body = R"({"data":[]})"});
-        for (float y = 200.0f; y < 470.0f && s.scene.library.state().shown_songs.id == first;
-             y += 6.0f) {
-            s.scene.click({left, y});
+        for (int y = 200; y < 470 && s.scene.library.state().shown_songs.id == first; y += 6) {
+            s.scene.click({left, static_cast<float>(y)});
         }
         s.wait([&] { return s.scene.library.state().shown_songs.status == FetchStatus::Ready; });
         CHECK(s.albums.open_id() == "l.1");
@@ -3000,13 +3000,11 @@ TEST_CASE("a double-click's second click doesn't count on the page the first put
     s.open_first();
 
     // Where All albums is, which a cover is under once it's been clicked.
-    ImVec2 chip{AlbumsScene::kSize.x * 0.24f + ImGui::GetFontSize() * 2.6f, 20.0f};
-    for (; chip.y < 120.0f; chip.y += 6.0f) {
+    ImVec2 chip{AlbumsScene::kSize.x * 0.24f + ImGui::GetFontSize() * 2.6f, 0.0f};
+    for (int y = 20; y < 120 && !s.albums.open_id().empty(); y += 6) {
         settle();
+        chip.y = static_cast<float>(y);
         s.scene.click(chip);
-        if (s.albums.open_id().empty()) {
-            break;
-        }
     }
     REQUIRE(s.albums.open_id().empty());
     settle();

@@ -773,7 +773,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
 
     if (const auto row = draw_song_rows(tracks, SongTable::Playlist, picked_, song_menu_, link)) {
         const std::string_view title = tracks[*row].title;
-        queue_and_play(build_playlist_queue(tracks, *row),
+        queue_and_play(build_playlist_queue(tracks, row),
                        title.empty() ? std::string_view{name} : title, open_id_, name, state, link);
     }
 }
