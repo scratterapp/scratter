@@ -3,6 +3,7 @@
 #include "client/now_playing_text.hpp"
 #include "client/theme.hpp"
 #include "client/views/drawing.hpp"
+#include "client/views/imgui_flags.hpp"
 
 #include <algorithm>
 
@@ -34,12 +35,29 @@ void SeekBar::follow(const DaemonState& state, std::uint64_t daemon_position,
 void SeekBar::draw(const char* id, ImDrawList& draw, ImVec2 at, float width, float height,
                    std::uint64_t daemon_position, std::uint64_t length, DaemonLink& link) {
     using namespace palette;
-    ImGui::SetCursorScreenPos(at);
-    ImGui::InvisibleButton(id, {width, height});
+    // ImGui's slider with its own look turned off, for the keyboard. The mouse
+    // goes by where it is on the bar: the slider leaves room for its knob.
+    ImGui::SetCursorScreenPos({at.x, at.y + (height - ImGui::GetFontSize()) * 0.5f});
+    if (!held_) {
+        slider_ = std::min(shown(daemon_position), length);
+    }
+    constexpr std::uint64_t kStart = 0;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {0.0f, 0.0f});
+    for (const ImGuiCol color : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive,
+                                 ImGuiCol_SliderGrab, ImGuiCol_SliderGrabActive}) {
+        ImGui::PushStyleColor(color, ImVec4{});
+    }
+    ImGui::SetNextItemWidth(width);
+    ImGui::SliderScalar(id, ImGuiDataType_U64, &slider_, &kStart, &length, "",
+                        flags(ImGuiSliderFlags_AlwaysClamp, ImGuiSliderFlags_NoInput));
+    ImGui::PopStyleColor(5);
+    ImGui::PopStyleVar();
     const bool hovered = ImGui::IsItemHovered();
     if (ImGui::IsItemActive()) {
         held_ = true;
-        asked_ = bar_position(ImGui::GetIO().MousePos.x, at.x, width, length);
+        asked_ = ImGui::IsMouseDown(ImGuiMouseButton_Left)
+                     ? bar_position(ImGui::GetIO().MousePos.x, at.x, width, length)
+                     : slider_;
     }
     if (ImGui::IsItemDeactivated() && held_) {
         held_ = false;

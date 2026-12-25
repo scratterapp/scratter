@@ -24,10 +24,11 @@ class SeekBar {
     // once it's done with. `length` is 0 when nothing with a length plays.
     void follow(const DaemonState& state, std::uint64_t daemon_position, std::uint64_t length);
 
-    // The bar: an InvisibleButton `id` with its top left at `at` (screen
+    // The bar: a slider `id` with its top left at `at` (screen
     // coordinates), `width` wide and `height` tall, drawn as a line through
     // its middle that thickens, with a knob, under the mouse or while dragged.
-    // Call only when `length` > 0.
+    // From the keyboard: Tab to it, space to take it, the arrows to move and
+    // space again to let go. Call only when `length` > 0.
     void draw(const char* id, ImDrawList& draw, ImVec2 at, float width, float height,
               std::uint64_t daemon_position, std::uint64_t length, DaemonLink& link);
 
@@ -44,8 +45,9 @@ class SeekBar {
   private:
     std::optional<std::uint64_t> asked_;
     RequestId asked_id_ = 0;
-    double asked_at_ = 0.0; // ImGui::GetTime() when the seek was sent
-    bool held_ = false;     // the bar is being dragged
+    double asked_at_ = 0.0;    // ImGui::GetTime() when the seek was sent
+    bool held_ = false;        // the bar is being dragged, or has the arrow keys
+    std::uint64_t slider_ = 0; // where the slider is
 
     // The connection the bar last saw, and the newest answer from before it.
     // Answers up to that id are not the answer to a seek.
