@@ -50,6 +50,7 @@
 #include "client/views/spectrum.hpp"
 #include "client/views/waiting_view.hpp"
 #include "client/recent_searches.hpp"
+#include "client/window_place.hpp"
 #include "client/window_settings.hpp"
 #include "browser_files.hpp"
 #include "common/app_name.hpp"
@@ -331,6 +332,14 @@ int run_window(int argc, char** argv) {
     if (scale <= 0.0f) {
         scale = 1.0f;
     }
+    // The theme picked last time (#470), and where the window was (#610). Without
+    // a settings folder it's the usual ones, and a change is only for this run. The
+    // same goes for a window with a --name of its own (#542).
+    const auto settings_folder =
+        am::client::window_settings_folder(options->daemon_name, am::pal::settings_dir);
+    am::client::WindowSettings settings = settings_folder
+                                              ? am::client::load_window_settings(*settings_folder)
+                                              : am::client::WindowSettings{};
     constexpr SDL_WindowFlags kWindowFlags =
         SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     const WindowPtr window{
@@ -362,7 +371,14 @@ int run_window(int argc, char** argv) {
     SDL_SetRenderVSync(renderer.get(), 1);
     SDL_SetWindowMinimumSize(window.get(), static_cast<int>(640.0f * scale),
                              static_cast<int>(400.0f * scale));
-    SDL_ShowWindow(window.get());
+    std::optional<am::client::WindowPlace> place;
+    if (settings.place) {
+        place = am::client::restore_window_place(window.get(), *settings.place);
+    }
+    am::client::show_window_at(window.get(), place);
+    if (!place) {
+        am::client::follow_window_place(place, window.get());
+    }
 
     IMGUI_CHECKVERSION();
     ImGuiSession imgui;
@@ -374,14 +390,6 @@ int run_window(int argc, char** argv) {
     // A blinking caret in the search box would need a frame every half
     // second; a steady one needs none while nothing happens.
     io.ConfigInputTextCursorBlink = false;
-    // The theme picked last time (#470). Without a settings folder it's the usual
-    // one, and one picked is only for this run. The same goes for a window with a
-    // --name of its own (#542).
-    const auto settings_folder =
-        am::client::window_settings_folder(options->daemon_name, am::pal::settings_dir);
-    am::client::WindowSettings settings = settings_folder
-                                              ? am::client::load_window_settings(*settings_folder)
-                                              : am::client::WindowSettings{};
     am::client::use_theme(settings.theme);
     am::client::apply_style(scale);
     const am::client::Fonts fonts = am::client::load_fonts();
@@ -671,6 +679,18 @@ int run_window(int argc, char** argv) {
         }
 
         update_window(keys);
+        am::client::follow_window_place(place, window.get());
+    }
+    am::client::follow_window_place(place, window.get());
+    // Not after --frames, which is a measurement and not someone's window.
+    if (settings_folder && !options->frame_limit && place != settings.place) {
+        // Read again: another window may have saved a theme meanwhile.
+        settings = am::client::load_window_settings(*settings_folder);
+        settings.place = place;
+        if (auto saved = am::client::save_window_settings(*settings_folder, settings); !saved) {
+            std::fprintf(stderr, "am-ui: couldn't save where the window is: %s\n",
+                         saved.error().message().c_str());
+        }
     }
     searches_keeper.flush(search_view.recent());
     // A song just added to a playlist is still on its way to Apple. The window
