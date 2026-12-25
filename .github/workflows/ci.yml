@@ -54,6 +54,8 @@ jobs:
             fuzzed:
               - 'src/common/{ipc_,crc32c,https_url,arena_allocator}*'
               - 'src/net/catalog_parser*'
+              - 'src/client/cover_*'
+              - 'src/client/views/cover_art.*'
               - 'src/daemon/cef_host/{page_,sign_in_http}*'
               - 'tests/fuzz_*'
               - 'tests/data/**'
@@ -171,10 +173,11 @@ jobs:
 
   # Phase 1 gate (spec section 6): the IPC frame parser survives 10 million
   # fuzzed inputs under ASan and UBSan. The TSan and ASan test runs in the job
-  # above cover the rest of the gate. The catalog and page-event parsers are
-  # fuzzed here too; the job keeps its old name because the main-branch
-  # ruleset requires a check called "Fuzz IPC frame parser". A pull request
-  # runs it only when it changes the "fuzzed" paths above.
+  # above cover the rest of the gate. The parsers of what comes from the
+  # internet, the player page and the sign-in page are fuzzed here too; the job
+  # keeps its old name because the main-branch ruleset requires a check called
+  # "Fuzz IPC frame parser". A pull request runs it only when it changes the
+  # "fuzzed" paths above.
   ipc-fuzz:
     name: Fuzz IPC frame parser
     needs: changes
@@ -196,11 +199,12 @@ jobs:
       - name: Configure
         run: cmake --preset linux-fuzz -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
       - name: Build
-        run: cmake --build --preset linux-fuzz --target fuzz_ipc_framing fuzz_catalog_parser fuzz_page_events fuzz_sign_in_http
+        run: cmake --build --preset linux-fuzz --target fuzz_ipc_framing fuzz_catalog_parser fuzz_page_events fuzz_sign_in_http fuzz_cover_image
       - name: Fuzz
-        # All four at once, one per core, so the job takes as long as the
-        # slowest and not the sum. How long that is varies a lot with the
-        # runner, so the last three also stop after 15 minutes, with the inputs
+        # All at once, so the job takes about as long as the slowest and not the
+        # sum: the runner has a core for four, and fuzz_ipc_framing is done in
+        # under a minute. How long the slowest takes varies a lot with the
+        # runner, so all but the first also stop after a while, with the inputs
         # they got through (#522). The first doesn't: the phase 1 gate is a count.
         #
         # On a crash libFuzzer writes the input that caused it to crash-<hash>
@@ -215,9 +219,12 @@ jobs:
         # (#221), starting from the contract's words in the dictionary.
         # fuzz_sign_in_http: any program on the machine can connect to it (#289).
         # -max_len is the largest request it takes and a little more.
+        # fuzz_cover_image decodes pictures from the internet (#320), starting
+        # from the ones the tests use. A picture is slow to decode, so it gets 5
+        # minutes, about what the catalog takes, and not a count.
         working-directory: build/linux-fuzz
         run: |
-          mkdir -p catalog-corpus
+          mkdir -p catalog-corpus cover-corpus
           declare -A pids
           fuzz() {
             "./tests/$1" "${@:2}" -print_final_stats=1 > "$1.log" 2>&1 &
@@ -227,6 +234,7 @@ jobs:
           fuzz fuzz_catalog_parser -runs=1000000 -max_total_time=900 catalog-corpus ../../tests/data/catalog
           fuzz fuzz_page_events -runs=1000000 -max_total_time=900 -dict=../../tests/data/page_events.dict
           fuzz fuzz_sign_in_http -runs=1000000 -max_total_time=900 -max_len=24800 -dict=../../tests/data/sign_in_http.dict
+          fuzz fuzz_cover_image -max_total_time=300 cover-corpus ../../tests/data/covers
           failed=0
           for name in "${!pids[@]}"; do
             status=0
@@ -248,6 +256,7 @@ jobs:
           path: |
             build/linux-fuzz/crash-*
             build/linux-fuzz/leak-*
+            build/linux-fuzz/oom-*
             build/linux-fuzz/timeout-*
           if-no-files-found: ignore
 
