@@ -17,6 +17,16 @@ void SeekBar::follow(const DaemonState& state, std::uint64_t daemon_position,
         seen_connection_ = state.connection_count;
         results_after_ = state.last_result ? state.last_result->id : 0;
     }
+    const bool other_song = state.track_catalog_id != song_id_ || state.track_title != song_title_;
+    if (other_song) {
+        song_id_ = state.track_catalog_id;
+        song_title_ = state.track_title;
+        if (held_) { // it was a place in the last song
+            held_ = false;
+            dropped_ = true;
+            asked_.reset();
+        }
+    }
     if (!asked_ || held_) {
         return;
     }
@@ -53,7 +63,8 @@ void SeekBar::draw(const char* id, ImDrawList& draw, ImVec2 at, float width, flo
     ImGui::PopStyleColor(5);
     ImGui::PopStyleVar();
     const bool hovered = ImGui::IsItemHovered();
-    if (ImGui::IsItemActive()) {
+    dropped_ = dropped_ && ImGui::IsItemActive();
+    if (ImGui::IsItemActive() && !dropped_) {
         held_ = true;
         asked_ = ImGui::IsMouseDown(ImGuiMouseButton_Left)
                      ? bar_position(ImGui::GetIO().MousePos.x, at.x, width, length)
@@ -61,8 +72,12 @@ void SeekBar::draw(const char* id, ImDrawList& draw, ImVec2 at, float width, flo
     }
     if (ImGui::IsItemDeactivated() && held_) {
         held_ = false;
-        asked_id_ = link.seek(*asked_);
-        asked_at_ = ImGui::GetTime();
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            asked_.reset();
+        } else {
+            asked_id_ = link.seek(*asked_);
+            asked_at_ = ImGui::GetTime();
+        }
     }
     ImGui::SetItemTooltip("Drag to move through the track");
     const float fraction = std::clamp(

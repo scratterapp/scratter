@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 namespace am::client {
 
@@ -28,7 +29,8 @@ class SeekBar {
     // coordinates), `width` wide and `height` tall, drawn as a line through
     // its middle that thickens, with a knob, under the mouse or while dragged.
     // From the keyboard: Tab to it, space to take it, the arrows to move and
-    // space again to let go. Call only when `length` > 0.
+    // space again to let go, or escape to leave the song where it is. A new
+    // song takes the bar out of the hand that holds it. Call only when `length` > 0.
     void draw(const char* id, ImDrawList& draw, ImVec2 at, float width, float height,
               std::uint64_t daemon_position, std::uint64_t length, DaemonLink& link);
 
@@ -47,7 +49,10 @@ class SeekBar {
     RequestId asked_id_ = 0;
     double asked_at_ = 0.0;    // ImGui::GetTime() when the seek was sent
     bool held_ = false;        // the bar is being dragged, or has the arrow keys
+    bool dropped_ = false;     // the song changed under it: nothing until it's let go
     std::uint64_t slider_ = 0; // where the slider is
+    std::uint64_t song_id_ = 0;
+    std::string song_title_;
 
     // The connection the bar last saw, and the newest answer from before it.
     // Answers up to that id are not the answer to a seek.

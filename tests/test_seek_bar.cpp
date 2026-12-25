@@ -166,3 +166,51 @@ TEST_CASE("space takes the bar, the arrows move it and space lets go", "[seek_ba
     scene.frame();
     CHECK_FALSE(scene.bar.asked());
 }
+
+TEST_CASE("a new song or escape drops the held bar without a seek", "[seek_bar]") {
+    Scene scene;
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    scene.state.track_title = "First";
+    scene.position = kLength / 4;
+    scene.frame();
+    scene.press(ImGuiKey_Tab);
+    const auto before = scene.link->stop();
+
+    SECTION("a new song") {
+        scene.press(ImGuiKey_Space);
+        scene.press(ImGuiKey_RightArrow);
+        REQUIRE(scene.bar.asked());
+        scene.state.track_title = "Second";
+        scene.position = 0;
+        scene.press(ImGuiKey_RightArrow); // still held, but not for this song
+        CHECK_FALSE(scene.bar.asked());
+        scene.press(ImGuiKey_Space);
+        CHECK_FALSE(scene.bar.asked());
+        CHECK(scene.link->stop() == before + 1);
+    }
+    SECTION("a new song while dragging") {
+        io.AddMousePosEvent(kMiddle.x, kMiddle.y);
+        scene.frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        scene.frame();
+        REQUIRE(scene.bar.asked());
+        scene.state.track_catalog_id = 7;
+        scene.frame();
+        CHECK_FALSE(scene.bar.asked());
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        scene.frame();
+        CHECK(scene.link->stop() == before + 1);
+    }
+    SECTION("escape") {
+        scene.press(ImGuiKey_Space);
+        scene.press(ImGuiKey_RightArrow);
+        REQUIRE(scene.bar.asked());
+        scene.press(ImGuiKey_Escape);
+        CHECK_FALSE(scene.bar.asked());
+        CHECK(scene.link->stop() == before + 1);
+    }
+    // The next one works as ever.
+    scene.click_middle();
+    CHECK(scene.bar.shown(0) == kHalfway);
+}
