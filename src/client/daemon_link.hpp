@@ -117,6 +117,9 @@ class DaemonLink {
     // daemon has it; DaemonState::repeat_mode follows. A daemon from before
     // repeat answers NotSupported.
     RequestId set_repeat_mode(common::RepeatMode mode);
+    // Shuffles what comes after the item playing, or goes back to the original
+    // order (#468). Ok once the daemon has it; DaemonState::shuffle follows.
+    RequestId set_shuffle(bool on);
     // Switches to the tone or a test film. Ok once the switch has started;
     // DaemonState's track_* fields change when it's done. A daemon built
     // without CEF answers the films with NotSupported.

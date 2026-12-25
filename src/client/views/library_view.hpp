@@ -22,6 +22,7 @@
 #include "client/views/now_playing.hpp"
 #include "client/views/queue_view.hpp"
 #include "client/views/repeat_button.hpp"
+#include "client/views/shuffle_button.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/seek_bar.hpp"
 #include "client/views/search_view.hpp"
@@ -82,6 +83,8 @@ class LibraryView {
     [[nodiscard]] bool home_open() const { return home_open_; }
     // The mode the player bar's repeat button shows, for the tests.
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+    // Whether its shuffle button is lit, for the tests.
+    [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
     // The menu on a song, for the tests.
     [[nodiscard]] const SongMenu& song_menu() const { return song_menu_; }
 
@@ -90,6 +93,9 @@ class LibraryView {
     [[nodiscard]] bool note_shown() const { return !song_menu_.note().empty(); }
     // True while the queue panel is open on the right.
     [[nodiscard]] bool queue_open() const { return queue_open_; }
+    // `request` changes the queue but not what it came from: when the daemon
+    // has done it, the playlist that plays now is still the one named.
+    void keep_active_playlist(RequestId request, const DaemonState& state);
     // How wide the player bar's volume slider was last frame, 0 if it didn't fit.
     [[nodiscard]] float volume_width() const { return volume_width_; }
     // The space between the repeat button and the volume's label last frame,
@@ -138,9 +144,6 @@ class LibraryView {
     // has moved on. The playlist the queue came from stays the one "Playing
     // from" names, unless its last song goes.
     void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);
-    // `request` changes the queue but not what it came from: when the daemon
-    // has done it, the playlist that plays now is still the one named.
-    void keep_active_playlist(RequestId request, const DaemonState& state);
     // Back to the open playlist from Home, the search or the settings.
     void close_panes();
     // Something else plays: what was clicked on the Home page or in the search
@@ -207,6 +210,7 @@ class LibraryView {
 
     // The player bar's repeat button, as in NowPlayingView.
     RepeatButton repeat_;
+    ShuffleButton shuffle_;
 
     // The player bar's position bar, as in NowPlayingView.
     SeekBar seek_;

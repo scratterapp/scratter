@@ -188,6 +188,9 @@ inline std::string command_failure_text(const CommandResult& result,
     case Command::SetRepeatMode:
         verb = "change repeat";
         break;
+    case Command::SetShuffle:
+        verb = "change shuffle";
+        break;
     case Command::GetQueue: // the link's own, never in last_result
         verb = "read the queue";
         break;

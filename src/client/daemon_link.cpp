@@ -56,6 +56,7 @@ struct Request {
     Command command = Command::Play;
     std::uint8_t volume_percent = 0;          // SetVolume only
     RepeatMode repeat_mode = RepeatMode::Off; // SetRepeatMode only
+    bool shuffle = false;                     // SetShuffle only
     TrackSource source = TrackSource::Tone;   // LoadTrack only
     std::uint64_t position_micros = 0;        // Seek only
     std::uint64_t catalog_id = 0;             // LoadTrack of TrackSource::Catalog only
@@ -336,6 +337,7 @@ struct DaemonLink::Impl {
                 s.playback = body->state;
                 s.volume_percent = body->volume_percent;
                 s.repeat_mode = body->repeat_mode;
+                s.shuffle = body->shuffle != 0;
                 s.position_micros = body->position_micros;
             });
             return true;
@@ -550,6 +552,10 @@ struct DaemonLink::Impl {
         case Command::SetRepeatMode:
             return transmit(encode_message(make_header(Opcode::SetRepeatModeReq, r.id),
                                            SetRepeatModeBody{.mode = r.repeat_mode}));
+        case Command::SetShuffle:
+            return transmit(
+                encode_message(make_header(Opcode::QueueShuffleReq, r.id),
+                               QueueShuffleBody{.on = std::uint8_t{r.shuffle}, .reserved = {}}));
         case Command::LoadTrack:
             return transmit(encode_message(
                 make_header(Opcode::LoadTrackReq, r.id),
@@ -685,6 +691,12 @@ RequestId DaemonLink::set_repeat_mode(common::RepeatMode mode) {
                            .queue_items = {},
                            .queue_index = 0,
                            .play_if_paused = false});
+}
+RequestId DaemonLink::set_shuffle(bool on) {
+    Request request;
+    request.command = Command::SetShuffle;
+    request.shuffle = on;
+    return impl_->enqueue(std::move(request));
 }
 RequestId DaemonLink::load_track(TrackSource source) { return ask(Command::LoadTrack, 0, source); }
 RequestId DaemonLink::load_song(std::uint64_t catalog_id) {

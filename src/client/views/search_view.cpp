@@ -347,8 +347,8 @@ void SearchView::ask_for_item(const Item& item, bool signed_in) {
     }
 }
 
-std::optional<ItemPlayer::Play> SearchView::take_play() {
-    return player_ ? player_->take() : std::nullopt;
+std::optional<ItemPlayer::Play> SearchView::take_play(std::mt19937_64* shuffle) {
+    return player_ ? player_->take(shuffle) : std::nullopt;
 }
 
 void SearchView::forget_play() {

@@ -197,6 +197,7 @@ add_executable(am-ui
     views/search_view.cpp
     views/seek_bar.cpp
     views/settings_view.cpp
+    views/shuffle_button.cpp
     views/song_menu.cpp
     views/spectrum.cpp
     views/volume_input.cpp
