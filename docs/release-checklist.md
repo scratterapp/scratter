@@ -30,10 +30,16 @@ These have to be settled before the first public binary.
   that downloads it for the user. The daemon uses the copy already on the user's
   machine (spec 3.1.1). Google licenses the CDM, and only its licensees may hand
   it out.
-- [ ] **AAC patent licensing is settled.** Our CEF build turns on Chromium's
-  AAC decoder, and AAC is covered by patents. Shipping a binary that contains the
-  decoder needs an answer first (spec 3.1.1 and the open decision in
-  [`CLAUDE.md`](../CLAUDE.md)).
+- [ ] **The release has no AAC decoder in it, or its patents are licensed.** AAC is
+  covered by patents, so the aim is not to ship a decoder at all. Robbie and Kero
+  both sign this off before the first release.
+  - **Windows:** the system's WebView2 decodes the songs (#200). The installer has no CEF.
+  - **Linux:** the plan is the system's QtWebEngine (#426), which comes from the
+    distribution's own packages. We don't bundle it.
+  - **Never our CEF build.** It turns on Chromium's AAC decoder (spec 3.1.1), so a
+    release that carries it needs a patent license first.
+  - **A Flatpak is a separate decision.** Flathub's QtWebEngine base has an AAC
+    decoder in it, and the Flatpak would hand that out.
 - [ ] **Apple's terms are accounted for.** The developer token comes from our own
   Apple Developer account, never the token Apple's web player uses, and the key
   that signs it is not in the repo or the release. Apple's terms say its services
@@ -44,10 +50,21 @@ These have to be settled before the first public binary.
 ## Licenses for what we bundle
 
 - [ ] **Third-party notices file.** A binary release includes the license text of
-  everything compiled or bundled into it: CEF and Chromium (which carries its own
-  long list), SDL3, Dear ImGui, FreeType (FTL), Catch2 only if it ends up in a shipped binary (it
-  shouldn't, it's test-only), and any library added later (libcurl, simdjson).
-  Name it `THIRD_PARTY_NOTICES.md` or similar and ship it next to the binaries.
+  everything compiled or bundled into it, in `THIRD_PARTY_NOTICES.txt` next to the
+  binaries. On Windows `packaging/windows/CMakeLists.txt` puts it together from the
+  sources being built. A Linux package needs the same file, with what its own build
+  links in. Catch2 is only for tests and shouldn't end up in a shipped binary.
+- [ ] **Qt's license terms are met** (Linux with QtWebEngine). We use Qt under the LGPL,
+  version 3. It asks for these:
+  - The notices say that Scratter uses Qt and that the LGPL covers it, and include the
+    texts of the LGPL 3 and the GPL 3.
+  - Qt stays a shared library from the user's system, so they can swap in their own
+    build of it. Don't link it statically.
+  - Nothing we publish forbids changing Qt or reverse engineering Scratter to debug such
+    a change. The MIT license doesn't.
+  - Every Qt module we link is offered under the LGPL. Some are GPL only.
+  - The package depends on the distribution's Qt and doesn't carry it. A release that
+    carries Qt also has to offer Qt's source and list Chromium's own licenses.
 - [ ] **Fonts can be redistributed.** Any font bundled with `am-ui` has a license
   that allows shipping it (the OFL, used by most Google Fonts, does; many system
   and commercial fonts don't). Dear ImGui's built-in font is fine. Today that's
@@ -95,7 +112,10 @@ These have to be settled before the first public binary.
 The October 2026 security audit found these. Most need code that doesn't exist
 yet (Apple Music in the daemon, `src/net/`), so they're checks for then.
 
-- [ ] **CEF is current.** The release's CEF is built from the newest stable
+- [ ] **The browser gets security updates.** WebView2 updates itself, and on Linux the
+  distribution updates QtWebEngine. Say in the release notes that Linux users get
+  browser fixes only as fast as their distribution ships them.
+- [ ] **CEF is current**, if a release ever carries it. It's built from the newest stable
   CEF branch, at most two weeks behind Chrome's latest security update, and the
   release notes name the version. Chromium fixes security bugs every week or
   two, so plan to put out a new build after each Chrome security release.

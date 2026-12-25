@@ -4,9 +4,7 @@
 // restarts, like the volume and the repeat mode. Only the folder is the OS's
 // business; the file in it is the daemon's.
 //
-//   Linux:    not written yet: fails with function_not_supported
-//             (src/pal/linux/settings_files_none.cpp). To be
-//             $XDG_STATE_HOME/<app> if that's an absolute path, else
+//   Linux:    $XDG_STATE_HOME/<app> if that's an absolute path, else
 //             ~/.local/state/<app>: it's what the app remembers, not
 //             config someone edits or copies to another machine.
 //   Windows:  %LOCALAPPDATA%\<app>\settings

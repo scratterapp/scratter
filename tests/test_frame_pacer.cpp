@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdint>
+#include <optional>
 
 using am::client::FramePacer;
 
@@ -119,4 +120,46 @@ TEST_CASE("turning animation off draws one last frame", "[frame_pacer]") {
     // Saying "off" again while already off owes nothing.
     pacer.set_animating(false);
     CHECK_FALSE(pacer.should_draw(300));
+}
+
+TEST_CASE("an idle window wakes at a set time, once (#544)", "[frame_pacer]") {
+    FramePacer pacer;
+    pacer.on_frame_drawn(1000);
+    pacer.on_frame_drawn(1010);
+    CHECK(pacer.wait_ms(1010) == FramePacer::kWaitForever);
+
+    pacer.set_wake_at(11'500);
+    CHECK_FALSE(pacer.should_draw(1010));
+    CHECK(pacer.wait_ms(1010) == 10'490);
+    CHECK_FALSE(pacer.should_draw(11'499));
+    CHECK(pacer.should_draw(11'500));
+    CHECK(pacer.wait_ms(11'600) == 0); // late is still due
+
+    pacer.on_frame_drawn(11'600);
+    pacer.set_wake_at(std::nullopt);
+    CHECK_FALSE(pacer.should_draw(11'600));
+    CHECK(pacer.wait_ms(11'600) == FramePacer::kWaitForever);
+}
+
+TEST_CASE("the set time and the clock's tick both wake it, whichever is first", "[frame_pacer]") {
+    FramePacer pacer;
+    pacer.set_ticking(true);
+    pacer.on_frame_drawn(1000);
+    pacer.on_frame_drawn(1010); // the next tick is at 2000
+    pacer.set_wake_at(1200);
+    CHECK(pacer.wait_ms(1010) == 190);
+    pacer.set_wake_at(5000);
+    CHECK(pacer.wait_ms(1010) == 990);
+}
+
+TEST_CASE("a hidden window draws nothing at the set time", "[frame_pacer]") {
+    FramePacer pacer;
+    pacer.on_frame_drawn(1000);
+    pacer.on_frame_drawn(1010);
+    pacer.set_wake_at(1200);
+    pacer.set_hidden(true);
+    CHECK_FALSE(pacer.should_draw(1300));
+    CHECK(pacer.wait_ms(1300) == FramePacer::kHiddenWaitMs);
+    pacer.set_hidden(false);
+    CHECK(pacer.should_draw(1300));
 }

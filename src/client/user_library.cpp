@@ -238,9 +238,6 @@ struct UserLibrary::Impl {
     // songs doesn't mean they're empty.
     std::unordered_set<std::string> not_empty;
 
-    // Created on the worker thread before the first request; then `parser` is
-    // used only on the HTTP thread inside on_response().
-    std::optional<net::CatalogParser> parser;
     std::unique_ptr<net::HttpClient> http;
     std::thread thread;
 
@@ -630,6 +627,10 @@ struct UserLibrary::Impl {
     std::expected<std::string, Failure> parse_home(std::span<const std::byte> body,
                                                    HomePage& page) {
         std::size_t size = arena_bytes_for(body.size(), kMaxHomeArenaBytes);
+        auto parser = net::CatalogParser::create_for(body.size());
+        if (!parser) {
+            return std::unexpected(Failure{.message = "Out of memory for the Home page"});
+        }
         for (;;) {
             auto arena = common::LinearArena::create(size);
             if (!arena) {
@@ -652,11 +653,6 @@ struct UserLibrary::Impl {
     }
 
     std::optional<Failure> start_http() {
-        auto made = net::CatalogParser::create();
-        if (!made) {
-            return Failure{.message = "Out of memory for the library"};
-        }
-        parser.emplace(std::move(*made));
         auto client = net::HttpClient::create(
             [this](const net::HttpResponse& response) { on_response(response); });
         if (!client) {
@@ -682,8 +678,10 @@ struct UserLibrary::Impl {
         }
         std::string found;
         if (!check_http_status(response)) {
-            if (auto arena = common::LinearArena::create(
-                    arena_bytes_for(response.body.size(), kMaxHomeArenaBytes))) {
+            auto parser = net::CatalogParser::create_for(response.body.size());
+            auto arena = common::LinearArena::create(
+                arena_bytes_for(response.body.size(), kMaxHomeArenaBytes));
+            if (parser && arena) {
                 found = parser->parse_storefront(response.body, *arena).value_or("");
             }
         }
@@ -880,6 +878,10 @@ struct UserLibrary::Impl {
     std::expected<std::string, Failure> append_playlists_page(std::span<const std::byte> body,
                                                               PlaylistListPage& page) {
         std::size_t size = arena_bytes_for(body.size(), kMaxPlaylistPageArenaBytes);
+        auto parser = net::CatalogParser::create_for(body.size());
+        if (!parser) {
+            return std::unexpected(Failure{.message = "Out of memory for the playlists"});
+        }
         for (;;) {
             auto arena = common::LinearArena::create(size);
             if (!arena) {
@@ -907,6 +909,10 @@ struct UserLibrary::Impl {
     std::expected<std::string, Failure> append_tracks_page(std::span<const std::byte> body,
                                                            PlaylistTracksPage& page) {
         std::size_t size = arena_bytes_for(body.size(), kMaxTrackPageArenaBytes);
+        auto parser = net::CatalogParser::create_for(body.size());
+        if (!parser) {
+            return std::unexpected(Failure{.message = "Out of memory for the songs"});
+        }
         for (;;) {
             auto arena = common::LinearArena::create(size);
             if (!arena) {

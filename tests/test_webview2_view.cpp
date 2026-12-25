@@ -1032,8 +1032,26 @@ TEST_CASE("WebView hands over a media element's audio while it plays, and nothin
     view->run_script(page->load, "window.player.pause()");
     CHECK(heard.stays_quiet());
     const std::size_t paused = heard.frames.load();
+
+    // A couple of seconds later the page's audio is suspended too, so it
+    // doesn't wake the machine for silence.
+    std::this_thread::sleep_for(2s);
+    view->run_script(page->load, "window.amAudioBridge.context().then((context) =>"
+                                 "  window.chrome.webview.postMessage(`am:${context.state}`))");
+    CHECK(seen.wait([&] {
+        for (const Seen::Line& line : seen.lines) {
+            if (line.text == "am:suspended" || line.text == "am:running") {
+                return true;
+            }
+        }
+        return false;
+    }));
+    CHECK(seen.line("am:suspended"));
+
+    // And it plays on from there, unbroken.
     view->run_script(page->load, "window.player.play()");
-    REQUIRE(heard.wait_for(paused + kRate));
+    REQUIRE(heard.wait_for(paused + kRate * 3 / 2));
+    check_tone(heard, paused, kRate, 750.0, 0.5 / std::sqrt(2.0));
 }
 
 TEST_CASE("WebView opens one popup, refuses others and closes it") {

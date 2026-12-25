@@ -1,8 +1,8 @@
 #pragma once
 
 // The equalizer's filters (#422): ten bands an octave apart, each a second-order
-// peaking filter that boosts or cuts around its own frequency. Nothing uses
-// this yet; AudioPath will run it after the resampler, next to the volume.
+// peaking filter that boosts or cuts around its own frequency. AudioPath runs it
+// after the resampler, before the fade and the volume.
 //
 //   // Reactor thread: works the filters out from what the user picked.
 //   const EqualizerCurve curve = equalizer_curve(gains_db, sample_rate);
@@ -20,6 +20,10 @@
 // from the whole curve, not from the highest slider: all ten at +12 dB add up
 // to more than 12. It holds for steady tones. A sudden peak can still go
 // slightly over.
+//
+// The filters feed their output back in, so one sample that isn't a number would
+// silence them for good. While the equalizer is on, process() plays such a
+// sample, or one far too loud to be sound, as silence.
 //
 // The filters are the peaking EQ of the "Audio EQ Cookbook" (Robert
 // Bristow-Johnson), run in transposed direct form II. process() never
@@ -145,6 +149,14 @@ class Equalizer {
 
     // Audio thread. Filters interleaved stereo in place.
     void process(std::span<float> samples) noexcept AM_NONBLOCKING {
+        if (!active()) {
+            return;
+        }
+        for (float& sample : samples) {
+            if (!(std::abs(sample) <= kLoudest)) { // true for NaN too
+                sample = 0.0F;
+            }
+        }
         while (active() && samples.size() >= kChannels) {
             std::size_t frames = std::min(samples.size() / kChannels, kBlockFrames);
             if (fading_) {
@@ -192,6 +204,7 @@ class Equalizer {
   private:
     static constexpr double kFadeSeconds = 0.04;
     static constexpr std::size_t kBlockFrames = 64; // at a time, for the copy on the stack
+    static constexpr float kLoudest = 1000.0F;      // full scale is 1
 
     // Transposed direct form II keeps two numbers per band and channel.
     struct History {
