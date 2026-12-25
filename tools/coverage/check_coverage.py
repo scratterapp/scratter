@@ -66,8 +66,6 @@ UNREACHABLE_STUBS = {
         "Linux has no web view: WebView::create() always fails, so its destructor and moves never run",
     "src/pal/linux/daemon_launch_none.cpp":
         "Linux can't start the daemon yet (#407): launch_daemon() always fails, so LaunchedDaemon's members never run",
-    "src/pal/linux/loopback_listener_none.cpp":
-        "Linux can't listen on 127.0.0.1 without CEF yet (#289): LoopbackListener::open() always fails, so no other member ever runs",
 }
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
