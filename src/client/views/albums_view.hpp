@@ -17,6 +17,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace am::client {
 
@@ -48,6 +49,10 @@ class AlbumsView {
 
     // Back to all the covers, where they were scrolled to.
     void show_all();
+
+    // Whether the last frame put the covers back where they were, once: that
+    // shows a frame later, and no event may come to draw it.
+    [[nodiscard]] bool take_scrolled() { return std::exchange(scrolled_, false); }
 
     // The id of the album whose page is open, or empty.
     [[nodiscard]] std::string_view open_id() const {
@@ -83,6 +88,7 @@ class AlbumsView {
     std::optional<std::size_t> picked_; // the song clicked last
     float covers_scroll_ = 0.0f;        // where the covers were when it was opened
     bool restore_scroll_ = false;
+    bool scrolled_ = false;
     // The page was swapped by a click that may turn out to be a double-click's
     // first. Until the next click that starts afresh, clicks here don't count.
     bool swapped_ = false;

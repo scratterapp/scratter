@@ -149,6 +149,10 @@ class BrowserHost {
     // ready, so Next to it starts sooner (#329).
     void load_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next);
 
+    // The song after the one load_song() last gave changed: `next` now, or 0.
+    // `catalog_id` and `load` are that song's, for when its page loads again.
+    void set_next_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next);
+
     // The saved Music-User-Token (#127) the player page signs MusicKit in
     // with (amSetUserToken), so songs play in full; empty when signed out,
     // so they play as previews. Kept like the developer token and handed to

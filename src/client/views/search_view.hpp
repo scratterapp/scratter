@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -60,8 +61,8 @@ class SearchView {
     }
 
     // The album or playlist clicked, once its songs are here. Call often, also while
-    // the search isn't shown. Each click comes out once.
-    [[nodiscard]] std::optional<ItemPlayer::Play> take_play();
+    // the search isn't shown. Each click comes out once. `shuffle` as in ItemPlayer::take().
+    [[nodiscard]] std::optional<ItemPlayer::Play> take_play(std::mt19937_64* shuffle);
 
     // The id of the album or playlist clicked last, or empty.
     [[nodiscard]] std::string_view asked_id() const {

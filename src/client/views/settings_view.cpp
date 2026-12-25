@@ -43,6 +43,12 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     heading(fonts, "THEME");
     draw_themes();
 
+    if (state.has_equalizer) {
+        ImGui::Dummy({0.0f, em * 1.2f});
+        heading(fonts, "EQUALIZER");
+        equalizer_.draw(fonts, state, link, std::min(ImGui::GetContentRegionAvail().x, em * 27.0f));
+    }
+
     ImGui::Dummy({0.0f, em * 1.2f});
     heading(fonts, "APPLE ID");
     if (state.has_auth) {

@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <random>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -194,43 +195,22 @@ TEST_CASE("build_playlist_queue caps giant playlists at kMaxQueueItems while kee
     CHECK(from_end.items.back().catalog_id == huge.size());
 }
 
-TEST_CASE("build_shuffled_queue keeps all playable tracks in shuffled order and caps at max",
-          "[library]") {
-    using am::client::build_shuffled_queue;
-    using am::common::kMaxQueueItems;
-
-    std::vector<Song> tracks;
-    for (std::uint64_t i = 1; i <= 20; ++i) {
-        tracks.push_back(song_with_id(i));
-        if (i % 5 == 0) {
-            tracks.push_back(song_with_id(0));
-        }
+TEST_CASE("random_playable_row picks any of the playable tracks, and only those", "[library]") {
+    using am::client::random_playable_row;
+    std::mt19937_64 rng{42}; // NOLINT(bugprone-random-generator-seed) the same picks every run
+    const std::vector<Song> tracks{song_with_id(0), song_with_id(1), song_with_id(0),
+                                   song_with_id(2), song_with_id(3), song_with_id(0)};
+    std::set<std::size_t> picked;
+    for (int i = 0; i < 200; ++i) {
+        const auto row = random_playable_row(tracks, rng);
+        REQUIRE(row.has_value());
+        picked.insert(*row);
     }
+    CHECK(picked == std::set<std::size_t>{1, 3, 4});
 
-    std::mt19937_64 rng{42}; // NOLINT(bugprone-random-generator-seed) deterministic shuffle test
-    const auto shuffled = build_shuffled_queue(tracks, rng);
-    REQUIRE(shuffled.items.size() == 20);
-    CHECK(shuffled.start_index == 0);
-
-    std::vector<std::uint64_t> ids;
-    ids.reserve(shuffled.items.size());
-    for (const auto& item : shuffled.items) {
-        CHECK(item.source == am::common::TrackSource::Catalog);
-        ids.push_back(item.catalog_id);
-    }
-    CHECK_FALSE(std::ranges::is_sorted(ids));
-    std::ranges::sort(ids);
-    for (std::uint64_t i = 0; i < 20; ++i) {
-        CHECK(ids[i] == i + 1);
-    }
-
-    // Caps playlists longer than kMaxQueueItems.
-    std::vector<Song> huge;
-    huge.reserve(kMaxQueueItems + 10);
-    for (std::uint64_t i = 1; i <= kMaxQueueItems + 10; ++i) {
-        huge.push_back(song_with_id(i));
-    }
-    CHECK(build_shuffled_queue(huge, rng).items.size() == kMaxQueueItems);
+    CHECK_FALSE(random_playable_row({}, rng).has_value());
+    const std::vector<Song> none{song_with_id(0)};
+    CHECK_FALSE(random_playable_row(none, rng).has_value());
 }
 
 TEST_CASE("finding songs doesn't mind capitals, accents or curly apostrophes (#623)", "[library]") {

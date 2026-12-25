@@ -33,6 +33,7 @@
 #include "client/daemon_starter.hpp"
 #include "client/frame_pacer.hpp"
 #include "client/live_redraw.hpp"
+#include "client/now_playing_text.hpp"
 #include "client/start_daemon.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
@@ -251,8 +252,8 @@ struct ImGuiSession {
     bool renderer_backend_started = false;
 };
 
-// Space, up/down and left/right belong to the player (space plays or pauses,
-// up and down change the volume, left and right go back and skip ahead),
+// Space, up/down, left/right and M belong to the player (space plays or pauses,
+// up and down change the volume, left and right go back and skip ahead, M mutes),
 // except when player_takes_keys() says ImGui needs them:
 // while the keyboard is moving between buttons (after Tab, ImGui shows a
 // highlight on the focused item and these keys work it, like in any other
@@ -281,6 +282,10 @@ bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys)
         return true;
     case SDLK_RIGHT:
         keys.next_presses += key.repeat ? 0 : 1;
+        return true;
+    case SDLK_M:
+        // Shift+M too, but holding it down is one press.
+        keys.mute = keys.mute || !key.repeat;
         return true;
     default:
         return false;
@@ -456,6 +461,7 @@ int run_window(int argc, char** argv) {
                                                       options->vault_service);
         }};
 
+    std::string shown_title = title;
     am::client::FramePacer pacer;
     int frames_drawn = 0;
     bool quit = false;
@@ -495,6 +501,11 @@ int run_window(int argc, char** argv) {
             pacer.on_event(); // a daemon that ended wakes nothing by itself
         }
         telemetry.update(state);
+        // Before a hidden window returns below: the taskbar shows it then too (#622).
+        if (std::string now = am::client::title_with_song(state, title); now != shown_title) {
+            shown_title = std::move(now);
+            SDL_SetWindowTitle(window.get(), shown_title.c_str());
+        }
         // Every frame, whichever view is shown: a playlist opened and left
         // before the queue is looked at still names the queue's songs.
         queue_view.follow(state);
@@ -544,7 +555,10 @@ int run_window(int argc, char** argv) {
                 !am::client::spectrum_at_rest(telemetry.snapshot().fft_magnitude_db);
             const bool spectrum_on_screen =
                 screen == am::client::Screen::NowPlaying && now_playing.spectrum_shown();
-            pacer.set_animating(connected && spectrum_on_screen && bars_can_move,
+            const bool queue_scrolls = screen == am::client::Screen::Library &&
+                                       library.queue_open() && queue_view.scrolling();
+            pacer.set_animating(connected &&
+                                    ((spectrum_on_screen && bars_can_move) || queue_scrolls),
                                 am::client::FramePacer::kSpectrumFrameMs);
         }
 
@@ -579,6 +593,9 @@ int run_window(int argc, char** argv) {
             library.follow(state);
             now_playing.draw(fonts, state, telemetry, **link, keys, screen,
                              library.active_playlist_name());
+            if (const auto asked = now_playing.take_shuffle_request()) {
+                library.keep_active_playlist(*asked, state);
+            }
         } else {
             am::client::draw_waiting_view(fonts, state, starter);
         }
@@ -601,6 +618,9 @@ int run_window(int argc, char** argv) {
         SDL_RenderPresent(renderer.get());
         const std::uint64_t drawn_at = SDL_GetTicks();
         pacer.on_frame_drawn(drawn_at);
+        if (albums_view.take_scrolled()) {
+            pacer.on_event(); // ImGui only scrolls in the frame after it's asked to
+        }
         // A cover that got no answer is asked for again by a frame drawn once its
         // wait is over, and with nothing playing no other frame may come (#544).
         std::optional<std::uint64_t> retry_at;

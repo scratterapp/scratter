@@ -77,6 +77,7 @@ set(AM_TESTS
     test_tick_deadline
     test_browser_warm_up
     test_playback
+    test_control_server
     test_user_token
     test_sign_in_sync
     test_imgui_flags
@@ -112,7 +113,7 @@ if(LINUX)
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
          test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
-         test_loopback_listener test_settings_files test_crash_dumps_linux)
+         test_loopback_listener test_settings_files test_crash_dumps_linux test_alsa_recovery)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -177,6 +178,8 @@ if(LINUX)
     target_link_libraries(test_mpris_controls PRIVATE PkgConfig::LIBSYSTEMD)
     # Plays a sound card's owner (WirePlumber) over D-Bus with sd-bus.
     target_link_libraries(test_device_reservation PRIVATE PkgConfig::LIBSYSTEMD)
+    # Plays a sound card that breaks, in place of alsa-lib's playback calls.
+    target_link_libraries(test_alsa_recovery PRIVATE PkgConfig::ALSA)
     # Plays a broken keyring with sd-bus, and resets libsecret between tests.
     target_link_libraries(test_secret_vault PRIVATE PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
 endif()
@@ -276,6 +279,9 @@ target_link_libraries(test_sign_in_sync PRIVATE am_net)
 target_link_libraries(test_track_metadata PRIVATE am_page_events)
 # What plays, and the switches and seeks on their way (playback.hpp).
 target_link_libraries(test_playback PRIVATE am_playback)
+# The daemon's answers to clients (control_server.hpp), with Playback behind it.
+target_sources(test_control_server PRIVATE "${PROJECT_SOURCE_DIR}/src/daemon/control_server.cpp")
+target_link_libraries(test_control_server PRIVATE am_playback)
 
 # amapi run as a process (Linux only for now: it uses posix_spawn, like
 # test_daemon). It never gets as far as the keyring.
@@ -548,12 +554,15 @@ add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/volume_input.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/queue_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/search_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/shuffle_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/equalizer_panel.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/settings_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/song_menu.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/song_rows.cpp
@@ -597,8 +606,10 @@ add_executable(test_now_playing_view test_now_playing_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/volume_input.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/shuffle_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_now_playing_view PRIVATE am_client_core am_client_covers am_imgui
