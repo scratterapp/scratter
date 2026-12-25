@@ -222,6 +222,40 @@ song.
 There's no 4-hour soak for Windows yet: `tools/soak/soak.py` reads `/proc`. The
 50 window relaunches are in the window's own table below.
 
+### kero's desktop
+
+2026-12-24: Windows 10 (19045), Ryzen 7 3700X (8 cores), 32 GB RAM, RTX 3080 Ti,
+the High performance power plan, with Discord, Chrome and other apps open. `main`
+at cc537bd with #546's string split, a release build. Full Apple Music songs,
+signed in, with the window closed; the daemon and the 9 processes under it.
+
+CPU here is counted in processor cycles (`QueryProcessCycleTime`), because
+Windows' process times showed next to nothing for work this short. So it doesn't
+compare with the laptop's CPU above if that came from process times.
+
+| | CPU, of one core | Wake-ups a second | Working sets, added up | Shared pages split |
+| --- | --- | --- | --- | --- |
+| Playing (three runs of 30 s) | 4.7 to 5.1% | 1254 to 1305 | 525 to 526 MB | 234 to 236 MB |
+| Paused after it (two runs of 20 s) | 1.0% | 377 | 525 MB | 233 MB |
+| Paused, with #561 and #562 (two runs of 20 s) | 0.1% | 15 to 17 | 509 MB | 220 MB |
+
+- **Shared pages split** is the working set with each shared page divided by the
+  number of processes sharing it, the nearest thing to PSS. Windows only counts
+  up to 7 of them, so it reads a little high.
+- Our daemon's part while playing was 1.0 to 1.1% of a core, and the page's process
+  used the most, 2.0 to 2.1%.
+- #561 and #562 weren't merged yet. The last line played a different song from the
+  two above it.
+
+**Our own code alone**, the same build, three runs each:
+
+| Benchmark | Result |
+| --- | --- |
+| IPC round trip (`ipc_ping_pong`), median | 15.4 to 15.5 µs, against the 25 µs goal |
+| Audio code (`audio_render`) | 0.11% of a core, 0 late buffers, 0 dropped frames |
+| Catalog parser (`catalog_parse`), median | 0.76 to 0.78 ms, 0 allocations |
+| Spectrum (`spectrum_fft`) | 45 to 46 µs an update, 0.15% of a core |
+
 ## The app window (am-ui)
 
 Its own table, since the window comes and goes and its numbers don't add to the
@@ -293,6 +327,7 @@ first frame are logged here per machine instead.
 | 2026-11-22 | The gate split on robbie's PC, `linux-cef-release`, `--clear-film`, 50 of 50 windows | 99 ms (181) | 104 ms (188) | 0 late, 0 dropped | robbie's PC. Our own start-up 11.1 ms, creating the renderer 83.5 ms, the connect 0.2 ms |
 | 2026-12-23 | b100910 on robbie's PC, the same way but with SDL's offscreen driver, 50 of 50 windows | 94 ms (419) | 94 ms (420) | 0 late, 0 dropped | robbie's PC, sound to a PipeWire null sink. Our own start-up 4.1 ms, creating the renderer 82.5 ms, the connect 0.2 ms. No window on a screen, so not quite the same as the lines above |
 | 2026-12-24 | `main` at 026d3e6 with #547 to #550, `windows-msvc-release`, the tone with `--no-audio`, 50 of 50 windows | 225 ms (276) | 226 ms (276) | 0 late, 0 dropped | kero's PC, Windows 11, RTX 4050 (direct3d11). Our own start-up 50.2 ms (90%: 56.2 ms, slowest 71.7), creating the renderer 164.3 ms, the connect 0.5 ms |
+| 2026-12-24 | `main` at cc537bd with #546's string split, `windows-msvc-release`, the tone with `--no-audio`, 50 of 50 windows | 235 ms (278) | 235 ms (278) | 0 late, 0 dropped | kero's desktop, Windows 10, RTX 3080 Ti (direct3d11). Our own start-up 55.2 ms (90%: 76.2 ms, slowest 96.2), creating the renderer 169.5 ms, the connect 0.5 ms |
 
 The target was 5 ms in the spec's first draft, then a median under 100 ms
 from launch to the daemon's state: about that on robbie's PC (99 ms, then
