@@ -213,6 +213,56 @@ TEST_CASE("an exclusive sink plays at exactly the format asked for", "[audio][wa
     CHECK(counters.calls.load() > calls);
 }
 
+// #577: some drivers take 100 ms at once, and the sink missed most of it.
+TEST_CASE("an exclusive sink plays at the device's speed", "[audio][wasapi]") {
+    std::atomic<std::size_t> frames{0};
+    std::atomic<std::size_t> largest{0};
+    auto sink = AudioSink::open(
+        {.sample_rate_hz = 48000, .channels = 2},
+        [&](std::span<float> out) noexcept {
+            for (float& sample : out) {
+                sample = 0.0f;
+            }
+            frames.fetch_add(out.size() / 2, std::memory_order_relaxed);
+            if (out.size() / 2 > largest.load(std::memory_order_relaxed)) {
+                largest.store(out.size() / 2, std::memory_order_relaxed);
+            }
+            // As long as the daemon's callback takes, or longer.
+            std::this_thread::sleep_for(1ms);
+        },
+        am::pal::OutputMode::Exclusive);
+    if (!sink) {
+        WARN("no exclusive output here, not testing its speed: " << sink.error().message());
+        return;
+    }
+    REQUIRE(sink->start());
+    std::this_thread::sleep_for(500ms); // the queue settles
+    const std::size_t before = frames.load();
+    std::this_thread::sleep_for(2s);
+    const std::size_t played = frames.load() - before;
+    // One queue of 150 ms either way.
+    CHECK(played > 96000 - 7200);
+    CHECK(played < 96000 + 7200);
+    // Never so much at once that the daemon's ring buffer runs dry.
+    CHECK(largest.load() <= 1440);
+
+    // Stopped, nothing more is asked for, though the queue still plays out.
+    REQUIRE(sink->stop());
+    const std::size_t stopped_at = frames.load();
+    std::this_thread::sleep_for(50ms);
+    CHECK(frames.load() == stopped_at);
+    // Started again before it has: it carries on.
+    REQUIRE(sink->start());
+    std::this_thread::sleep_for(300ms);
+    CHECK(frames.load() > stopped_at);
+    // Left alone, it really stops.
+    REQUIRE(sink->stop());
+    std::this_thread::sleep_for(400ms);
+    const std::uint64_t wakes = am::pal::wasapi_testing::wakes();
+    std::this_thread::sleep_for(200ms);
+    CHECK(am::pal::wasapi_testing::wakes() == wakes);
+}
+
 TEST_CASE("exclusive mode refuses a format no device can do", "[audio][wasapi]") {
     // 1 Hz: no driver takes that, so this fails before any device is held.
     auto sink = AudioSink::open(
