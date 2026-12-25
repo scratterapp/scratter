@@ -135,7 +135,7 @@ if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
          test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id
          test_notify_icon test_daemon_launch_win32 test_loopback_peer_win32
-         test_loopback_listener_win32 test_settings_files_win32 test_crash_dumps)
+         test_loopback_listener_win32 test_settings_files_win32 test_crash_dumps_win32)
 endif()
 
 
@@ -160,6 +160,10 @@ foreach(test ${AM_TESTS})
     if(AM_ENABLE_ASAN AND test STREQUAL "test_secret_vault")
         set(extra_properties ENVIRONMENT_MODIFICATION
                              "ASAN_OPTIONS=string_append::fast_unwind_on_malloc=0")
+    endif()
+    # Its exclusive cases take the whole sound card, so one case at a time.
+    if(test STREQUAL "test_wasapi_sink")
+        list(APPEND extra_properties RESOURCE_LOCK sound_card)
     endif()
     # Registers each TEST_CASE as its own ctest test. PRE_TEST lists them when
     # ctest runs instead of at build time. A test that can't run here (say, it
@@ -544,6 +548,8 @@ endif()
 add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/home_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/queue_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/search_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp

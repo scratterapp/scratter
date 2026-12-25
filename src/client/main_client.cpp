@@ -571,6 +571,7 @@ int run_window(int argc, char** argv) {
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
+        am::client::restart_tab_after_escape();
         if (connected && screen == am::client::Screen::Library) {
             library.draw(fonts, state, telemetry, **link, keys, screen);
         } else if (connected) {

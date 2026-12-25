@@ -383,3 +383,43 @@ TEST_CASE("auth asks where sign-in stands, or signs in or out", "[amctl]") {
     CHECK_FALSE(parse({"auth", ""}).has_value());
     CHECK_FALSE(parse({"auth", "sign-out", "now"}).has_value());
 }
+
+TEST_CASE("a refused sign-in or sign-out says the one reason for it (#189)", "[amctl]") {
+    using am::amctl::auth_refusal_text;
+    using am::common::AuthAction;
+    using am::common::AuthProblem;
+    using am::common::AuthState;
+    using am::common::AuthStatusBody;
+    using am::common::CommandStatus;
+    const auto refused = [](AuthAction action, AuthState state,
+                            AuthProblem problem = AuthProblem::None) {
+        return auth_refusal_text(
+            action, CommandStatus::Failed,
+            AuthStatusBody{.state = state, .problem = problem, .reserved = {}});
+    };
+    for (const AuthAction action : {AuthAction::SignIn, AuthAction::SignOut}) {
+        CHECK(refused(action, AuthState::Checking) == "the daemon is still reading the keyring");
+        CHECK(refused(action, AuthState::Unavailable).starts_with("there's no keyring"));
+        CHECK(refused(action, AuthState::Unavailable, AuthProblem::VaultRefused)
+                  .starts_with("the keyring wouldn't hand over the sign-in"));
+    }
+    CHECK(refused(AuthAction::SignIn, AuthState::SignedOut)
+              .starts_with("the daemon couldn't start the browser"));
+    CHECK(refused(AuthAction::SignOut, AuthState::SignedIn) == "the daemon tried and failed");
+
+    // The other answers don't depend on where sign-in stands.
+    const AuthStatusBody checking{.state = AuthState::Checking, .problem = {}, .reserved = {}};
+    CHECK(auth_refusal_text(AuthAction::SignIn, CommandStatus::NotSupported, checking) ==
+          "this daemon was built without CEF, so it can't serve the sign-in page");
+    CHECK(auth_refusal_text(AuthAction::SignOut, CommandStatus::BadRequest, checking) ==
+          "the daemon didn't understand the request");
+}
+
+TEST_CASE("amctl words every sign-in state", "[amctl]") {
+    using am::amctl::auth_state_text;
+    using am::common::AuthProblem;
+    using am::common::AuthState;
+    CHECK(auth_state_text(AuthState::SignedOut, AuthProblem::None).starts_with("signed out"));
+    CHECK(auth_state_text(AuthState::SigningIn, AuthProblem::None) == "signing in");
+    CHECK(auth_state_text(AuthState::SignedIn, AuthProblem::None).starts_with("signed in"));
+}

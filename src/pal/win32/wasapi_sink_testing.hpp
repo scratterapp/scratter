@@ -20,4 +20,8 @@ void reopen_all() noexcept;
 // included. Goes up by one for each reopen that worked.
 [[nodiscard]] std::uint64_t streams_opened() noexcept;
 
+// How many times the audio threads of the sinks in this process have woken so
+// far. A stopped sink's shouldn't.
+[[nodiscard]] std::uint64_t wakes() noexcept;
+
 } // namespace am::pal::wasapi_testing

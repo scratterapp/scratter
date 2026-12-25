@@ -116,10 +116,22 @@ struct HomeState {
     std::shared_ptr<const HomePage> page;
 };
 
-// What a playlist's or an album's songs are fetched for. Each use has its own
-// fetch, so adding one to the queue and clicking another to play it don't call
-// each other off.
-enum class ItemUse : std::uint8_t { Play, Queue };
+// Immutable snapshot of the albums in the user's library (#607).
+struct AlbumListPage {
+    std::vector<common::LinearArena> arenas;
+    std::vector<net::HomeItem> albums;
+};
+
+struct AlbumsState {
+    FetchStatus status = FetchStatus::Idle;
+    std::string message; // for Failed: one line for the window
+    std::shared_ptr<const AlbumListPage> page;
+};
+
+// What a playlist's or an album's songs are fetched for: to play them, to add
+// them to the queue, or to show them. Each use has its own fetch, so adding one
+// to the queue and clicking another to play it don't call each other off.
+enum class ItemUse : std::uint8_t { Play, Queue, Show };
 
 // The songs of the playlist or album fetch_item_songs() asked for last, for one use.
 struct ItemSongs {
@@ -144,6 +156,8 @@ struct LibraryState {
     HomeState home;
     ItemSongs item_songs;   // ItemUse::Play
     ItemSongs queued_songs; // ItemUse::Queue
+    ItemSongs shown_songs;  // ItemUse::Show
+    AlbumsState albums;
 
     // The user's store ("ca"), once load_storefront() has it.
     std::string storefront;
@@ -232,15 +246,22 @@ class UserLibrary {
     // Does nothing before the first load_home() or after clear().
     void refresh_home_older_than(std::chrono::steady_clock::duration age);
 
+    // Fetches the albums in the user's library if they're Idle. Safe to call
+    // each frame.
+    void load_albums();
+    // Fetches them again. The ones shown stay until then.
+    void refresh_albums();
+
     // Fetches the songs (max_pages of them) of a playlist or an album on the
-    // Home page, by its net::HomeItem::href. They come out together, at the end. Returns at once,
-    // with the id state().item_songs (or queued_songs, for ItemUse::Queue) has
-    // for it. A newer one for the same use replaces it.
+    // Home page or in the library, by its net::HomeItem::href. They come out
+    // together, at the end. Returns at once, with the id state().item_songs
+    // (queued_songs for ItemUse::Queue, shown_songs for ItemUse::Show) has for it. A newer one for
+    // the same use replaces it.
     std::uint64_t fetch_item_songs(std::string_view href, ItemUse use = ItemUse::Play);
 
-    // Drops cached playlists, tracks, the Home page, and in-memory tokens and cancels any
-    // requests in flight (used when the user signs out). An add that was
-    // already sent may still happen, and ends as Unknown.
+    // Drops cached playlists, tracks, the Home page, the albums, and in-memory tokens and cancels
+    // any requests in flight (used when the user signs out). An add that was already sent may still
+    // happen, and ends as Unknown.
     void clear();
 
     [[nodiscard]] LibraryState state() const;
