@@ -288,3 +288,38 @@ TEST_CASE("a sign-in problem has its own line, and none for None", "[now_playing
     }
     CHECK(auth_problem_text(AuthProblem::VaultRefused).starts_with("The keyring didn't let"));
 }
+
+TEST_CASE("the window's title names the song while there is one", "[now_playing]") {
+    using am::common::PlaybackState;
+    DaemonState state;
+    state.status = LinkStatus::Connected;
+    state.has_playback = true;
+    state.has_track = true;
+    state.playback = PlaybackState::Playing;
+    state.track_title = "Get Lucky";
+    state.track_artist = "Daft Punk";
+    const std::string song = "Get Lucky \xC2\xB7 Daft Punk - App";
+    CHECK(title_with_song(state, "App") == song);
+    state.playback = PlaybackState::Buffering;
+    CHECK(title_with_song(state, "App") == song);
+    state.playback = PlaybackState::Paused;
+    CHECK(title_with_song(state, "App") == song);
+
+    state.track_artist.clear();
+    CHECK(title_with_song(state, "App") == "Get Lucky - App");
+
+    DaemonState stopped = state;
+    stopped.playback = PlaybackState::Stopped;
+    CHECK(title_with_song(stopped, "App") == "App");
+    DaemonState loading = state;
+    loading.track_title.clear();
+    CHECK(title_with_song(loading, "App") == "App");
+    // The last song stays in the state after the daemon has gone, and for a
+    // moment after it's back.
+    DaemonState gone = state;
+    gone.status = LinkStatus::NotRunning;
+    CHECK(title_with_song(gone, "App") == "App");
+    DaemonState back = state;
+    back.has_track = false;
+    CHECK(title_with_song(back, "App") == "App");
+}

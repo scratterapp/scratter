@@ -92,6 +92,24 @@ inline const char* playback_word(common::PlaybackState state) {
     return "Stopped";
 }
 
+// The window's title: "Get Lucky · Daft Punk - Scratter" while a song plays or is
+// paused, and otherwise `app` alone (#622). The song comes first, since a taskbar
+// cuts the end off.
+inline std::string title_with_song(const DaemonState& state, std::string_view app) {
+    if (state.status != LinkStatus::Connected || !state.has_playback || !state.has_track ||
+        state.playback == common::PlaybackState::Stopped || state.track_title.empty()) {
+        return std::string{app};
+    }
+    std::string title = state.track_title;
+    if (!state.track_artist.empty()) {
+        title += " \xC2\xB7 "; // ·
+        title += state.track_artist;
+    }
+    title += " - ";
+    title += app;
+    return title;
+}
+
 // The hidden browser the daemon built with this window plays songs in. When it
 // won't start, what the user can do about it differs.
 enum class SongBrowser : std::uint8_t {
