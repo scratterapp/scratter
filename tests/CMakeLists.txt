@@ -6,9 +6,9 @@ include(FetchContent)
 set(CATCH_CONFIG_DISABLE_EXCEPTIONS ON CACHE BOOL "" FORCE)
 FetchContent_Declare(
     Catch2
-    GIT_REPOSITORY https://github.com/catchorg/Catch2.git
     # v3.9.1, by commit: a tag can be moved to other code, a commit can't.
-    GIT_TAG 644821ce28cb25d7992a4d0375b1d83214392592
+    URL https://github.com/catchorg/Catch2/archive/644821ce28cb25d7992a4d0375b1d83214392592.tar.gz
+    URL_HASH SHA256=5536f5e936466e3d0ef6350630d17d976fee2dee3cc44940e77a769cafab1904
     SYSTEM
 )
 FetchContent_MakeAvailable(Catch2)
@@ -91,6 +91,7 @@ set(AM_TESTS
     test_hot_path_allocations
     test_tray_icon
     test_daemon_starter
+    test_daemon_link_slow
     test_tray_actions
 )
 
@@ -111,7 +112,7 @@ if(LINUX)
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
          test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
-         test_loopback_listener test_settings_files)
+         test_loopback_listener test_settings_files test_crash_dumps_linux)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -133,7 +134,7 @@ if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
          test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id
          test_notify_icon test_daemon_launch_win32 test_loopback_peer_win32
-         test_loopback_listener_win32 test_settings_files_win32)
+         test_loopback_listener_win32 test_settings_files_win32 test_crash_dumps_win32)
 endif()
 
 
@@ -175,6 +176,9 @@ if(LINUX)
     # Plays a broken keyring with sd-bus, and resets libsecret between tests.
     target_link_libraries(test_secret_vault PRIVATE PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
 endif()
+
+# am-ui's waits for the daemon's answers, against a fake daemon.
+target_link_libraries(test_daemon_link_slow PRIVATE am_client_core)
 
 # The HTTP client, against a server the test starts on 127.0.0.1 with plain
 # sockets (Winsock on Windows).
@@ -624,10 +628,11 @@ catch_discover_tests(test_waiting_view)
 # linux-asan that also checks start-up and shutdown leak nothing. Without
 # SDL_FRAMEBUFFER_ACCELERATION=0 the offscreen driver copies frames out through
 # Mesa's EGL, which leaks a little of its own memory and fails that check.
-# XDG_STATE_HOME keeps them off the real settings folder on Linux: a window that
-# starts with nobody signed in clears the recent searches there.
-add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5)
-add_test(NAME am_ui_takes_another_vault COMMAND am-ui --frames 5 --vault am-test-no-entry)
+# --name keeps them away from a running player and the real settings (#542), and
+# XDG_STATE_HOME from that folder on Linux whatever they do.
+add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5 --name am-test-window)
+add_test(NAME am_ui_takes_another_vault
+         COMMAND am-ui --frames 5 --name am-test-window-vault --vault am-test-no-entry)
 set_tests_properties(am_ui_opens_and_closes am_ui_takes_another_vault PROPERTIES
                      ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0;XDG_STATE_HOME=${CMAKE_CURRENT_BINARY_DIR}/state")
 
