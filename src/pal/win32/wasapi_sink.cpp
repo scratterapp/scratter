@@ -10,8 +10,8 @@
 // handles the stop request between two renders, so once stop() has its answer
 // the callback can't be running.
 //
-// The stream is event-driven. WASAPI sets an event once per engine period, and
-// the thread fills whatever part of the buffer has been played since. A shared
+// A shared stream is event-driven. WASAPI sets an event once per engine period, and
+// the thread fills whatever part of the buffer has been played since. The
 // stream can be set up two ways, best first:
 //
 //   - IAudioClient3::InitializeSharedAudioStream at the engine's minimum
@@ -32,12 +32,16 @@
 // takes. For an integer format the callback renders into a float buffer
 // allocated at setup, and fill() converts it into WASAPI's buffer.
 //
-// Event-driven exclusive streams work in whole periods: the buffer is one
-// period long, and each event asks for all of it. The period is the device's
-// default (usually 10 ms). Some drivers want the buffer to be a multiple of
-// 128 bytes and say AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED; then the period is
-// worked out again from the buffer size they suggest and the stream set up
-// once more, as Microsoft's documentation for IAudioClient::Initialize says.
+// An exclusive stream isn't event-driven (#577). There each event asks for one
+// period, and some drivers send eight at once and then nothing for 75 ms, so a
+// thread that's a little late misses most of them. Instead the queue is
+// kExclusiveQueueMs long and the thread tops it up every kExclusivePollMs.
+// stop() lets what's queued play out, with silence behind it, before the
+// stream really stops: cutting it off would click. Some drivers want the
+// buffer to be a multiple of 128 bytes and say
+// AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED; then the stream is set up once more with
+// the size they suggest, as Microsoft's documentation for
+// IAudioClient::Initialize says.
 //
 // The thread registers with MMCSS as "Pro Audio", which is how Windows gives an
 // audio thread higher priority without admin rights. If MMCSS is unavailable
@@ -53,7 +57,7 @@
 //   - The stream is lost (AUDCLNT_E_DEVICE_INVALIDATED): the device was
 //     unplugged, its format was changed in Sound settings, or the audio
 //     service restarted. A lost stream may simply stop setting its event, so
-//     while the sink plays, a buffer event that's late by far more than a
+//     while a shared sink plays, a buffer event that's late by far more than a
 //     period makes the thread check whether the stream is still there.
 //
 // The new stream keeps the format open() reported, because the daemon set up
@@ -249,9 +253,20 @@ REFERENCE_TIME duration_of(UINT32 frames, std::uint32_t rate) noexcept {
     return static_cast<REFERENCE_TIME>(10'000'000.0 * frames / rate + 0.5);
 }
 
-// While the sink plays, the buffer event comes every period, 20 ms at most.
+constexpr UINT32 frames_in(UINT32 ms, std::uint32_t rate) noexcept {
+    return static_cast<UINT32>(std::uint64_t{ms} * rate / 1000);
+}
+
+// While a shared sink plays, the buffer event comes every period, 20 ms at most.
 // This long without one, the stream is checked for having been lost.
 constexpr DWORD kStalledMs = 500;
+// Exclusive mode: how much is queued, and how often it's topped up. The driver
+// #577 was seen on takes about 100 ms at once.
+constexpr UINT32 kExclusiveQueueMs = 150;
+constexpr DWORD kExclusivePollMs = 10; // up to 16, as Windows' timer goes
+// The most one top-up takes from the callback, so what the driver took at once
+// doesn't come out of the daemon's ring buffer at once too.
+constexpr UINT32 kExclusiveFillMs = 30;
 // How often a sink with no stream tries to open the default device again.
 constexpr DWORD kRetryMs = 2000;
 
@@ -352,6 +367,9 @@ struct AudioSink::Impl {
     std::size_t scratch_samples = 0;
     bool playing = false; // what start() and stop() last asked for
     bool running = false; // the stream is started; implies `client`
+    // Exclusive mode, after stop(): what's still to play before the stream
+    // stops. 0 when it isn't stopping.
+    UINT32 frames_to_play_out = 0;
 
     HANDLE thread = nullptr;
     HANDLE buffer_event = nullptr;  // WASAPI: part of the buffer has been played
@@ -497,7 +515,7 @@ struct AudioSink::Impl {
         }
 
         HRESULT hr = client->GetBufferSize(&buffer_frames);
-        if (SUCCEEDED(hr)) {
+        if (SUCCEEDED(hr) && mode == OutputMode::Shared) {
             hr = client->SetEventHandle(buffer_event);
         }
         if (SUCCEEDED(hr)) {
@@ -521,7 +539,7 @@ struct AudioSink::Impl {
     }
 
     // Exclusive mode: the requested rate and channel count in the best sample
-    // type the device takes, at its default period.
+    // type the device takes.
     //
     // IsFormatSupported() isn't the last word. Some drivers (Bluetooth
     // headphones, for one) say yes to every format and then refuse each one
@@ -567,31 +585,29 @@ struct AudioSink::Impl {
         if (hr != S_OK) {
             return FAILED(hr) ? hr : AUDCLNT_E_UNSUPPORTED_FORMAT;
         }
-        REFERENCE_TIME default_period = 0;
+        REFERENCE_TIME period = 0; // the device's default
         REFERENCE_TIME min_period = 0;
-        hr = fresh->GetDevicePeriod(&default_period, &min_period);
+        hr = fresh->GetDevicePeriod(&period, &min_period);
         if (FAILED(hr)) {
             return hr;
         }
-        // Event-driven exclusive streams pass the period twice: as the
-        // buffer's length and as how often the event fires.
-        hr = fresh->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                               default_period, default_period, &wanted.Format, nullptr);
+        const std::uint32_t rate = wanted.Format.nSamplesPerSec;
+        hr = fresh->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, 0,
+                               duration_of(frames_in(kExclusiveQueueMs, rate), rate), period,
+                               &wanted.Format, nullptr);
         if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
-            // The size the driver can do, as a period.
+            // The size the driver can do.
             UINT32 aligned_frames = 0;
             hr = fresh->GetBufferSize(&aligned_frames);
             if (FAILED(hr)) {
                 return hr;
             }
-            const REFERENCE_TIME aligned =
-                duration_of(aligned_frames, wanted.Format.nSamplesPerSec);
             fresh.Reset();
             hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &fresh);
             if (SUCCEEDED(hr)) {
-                hr = fresh->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE,
-                                       AUDCLNT_STREAMFLAGS_EVENTCALLBACK, aligned, aligned,
-                                       &wanted.Format, nullptr);
+                hr = fresh->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, 0,
+                                       duration_of(aligned_frames, rate), period, &wanted.Format,
+                                       nullptr);
             }
         }
         if (SUCCEEDED(hr)) {
@@ -698,9 +714,10 @@ struct AudioSink::Impl {
             if (!client) {
                 timeout = kRetryMs;
             } else if (running) {
-                timeout = kStalledMs;
+                timeout = mode == OutputMode::Exclusive ? kExclusivePollMs : kStalledMs;
             }
-            const DWORD woke = ::WaitForMultipleObjects(running ? 3 : 2, waits, FALSE, timeout);
+            const bool events = running && mode == OutputMode::Shared;
+            const DWORD woke = ::WaitForMultipleObjects(events ? 3 : 2, waits, FALSE, timeout);
             g_wakes.fetch_add(1, std::memory_order_relaxed);
             if (woke == WAIT_OBJECT_0) {
                 if (request == Request::Quit) {
@@ -717,6 +734,10 @@ struct AudioSink::Impl {
             } else if (woke == WAIT_TIMEOUT) {
                 if (!client) {
                     reopen();
+                } else if (mode == OutputMode::Exclusive) {
+                    if (!(playing ? fill(/*silence=*/false) : play_out())) {
+                        reopen();
+                    }
                 } else if (UINT32 queued = 0; stream_lost(client->GetCurrentPadding(&queued))) {
                     reopen();
                 }
@@ -760,6 +781,7 @@ struct AudioSink::Impl {
             client->Stop();
             running = false;
         }
+        frames_to_play_out = 0;
         render_client.Reset();
         client.Reset();
         device_id.clear();
@@ -787,8 +809,11 @@ struct AudioSink::Impl {
     std::error_code start_stream() {
         const bool was_playing = playing;
         playing = true;
+        frames_to_play_out = 0;
         if (!client || running) {
-            return {}; // with no stream, the next one starts playing
+            // With no stream, the next one starts playing. An exclusive one
+            // that was still stopping carries on.
+            return {};
         }
         const std::error_code error = start_client();
         if (error) {
@@ -798,10 +823,28 @@ struct AudioSink::Impl {
     }
 
     std::error_code stop_stream() {
+        const bool was_playing = playing;
         playing = false;
         if (!running) {
             return {};
         }
+        if (mode == OutputMode::Exclusive) {
+            // play_out() stops the stream, from run(). The callback isn't
+            // called any more from here on.
+            UINT32 queued = 0;
+            if (was_playing && SUCCEEDED(client->GetCurrentPadding(&queued)) && queued > 0 &&
+                fill(/*silence=*/true)) { // so the queue is full, for play_out() to count from
+                frames_to_play_out = queued;
+            }
+            if (frames_to_play_out > 0) {
+                return {};
+            }
+        }
+        return halt();
+    }
+
+    // Stops the stream and drops what's queued.
+    std::error_code halt() {
         running = false;
         HRESULT hr = client->Stop();
         if (SUCCEEDED(hr)) {
@@ -816,12 +859,33 @@ struct AudioSink::Impl {
         return FAILED(hr) ? hr_error(hr) : std::error_code{};
     }
 
+    // Exclusive mode, after stop(): puts silence behind what was queued then,
+    // and stops the stream once all of that has played. Returns false if the
+    // stream is lost.
+    [[nodiscard]] bool play_out() {
+        UINT32 queued = 0;
+        if (const HRESULT hr = client->GetCurrentPadding(&queued); FAILED(hr)) {
+            return !stream_lost(hr);
+        }
+        const UINT32 played = buffer_frames - queued;
+        if (played >= frames_to_play_out) {
+            (void)halt();
+            return true;
+        }
+        BYTE* data = nullptr;
+        if (played == 0 || FAILED(render_client->GetBuffer(played, &data))) {
+            return true; // tried again on the next turn
+        }
+        frames_to_play_out -= played;
+        return !stream_lost(render_client->ReleaseBuffer(played, AUDCLNT_BUFFERFLAGS_SILENT));
+    }
+
     // The WASAPI calls fill() can't do without, which a RealtimeSanitizer
     // build would leave unchecked. They're Windows' side of the cycle, like
     // PipeWire's on Linux: audioses.dll may take a lock of its own or call
     // into the kernel in them.
     [[nodiscard]] HRESULT wasapi_padding(UINT32& queued) const noexcept {
-        const am::common::AllowBlocking exempt{"shared mode needs it to know how much to fill"};
+        const am::common::AllowBlocking exempt{"it says how much to fill"};
         return client->GetCurrentPadding(&queued);
     }
 
@@ -841,16 +905,13 @@ struct AudioSink::Impl {
     // Windows, so today the marking states the rule; a Clang build with it
     // would check render() and the conversion, not the WASAPI calls.
     [[nodiscard]] bool fill(bool silence) noexcept AM_NONBLOCKING {
-        // Shared: whatever has been played since the last event. Exclusive and
-        // event-driven: always the whole buffer, which is one period; WASAPI
-        // keeps a second one of its own playing meanwhile.
-        UINT32 frames = buffer_frames;
-        if (mode == OutputMode::Shared) {
-            UINT32 queued = 0;
-            if (const HRESULT hr = wasapi_padding(queued); FAILED(hr)) {
-                return !stream_lost(hr);
-            }
-            frames = buffer_frames - queued;
+        UINT32 queued = 0;
+        if (const HRESULT hr = wasapi_padding(queued); FAILED(hr)) {
+            return !stream_lost(hr);
+        }
+        UINT32 frames = buffer_frames - queued; // what has been played since the last time
+        if (mode == OutputMode::Exclusive && !silence) {
+            frames = std::min(frames, frames_in(kExclusiveFillMs, format.sample_rate_hz));
         }
         if (frames == 0) {
             return true;
