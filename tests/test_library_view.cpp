@@ -1807,7 +1807,7 @@ TEST_CASE("the queue's list stays where the user put it (#466)", "[library][view
     am::client::QueueView queue{&scene.library};
     scene.view.set_queue(&queue);
     REQUIRE(scene.wait_until_loaded());
-    set_queue_state(scene.state, 200, 100, 2);
+    set_queue_state(scene.state, 200, 0, 2); // fetched when the first song played
     scene.state.has_track = true;
     scene.state.track_queue_index = 100;
     scene.state.track_queue_revision = 2;
@@ -1825,8 +1825,12 @@ TEST_CASE("the queue's list stays where the user put it (#466)", "[library][view
         list->items.erase(list->items.begin() + 3);
         list->current_index = 99;
         list->revision = 3;
+        scene.state.queue_revision = 3; // the new list comes a moment later
+        scene.frame();
+        scene.frame();
+        CHECK(queue.current_row() == 100);
+        CHECK(queue_panel().Scroll.y == 0.0f);
         scene.state.queue_list = list;
-        scene.state.queue_revision = 3;
         scene.frame();
         scene.frame();
         CHECK(queue.current_row() == 99);
