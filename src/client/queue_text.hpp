@@ -139,6 +139,20 @@ class KnownSongs {
     std::shared_ptr<const SearchPage> search_seen_;
 };
 
+// The daemon only has a song's name once its page has loaded it, and a queue
+// that's stopped doesn't load one until Play (#632). Until then `state` gets the
+// name the queue shows. Not the length: there's nothing to seek in yet.
+inline void name_unloaded_song(DaemonState& state, const KnownSongs& known) {
+    if (!state.has_track || state.track_source != common::TrackSource::Catalog ||
+        !state.track_title.empty()) {
+        return;
+    }
+    if (const KnownSong* song = known.find(state.track_catalog_id)) {
+        state.track_title = song->title;
+        state.track_artist = song->artist;
+    }
+}
+
 // One row of the queue: a name to show, and whether it's a real one.
 struct QueueRowText {
     std::string title;

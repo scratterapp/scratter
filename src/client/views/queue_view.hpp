@@ -71,8 +71,9 @@ class QueueView {
     // has to keep drawing, though the mouse doesn't move.
     [[nodiscard]] bool scrolling() const { return scrolling_; }
 
-    // For the tests: the names known so far, and the row lit at the last draw().
+    // The names known so far.
     [[nodiscard]] const KnownSongs& known() const { return known_; }
+    // The row lit at the last draw(), for the tests.
     [[nodiscard]] std::optional<std::size_t> current_row() const { return shown_current_; }
 
   private:
