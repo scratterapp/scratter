@@ -93,10 +93,8 @@ inline constexpr std::array<std::pair<std::string_view, common::RepeatMode>, 3> 
                     settings.repeat = mode;
                 }
             }
-        } else if (key == "shuffle") {
-            if (value == "on" || value == "off") {
-                settings.shuffle = value == "on";
-            }
+        } else if (key == "shuffle" && (value == "on" || value == "off")) {
+            settings.shuffle = value == "on";
         }
     }
     return settings;
