@@ -436,6 +436,8 @@ int run_window(int argc, char** argv) {
     am::client::LibraryView library{user_library, &search_view, &covers};
     am::client::HomeView home_view{user_library, &covers};
     library.set_home(&home_view);
+    am::client::AlbumsView albums_view{user_library, &covers};
+    library.set_albums(&albums_view);
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
     library.set_queue(&queue_view);

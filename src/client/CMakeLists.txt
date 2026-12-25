@@ -186,7 +186,9 @@ am_embed_file(am_client_theme ${CMAKE_CURRENT_SOURCE_DIR}/fonts/TwemojiMozilla.t
 
 add_executable(am-ui
     main_client.cpp
+    views/albums_view.cpp
     views/cover_art.cpp
+    views/cover_tile.cpp
     views/auth_chip.cpp
     views/drawing.cpp
     views/home_view.cpp
@@ -198,6 +200,7 @@ add_executable(am-ui
     views/seek_bar.cpp
     views/settings_view.cpp
     views/song_menu.cpp
+    views/song_rows.cpp
     views/spectrum.cpp
     views/waiting_view.cpp
 )

@@ -538,6 +538,8 @@ endif()
 # needs ImGui but not SDL's video. Built from the view's own sources: am-ui is
 # a program, not a library.
 add_executable(test_library_view test_library_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/albums_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/cover_tile.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/home_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
@@ -550,6 +552,7 @@ add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/settings_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/song_menu.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/song_rows.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_client_library
                                                 am_client_covers am_imgui SDL3_image::SDL3_image
