@@ -31,7 +31,6 @@ What to do:
 Apple doesn't promise that this ends every old copy. It says an Apple Music sign-in
 [may stop working](https://developer.apple.com/videos/play/wwdc2022/10148/) after a password
 change or after you remove the app's access, and may expire with time. Its documentation
-gives no lifetime (Apple staff on its developer forums have said
-[six months](https://developer.apple.com/forums/thread/654814), in 2020). It also doesn't say
+gives no lifetime. It also doesn't say
 that any of these steps ends Apple ID cookies copied from another browser. Signing out in
 Scratter only deletes your own copy. So delete the old copies too.
