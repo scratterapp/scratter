@@ -55,6 +55,7 @@ class LoopbackListener {
 
     // Any address but 127.0.0.1 is closed unread: a program connecting from 127.0.0.2 with a
     // browser's port would pass loopback_peer_is_this_user().
+    // The connection may not outlive the listener.
     [[nodiscard]] std::expected<LoopbackConnection, std::error_code>
     accept(std::chrono::steady_clock::time_point deadline);
 

@@ -1,7 +1,7 @@
 #pragma once
 
-// These .cpp files need CEF's headers, so they're built into am_pal_cef, not am_pal (which am-ui
-// links).
+// The cef_main_args .cpp files need CEF's headers, so they're built into am_pal_cef, not am_pal
+// (which am-ui links).
 
 class CefMainArgs;
 

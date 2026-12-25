@@ -100,7 +100,7 @@ class alignas(kCacheLineSize) LockFreeSpscAudioBuffer {
         };
     }
 
-    // At most what reserve_read() returned.
+    // At most what reserve_read() or available_read_frames() returned.
     void commit_read(std::size_t consumed_frames) noexcept {
         const std::size_t next = read_frame_idx_.load(std::memory_order_relaxed) + consumed_frames;
         read_frame_idx_.store(next, std::memory_order_release);

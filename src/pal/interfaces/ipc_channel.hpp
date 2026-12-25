@@ -38,6 +38,7 @@ struct ReceiveResult {
     std::size_t bytes;
 };
 
+// Destroy before the reactor.
 class IpcChannel {
   public:
     using Callback = std::move_only_function<void()>;
@@ -71,6 +72,7 @@ class IpcChannel {
     std::unique_ptr<Impl> impl_;
 };
 
+// Destroy before the reactor.
 class IpcListener {
   public:
     using Callback = std::move_only_function<void()>;
