@@ -2138,6 +2138,22 @@ TEST_CASE("the equalizer's switch, presets and sliders set it (#422)",
     CHECK(panel.shown().gains[3] == 25);
     key(ImGuiKey_UpArrow);
     CHECK(panel.shown().gains[3] == 30);
+    // Another client changes it while the slider is still taken: only its own
+    // band is kept, so the next press doesn't send back the rest.
+    scene.state.equalizer = panel.shown();
+    frame();
+    scene.state.equalizer.gains.fill(-60);
+    frame();
+    key(ImGuiKey_UpArrow);
+    CHECK(panel.shown().gains[3] == 35);
+    CHECK(panel.shown().gains[2] == -60);
+    scene.state.equalizer = panel.shown();
+    scene.state.equalizer.on = 0;
+    frame();
+    frame();
+    CHECK(panel.shown().on == 0);
+    scene.state.equalizer.on = 1;
+    frame();
     key(ImGuiKey_Space);
     frame();
 

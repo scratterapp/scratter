@@ -46,8 +46,14 @@ void EqualizerPanel::follow(const DaemonState& state) {
             asked_.reset();
         }
     }
-    if (!asked_ && !held_) {
+    if (!asked_) {
+        // A slider in the user's hand stays there; the rest can still change
+        // elsewhere, and mustn't be sent back as it was.
+        const std::int16_t in_hand = held_ ? shown_.gains[*held_] : std::int16_t{0};
         shown_ = state.equalizer;
+        if (held_) {
+            shown_.gains[*held_] = in_hand;
+        }
     }
 }
 
@@ -86,7 +92,7 @@ void EqualizerPanel::draw(const Fonts& fonts, const DaemonState& state, DaemonLi
     const float bar = slot * 0.5f;
     const float height = em * 8.0f;
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    held_ = false;
+    held_.reset();
     ImGui::BeginDisabled(shown_.on == 0);
     ImGui::PushFont(fonts.body, kBodySize * 0.8f);
     const float line = ImGui::GetTextLineHeight();
@@ -105,7 +111,9 @@ void EqualizerPanel::draw(const Fonts& fonts, const DaemonState& state, DaemonLi
                               ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
             wanted.gains[band] = static_cast<std::int16_t>(steps * kStep);
         }
-        held_ = held_ || ImGui::IsItemActive();
+        if (ImGui::IsItemActive()) {
+            held_ = band;
+        }
         ImGui::PopID();
         centered(kBandNames[band], x, slot, at.y + line * 1.6f + height, kTextDim);
     }

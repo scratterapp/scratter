@@ -10,6 +10,7 @@
 #include "common/ipc_messages.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -47,8 +48,8 @@ class EqualizerPanel {
     void follow(const DaemonState& state);
 
     common::EqualizerBody shown_{};
-    std::optional<RequestId> asked_; // the newest request, until it shows
-    bool held_ = false;              // a slider is
+    std::optional<RequestId> asked_;  // the newest request, until it shows
+    std::optional<std::size_t> held_; // the band whose slider is
 };
 
 } // namespace am::client
