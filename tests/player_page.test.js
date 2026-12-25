@@ -700,6 +700,17 @@ test('a song moved to its end and then back, or stopped, plays (#626)', async ()
     }
 });
 
+test('a song paused at its end still ends after the queue was edited (#626)', async () => {
+    const { p, music } = await playingWithNext();
+    p.page.amPause();
+    p.page.amSeek(200);
+    p.page.amNext('3');
+    await settle();
+    p.page.amPlay();
+    assert.deepEqual(endings(p), ['am:ended 1']);
+    assert.equal(music.played, 0);
+});
+
 test('a seek to the end replaces one MusicKit hasn\'t finished (#626)', async () => {
     const { p, music } = await seekWhilePlaying(83.5);
     music.isAuthorized = true;
