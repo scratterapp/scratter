@@ -2,7 +2,7 @@
 //
 //   scratterd [--name NAME] [--no-audio | --exclusive] [--tone-length SECONDS]
 //             [--tone | --test-film | --clear-film] [--widevine-dir DIR]
-//             [--no-sandbox] [--ui PROGRAM] [--vault SERVICE]
+//             [--no-sandbox] [--ui PROGRAM] [--vault SERVICE] [--crash-dumps]
 //
 //   --name NAME   listen on endpoint NAME and publish telemetry as
 //                 NAME_telemetry_v2 (default: the daemon's own name, which is
@@ -50,6 +50,9 @@
 //                 the keyring service the Apple ID sign-in is kept under
 //                 (default: the app's own, which amapi uses too). The tests
 //                 use one of their own so they never touch a real sign-in.
+//   --crash-dumps keep the system's crash dumps, for finding out why a release
+//                 build crashed. A dump can hold the sign-in, so a release
+//                 build turns them off (#299); a debug build never does.
 //
 // Exit codes: 0 after a clean shutdown (Ctrl-C or SIGTERM), 1 if setting
 // something up failed, 2 for bad arguments, 3 if a daemon is already running.
@@ -111,6 +114,7 @@
 #include "daemon/user_token.hpp"
 #include "ipc_channel.hpp"
 #include "browser_files.hpp"
+#include "crash_dumps.hpp"
 #include "media_controls.hpp"
 #include "process_launch.hpp"
 #include "reactor.hpp"
@@ -180,6 +184,7 @@ struct Options {
     microseconds tone_length{0};            // 0: the tone has no end
     std::string ui_program;                 // --ui; empty: am-ui next to the daemon
     std::string vault_service{am::pal::kVaultService}; // --vault
+    bool crash_dumps = false;                          // --crash-dumps
     am::daemon::BrowserHostOptions cef;
 };
 
@@ -217,6 +222,8 @@ std::optional<Options> parse_arguments(std::span<char*> args) {
             options.ui_program = args[++i];
         } else if (arg == "--vault" && i + 1 < args.size()) {
             options.vault_service = args[++i];
+        } else if (arg == "--crash-dumps") {
+            options.crash_dumps = true;
         } else {
             return std::nullopt;
         }
@@ -294,10 +301,19 @@ int run_daemon(int argc, char** argv) {
         std::fprintf(stderr,
                      "usage: %s [--name NAME] [--no-audio | --exclusive] [--tone-length SECONDS] "
                      "[--tone | --test-film | --clear-film] [--widevine-dir DIR] [--no-sandbox] "
-                     "[--ui PROGRAM]\n",
+                     "[--ui PROGRAM] [--vault SERVICE] [--crash-dumps]\n",
                      argv[0]);
         return kExitBadArguments;
     }
+#ifdef NDEBUG
+    if (!options->crash_dumps) {
+        if (const auto off = am::pal::turn_off_crash_dumps();
+            !off && off.error() != std::errc::function_not_supported) {
+            std::fprintf(stderr, "couldn't turn crash dumps off: %s\n",
+                         off.error().message().c_str());
+        }
+    }
+#endif
     const char* name = options->name.c_str();
     // The WebView2 host (Windows, #200) doesn't play the test films: they're
     // tools for debugging CEF's audio path. A daemon with no browser at all
