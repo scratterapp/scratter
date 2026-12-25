@@ -29,6 +29,12 @@ TEST_CASE("nothing as long as a token reaches the log", "[page]") {
           "am:error 3 other bad header Bearer (hidden) sent");
     CHECK(loggable("{\"music-user-token\":\"" + user + "\"}") ==
           "{\"music-user-token\":\"(hidden)\"}");
+    // In a web address, with a +, / or = every few characters.
+    std::string escaped;
+    for (int i = 0; i < 20; ++i) {
+        escaped += "abcdefgh%2B";
+    }
+    CHECK(loggable("GET ?token=" + escaped + "%3D%3D&x=1") == "GET ?(hidden)&x=1");
     // Hidden before the line is cut, so the cut can't leave part of one.
     CHECK(loggable("ab " + user, 11) == "ab (hidden)");
     CHECK(loggable(std::string(63, 'x')) == std::string(63, 'x'));

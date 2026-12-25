@@ -31,7 +31,8 @@ namespace am::daemon {
 inline constexpr std::size_t kMaxLoggedLineBytes = 512;
 
 // A run of base64 or JWT characters this long could be a token: Apple's are a
-// few hundred. A song's artwork address is hidden with it, which nobody misses.
+// few hundred. Inside a web address its +, / and = are %2B, %2F and %3D. A
+// song's artwork address is hidden with it, which nobody misses.
 inline constexpr std::size_t kTokenLikeBytes = 64;
 
 [[nodiscard]] inline std::string loggable(std::string_view text,
@@ -39,7 +40,7 @@ inline constexpr std::size_t kTokenLikeBytes = 64;
     std::string shown;
     while (!text.empty()) {
         std::size_t run = 0;
-        while (run < text.size() && is_token_char(text[run])) {
+        while (run < text.size() && (is_token_char(text[run]) || text[run] == '%')) {
             ++run;
         }
         if (run >= kTokenLikeBytes) {
