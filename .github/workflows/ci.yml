@@ -38,6 +38,7 @@ jobs:
       linux: ${{ steps.filter.outputs.linux }}
       windows: ${{ steps.filter.outputs.windows }}
       fuzzed: ${{ steps.filter.outputs.fuzzed }}
+      win32: ${{ steps.filter.outputs.win32 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: filter
@@ -51,11 +52,13 @@ jobs:
               - '**'
               - '!src/pal/linux/**'
             fuzzed:
-              - 'src/common/{ipc_,crc32c,https_url}*'
+              - 'src/common/{ipc_,crc32c,https_url,arena_allocator}*'
               - 'src/net/catalog_parser*'
               - 'src/daemon/cef_host/{page_,sign_in_http}*'
               - 'tests/fuzz_*'
               - 'tests/data/**'
+            win32:
+              - 'src/pal/win32/**'
 
   # The repo rules a compiler can't check, by tools/check_rules/check_rules.py
   # (its docstring lists them), and no AI attribution in the commit messages
@@ -457,7 +460,7 @@ jobs:
   windows-asan:
     name: Windows build (windows-msvc-asan)
     needs: changes
-    if: github.event_name == 'push' && needs.changes.outputs.windows == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.win32 == 'true'
     runs-on: windows-latest
     # Instrumented code builds and runs slower than windows-build.
     timeout-minutes: 45
