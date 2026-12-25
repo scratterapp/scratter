@@ -25,6 +25,12 @@ bool player_takes_keys() {
     return !io.NavVisible && !io.WantTextInput && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
 }
 
+void restart_tab_after_escape() {
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemFocused()) {
+        ImGui::SetNavCursorVisible(false);
+    }
+}
+
 void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
                           const TelemetryReader& telemetry, DaemonLink& link, PlayerKeys keys,
                           Screen& screen, std::string_view playing_from) {
@@ -117,11 +123,12 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     // The way back to the library (views/library_view.cpp, #376): the same
     // full-screen button as on its player bar, lit because this view is what's
     // on, in the top corner where it stays in view however small the window
-    // gets. Escape does the same, unless a question is up: that one takes it.
+    // gets. Escape does the same, unless a question is up or the position bar is
+    // held: those take it.
     const float back_radius = frame * 0.5f;
     float chips_left = size.x - edge - back_radius * 2.0f;
     ImGui::SetCursorPos({chips_left, row_y});
-    const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
+    const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !seek_.held() &&
                          !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
     if (round_button("##library toggle", "Back to the library (Esc)", Icon::Expand, back_radius,
                      true, true) ||

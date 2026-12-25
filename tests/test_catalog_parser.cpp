@@ -691,3 +691,39 @@ TEST_CASE("the user's store is two letters, or there isn't one (#199)", "[catalo
         CHECK(f.parser.parse_storefront(body.span(), f.arena).error() == ParseError::NoResource);
     }
 }
+
+TEST_CASE("parse_album_list reads the library's albums and leaves the rest out (#607)",
+          "[catalog]") {
+    Fixture f;
+    const PaddedBody body(R"({"data":[
+        {"id":"l.one","type":"library-albums","href":"/v1/me/library/albums/l.one",
+         "attributes":{"name":"First","artistName":"Someone",
+                       "artwork":{"width":600,"height":600,"url":"https://a.test/{w}x{h}.jpg"}}},
+        {"id":"p.two","type":"library-playlists","attributes":{"name":"Not an album"}},
+        {"id":"l.three","type":"library-albums","attributes":{}}
+    ],"next":"/v1/me/library/albums?offset=100"})");
+    const auto page = f.parser.parse_album_list(body.span(), f.arena);
+    REQUIRE(page.has_value());
+    CHECK(page->next == "/v1/me/library/albums?offset=100");
+    REQUIRE(page->albums.size() == 2);
+    CHECK(page->albums[0].id == "l.one");
+    CHECK(page->albums[0].href == "/v1/me/library/albums/l.one");
+    CHECK(page->albums[0].name == "First");
+    CHECK(page->albums[0].by == "Someone");
+    CHECK(page->albums[0].artwork.width == 600);
+    CHECK(page->albums[1].id == "l.three");
+    CHECK(page->albums[1].name.empty());
+
+    const PaddedBody empty(R"({"data":[]})");
+    const auto none = f.parser.parse_album_list(empty.span(), f.arena);
+    REQUIRE(none.has_value());
+    CHECK(none->albums.empty());
+    CHECK(none->next.empty());
+
+    const PaddedBody no_data(R"({"next":"/v1/me/library/albums?offset=1"})");
+    CHECK(f.parser.parse_album_list(no_data.span(), f.arena).error() == ParseError::NoResource);
+    const PaddedBody no_id(R"({"data":[{"type":"library-albums"}]})");
+    CHECK(f.parser.parse_album_list(no_id.span(), f.arena).error() == ParseError::NoResource);
+    const PaddedBody cut_short(R"({"data":[)");
+    CHECK(f.parser.parse_album_list(cut_short.span(), f.arena).error() == ParseError::NotJson);
+}

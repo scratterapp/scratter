@@ -620,6 +620,36 @@ test('a seek moves the audio element itself, and play after it doesn\'t wait (#5
     assert.deepEqual(music.seeks, []);
 });
 
+// An audio element `seconds` long, which has ended once it's at its end.
+const elementLasting = (seconds) => ({
+    readyState: 4,
+    currentTime: 40,
+    get ended() { return this.currentTime >= seconds; },
+});
+
+test('a seek to the end ends the song instead of playing it from the start', async () => {
+    const { p, music } = await playingThrough(elementLasting(200));
+    p.page.amPause();
+    p.page.amSeek(200);
+    p.page.amPlay();
+    assert.equal(music.played, 0);
+    assert.equal(p.am().filter((line) => line === 'am:ended 1').length, 1);
+    p.page.amLoad('2', '2');
+    await load(music);
+    assert.equal(music.played, 1);
+});
+
+test('a paused song moved to its end ends once it\'s played, unless it\'s moved back', async () => {
+    const { p, music } = await playingThrough(elementLasting(200));
+    p.page.amPause();
+    p.page.amSeek(200);
+    assert.ok(!p.am().includes('am:ended 1'));
+    p.page.amSeek(120);
+    p.page.amPlay();
+    assert.equal(music.played, 1);
+    assert.ok(!p.am().includes('am:ended 1'));
+});
+
 test('an element that doesn\'t keep the song\'s time is left alone (#534)', async () => {
     const element = { readyState: 4, currentTime: 240 };
     const { p, music } = await playingThrough(element);
