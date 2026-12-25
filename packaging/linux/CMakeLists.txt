@@ -46,7 +46,8 @@ install(CODE "
 # THIRD_PARTY_NOTICES.txt: the license of everything built into the programs,
 # for a package to ship (PKGBUILD). A new library needs a line here; a license
 # file that moved stops the configure. licenses/ has the texts that their own
-# sources don't carry as a file.
+# sources don't carry as a file. CEF and Chromium aren't in it, so it isn't enough
+# for a build with CEF.
 include(FetchContent)
 set(notices "${AM_DISPLAY_NAME} is built with the software and fonts below.\n")
 function(am_add_notice name file)
