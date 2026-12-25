@@ -602,23 +602,12 @@ int run_window(int argc, char** argv) {
     // While an edge of the window is dragged on Windows, the loop below is
     // stuck in SDL's event call, so this draws instead. Disarmed before
     // `update_window` and the locals it captures go out of scope (#421).
-    am::client::DragPacer drag_pacer;
-    bool dragged = false; // until the loop below runs again
+    am::client::WindowDrag drag{window.get(), renderer.get()};
     const auto armed_live_redraw = live_redraw.arm([&] {
-        int width = 0;
-        int height = 0;
-        SDL_GetWindowSizeInPixels(window.get(), &width, &height);
-        if (!drag_pacer.should_draw(width, height, SDL_GetTicks())) {
-            return;
+        if (drag.should_draw()) {
+            pacer.on_event();
+            update_window({});
         }
-        pacer.on_event();
-        // Waiting for the screen here would hold up the drag itself: this is
-        // the thread that moves the window (#569).
-        if (!dragged) {
-            dragged = true;
-            SDL_SetRenderVSync(renderer.get(), 0);
-        }
-        update_window({});
     });
 
     while (!quit) {
@@ -644,10 +633,7 @@ int run_window(int argc, char** argv) {
             break;
         }
 
-        if (dragged) {
-            dragged = false;
-            SDL_SetRenderVSync(renderer.get(), 1);
-        }
+        drag.ended();
         update_window(keys);
     }
     searches_keeper.flush(search_view.recent());
