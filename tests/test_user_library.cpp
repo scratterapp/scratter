@@ -1222,3 +1222,139 @@ TEST_CASE("a big answer is read, and one too big to read says so (#187)", "[libr
         CHECK(lib.state().tracks_message == kTooLarge);
     }
 }
+
+namespace {
+
+constexpr std::string_view kAlbumsPath = "/v1/me/library/albums?limit=100";
+constexpr std::string_view kAlbumsPage1 =
+    R"({"data":[{"id":"l.1","type":"library-albums","href":"/v1/me/library/albums/l.1",)"
+    R"("attributes":{"name":"First","artistName":"Someone"}}],)"
+    R"("next":"/v1/me/library/albums?offset=1"})";
+constexpr std::string_view kAlbumsPage2 =
+    R"({"data":[{"id":"l.2","type":"library-albums","attributes":{"name":"Second"}}]})";
+
+bool albums_done(const LibraryState& s) {
+    return s.albums.status == FetchStatus::Ready || s.albums.status == FetchStatus::Failed;
+}
+
+} // namespace
+
+TEST_CASE("the library's albums come with all their pages, once (#607)", "[library][albums]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(std::string{kAlbumsPath}, Answer{.body = std::string{kAlbumsPage1}});
+    server.answer("/v1/me/library/albums?offset=1&limit=100",
+                  Answer{.body = std::string{kAlbumsPage2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    CHECK(lib.state().albums.status == FetchStatus::Idle);
+
+    lib.load_albums();
+    lib.load_albums(); // already on its way
+    REQUIRE(wakes.wait_for(lib, albums_done));
+    const LibraryState s = lib.state();
+    REQUIRE(s.albums.status == FetchStatus::Ready);
+    REQUIRE(s.albums.page);
+    REQUIRE(s.albums.page->albums.size() == 2);
+    CHECK(s.albums.page->albums[0].name == "First");
+    CHECK(s.albums.page->albums[0].by == "Someone");
+    CHECK(s.albums.page->albums[1].id == "l.2");
+    CHECK(server.requests() == 2);
+    CHECK(s.status == LibraryStatus::Idle); // the playlists weren't asked for
+
+    lib.load_albums();
+    CHECK(server.requests() == 2);
+
+    // Asked for again, and refused: the ones shown stay.
+    server.answer(std::string{kAlbumsPath}, Answer{.status = 429, .body = ""});
+    lib.refresh_albums();
+    CHECK(lib.state().albums.page);
+    REQUIRE(wakes.wait_for(lib, albums_done));
+    CHECK(lib.state().albums.status == FetchStatus::Failed);
+    CHECK(lib.state().albums.message.find("429") != std::string::npos);
+    CHECK(lib.state().albums.page);
+
+    lib.clear();
+    CHECK(lib.state().albums.status == FetchStatus::Idle);
+    CHECK_FALSE(lib.state().albums.page);
+}
+
+TEST_CASE("albums that can't be had say why (#607)", "[library][albums]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    SECTION("nobody is signed in") {
+        keyring.set_has_tokens(false);
+        lib.load_albums();
+        REQUIRE(wakes.wait_for(lib, albums_done));
+        CHECK(lib.state().albums.status == FetchStatus::Failed);
+        CHECK(lib.state().albums.message.find("Sign in") != std::string::npos);
+        CHECK(server.requests() == 0);
+    }
+    SECTION("the sign-in was refused") {
+        server.answer(std::string{kAlbumsPath}, Answer{.status = 403, .body = ""});
+        lib.load_albums();
+        REQUIRE(wakes.wait_for(lib, albums_done));
+        CHECK(lib.state().albums.message.find("403") != std::string::npos);
+        // The tokens are read again next time.
+        server.answer(std::string{kAlbumsPath}, Answer{.body = R"({"data":[]})"});
+        lib.refresh_albums();
+        REQUIRE(wakes.wait_for(lib, albums_done));
+        CHECK(lib.state().albums.status == FetchStatus::Ready);
+        REQUIRE(lib.state().albums.page);
+        CHECK(lib.state().albums.page->albums.empty());
+        CHECK(keyring.reads() == 2);
+    }
+    SECTION("an answer that isn't one") {
+        server.answer(std::string{kAlbumsPath}, Answer{.body = "{bad"});
+        lib.load_albums();
+        REQUIRE(wakes.wait_for(lib, albums_done));
+        CHECK(lib.state().albums.message.starts_with("Can't read Apple's answer"));
+    }
+    SECTION("a next page somewhere else") {
+        server.answer(std::string{kAlbumsPath},
+                      Answer{.body = R"({"data":[],"next":"https://evil.example/x"})"});
+        lib.load_albums();
+        REQUIRE(wakes.wait_for(lib, albums_done));
+        CHECK(lib.state().albums.message.find("next link") != std::string::npos);
+        CHECK(server.requests() == 1);
+    }
+}
+
+TEST_CASE("an album's songs can be shown while others play and are queued (#607)",
+          "[library][albums]") {
+    using am::client::ItemUse;
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/v1/me/library/albums/l.1/tracks?limit=100",
+                  Answer{.body = std::string{kTracksP2}});
+    server.answer("/v1/me/library/albums/l.2/tracks?limit=100",
+                  Answer{.body = std::string{kTracksP1Page2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    const std::uint64_t shown = lib.fetch_item_songs("/v1/me/library/albums/l.1", ItemUse::Show);
+    const std::uint64_t played = lib.fetch_item_songs("/v1/me/library/albums/l.2", ItemUse::Play);
+    REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) {
+        return s.shown_songs.status == FetchStatus::Ready &&
+               s.item_songs.status == FetchStatus::Ready;
+    }));
+    const LibraryState s = lib.state();
+    CHECK(s.shown_songs.id == shown);
+    CHECK(s.item_songs.id == played);
+    CHECK(s.queued_songs.status == FetchStatus::Idle);
+    REQUIRE(s.shown_songs.songs);
+    REQUIRE(s.shown_songs.songs->tracks.size() == 1);
+    CHECK(s.shown_songs.songs->tracks[0].title == "Track C");
+    REQUIRE(s.item_songs.songs);
+    CHECK(s.item_songs.songs->tracks[0].title == "Track B");
+
+    lib.clear();
+    CHECK(lib.state().shown_songs.status == FetchStatus::Idle);
+    CHECK(lib.fetch_item_songs("/v1/me/library/albums/l.1", ItemUse::Show) == shown + 1);
+}

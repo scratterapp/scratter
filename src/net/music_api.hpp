@@ -85,6 +85,14 @@ inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
                                                     std::uint32_t limit = kMaxLibraryLimit,
                                                     std::string_view origin = kMusicApiOrigin);
 
+// GET /v1/me/library/albums for the albums in the signed-in user's library, up
+// to `limit` per page (1 to kMaxLibraryLimit; clamped). Needs both tokens. The
+// answer goes to CatalogParser::parse_album_list().
+[[nodiscard]] HttpRequest library_albums_request(std::string_view developer_token,
+                                                 std::string_view user_token,
+                                                 std::uint32_t limit = kMaxLibraryLimit,
+                                                 std::string_view origin = kMusicApiOrigin);
+
 // GET /v1/me/library/playlists/{playlist_id}/tracks, up to `limit` per page
 // (1 to kMaxLibraryLimit; clamped). Needs both tokens. Refuses
 // (HttpError::BadRequest) an empty, "." or ".." playlist_id. The answer goes

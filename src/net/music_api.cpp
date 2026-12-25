@@ -170,16 +170,30 @@ HttpRequest catalog_songs_request(std::string_view developer_token, std::string_
     };
 }
 
-HttpRequest library_playlists_request(std::string_view developer_token, std::string_view user_token,
-                                      std::uint32_t limit, std::string_view origin) {
+// GET {origin}/v1/me/library/{kind}, the first page of up to `limit`.
+static HttpRequest library_list_request(std::string_view developer_token,
+                                        std::string_view user_token, std::string_view kind,
+                                        std::uint32_t limit, std::string_view origin) {
     const std::uint32_t clamped = std::clamp(limit, std::uint32_t{1}, kMaxLibraryLimit);
     std::string url(origin);
-    url += "/v1/me/library/playlists?limit=";
+    url += "/v1/me/library/";
+    url += kind;
+    url += "?limit=";
     url += std::to_string(clamped);
     return HttpRequest{
         .url = std::move(url),
         .headers = auth_headers(developer_token, user_token),
     };
+}
+
+HttpRequest library_playlists_request(std::string_view developer_token, std::string_view user_token,
+                                      std::uint32_t limit, std::string_view origin) {
+    return library_list_request(developer_token, user_token, "playlists", limit, origin);
+}
+
+HttpRequest library_albums_request(std::string_view developer_token, std::string_view user_token,
+                                   std::uint32_t limit, std::string_view origin) {
+    return library_list_request(developer_token, user_token, "albums", limit, origin);
 }
 
 std::expected<HttpRequest, HttpError>
