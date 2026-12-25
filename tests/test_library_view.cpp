@@ -2976,3 +2976,53 @@ TEST_CASE("a big library of albums only lays out the covers on screen (#607)",
     s.scene.frame();
     CHECK(scroll() == before);
 }
+
+TEST_CASE("a double-click's second click doesn't count on the page the first put there (#607)",
+          "[library][albums]") {
+    AlbumsScene s;
+    std::string many = R"({"data":[)";
+    for (int i = 0; i < 200; ++i) {
+        many +=
+            (i == 0 ? "" : ",") +
+            std::string{R"({"id":"l.1","type":"library-albums","href":"/v1/me/library/albums/l.1",)"
+                        R"("attributes":{"name":"Album"}})"};
+    }
+    s.scene.server.answer(std::string{AlbumsScene::kAlbums}, {.body = many + "]}"});
+    s.open();
+    ImGui::GetIO().AddMousePosEvent(AlbumsScene::kSize.x * 0.5f, 300.0f);
+    ImGui::GetIO().AddMouseWheelEvent(0.0f, -20.0f);
+    const auto settle = [&] {
+        for (int i = 0; i < 60; ++i) {
+            s.scene.frame(); // longer than a double-click's time
+        }
+    };
+    settle();
+    s.open_first();
+
+    // Where All albums is, which a cover is under once it's been clicked.
+    ImVec2 chip{AlbumsScene::kSize.x * 0.24f + ImGui::GetFontSize() * 2.6f, 20.0f};
+    for (; chip.y < 120.0f; chip.y += 6.0f) {
+        settle();
+        s.scene.click(chip);
+        if (s.albums.open_id().empty()) {
+            break;
+        }
+    }
+    REQUIRE(s.albums.open_id().empty());
+    settle();
+
+    s.scene.double_click(chip); // a cover, then All albums under the mouse
+    CHECK(s.albums.open_id() == "l.1");
+    settle();
+    s.scene.double_click(chip); // All albums, then a cover
+    CHECK(s.albums.open_id().empty());
+    settle();
+    s.scene.click(chip); // the next click is one again
+    CHECK(s.albums.open_id() == "l.1");
+    s.wait([&] {
+        return s.scene.library.state().shown_songs.status == am::client::FetchStatus::Ready;
+    });
+    settle();
+    s.scene.click(chip);
+    CHECK(s.albums.open_id().empty());
+}

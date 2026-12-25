@@ -43,8 +43,8 @@ bool cover_tile(const net::HomeItem& item, std::size_t which, const CoverGrid& g
     ImGui::PushID(static_cast<int>(which));
     const bool clicked =
         ImGui::InvisibleButton("##item", {side, side + em * 3.0f}, ImGuiButtonFlags_EnableNav);
-    // Before the early return below: an open menu stays while its cover is
-    // scrolled out of view.
+    // Before the early return below: on Home an open menu stays while its cover
+    // is scrolled out of view. Albums doesn't draw those rows at all.
     const bool menu_open = menu.draw_item(item.href, name, true, library);
     ImGui::PopID();
     if (!ImGui::IsItemVisible()) {

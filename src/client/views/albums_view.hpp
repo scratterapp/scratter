@@ -74,6 +74,7 @@ class AlbumsView {
                                                  std::string_view problem,
                                                  std::string_view problem_label);
     void open(const net::HomeItem& item, std::size_t which);
+    [[nodiscard]] bool click_was_for_other_page() const;
 
     UserLibrary& library_;
     CoverArt* covers_ = nullptr;
@@ -82,6 +83,9 @@ class AlbumsView {
     std::optional<std::size_t> picked_; // the song clicked last
     float covers_scroll_ = 0.0f;        // where the covers were when it was opened
     bool restore_scroll_ = false;
+    // The page was swapped by a click that may turn out to be a double-click's
+    // first. Until the next click that starts afresh, clicks here don't count.
+    bool swapped_ = false;
 };
 
 } // namespace am::client

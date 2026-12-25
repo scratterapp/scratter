@@ -37,11 +37,22 @@ void AlbumsView::open(const net::HomeItem& item, std::size_t which) {
     picked_.reset();
     covers_scroll_ = ImGui::GetScrollY();
     ImGui::SetScrollY(0.0f);
+    swapped_ = true;
 }
 
 void AlbumsView::show_all() {
     restore_scroll_ = open_.has_value();
     open_.reset();
+    swapped_ = true;
+}
+
+// Whether this frame's press or release is a double-click's second, after the
+// first swapped the page under the mouse.
+bool AlbumsView::click_was_for_other_page() const {
+    return swapped_ &&
+           (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+            ImGui::IsMouseReleased(ImGuiMouseButton_Left)) &&
+           ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] > 1;
 }
 
 std::optional<AlbumsView::Play> AlbumsView::draw(const Fonts& fonts, const DaemonState& state,
@@ -49,6 +60,9 @@ std::optional<AlbumsView::Play> AlbumsView::draw(const Fonts& fonts, const Daemo
                                                  std::string_view active_id,
                                                  std::string_view problem,
                                                  std::string_view problem_label) {
+    if (ImGui::GetIO().MouseClickedCount[ImGuiMouseButton_Left] == 1) {
+        swapped_ = false;
+    }
     if (open_) {
         const ItemSongs songs = library_.state().shown_songs;
         if (songs.id == asked_ && songs.status != FetchStatus::Idle) {
@@ -116,7 +130,8 @@ void AlbumsView::draw_all(const Fonts& fonts, SongMenu& menu) {
                 if (i != first) {
                     ImGui::SameLine(0.0f, grid.gap);
                 }
-                if (cover_tile(items[i], i, grid, false, covers_, menu, library_)) {
+                if (cover_tile(items[i], i, grid, false, covers_, menu, library_) &&
+                    !click_was_for_other_page()) {
                     open(items[i], i);
                 }
             }
@@ -144,7 +159,7 @@ std::optional<AlbumsView::Play> AlbumsView::draw_album(const Fonts& fonts, const
                     .row = row};
     };
 
-    if (chip("All albums", false)) {
+    if (chip("All albums", false) && !click_was_for_other_page()) {
         show_all();
     }
     ImGui::Dummy({0.0f, em * 0.6f});
@@ -185,7 +200,7 @@ std::optional<AlbumsView::Play> AlbumsView::draw_album(const Fonts& fonts, const
                                     state.playback == PlaybackState::Buffering);
     ImGui::Dummy({0.0f, em * 0.4f});
     ImGui::BeginDisabled(!playing && !has_playable_tracks(tracks));
-    if (chip(playing ? "Playing###play" : "Play###play", true)) {
+    if (chip(playing ? "Playing###play" : "Play###play", true) && !click_was_for_other_page()) {
         if (playing) {
             link.pause();
         } else if (active && state.playback == PlaybackState::Paused) {
@@ -217,7 +232,8 @@ std::optional<AlbumsView::Play> AlbumsView::draw_album(const Fonts& fonts, const
         }
     } else if (tracks.empty()) {
         text("No songs on this album", kTextDim);
-    } else if (const auto row = draw_song_rows(tracks, SongTable::Album, picked_, menu, link)) {
+    } else if (const auto row = draw_song_rows(tracks, SongTable::Album, picked_, menu, link);
+               row && !click_was_for_other_page()) {
         ask(tracks[*row].title.empty() ? std::string_view{album.name} : tracks[*row].title, row);
     }
     return play;
