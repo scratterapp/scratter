@@ -15,16 +15,57 @@ jobs:
     name: PR branch and description
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.clean.outputs.changed }}
+      cleaned: ${{ steps.clean.outputs.cleaned }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The text goes through env, never into the scripts themselves, so nothing
+      # in a description or branch name can run as shell.
+      - name: Take out the lines Claude's GitHub connection adds
+        id: clean
+        env:
+          DESCRIPTION: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$DESCRIPTION" > "$RUNNER_TEMP/original"
+          python3 -I tools/check_rules/check_rules.py clean-pr < "$RUNNER_TEMP/original" > "$RUNNER_TEMP/cleaned"
+          if ! cmp -s "$RUNNER_TEMP/original" "$RUNNER_TEMP/cleaned"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "cleaned=$(base64 -w0 "$RUNNER_TEMP/cleaned")" >> "$GITHUB_OUTPUT"
+          fi
       - name: Branch name, linked issue, no AI attribution
-        # The text goes through env, never into the script itself, so nothing
-        # in a description or branch name can run as shell.
         env:
           BRANCH: ${{ github.head_ref }}
-          DESCRIPTION: ${{ github.event.pull_request.body }}
           NO_ISSUE: ${{ contains(github.event.pull_request.labels.*.name, 'no-issue') }}
         run: |
           flag=""
           if [ "$NO_ISSUE" = true ]; then flag=--no-issue; fi
-          printf '%s' "$DESCRIPTION" | python3 -I tools/check_rules/check_rules.py pr "$BRANCH" $flag
+          python3 -I tools/check_rules/check_rules.py pr "$BRANCH" $flag < "$RUNNER_TEMP/cleaned"
+
+  # Its own job because it can write to pull requests: it must never check out
+  # or run the pull request's code. A fork's token can't write, so it's skipped.
+  save-description:
+    name: Save the cleaned description
+    needs: pr-text
+    if: >-
+      !cancelled() && needs.pr-text.outputs.changed == 'true'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Save it, unless someone has edited it since
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+          DESCRIPTION: ${{ github.event.pull_request.body }}
+          CLEANED: ${{ needs.pr-text.outputs.cleaned }}
+        run: |
+          current=$(gh api "$PULL" --jq '.body // ""')
+          if [ "$current" != "$(printf '%s' "$DESCRIPTION")" ]; then
+            echo "The description changed since this run started; the newer run cleans it."
+            exit 0
+          fi
+          printf '%s' "$CLEANED" | base64 -d > "$RUNNER_TEMP/cleaned"
+          gh api -X PATCH "$PULL" -F body=@"$RUNNER_TEMP/cleaned" --silent
