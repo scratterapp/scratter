@@ -96,6 +96,7 @@ struct DaemonLink::Impl {
     std::optional<pal::IpcChannel> channel;
     std::vector<std::byte> buffer = std::vector<std::byte>(kMaxFrameBytes);
     std::optional<Clock::time_point> hello_deadline; // set until the HelloAck arrives
+    Clock::time_point settled_at{};                  // HelloAck + first_reply_timeout (#530)
     std::vector<Pending> pending;
     Clock::time_point next_connect_at{};
     QueueFetch queue_fetch; // when to send the link's own QueueGetReq (#359)
@@ -141,6 +142,12 @@ struct DaemonLink::Impl {
     std::uint64_t take_seq_id() {
         std::lock_guard lock(mutex);
         return next_seq_id++;
+    }
+
+    // When to give up on the answer to what's being sent now: longer just
+    // after connecting, while the daemon may be starting the browser.
+    Clock::time_point answer_deadline() const {
+        return std::max(Clock::now() + options.reply_timeout, settled_at);
     }
 
     // ---- Connecting and hanging up ----
@@ -295,6 +302,7 @@ struct DaemonLink::Impl {
                 return false;
             }
             hello_deadline.reset();
+            settled_at = Clock::now() + options.first_reply_timeout;
             publish([&](DaemonState& s) {
                 s.status = LinkStatus::Connected;
                 s.error = {};
@@ -444,7 +452,7 @@ struct DaemonLink::Impl {
                         if (send_frame(encode_header(make_header(Opcode::PlayReq, play_id)))) {
                             pending.push_back({.id = play_id,
                                                .command = Command::Play,
-                                               .deadline = Clock::now() + options.reply_timeout,
+                                               .deadline = answer_deadline(),
                                                .play_if_paused = false,
                                                .silent = true});
                         }
@@ -469,7 +477,7 @@ struct DaemonLink::Impl {
         }
         pending.push_back({.id = id,
                            .command = Command::GetQueue,
-                           .deadline = Clock::now() + options.reply_timeout,
+                           .deadline = answer_deadline(),
                            .play_if_paused = false,
                            .silent = true});
         arm_timer();
@@ -505,7 +513,7 @@ struct DaemonLink::Impl {
             }
             pending.push_back({.id = r.id,
                                .command = r.command,
-                               .deadline = Clock::now() + options.reply_timeout,
+                               .deadline = answer_deadline(),
                                .play_if_paused = r.play_if_paused,
                                .silent = false});
         }

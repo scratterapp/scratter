@@ -326,6 +326,25 @@ TEST_CASE("bytes that aren't UTF-8 are an error", "[catalog]") {
     }
 }
 
+TEST_CASE("a parser made for one body takes it, up to the limit", "[catalog]") {
+    auto arena = LinearArena::create(1024);
+    REQUIRE(arena.has_value());
+    const PaddedBody body(R"({"data":[{"id":"1"}]})");
+
+    auto exact = CatalogParser::create_for(body.span().size());
+    REQUIRE(exact.has_value());
+    CHECK(exact->parse_songs(body.span(), *arena).has_value());
+
+    auto capped = CatalogParser::create_for(body.span().size(), 8);
+    REQUIRE(capped.has_value());
+    CHECK(capped->parse_songs(body.span(), *arena).error() == ParseError::TooLarge);
+
+    // No body at all is an answer too: the parse says what's wrong with it.
+    auto none = CatalogParser::create_for(0);
+    REQUIRE(none.has_value());
+    CHECK(none->parse_songs({}, *arena).error() == ParseError::NotJson);
+}
+
 TEST_CASE("a body bigger than create() allowed is refused", "[catalog]") {
     auto parser = CatalogParser::create(24);
     REQUIRE(parser.has_value());
