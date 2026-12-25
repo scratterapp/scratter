@@ -85,6 +85,7 @@ set(AM_TESTS
     test_loopback_peer
     test_settings
     test_window_settings
+    test_window_place
     test_recent_searches
     test_web_audio_ring
     test_smtc_first_track
@@ -198,6 +199,7 @@ target_link_libraries(test_imgui_flags PRIVATE am_imgui)
 # Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
 target_link_libraries(test_theme PRIVATE am_client_theme)
 target_link_libraries(test_window_settings PRIVATE am_client_theme)
+target_link_libraries(test_window_place PRIVATE am_client_theme SDL3::SDL3-static)
 # SDL alone: LiveRedraw is an SDL event watcher.
 target_link_libraries(test_live_redraw PRIVATE SDL3::SDL3-static)
 
