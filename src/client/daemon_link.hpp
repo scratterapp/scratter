@@ -35,7 +35,10 @@
 //     doesn't decode (status Failed, error bad_message). Never trust what
 //     arrives, the same rule the daemon follows for its clients,
 //   - the daemon doesn't answer the hello or a command within reply_timeout
-//     (status Failed, error timed_out), which means it's stuck.
+//     (status Failed, error timed_out), which means it's stuck. A command
+//     sent soon after connecting is given longer (first_reply_timeout): the
+//     daemon starts the hidden browser then and answers nothing until it's
+//     up (#530). Nothing is ever sent twice.
 
 #include "client/ui_state.hpp"
 #include "ipc_channel.hpp"
@@ -57,6 +60,9 @@ struct DaemonLinkOptions {
     std::string name{pal::kDaemonEndpoint};
     std::chrono::milliseconds retry_interval{1000};
     std::chrono::milliseconds reply_timeout{2000};
+    // A command sent after the HelloAck isn't given up on before this long
+    // has passed since the HelloAck. After that, reply_timeout alone.
+    std::chrono::milliseconds first_reply_timeout{10000};
 };
 
 class DaemonLink {
