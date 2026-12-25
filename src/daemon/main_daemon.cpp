@@ -1304,6 +1304,10 @@ int run_daemon(int argc, char** argv) {
         (void)am::pal::unlock_memory(audio->ring_bytes());
     }
     telemetry->write(TelemetrySnapshot{}); // anyone still mapped sees Stopped
+    // The page goes before the server gives up the daemon's name: a daemon that
+    // starts then makes a page of its own under the same name (#621).
+    telemetry = nullptr;
+    *shm = {};
     // Their hooks point at lambdas declared after them, which go first.
     server.reset();
     playback.reset();

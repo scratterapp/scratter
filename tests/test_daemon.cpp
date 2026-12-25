@@ -40,6 +40,7 @@
 
 #include <csignal>
 #include <spawn.h>
+#include <sys/inotify.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -48,6 +49,7 @@
 #include <fcntl.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -800,6 +802,44 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
 
 // $XDG_RUNTIME_DIR has to be private: anyone who can write to it could swap
 // the socket for their own. The daemon must refuse to start rather than use it.
+// Otherwise a daemon that starts in between has its page's name removed.
+TEST_CASE("a daemon that quits removes its telemetry page before it gives up its name (#621)",
+          "[daemon]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-quit-order";
+    Daemon daemon(name);
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+
+    // One inotify queue for both folders, so the events are in order.
+    const int watch = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    REQUIRE(watch >= 0);
+    REQUIRE(::inotify_add_watch(watch, "/dev/shm", IN_DELETE) >= 0);
+    REQUIRE(::inotify_add_watch(watch, dir.path.c_str(), IN_DELETE) >= 0);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+
+    const std::string page = daemon.telemetry.substr(1); // without shm_open()'s '/'
+    const std::string socket = name + ".sock";
+    std::vector<std::string> removed;
+    alignas(inotify_event) std::array<char, 4096> buffer{};
+    for (ssize_t got = 0; (got = ::read(watch, buffer.data(), buffer.size())) > 0;) {
+        for (std::size_t at = 0; at < static_cast<std::size_t>(got);) {
+            const auto* event = reinterpret_cast<const inotify_event*>(&buffer.at(at));
+            const std::string file = event->len > 0 ? event->name : "";
+            if (file == page || file == socket) {
+                removed.push_back(file);
+            }
+            at += sizeof(inotify_event) + event->len;
+        }
+    }
+    ::close(watch);
+    CHECK(removed == std::vector{page, socket});
+}
+
 TEST_CASE("the daemon refuses a runtime dir other users can open", "[daemon]") {
     RuntimeDir dir;
     REQUIRE(::chmod(dir.path.c_str(), 0755) == 0);
