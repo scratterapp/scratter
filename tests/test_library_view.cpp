@@ -13,6 +13,7 @@
 #include "client/daemon_link.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
+#include "client/views/equalizer_panel.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/now_playing_text.hpp"
 #include "client/views/library_view.hpp"
@@ -1905,6 +1906,122 @@ TEST_CASE("Settings in the side bar opens the themes, and a click picks one (#47
         scene.screen = Screen::Library;
     }
     CHECK_FALSE(scene.view.settings_open());
+}
+
+TEST_CASE("the equalizer's gains read as dB (#422)", "[library][settings][equalizer]") {
+    using am::client::gain_text;
+    CHECK(gain_text(0) == "0");
+    CHECK(gain_text(35) == "+3.5");
+    CHECK(gain_text(-120) == "-12");
+    for (const auto& preset : am::client::kEqualizerPresets) {
+        for (const std::int16_t gain : preset.gains) {
+            CHECK(gain >= -am::common::kMaxEqualizerGain);
+            CHECK(gain <= am::common::kMaxEqualizerGain);
+        }
+    }
+}
+
+TEST_CASE("the equalizer's switch, presets and sliders set it (#422)",
+          "[library][settings][equalizer]") {
+    using am::common::EqualizerBody;
+    const ImVec2 size{700.0f, 500.0f};
+    const Headless imgui{size};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    am::client::EqualizerPanel panel;
+    ImGuiIO& io = ImGui::GetIO();
+    const auto frame = [&] {
+        io.DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({0.0f, 0.0f});
+        ImGui::SetNextWindowSize(size);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
+        ImGui::Begin("equalizer", nullptr, ImGuiWindowFlags_NoDecoration);
+        ImGui::PopStyleVar();
+        ImGui::SetCursorScreenPos({0.0f, 0.0f});
+        panel.draw(scene.fonts, scene.state, *scene.link, 600.0f);
+        ImGui::End();
+        ImGui::Render();
+    };
+    const auto press = [&](ImVec2 at) {
+        io.AddMousePosEvent(at.x, at.y);
+        frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        frame();
+    };
+    const auto release = [&] {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        frame();
+    };
+    // Below the switch and the row of presets, a slider every 2.7 em, its
+    // values on top: `down` goes from 0, its top, to 1.
+    const float em = ImGui::GetFontSize();
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float gap = em * 0.2f + style.ItemSpacing.y;
+    const float chip_row = ImGui::GetFrameHeight() + style.ItemSpacing.y;
+    const float chips = 2.0f * chip_row + gap;
+    const auto slider = [&](int band, float down) {
+        const float top = chips + gap + am::client::kBodySize * 1.04f;
+        return ImVec2{em * 2.7f * (static_cast<float>(band) + 0.5f), top + em * 8.0f * down};
+    };
+    scene.state.has_equalizer = true;
+    frame();
+    CHECK(panel.shown() == EqualizerBody{});
+
+    // Off, the sliders do nothing.
+    press(slider(3, 0.15f));
+    release();
+    CHECK(panel.shown() == EqualizerBody{});
+
+    press({em, em * 0.6f});
+    release();
+    CHECK(panel.shown().on == 1);
+    const auto asked = scene.wait_for_command(am::client::Command::SetEqualizer);
+    REQUIRE(asked);
+
+    // The daemon has it: from now on its state is what shows.
+    scene.state.equalizer = panel.shown();
+    scene.state.last_result = asked;
+    frame();
+
+    // Held near the top, a band goes up, and stays there though the daemon's
+    // state is still the old one.
+    press(slider(3, 0.15f));
+    const std::int16_t raised = panel.shown().gains[3];
+    CHECK(raised > 60);
+    CHECK(raised % 5 == 0); // half a dB at a time
+    CHECK(panel.shown().gains[2] == 0);
+    io.AddMousePosEvent(slider(3, 0.85f).x, slider(3, 0.85f).y);
+    frame();
+    CHECK(panel.shown().gains[3] < -60);
+    release();
+    frame();
+    CHECK(panel.shown().gains[3] < -60);
+
+    // Another window's change arrives with a newer answer.
+    scene.state.last_result = am::client::CommandResult{.id = asked->id + 100,
+                                                        .command = am::client::Command::Play,
+                                                        .outcome = am::client::CommandOutcome::Ok};
+    scene.state.equalizer.gains.fill(20);
+    frame();
+    CHECK(panel.shown().gains[3] == 20);
+
+    // Every preset can be picked, and turns it on.
+    scene.state.equalizer = {};
+    frame();
+    const float presets_y = chips - chip_row * 0.6f;
+    std::set<std::size_t> picked;
+    for (float x = em; x < 600.0f; x += em) {
+        press({x, presets_y});
+        release();
+        for (std::size_t i = 0; i < am::client::kEqualizerPresets.size(); ++i) {
+            if (panel.shown().on == 1 &&
+                panel.shown().gains == am::client::kEqualizerPresets[i].gains) {
+                picked.insert(i);
+            }
+        }
+    }
+    CHECK(picked.size() == am::client::kEqualizerPresets.size());
 }
 
 TEST_CASE("Search and Settings take turns in the middle (#470)", "[library][settings]") {

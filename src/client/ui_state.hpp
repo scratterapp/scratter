@@ -71,6 +71,7 @@ enum class Command : std::uint8_t {
     Previous,
     SetRepeatMode,
     SetShuffle,
+    SetEqualizer,
     GetQueue,
 };
 
@@ -160,6 +161,11 @@ struct DaemonState {
     // each frame doesn't copy up to 64 KiB of items, and comparing two states
     // compares the pointer.
     std::shared_ptr<const common::QueueList> queue_list;
+
+    // From the newest EqualizerEvent (#422). has_equalizer works like
+    // has_playback, and stays false with a daemon that has no equalizer.
+    bool has_equalizer = false;
+    common::EqualizerBody equalizer{};
 
     // From the newest AuthStatusEvent: whether an Apple ID is signed in, so
     // songs play in full (#127). has_auth works like has_playback.
