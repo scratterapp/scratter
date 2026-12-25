@@ -133,10 +133,10 @@ class LibraryView {
     // `playlist_name` are the playlist (or Home's album) the queue comes from.
     void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_id,
                         std::string_view playlist_name, const DaemonState& state, DaemonLink& link);
-    // Plays row `index` of the queue shown now: ReplaceQueue with the same
-    // items, that row as current. The daemon moves the queue's revision
-    // (QueueChangedEvent), the link fetches the list again, and the playlist
-    // the queue came from stays the one "Playing from" names.
+    // Asks the daemon to play, remove or move a row of the queue shown now. It
+    // names the queue's revision, so the daemon refuses a change to a list that
+    // has moved on. The playlist the queue came from stays the one "Playing
+    // from" names, unless its last song goes.
     void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);
     // `request` changes the queue but not what it came from: when the daemon
     // has done it, the playlist that plays now is still the one named.
