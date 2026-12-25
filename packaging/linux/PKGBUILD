@@ -6,12 +6,12 @@ pkgrel=1
 pkgdesc="Unofficial Apple Music player, not affiliated with Apple"
 arch=(x86_64)
 url="https://github.com/scratterapp/scratter"
-license=('MIT AND Zlib AND BSD-3-Clause AND OFL-1.1 AND Apache-2.0 AND CC-BY-4.0')
+license=('MIT AND Zlib AND BSD-3-Clause AND HPND-sell-variant AND OFL-1.1 AND Apache-2.0 AND CC-BY-4.0')
 depends=(
   alsa-lib curl freetype2 glib2 glibc hicolor-icon-theme libgcc libjpeg-turbo
   libpipewire libpng libsecret libstdc++ qt6-base qt6-webengine systemd-libs
-  # SDL loads these at run time, so namcap calls them unneeded.
-  libgl libx11 libxcursor libxext libxi libxkbcommon libxrandr wayland
+  # SDL loads or runs these at run time, so namcap calls them unneeded.
+  libgl libx11 libxcursor libxext libxi libxkbcommon libxrandr wayland xdg-utils
 )
 makedepends=(cmake git libdecor libxss libxtst mesa ninja wayland-protocols)
 optdepends=(
@@ -20,6 +20,8 @@ optdepends=(
   'rtkit: steadier audio, through real-time priority'
 )
 source=("git+$url.git#tag=v$pkgver")
+# A file inside the tag can't hold the tag's own checksum. The published copy has
+# it (docs/release-checklist.md).
 sha256sums=('SKIP')
 
 # Configuring downloads the libraries CMake pins. It can't move to prepare(),

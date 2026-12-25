@@ -142,7 +142,9 @@ yet (Apple Music in the daemon, `src/net/`), so they're checks for then.
 - [ ] **Crash dumps are decided.** A crash dump holds the token. Either mark
   release builds non-dumpable or say in the privacy note where dumps go.
 - [ ] **Downloads can be checked.** Each release lists SHA-256 checksums of its
-  files, and the release tag is signed.
+  files, and the release tag is signed. Before publishing the Arch package, run
+  `updpkgsums` (from `pacman-contrib`) on the copy of `packaging/linux/PKGBUILD` that gets
+  published, so it holds the tag's checksum instead of `SKIP` and a moved tag stops the build.
 - [ ] **GitHub's safety switches are on.** Secret scanning with push
   protection, Dependabot alerts, private vulnerability reporting (which
   `SECURITY.md` points to), and passing CI required before a merge to `main`.
