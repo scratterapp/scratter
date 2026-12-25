@@ -74,6 +74,7 @@ enum class Opcode : std::uint8_t {
     NextTrackReq = 0x17,     // the next item in the play queue
     PreviousTrackReq = 0x18, // the item before, or the start of this one
     SetRepeatModeReq = 0x19, // Off, All or One (RepeatMode)
+    SetEqualizerReq = 0x1A,  // on or off, and the ten gains
 
     // Queue mutation (0x20 - 0x2F)
     QueueReplaceReq = 0x20,
@@ -95,6 +96,7 @@ enum class Opcode : std::uint8_t {
     QueueChangedEvent = 0x86, // the queue changed: its length and revision, not the items
     QueueListEvent = 0x87,    // the whole queue, to the client that sent QueueGetReq
     SignInPageEvent = 0x88,   // the sign-in page's address, to the client that asked to sign in
+    EqualizerEvent = 0x89,    // how the equalizer is set
 };
 
 // An Opcode can hold any byte, including ones that aren't listed above (a byte
@@ -117,6 +119,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::NextTrackReq:
     case Opcode::PreviousTrackReq:
     case Opcode::SetRepeatModeReq:
+    case Opcode::SetEqualizerReq:
     case Opcode::QueueReplaceReq:
     case Opcode::QueueAppendReq:
     case Opcode::QueueRemoveReq:
@@ -134,6 +137,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::QueueChangedEvent:
     case Opcode::QueueListEvent:
     case Opcode::SignInPageEvent:
+    case Opcode::EqualizerEvent:
         return true;
     }
     return false;
