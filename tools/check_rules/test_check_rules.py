@@ -464,7 +464,7 @@ class CleanPullRequest(unittest.TestCase):
             (self.FOOTER, ""),
         ):
             with self.subTest(text=text):
-                self.assertEqual(check_rules.clean_pr(text), want)
+                self.assertEqual(check_rules.clean_description(text), want)
 
     def test_leaves_other_text_alone(self):
         for text in (
@@ -475,11 +475,11 @@ class CleanPullRequest(unittest.TestCase):
             "<!-- What changed and why? -->\nCloses #1\n\n---\n_Thanks_",
         ):
             with self.subTest(text=text):
-                self.assertEqual(check_rules.clean_pr(text), text)
+                self.assertEqual(check_rules.clean_description(text), text)
 
     def test_command_line_keeps_the_bytes(self):
         script = str(Path(check_rules.__file__))
-        run = subprocess.run([sys.executable, "-I", script, "clean-pr"],
+        run = subprocess.run([sys.executable, "-I", script, "clean-description"],
                              input=f"{self.MARKER}\r\nCaf\u00e9\r\n".encode(), capture_output=True)
         self.assertEqual((run.returncode, run.stdout), (0, "Caf\u00e9\r\n".encode()))
 

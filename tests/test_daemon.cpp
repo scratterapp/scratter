@@ -40,6 +40,7 @@
 
 #include <csignal>
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -1985,6 +1986,31 @@ AuthStatusBody settled_auth_status(Client& client) {
 }
 
 } // namespace
+
+TEST_CASE("a release build turns crash dumps off, unless it's told not to (#299)", "[daemon]") {
+    rlimit ours{};
+    REQUIRE(::getrlimit(RLIMIT_CORE, &ours) == 0);
+#ifdef NDEBUG
+    const rlim_t usual = 1; // none (src/pal/linux/crash_dumps.cpp)
+#else
+    const rlim_t usual = ours.rlim_cur;
+#endif
+    const auto limit_of = [](const std::string& name, const std::vector<std::string>& extra) {
+        Daemon daemon(name, extra);
+        auto reactor = Reactor::create();
+        REQUIRE(reactor.has_value());
+        Client client(std::move(*reactor));
+        REQUIRE(client.connect(name)); // so it's past its start
+        rlimit limit{};
+        REQUIRE(::prlimit(daemon.pid, RLIMIT_CORE, nullptr, &limit) == 0);
+        REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+        CHECK(daemon.wait_for_exit(10s) == 0);
+        return limit.rlim_cur;
+    };
+    RuntimeDir dir;
+    CHECK(limit_of(unique_name() + "-dumps-usual", {}) == usual);
+    CHECK(limit_of(unique_name() + "-dumps-kept", {"--crash-dumps"}) == ours.rlim_cur);
+}
 
 TEST_CASE("a signed-in daemon signs out, and only asks the keyring once", "[daemon][auth]") {
     SignedInKeyring keys("daemon-auth-signed-in");

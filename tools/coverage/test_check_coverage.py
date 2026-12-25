@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Tests for check_coverage.py. ctest runs them as check_coverage_tests."""
 
+import contextlib
 import importlib.util
+import io
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -103,6 +106,66 @@ class ReasonNotCounted(unittest.TestCase):
             self.assertTrue(path.endswith((".cpp", ".cc")), path)
             self.assertTrue((check_coverage.REPO / path).is_file(), path)
         self.assertIsNone(check_coverage.reason_not_counted("src/pal/linux/web_view_none.hpp", built=True))
+
+class Marker(unittest.TestCase):
+    def test_reads_the_reason_at_the_end_of_a_line(self):
+        for line in ("    recover();  // coverage: no sound card in CI",
+                     "    x = 1'000'000 + '\\'';  // coverage: no sound card in CI",
+                     '    log("// no");  // coverage: no sound card in CI'):
+            self.assertEqual(check_coverage.marker_reason(line), "no sound card in CI", line)
+
+    def test_a_marker_without_a_reason_reads_as_empty(self):
+        for line in ("f();  // coverage:", "f();  // coverage:   ", "f();  // coverage: -"):
+            self.assertEqual(check_coverage.marker_reason(line), "", line)
+
+    def test_a_marker_inside_a_string_or_mid_line_doesnt_count(self):
+        for line in ('log("// coverage: x");',
+                     'log("\\" // coverage: x");',
+                     "f(); /* // coverage: x */ g();",
+                     "f();  // see // coverage: x",
+                     "f();  /* coverage: x */",
+                     "f();  // coverage is thin here"):
+            self.assertIsNone(check_coverage.marker_reason(line), line)
+
+
+class Main(unittest.TestCase):
+    def run_check(self, source: str, ran: dict) -> tuple[int, str]:
+        """Runs main() on a file whose every line changed; ran is gcov's line -> whether it ran."""
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder).resolve()
+            (repo / "src").mkdir()
+            (repo / "src/a.cpp").write_text(source, encoding="utf-8")
+            changed = {"src/a.cpp": set(range(1, len(source.splitlines()) + 1))}
+            counts = {str(repo / "src/a.cpp"): ran}
+            out = io.StringIO()
+            with mock.patch.object(check_coverage, "REPO", repo), \
+                    mock.patch.object(check_coverage, "changed_lines", return_value=changed), \
+                    mock.patch.object(check_coverage, "line_counts", return_value=counts), \
+                    mock.patch.object(check_coverage.sys, "argv", ["check", "--base", "b"]), \
+                    contextlib.redirect_stdout(out):
+                status = check_coverage.main()
+        return status, out.getvalue()
+
+    def test_skips_a_marked_line_and_prints_the_count(self):
+        status, out = self.run_check("a();\nb();  // coverage: no sound card\n"
+                                     "c();  // coverage: no session\n",
+                                     {1: True, 2: False, 3: False})
+        self.assertEqual(status, 0, out)
+        self.assertIn("src/a.cpp:2: skipped (no sound card)", out)
+        self.assertIn("src/a.cpp:3: skipped (no session)", out)
+        self.assertIn("skipped 2 changed lines", out)
+        self.assertIn("1 of 1 changed lines ran", out)
+
+    def test_an_unmarked_line_that_never_ran_still_counts(self):
+        status, out = self.run_check("a();  // coverage: no sound card\nb();\n", {1: False, 2: False})
+        self.assertEqual(status, 1, out)
+        self.assertIn("never ran: 2", out)
+        self.assertIn("skipped 1 changed line marked", out)
+
+    def test_fails_on_a_marker_without_a_reason(self):
+        status, out = self.run_check("a();\nb();  // coverage:\n", {1: True, 2: True})
+        self.assertEqual(status, 1, out)
+        self.assertIn("src/a.cpp:2: `// coverage:` without a reason", out)
 
 
 if __name__ == "__main__":

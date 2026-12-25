@@ -28,7 +28,7 @@ jobs:
           DESCRIPTION: ${{ github.event.pull_request.body }}
         run: |
           printf '%s' "$DESCRIPTION" > "$RUNNER_TEMP/original"
-          python3 -I tools/check_rules/check_rules.py clean-pr < "$RUNNER_TEMP/original" > "$RUNNER_TEMP/cleaned"
+          python3 -I tools/check_rules/check_rules.py clean-description < "$RUNNER_TEMP/original" > "$RUNNER_TEMP/cleaned"
           if ! cmp -s "$RUNNER_TEMP/original" "$RUNNER_TEMP/cleaned"; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
             echo "cleaned=$(base64 -w0 "$RUNNER_TEMP/cleaned")" >> "$GITHUB_OUTPUT"
