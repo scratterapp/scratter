@@ -10,7 +10,8 @@
 //                         most once per frame interval if it has one
 //   otherwise             draw after an event, plus once each whole second
 //                         while ticking (playing, so the progress bar's
-//                         clock moves; main_client.cpp turns it on)
+//                         clock moves; main_client.cpp turns it on), and
+//                         once at a set time if there is one
 //
 // Dear ImGui sometimes needs a second frame to settle after input (a hover
 // highlight, a layout that changed size), so an event buys two frames.
@@ -21,6 +22,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 
 namespace am::client {
 
@@ -57,6 +59,10 @@ class FramePacer {
     }
     // On while the clock on screen should move once a second.
     void set_ticking(bool ticking) { ticking_ = ticking; }
+    // A frame is due at `at_ms` though nothing else happens until then, as when a
+    // cover is to be fetched again (#544). It stays due until this is called
+    // again, so say after each frame when the next one is, or that there's none.
+    void set_wake_at(std::optional<std::uint64_t> at_ms) { wake_at_ms_ = at_ms; }
 
     // How long the loop may wait for the next event before calling
     // should_draw() again. 0 means don't wait at all, kWaitForever means
@@ -71,14 +77,22 @@ class FramePacer {
         if (animating_) {
             return static_cast<std::int32_t>(next_animation_ms() - now_ms);
         }
-        if (!ticking_) {
-            return kWaitForever;
+        // should_draw() said no, so neither of these has come yet.
+        if (ticking_ && wake_at_ms_) {
+            return static_cast<std::int32_t>(std::min(next_tick_ms_, *wake_at_ms_) - now_ms);
         }
-        return static_cast<std::int32_t>(next_tick_ms_ - now_ms);
+        if (ticking_) {
+            return static_cast<std::int32_t>(next_tick_ms_ - now_ms);
+        }
+        if (wake_at_ms_) {
+            return static_cast<std::int32_t>(*wake_at_ms_ - now_ms);
+        }
+        return kWaitForever;
     }
 
     [[nodiscard]] bool should_draw(std::uint64_t now_ms) const {
-        return !hidden_ && (animation_due(now_ms) || frames_owed_ > 0 || tick_due(now_ms));
+        return !hidden_ && (animation_due(now_ms) || frames_owed_ > 0 || tick_due(now_ms) ||
+                            (wake_at_ms_ && now_ms >= *wake_at_ms_));
     }
 
     void on_frame_drawn(std::uint64_t now_ms) {
@@ -109,6 +123,7 @@ class FramePacer {
     // first event.
     std::int32_t frames_owed_ = kFramesPerEvent;
     std::uint64_t next_tick_ms_ = 0;
+    std::optional<std::uint64_t> wake_at_ms_;
     std::uint64_t frame_interval_ms_ = 0; // while animating; 0 for every frame
     std::uint64_t last_frame_ms_ = 0;
 };
