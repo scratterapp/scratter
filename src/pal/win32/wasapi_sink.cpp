@@ -325,6 +325,7 @@ struct ReopenHook {
 SRWLOCK g_sinks_lock = SRWLOCK_INIT;
 std::vector<ReopenHook*> g_sinks;
 std::atomic<std::uint64_t> g_streams_opened{0};
+std::atomic<std::uint64_t> g_wakes{0};
 
 } // namespace
 
@@ -686,6 +687,9 @@ struct AudioSink::Impl {
     // The audio thread's loop. Requests come first in the wait list, so a
     // stop() is answered even while the buffer event keeps firing.
     void run() {
+        // buffer_event comes last, so the wait can leave it out while the
+        // stream is stopped: Windows goes on setting it every period of a
+        // stopped shared stream, 100 times a second, for nothing.
         const HANDLE waits[] = {request_event, device_event, buffer_event};
         for (;;) {
             // No stream: try for one now and then. Playing: notice a stream
@@ -696,7 +700,8 @@ struct AudioSink::Impl {
             } else if (running) {
                 timeout = kStalledMs;
             }
-            const DWORD woke = ::WaitForMultipleObjects(3, waits, FALSE, timeout);
+            const DWORD woke = ::WaitForMultipleObjects(running ? 3 : 2, waits, FALSE, timeout);
+            g_wakes.fetch_add(1, std::memory_order_relaxed);
             if (woke == WAIT_OBJECT_0) {
                 if (request == Request::Quit) {
                     return;
@@ -766,6 +771,8 @@ struct AudioSink::Impl {
         // Queue a buffer of silence first, so the first period doesn't start
         // with an empty buffer.
         (void)fill(/*silence=*/true);
+        // Set while the stream was stopped, it would ask for a period too early.
+        ::ResetEvent(buffer_event);
         if (const HRESULT hr = client->Start(); FAILED(hr)) {
             if (stream_lost(hr)) {
                 close_stream();
@@ -929,6 +936,8 @@ void reopen_all() noexcept {
 }
 
 std::uint64_t streams_opened() noexcept { return g_streams_opened.load(); }
+
+std::uint64_t wakes() noexcept { return g_wakes.load(); }
 
 } // namespace wasapi_testing
 
