@@ -33,6 +33,7 @@
 #include "client/daemon_starter.hpp"
 #include "client/frame_pacer.hpp"
 #include "client/live_redraw.hpp"
+#include "client/now_playing_text.hpp"
 #include "client/start_daemon.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
@@ -454,6 +455,7 @@ int run_window(int argc, char** argv) {
                                                       options->vault_service);
         }};
 
+    std::string shown_title = title;
     am::client::FramePacer pacer;
     int frames_drawn = 0;
     bool quit = false;
@@ -493,6 +495,11 @@ int run_window(int argc, char** argv) {
             pacer.on_event(); // a daemon that ended wakes nothing by itself
         }
         telemetry.update(state);
+        // Before a hidden window returns below: the taskbar shows it then too (#622).
+        if (std::string now = am::client::title_with_song(state, title); now != shown_title) {
+            shown_title = std::move(now);
+            SDL_SetWindowTitle(window.get(), shown_title.c_str());
+        }
         // Every frame, whichever view is shown: a playlist opened and left
         // before the queue is looked at still names the queue's songs.
         queue_view.follow(state);
