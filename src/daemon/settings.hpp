@@ -127,10 +127,8 @@ read_gains(std::string_view text) {
                     settings.repeat = mode;
                 }
             }
-        } else if (key == "shuffle") {
-            if (value == "on" || value == "off") {
-                settings.shuffle = value == "on";
-            }
+        } else if (key == "shuffle" && (value == "on" || value == "off")) {
+            settings.shuffle = value == "on";
         } else if (key == "equalizer") {
             if (value == "on" || value == "off") {
                 settings.equalizer_on = value == "on";
