@@ -113,7 +113,7 @@ if(LINUX)
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
          test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
-         test_loopback_listener test_settings_files test_crash_dumps_linux)
+         test_loopback_listener test_settings_files test_crash_dumps_linux test_alsa_recovery)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -178,6 +178,8 @@ if(LINUX)
     target_link_libraries(test_mpris_controls PRIVATE PkgConfig::LIBSYSTEMD)
     # Plays a sound card's owner (WirePlumber) over D-Bus with sd-bus.
     target_link_libraries(test_device_reservation PRIVATE PkgConfig::LIBSYSTEMD)
+    # Plays a sound card that breaks, in place of alsa-lib's playback calls.
+    target_link_libraries(test_alsa_recovery PRIVATE PkgConfig::ALSA)
     # Plays a broken keyring with sd-bus, and resets libsecret between tests.
     target_link_libraries(test_secret_vault PRIVATE PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
 endif()
