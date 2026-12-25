@@ -204,10 +204,28 @@ song.
   asked for themselves, in RAM or not.
 - Our daemon's part while playing was 1.6 to 1.8% of a core and 7 MB committed. The
   page's process used the most, 3.6 to 4.0%.
-- Paused and stopped are over the goals above (0.5%, 50 wake-ups):
-  [#551](https://github.com/scratterapp/scratter/issues/551).
+- Paused and stopped were over the goals above (0.5%, 50 wake-ups):
+  [#551](https://github.com/scratterapp/scratter/issues/551). The next table has
+  them with the fix.
 - The window (`am-ui`) isn't in the table: 0.2 to 0.5% of a core while playing
   and about 87 MB committed.
+
+**With #561 and #562**, which let the page's audio and the sound output's thread
+sleep while nothing plays. Measured the same evening, one run of 30 seconds each,
+with a release build of `main` plus the other pull requests open then:
+
+| | CPU, of one core | Wake-ups a second | Working sets, added up | Committed memory |
+| --- | --- | --- | --- | --- |
+| Playing a song | 11.6% | 1855 | 529 MB | 224 MB |
+| Paused after it | 0.05% | 22 | 529 MB | 223 MB |
+| Stopped, before any song | 0.6% | 5 | 447 MB | 182 MB |
+
+- Paused is now under both goals. Stopped is under the one for wake-ups; its CPU
+  was nearly all WebView2's browser process, about a minute after the start.
+- Playing came out higher than in the first table. The PC was busier (24% load at
+  the end of the run), and it's one run, so it doesn't show whether our code got
+  slower.
+- The song went on after the pause, and the log had no late buffers.
 
 **Our own code alone**, `windows-msvc-release`, `main` at 026d3e6 with #547 to
 #550. Three runs each, six for the IPC:
