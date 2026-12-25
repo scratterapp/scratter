@@ -1,7 +1,6 @@
 #pragma once
 
-// Starting a program of its own on Linux: what launch_ui()
-// (process_launch.cpp) and launch_daemon() (daemon_launch.cpp) share.
+// What launch_ui() and launch_daemon() share on Linux.
 
 #include <expected>
 #include <filesystem>
@@ -20,18 +19,8 @@ extern char** environ; // NOLINT(readability-redundant-declaration)
 
 namespace am::pal::child_process {
 
-// posix_spawn's two option objects, set up for a program that lives on its
-// own. Four things it would otherwise inherit from us are reset:
-//
-//   - The signals. A new process starts with its parent's blocked set, and the
-//     daemon blocks SIGINT and SIGTERM to read them from a signalfd
-//     (signalfd_shutdown.cpp). Left blocked, `kill` would do nothing.
-//   - The session. In one of its own (POSIX_SPAWN_SETSID), it isn't closed by
-//     a Ctrl-C meant for us, or by our terminal closing.
-//   - Standard input, which reads /dev/null: a background process that reads
-//     the terminal gets stopped.
-//   - Every other open file: one without O_CLOEXEC, such as a launcher's lock
-//     or pipe, would stay open for as long as the program runs.
+// For a program that outlives us: no blocked signals (the daemon blocks SIGINT and SIGTERM for its
+// signalfd), a session of its own, nothing on standard input and none of our open files.
 struct SpawnOptions {
     posix_spawn_file_actions_t actions{};
     posix_spawnattr_t attributes{};
@@ -58,13 +47,10 @@ struct SpawnOptions {
     SpawnOptions& operator=(const SpawnOptions&) = delete;
 };
 
-// A missing or non-executable program is an error here (ENOENT, EACCES), and
-// no process is left behind.
 [[nodiscard]] inline std::expected<pid_t, std::error_code>
 start(const std::filesystem::path& program, std::span<const std::string> args,
       const SpawnOptions& options) {
-    // posix_spawn doesn't change the strings, but its type says char*, so
-    // they're copied into strings of our own.
+    // posix_spawn doesn't change the strings, but its type says char*.
     std::vector<std::string> words;
     words.reserve(args.size() + 1);
     words.push_back(program.string());

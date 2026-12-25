@@ -1,8 +1,4 @@
-// launch_daemon() on Linux (src/pal/interfaces/daemon_launch.hpp).
-//
-// The daemon stays the window's child until the window closes. One that quits
-// before that, after the window has let go of its LaunchedDaemon, shows in `ps`
-// as <defunct> until then. Harmless.
+// A daemon that quits while the window is open stays in `ps` as <defunct> until the window closes.
 
 #include "daemon_launch.hpp"
 
@@ -72,8 +68,7 @@ std::expected<LaunchedDaemon, std::error_code> launch_daemon(const std::filesyst
     if (!is_plain_file_name(log_name) || std::ranges::any_of(args, has_zero_byte)) {
         return std::unexpected(std::make_error_code(std::errc::invalid_argument));
     }
-    // Before touching the log, so a missing daemon doesn't push out the log
-    // of the last one that ran.
+    // Before touching the log, so a missing daemon doesn't push out the last one's.
     if (::access(program.c_str(), X_OK) != 0) {
         return std::unexpected(last_error());
     }
@@ -81,6 +76,7 @@ std::expected<LaunchedDaemon, std::error_code> launch_daemon(const std::filesyst
     if (!folder) {
         return std::unexpected(folder.error());
     }
+    // If two daemons start at once, the first one's log goes on in the .old file.
     std::filesystem::path log_path = *folder / log_name;
     std::filesystem::path old = log_path;
     old += ".old";
@@ -94,8 +90,7 @@ std::expected<LaunchedDaemon, std::error_code> launch_daemon(const std::filesyst
     ::posix_spawn_file_actions_addopen(&options.actions, STDOUT_FILENO, log_path.c_str(),
                                        join_flags<int>(O_WRONLY, O_CREAT, O_TRUNC, O_APPEND), 0600);
     ::posix_spawn_file_actions_adddup2(&options.actions, STDOUT_FILENO, STDERR_FILENO);
-    // Its own folder, so it doesn't keep the one the window was started from
-    // in use.
+    // So it doesn't keep the folder the window was started from in use.
     ::posix_spawn_file_actions_addchdir_np(&options.actions, program.parent_path().c_str());
     const auto pid = child_process::start(program, args, options);
     if (!pid) {
