@@ -1999,6 +1999,29 @@ TEST_CASE("removing the song that plays goes to the next one in its play state",
     }
 }
 
+TEST_CASE("removing the song that stopped by itself doesn't start the next one",
+          "[playback][queue][edit]") {
+    SongFixture f({song(1), song(2), song(3)}, 1);
+    SECTION("the page couldn't play it") { f.playback->stop_song(); }
+    SECTION("the user signed out") { CHECK(f.playback->on_signed_out()); }
+    SECTION("the user signed out on the way to it") {
+        CHECK(f.playback->play_from_queue(1, revision(f)) == CommandStatus::Ok);
+        CHECK(f.playback->on_signed_out());
+    }
+    CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    // Another one before the switch is done, too.
+    CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 1);
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    // Asking for a song still plays it: nobody had asked for that Stop.
+    CHECK(f.playback->play_from_queue(0, revision(f)) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.audio->state() == PlaybackState::Playing);
+}
+
 TEST_CASE("removing the last song while it plays stops on the new last one",
           "[playback][queue][edit]") {
     SongFixture f({song(1), song(2)}, 1);
