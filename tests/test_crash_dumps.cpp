@@ -1,5 +1,5 @@
-// src/pal/interfaces/crash_dumps.hpp (#299). Neither platform has it yet. One
-// that gets it brings its own tests and takes this case off its list.
+// src/pal/interfaces/crash_dumps.hpp (#299) on Windows, which doesn't have it
+// yet. Linux's own tests are in test_crash_dumps_linux.cpp.
 
 #include "crash_dumps.hpp"
 
