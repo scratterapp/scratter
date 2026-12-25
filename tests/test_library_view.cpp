@@ -256,7 +256,9 @@ struct Scene {
             return nullptr;
         }
         const ImGuiWindow* window = context.OpenPopupStack.back().Window;
-        const bool modal = window != nullptr && (window->Flags & ImGuiWindowFlags_Modal) != 0;
+        const bool modal =
+            window != nullptr && (static_cast<unsigned>(window->Flags) &
+                                  static_cast<unsigned>(ImGuiWindowFlags_Modal)) != 0U;
         return modal ? window : nullptr;
     }
     [[nodiscard]] static std::size_t open_popups() {
