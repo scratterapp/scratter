@@ -189,6 +189,7 @@ add_executable(am-ui
     views/cover_art.cpp
     views/auth_chip.cpp
     views/drawing.cpp
+    views/equalizer_panel.cpp
     views/home_view.cpp
     views/library_view.cpp
     views/now_playing.cpp

@@ -216,6 +216,11 @@ class ControlServer {
     // main() calls it when a vault call is done.
     void broadcast_auth();
 
+    // How the equalizer is set (#422). Setting it is heard at once, and tells
+    // no one: main() does it before any client connects, with last time's.
+    void set_equalizer(const common::EqualizerBody& wanted);
+    [[nodiscard]] const common::EqualizerBody& equalizer() const { return equalizer_; }
+
     // Sends a RaiseWindowEvent to every connected window (a client whose
     // hello said common::kWindowPeerName), so it comes to the front. Returns
     // how many got it; 0 means no window is open, and main() starts one
@@ -254,6 +259,7 @@ class ControlServer {
     void send_queue_status(Client& client);
     void send_queue_list(Client& client);
     void send_auth(Client& client);
+    void send_equalizer(Client& client);
     void send(Client& client, std::span<const std::byte> frame);
     void remove_closed_clients();
 
@@ -262,6 +268,7 @@ class ControlServer {
 
     pal::IpcListener listener_;
     audio::AudioPath& audio_;
+    common::EqualizerBody equalizer_{}; // what audio_ plays with; it can't be asked
     std::function<void()> on_change_;
     TrackHooks tracks_;
     AuthHooks auth_;

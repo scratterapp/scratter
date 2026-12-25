@@ -3,8 +3,11 @@
 #include "common/app_name.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <utility>
 
 namespace am::daemon {
@@ -99,6 +102,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         send_state(client);
         send_track(client);
         send_queue_status(client);
+        send_equalizer(client);
         send_auth(client);
         return;
     }
@@ -169,6 +173,24 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         reply(client, header, CommandStatus::Ok);
         if (changed) {
             broadcast_state();
+        }
+        return;
+    }
+    case Opcode::SetEqualizerReq: {
+        const auto body = common::decode_body<common::EqualizerBody>(payload);
+        if (!body) {
+            reply(client, header, CommandStatus::BadRequest); // wrong size, or a gain past 12 dB
+            return;
+        }
+        const common::EqualizerBody before = equalizer_;
+        set_equalizer(*body);
+        reply(client, header, CommandStatus::Ok);
+        if (equalizer_ != before) {
+            for (auto& each : clients_) {
+                if (!each->closed) {
+                    send_equalizer(*each);
+                }
+            }
         }
         return;
     }
@@ -408,6 +430,22 @@ void ControlServer::broadcast_queue() {
 
 void ControlServer::send_auth(Client& client) {
     send(client, common::encode_message(next_header(Opcode::AuthStatusEvent), auth_.current()));
+}
+
+void ControlServer::send_equalizer(Client& client) {
+    send(client, common::encode_message(next_header(Opcode::EqualizerEvent), equalizer_));
+}
+
+void ControlServer::set_equalizer(const common::EqualizerBody& wanted) {
+    static_assert(common::kEqualizerBands == audio::kEqualizerBands);
+    static_assert(common::kMaxEqualizerGain == audio::kEqualizerMaxDb * 10.0);
+    equalizer_ = {.on = wanted.on, .reserved = 0, .gains = wanted.gains, .reserved_tail = {}};
+    std::optional<std::array<double, audio::kEqualizerBands>> gains_db;
+    if (equalizer_.on != 0) {
+        std::ranges::transform(equalizer_.gains, gains_db.emplace().begin(),
+                               [](std::int16_t tenths) { return tenths / 10.0; });
+    }
+    audio_.set_equalizer(gains_db);
 }
 
 void ControlServer::broadcast_auth() {

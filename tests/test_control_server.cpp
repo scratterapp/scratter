@@ -393,3 +393,71 @@ TEST_CASE("shuffle is told with the state and the queue", "[server][shuffle]") {
     CHECK(f.queue_changed() == revision + 2);
     CHECK(f.ids() == original);
 }
+
+TEST_CASE("the equalizer is set, kept while off, and told to everyone (#422)",
+          "[server][equalizer]") {
+    Fixture f;
+    CHECK(f.server->equalizer() == EqualizerBody{});
+    const auto told = [&f] {
+        const auto message = f.next_message();
+        REQUIRE(message);
+        REQUIRE(message->opcode == Opcode::EqualizerEvent);
+        const auto body = decode_body<EqualizerBody>(message->payload);
+        REQUIRE(body);
+        return *body;
+    };
+
+    EqualizerBody wanted{
+        .on = 1, .reserved = 0, .gains = {60, 50, 0, 0, 0, 0, 0, 0, 0, -120}, .reserved_tail = {}};
+    CHECK(f.answer(f.send(Opcode::SetEqualizerReq, wanted)) == CommandStatus::Ok);
+    CHECK(told() == wanted);
+    CHECK(f.server->equalizer() == wanted);
+
+    CHECK(f.answer(f.send(Opcode::SetEqualizerReq, wanted)) == CommandStatus::Ok); // as it is
+    EqualizerBody bad = wanted;
+    bad.gains[3] = 121;
+    CHECK(f.answer(f.send(Opcode::SetEqualizerReq, bad)) == CommandStatus::BadRequest);
+    CHECK(f.answer(f.send(Opcode::SetEqualizerReq)) == CommandStatus::BadRequest);
+    f.nothing_more();
+
+    wanted.on = 0;
+    CHECK(f.answer(f.send(Opcode::SetEqualizerReq, wanted)) == CommandStatus::Ok);
+    CHECK(told().gains == wanted.gains);
+
+    // Each hello brings it.
+    (void)f.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("again")});
+    const auto message = f.wait_for(Opcode::EqualizerEvent);
+    REQUIRE(message);
+    CHECK(decode_body<EqualizerBody>(message->payload) == wanted);
+}
+
+TEST_CASE("the equalizer changes what plays (#422)", "[server][equalizer]") {
+    Fixture f;
+    // How loud the 440 Hz tone comes out, once the change has faded in.
+    const auto loudness = [&f] {
+        std::vector<float> out(960);
+        double sum = 0.0;
+        for (int i = 0; i < 200; ++i) {
+            f.audio->top_up(f.sine);
+            f.audio->render(out);
+            if (i >= 100) {
+                for (const float sample : out) {
+                    sum += static_cast<double>(sample) * static_cast<double>(sample);
+                }
+            }
+        }
+        return sum;
+    };
+    f.audio->set_state(PlaybackState::Playing);
+    const double flat = loudness();
+    REQUIRE(flat > 0.0);
+    EqualizerBody quiet{.on = 1, .reserved = 0, .gains = {}, .reserved_tail = {}};
+    quiet.gains.fill(-120);
+    CHECK(f.answer(f.send(Opcode::SetEqualizerReq, quiet)) == CommandStatus::Ok);
+    CHECK(loudness() < flat * 0.2);
+    quiet.on = 0;
+    f.server->set_equalizer(quiet);
+    const double again = loudness();
+    CHECK(again > flat * 0.9);
+    CHECK(again < flat * 1.1);
+}

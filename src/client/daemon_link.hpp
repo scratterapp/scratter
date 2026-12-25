@@ -120,6 +120,10 @@ class DaemonLink {
     // Shuffles what comes after the item playing, or goes back to the original
     // order (#468). Ok once the daemon has it; DaemonState::shuffle follows.
     RequestId set_shuffle(bool on);
+    // Sets all of the equalizer (#422). Ok once the daemon has it;
+    // DaemonState::equalizer follows. Only when has_equalizer: a daemon from
+    // before it drops the connection.
+    RequestId set_equalizer(const common::EqualizerBody& wanted);
     // Switches to the tone or a test film. Ok once the switch has started;
     // DaemonState's track_* fields change when it's done. A daemon built
     // without CEF answers the films with NotSupported.

@@ -72,7 +72,7 @@
 // #41). What plays, the queue and the switches and seeks between items are kept by Playback
 // (playback.hpp, #143); run_daemon() wires it to everything else.
 //
-// The volume, the repeat mode and shuffle are kept across restarts (#385,
+// The volume, the repeat mode, shuffle and the equalizer are kept across restarts (#385,
 // settings.hpp).
 //
 // Startup, in order:
@@ -387,17 +387,17 @@ int run_daemon(int argc, char** argv) {
     // As full as the browser host's audio needs it (#316): deeper for WebView2.
     audio =
         std::make_unique<AudioPath>(sample_rate, am::daemon::BrowserHost::audio_target_frames());
-    // The volume, the repeat mode and shuffle from last time (#385). Only for the real
-    // daemon: one under another name is a test's or a developer's, and starts
-    // the same every time.
+    // The volume, the repeat mode, shuffle and the equalizer from last time (#385). Only for the
+    // real daemon: one under another name is a test's or a developer's, and starts the same every
+    // time.
     std::optional<std::filesystem::path> settings_folder;
     if (options->name == am::common::kDaemonName) {
         if (auto dir = am::pal::settings_dir()) {
             settings_folder = std::move(*dir);
         } else {
             std::fprintf(stderr,
-                         "no settings folder (%s); the volume, the repeat mode and shuffle "
-                         "won't be remembered\n",
+                         "no settings folder (%s); the volume, the repeat mode, shuffle and the "
+                         "equalizer won't be remembered\n",
                          dir.error().message().c_str());
         }
     }
@@ -1265,10 +1265,16 @@ int run_daemon(int argc, char** argv) {
                      sample_rate, name);
     }
 
+    server->set_equalizer({.on = std::uint8_t{settings.equalizer_on},
+                           .reserved = 0,
+                           .gains = settings.equalizer_gains,
+                           .reserved_tail = {}});
     auto current_settings = [&] {
         return am::daemon::Settings{.volume_percent = audio->volume(),
                                     .repeat = playback->repeat(),
-                                    .shuffle = playback->shuffled()};
+                                    .shuffle = playback->shuffled(),
+                                    .equalizer_on = server->equalizer().on != 0,
+                                    .equalizer_gains = server->equalizer().gains};
     };
 
     // run() with a look at the other threads after each pass. The timeout

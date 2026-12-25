@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstdint>
 #include <initializer_list>
 #include <string>
@@ -324,6 +325,35 @@ TEST_CASE("shuffle takes on or off (#468)", "[amctl]") {
     CHECK_FALSE(parse({"shuffle"}).has_value());
     CHECK_FALSE(parse({"shuffle", "yes"}).has_value());
     CHECK_FALSE(parse({"shuffle", "on", "off"}).has_value());
+}
+
+TEST_CASE("equalizer shows, turns on or off, or takes ten gains (#422)", "[amctl]") {
+    const auto show = parse({"equalizer"});
+    REQUIRE(show);
+    CHECK(show->command == Command::Equalizer);
+    CHECK_FALSE(show->equalizer_on);
+
+    const auto off = parse({"equalizer", "off"});
+    REQUIRE(off);
+    CHECK(off->equalizer_on == false);
+    CHECK_FALSE(off->equalizer_gains); // it keeps the ones it has
+
+    const auto set =
+        parse({"equalizer", "+6", "3.5", "0", "-0.4", "-12", "12", "1", "2", "3", "-3.25"});
+    REQUIRE(set);
+    CHECK(set->equalizer_on == true);
+    REQUIRE(set->equalizer_gains);
+    const std::array<std::int16_t, 10> tenths{60, 35, 0, -4, -120, 120, 10, 20, 30, -33};
+    CHECK(*set->equalizer_gains == tenths);
+
+    CHECK_FALSE(parse({"equalizer", "loud"}));
+    CHECK_FALSE(parse({"equalizer", "on", "off"}));
+    CHECK_FALSE(parse({"equalizer", "1", "2", "3", "4", "5", "6", "7", "8", "9"}));
+    CHECK_FALSE(parse({"equalizer", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}));
+    for (const std::string_view bad : {"12.1", "-13", "nan", "inf", "1dB", "", "+", "+-6", "1e9"}) {
+        INFO(bad);
+        CHECK_FALSE(parse({"equalizer", "0", "0", "0", "0", "0", "0", "0", "0", "0", bad}));
+    }
 }
 
 TEST_CASE("queue refuses what isn't an item", "[amctl][queue]") {

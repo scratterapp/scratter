@@ -57,6 +57,7 @@ struct Request {
     std::uint8_t volume_percent = 0;          // SetVolume only
     RepeatMode repeat_mode = RepeatMode::Off; // SetRepeatMode only
     bool shuffle = false;                     // SetShuffle only
+    EqualizerBody equalizer{};                // SetEqualizer only
     TrackSource source = TrackSource::Tone;   // LoadTrack only
     std::uint64_t position_micros = 0;        // Seek only
     std::uint64_t catalog_id = 0;             // LoadTrack of TrackSource::Catalog only
@@ -319,6 +320,7 @@ struct DaemonLink::Impl {
                 s.queue_revision = 0;
                 s.queue_list.reset();
                 s.has_auth = false;
+                s.has_equalizer = false;
             });
             queue_fetch.reset();
             arm_timer();
@@ -403,6 +405,17 @@ struct DaemonLink::Impl {
                 s.has_auth = true;
                 s.auth = body->state;
                 s.auth_problem = body->problem;
+            });
+            return true;
+        }
+        case Opcode::EqualizerEvent: {
+            auto body = decode_body<EqualizerBody>(payload);
+            if (!body) {
+                return false;
+            }
+            publish([&](DaemonState& s) {
+                s.has_equalizer = true;
+                s.equalizer = *body;
             });
             return true;
         }
@@ -556,6 +569,9 @@ struct DaemonLink::Impl {
             return transmit(
                 encode_message(make_header(Opcode::QueueShuffleReq, r.id),
                                QueueShuffleBody{.on = std::uint8_t{r.shuffle}, .reserved = {}}));
+        case Command::SetEqualizer:
+            return transmit(
+                encode_message(make_header(Opcode::SetEqualizerReq, r.id), r.equalizer));
         case Command::LoadTrack:
             return transmit(encode_message(
                 make_header(Opcode::LoadTrackReq, r.id),
@@ -696,6 +712,12 @@ RequestId DaemonLink::set_shuffle(bool on) {
     Request request;
     request.command = Command::SetShuffle;
     request.shuffle = on;
+    return impl_->enqueue(std::move(request));
+}
+RequestId DaemonLink::set_equalizer(const EqualizerBody& wanted) {
+    Request request;
+    request.command = Command::SetEqualizer;
+    request.equalizer = wanted;
     return impl_->enqueue(std::move(request));
 }
 RequestId DaemonLink::load_track(TrackSource source) { return ask(Command::LoadTrack, 0, source); }

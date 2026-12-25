@@ -15,6 +15,9 @@ section 3.4.2.
 - `queue_view.cpp`: the queue pane: the daemon's play queue, the song that
   plays lit up, with names from what the library and search loaded
   (`../queue_text.hpp`). "Queue" in the library's side bar opens it.
+- `settings_view.cpp`: the settings pane: the theme, the equalizer, the Apple ID
+  and the version.
+- `equalizer_panel.cpp`: the equalizer in it: a switch, presets and ten sliders.
 - `screen.hpp`: which of the two fills the window; each view can switch to the other.
 - `drawing.cpp`: what they share: the app label, round buttons, chips, small
   capitals, the made-up covers and text cut to fit.
