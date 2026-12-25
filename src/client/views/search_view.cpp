@@ -61,6 +61,11 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     const bool entered =
         ImGui::InputTextWithHint("##search", "Songs, albums, artists and playlists", box_.data(),
                                  box_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+    // Search puts the keyboard in the box from code, which shows ImGui's focus on
+    // it. Left with Escape, that goes too, or the player's keys stay ImGui's.
+    if (ImGui::IsItemDeactivated() && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        ImGui::SetNavCursorVisible(false);
+    }
     ImGui::SameLine(0.0f, em * 0.7f);
     const bool pressed = chip("Search", true);
     // Enter deactivates the box; keep the keyboard in it so typing goes on.

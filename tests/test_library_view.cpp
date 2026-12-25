@@ -673,6 +673,33 @@ TEST_CASE("the search box keeps the keyboard after Enter", "[library][view]") {
     CHECK_FALSE(io.WantTextInput);
 }
 
+TEST_CASE("Escape in the search box gives the player its keys back (#631)", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    SearchScene s;
+    s.open_search();
+
+    SECTION("with nothing typed") {
+        s.scene.frame();
+        s.scene.frame();
+    }
+    SECTION("with words in it") {
+        s.scene.frame();
+        s.scene.frame();
+        s.scene.type("hall");
+    }
+    SECTION("after a search") { s.type_and_enter("hallway"); }
+    s.scene.frame(); // Enter lets go of the box, which takes the keyboard back
+    s.scene.frame();
+    s.scene.frame();
+    REQUIRE(io.WantTextInput);
+    CHECK_FALSE(am::client::player_takes_keys());
+    s.scene.press(ImGuiKey_Escape);
+    CHECK_FALSE(io.WantTextInput);
+    CHECK(am::client::player_takes_keys());
+}
+
 TEST_CASE("a search typed in the box shows its songs, and a click asks the daemon for one") {
     for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{640.0f, 400.0f}}) {
         const Headless imgui{size};
