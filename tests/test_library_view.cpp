@@ -201,9 +201,9 @@ struct Scene {
         return item.has_value();
     }
 
-    // Opens the first song's menu, then Add to playlist, and picks the first
-    // playlist in it. False when the list didn't open.
-    bool add_to_playlist(float x, int from_y, int to_y) {
+    // Opens the first song's menu and then Add to playlist, and says which
+    // window the list is. Null when it didn't open.
+    const ImGuiWindow* open_playlist_list(float x, int from_y, int to_y) {
         for (int row = from_y; row < to_y; row += 8) {
             const auto y = static_cast<float>(row);
             right_click({x, y});
@@ -220,14 +220,57 @@ struct Scene {
                 }
             }
             if (open_popups() == before) {
-                return false;
+                return nullptr;
             }
-            const ImGuiWindow* list = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
-            REQUIRE(list != nullptr);
-            click({list->Pos.x + em * 1.5f, list->Pos.y + em * 1.2f});
-            return true;
+            frame();
+            return ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
         }
-        return false;
+        return nullptr;
+    }
+
+    // Picks the first playlist in Add to playlist: the list's last row, with
+    // one that can be edited. False when the list didn't open.
+    bool add_to_playlist(float x, int from_y, int to_y) {
+        const ImGuiWindow* list = open_playlist_list(x, from_y, to_y);
+        if (list == nullptr) {
+            return false;
+        }
+        const float em = ImGui::GetFontSize();
+        click({list->Pos.x + em * 1.5f, list->Pos.y + list->Size.y - em * 1.2f});
+        return true;
+    }
+
+    // Picks New playlist... at the top of Add to playlist. False when the list
+    // didn't open.
+    bool new_playlist(float x, int from_y, int to_y) {
+        const ImGuiWindow* list = open_playlist_list(x, from_y, to_y);
+        if (list == nullptr) {
+            return false;
+        }
+        const float em = ImGui::GetFontSize();
+        click({list->Pos.x + em * 1.5f, list->Pos.y + em * 1.2f});
+        frame();
+        frame(); // the dialog is measured, then its box takes the keyboard
+        return true;
+    }
+
+    void type(const char* text) {
+        ImGui::GetIO().AddInputCharactersUTF8(text);
+        frame();
+        frame();
+    }
+
+    // The New playlist dialog, or null when it isn't up.
+    [[nodiscard]] static const ImGuiWindow* dialog() {
+        const ImGuiContext& context = *ImGui::GetCurrentContext();
+        if (context.OpenPopupStack.Size != 1) {
+            return nullptr;
+        }
+        const ImGuiWindow* window = context.OpenPopupStack.back().Window;
+        const bool modal =
+            window != nullptr && (static_cast<unsigned>(window->Flags) &
+                                  static_cast<unsigned>(ImGuiWindowFlags_Modal)) != 0U;
+        return modal ? window : nullptr;
     }
     [[nodiscard]] static std::size_t open_popups() {
         return static_cast<std::size_t>(ImGui::GetCurrentContext()->OpenPopupStack.Size);
@@ -2939,11 +2982,116 @@ TEST_CASE("Add to playlist lists the playlists that can be edited and says how i
     }
 }
 
-TEST_CASE("Add to playlist doesn't open when no playlist can be edited (#467)", "[library][add]") {
+TEST_CASE("New playlist... makes one with the song in it, and says how it went (#467)",
+          "[library][add]") {
     const Headless imgui{{960.0f, 600.0f}};
-    Scene scene; // its playlists don't say they can be edited
+    Scene scene; // none of its playlists can be edited: the list still opens
+    const std::string create_at = "/v1/me/library/playlists";
     REQUIRE(scene.wait_until_loaded());
-    CHECK_FALSE(scene.add_to_playlist(500.0f, 200, 420));
+    const int before = scene.server.requests();
+
+    auto wait_for_note = [&] {
+        for (int i = 0; i < 500 && scene.view.song_menu().note().empty(); ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return scene.view.song_menu().note();
+    };
+    REQUIRE(scene.new_playlist(500.0f, 200, 420));
+    REQUIRE(Scene::dialog() != nullptr);
+    CHECK(ImGui::GetIO().WantTextInput);
+    // With these, the player takes no keys (player_takes_keys()).
+    CHECK(ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
+
+    SECTION("Enter makes it, and the list is fetched again") {
+        scene.server.answer(create_at, {.status = 201});
+        scene.type("Road \"trip\"");
+        scene.press(ImGuiKey_Enter);
+        CHECK(Scene::dialog() == nullptr);
+        CHECK(wait_for_note() ==
+              "Made \xE2\x80\x9CRoad \"trip\"\xE2\x80\x9D. It can take a moment to show");
+        CHECK(scene.server.wait_for_requests(before + 2, std::chrono::seconds{5}));
+    }
+    SECTION("the name and the song, as sent") {
+        scene.server.answer(create_at, {.status = 403});
+        scene.type("  Road \\ \xC3\xA9  ");
+        scene.press(ImGuiKey_Enter);
+        CHECK(wait_for_note() == "Didn't make \xE2\x80\x9CRoad \\ \xC3\xA9\xE2\x80\x9D: "
+                                 "Apple didn't allow it (403)");
+        CHECK(scene.server.requests() == before + 1);
+        CHECK(scene.server.last_request().starts_with("POST " + create_at + " HTTP/1.1\r\n"));
+        CHECK(scene.server.last_request().ends_with(
+            "{\"attributes\":{\"name\":\"Road \\\\ \xC3\xA9\"},\"relationships\":{\"tracks\":"
+            "{\"data\":[{\"id\":\"1001\",\"type\":\"songs\"}]}}}"));
+    }
+    SECTION("no clear answer") {
+        scene.server.answer(create_at, {.hang_up = true});
+        scene.type("Road");
+        scene.press(ImGuiKey_Enter);
+        CHECK(wait_for_note() == "No clear answer from Apple. Press Refresh and look for "
+                                 "\xE2\x80\x9CRoad\xE2\x80\x9D before trying again");
+        // Sent once; then the playlists are fetched again, to see.
+        CHECK(scene.server.wait_for_requests(before + 2, std::chrono::seconds{5}));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(scene.server.requests() == before + 2);
+    }
+    SECTION("an empty or only-spaces name can't be created") {
+        scene.press(ImGuiKey_Enter);
+        CHECK(Scene::dialog() != nullptr);
+        scene.type("   ");
+        scene.press(ImGuiKey_Enter);
+        CHECK(Scene::dialog() != nullptr);
+        CHECK(scene.server.requests() == before);
+        // The box keeps the keyboard: what's typed next is the name.
+        scene.server.answer(create_at, {.status = 403});
+        scene.frame();
+        scene.frame();
+        CHECK(ImGui::GetIO().WantTextInput);
+        scene.type("Road");
+        scene.press(ImGuiKey_Enter);
+        CHECK(Scene::dialog() == nullptr);
+        CHECK_FALSE(wait_for_note().empty());
+        CHECK(scene.server.last_request().find("Road") != std::string::npos);
+    }
+    SECTION("Escape cancels") {
+        scene.type("Road");
+        scene.press(ImGuiKey_Escape);
+        CHECK(Scene::dialog() == nullptr);
+        CHECK(scene.server.requests() == before);
+        CHECK(scene.view.song_menu().note().empty());
+    }
+    SECTION("a long name is cut at a whole character") {
+        scene.server.answer(create_at, {.status = 403}); // so the POST stays the last request
+        std::string name;
+        for (int i = 0; i < 150; ++i) {
+            name += "\xC3\xA9";
+        }
+        scene.type(name.c_str());
+        scene.press(ImGuiKey_Enter);
+        CHECK(Scene::dialog() == nullptr);
+        CHECK_FALSE(wait_for_note().empty());
+        const std::string sent = scene.server.last_request();
+        CHECK(sent.find(name.substr(0, am::net::kMaxPlaylistNameBytes) + "\"}") !=
+              std::string::npos);
+    }
+    SECTION("signing out closes it") {
+        scene.type("Road");
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        scene.frame();
+        CHECK(Scene::dialog() == nullptr);
+        CHECK(scene.server.requests() == before);
+    }
+    SECTION("a click beside it doesn't reach what's beneath") {
+        const std::size_t open = scene.view.open_playlist();
+        for (int y = 40; y < 560; y += 40) {
+            scene.click({80.0f, static_cast<float>(y)});
+        }
+        CHECK(scene.view.open_playlist() == open);
+        CHECK_FALSE(scene.view.asked_queue_request());
+        CHECK(Scene::dialog() != nullptr);
+        CHECK(scene.server.requests() == before);
+    }
 }
 
 namespace {
