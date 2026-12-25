@@ -449,6 +449,8 @@ int run_window(int argc, char** argv) {
     am::client::LibraryView library{user_library, &search_view, &covers};
     am::client::HomeView home_view{user_library, &covers};
     library.set_home(&home_view);
+    am::client::AlbumsView albums_view{user_library, &covers};
+    library.set_albums(&albums_view);
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
     library.set_queue(&queue_view);
@@ -624,6 +626,9 @@ int run_window(int argc, char** argv) {
         SDL_RenderPresent(renderer.get());
         const std::uint64_t drawn_at = SDL_GetTicks();
         pacer.on_frame_drawn(drawn_at);
+        if (albums_view.take_scrolled()) {
+            pacer.on_event(); // ImGui only scrolls in the frame after it's asked to
+        }
         // A cover that got no answer is asked for again by a frame drawn once its
         // wait is over, and with nothing playing no other frame may come (#544).
         std::optional<std::uint64_t> retry_at;

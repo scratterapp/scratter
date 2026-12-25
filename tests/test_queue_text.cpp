@@ -104,6 +104,17 @@ TEST_CASE("a song without a title doesn't wipe out the name already known", "[qu
     CHECK(known.find(7)->title == "Named");
 }
 
+TEST_CASE("known songs learn from the album whose page is open (#607)", "[queue]") {
+    auto page = std::make_shared<am::client::PlaylistTracksPage>();
+    page->tracks = {song(9, "On the album", "Artist")};
+    am::client::LibraryState library;
+    library.shown_songs.songs = page;
+    KnownSongs known;
+    known.learn(library);
+    REQUIRE(known.find(9) != nullptr);
+    CHECK(known.find(9)->title == "On the album");
+}
+
 TEST_CASE("known songs learn from the open playlist and the search, once per page", "[queue]") {
     KnownSongs known;
 

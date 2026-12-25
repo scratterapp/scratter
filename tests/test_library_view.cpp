@@ -3434,6 +3434,294 @@ TEST_CASE("Add to queue on Home adds a mix, and a station has no menu (#466)",
     CHECK_FALSE(scene.view.asked_queue_request());
 }
 
+namespace {
+
+// The library with Albums in its side bar, and two albums from the server.
+struct AlbumsScene {
+    static constexpr ImVec2 kSize{960.0f, 600.0f};
+    static constexpr std::string_view kAlbums = "/v1/me/library/albums?limit=100";
+    static constexpr std::string_view kSongs = "/v1/me/library/albums/l.1/tracks?limit=100";
+
+    AlbumsScene() {
+        scene.server.answer(
+            std::string{kAlbums},
+            {.body =
+                 R"({"data":[{"id":"l.1","type":"library-albums","href":"/v1/me/library/albums/l.1",)"
+                 R"("attributes":{"name":"Overpass","artistName":"The Quiet Hours"}},)"
+                 R"({"id":"l.2","type":"library-albums","href":"/v1/me/library/albums/l.2",)"
+                 R"("attributes":{}}]})"});
+        scene.server.answer(std::string{kSongs}, {.body = std::string{kTracksP1Json}});
+        scene.view.set_albums(&albums);
+    }
+
+    // Opens Albums from the side bar and waits for the answer.
+    void open() {
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 0; y < 300 && !scene.view.albums_open(); y += 6) {
+            scene.click({80.0f, static_cast<float>(y)});
+            scene.screen = Screen::Library;
+            side_bar_y = static_cast<float>(y);
+        }
+        REQUIRE(scene.view.albums_open());
+        wait([&] {
+            return scene.library.state().albums.status != am::client::FetchStatus::Loading;
+        });
+    }
+
+    // Clicks down over the first cover until its page is open.
+    void open_first() {
+        for (int y = 100; y < 480 && albums.open_id().empty(); y += 12) {
+            scene.click({kSize.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+        }
+        REQUIRE(albums.open_id() == "l.1");
+        wait([&] {
+            return scene.library.state().shown_songs.status != am::client::FetchStatus::Loading;
+        });
+    }
+
+    template <typename F> void wait(const F& done) {
+        for (int i = 0; i < 500 && !done(); ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(done());
+        scene.frame();
+        scene.frame();
+    }
+
+    // Clicks over the album's page, from the top, until `done`.
+    template <typename F> bool click_page_until(int from_x, int to_x, const F& done) {
+        for (int y = 20; y < 480; y += 8) {
+            for (int x = from_x; x < to_x; x += 24) {
+                scene.click({static_cast<float>(x), static_cast<float>(y)});
+                if (done()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    const Headless imgui{kSize};
+    Scene scene;
+    am::client::AlbumsView albums{scene.library};
+    float side_bar_y = 0.0f;
+};
+
+} // namespace
+
+TEST_CASE("Albums lists the library's, and a click opens one with its songs (#607)",
+          "[library][albums]") {
+    AlbumsScene s;
+    s.open();
+    REQUIRE(s.scene.library.state().albums.page);
+    CHECK(s.scene.library.state().albums.page->albums.size() == 2);
+    CHECK(s.albums.open_id().empty());
+    CHECK(s.scene.library.state().shown_songs.id == 0); // nothing fetched until it's opened
+    s.open_first();
+    CHECK(s.scene.library.state().shown_songs.status == am::client::FetchStatus::Ready);
+    CHECK_FALSE(s.scene.view.asked_queue_request()); // opening it plays nothing
+
+    SECTION("All albums goes back") {
+        const float left = AlbumsScene::kSize.x * 0.24f + ImGui::GetFontSize() * 2.6f;
+        for (int y = 20; y < 120 && !s.albums.open_id().empty(); y += 6) {
+            s.scene.click({left, static_cast<float>(y)});
+        }
+        CHECK(s.albums.open_id().empty());
+        CHECK(s.scene.view.albums_open());
+    }
+    SECTION("so does Albums in the side bar") {
+        s.scene.click({80.0f, s.side_bar_y});
+        CHECK(s.albums.open_id().empty());
+        CHECK(s.scene.view.albums_open());
+    }
+    SECTION("a playlist closes it") {
+        for (int y = 0; y < 400 && s.scene.view.albums_open(); y += 6) {
+            s.scene.click({80.0f, static_cast<float>(y)});
+            s.scene.screen = Screen::Library;
+        }
+        CHECK_FALSE(s.scene.view.albums_open());
+    }
+    SECTION("signing out closes the album") {
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        s.scene.frame();
+        s.scene.state.auth = am::common::AuthState::SignedIn;
+        s.scene.frame();
+        CHECK(s.albums.open_id().empty());
+    }
+}
+
+TEST_CASE("an album plays from Play and from a double-clicked song (#607)", "[library][albums]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    AlbumsScene s;
+    s.scene.state.has_queue = true;
+    s.scene.state.queue_revision = 4;
+    s.open();
+    s.open_first();
+    const float em = ImGui::GetFontSize();
+    const auto from_pane = [em](float ems) {
+        return static_cast<int>(AlbumsScene::kSize.x * 0.24f + em * ems);
+    };
+
+    SECTION("Play") {
+        // Right of the cover, left of where the songs' lengths are.
+        REQUIRE(s.click_page_until(from_pane(12.0f), from_pane(19.0f),
+                                   [&] { return s.scene.view.asked_queue_request().has_value(); }));
+        const auto answer = s.scene.wait_for_command(Command::ReplaceQueue);
+        REQUIRE(answer);
+        s.scene.state.last_result = am::client::CommandResult{
+            .id = answer->id, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Ok};
+        s.scene.state.queue_revision = 5;
+        s.scene.frame();
+        CHECK(s.scene.view.active_playlist_id() == "l.1");
+        CHECK(s.scene.view.active_playlist_name() == "Overpass");
+        s.scene.frame(); // it says Playing now
+        s.scene.state.playback = am::common::PlaybackState::Paused;
+        s.scene.frame();
+    }
+    SECTION("a song") {
+        for (int y = 200; y < 460 && !s.scene.view.asked_queue_request(); y += 12) {
+            s.scene.double_click({AlbumsScene::kSize.x - em * 14.0f, static_cast<float>(y)});
+        }
+        REQUIRE(s.scene.view.asked_queue_request());
+        // A daemon that says no is worded on the page.
+        const auto asked = *s.scene.view.asked_queue_request();
+        s.scene.state.last_result = am::client::CommandResult{
+            .id = asked, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Failed};
+        s.scene.frame();
+        s.scene.frame();
+        CHECK(s.scene.view.active_playlist_id().empty());
+    }
+}
+
+TEST_CASE("albums that can't be shown say why and can be tried again (#607)", "[library][albums]") {
+    using am::client::FetchStatus;
+    AlbumsScene s;
+    const float left = AlbumsScene::kSize.x * 0.24f + ImGui::GetFontSize() * 2.6f;
+
+    SECTION("the list") {
+        s.scene.server.answer(std::string{AlbumsScene::kAlbums}, {.status = 429});
+        s.open();
+        CHECK(s.scene.library.state().albums.status == FetchStatus::Failed);
+        s.scene.server.answer(std::string{AlbumsScene::kAlbums}, {.body = R"({"data":[]})"});
+        for (int y = 40; y < 260 && s.scene.library.state().albums.status == FetchStatus::Failed;
+             y += 6) {
+            s.scene.click({left, static_cast<float>(y)});
+        }
+        s.wait([&] { return s.scene.library.state().albums.status == FetchStatus::Ready; });
+        CHECK(s.scene.library.state().albums.page->albums.empty());
+    }
+    SECTION("an album's songs") {
+        s.scene.server.answer(std::string{AlbumsScene::kSongs}, {.status = 404});
+        s.open();
+        s.open_first();
+        CHECK(s.scene.library.state().shown_songs.status == FetchStatus::Failed);
+        const std::uint64_t first = s.scene.library.state().shown_songs.id;
+        s.scene.server.answer(std::string{AlbumsScene::kSongs}, {.body = R"({"data":[]})"});
+        for (int y = 200; y < 470 && s.scene.library.state().shown_songs.id == first; y += 6) {
+            s.scene.click({left, static_cast<float>(y)});
+        }
+        s.wait([&] { return s.scene.library.state().shown_songs.status == FetchStatus::Ready; });
+        CHECK(s.albums.open_id() == "l.1");
+    }
+}
+
+TEST_CASE("a big library of albums only lays out the covers on screen (#607)",
+          "[library][albums]") {
+    AlbumsScene s;
+    std::string many = R"({"data":[)";
+    for (int i = 0; i < 1000; ++i) {
+        many += (i == 0 ? "" : ",") + std::string{R"({"id":"l.)"} + std::to_string(i + 1) +
+                R"(","type":"library-albums","href":"/v1/me/library/albums/l.)" +
+                std::to_string(i + 1) + R"(","attributes":{"name":"Album"}})";
+    }
+    s.scene.server.answer(std::string{AlbumsScene::kAlbums}, {.body = many + "]}"});
+    s.open();
+    REQUIRE(s.scene.library.state().albums.page);
+    CHECK(s.scene.library.state().albums.page->albums.size() == 1000);
+    CHECK(ImGui::GetDrawData()->TotalVtxCount < 20'000);
+
+    // Scrolled down, then an album and back: the covers are where they were.
+    const auto scroll = [] {
+        for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+            if (std::string_view{window->Name}.contains("##playlist")) {
+                return window->Scroll.y;
+            }
+        }
+        return -1.0f;
+    };
+    ImGui::GetIO().AddMousePosEvent(AlbumsScene::kSize.x * 0.5f, 300.0f);
+    ImGui::GetIO().AddMouseWheelEvent(0.0f, -20.0f);
+    for (int i = 0; i < 30; ++i) {
+        s.scene.frame();
+    }
+    const float before = scroll();
+    REQUIRE(before > 300.0f);
+    for (int y = 100; y < 480 && s.albums.open_id().empty(); y += 12) {
+        s.scene.click(
+            {AlbumsScene::kSize.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+    }
+    REQUIRE_FALSE(s.albums.open_id().empty());
+    s.scene.frame();
+    CHECK(scroll() < 1.0f);
+    CHECK_FALSE(s.albums.take_scrolled());
+    s.scene.click({80.0f, s.side_bar_y});
+    CHECK(s.albums.take_scrolled()); // the window draws one more for it
+    CHECK_FALSE(s.albums.take_scrolled());
+    s.scene.frame();
+    s.scene.frame();
+    CHECK(scroll() == before);
+}
+
+TEST_CASE("a double-click's second click doesn't count on the page the first put there (#607)",
+          "[library][albums]") {
+    AlbumsScene s;
+    std::string many = R"({"data":[)";
+    for (int i = 0; i < 200; ++i) {
+        many +=
+            (i == 0 ? "" : ",") +
+            std::string{R"({"id":"l.1","type":"library-albums","href":"/v1/me/library/albums/l.1",)"
+                        R"("attributes":{"name":"Album"}})"};
+    }
+    s.scene.server.answer(std::string{AlbumsScene::kAlbums}, {.body = many + "]}"});
+    s.open();
+    ImGui::GetIO().AddMousePosEvent(AlbumsScene::kSize.x * 0.5f, 300.0f);
+    ImGui::GetIO().AddMouseWheelEvent(0.0f, -20.0f);
+    const auto settle = [&] {
+        for (int i = 0; i < 60; ++i) {
+            s.scene.frame(); // longer than a double-click's time
+        }
+    };
+    settle();
+    s.open_first();
+
+    // Where All albums is, which a cover is under once it's been clicked.
+    ImVec2 chip{AlbumsScene::kSize.x * 0.24f + ImGui::GetFontSize() * 2.6f, 0.0f};
+    for (int y = 20; y < 120 && !s.albums.open_id().empty(); y += 6) {
+        settle();
+        chip.y = static_cast<float>(y);
+        s.scene.click(chip);
+    }
+    REQUIRE(s.albums.open_id().empty());
+    settle();
+
+    s.scene.double_click(chip); // a cover, then All albums under the mouse
+    CHECK(s.albums.open_id() == "l.1");
+    settle();
+    s.scene.double_click(chip); // All albums, then a cover
+    CHECK(s.albums.open_id().empty());
+    settle();
+    s.scene.click(chip); // the next click is one again
+    CHECK(s.albums.open_id() == "l.1");
+    s.wait([&] {
+        return s.scene.library.state().shown_songs.status == am::client::FetchStatus::Ready;
+    });
+    settle();
+    s.scene.click(chip);
+    CHECK(s.albums.open_id().empty());
+}
+
 TEST_CASE("the player bar's volume mutes and follows the wheel (#612)", "[library][view]") {
     const ImVec2 size{1024.0f, 600.0f};
     const Headless imgui{size};

@@ -5,6 +5,7 @@
 #include "client/views/drawing.hpp"
 #include "client/views/volume_input.hpp"
 #include "client/views/imgui_flags.hpp"
+#include "client/views/song_rows.hpp"
 
 #include <algorithm>
 #include <string>
@@ -267,6 +268,16 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     };
     if (home_open_ && home_ != nullptr && signed_in) {
         home_->draw(fonts, refused(home_->asked_id()), song_menu_);
+    } else if (albums_open_ && albums_ != nullptr && signed_in) {
+        if (const auto play = albums_->draw(fonts, state, link, song_menu_, active_playlist_id_,
+                                            refused(albums_->open_id()), asked_label_)) {
+            // Its Play starts with any song while shuffled, as a playlist's does.
+            const std::span<const net::Song> tracks{play->songs->tracks};
+            const std::optional<std::size_t> first =
+                !play->row && shuffle_.shown() ? random_playable_row(tracks, rng_) : play->row;
+            queue_and_play(build_playlist_queue(tracks, first), play->label, play->id, play->name,
+                           state, link);
+        }
     } else if (search_open_ && search_ != nullptr) {
         const RequestId before = search_->asked_request();
         search_->draw(fonts, state, link, song_menu_, refused(search_->asked_id()));
@@ -337,6 +348,17 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
         }
         ImGui::PopID();
     }
+    if (albums_ != nullptr) {
+        ImGui::PushID("albums");
+        if (side_bar_item("Albums", albums_open_)) {
+            albums_->show_all(); // from an album's page too
+            if (!albums_open_) {
+                close_panes();
+                albums_open_ = true;
+            }
+        }
+        ImGui::PopID();
+    }
     if (settings_ != nullptr) {
         ImGui::PushID("settings");
         if (side_bar_item("Settings", settings_open_) && !settings_open_) {
@@ -354,7 +376,7 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     // When no playlists are listed (signed out, loading, failed, or empty),
     // still offer a clickable item so the user can always return from Search
     // or Settings to the library pane.
-    const bool pane_open = home_open_ || search_open_ || settings_open_;
+    const bool pane_open = home_open_ || search_open_ || albums_open_ || settings_open_;
     if (!state.has_auth || state.auth != AuthState::SignedIn) {
         ImGui::PushID("library_signed_out");
         const std::string_view label = state.has_auth && state.auth == AuthState::SignedOut
@@ -525,6 +547,7 @@ void LibraryView::add_pending_change(QueueChange change, const DaemonState& stat
 void LibraryView::close_panes() {
     home_open_ = false;
     search_open_ = false;
+    albums_open_ = false;
     settings_open_ = false;
     scroll_to_top_ = true;
 }
@@ -747,31 +770,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     ImGui::EndGroup();
     const float header_bottom = std::max(cover_at.y + cover, ImGui::GetItemRectMax().y);
 
-    // The column heads. A narrow window drops the album column first.
-    const bool album_shown = right - left > em * 26.0f;
-    const float title_x = left + em * 2.4f;
-    const float time_width = em * 3.2f;
-    const float album_x = album_shown ? left + (right - left) * 0.58f : right - time_width;
-    const float title_width = album_x - title_x - em;
-    const float album_width = right - time_width - album_x - em;
-
-    const float heads_y = header_bottom + em * 1.8f;
-    auto head = [&](float x, const char* text) {
-        ImGui::SetCursorScreenPos({x, heads_y});
-        small_caps(fonts, text, kTextDim);
-    };
-    head(left, "#");
-    head(title_x, "TITLE");
-    if (album_shown) {
-        head(album_x, "ALBUM");
-    }
-    ImGui::PushFont(fonts.body_bold, kBodySize * 0.72f);
-    const float time_head_width = ImGui::CalcTextSize("TIME").x;
-    ImGui::PopFont();
-    head(right - time_head_width, "TIME");
-    const float rule_y = heads_y + em * 1.3f;
-    draw.AddLine({left, rule_y}, {right, rule_y}, to_u32(kRaised));
-    ImGui::SetCursorScreenPos({left, rule_y + em * 0.5f});
+    draw_song_heads(fonts, SongTable::Playlist, header_bottom + em * 1.8f);
 
     if (tracks_loading) {
         ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
@@ -798,84 +797,11 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         return;
     }
 
-    // The songs. Only the rows on screen are laid out (ImGuiListClipper), so
-    // a playlist of thousands costs the same per frame as one of ten.
-    const float row_height = em * 2.7f;
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
-    ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int>(tracks.size()), row_height);
-    while (clipper.Step()) {
-        for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
-            const auto index = static_cast<std::size_t>(row);
-            const net::Song& song = tracks[index];
-            const ImVec2 at = ImGui::GetCursorScreenPos();
-            ImGui::PushID(row);
-            const bool clicked = ImGui::InvisibleButton("##song", {right - left, row_height},
-                                                        ImGuiButtonFlags_EnableNav);
-            const bool hovered = ImGui::IsItemHovered();
-            const bool held = ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip);
-            const bool double_clicked =
-                hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-            const bool activated_key =
-                ImGui::IsItemFocused() && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
-                                           ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
-            const bool menu_open = song_menu_.draw(song, link);
-            ImGui::PopID();
-            if (clicked || double_clicked || activated_key) {
-                picked_ = index;
-            }
-            if ((double_clicked || activated_key) && song.catalog_id != 0) {
-                queue_and_play(build_playlist_queue(tracks, index),
-                               song.title.empty() ? std::string_view{name} : song.title, open_id_,
-                               name, state, link);
-            }
-            const bool picked = picked_ == index;
-            if (picked || hovered || menu_open) {
-                draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
-                                   {right + em * 0.6f, at.y + row_height - em * 0.1f},
-                                   to_u32(picked ? kRaised : kSurface), em * 0.4f);
-            }
-
-            const float middle_y = at.y + (row_height - em) * 0.5f;
-            const std::string number = std::to_string(index + 1);
-            draw.AddText({left, middle_y}, to_u32(picked ? kText : kTextDim), number.c_str());
-
-            const float title_y = at.y + row_height * 0.5f - em * 1.0f;
-            const ImVec4 title_color = (picked || song.catalog_id != 0) ? kText : kTextDim;
-            bool cut =
-                draw_fitted(draw, {title_x, title_y}, song.title, title_width, to_u32(title_color));
-            ImGui::PushFont(nullptr, kBodySize * 0.82f);
-            cut = draw_fitted(draw, {title_x, title_y + em * 1.15f}, song.artist, title_width,
-                              to_u32(kTextDim)) ||
-                  cut;
-            ImGui::PopFont();
-            if (album_shown) {
-                cut = draw_fitted(draw, {album_x, middle_y}, song.album, album_width,
-                                  to_u32(kTextDim)) ||
-                      cut;
-            }
-            constexpr const char* kNoId = "This song has no catalog id, so it can't be played";
-            if (cut && hovered) {
-                const auto safe_data = [](std::string_view sv) {
-                    return sv.empty() ? "" : sv.data();
-                };
-                ImGui::SetTooltip("%.*s\n%.*s  \xC2\xB7  %.*s%s%s",
-                                  static_cast<int>(song.title.size()), safe_data(song.title),
-                                  static_cast<int>(song.artist.size()), safe_data(song.artist),
-                                  static_cast<int>(song.album.size()), safe_data(song.album),
-                                  song.catalog_id == 0 ? "\n" : "",
-                                  song.catalog_id == 0 ? kNoId : "");
-            } else if (song.catalog_id == 0 && held) {
-                ImGui::SetTooltip("%s", kNoId);
-            }
-
-            const std::string length = format_clock(song.duration_micros);
-            const float length_width = ImGui::CalcTextSize(length.c_str()).x;
-            draw.AddText({right - length_width, middle_y}, to_u32(kTextDim), length.c_str());
-        }
+    if (const auto row = draw_song_rows(tracks, SongTable::Playlist, picked_, song_menu_, link)) {
+        const std::string_view title = tracks[*row].title;
+        queue_and_play(build_playlist_queue(tracks, row),
+                       title.empty() ? std::string_view{name} : title, open_id_, name, state, link);
     }
-    ImGui::PopStyleVar();
-    ImGui::Dummy({0.0f, em});
 }
 
 void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
