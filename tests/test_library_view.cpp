@@ -2625,6 +2625,28 @@ TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[libr
     }
 }
 
+TEST_CASE("Copy link on a song copies its page at Apple and says so (#637)", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    // Not the real clipboard.
+    static std::string copied;
+    copied.clear();
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        copied = text;
+    };
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    REQUIRE(scene.open_song_menu(500.0f, 200, 420));
+    const ImGuiWindow* menu = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+    const float em = ImGui::GetFontSize();
+    scene.click({menu->Pos.x + em * 1.5f, menu->Pos.y + menu->Size.y - em * 1.2f}); // the last one
+    CHECK(copied == "https://music.apple.com/song/1001");
+    CHECK(Scene::open_popups() == 0);
+    CHECK(scene.view.song_menu().note() ==
+          "Copied the link to \xE2\x80\x9CSodium Lights\xE2\x80\x9D");
+    CHECK_FALSE(scene.view.asked_queue_request());
+    CHECK(scene.view.song_menu().last_sent().empty());
+}
+
 TEST_CASE("the Menu key opens a song's menu, and Enter picks from it", "[library][queue]") {
     const Headless imgui{{960.0f, 600.0f}};
     ImGuiIO& io = ImGui::GetIO();
