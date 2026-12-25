@@ -10,6 +10,8 @@
 //   amctl next           sends NextTrackReq (previous: PreviousTrackReq)
 //   amctl repeat all     sends SetRepeatModeReq (off, all or one)
 //   amctl shuffle on     sends QueueShuffleReq
+//   amctl equalizer on   sends SetEqualizerReq; plain `amctl equalizer` prints the
+//                        EqualizerEvent the daemon sends after its hello
 //   amctl queue song 1 2 sends QueueReplaceReq (queue add: QueueAppendReq,
 //                        queue next: QueuePlayNextReq); plain `amctl queue` sends QueueGetReq and
 //                        prints the play queue
@@ -600,6 +602,42 @@ int show_queue(Connection& c) {
     return kExitOk;
 }
 
+// ---- equalizer ---------------------------------------------------------------
+
+int equalizer(Connection& c, const Arguments& args) {
+    // How it's set comes after the hello, and on and off keep its gains.
+    const auto event = wait_for(c, Opcode::EqualizerEvent);
+    if (!event) {
+        return kExitFailed;
+    }
+    const auto now = decode_body<EqualizerBody>(event->payload);
+    if (!now) {
+        std::fprintf(stderr, "the daemon sent an equalizer amctl can't read\n");
+        return kExitFailed;
+    }
+    if (!args.equalizer_on) {
+        std::printf("equalizer: %s\n", now->on != 0 ? "on" : "off");
+        for (std::size_t band = 0; band < kEqualizerBands; ++band) {
+            std::printf("%6d Hz  %+5.1f dB\n", am::amctl::kBandHz[band], now->gains[band] / 10.0);
+        }
+        return kExitOk;
+    }
+    EqualizerBody wanted = *now;
+    wanted.on = *args.equalizer_on ? 1 : 0;
+    wanted.gains = args.equalizer_gains.value_or(now->gains);
+    if (!send_frame(*c.channel,
+                    encode_message(make_header(Opcode::SetEqualizerReq, kRequestSeqId), wanted))) {
+        return kExitFailed;
+    }
+    const auto answer = wait_for_answer(c, kRequestSeqId);
+    if (!answer) {
+        return kExitFailed;
+    }
+    std::printf("equalizer %s: %s\n", wanted.on != 0 ? "on" : "off",
+                am::amctl::answer_text(Command::Equalizer, answer->status).data());
+    return answer->status == CommandStatus::Ok ? kExitOk : kExitFailed;
+}
+
 // ---- auth ------------------------------------------------------------------
 
 std::string_view auth_state_text(AuthState state, AuthProblem problem) {
@@ -956,6 +994,7 @@ int send_request(Connection& c, const Arguments& args) {
     case Command::QueueMove:
     case Command::QueuePlay:
     case Command::Auth:
+    case Command::Equalizer:
         return kExitFailed;
     }
     if (!sent) {
@@ -1012,6 +1051,8 @@ int main(int argc, char** argv) {
         return edit_queue(*connection, *args);
     case Command::Auth:
         return auth(*connection, *args);
+    case Command::Equalizer:
+        return equalizer(*connection, *args);
     default:
         return send_request(*connection, *args);
     }

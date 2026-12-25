@@ -12,7 +12,10 @@
 #include "common/app_name.hpp"
 #include "common/ipc_messages.hpp"
 
+#include <array>
 #include <charconv>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -46,7 +49,12 @@ enum class Command : std::uint8_t {
     Auth,          // needs auth_action: where the Apple ID sign-in stands, or a change to it
     Repeat,        // needs repeat_mode
     Shuffle,       // needs shuffle
+    Equalizer,     // needs equalizer: show it, on, off, or on with these gains
 };
+
+// The equalizer's bands, as `amctl equalizer` shows them.
+inline constexpr std::array<int, am::common::kEqualizerBands> kBandHz{
+    31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
 
 struct Arguments {
     Command command = Command::Status;
@@ -61,8 +69,11 @@ struct Arguments {
     am::common::AuthAction auth_action{};           // only for Command::Auth
     am::common::RepeatMode repeat_mode{};           // only for Command::Repeat
     bool shuffle = false;                           // only for Command::Shuffle
-    bool json = false;                              // only for Status and Watch
-    std::string name{am::common::kDaemonName};      // the daemon's --name
+    // Only for Command::Equalizer: neither shows it. In tenths of a dB.
+    std::optional<bool> equalizer_on;
+    std::optional<std::array<std::int16_t, am::common::kEqualizerBands>> equalizer_gains;
+    bool json = false;                         // only for Status and Watch
+    std::string name{am::common::kDaemonName}; // the daemon's --name
 };
 
 inline constexpr std::string_view kUsage =
@@ -85,6 +96,10 @@ inline constexpr std::string_view kUsage =
     "  repeat MODE      off, all (loop the queue) or one (loop the song)\n"
     "  shuffle on|off   shuffle what comes after this item, or go back to the\n"
     "                   original order\n"
+    "  equalizer        show how the equalizer is set\n"
+    "  equalizer on|off turn it on or off; it keeps its gains\n"
+    "  equalizer DB...  turn it on with these ten gains in dB, -12 to 12, for 31,\n"
+    "                   62, 125, 250, 500, 1000, 2000, 4000, 8000 and 16000 Hz\n"
     "  queue            show the play queue, with what plays marked\n"
     "  queue ITEM...    play these, one after the other, from the first\n"
     "  queue add ITEM...\n"
@@ -188,6 +203,31 @@ inline constexpr std::uint64_t kMaxSeekSeconds = 100ULL * 24 * 3600;
         return std::nullopt;
     }
     return value;
+}
+
+// The gains of `amctl equalizer`: one for each band, in dB from -12 to 12, given
+// back in tenths. Nothing if there aren't ten, or one isn't such a number.
+[[nodiscard]] inline std::optional<std::array<std::int16_t, am::common::kEqualizerBands>>
+parse_gains(std::span<const std::string_view> words) {
+    std::array<std::int16_t, am::common::kEqualizerBands> gains{};
+    if (words.size() != gains.size()) {
+        return std::nullopt;
+    }
+    for (std::size_t band = 0; band < gains.size(); ++band) {
+        std::string_view word = words[band];
+        if (word.starts_with('+')) {
+            word.remove_prefix(1);
+        }
+        double db = 0.0;
+        const auto [end, error] = std::from_chars(word.data(), word.data() + word.size(), db);
+        // Written so that NaN fails too.
+        if (error != std::errc{} || end != word.data() + word.size() ||
+            !(std::abs(db) * 10.0 <= am::common::kMaxEqualizerGain)) {
+            return std::nullopt;
+        }
+        gains[band] = static_cast<std::int16_t>(std::lround(db * 10.0));
+    }
+    return gains;
 }
 
 // An item's place in the queue as `amctl queue` numbers them, from 1. Gives the
@@ -409,6 +449,18 @@ parse_arguments(std::span<const std::string_view> args) {
             return std::unexpected("shuffle needs on or off");
         }
         parsed.shuffle = text == "on";
+    } else if (command == "equalizer") {
+        parsed.command = Command::Equalizer;
+        operands = args.size() - i;
+        if (operands == 1 && (args[i] == "on" || args[i] == "off")) {
+            parsed.equalizer_on = args[i] == "on";
+        } else if (operands != 0) {
+            parsed.equalizer_on = true;
+            parsed.equalizer_gains = parse_gains(args.subspan(i));
+            if (!parsed.equalizer_gains) {
+                return std::unexpected("equalizer needs on, off or ten gains from -12 to 12 dB");
+            }
+        }
     } else if (command == "seek") {
         parsed.command = Command::Seek;
         operands = 1;
@@ -553,6 +605,8 @@ struct Coverage {
         return {Kind::Command, "queue play"};
     case Opcode::QueueShuffleReq:
         return {Kind::Command, "shuffle"};
+    case Opcode::SetEqualizerReq:
+        return {Kind::Command, "equalizer"};
 
     // The audio mode: not in the daemon yet.
     case Opcode::SetAudioModeReq:
@@ -570,6 +624,7 @@ struct Coverage {
     case Opcode::QueueChangedEvent:
     case Opcode::QueueListEvent:
     case Opcode::SignInPageEvent:
+    case Opcode::EqualizerEvent:
         return {Kind::FromDaemon, {}};
     }
     return {Kind::FromDaemon, {}}; // not a listed opcode at all
