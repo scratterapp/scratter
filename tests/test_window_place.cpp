@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <tuple>
 
 namespace {
 
@@ -86,6 +87,11 @@ TEST_CASE("the size from before it was maximized is kept", "[window_place]") {
     follow_window_place(place, SDL_WINDOW_FULLSCREEN, {0, 0, 1920, 1080});
     CHECK(place == maximized);
 
+    // Maximized and then sent to the screen on the left: that's where it opens.
+    follow_window_place(place, SDL_WINDOW_MAXIMIZED, kLeft);
+    CHECK(place ==
+          WindowPlace{.x = -1152, .y = 227, .width = 1024, .height = 600, .maximized = true});
+
     follow_window_place(place, 0, {300, 120, 1024, 600});
     CHECK(place == WindowPlace{.x = 300, .y = 120, .width = 1024, .height = 600});
 }
@@ -99,14 +105,14 @@ TEST_CASE("a real window opens at the size and place saved", "[window_place]") {
     std::optional<WindowPlace> place;
 
     const WindowPlace saved{.x = 40, .y = 60, .width = 700, .height = 500};
-    restore_window_place(window.get(), saved);
+    CHECK(restore_window_place(window.get(), saved) == saved);
     follow_window_place(place, window.get());
     CHECK(place == saved);
 
     // Bigger than the dummy screen, whatever size that is.
     SDL_Rect screen{};
     REQUIRE(SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &screen));
-    restore_window_place(
+    std::ignore = restore_window_place(
         window.get(), {.x = 5000, .y = 5000, .width = 50'000, .height = 50'000, .maximized = true});
     follow_window_place(place, window.get());
     REQUIRE(place.has_value());

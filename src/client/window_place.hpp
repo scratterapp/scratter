@@ -50,8 +50,10 @@ namespace am::client {
 // Puts the still hidden `window` where `saved` says, as far as the screens there
 // are now allow. A window that was maximized is again once it's shown, and goes
 // back to the saved size from there. The system may refuse any of it, which only
-// means the window opens somewhere else.
-inline void restore_window_place(SDL_Window* window, const WindowPlace& saved) {
+// means the window opens somewhere else. Returns the place asked for: a hidden
+// window's own size isn't up to date yet on X11. Nothing without screens.
+[[nodiscard]] inline std::optional<WindowPlace> restore_window_place(SDL_Window* window,
+                                                                     const WindowPlace& saved) {
     // The title bar is above the window's inside, and must stay reachable.
     int title_bar = 0;
     if (!SDL_GetWindowBordersSize(window, &title_bar, nullptr, nullptr, nullptr)) {
@@ -67,18 +69,20 @@ inline void restore_window_place(SDL_Window* window, const WindowPlace& saved) {
         }
     }
     SDL_free(displays);
-    if (const auto place = fit_to_screens(saved, screens)) {
+    const auto place = fit_to_screens(saved, screens);
+    if (place) {
         SDL_SetWindowSize(window, place->width, place->height);
         SDL_SetWindowPosition(window, place->x, place->y);
         if (place->maximized) {
             SDL_MaximizeWindow(window);
         }
     }
+    return place;
 }
 
 // Brings `place` up to date with a window whose SDL flags are `flags` and whose
-// inside is at `now`. The size it had before it was maximized is kept, and a
-// minimized window is where it was.
+// inside is at `now`. The size it had before it was maximized is kept, on the
+// screen it's maximized on now, and a minimized window is where it was.
 inline void follow_window_place(std::optional<WindowPlace>& place, SDL_WindowFlags flags,
                                 const SDL_Rect& now) {
     if ((flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_FULLSCREEN)) != 0) {
@@ -87,6 +91,12 @@ inline void follow_window_place(std::optional<WindowPlace>& place, SDL_WindowFla
     if ((flags & SDL_WINDOW_MAXIMIZED) != 0) {
         if (place) {
             place->maximized = true;
+            // Maximized, a window can go to another screen (Win+Shift+Right).
+            const SDL_Point middle{place->x + place->width / 2, place->y + place->height / 2};
+            if (!SDL_PointInRect(&middle, &now)) {
+                place->x = now.x + (now.w - place->width) / 2;
+                place->y = now.y + (now.h - place->height) / 2;
+            }
         }
         return;
     }

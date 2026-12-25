@@ -366,12 +366,13 @@ int run_window(int argc, char** argv) {
     SDL_SetRenderVSync(renderer.get(), 1);
     SDL_SetWindowMinimumSize(window.get(), static_cast<int>(640.0f * scale),
                              static_cast<int>(400.0f * scale));
-    if (settings.place) {
-        am::client::restore_window_place(window.get(), *settings.place);
-    }
-    // Before it's shown, and so maximized: this is the size it goes back to.
     std::optional<am::client::WindowPlace> place;
-    am::client::follow_window_place(place, window.get());
+    if (settings.place) {
+        place = am::client::restore_window_place(window.get(), *settings.place);
+    }
+    if (!place) {
+        am::client::follow_window_place(place, window.get());
+    }
     SDL_ShowWindow(window.get());
 
     IMGUI_CHECKVERSION();
@@ -661,6 +662,8 @@ int run_window(int argc, char** argv) {
     am::client::follow_window_place(place, window.get());
     // Not after --frames, which is a measurement and not someone's window.
     if (settings_folder && !options->frame_limit && place != settings.place) {
+        // Read again: another window may have saved a theme meanwhile.
+        settings = am::client::load_window_settings(*settings_folder);
         settings.place = place;
         if (auto saved = am::client::save_window_settings(*settings_folder, settings); !saved) {
             std::fprintf(stderr, "am-ui: couldn't save where the window is: %s\n",
