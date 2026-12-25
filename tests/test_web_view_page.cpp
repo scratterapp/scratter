@@ -158,7 +158,8 @@ TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
                      "--disable-backgrounding-occluded-windows",
                      "--disable-gpu",
                      "--disable-features=HardwareMediaKeyHandling",
-                     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"};
+                     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                     "--webrtc-ip-handling-policy=disable_non_proxied_udp"};
     CHECK(view.browser_arguments == switches);
     REQUIRE(view.page);
     CHECK(view.page(kPlayerUrl).has_value());

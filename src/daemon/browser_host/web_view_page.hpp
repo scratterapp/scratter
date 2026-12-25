@@ -69,14 +69,16 @@ inline constexpr std::string_view kWebViewPageOrigin = "https://player.invalid/"
 // playback out of Windows' media controls: the page isn't muted (#316), and
 // without it Chromium shows it there as a second player beside the daemon's own.
 // And WebRTC, which no site list covers and nothing here uses, sends no UDP: a
-// script could reach any server with it (#531).
-inline constexpr std::array<std::string_view, 6> kWebViewSwitches{
+// script could reach any server with it (#531). WebView2 only takes the switch
+// without "force-", QtWebEngine only the one with it.
+inline constexpr std::array<std::string_view, 7> kWebViewSwitches{
     "--disable-background-timer-throttling",
     "--disable-renderer-backgrounding",
     "--disable-backgrounding-occluded-windows",
     "--disable-gpu",
     "--disable-features=HardwareMediaKeyHandling",
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
 };
 
 // For BrowserHostOptions::offline: everything goes through a proxy on a
