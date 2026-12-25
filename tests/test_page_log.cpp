@@ -11,12 +11,31 @@ TEST_CASE("a page line can't steer the terminal, and a long one is cut", "[page]
     CHECK(loggable("playing the Widevine test film") == "playing the Widevine test film");
     CHECK(loggable("\x1b[2J\x1b[31mred\x7f\r\n") == "?[2J?[31mred???");
     CHECK(loggable("am:state playing\tnow") == "am:state playing?now");
-    CHECK(loggable(std::string(1000, 'x')) == std::string(512, 'x'));
+    CHECK(loggable(std::string(1000, '!')) == std::string(512, '!'));
     CHECK(loggable("abcdef", 3) == "abc");
     CHECK(loggable("").empty());
     CHECK(loggable("Sigur Rós") == "Sigur Rós");
     CHECK(loggable("a\xC2\x9B"
                    "31mb\xFF") == "a?31mb?"); // C1 CSI, and a byte that isn't UTF-8
+}
+
+TEST_CASE("nothing as long as a token reaches the log", "[page]") {
+    const std::string developer = "eyJhbGciOiJFUzI1NiJ9." + std::string(120, 'a') + ".c2ln_-";
+    const std::string user = "AkUhd+0/" + std::string(200, 'b') + "==";
+    CHECK(loggable("am:error 3 other bad header Bearer " + developer + " sent") ==
+          "am:error 3 other bad header Bearer (hidden) sent");
+    CHECK(loggable("{\"music-user-token\":\"" + user + "\"}") ==
+          "{\"music-user-token\":\"(hidden)\"}");
+    // In a web address, with a +, / or = every few characters.
+    std::string escaped;
+    for (int i = 0; i < 20; ++i) {
+        escaped += "abcdefgh%2B";
+    }
+    CHECK(loggable("GET ?token=" + escaped + "%3D%3D&x=1") == "GET ?(hidden)&x=1");
+    // Hidden before the line is cut, so the cut can't leave part of one.
+    CHECK(loggable("ab " + user, 11) == "ab (hidden)");
+    CHECK(loggable(std::string(63, 'x')) == std::string(63, 'x'));
+    CHECK(loggable(std::string(64, 'x')) == "(hidden)");
 }
 
 TEST_CASE("only the origin of an address reaches the log", "[page]") {
@@ -29,7 +48,7 @@ TEST_CASE("only the origin of an address reaches the log", "[page]") {
     CHECK(origin_for_log("https://evil.example") == "https://evil.example");
     CHECK(origin_for_log("wss://evil.example:8443/") == "wss://evil.example:8443");
     CHECK(origin_for_log("https://evil\x1b[31m.example/") == "https://evil?[31m.example");
-    CHECK(origin_for_log("https://" + std::string(500, 'a') + ".example/").size() == 120);
+    CHECK(origin_for_log("https://" + std::string(500, 'a') + ".example/") == "https:(hidden)");
 
     CHECK(origin_for_log("javascript:alert(document.cookie)") == "(an address)");
     CHECK(origin_for_log("data:text/html,<script>") == "(an address)");

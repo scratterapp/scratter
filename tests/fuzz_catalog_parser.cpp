@@ -133,6 +133,10 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         sum = sum + touch(songs->next) + touch(songs->songs, size);
     }
     arena().reset();
+    if (const auto albums = parser().parse_album_list(body, arena())) {
+        sum = sum + touch(albums->next) + touch(albums->albums, size);
+    }
+    arena().reset();
     if (const auto groups = parser().parse_recommendations(body, arena())) {
         for (const am::net::Recommendation& group : *groups) {
             if (group.items.empty()) {

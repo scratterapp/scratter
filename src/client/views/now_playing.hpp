@@ -16,6 +16,7 @@
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/views/repeat_button.hpp"
+#include "client/views/shuffle_button.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/seek_bar.hpp"
 
@@ -27,8 +28,8 @@
 
 namespace am::client {
 
-// The keys main_client.cpp caught this frame for the player (space, up/down
-// and left/right).
+// The keys main_client.cpp caught this frame for the player (space, up/down,
+// left/right and M).
 struct PlayerKeys {
     bool toggle = false;
     // Presses of right and left. Each one is sent: Previous twice quickly
@@ -36,15 +37,21 @@ struct PlayerKeys {
     int next_presses = 0;
     int previous_presses = 0;
     int volume_steps = 0; // +1 per press of up, -1 per press of down
+    bool mute = false;    // M: mute, or the volume from before
 };
 
-// Whether space, up/down and left/right are the player's this frame rather
+// Whether space, up/down, left/right and M are the player's this frame rather
 // than ImGui's. Not while the keyboard is moving between buttons (after Tab,
 // ImGui shows a highlight and these keys work the focused item), while text
 // is typed, or while a popup such as the sign-out question is up, which has
 // buttons of its own and hides the player behind it. main_client.cpp asks
 // before it takes one of these keys.
 [[nodiscard]] bool player_takes_keys();
+
+// Call right after ImGui::NewFrame(). Escape takes ImGui's focus off a button,
+// and Tab then goes nowhere: it looks for what comes after nothing. With this
+// it starts from the first one again.
+void restart_tab_after_escape();
 
 class CoverArt;
 
@@ -72,6 +79,11 @@ class NowPlayingView {
     // The repeat mode the button showed last frame: what it asked for until
     // the daemon answers, then the daemon's own (#318).
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+    [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
+    // See ShuffleButton::take_request().
+    [[nodiscard]] std::optional<RequestId> take_shuffle_request() {
+        return shuffle_.take_request();
+    }
 
   private:
     std::string renderer_;
@@ -85,6 +97,7 @@ class NowPlayingView {
 
     // The repeat button, which shows the mode it asked for the same way.
     RepeatButton repeat_;
+    ShuffleButton shuffle_;
 
     // The connection the view last drew, and the newest answer from before
     // it. Answers up to that id are hidden.
@@ -98,6 +111,7 @@ class NowPlayingView {
     // as it happens; this keeps the slider under the mouse meanwhile, rather
     // than following the daemon's answers a frame or two behind.
     int slider_volume_ = 0;
+    float wheel_turned_ = 0.0f; // the part of a step the wheel has turned over it
     bool slider_held_ = false;
 
     // The Spectrum chip. Off to begin with, so an idle window doesn't draw

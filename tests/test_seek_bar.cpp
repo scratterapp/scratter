@@ -71,6 +71,14 @@ class Scene {
         frame();
     }
 
+    void press(ImGuiKey key) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddKeyEvent(key, true);
+        frame();
+        io.AddKeyEvent(key, false);
+        frame();
+    }
+
     DaemonState state;
     std::uint64_t position = 0;
     SeekBar bar;
@@ -112,4 +120,82 @@ TEST_CASE("a result from before a reconnect doesn't end a pending seek", "[seek_
     scene.state.last_result = CommandResult{6, Command::Seek, CommandOutcome::Ok};
     scene.frame();
     CHECK_FALSE(scene.bar.asked());
+}
+
+TEST_CASE("space takes the bar, the arrows move it and space lets go", "[seek_bar]") {
+    Scene scene;
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    // Where the mouse is doesn't matter.
+    io.AddMousePosEvent(kMiddle.x, kMiddle.y);
+    scene.position = kLength / 4;
+    scene.frame();
+    scene.press(ImGuiKey_Tab);
+    CHECK_FALSE(scene.bar.asked());
+    scene.press(ImGuiKey_Space);
+    scene.press(ImGuiKey_RightArrow);
+    scene.press(ImGuiKey_RightArrow);
+    const std::uint64_t right = scene.bar.shown(0);
+    CHECK(right > kLength / 4);
+    CHECK(right < kHalfway);
+    scene.press(ImGuiKey_LeftArrow);
+    CHECK(scene.bar.shown(0) < right);
+    CHECK(scene.bar.shown(0) > kLength / 4);
+
+    // Held, it doesn't let go for the daemon's position. Let go of, it does.
+    scene.position = scene.bar.shown(0);
+    scene.state.last_result = CommandResult{1, Command::Seek, CommandOutcome::Ok};
+    scene.frame();
+    CHECK(scene.bar.asked());
+    scene.press(ImGuiKey_Space);
+    scene.frame();
+    CHECK_FALSE(scene.bar.asked());
+}
+
+TEST_CASE("a new song or escape drops the held bar without a seek", "[seek_bar]") {
+    Scene scene;
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    scene.state.track_title = "First";
+    scene.position = kLength / 4;
+    scene.frame();
+    scene.press(ImGuiKey_Tab);
+    const auto before = scene.link->stop();
+
+    SECTION("a new song") {
+        scene.press(ImGuiKey_Space);
+        scene.press(ImGuiKey_RightArrow);
+        REQUIRE(scene.bar.asked());
+        scene.state.track_title = "Second";
+        scene.position = 0;
+        scene.press(ImGuiKey_RightArrow); // still held, but not for this song
+        CHECK_FALSE(scene.bar.asked());
+        scene.press(ImGuiKey_Space);
+        CHECK_FALSE(scene.bar.asked());
+        CHECK(scene.link->stop() == before + 1);
+    }
+    SECTION("a new song while dragging") {
+        io.AddMousePosEvent(kMiddle.x, kMiddle.y);
+        scene.frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        scene.frame();
+        REQUIRE(scene.bar.asked());
+        scene.state.track_catalog_id = 7;
+        scene.frame();
+        CHECK_FALSE(scene.bar.asked());
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        scene.frame();
+        CHECK(scene.link->stop() == before + 1);
+    }
+    SECTION("escape") {
+        scene.press(ImGuiKey_Space);
+        scene.press(ImGuiKey_RightArrow);
+        REQUIRE(scene.bar.asked());
+        scene.press(ImGuiKey_Escape);
+        CHECK_FALSE(scene.bar.asked());
+        CHECK(scene.link->stop() == before + 1);
+    }
+    // The next one works as ever.
+    scene.click_middle();
+    CHECK(scene.bar.shown(0) == kHalfway);
 }

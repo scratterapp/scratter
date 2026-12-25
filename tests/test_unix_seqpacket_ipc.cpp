@@ -8,6 +8,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <fcntl.h>
+#include <spawn.h>
+#include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -17,15 +19,19 @@
 #include <unistd.h>
 
 #include <array>
+#include <barrier>
 #include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <ios>
 #include <optional>
 #include <span>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -52,11 +58,12 @@ struct TempRuntimeDir {
     TempRuntimeDir(const TempRuntimeDir&) = delete;
     TempRuntimeDir& operator=(const TempRuntimeDir&) = delete;
     ~TempRuntimeDir() {
-        ::unlink(socket_file().c_str());
-        ::rmdir(path.c_str());
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
     }
 
     [[nodiscard]] std::string socket_file() const { return path + "/" + kEndpoint + ".sock"; }
+    [[nodiscard]] std::string lock_file() const { return path + "/" + kEndpoint + ".lock"; }
 };
 
 constexpr uid_t kOtherUser = 65534;
@@ -114,6 +121,15 @@ int exit_code_of(pid_t child) {
         return -1;
     }
     return WEXITSTATUS(status);
+}
+
+// Binds a socket to `path` and closes it without unlinking, like a crash would.
+void leave_stale_socket_file(const std::string& path) {
+    const int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    REQUIRE(fd >= 0);
+    const sockaddr_un address = address_of(path);
+    REQUIRE(::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
+    ::close(fd);
 }
 
 template <typename Done>
@@ -399,16 +415,7 @@ TEST_CASE("a second listener on the same endpoint gets address_in_use", "[ipc]")
 TEST_CASE("a socket file left by a crashed daemon is replaced", "[ipc]") {
     TempRuntimeDir dir;
 
-    {
-        const int fd = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);
-        REQUIRE(fd >= 0);
-        sockaddr_un address{};
-        address.sun_family = AF_UNIX;
-        const std::string path = dir.socket_file();
-        std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-        REQUIRE(::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
-        ::close(fd);
-    }
+    leave_stale_socket_file(dir.socket_file());
     REQUIRE(::access(dir.socket_file().c_str(), F_OK) == 0);
 
     auto reactor = Reactor::create();
@@ -416,6 +423,107 @@ TEST_CASE("a socket file left by a crashed daemon is replaced", "[ipc]") {
     auto listener = IpcListener::listen(*reactor, kEndpoint);
     REQUIRE(listener.has_value());
     CHECK(IpcChannel::connect(*reactor, kEndpoint).has_value());
+}
+
+TEST_CASE("only one of several listeners started together gets the endpoint", "[ipc]") {
+    constexpr int kStarters = 4;
+    constexpr int kRounds = 300;
+    TempRuntimeDir dir;
+    auto client_reactor = Reactor::create();
+    REQUIRE(client_reactor.has_value());
+
+    for (int round = 0; round < kRounds; ++round) {
+        INFO("round " << round);
+        if (round % 2 == 0) {
+            leave_stale_socket_file(dir.socket_file());
+        }
+
+        std::barrier start(kStarters);
+        std::array<std::optional<Reactor>, kStarters> reactors;
+        std::array<std::optional<IpcListener>, kStarters> listeners;
+        std::array<std::error_code, kStarters> errors;
+        for (auto& reactor : reactors) {
+            reactor.emplace(std::move(*Reactor::create()));
+        }
+        {
+            std::vector<std::jthread> starters;
+            starters.reserve(kStarters);
+            for (std::size_t i = 0; i < kStarters; ++i) {
+                starters.emplace_back([&, i] {
+                    start.arrive_and_wait();
+                    auto listener = IpcListener::listen(*reactors[i], kEndpoint);
+                    if (listener) {
+                        listeners[i].emplace(std::move(*listener));
+                    } else {
+                        errors[i] = listener.error();
+                    }
+                });
+            }
+        }
+
+        int listening = 0;
+        for (std::size_t i = 0; i < kStarters; ++i) {
+            if (listeners[i]) {
+                ++listening;
+            } else {
+                CHECK(errors[i] == std::errc::address_in_use);
+            }
+        }
+        REQUIRE(listening == 1);
+        REQUIRE(IpcChannel::connect(*client_reactor, kEndpoint).has_value());
+    }
+}
+
+// A daemon that has the lock but isn't listening yet refuses connections, just
+// like a stale socket file.
+TEST_CASE("a daemon that is still starting keeps its socket file", "[ipc]") {
+    TempRuntimeDir dir;
+    leave_stale_socket_file(dir.socket_file());
+    const int lock = ::open(dir.lock_file().c_str(), O_RDONLY | O_CREAT | O_CLOEXEC, 0600);
+    REQUIRE(lock >= 0);
+    REQUIRE(::flock(lock, LOCK_EX | LOCK_NB) == 0);
+
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    {
+        const auto listener = IpcListener::listen(*reactor, kEndpoint);
+        REQUIRE_FALSE(listener.has_value());
+        CHECK(listener.error() == std::errc::address_in_use);
+        CHECK(::access(dir.socket_file().c_str(), F_OK) == 0);
+    }
+
+    ::close(lock); // it crashed: the lock file stays, the lock doesn't
+    CHECK(::access(dir.lock_file().c_str(), F_OK) == 0);
+    CHECK(IpcListener::listen(*reactor, kEndpoint).has_value());
+}
+
+TEST_CASE("the endpoint is free again once its listener is gone", "[ipc]") {
+    TempRuntimeDir dir;
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+
+    REQUIRE(IpcListener::listen(*reactor, kEndpoint).has_value());
+    CHECK(IpcListener::listen(*reactor, kEndpoint).has_value());
+}
+
+TEST_CASE("a program the daemon started doesn't keep the endpoint taken", "[ipc]") {
+    TempRuntimeDir dir;
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    auto first = IpcListener::listen(*reactor, kEndpoint);
+    REQUIRE(first.has_value());
+
+    std::array<const char*, 3> command{"sleep", "30", nullptr};
+    pid_t child = -1;
+    REQUIRE(::posix_spawnp(&child, command[0], nullptr, nullptr,
+                           const_cast<char* const*>(command.data()), environ) == 0);
+    {
+        const IpcListener gone = std::move(*first);
+    }
+    CHECK(IpcListener::listen(*reactor, kEndpoint).has_value());
+
+    ::kill(child, SIGKILL);
+    ::waitpid(child, nullptr, 0);
 }
 
 TEST_CASE("messages keep their boundaries in both directions", "[ipc]") {

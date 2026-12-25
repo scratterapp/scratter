@@ -93,6 +93,55 @@ DriftResult simulate(double skew_ppm, std::size_t quantum, double minutes,
     return result;
 }
 
+struct HolesResult {
+    std::uint64_t run_dry = 0;      // times the ring buffer ran empty
+    std::uint64_t at_the_clamp = 0; // callbacks at +/-1000 ppm, after the first minute
+    double mean_ppm = 0.0;          // the correction, averaged after the first minute
+};
+
+// What #317 saw: WebView2 hands its audio over every 10 ms, but every 7 seconds
+// nothing comes for `hole_ms` and then the backlog arrives at once. Its clock is
+// off by `skew_ppm`, against a sound card taking 480 frames every 10 ms, for 10
+// minutes. Like AudioPath, it waits for the target before playing, and again
+// after running dry.
+HolesResult simulate_holes(double skew_ppm, int hole_ms, double target) {
+    constexpr int kCallbacks = 10 * 60 * 100;
+    constexpr int kSettled = 60 * 100;
+    constexpr int kHoleEvery = 700;
+
+    DriftController::Config config;
+    config.target_fill_frames = target;
+    DriftController controller(config);
+    HolesResult result;
+
+    double made = 0.0; // frames the page has made and not handed over yet
+    double fill = 0.0;
+    bool filling_up = true;
+    for (int i = 1; i <= kCallbacks; ++i) {
+        made += 480.0 * (1.0 + skew_ppm * 1e-6);
+        if (i < kHoleEvery || i % kHoleEvery >= hole_ms / 10) {
+            const double whole = std::floor(made);
+            fill += whole;
+            made -= whole;
+        }
+        if (filling_up && fill < target) {
+            continue;
+        }
+        filling_up = false;
+        const double wanted = 480.0 * controller.update(static_cast<std::size_t>(fill));
+        if (wanted > fill) {
+            ++result.run_dry;
+            filling_up = true;
+        }
+        fill -= std::min(wanted, fill);
+        if (i > kSettled) {
+            result.at_the_clamp += std::abs(controller.ppm()) > 999.0 ? 1u : 0u;
+            result.mean_ppm += controller.ppm() / (kCallbacks - kSettled);
+        }
+    }
+    return result;
+}
+
 void check_drift(const DriftResult& r, double skew_ppm) {
     CHECK(r.underruns == 0);
     CHECK(r.overruns == 0);
@@ -184,6 +233,21 @@ TEST_CASE("at the WebView2 target, a producer 375 ppm fast stays within 3% for 6
 TEST_CASE("at the WebView2 target, a producer 150 ppm slow stays within 3% for 60 minutes",
           "[drift]") {
     check_drift(simulate(-150.0, 1024, 60.0, 60.0, 8192.0), -150.0);
+}
+
+TEST_CASE("at the WebView2 target, 150 ms holes don't push the drift to its clamp (#317)",
+          "[drift]") {
+    // At 4096 every hole ran the ring dry, and the backlog then left it far over
+    // the target, so the controller sat at the clamp working that off.
+    const HolesResult before = simulate_holes(-12.6, 150, 4096.0);
+    CHECK(before.run_dry > 0);
+    CHECK(before.at_the_clamp > 0);
+
+    const HolesResult r = simulate_holes(-12.6, 150, 8192.0);
+    INFO("mean " << r.mean_ppm << " ppm");
+    CHECK(r.run_dry == 0);
+    CHECK(r.at_the_clamp == 0);
+    CHECK(std::abs(r.mean_ppm + 12.6) < 15.0);
 }
 
 TEST_CASE("resampler passes a constant through unchanged", "[resampler]") {

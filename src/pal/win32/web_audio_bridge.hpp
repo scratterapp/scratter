@@ -44,6 +44,9 @@
 //      stays with this thread, and the worklet sends its blocks here through
 //      its MessagePort for this thread to copy into the ring, as before.
 //
+//   5. Resumes the context when Chromium suspended it because it lost the
+//      sound card (#613), for as long as something plays.
+//
 // A block that doesn't fit is dropped and counted in the ring; one for a ring
 // whose header no longer has this page's generation isn't written at all.
 // The writer, whichever thread it is, runs the same writeRing() below: the
@@ -222,6 +225,30 @@ function handOver() {
   r.inWorklet = true;
 }
 
+// Keeps the context going when Chromium suspends it by itself. It does when it
+// loses the sound card, as when another program takes it exclusively, and never
+// resumes it: the song would stay silent (#613). A resume while the card is
+// still taken fails, so this tries until one holds. After a failed one the next
+// does nothing, unless the context is suspended again first.
+const kReviveMillis = 1000;
+function keepAlive(context) {
+  let again = null;
+  const revive = () => {
+    again = null;
+    if (context.state !== 'suspended' || suspended || !busy()) return;
+    again = setTimeout(revive, kReviveMillis);
+    context.suspend().then(() => {
+      if (!suspended && busy()) return context.resume();
+    }).catch(() => {});
+  };
+  const lost = () => {
+    if (again === null) revive();
+  };
+  context.addEventListener('statechange', lost);
+  // Play pressed while the card is taken: wake()'s resume fails with only this.
+  context.addEventListener('error', lost);
+}
+
 webview.addEventListener('sharedbufferreceived', (e) => {
   const info = e.additionalData;
   if (!info || typeof info.amAudioRing !== 'number') return;
@@ -257,6 +284,7 @@ webview.addEventListener('sharedbufferreceived', (e) => {
   }
   starting = startTap(rate, kWorklet, (node) => {
     node.port.onmessage = (e) => fromWorklet(e.data);
+    keepAlive(node.context);
     handOver();
   });
 });

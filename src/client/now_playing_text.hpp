@@ -92,6 +92,24 @@ inline const char* playback_word(common::PlaybackState state) {
     return "Stopped";
 }
 
+// The window's title: "Get Lucky · Daft Punk - Scratter" while a song plays or is
+// paused, and otherwise `app` alone (#622). The song comes first, since a taskbar
+// cuts the end off.
+inline std::string title_with_song(const DaemonState& state, std::string_view app) {
+    if (state.status != LinkStatus::Connected || !state.has_playback || !state.has_track ||
+        state.playback == common::PlaybackState::Stopped || state.track_title.empty()) {
+        return std::string{app};
+    }
+    std::string title = state.track_title;
+    if (!state.track_artist.empty()) {
+        title += " \xC2\xB7 "; // ·
+        title += state.track_artist;
+    }
+    title += " - ";
+    title += app;
+    return title;
+}
+
 // The hidden browser the daemon built with this window plays songs in. When it
 // won't start, what the user can do about it differs.
 enum class SongBrowser : std::uint8_t {
@@ -137,7 +155,17 @@ inline std::string command_failure_text(const CommandResult& result,
         verb = "play the queue";
         break;
     case Command::AppendQueue:
+    case Command::PlayNext:
         verb = "add to the queue";
+        break;
+    case Command::RemoveFromQueue:
+        verb = "remove it from the queue";
+        break;
+    case Command::MoveInQueue:
+        verb = "move it in the queue";
+        break;
+    case Command::PlayFromQueue:
+        verb = "play it";
         break;
     case Command::Seek:
         verb = "seek";
@@ -160,6 +188,12 @@ inline std::string command_failure_text(const CommandResult& result,
     case Command::SetRepeatMode:
         verb = "change repeat";
         break;
+    case Command::SetShuffle:
+        verb = "change shuffle";
+        break;
+    case Command::SetEqualizer:
+        verb = "set the equalizer";
+        break;
     case Command::GetQueue: // the link's own, never in last_result
         verb = "read the queue";
         break;
@@ -177,7 +211,9 @@ inline std::string command_failure_text(const CommandResult& result,
         why = result.command == Command::LoadTrack
                   ? "this daemon was built without CEF, so it can only play the tone"
               : result.command == Command::ReplaceQueue || result.command == Command::AppendQueue ||
-                      result.command == Command::Next || result.command == Command::Previous
+                      result.command == Command::PlayNext ||
+                      result.command == Command::PlayFromQueue || result.command == Command::Next ||
+                      result.command == Command::Previous
                   ? "this daemon was built without CEF, so it can't play Apple Music songs"
               : result.command == Command::Seek ? "the tone has no length to seek in"
               : result.command == Command::SignIn
@@ -197,11 +233,16 @@ inline std::string command_failure_text(const CommandResult& result,
             return std::string{"Couldn't "} + verb + ": " + std::string{kWebView2Help};
         }
         why =
-            result.command == Command::AppendQueue
+            result.command == Command::AppendQueue || result.command == Command::PlayNext
                 // A full queue is the usual one. An empty one also starts the song,
                 // and that fails when the browser does.
                 ? "the queue is full, or the song couldn't start"
-                : result.command == Command::SignIn && browser == SongBrowser::WebView2
+                : result.command == Command::RemoveFromQueue ||
+                          result.command == Command::MoveInQueue
+                      ? "the queue had just changed"
+                  : result.command == Command::PlayFromQueue
+                      ? "the queue had just changed, or the song couldn't start"
+                  : result.command == Command::SignIn && browser == SongBrowser::WebView2
                       ? "the daemon is still reading the keyring, there's no keyring, or WebView2 "
                         "didn't start"
                   : result.command == Command::SignIn

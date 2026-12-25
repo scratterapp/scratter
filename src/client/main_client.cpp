@@ -24,12 +24,16 @@
 //                      frame showing the daemon's state, and how long creating
 //                      the renderer took (see StartupClock).
 //                      tools/relaunch/relaunch.py reads it.
+//   am-ui --crash-dumps
+//                      keep crash dumps in a release build, like
+//                      scratterd --crash-dumps.
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
 #include "client/daemon_starter.hpp"
 #include "client/frame_pacer.hpp"
 #include "client/live_redraw.hpp"
+#include "client/now_playing_text.hpp"
 #include "client/start_daemon.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
@@ -46,9 +50,11 @@
 #include "client/views/spectrum.hpp"
 #include "client/views/waiting_view.hpp"
 #include "client/recent_searches.hpp"
+#include "client/window_place.hpp"
 #include "client/window_settings.hpp"
 #include "browser_files.hpp"
 #include "common/app_name.hpp"
+#include "crash_dumps.hpp"
 #include "credential_vault.hpp"
 #include "settings_files.hpp"
 
@@ -84,6 +90,7 @@ struct Options {
     // Set by --vault: the keyring entry the Apple ID sign-in is in.
     std::string vault_service{am::pal::kVaultService};
     bool print_startup_time = false;
+    bool crash_dumps = false; // --crash-dumps
 };
 
 std::optional<Options> parse_options(int argc, char** argv) {
@@ -106,13 +113,15 @@ std::optional<Options> parse_options(int argc, char** argv) {
             options.vault_service = argv[++i];
         } else if (arg == "--print-startup-time") {
             options.print_startup_time = true;
+        } else if (arg == "--crash-dumps") {
+            options.crash_dumps = true;
         } else if (arg == "--frames" || arg == "--name" || arg == "--vault") {
             std::fprintf(stderr, "am-ui: %s needs a value\n", argv[i]);
             return std::nullopt;
         } else {
             std::fprintf(stderr,
                          "am-ui: unknown option '%s' (try --frames N, --name NAME, "
-                         "--vault SERVICE or --print-startup-time)\n",
+                         "--vault SERVICE, --print-startup-time or --crash-dumps)\n",
                          argv[i]);
             return std::nullopt;
         }
@@ -244,8 +253,8 @@ struct ImGuiSession {
     bool renderer_backend_started = false;
 };
 
-// Space, up/down and left/right belong to the player (space plays or pauses,
-// up and down change the volume, left and right go back and skip ahead),
+// Space, up/down, left/right and M belong to the player (space plays or pauses,
+// up and down change the volume, left and right go back and skip ahead, M mutes),
 // except when player_takes_keys() says ImGui needs them:
 // while the keyboard is moving between buttons (after Tab, ImGui shows a
 // highlight on the focused item and these keys work it, like in any other
@@ -275,6 +284,10 @@ bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys)
     case SDLK_RIGHT:
         keys.next_presses += key.repeat ? 0 : 1;
         return true;
+    case SDLK_M:
+        // Shift+M too, but holding it down is one press.
+        keys.mute = keys.mute || !key.repeat;
+        return true;
     default:
         return false;
     }
@@ -289,6 +302,15 @@ int run_window(int argc, char** argv) {
     if (!options) {
         return 2;
     }
+#ifdef NDEBUG
+    if (!options->crash_dumps) {
+        if (const auto off = am::pal::turn_off_crash_dumps();
+            !off && off.error() != std::errc::function_not_supported) {
+            std::fprintf(stderr, "am-ui: couldn't turn crash dumps off: %s\n",
+                         off.error().message().c_str());
+        }
+    }
+#endif
     StartupClock startup{options->print_startup_time, started};
 
     const std::string title = window_title();
@@ -310,6 +332,14 @@ int run_window(int argc, char** argv) {
     if (scale <= 0.0f) {
         scale = 1.0f;
     }
+    // The theme picked last time (#470), and where the window was (#610). Without
+    // a settings folder it's the usual ones, and a change is only for this run. The
+    // same goes for a window with a --name of its own (#542).
+    const auto settings_folder =
+        am::client::window_settings_folder(options->daemon_name, am::pal::settings_dir);
+    am::client::WindowSettings settings = settings_folder
+                                              ? am::client::load_window_settings(*settings_folder)
+                                              : am::client::WindowSettings{};
     constexpr SDL_WindowFlags kWindowFlags =
         SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     const WindowPtr window{
@@ -341,7 +371,14 @@ int run_window(int argc, char** argv) {
     SDL_SetRenderVSync(renderer.get(), 1);
     SDL_SetWindowMinimumSize(window.get(), static_cast<int>(640.0f * scale),
                              static_cast<int>(400.0f * scale));
-    SDL_ShowWindow(window.get());
+    std::optional<am::client::WindowPlace> place;
+    if (settings.place) {
+        place = am::client::restore_window_place(window.get(), *settings.place);
+    }
+    am::client::show_window_at(window.get(), place);
+    if (!place) {
+        am::client::follow_window_place(place, window.get());
+    }
 
     IMGUI_CHECKVERSION();
     ImGuiSession imgui;
@@ -353,14 +390,6 @@ int run_window(int argc, char** argv) {
     // A blinking caret in the search box would need a frame every half
     // second; a steady one needs none while nothing happens.
     io.ConfigInputTextCursorBlink = false;
-    // The theme picked last time (#470). Without a settings folder it's the usual
-    // one, and one picked is only for this run. The same goes for a window with a
-    // --name of its own (#542).
-    const auto settings_folder =
-        am::client::window_settings_folder(options->daemon_name, am::pal::settings_dir);
-    am::client::WindowSettings settings = settings_folder
-                                              ? am::client::load_window_settings(*settings_folder)
-                                              : am::client::WindowSettings{};
     am::client::use_theme(settings.theme);
     am::client::apply_style(scale);
     const am::client::Fonts fonts = am::client::load_fonts();
@@ -438,6 +467,7 @@ int run_window(int argc, char** argv) {
                                                       options->vault_service);
         }};
 
+    std::string shown_title = title;
     am::client::FramePacer pacer;
     int frames_drawn = 0;
     bool quit = false;
@@ -477,6 +507,11 @@ int run_window(int argc, char** argv) {
             pacer.on_event(); // a daemon that ended wakes nothing by itself
         }
         telemetry.update(state);
+        // Before a hidden window returns below: the taskbar shows it then too (#622).
+        if (std::string now = am::client::title_with_song(state, title); now != shown_title) {
+            shown_title = std::move(now);
+            SDL_SetWindowTitle(window.get(), shown_title.c_str());
+        }
         // Every frame, whichever view is shown: a playlist opened and left
         // before the queue is looked at still names the queue's songs.
         queue_view.follow(state);
@@ -526,7 +561,10 @@ int run_window(int argc, char** argv) {
                 !am::client::spectrum_at_rest(telemetry.snapshot().fft_magnitude_db);
             const bool spectrum_on_screen =
                 screen == am::client::Screen::NowPlaying && now_playing.spectrum_shown();
-            pacer.set_animating(connected && spectrum_on_screen && bars_can_move,
+            const bool queue_scrolls = screen == am::client::Screen::Library &&
+                                       library.queue_open() && queue_view.scrolling();
+            pacer.set_animating(connected &&
+                                    ((spectrum_on_screen && bars_can_move) || queue_scrolls),
                                 am::client::FramePacer::kSpectrumFrameMs);
         }
 
@@ -552,6 +590,7 @@ int run_window(int argc, char** argv) {
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
+        am::client::restart_tab_after_escape();
         if (connected && screen == am::client::Screen::Library) {
             library.draw(fonts, state, telemetry, **link, keys, screen);
         } else if (connected) {
@@ -560,6 +599,9 @@ int run_window(int argc, char** argv) {
             library.follow(state);
             now_playing.draw(fonts, state, telemetry, **link, keys, screen,
                              library.active_playlist_name());
+            if (const auto asked = now_playing.take_shuffle_request()) {
+                library.keep_active_playlist(*asked, state);
+            }
         } else {
             am::client::draw_waiting_view(fonts, state, starter);
         }
@@ -632,6 +674,18 @@ int run_window(int argc, char** argv) {
         }
 
         update_window(keys);
+        am::client::follow_window_place(place, window.get());
+    }
+    am::client::follow_window_place(place, window.get());
+    // Not after --frames, which is a measurement and not someone's window.
+    if (settings_folder && !options->frame_limit && place != settings.place) {
+        // Read again: another window may have saved a theme meanwhile.
+        settings = am::client::load_window_settings(*settings_folder);
+        settings.place = place;
+        if (auto saved = am::client::save_window_settings(*settings_folder, settings); !saved) {
+            std::fprintf(stderr, "am-ui: couldn't save where the window is: %s\n",
+                         saved.error().message().c_str());
+        }
     }
     searches_keeper.flush(search_view.recent());
     // A song just added to a playlist is still on its way to Apple. The window

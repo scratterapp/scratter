@@ -68,10 +68,17 @@ inline constexpr std::string_view kWebViewPageOrigin = "https://player.invalid/"
 // Also --disable-features=HardwareMediaKeyHandling, which keeps the page's
 // playback out of Windows' media controls: the page isn't muted (#316), and
 // without it Chromium shows it there as a second player beside the daemon's own.
-inline constexpr std::array<std::string_view, 5> kWebViewSwitches{
-    "--disable-background-timer-throttling",       "--disable-renderer-backgrounding",
-    "--disable-backgrounding-occluded-windows",    "--disable-gpu",
+// And WebRTC, which no site list covers and nothing here uses, sends no UDP: a
+// script could reach any server with it (#531). WebView2 only takes the switch
+// without "force-", QtWebEngine only the one with it.
+inline constexpr std::array<std::string_view, 7> kWebViewSwitches{
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-gpu",
     "--disable-features=HardwareMediaKeyHandling",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
 };
 
 // For BrowserHostOptions::offline: everything goes through a proxy on a
@@ -266,6 +273,9 @@ template <typename View> class WebViewPage {
     void show_player() { session_.show_player(); }
     void reload_now() { session_.reload_now(); }
     void load_song(std::string script) { session_.load_song(std::move(script)); }
+    void set_next_song(std::string song_script, const std::string& next_script) {
+        session_.set_next_song(std::move(song_script), next_script);
+    }
     void seek(std::string script) { session_.seek(std::move(script)); }
 
     // Takes the web view's news and acts on it, then on any deadline that has

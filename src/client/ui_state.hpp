@@ -59,6 +59,10 @@ enum class Command : std::uint8_t {
     LoadTrack,
     ReplaceQueue,
     AppendQueue,
+    PlayNext,
+    RemoveFromQueue,
+    MoveInQueue,
+    PlayFromQueue,
     Seek,
     SignIn,
     SignOut,
@@ -66,6 +70,8 @@ enum class Command : std::uint8_t {
     Next,
     Previous,
     SetRepeatMode,
+    SetShuffle,
+    SetEqualizer,
     GetQueue,
 };
 
@@ -120,6 +126,8 @@ struct DaemonState {
     std::uint8_t volume_percent = 0;
     // From the same event; Off from a daemon that does not know repeat yet (#318).
     common::RepeatMode repeat_mode = common::RepeatMode::Off;
+    // From the same event: whether the queue is shuffled (#468).
+    bool shuffle = false;
     std::uint64_t position_micros = 0; // where playback was when the event was sent
 
     // From the newest TrackChangedEvent: what plays. has_track works like
@@ -153,6 +161,11 @@ struct DaemonState {
     // each frame doesn't copy up to 64 KiB of items, and comparing two states
     // compares the pointer.
     std::shared_ptr<const common::QueueList> queue_list;
+
+    // From the newest EqualizerEvent (#422). has_equalizer works like
+    // has_playback, and stays false with a daemon that has no equalizer.
+    bool has_equalizer = false;
+    common::EqualizerBody equalizer{};
 
     // From the newest AuthStatusEvent: whether an Apple ID is signed in, so
     // songs play in full (#127). has_auth works like has_playback.

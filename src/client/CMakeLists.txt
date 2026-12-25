@@ -20,16 +20,16 @@ set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
     SDL3
-    GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
     # release-3.4.18, by commit.
-    GIT_TAG 829a65d769d935c4852f8159e964312c0957260a
+    URL https://github.com/libsdl-org/SDL/archive/829a65d769d935c4852f8159e964312c0957260a.tar.gz
+    URL_HASH SHA256=48e15cf1a6928453d77afa955d1fdfbbca9169e2bc3d76d111acb9b8bb076d66
     SYSTEM
 )
 FetchContent_Declare(
     imgui
-    GIT_REPOSITORY https://github.com/ocornut/imgui.git
     # v1.92.9b, by commit.
-    GIT_TAG f1cc2ae15e53a861a874c3034aae6798fde194ab
+    URL https://github.com/ocornut/imgui/archive/f1cc2ae15e53a861a874c3034aae6798fde194ab.tar.gz
+    URL_HASH SHA256=f30be7f3e2136615b1848a9afb72f6dfd8a60820ddf1c1a85997bf3b722e7cfc
     SYSTEM
 )
 # ImGui has no CMakeLists.txt of its own, so this only downloads it.
@@ -63,6 +63,8 @@ else()
 endif()
 FetchContent_Declare(
     SDL3_image
+    # Cloned, unlike the others: its archive holds symlinks, which Windows won't
+    # unpack without developer mode or admin rights.
     GIT_REPOSITORY https://github.com/libsdl-org/SDL_image.git
     # release-3.4.10, by commit.
     GIT_TAG 9c8724d8d375b5576571ab1da7dd4ae384406308
@@ -131,9 +133,9 @@ else()
     set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
     FetchContent_Declare(
         freetype
-        GIT_REPOSITORY https://github.com/freetype/freetype.git
         # VER-2-14-3, by commit.
-        GIT_TAG 0a0221a1347e2f1e07c395263540026e9a0aa7c7
+        URL https://github.com/freetype/freetype/archive/0a0221a1347e2f1e07c395263540026e9a0aa7c7.tar.gz
+        URL_HASH SHA256=11cd478953fc1d382f20a233b8e2aed6c31b47cbf0568c4bdb3334bcc1550698
         SYSTEM
     )
     FetchContent_MakeAvailable(freetype)
@@ -187,6 +189,7 @@ add_executable(am-ui
     views/cover_art.cpp
     views/auth_chip.cpp
     views/drawing.cpp
+    views/equalizer_panel.cpp
     views/home_view.cpp
     views/library_view.cpp
     views/now_playing.cpp
@@ -195,8 +198,10 @@ add_executable(am-ui
     views/search_view.cpp
     views/seek_bar.cpp
     views/settings_view.cpp
+    views/shuffle_button.cpp
     views/song_menu.cpp
     views/spectrum.cpp
+    views/volume_input.cpp
     views/waiting_view.cpp
 )
 target_link_libraries(am-ui PRIVATE am_client_core am_client_search am_client_library

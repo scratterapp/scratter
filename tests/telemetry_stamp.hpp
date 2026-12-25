@@ -25,6 +25,7 @@ inline common::TelemetrySnapshot stamped(std::uint64_t n) {
     for (float& band : s.fft_magnitude_db) {
         band = std::bit_cast<float>(n32);
     }
+    s.shuffle = static_cast<std::uint8_t>(n);
     for (std::uint8_t& b : s.reserved_tail) {
         b = static_cast<std::uint8_t>(n);
     }

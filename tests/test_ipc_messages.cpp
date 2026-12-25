@@ -115,6 +115,42 @@ TEST_CASE("SetRepeatModeBody round-trips Off, All and One and refuses any other 
     }
 }
 
+TEST_CASE("EqualizerBody carries ten gains and refuses any past 12 dB", "[ipc][messages]") {
+    const EqualizerBody sent{
+        .on = 1,
+        .reserved = 0,
+        .gains = {-120, 120, 0, 1, -1, 35, -35, 60, -60, 119},
+        .reserved_tail = {},
+    };
+    for (const Opcode opcode : {Opcode::SetEqualizerReq, Opcode::EqualizerEvent}) {
+        const auto received = round_trip(opcode, sent);
+        REQUIRE(received.has_value());
+        CHECK(same_bytes(*received, sent));
+    }
+    const auto bytes = std::bit_cast<std::array<std::byte, 24>>(sent);
+    CHECK(bytes[0] == std::byte{1});
+    CHECK(bytes[2] == std::byte{0x88}); // -120, little-endian
+    CHECK(bytes[3] == std::byte{0xFF});
+    CHECK(bytes[20] == std::byte{119}); // the last band
+    CHECK(bytes[21] == std::byte{0});
+
+    // Off keeps its gains.
+    EqualizerBody body = sent;
+    body.on = 0;
+    CHECK(round_trip(Opcode::EqualizerEvent, body).has_value());
+    body.on = 2;
+    CHECK(round_trip(Opcode::EqualizerEvent, body).error() == BodyError::BadValue);
+
+    for (std::size_t band = 0; band < kEqualizerBands; ++band) {
+        for (const int gain : {-32768, -121, 121, 32767}) {
+            INFO("band " << band << ", gain " << gain);
+            body = sent;
+            body.gains[band] = static_cast<std::int16_t>(gain);
+            CHECK(round_trip(Opcode::SetEqualizerReq, body).error() == BodyError::BadValue);
+        }
+    }
+}
+
 TEST_CASE("CommandResultBody round-trips and lands at the spec offsets", "[ipc][messages]") {
     const CommandResultBody sent{
         .request_seq_id = 0x0102030405060708,
@@ -150,6 +186,7 @@ TEST_CASE("PlaybackStateBody round-trips every state", "[ipc][messages]") {
             .state = state,
             .volume_percent = 70,
             .repeat_mode = RepeatMode::One,
+            .shuffle = 1,
             .reserved = {},
         };
         const auto received = round_trip(Opcode::PlaybackStateEvent, sent);
@@ -166,6 +203,7 @@ TEST_CASE("PlaybackStateBody carries the repeat mode at offset 10 and refuses un
             .state = PlaybackState::Stopped,
             .volume_percent = 0,
             .repeat_mode = mode,
+            .shuffle = 0,
             .reserved = {},
         };
         const auto received = round_trip(Opcode::PlaybackStateEvent, sent);
@@ -183,6 +221,23 @@ TEST_CASE("PlaybackStateBody carries the repeat mode at offset 10 and refuses un
         const auto result = decode_body<PlaybackStateBody>(payload);
         REQUIRE_FALSE(result.has_value());
         CHECK(result.error() == BodyError::BadValue);
+    }
+}
+
+TEST_CASE("PlaybackStateBody carries shuffle at offset 11 and refuses anything but 0 and 1",
+          "[ipc][messages]") {
+    // An older daemon sends zero here, which reads as off.
+    std::array<std::byte, sizeof(PlaybackStateBody)> payload{};
+    for (unsigned byte = 0; byte <= 0xFF; ++byte) {
+        INFO("shuffle " << byte);
+        payload[11] = static_cast<std::byte>(byte);
+        const auto result = decode_body<PlaybackStateBody>(payload);
+        REQUIRE(result.has_value() == (byte <= 1));
+        if (result) {
+            CHECK(result->shuffle == byte);
+        } else {
+            CHECK(result.error() == BodyError::BadValue);
+        }
     }
 }
 
@@ -570,12 +625,17 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     check_sizes(std::type_identity<HelloBody>{});
     check_sizes(std::type_identity<SetVolumeBody>{});
     check_sizes(std::type_identity<SetRepeatModeBody>{});
+    check_sizes(std::type_identity<EqualizerBody>{});
     check_sizes(std::type_identity<SeekBody>{});
     check_sizes(std::type_identity<CommandResultBody>{});
     check_sizes(std::type_identity<PlaybackStateBody>{});
     check_sizes(std::type_identity<LoadTrackBody>{});
     check_sizes(std::type_identity<TrackChangedBody>{});
     check_sizes(std::type_identity<QueueStatusBody>{});
+    check_sizes(std::type_identity<QueueRemoveBody>{});
+    check_sizes(std::type_identity<QueueMoveBody>{});
+    check_sizes(std::type_identity<QueuePlayItemBody>{});
+    check_sizes(std::type_identity<QueueShuffleBody>{});
     check_sizes(std::type_identity<AuthEscalationBody>{});
     check_sizes(std::type_identity<AuthStatusBody>{});
 
@@ -623,14 +683,14 @@ std::vector<std::byte> queue_payload(Opcode opcode, std::size_t current_index,
 
 } // namespace
 
-TEST_CASE("a queue list round-trips for all three queue list opcodes", "[ipc][messages][queue]") {
+TEST_CASE("a queue list round-trips for all four queue list opcodes", "[ipc][messages][queue]") {
     const std::array items{
         song(1440833098),
         QueueItem{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}},
         song(1440833098),
     };
-    for (const Opcode opcode :
-         {Opcode::QueueReplaceReq, Opcode::QueueAppendReq, Opcode::QueueListEvent}) {
+    for (const Opcode opcode : {Opcode::QueueReplaceReq, Opcode::QueueAppendReq,
+                                Opcode::QueuePlayNextReq, Opcode::QueueListEvent}) {
         const auto payload = queue_payload(opcode, 2, items, 77);
         CHECK(payload.size() == 16 + 3 * 16);
         const auto list = decode_queue_list(opcode, payload);
@@ -709,6 +769,89 @@ TEST_CASE("QueueStatusBody says how long the queue is and its revision", "[ipc][
     CHECK(decode_body<QueueStatusBody>(payload).error() == BodyError::BadValue);
 }
 
+TEST_CASE("QueueRemoveBody names a position and a revision", "[ipc][messages][queue]") {
+    const QueueRemoveBody sent{.index = 4094, .revision = 0x01020304, .reserved = {}};
+    const auto received = round_trip(Opcode::QueueRemoveReq, sent);
+    REQUIRE(received.has_value());
+    CHECK(same_bytes(*received, sent));
+    const auto bytes = std::bit_cast<std::array<std::byte, 16>>(sent);
+    CHECK(bytes[0] == std::byte{0xFE}); // index, little-endian
+    CHECK(bytes[1] == std::byte{0x0F});
+    CHECK(bytes[4] == std::byte{0x04}); // revision
+    CHECK(bytes[7] == std::byte{0x01});
+
+    // Any revision is fine: it wraps.
+    CHECK(round_trip(Opcode::QueueRemoveReq,
+                     QueueRemoveBody{.index = 0, .revision = 0xFFFF'FFFF, .reserved = {}})
+              .has_value());
+
+    // No queue has an item there.
+    for (const std::uint32_t index : {4095U, kNoQueueIndex}) {
+        CHECK(round_trip(Opcode::QueueRemoveReq,
+                         QueueRemoveBody{.index = index, .revision = 1, .reserved = {}})
+                  .error() == BodyError::BadValue);
+    }
+}
+
+TEST_CASE("QueueMoveBody names two positions and a revision", "[ipc][messages][queue]") {
+    const QueueMoveBody sent{.from = 4094, .to = 2, .revision = 0x01020304, .reserved = {}};
+    const auto received = round_trip(Opcode::QueueMoveReq, sent);
+    REQUIRE(received.has_value());
+    CHECK(same_bytes(*received, sent));
+    const auto bytes = std::bit_cast<std::array<std::byte, 16>>(sent);
+    CHECK(bytes[0] == std::byte{0xFE}); // from, little-endian
+    CHECK(bytes[1] == std::byte{0x0F});
+    CHECK(bytes[4] == std::byte{0x02}); // to
+    CHECK(bytes[8] == std::byte{0x04}); // revision
+    CHECK(bytes[11] == std::byte{0x01});
+
+    for (const std::uint32_t index : {4095U, kNoQueueIndex}) {
+        CHECK(round_trip(Opcode::QueueMoveReq,
+                         QueueMoveBody{.from = index, .to = 0, .revision = 1, .reserved = {}})
+                  .error() == BodyError::BadValue);
+        CHECK(round_trip(Opcode::QueueMoveReq,
+                         QueueMoveBody{.from = 0, .to = index, .revision = 1, .reserved = {}})
+                  .error() == BodyError::BadValue);
+    }
+}
+
+TEST_CASE("QueuePlayItemBody names a position and a revision", "[ipc][messages][queue]") {
+    const QueuePlayItemBody sent{.index = 4094, .revision = 0x01020304, .reserved = {}};
+    const auto received = round_trip(Opcode::QueuePlayItemReq, sent);
+    REQUIRE(received.has_value());
+    CHECK(same_bytes(*received, sent));
+    const auto bytes = std::bit_cast<std::array<std::byte, 16>>(sent);
+    CHECK(bytes[0] == std::byte{0xFE}); // index, little-endian
+    CHECK(bytes[1] == std::byte{0x0F});
+    CHECK(bytes[4] == std::byte{0x04}); // revision
+    CHECK(bytes[7] == std::byte{0x01});
+
+    // No queue has an item there.
+    for (const std::uint32_t index : {4095U, kNoQueueIndex}) {
+        CHECK(round_trip(Opcode::QueuePlayItemReq,
+                         QueuePlayItemBody{.index = index, .revision = 1, .reserved = {}})
+                  .error() == BodyError::BadValue);
+    }
+}
+
+TEST_CASE("QueueShuffleBody takes 0 and 1 and refuses any other byte", "[ipc][messages][queue]") {
+    std::array<std::byte, sizeof(QueueShuffleBody)> payload{};
+    for (unsigned byte = 0; byte <= 0xFF; ++byte) {
+        INFO("on " << byte);
+        const auto result =
+            round_trip(Opcode::QueueShuffleReq,
+                       QueueShuffleBody{.on = static_cast<std::uint8_t>(byte), .reserved = {}});
+        payload[0] = static_cast<std::byte>(byte);
+        CHECK(decode_body<QueueShuffleBody>(payload).has_value() == result.has_value());
+        REQUIRE(result.has_value() == (byte <= 1));
+        if (result) {
+            CHECK(result->on == byte);
+        } else {
+            CHECK(result.error() == BodyError::BadValue);
+        }
+    }
+}
+
 TEST_CASE("encode_queue_message refuses a list the receiver would", "[ipc][messages][queue]") {
     const FrameHeader header = header_for(Opcode::QueueReplaceReq);
     const std::array items{song(5), song(6)};
@@ -774,10 +917,12 @@ TEST_CASE("decode_queue_list refuses a broken list", "[ipc][messages][queue]") {
         empty[4] = empty[5] = empty[6] = empty[7] = std::byte{0};
         CHECK(decode_queue_list(Opcode::QueueReplaceReq, empty).error() == BodyError::BadValue);
         CHECK(decode_queue_list(Opcode::QueueAppendReq, empty).error() == BodyError::BadValue);
+        CHECK(decode_queue_list(Opcode::QueuePlayNextReq, empty).error() == BodyError::BadValue);
         CHECK(decode_queue_list(Opcode::QueueListEvent, empty).error() == BodyError::BadValue);
         empty[4] = empty[5] = empty[6] = empty[7] = std::byte{0xFF}; // kNoQueueIndex
         CHECK(decode_queue_list(Opcode::QueueReplaceReq, empty).error() == BodyError::BadValue);
         CHECK(decode_queue_list(Opcode::QueueAppendReq, empty).error() == BodyError::BadValue);
+        CHECK(decode_queue_list(Opcode::QueuePlayNextReq, empty).error() == BodyError::BadValue);
         CHECK(decode_queue_list(Opcode::QueueListEvent, empty).has_value());
         empty.push_back(std::byte{0}); // trailing byte after an empty QueueListEvent
         CHECK(decode_queue_list(Opcode::QueueListEvent, empty).error() == BodyError::WrongSize);
