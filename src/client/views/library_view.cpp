@@ -616,9 +616,9 @@ void LibraryView::draw_find_box(std::span<const net::Song> tracks) {
                              ImGuiInputTextFlags_EscapeClearsAll);
     // Ctrl+F shows ImGui's focus, which keeps the player's keys from it: done
     // here, they're the player's again (player_takes_keys()).
-    if (ImGui::IsItemDeactivated() && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
-                                       ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
-                                       ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {
+    if (ImGui::IsItemDeactivated() &&
+        (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+         ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {
         ImGui::SetNavCursorVisible(false);
     }
     ImGui::SetItemTooltip("Ctrl+F");

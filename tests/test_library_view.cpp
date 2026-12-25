@@ -610,6 +610,17 @@ TEST_CASE("the box above a playlist's songs finds the ones with those words (#62
         CHECK(am::client::player_takes_keys());
     }
 
+    SECTION("so does holding Escape") {
+        io.AddKeyEvent(ImGuiKey_Escape, true);
+        for (int i = 0; i < 40; ++i) {
+            scene.frame();
+        }
+        io.AddKeyEvent(ImGuiKey_Escape, false);
+        scene.frame();
+        CHECK_FALSE(scene.view.found());
+        CHECK(am::client::player_takes_keys());
+    }
+
     SECTION("Enter leaves the words, and gives the player its keys back") {
         scene.press(ImGuiKey_Enter);
         CHECK(scene.view.found());
