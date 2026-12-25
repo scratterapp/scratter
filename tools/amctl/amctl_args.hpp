@@ -215,7 +215,7 @@ parse_gains(std::span<const std::string_view> words) {
     }
     for (std::size_t band = 0; band < gains.size(); ++band) {
         std::string_view word = words[band];
-        if (word.starts_with('+')) {
+        if (word.starts_with('+') && !word.starts_with("+-")) {
             word.remove_prefix(1);
         }
         double db = 0.0;

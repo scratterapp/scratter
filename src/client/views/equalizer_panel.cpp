@@ -15,7 +15,10 @@ namespace {
 constexpr std::array<const char*, common::kEqualizerBands> kBandNames{
     "31", "62", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"};
 
-constexpr int kStep = 5; // the sliders move by half a dB
+// The sliders count in half dBs, so an arrow key moves one by one of them.
+constexpr int kStep = 5;
+constexpr int kMaxSteps = common::kMaxEqualizerGain / kStep;
+static_assert(kMaxSteps * kStep == common::kMaxEqualizerGain);
 
 void centered(const char* text, float left, float width, float y, ImVec4 color) {
     const float x = left + (width - ImGui::CalcTextSize(text).x) * 0.5f;
@@ -96,12 +99,11 @@ void EqualizerPanel::draw(const Fonts& fonts, const DaemonState& state, DaemonLi
         centered(gain_text(shown_.gains[band]).c_str(), x, slot, at.y, value_color);
         ImGui::SetCursorScreenPos({x + (slot - bar) * 0.5f, at.y + line * 1.3f});
         ImGui::PushID(static_cast<int>(band));
-        int gain = shown_.gains[band];
-        if (ImGui::VSliderInt("##gain", {bar, height}, &gain, -common::kMaxEqualizerGain,
-                              common::kMaxEqualizerGain, "",
+        const int gain = shown_.gains[band];
+        int steps = (gain + (gain < 0 ? -kStep : kStep) / 2) / kStep;
+        if (ImGui::VSliderInt("##gain", {bar, height}, &steps, -kMaxSteps, kMaxSteps, "",
                               ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
-            wanted.gains[band] =
-                static_cast<std::int16_t>((gain + (gain < 0 ? -kStep : kStep) / 2) / kStep * kStep);
+            wanted.gains[band] = static_cast<std::int16_t>(steps * kStep);
         }
         held_ = held_ || ImGui::IsItemActive();
         ImGui::PopID();

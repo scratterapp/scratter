@@ -2119,6 +2119,24 @@ TEST_CASE("the equalizer's switch, presets and sliders set it (#422)",
     frame();
     CHECK(panel.shown().gains[3] == 20);
 
+    // With the keyboard, each press of Up on it is half a dB.
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    const auto key = [&](ImGuiKey which) {
+        io.AddKeyEvent(which, true);
+        frame();
+        io.AddKeyEvent(which, false);
+        frame();
+    };
+    key(ImGuiKey_RightArrow); // a key has to move the focus before Space takes the slider
+    key(ImGuiKey_LeftArrow);
+    key(ImGuiKey_Space);
+    key(ImGuiKey_UpArrow);
+    CHECK(panel.shown().gains[3] == 25);
+    key(ImGuiKey_UpArrow);
+    CHECK(panel.shown().gains[3] == 30);
+    key(ImGuiKey_Space);
+    frame();
+
     // Every preset can be picked, and turns it on.
     scene.state.equalizer = {};
     frame();

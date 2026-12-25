@@ -350,7 +350,7 @@ TEST_CASE("equalizer shows, turns on or off, or takes ten gains (#422)", "[amctl
     CHECK_FALSE(parse({"equalizer", "on", "off"}));
     CHECK_FALSE(parse({"equalizer", "1", "2", "3", "4", "5", "6", "7", "8", "9"}));
     CHECK_FALSE(parse({"equalizer", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}));
-    for (const std::string_view bad : {"12.1", "-13", "nan", "inf", "1dB", "", "+", "1e9"}) {
+    for (const std::string_view bad : {"12.1", "-13", "nan", "inf", "1dB", "", "+", "+-6", "1e9"}) {
         INFO(bad);
         CHECK_FALSE(parse({"equalizer", "0", "0", "0", "0", "0", "0", "0", "0", "0", bad}));
     }
