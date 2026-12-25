@@ -1,5 +1,4 @@
 // Tests for the Linux version of src/pal/interfaces/crash_dumps.hpp (#299).
-// Each works in a child process: the limit can't be put back.
 
 #include "crash_dumps.hpp"
 
@@ -25,19 +24,25 @@ template <typename Work> int status_of_child(Work work) {
 
 } // namespace
 
+TEST_CASE("the core file limit is 1 byte: 0 still goes to systemd-coredump", "[crash_dumps]") {
+    rlimit before{};
+    REQUIRE(::getrlimit(RLIMIT_CORE, &before) == 0);
+    REQUIRE(before.rlim_max >= 1);
+    CHECK(am::pal::turn_off_crash_dumps());
+    rlimit after{};
+    CHECK(::getrlimit(RLIMIT_CORE, &after) == 0);
+    CHECK(after.rlim_cur == 1);
+    CHECK(::setrlimit(RLIMIT_CORE, &before) == 0);
+}
+
 TEST_CASE("a crash leaves no dump, whoever the kernel gives them to", "[crash_dumps]") {
     const int status = status_of_child([] {
-        rlimit limit{};
-        if (!am::pal::turn_off_crash_dumps() || ::getrlimit(RLIMIT_CORE, &limit) != 0) {
+        if (!am::pal::turn_off_crash_dumps()) {
             return 1;
-        }
-        // 0 would still go to systemd-coredump.
-        if (limit.rlim_cur != 1) {
-            return 2;
         }
         (void)std::signal(SIGABRT, SIG_DFL); // not Catch2's
         (void)std::raise(SIGABRT);
-        return 3;
+        return 2;
     });
     REQUIRE(WIFSIGNALED(status));
     CHECK(WTERMSIG(status) == SIGABRT);
