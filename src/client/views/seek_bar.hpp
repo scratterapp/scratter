@@ -43,6 +43,9 @@ class SeekBar {
     }
     // True while dragging, or until the seek is done with.
     [[nodiscard]] bool asked() const noexcept { return asked_.has_value(); }
+    // True while dragging or moving it with the arrows. In the frame of an
+    // escape that's still so until draw().
+    [[nodiscard]] bool held() const noexcept { return held_; }
 
   private:
     std::optional<std::uint64_t> asked_;

@@ -884,6 +884,14 @@ TEST_CASE("the position bar comes after Library for the keyboard", "[now_playing
     const auto answer = scene.answer_to(before + 2);
     REQUIRE(answer.has_value());
     CHECK(answer->command == Command::Seek);
+
+    // Escape on a held bar only lets go of it. The next one leaves (#376).
+    scene.press(ImGuiKey_Space);
+    scene.press(ImGuiKey_RightArrow);
+    scene.press(ImGuiKey_Escape);
+    CHECK(scene.screen == Screen::NowPlaying);
+    scene.press(ImGuiKey_Escape);
+    CHECK(scene.screen == Screen::Library);
 }
 
 // The helper above has to tell the repeat button from the ones before it, or
