@@ -411,6 +411,11 @@ async function load() {
 }
 
 async function play() {
+  // Playing an element that is at its end starts it over from 0.
+  if (element?.ended) {
+    sayEnded();
+    return;
+  }
   const mine = loads;
   try { await music.play(); } catch (e) { songError(mine, e); }
 }
