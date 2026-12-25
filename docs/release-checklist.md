@@ -100,12 +100,17 @@ These have to be settled before the first public binary.
 
 ## Accessibility
 
-- [ ] **Keyboard navigation.** Every control in `am-ui` can be reached and used
+- [x] **Keyboard navigation.** Every control in `am-ui` can be reached and used
   with the keyboard alone (Tab to move, Enter or Space to press, arrows for
   sliders), and the focused control is visible. Dear ImGui supports this with
-  `ImGuiConfigFlags_NavEnableKeyboard`.
-- [ ] **Readable contrast.** Text against its background meets at least 4.5:1
+  `ImGuiConfigFlags_NavEnableKeyboard`. (Checked 2026-12-25 in the real window, signed
+  out: Tab goes round the player bar and to the side bar and the page, Enter goes into
+  those two and presses what's in them. `tests/test_library_view.cpp` opens a song's menu
+  with the Menu key.)
+- [x] **Readable contrast.** Text against its background meets at least 4.5:1
   (the WCAG AA level) in the default theme, and the UI stays usable when scaled up.
+  (`tests/test_theme.cpp` works the contrast out for every theme. The library view was looked
+  at in 2x on 2026-12-25.)
 
 ## Security
 

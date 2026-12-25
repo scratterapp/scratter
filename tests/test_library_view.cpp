@@ -2025,6 +2025,33 @@ TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[libr
     }
 }
 
+TEST_CASE("the Menu key opens a song's menu, and Enter picks from it", "[library][queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const auto press = [&](ImGuiKey key) {
+        io.AddKeyEvent(key, true);
+        scene.frame();
+        io.AddKeyEvent(key, false);
+        scene.frame();
+        scene.frame();
+    };
+    const auto item = scene.open_song_menu(500.0f, 200, 420);
+    REQUIRE(item);
+    press(ImGuiKey_Escape);
+    REQUIRE(Scene::open_popups() == 0);
+    // A click picks the song and puts the keyboard on it.
+    scene.click({item->x, item->y - ImGui::GetFontSize() * 1.2f});
+
+    press(ImGuiKey_Menu);
+    CHECK(Scene::open_popups() == 1);
+    press(ImGuiKey_Enter);
+    CHECK(Scene::open_popups() == 0);
+    CHECK(scene.wait_for_command(am::client::Command::AppendQueue));
+}
+
 TEST_CASE("the note goes by itself while nothing plays (#466)", "[library][queue]") {
     using am::client::Command;
     using am::client::FramePacer;
