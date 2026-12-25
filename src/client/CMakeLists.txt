@@ -202,6 +202,7 @@ add_executable(am-ui
     views/song_menu.cpp
     views/song_rows.cpp
     views/spectrum.cpp
+    views/volume_input.cpp
     views/waiting_view.cpp
 )
 target_link_libraries(am-ui PRIVATE am_client_core am_client_search am_client_library

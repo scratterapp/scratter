@@ -3,6 +3,7 @@
 #include "client/now_playing_text.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/drawing.hpp"
+#include "client/views/volume_input.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/views/song_rows.hpp"
 
@@ -158,6 +159,9 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     }
     if (keys.volume_steps != 0) {
         link.set_volume(step_volume(state.volume_percent, keys.volume_steps));
+    }
+    if (keys.mute) {
+        link.set_volume(link.mute_or_unmute(state.volume_percent));
     }
 
     follow(state);
@@ -927,7 +931,9 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         const float slider_x = toggles_left - em * 1.2f - slider_width;
         volume_gap_ = slider_x - label_width - repeat_right;
         ImGui::SetCursorScreenPos({slider_x - label_width, middle_y - em * 0.36f});
-        small_caps(fonts, "VOL", kTextDim);
+        if (draw_volume_label(fonts, state.volume_percent == 0)) {
+            link.set_volume(link.mute_or_unmute(state.volume_percent));
+        }
         if (!slider_held_) {
             slider_volume_ = state.volume_percent;
         }
@@ -946,7 +952,10 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         ImGui::PopStyleColor();
         ImGui::PopStyleVar(2);
         slider_held_ = ImGui::IsItemActive();
-        ImGui::SetItemTooltip("Volume (Up and Down)");
+        ImGui::SetItemTooltip("%s", kVolumeTip);
+        if (const int steps = wheel_steps(wheel_turned_); steps != 0 && !slider_held_) {
+            link.set_volume(step_volume(state.volume_percent, steps));
+        }
     }
 }
 
