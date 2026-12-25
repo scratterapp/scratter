@@ -424,6 +424,55 @@ parse_arguments(std::span<const std::string_view> args) {
     return status_name(status);
 }
 
+// Where sign-in stands, in words.
+[[nodiscard]] constexpr std::string_view auth_state_text(am::common::AuthState state,
+                                                         am::common::AuthProblem problem) noexcept {
+    using am::common::AuthProblem;
+    using am::common::AuthState;
+    if (state == AuthState::Unavailable && problem == AuthProblem::VaultRefused) {
+        return "the keyring wouldn't hand over the sign-in (`amctl auth` asks it again)";
+    }
+    switch (state) {
+    case AuthState::Checking:
+        return "the daemon is still reading the keyring";
+    case AuthState::SignedOut:
+        return "signed out: songs play as 30-second previews";
+    case AuthState::SigningIn:
+        return "signing in";
+    case AuthState::SignedIn:
+        return "signed in with an Apple ID: songs play in full";
+    case AuthState::Unavailable:
+        return "there's no keyring to keep a sign-in in (the daemon's log says why)";
+    }
+    return "unknown";
+}
+
+// Why the daemon refused a sign-in or sign-out, given where sign-in stands
+// (#189). It refuses both while it reads the keyring and when it has none to
+// use. A sign-in refused while signed out means the browser that serves the
+// sign-in page didn't start. The window works it out the same way
+// (command_failure_text() in client/now_playing_text.hpp).
+[[nodiscard]] constexpr std::string_view
+auth_refusal_text(am::common::AuthAction action, am::common::CommandStatus status,
+                  const am::common::AuthStatusBody& auth) noexcept {
+    using am::common::AuthAction;
+    using am::common::AuthState;
+    using am::common::CommandStatus;
+    if (action == AuthAction::SignIn && status == CommandStatus::NotSupported) {
+        return "this daemon was built without CEF, so it can't serve the sign-in page";
+    }
+    if (status == CommandStatus::Failed) {
+        if (auth.state == AuthState::Checking || auth.state == AuthState::Unavailable) {
+            return auth_state_text(auth.state, auth.problem);
+        }
+        if (action == AuthAction::SignIn && auth.state == AuthState::SignedOut) {
+            return "the daemon couldn't start the browser that serves the sign-in page (its log "
+                   "says why)";
+        }
+    }
+    return status_name(status);
+}
+
 // ---- Which command sends which request -------------------------------------
 
 struct Coverage {
@@ -477,11 +526,15 @@ struct Coverage {
     case Opcode::SetRepeatModeReq:
         return {Kind::Command, "repeat"};
 
-    // The audio mode, removing from and shuffling the queue: not in the
-    // daemon yet.
+    // The audio mode, the equalizer, editing and shuffling the queue: not in
+    // the daemon yet.
     case Opcode::SetAudioModeReq:
+    case Opcode::SetEqualizerReq:
     case Opcode::QueueRemoveReq:
     case Opcode::QueueShuffleReq:
+    case Opcode::QueuePlayNextReq:
+    case Opcode::QueueMoveReq:
+    case Opcode::QueuePlayItemReq:
         return {Kind::NotYet, {}};
 
     case Opcode::HelloAck:
@@ -496,6 +549,7 @@ struct Coverage {
     case Opcode::QueueChangedEvent:
     case Opcode::QueueListEvent:
     case Opcode::SignInPageEvent:
+    case Opcode::EqualizerEvent:
         return {Kind::FromDaemon, {}};
     }
     return {Kind::FromDaemon, {}}; // not a listed opcode at all
