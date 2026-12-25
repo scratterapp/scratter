@@ -130,17 +130,21 @@ TEST_CASE("the daemon is on its own: session, folder, input and signals", "[daem
     sigaddset(&term, SIGTERM);
     sigset_t before;
     REQUIRE(::pthread_sigmask(SIG_BLOCK, &term, &before) == 0);
+    // Only the shell's own commands: it blocks every signal for a moment while
+    // it starts a program.
     // Field 6 of /proc/<pid>/stat is the session: its leader's own pid.
     auto daemon = launch_script("read -r _ _ _ _ _ session _ < /proc/$$/stat; "
                                 "[ \"$session\" = $$ ] && echo own session; "
                                 "pwd; "
                                 "read -r line || echo no input; "
-                                "grep SigBlk /proc/$$/status");
+                                "while read -r key value; do "
+                                "[ \"$key\" = SigBlk: ] && echo \"blocked $value\"; "
+                                "done < /proc/$$/status; true");
     REQUIRE(::pthread_sigmask(SIG_SETMASK, &before, nullptr) == 0);
     REQUIRE(daemon.has_value());
     CHECK(wait_for_exit(*daemon) == 0);
     CHECK(read(state.log) == "own session\n" + fs::canonical(kShell.parent_path()).string() +
-                                 "\nno input\nSigBlk:\t0000000000000000\n");
+                                 "\nno input\nblocked 0000000000000000\n");
 }
 
 TEST_CASE("the daemon doesn't keep the window's open files", "[daemon_launch]") {
