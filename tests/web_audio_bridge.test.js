@@ -89,7 +89,14 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
             this.audioWorklet = { addModule: (url) => { this.modules.push(url); return Promise.resolve(); } };
             this.destination = { name: 'destination' };
             this.constants = [];
+            this.listeners = [];
             contexts.push(this);
+        }
+        addEventListener(name, listener) { if (name === 'statechange') this.listeners.push(listener); }
+        // The browser changing the state by itself.
+        become(state) {
+            this.state = state;
+            for (const listener of this.listeners) listener();
         }
         createConstantSource() {
             const source = {
@@ -445,6 +452,58 @@ test('the context is suspended once nothing has played for a while, and resumed 
     assert.equal(context.resumes, 2);
     await settle();
     assert.equal(context.state, 'running');
+});
+
+test('a context that lost the sound card is resumed until it holds (#613)', async () => {
+    const { p } = await ready();
+    const context = p.contexts[0];
+    p.page.amAudioBridge.tap({ connect() {} });
+    const before = context.resumes;
+    context.become('suspended');
+    await settle();
+    // A resume does nothing after one that failed, unless it's suspended first.
+    assert.equal(context.suspends, 1);
+    assert.equal(context.resumes, before + 1);
+    // The card is still taken: once a second, not in a loop.
+    context.become('suspended');
+    context.become('suspended');
+    await settle();
+    assert.equal(context.resumes, before + 1);
+    assert.deepEqual([...p.timers.values()].map((t) => t.ms), [1000]);
+    p.runTimers();
+    await settle();
+    assert.equal(context.resumes, before + 2);
+    p.runTimers(); // it holds
+    await settle();
+    assert.equal(context.resumes, before + 2);
+    assert.equal(p.timers.size, 0);
+    // And the next time it's lost.
+    context.become('suspended');
+    await settle();
+    assert.equal(context.resumes, before + 3);
+});
+
+test('a context that\'s suspended with nothing playing stays so', async () => {
+    const { p } = await ready();
+    const context = p.contexts[0];
+    const before = context.resumes;
+    context.become('suspended');
+    await settle();
+    assert.equal(context.resumes, before);
+    // Playing resumes it, as ever, and our own suspend isn't undone.
+    const element = p.element();
+    element.play();
+    element.paused = false;
+    element.fire('playing');
+    assert.equal(context.state, 'running');
+    element.paused = true;
+    element.fire('pause');
+    p.runTimers();
+    await settle();
+    const resumes = context.resumes;
+    context.become('suspended');
+    await settle();
+    assert.equal(context.resumes, resumes);
 });
 
 test('the context isn\'t suspended while an element is still loading', async () => {
