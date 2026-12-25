@@ -51,6 +51,19 @@ HFONT make_font(const wchar_t* face, int height, int weight) {
                          DEFAULT_PITCH | FF_DONTCARE, face);
 }
 
+// `label` as Windows' own menu shows it unchanged: there, one & underlines the
+// letter after it and doesn't show itself.
+std::wstring with_ampersands(const std::wstring& label) {
+    std::wstring text;
+    for (const wchar_t c : label) {
+        text += c;
+        if (c == L'&') {
+            text += c;
+        }
+    }
+    return text;
+}
+
 // Rounds the menu's corners and gives it an edge in our colors. Windows 11 only:
 // Windows 10 doesn't know these and keeps its square menu.
 void soften_edges(HWND menu_window) {
@@ -111,7 +124,7 @@ void TrayMenu::add(Row row) {
         look |= MF_DISABLED;
     }
     if (plain_) {
-        ::AppendMenuW(menu_.get(), look, kept.id, kept.label.c_str());
+        ::AppendMenuW(menu_.get(), look, kept.id, with_ampersands(kept.label).c_str());
     } else {
         ::AppendMenuW(menu_.get(), look | MF_OWNERDRAW, kept.id,
                       reinterpret_cast<const wchar_t*>(&kept));

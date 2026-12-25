@@ -386,4 +386,14 @@ TEST_CASE("with a contrast theme the tray menu is Windows' own (#471)", "[notify
     CHECK(std::wstring{text} == L"Sodium Lights");
     CHECK((item_info(menu.handle(), 2).fType & MFT_OWNERDRAW) == 0);
     CHECK_FALSE(menu.on_message(WM_MENUCHAR, L'q', 0).has_value());
+
+    // Windows' own menu shows two of them as one, and one as an underline.
+    TrayMenu pair{{.title = L"Salt & Pepper", .artist = L"A & B"}, kPlaying, 96, true};
+    REQUIRE(pair.handle() != nullptr);
+    ::GetMenuStringW(pair.handle(), 0, text, 64, MF_BYPOSITION);
+    CHECK(std::wstring{text} == L"Salt && Pepper, A && B");
+    // Ours draws the words as they are.
+    TrayMenu drawn{{.title = L"Salt & Pepper", .artist = L"A & B"}, kPlaying, 96, false};
+    REQUIRE(drawn.handle() != nullptr);
+    CHECK(spoken(drawn.handle(), 0) == L"Salt & Pepper, A & B");
 }
