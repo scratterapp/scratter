@@ -24,6 +24,9 @@
 //                      frame showing the daemon's state, and how long creating
 //                      the renderer took (see StartupClock).
 //                      tools/relaunch/relaunch.py reads it.
+//   am-ui --crash-dumps
+//                      keep crash dumps in a release build, like
+//                      scratterd --crash-dumps.
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
@@ -49,6 +52,7 @@
 #include "client/window_settings.hpp"
 #include "browser_files.hpp"
 #include "common/app_name.hpp"
+#include "crash_dumps.hpp"
 #include "credential_vault.hpp"
 #include "settings_files.hpp"
 
@@ -84,6 +88,7 @@ struct Options {
     // Set by --vault: the keyring entry the Apple ID sign-in is in.
     std::string vault_service{am::pal::kVaultService};
     bool print_startup_time = false;
+    bool crash_dumps = false; // --crash-dumps
 };
 
 std::optional<Options> parse_options(int argc, char** argv) {
@@ -106,13 +111,15 @@ std::optional<Options> parse_options(int argc, char** argv) {
             options.vault_service = argv[++i];
         } else if (arg == "--print-startup-time") {
             options.print_startup_time = true;
+        } else if (arg == "--crash-dumps") {
+            options.crash_dumps = true;
         } else if (arg == "--frames" || arg == "--name" || arg == "--vault") {
             std::fprintf(stderr, "am-ui: %s needs a value\n", argv[i]);
             return std::nullopt;
         } else {
             std::fprintf(stderr,
                          "am-ui: unknown option '%s' (try --frames N, --name NAME, "
-                         "--vault SERVICE or --print-startup-time)\n",
+                         "--vault SERVICE, --print-startup-time or --crash-dumps)\n",
                          argv[i]);
             return std::nullopt;
         }
@@ -289,6 +296,15 @@ int run_window(int argc, char** argv) {
     if (!options) {
         return 2;
     }
+#ifdef NDEBUG
+    if (!options->crash_dumps) {
+        if (const auto off = am::pal::turn_off_crash_dumps();
+            !off && off.error() != std::errc::function_not_supported) {
+            std::fprintf(stderr, "am-ui: couldn't turn crash dumps off: %s\n",
+                         off.error().message().c_str());
+        }
+    }
+#endif
     StartupClock startup{options->print_startup_time, started};
 
     const std::string title = window_title();
@@ -552,6 +568,7 @@ int run_window(int argc, char** argv) {
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
+        am::client::restart_tab_after_escape();
         if (connected && screen == am::client::Screen::Library) {
             library.draw(fonts, state, telemetry, **link, keys, screen);
         } else if (connected) {

@@ -46,6 +46,11 @@ struct PlayerKeys {
 // before it takes one of these keys.
 [[nodiscard]] bool player_takes_keys();
 
+// Call right after ImGui::NewFrame(). Escape takes ImGui's focus off a button,
+// and Tab then goes nowhere: it looks for what comes after nothing. With this
+// it starts from the first one again.
+void restart_tab_after_escape();
+
 class CoverArt;
 
 class NowPlayingView {

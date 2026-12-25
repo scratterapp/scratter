@@ -15,10 +15,15 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
-# ccache keeps what a Linux job compiled, so the next run compiles only what
-# changed (#537). A job turns it on with its CMAKE_*_COMPILER_LAUNCHER variables.
+# ccache keeps what a job compiled, so the next run compiles only what changed
+# (#537). A job turns it on with its CMAKE_*_COMPILER_LAUNCHER variables.
 # Only main saves its cache: pull requests can read main's, and theirs would push
 # it out of the repo's 10 GB.
+
+# The fuzzers, the debug CEF build and the Windows ASan build run on main, not on
+# every pull request, to leave runners free. The main-branch ruleset requires the
+# first two by name. A skipped job passes that, but only if its name has no
+# ${{ matrix }} in it: GitHub doesn't fill that in for a job it skips.
 
 # Every action is pinned to a full commit SHA, with its version in a comment.
 # A tag like v4 can be moved by whoever controls the action, so a pin is the
@@ -32,6 +37,8 @@ jobs:
     outputs:
       linux: ${{ steps.filter.outputs.linux }}
       windows: ${{ steps.filter.outputs.windows }}
+      fuzzed: ${{ steps.filter.outputs.fuzzed }}
+      win32: ${{ steps.filter.outputs.win32 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: filter
@@ -44,6 +51,16 @@ jobs:
             windows:
               - '**'
               - '!src/pal/linux/**'
+            fuzzed:
+              - 'src/common/{ipc_,crc32c,https_url,arena_allocator}*'
+              - 'src/net/catalog_parser*'
+              - 'src/client/cover_*'
+              - 'src/client/views/cover_art.*'
+              - 'src/daemon/cef_host/{page_,sign_in_http}*'
+              - 'tests/fuzz_*'
+              - 'tests/data/**'
+            win32:
+              - 'src/pal/win32/**'
 
   # The repo rules a compiler can't check, by tools/check_rules/check_rules.py
   # (its docstring lists them), and no AI attribution in the commit messages
@@ -106,6 +123,9 @@ jobs:
       CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # linux-debug needs the base branch too, for the coverage diff.
+          fetch-depth: ${{ matrix.preset == 'linux-debug' && '0' || '1' }}
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -113,7 +133,8 @@ jobs:
           # std::expected (it reports C++20 concepts as incomplete). 20 can.
           # Sanitizer runtimes ship separately from clang on Ubuntu.
           # dbus gives the tests a session bus (see Test below).
-          sudo apt-get install --no-install-recommends -y ccache clang-20 libclang-rt-20-dev ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev dbus
+          # llvm-20 has llvm-cov-20, for the coverage check.
+          sudo apt-get install --no-install-recommends -y ccache clang-20 llvm-20 libclang-rt-20-dev ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev dbus
           # What SDL3 needs to build its X11 and Wayland drivers for am-ui
           # (docs/SETUP.md). The test runs it with SDL's offscreen driver.
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
@@ -129,8 +150,8 @@ jobs:
           restore-keys: ccache-${{ matrix.preset }}-
       - name: Configure
         # The C compiler too, for SDL3: sanitized C and C++ must come from the
-        # same compiler.
-        run: cmake --preset ${{ matrix.preset }} -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
+        # same compiler. linux-debug also counts the lines the tests run.
+        run: cmake --preset ${{ matrix.preset }} -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 -DAM_ENABLE_COVERAGE=${{ matrix.preset == 'linux-debug' && 'ON' || 'OFF' }}
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Save ccache
@@ -143,47 +164,24 @@ jobs:
         # dbus-run-session starts a private D-Bus session bus for the run, so
         # the media keys (MPRIS) tests have one to talk over.
         run: dbus-run-session -- ctest --preset ${{ matrix.preset }} -j "$(nproc)" --timeout 300
-
-  # Of the C++ lines a pull request adds or changes under src/, at least 80%
-  # must run in the tests (#223), by tools/coverage/check_coverage.py on the
-  # linux-coverage build. Only changed lines count, so old untested code
-  # doesn't block new work. Pull requests only: a push has nothing to compare.
-  coverage:
-    name: Coverage of changed lines
-    needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.linux == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The base branch too, for the diff.
-          fetch-depth: 0
-      - name: Install build tools
-        # llvm-20 for llvm-cov-20, which reads what clang-20 writes.
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y clang-20 llvm-20 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev dbus
-          sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
-      - name: Configure
-        run: cmake --preset linux-coverage -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
-      - name: Build
-        run: cmake --build --preset linux-coverage
-      - name: Test
-        # A failing test fails the Linux build jobs; here only the counts matter.
-        run: dbus-run-session -- ctest --preset linux-coverage -j "$(nproc)" --timeout 300 || true
-      - name: Check the changed lines ran
-        run: python3 -I tools/coverage/check_coverage.py --base "origin/${{ github.base_ref }}" --gcov "llvm-cov-20 gcov"
+      # Of the C++ lines a pull request adds or changes under src/, at least 80%
+      # must run in the tests (#223). Only changed lines count, so old untested
+      # code doesn't block new work. A push has nothing to compare.
+      - name: Coverage of changed lines
+        if: github.event_name == 'pull_request' && matrix.preset == 'linux-debug'
+        run: python3 -I tools/coverage/check_coverage.py --base "origin/${{ github.base_ref }}" --build "$PWD/build/linux-debug" --gcov "llvm-cov-20 gcov"
 
   # Phase 1 gate (spec section 6): the IPC frame parser survives 10 million
   # fuzzed inputs under ASan and UBSan. The TSan and ASan test runs in the job
-  # above cover the rest of the gate. The catalog and page-event parsers are
-  # fuzzed here too; the job keeps its old name because the main-branch
-  # ruleset requires a check called "Fuzz IPC frame parser".
+  # above cover the rest of the gate. The parsers of what comes from the
+  # internet, the player page and the sign-in page are fuzzed here too; the job
+  # keeps its old name because the main-branch ruleset requires a check called
+  # "Fuzz IPC frame parser". A pull request runs it only when it changes the
+  # "fuzzed" paths above.
   ipc-fuzz:
     name: Fuzz IPC frame parser
     needs: changes
-    if: needs.changes.outputs.linux == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.fuzzed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -201,11 +199,12 @@ jobs:
       - name: Configure
         run: cmake --preset linux-fuzz -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
       - name: Build
-        run: cmake --build --preset linux-fuzz --target fuzz_ipc_framing fuzz_catalog_parser fuzz_page_events fuzz_sign_in_http
+        run: cmake --build --preset linux-fuzz --target fuzz_ipc_framing fuzz_catalog_parser fuzz_page_events fuzz_sign_in_http fuzz_cover_image
       - name: Fuzz
-        # All four at once, one per core, so the job takes as long as the
-        # slowest and not the sum. How long that is varies a lot with the
-        # runner, so the last three also stop after 15 minutes, with the inputs
+        # All at once, so the job takes about as long as the slowest and not the
+        # sum: the runner has a core for four, and fuzz_ipc_framing is done in
+        # under a minute. How long the slowest takes varies a lot with the
+        # runner, so all but the first also stop after a while, with the inputs
         # they got through (#522). The first doesn't: the phase 1 gate is a count.
         #
         # On a crash libFuzzer writes the input that caused it to crash-<hash>
@@ -220,9 +219,12 @@ jobs:
         # (#221), starting from the contract's words in the dictionary.
         # fuzz_sign_in_http: any program on the machine can connect to it (#289).
         # -max_len is the largest request it takes and a little more.
+        # fuzz_cover_image decodes pictures from the internet (#320), starting
+        # from the ones the tests use. A picture is slow to decode, so it gets 5
+        # minutes, about what the catalog takes, and not a count.
         working-directory: build/linux-fuzz
         run: |
-          mkdir -p catalog-corpus
+          mkdir -p catalog-corpus cover-corpus
           declare -A pids
           fuzz() {
             "./tests/$1" "${@:2}" -print_final_stats=1 > "$1.log" 2>&1 &
@@ -232,6 +234,7 @@ jobs:
           fuzz fuzz_catalog_parser -runs=1000000 -max_total_time=900 catalog-corpus ../../tests/data/catalog
           fuzz fuzz_page_events -runs=1000000 -max_total_time=900 -dict=../../tests/data/page_events.dict
           fuzz fuzz_sign_in_http -runs=1000000 -max_total_time=900 -max_len=24800 -dict=../../tests/data/sign_in_http.dict
+          fuzz fuzz_cover_image -max_total_time=300 cover-corpus ../../tests/data/covers
           failed=0
           for name in "${!pids[@]}"; do
             status=0
@@ -253,6 +256,7 @@ jobs:
           path: |
             build/linux-fuzz/crash-*
             build/linux-fuzz/leak-*
+            build/linux-fuzz/oom-*
             build/linux-fuzz/timeout-*
           if-no-files-found: ignore
 
@@ -336,25 +340,22 @@ jobs:
   # as ours: that one can't decode AAC, but it builds and links the same.
   # Nothing here plays anything; the hand test on a machine with our AAC build
   # does that.
-  linux-cef-build:
-    name: Linux build (${{ matrix.preset }})
+  linux-cef-release-build:
+    name: Linux build (linux-cef-release)
     needs: changes
     if: needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-latest
     # A normal run takes about 5 minutes. Without a limit, a test that hangs
     # holds the job for GitHub's 6 hours.
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [linux-cef, linux-cef-release]
     env:
+      PRESET: linux-cef-release
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 500M
       CEF_VERSION: 150.0.22
-    steps:
+    steps: &cef-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install build tools
         run: |
@@ -397,26 +398,26 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
-          key: ccache-${{ matrix.preset }}-${{ github.sha }}
-          restore-keys: ccache-${{ matrix.preset }}-
+          key: ccache-${{ env.PRESET }}-${{ github.sha }}
+          restore-keys: ccache-${{ env.PRESET }}-
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }} -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
+        run: cmake --preset ${{ env.PRESET }} -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
       - name: Build
-        run: cmake --build --preset ${{ matrix.preset }}
+        run: cmake --build --preset ${{ env.PRESET }}
       - name: Save ccache
         if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
-          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+          key: ccache-${{ env.PRESET }}-${{ github.sha }}
       - name: Test
         # The usual tests, with a daemon that links CEF but plays the tone.
-        run: dbus-run-session -- ctest --preset ${{ matrix.preset }} -j "$(nproc)" --timeout 300
+        run: dbus-run-session -- ctest --preset ${{ env.PRESET }} -j "$(nproc)" --timeout 300
       - name: Check hardening
         # The only Release build in CI, so the only one with every flag from
         # cmake/Hardening.cmake (FORTIFY_SOURCE needs optimization). Each grep
         # fails the step if its mark is missing.
-        if: matrix.preset == 'linux-cef-release'
+        if: env.PRESET == 'linux-cef-release'
         run: |
           daemon=build/linux-cef-release/scratterd
           readelf -hW "$daemon" | grep -q 'Position-Independent Executable'
@@ -425,21 +426,73 @@ jobs:
           nm -D "$daemon" | grep -q __stack_chk_fail
           nm -D "$daemon" | grep -q '_chk@'
 
+  linux-cef-build:
+    name: Linux build (linux-cef)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PRESET: linux-cef
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+      CEF_VERSION: 150.0.22
+    steps: *cef-steps
+
   windows-build:
     name: Windows build
     needs: changes
     if: needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Finds the headers from what the compiler prints anyway, not by running the
+      # preprocessor first: a file that isn't in the cache then costs no more
+      # than without ccache.
+      CCACHE_DEPEND: 1
+      # Twice what one build needs.
+      CCACHE_MAXSIZE: 250M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Install Ninja
         run: choco install ninja --no-progress -y
+      - name: Install ccache
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          name=ccache-4.14.4-windows-x86_64
+          curl -fsSL --retry 3 "https://github.com/ccache/ccache/releases/download/v4.14.4/$name.zip" -o ccache.zip
+          echo "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e  ccache.zip" | sha256sum -c -
+          7z x ccache.zip > /dev/null
+          cygpath -w "$PWD/$name" >> "$GITHUB_PATH"
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-windows-msvc-debug-${{ github.sha }}
+          restore-keys: ccache-windows-msvc-debug-
       - name: Configure
-        run: cmake --preset windows-msvc-debug
+        # ccache can't cache MSVC's defaults: debug info in a shared .pdb (/Zi)
+        # and precompiled headers. The policy makes the dependencies follow the
+        # debug info setting too.
+        run: >-
+          cmake --preset windows-msvc-debug
+          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+          -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
+          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
       - name: Build
         run: cmake --build --preset windows-msvc-debug
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-windows-msvc-debug-${{ github.sha }}
       - name: Test
         # --timeout fails a single test that runs over 5 minutes (the slowest
         # take seconds), so a hang names the test that hung.
@@ -454,18 +507,50 @@ jobs:
   windows-asan:
     name: Windows build (windows-msvc-asan)
     needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.win32 == 'true'
     runs-on: windows-latest
     # Instrumented code builds and runs slower than windows-build.
     timeout-minutes: 45
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_DEPEND: 1
+      CCACHE_MAXSIZE: 250M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Install Ninja
         run: choco install ninja --no-progress -y
+      - name: Install ccache
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          name=ccache-4.14.4-windows-x86_64
+          curl -fsSL --retry 3 "https://github.com/ccache/ccache/releases/download/v4.14.4/$name.zip" -o ccache.zip
+          echo "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e  ccache.zip" | sha256sum -c -
+          7z x ccache.zip > /dev/null
+          cygpath -w "$PWD/$name" >> "$GITHUB_PATH"
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-windows-msvc-asan-${{ github.sha }}
+          restore-keys: ccache-windows-msvc-asan-
       - name: Configure
-        run: cmake --preset windows-msvc-asan
+        # The flags are for ccache, as in windows-build.
+        run: >-
+          cmake --preset windows-msvc-asan
+          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+          -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
+          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
       - name: Build
         run: cmake --build --preset windows-msvc-asan
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-windows-msvc-asan-${{ github.sha }}
       - name: Test
         run: ctest --preset windows-msvc-asan -j $env:NUMBER_OF_PROCESSORS --timeout 300

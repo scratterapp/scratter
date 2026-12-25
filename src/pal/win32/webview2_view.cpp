@@ -609,6 +609,9 @@ std::expected<HWND, std::error_code> Browser::start() {
     if (!impl_.arguments.empty()) {
         environment_options->put_AdditionalBrowserArguments(impl_.arguments.c_str());
     }
+    // Crash dumps stay here instead of going to Microsoft, and
+    // remove_crash_dumps() deletes them (#581).
+    environment_options->put_IsCustomCrashReportingEnabled(TRUE);
     // Set first: the answer can come before the call returns.
     environment_pending_ = true;
     const HRESULT hr = ::CreateCoreWebView2EnvironmentWithOptions(
@@ -1635,6 +1638,7 @@ Shared::~Shared() {
         }
     }
     thread.join();
+    webview2_profile::remove_crash_dumps(profile_dir);
 }
 
 } // namespace
@@ -1716,6 +1720,12 @@ std::expected<OldProfile, std::error_code> remove_old(const std::filesystem::pat
     return OldProfile::removed;
 }
 
+void remove_crash_dumps(const std::filesystem::path& dir) {
+    if (!browser_has_open(dir)) {
+        (void)remove_tree(dir / L"EBWebView" / L"Crashpad");
+    }
+}
+
 } // namespace webview2_profile
 
 struct WebView::Impl : Shared {
@@ -1753,6 +1763,8 @@ std::expected<WebView, std::error_code> WebView::create(Options options) {
         impl->profile_dir = impl->options.user_data_dir.native();
     }
     impl->arguments = browser_arguments(impl->options);
+    // Left by a daemon that didn't close its web view.
+    webview2_profile::remove_crash_dumps(impl->profile_dir);
 
     Impl* raw = impl.get();
     impl->thread = std::thread([raw] { raw->thread_main(); });
