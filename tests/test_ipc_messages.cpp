@@ -634,6 +634,7 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     check_sizes(std::type_identity<QueueStatusBody>{});
     check_sizes(std::type_identity<QueueRemoveBody>{});
     check_sizes(std::type_identity<QueueMoveBody>{});
+    check_sizes(std::type_identity<QueuePlayItemBody>{});
     check_sizes(std::type_identity<QueueShuffleBody>{});
     check_sizes(std::type_identity<AuthEscalationBody>{});
     check_sizes(std::type_identity<AuthStatusBody>{});
@@ -814,6 +815,25 @@ TEST_CASE("QueueMoveBody names two positions and a revision", "[ipc][messages][q
                   .error() == BodyError::BadValue);
         CHECK(round_trip(Opcode::QueueMoveReq,
                          QueueMoveBody{.from = 0, .to = index, .revision = 1, .reserved = {}})
+                  .error() == BodyError::BadValue);
+    }
+}
+
+TEST_CASE("QueuePlayItemBody names a position and a revision", "[ipc][messages][queue]") {
+    const QueuePlayItemBody sent{.index = 4094, .revision = 0x01020304, .reserved = {}};
+    const auto received = round_trip(Opcode::QueuePlayItemReq, sent);
+    REQUIRE(received.has_value());
+    CHECK(same_bytes(*received, sent));
+    const auto bytes = std::bit_cast<std::array<std::byte, 16>>(sent);
+    CHECK(bytes[0] == std::byte{0xFE}); // index, little-endian
+    CHECK(bytes[1] == std::byte{0x0F});
+    CHECK(bytes[4] == std::byte{0x04}); // revision
+    CHECK(bytes[7] == std::byte{0x01});
+
+    // No queue has an item there.
+    for (const std::uint32_t index : {4095U, kNoQueueIndex}) {
+        CHECK(round_trip(Opcode::QueuePlayItemReq,
+                         QueuePlayItemBody{.index = index, .revision = 1, .reserved = {}})
                   .error() == BodyError::BadValue);
     }
 }

@@ -83,6 +83,7 @@ enum class Opcode : std::uint8_t {
     QueueGetReq = 0x24,      // send me the whole queue (a QueueListEvent)
     QueuePlayNextReq = 0x25, // add right after the item playing
     QueueMoveReq = 0x26,
+    QueuePlayItemReq = 0x27, // play the item at an index, the queue as it is
 
     // Asynchronous daemon events (0x80 - 0xFF)
     CommandAck = 0x80,
@@ -123,6 +124,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::QueueGetReq:
     case Opcode::QueuePlayNextReq:
     case Opcode::QueueMoveReq:
+    case Opcode::QueuePlayItemReq:
     case Opcode::CommandAck:
     case Opcode::CommandNak:
     case Opcode::TrackChangedEvent:
