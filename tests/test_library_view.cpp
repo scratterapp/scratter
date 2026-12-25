@@ -9,6 +9,7 @@
 
 #include "client/catalog_search.hpp"
 #include "client/frame_pacer.hpp"
+#include "client/item_player.hpp"
 #include "client/daemon_link.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
@@ -36,6 +37,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <random>
 #include <set>
 #include <string>
 #include <string_view>
@@ -1665,6 +1667,34 @@ TEST_CASE("a jump in the queue keeps naming the playlist it came from (#376)",
     set_queue_state(scene.state, 2, 0, 8);
     scene.frame();
     CHECK(scene.view.active_playlist_id().empty());
+}
+
+TEST_CASE("an album from Home or Search starts with any of its songs while shuffled (#468)",
+          "[library][shuffle]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.server.answer("/v1/catalog/ca/playlists/pl.a/tracks?limit=100",
+                        {.body = std::string{kTracksP1Json}});
+    REQUIRE(scene.wait_until_loaded());
+    std::mt19937_64 rng{1}; // NOLINT(bugprone-random-generator-seed) the same picks every run
+    am::client::ItemPlayer player{scene.library};
+    const auto play = [&](std::mt19937_64* shuffle) -> std::optional<std::size_t> {
+        player.ask("/v1/catalog/ca/playlists/pl.a", "pl.a", "A mix");
+        for (int i = 0; i < 500 && player.waiting(); ++i) {
+            if (const auto ready = player.take(shuffle)) {
+                CHECK(ready->queue.items.size() == 2);
+                return ready->queue.start_index;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return std::nullopt;
+    };
+    CHECK(play(nullptr) == 0);
+    std::set<std::optional<std::size_t>> started;
+    for (int i = 0; i < 12; ++i) {
+        started.insert(play(&rng));
+    }
+    CHECK(started == std::set<std::optional<std::size_t>>{0, 1});
 }
 
 TEST_CASE("a queue row dragged to another place moves there (#466)", "[library][view][queue]") {
