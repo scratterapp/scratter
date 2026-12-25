@@ -148,7 +148,12 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
         shown_current_.reset();
         return std::nullopt;
     }
-    const std::optional<std::size_t> current = current_queue_row(*list, state);
+    // An edit moves the revision a moment before the new list is here. Until then
+    // the row stays: the list's own index is from when it was fetched.
+    const bool list_on_its_way =
+        last_list == shown_list_ && shown_current_ && list->revision != state.queue_revision;
+    const std::optional<std::size_t> current =
+        list_on_its_way ? shown_current_ : current_queue_row(*list, state);
 
     const std::string summary = queue_summary(list->items.size(), current);
     ImGui::PushFont(fonts.display_italic, kBodySize * 1.3f);
