@@ -53,6 +53,10 @@ bool chip(const char* label, bool lit);
 // in a tooltip.
 bool draw_fitted(ImDrawList& draw, ImVec2 pos, std::string_view text, float width, ImU32 color);
 
+// The small mark on the song that plays, where a list has the song's number. `at`
+// is the middle of its left edge.
+void draw_play_mark(ImDrawList& draw, ImVec2 at);
+
 // How round a cover's corners are for a square `side` across, the same for
 // real covers and the stand-in.
 [[nodiscard]] float cover_rounding(float side);

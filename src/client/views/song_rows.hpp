@@ -24,11 +24,13 @@ enum class SongTable : std::uint8_t { Playlist, Album };
 void draw_song_heads(const Fonts& fonts, SongTable table, float y);
 
 // The rows from the cursor down. `picked` is the one clicked last, kept by the
-// caller and lit. Returns the row that was double-clicked, or picked with Enter,
+// caller and lit. The song with catalog id `playing` gets a play mark where its
+// number is; 0 for none. Returns the row that was double-clicked, or picked with Enter,
 // if it can be played.
 [[nodiscard]] std::optional<std::size_t> draw_song_rows(std::span<const net::Song> songs,
                                                         SongTable table,
                                                         std::optional<std::size_t>& picked,
-                                                        SongMenu& menu, DaemonLink& link);
+                                                        std::uint64_t playing, SongMenu& menu,
+                                                        DaemonLink& link);
 
 } // namespace am::client

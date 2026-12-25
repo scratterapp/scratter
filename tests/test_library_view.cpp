@@ -2584,6 +2584,25 @@ TEST_CASE("a click on an album or a playlist in Search plays it (#502, #503)",
     }
 }
 
+TEST_CASE("the song that plays is marked in its playlist (#636)", "[library][view]") {
+    using am::common::PlaybackState;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    scene.state.track_source = am::common::TrackSource::Catalog;
+    // How much is drawn: a mark takes fewer points than the number it stands for.
+    const auto drawn = [&](std::uint64_t song, PlaybackState playback) {
+        scene.state.track_catalog_id = song;
+        scene.state.playback = playback;
+        scene.frame();
+        scene.frame();
+        return ImGui::GetDrawData()->TotalVtxCount;
+    };
+    CHECK(drawn(1001, PlaybackState::Playing) != drawn(9999, PlaybackState::Playing));
+    CHECK(drawn(1001, PlaybackState::Paused) != drawn(9999, PlaybackState::Paused));
+    CHECK(drawn(1001, PlaybackState::Stopped) == drawn(9999, PlaybackState::Stopped));
+}
+
 TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[library][queue]") {
     using am::client::Command;
     using am::client::CommandOutcome;
