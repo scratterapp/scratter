@@ -122,7 +122,8 @@ if(LINUX)
     target_link_libraries(am_pal PRIVATE PkgConfig::PIPEWIRE)
 
     # ALSA fallback and direct hw: exclusive sink (Arch: alsa-lib, Ubuntu: libasound2-dev).
-    pkg_check_modules(ALSA REQUIRED IMPORTED_TARGET alsa)
+    # GLOBAL so test_alsa_recovery can link it too.
+    pkg_check_modules(ALSA REQUIRED IMPORTED_TARGET GLOBAL alsa)
     target_link_libraries(am_pal PRIVATE PkgConfig::ALSA)
 
     # libsecret talks to the desktop keyring for the credential vault

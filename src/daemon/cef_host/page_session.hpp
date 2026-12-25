@@ -202,6 +202,19 @@ template <typename Browser> class PageSession {
         }
     }
 
+    // amNext(): the song after the one load_song() gave changed. `song_script`
+    // is that song's amLoad() with the new one, for later loads of the page.
+    // Nothing without a song, as the next load_song() names its own.
+    void set_next_song(std::string song_script, const std::string& next_script) {
+        if (song_script_.empty()) {
+            return;
+        }
+        song_script_ = std::move(song_script);
+        if (loaded_) {
+            browser_.run(next_script);
+        }
+    }
+
     // amSeek(). Before the page has loaded it waits, like load_film(), and
     // runs once the page has, after the film switch. Only the newest seek is
     // kept, and only until it has run: a page loaded again after a crash

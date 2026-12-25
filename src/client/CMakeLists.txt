@@ -189,6 +189,7 @@ add_executable(am-ui
     views/cover_art.cpp
     views/auth_chip.cpp
     views/drawing.cpp
+    views/equalizer_panel.cpp
     views/home_view.cpp
     views/library_view.cpp
     views/now_playing.cpp
@@ -197,8 +198,10 @@ add_executable(am-ui
     views/search_view.cpp
     views/seek_bar.cpp
     views/settings_view.cpp
+    views/shuffle_button.cpp
     views/song_menu.cpp
     views/spectrum.cpp
+    views/volume_input.cpp
     views/waiting_view.cpp
 )
 target_link_libraries(am-ui PRIVATE am_client_core am_client_search am_client_library

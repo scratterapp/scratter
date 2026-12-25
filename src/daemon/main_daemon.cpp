@@ -66,13 +66,14 @@
 // films can be seeked in (SeekReq, `amctl seek`, the window's bar, MPRIS);
 // the tone only with --tone-length. The daemon keeps a play queue (#129,
 // play_queue.hpp): when a song ends the next one plays, and Next and Previous
-// (QueueReplaceReq and the others, `amctl queue`, `amctl next`, the media
-// keys) move through it. Clicking the player in the media widget brings the
-// window to the front, or starts it if none is open (issue #41). What plays,
-// the queue and the switches and seeks between items are kept by Playback
+// (`amctl next`, the media keys) move through it; clients change it song by song
+// and shuffle it (QueueReplaceReq and the others, `amctl queue`, `amctl shuffle`). Clicking the
+// player in the media widget brings the window to the front, or starts it if none is open (issue
+// #41). What plays, the queue and the switches and seeks between items are kept by Playback
 // (playback.hpp, #143); run_daemon() wires it to everything else.
 //
-// The volume and the repeat mode are kept across restarts (#385, settings.hpp).
+// The volume, the repeat mode, shuffle and the equalizer are kept across restarts (#385,
+// settings.hpp).
 //
 // Startup, in order:
 //
@@ -134,6 +135,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -247,22 +249,23 @@ const char* title_of(TrackSource source) {
     return "";
 }
 
-// `state` is what clients are shown (Playback::state()), not the audio path's,
-// which a switch or a seek holds at Stopped or Paused.
+// The play state is what clients are shown (Playback::state()), not the audio
+// path's, which a switch or a seek holds at Stopped or Paused.
 TelemetrySnapshot make_snapshot(const AudioPath& audio, const SpectrumAnalyzer& spectrum,
-                                const std::optional<am::pal::AudioSink>& sink, microseconds length,
-                                am::common::RepeatMode repeat, PlaybackState state) {
+                                const std::optional<am::pal::AudioSink>& sink,
+                                const am::daemon::Playback& playback) {
     TelemetrySnapshot s{};
     s.fft_magnitude_db = spectrum.bands();
     s.pts_micros = audio.position_micros();
-    s.duration_micros = static_cast<std::uint64_t>(length.count());
+    s.duration_micros = static_cast<std::uint64_t>(playback.length().count());
     s.ring_buffer_fill_pct = audio.ring_fill();
     s.clock_drift_ppm = audio.drift_ppm();
     s.sample_rate_hz = sink ? audio.sample_rate_hz() : 0;
     s.exclusive_mode_active = sink && sink->mode() == am::pal::OutputMode::Exclusive ? 1 : 0;
-    s.playback_state = state;
+    s.playback_state = playback.state();
     s.volume_percent = audio.volume();
-    s.repeat_mode = repeat;
+    s.repeat_mode = playback.repeat();
+    s.shuffle = playback.shuffled() ? 1 : 0;
     return s;
 }
 
@@ -385,17 +388,17 @@ int run_daemon(int argc, char** argv) {
     // As full as the browser host's audio needs it (#316): deeper for WebView2.
     audio =
         std::make_unique<AudioPath>(sample_rate, am::daemon::BrowserHost::audio_target_frames());
-    // The volume and the repeat mode from last time (#385). Only for the real
-    // daemon: one under another name is a test's or a developer's, and starts
-    // the same every time.
+    // The volume, the repeat mode, shuffle and the equalizer from last time (#385). Only for the
+    // real daemon: one under another name is a test's or a developer's, and starts the same every
+    // time.
     std::optional<std::filesystem::path> settings_folder;
     if (options->name == am::common::kDaemonName) {
         if (auto dir = am::pal::settings_dir()) {
             settings_folder = std::move(*dir);
         } else {
             std::fprintf(stderr,
-                         "no settings folder (%s); the volume and the repeat mode won't be "
-                         "remembered\n",
+                         "no settings folder (%s); the volume, the repeat mode, shuffle and the "
+                         "equalizer won't be remembered\n",
                          dir.error().message().c_str());
         }
     }
@@ -568,8 +571,7 @@ int run_daemon(int argc, char** argv) {
     // the telemetry page first, so a client that reads it as soon as the
     // event arrives (`amctl seek` then `amctl status`) sees what changed.
     auto announce_state = [&] {
-        telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(),
-                                       playback->repeat(), playback->state()));
+        telemetry->write(make_snapshot(*audio, *spectrum, sink, *playback));
         server->broadcast_state();
     };
     // Republish telemetry as soon as a command changes something, not just on
@@ -582,8 +584,7 @@ int run_daemon(int argc, char** argv) {
     auto publish = [&] {
         playback->after_state_change();
         sync_outputs();
-        telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(),
-                                       playback->repeat(), playback->state()));
+        telemetry->write(make_snapshot(*audio, *spectrum, sink, *playback));
         tick_in(std::chrono::milliseconds::zero()); // speeds up or slows down to match
     };
     auto send_song = [&](std::uint64_t catalog_id, std::uint64_t load) {
@@ -612,7 +613,8 @@ int run_daemon(int argc, char** argv) {
                                   .has_output = sink.has_value(),
                                   .state = options->source != TrackSource::None
                                                ? PlaybackState::Playing
-                                               : PlaybackState::Stopped},
+                                               : PlaybackState::Stopped,
+                                  .shuffle_seed = std::random_device{}()},
         am::daemon::PlaybackHooks{
             .prepare_page =
                 [&](TrackSource to) {
@@ -662,6 +664,14 @@ int run_daemon(int argc, char** argv) {
                     }
                 },
             .request_song = request_song,
+            .next_song_changed =
+                [&](std::uint64_t next) {
+                    // Without the token the song hasn't been sent yet, and
+                    // takes the next one along when it is.
+                    if (cef && cef->has_developer_token()) {
+                        cef->set_next_song(playback->song_id(), playback->song_load(), next);
+                    }
+                },
             .seek_page =
                 [&](microseconds to) {
                     if (cef) {
@@ -675,6 +685,8 @@ int run_daemon(int argc, char** argv) {
                     if (playback->source() == TrackSource::Catalog) {
                         std::fprintf(stderr, "switched to Apple Music song %llu\n",
                                      static_cast<unsigned long long>(playback->song_id()));
+                    } else if (playback->source() == TrackSource::None) {
+                        std::fprintf(stderr, "the queue is empty, nothing loaded\n");
                     } else {
                         std::fprintf(stderr, "switched to the %s\n", title_of(playback->source()));
                     }
@@ -734,6 +746,7 @@ int run_daemon(int argc, char** argv) {
     }
 
     (void)playback->set_repeat(settings.repeat);
+    (void)playback->set_shuffle(settings.shuffle);
 
     // 5. Telemetry. The page is built in place at the start of the shared
     // region; readers map the same bytes read-only.
@@ -745,8 +758,7 @@ int run_daemon(int argc, char** argv) {
         return kExitSetupFailed;
     }
     telemetry = std::construct_at(reinterpret_cast<TelemetryPage*>(shm->writable_bytes().data()));
-    telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(), playback->repeat(),
-                                   playback->state()));
+    telemetry->write(make_snapshot(*audio, *spectrum, sink, *playback));
 
     server.emplace(
         std::move(*listener), *audio, publish,
@@ -761,6 +773,22 @@ int run_daemon(int argc, char** argv) {
                 [&](std::span<const am::common::QueueItem> items) {
                     return playback->append(items);
                 },
+            .play_next =
+                [&](std::span<const am::common::QueueItem> items) {
+                    return playback->play_next(items);
+                },
+            .remove =
+                [&](const am::common::QueueRemoveBody& body) {
+                    return playback->remove(body.index, body.revision);
+                },
+            .move =
+                [&](const am::common::QueueMoveBody& body) {
+                    return playback->move_item(body.from, body.to, body.revision);
+                },
+            .play_item =
+                [&](const am::common::QueuePlayItemBody& body) {
+                    return playback->play_from_queue(body.index, body.revision);
+                },
             .next =
                 [&] {
                     const auto press = playback->press_next();
@@ -770,10 +798,13 @@ int run_daemon(int argc, char** argv) {
             .previous = [&] { return playback->press_previous(); },
             .set_repeat = [&](am::common::RepeatMode mode) { return playback->set_repeat(mode); },
             .repeat = [&] { return playback->repeat(); },
+            .set_shuffle = [&](bool on) { return playback->set_shuffle(on); },
+            .shuffled = [&] { return playback->shuffled(); },
             .queue =
                 [&] {
                     return am::daemon::QueueView{.current_index = playback->queue().index(),
-                                                 .items = playback->queue().items()};
+                                                 .items = playback->queue().items(),
+                                                 .revision = playback->queue().revision()};
                 }},
         am::daemon::AuthHooks{
             .request =
@@ -1041,8 +1072,7 @@ int run_daemon(int argc, char** argv) {
         } else if (!spectrum->at_floor()) {
             spectrum->reset();
         }
-        telemetry->write(make_snapshot(*audio, *spectrum, sink, playback->length(),
-                                       playback->repeat(), playback->state()));
+        telemetry->write(make_snapshot(*audio, *spectrum, sink, *playback));
         const std::uint64_t late = audio->late_buffers();
         const std::uint64_t dropped = audio->dropped_frames();
         if ((late != late_reported || dropped != dropped_reported) &&
@@ -1236,9 +1266,16 @@ int run_daemon(int argc, char** argv) {
                      sample_rate, name);
     }
 
+    server->set_equalizer({.on = std::uint8_t{settings.equalizer_on},
+                           .reserved = 0,
+                           .gains = settings.equalizer_gains,
+                           .reserved_tail = {}});
     auto current_settings = [&] {
         return am::daemon::Settings{.volume_percent = audio->volume(),
-                                    .repeat = playback->repeat()};
+                                    .repeat = playback->repeat(),
+                                    .shuffle = playback->shuffled(),
+                                    .equalizer_on = server->equalizer().on != 0,
+                                    .equalizer_gains = server->equalizer().gains};
     };
 
     // run() with a look at the other threads after each pass. The timeout

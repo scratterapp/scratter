@@ -213,6 +213,10 @@ void BrowserHost::load_song(std::uint64_t catalog_id, std::uint64_t load, std::u
     impl_->page.load_song(load_song_script(catalog_id, load, next));
 }
 
+void BrowserHost::set_next_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next) {
+    impl_->page.set_next_song(load_song_script(catalog_id, load, next), next_song_script(next));
+}
+
 std::vector<PageEvent> BrowserHost::take_page_events() {
     impl_->page.pump(WebViewPage<pal::WebView>::Clock::now());
     std::vector<PageEvent> events = impl_->page.take_events();

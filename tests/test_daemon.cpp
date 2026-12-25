@@ -491,7 +491,7 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
     }
 
     SECTION("requests it can't handle yet get NotSupported") {
-        auto seq = client.send(Opcode::QueueShuffleReq);
+        auto seq = client.send(Opcode::SetAudioModeReq);
         auto nak = client.wait_for_result(Opcode::CommandNak, seq);
         REQUIRE(nak.has_value());
         CHECK(nak->status == CommandStatus::NotSupported);
@@ -1019,6 +1019,47 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
                                    ">    2  tone\n"
                                    "     3  tone\n"
                                    "     4  tone\n");
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+// Editing the queue (#466) and shuffle (#468) through amctl, down to an empty
+// queue. What the daemon answers in each case is in test_control_server.cpp.
+TEST_CASE("amctl edits the daemon's queue", "[daemon][queue][amctl]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-edits";
+    Daemon daemon(name, {"--tone-length", "60"});
+    const auto shm = open_telemetry(name);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+
+    const auto queue_file = dir.path / "queue.txt";
+    auto shown = [&] {
+        CHECK(wait_for_amctl(start_amctl({"--name", name, "queue"}, queue_file)) == 0);
+        return read_file(queue_file);
+    };
+    CHECK(run_amctl({"--name", name, "queue", "next", "tone", "tone"}) == 0);
+    CHECK(run_amctl({"--name", name, "queue", "play", "2"}) == 0);
+    CHECK(shown() == "queue     3 items\n     1  tone\n>    2  tone\n     3  tone\n");
+    CHECK(run_amctl({"--name", name, "queue", "move", "2", "3"}) == 0);
+    CHECK(shown() == "queue     3 items\n     1  tone\n     2  tone\n>    3  tone\n");
+    CHECK(run_amctl({"--name", name, "queue", "remove", "4"}) == 1);
+    CHECK(run_amctl({"--name", name, "shuffle", "on"}) == 0);
+    CHECK(page.read().shuffle == 1);
+
+    // What plays, and the last: the daemon stops on the new last one.
+    CHECK(run_amctl({"--name", name, "queue", "remove", "3"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+    CHECK(shown() == "queue     2 items\n     1  tone\n>    2  tone\n");
+    CHECK(run_amctl({"--name", name, "queue", "remove", "1"}) == 0);
+    CHECK(run_amctl({"--name", name, "queue", "remove", "1"}) == 0);
+    CHECK(shown() == "queue     0 items\n");
+
+    // As at start: what's queued next plays.
+    CHECK(run_amctl({"--name", name, "queue", "next", "tone"}) == 0);
+    CHECK(telemetry_shows(page, PlaybackState::Playing));
+    CHECK(page.read().shuffle == 1);
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
@@ -1689,6 +1730,10 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(run_amctl({"--name", name, "repeat", "one"}) == 0);
     CHECK(page.read().repeat_mode == RepeatMode::One);
     CHECK(run_amctl({"--name", name, "repeat", "sometimes"}) == 2);
+    CHECK(run_amctl({"--name", name, "shuffle", "on"}) == 0);
+    CHECK(page.read().shuffle == 1);
+    CHECK(run_amctl({"--name", name, "shuffle", "off"}) == 0);
+    CHECK(page.read().shuffle == 0);
 
     // toggle plays when stopped or paused, and pauses when playing.
     CHECK(run_amctl({"--name", name, "toggle"}) == 0);
@@ -1718,7 +1763,7 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     const std::string json = read_file(json_file);
     CHECK(json.starts_with("{\"state\":\"paused\","));
     CHECK(json.find("\"volume_percent\":30,") != std::string::npos);
-    CHECK(json.find("\"repeat\":\"one\",") != std::string::npos);
+    CHECK(json.find("\"repeat\":\"one\",\"shuffle\":false,") != std::string::npos);
 
     // Bad arguments never reach the daemon.
     CHECK(run_amctl({"--name", name, "volume", "101"}) == 2);
@@ -1743,7 +1788,7 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(wait_for_amctl(watcher) == 0);
     const std::string watched = read_file(watch_file);
     CHECK(watched.starts_with("{\"state\":\"paused\","));
-    CHECK(watched.find("\"repeat\":\"one\"}") != std::string::npos);
+    CHECK(watched.find("\"repeat\":\"one\",\"shuffle\":false}") != std::string::npos);
     CHECK(watched.find("{\"state\":\"playing\",") != std::string::npos);
     // And the track, with its metadata (#106).
     CHECK(watched.find("{\"track\":{\"source\":\"tone\",\"catalog_id\":0,") != std::string::npos);
@@ -1751,9 +1796,9 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
                        "\",\"album\":\"\",\"artwork_url\":\"\",") != std::string::npos);
     // And the queue (#129): the track says which item it is.
     CHECK(watched.find(",\"queue_index\":0}}") != std::string::npos);
-    // (Its revision is 1: the `load tone` above changed it once.)
+    // (Its revision is 3: shuffle on, shuffle off and `load tone` above.)
     CHECK(watched.find(
-              "{\"queue\":{\"current_index\":0,\"revision\":1,\"items\":[{\"source\":\"tone\","
+              "{\"queue\":{\"current_index\":0,\"revision\":3,\"items\":[{\"source\":\"tone\","
               "\"catalog_id\":0}]}}") != std::string::npos);
 }
 
