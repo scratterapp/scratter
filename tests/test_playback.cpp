@@ -2016,6 +2016,11 @@ TEST_CASE("removing the song that stopped by itself doesn't start the next one",
     f.playback->tick();
     CHECK(f.playback->song_id() == 1);
     CHECK(f.audio->state() == PlaybackState::Stopped);
+    // Nor does a sign-in, and the page has no song that could fail and skip.
+    CHECK(f.playback->on_signed_in() == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    CHECK(f.songs_requested.empty());
     // Asking for a song still plays it: nobody had asked for that Stop.
     CHECK(f.playback->play_from_queue(0, revision(f)) == CommandStatus::Ok);
     f.playback->tick();
