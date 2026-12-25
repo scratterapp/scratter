@@ -6,9 +6,9 @@ include(FetchContent)
 set(CATCH_CONFIG_DISABLE_EXCEPTIONS ON CACHE BOOL "" FORCE)
 FetchContent_Declare(
     Catch2
-    GIT_REPOSITORY https://github.com/catchorg/Catch2.git
     # v3.9.1, by commit: a tag can be moved to other code, a commit can't.
-    GIT_TAG 644821ce28cb25d7992a4d0375b1d83214392592
+    URL https://github.com/catchorg/Catch2/archive/644821ce28cb25d7992a4d0375b1d83214392592.tar.gz
+    URL_HASH SHA256=5536f5e936466e3d0ef6350630d17d976fee2dee3cc44940e77a769cafab1904
     SYSTEM
 )
 FetchContent_MakeAvailable(Catch2)
@@ -93,6 +93,7 @@ set(AM_TESTS
     test_daemon_starter
     test_daemon_link_slow
     test_tray_actions
+    test_crash_dumps
 )
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
