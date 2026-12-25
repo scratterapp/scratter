@@ -193,7 +193,7 @@ open then, #480 and #518 among them), signed in, with the window open. CPU and w
 daemon and the 8 WebView2 processes it started. The first two lines are the same
 song.
 
-| | CPU, of one core | Wake-ups a second | Working sets, added up | Committed memory |
+| | CPU, of one core | Wake-ups a second | Memory: working sets, added up | Memory: committed |
 | --- | --- | --- | --- | --- |
 | Playing a song (two runs) | 9.3% and 7.8% | 1764 and 1445 | 479 and 485 MB | 226 and 232 MB |
 | Paused after it | 2.1% | 386 | 485 MB | 232 MB |
@@ -214,7 +214,7 @@ song.
 sleep while nothing plays. Measured the same evening, one run of 30 seconds each,
 with a release build of `main` plus the other pull requests open then:
 
-| | CPU, of one core | Wake-ups a second | Working sets, added up | Committed memory |
+| | CPU, of one core | Wake-ups a second | Memory: working sets, added up | Memory: committed |
 | --- | --- | --- | --- | --- |
 | Playing a song | 11.6% | 1855 | 529 MB | 224 MB |
 | Paused after it | 0.05% | 22 | 529 MB | 223 MB |
@@ -251,7 +251,7 @@ CPU here is counted in processor cycles (`QueryProcessCycleTime`), because
 Windows' process times showed next to nothing for work this short. So it doesn't
 compare with the laptop's CPU above if that came from process times.
 
-| | CPU, of one core | Wake-ups a second | Working sets, added up | Shared pages split |
+| | CPU, of one core | Wake-ups a second | Memory: working sets, added up | Memory: shared pages split |
 | --- | --- | --- | --- | --- |
 | Playing (three runs of 30 s) | 4.7 to 5.1% | 1254 to 1305 | 525 to 526 MB | 234 to 236 MB |
 | Paused after it (two runs of 20 s) | 1.0% | 377 | 525 MB | 233 MB |
