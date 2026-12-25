@@ -9,12 +9,14 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <thread>
 #include <vector>
@@ -1010,6 +1012,112 @@ TEST_CASE("the tap gets what's played, in mono, faded but before the volume",
     CHECK(later == kBufferFrames);
     CHECK(std::abs(page.out.back() - 0.125f) < 1e-3f); // the volume is heard...
     CHECK(std::abs(taken[later - 1] - 0.5f) < 1e-4f);  // ...but not in the tap
+}
+
+namespace {
+
+using am::audio::kEqualizerBands;
+using Gains = std::array<double, kEqualizerBands>;
+
+// Every band at -12 dB, which makes the 440 Hz tone a lot quieter.
+Gains all_cut() {
+    Gains gains{};
+    gains.fill(-12.0);
+    return gains;
+}
+
+// Buffers until a change of the equalizer has faded over (40 ms), and more.
+constexpr int kEqualizerBuffers = 20;
+
+} // namespace
+
+TEST_CASE("the equalizer changes what's played, and off gives it back", "[audio_path]") {
+    Fixture plain;
+    Fixture f;
+    const auto both = [&](int buffers) {
+        plain.render(buffers);
+        f.render(buffers);
+    };
+    both(kEqualizerBuffers);
+    CHECK(f.out == plain.out);
+
+    f.audio->set_equalizer(all_cut());
+    both(kEqualizerBuffers);
+    CHECK(loudest(f.out) < 0.5f * loudest(plain.out));
+    CHECK(loudest(f.out) > 0.0f);
+
+    f.audio->set_equalizer(std::nullopt);
+    both(kEqualizerBuffers);
+    CHECK(f.out == plain.out);
+}
+
+TEST_CASE("of several equalizer changes at once, the last one counts", "[audio_path]") {
+    Fixture plain;
+    Fixture f;
+    f.audio->set_equalizer(all_cut());
+    f.audio->set_equalizer(Gains{});
+    f.audio->set_equalizer(std::nullopt);
+    plain.render(kEqualizerBuffers);
+    f.render(kEqualizerBuffers);
+    CHECK(f.out == plain.out);
+}
+
+TEST_CASE("switching the equalizer while playing doesn't click", "[audio_path]") {
+    Fixture f;
+    f.render(kEqualizerBuffers);
+    const float smooth = biggest_jump(f.out);
+    std::vector<float> all;
+    for (int i = 0; i < 3 * kEqualizerBuffers; ++i) {
+        if (i == 5) {
+            f.audio->set_equalizer(all_cut());
+        } else if (i == 5 + kEqualizerBuffers) {
+            f.audio->set_equalizer(std::nullopt);
+        }
+        f.render();
+        all.insert(all.end(), f.out.begin(), f.out.end());
+    }
+    // Never a bigger step than the loud tone itself takes.
+    CHECK(biggest_jump(all) < 1.1f * smooth);
+}
+
+TEST_CASE("nothing from before a pause is left in the equalizer", "[audio_path]") {
+    // A page that plays a loud low sound, pauses, then sends silence.
+    auto audio = std::make_unique<AudioPath>(kRate);
+    Gains gains{};
+    gains.front() = 12.0;
+    audio->set_equalizer(gains);
+    std::vector<float> page(AudioPath::kTargetFrames, 0.5f);
+    const float* channels[] = {page.data(), page.data()};
+    std::vector<float> out(kBufferFrames * AudioPath::kChannels);
+    audio->write_planar(channels, page.size());
+    for (int i = 0; i < 10; ++i) {
+        audio->render(out);
+    }
+    CHECK(loudest(out) > 0.0f);
+    audio->set_state(PlaybackState::Paused);
+    for (int i = 0; i < 20 && !audio->quiet(); ++i) {
+        audio->render(out);
+    }
+    CHECK(audio->quiet());
+
+    std::ranges::fill(page, 0.0f);
+    audio->set_state(PlaybackState::Playing);
+    audio->write_planar(channels, page.size());
+    for (int i = 0; i < 5; ++i) {
+        audio->render(out);
+        CHECK(loudest(out) == 0.0f);
+    }
+}
+
+TEST_CASE("the tap has the equalizer in it", "[audio_path][spectrum]") {
+    Fixture f;
+    std::vector<float> tapped(kBufferFrames);
+    f.audio->set_equalizer(all_cut());
+    for (int i = 0; i < kEqualizerBuffers; ++i) {
+        f.render();
+        CHECK(f.audio->take_played(tapped) == kBufferFrames);
+    }
+    CHECK(std::abs(loudest(tapped) - loudest(f.out)) < 1e-6f); // the volume is at 100%
 }
 
 TEST_CASE("the tap mixes left and right", "[audio_path][spectrum]") {

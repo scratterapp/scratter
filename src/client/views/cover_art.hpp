@@ -14,6 +14,7 @@
 // and for good if it can't be fetched or decoded, the gradient stand-in is
 // drawn in its place. A fetch that got no answer is tried again, at once and
 // then after longer and longer waits, while the cover is still drawn (#499).
+// next_retry() says when, so a window that sleeps can wake for it (#544).
 //
 // Decoding happens here rather than on the HTTP thread because Windows'
 // decoder (WIC, under SDL_image) needs COM, which SDL's video set up on this
@@ -107,6 +108,13 @@ class CoverArt {
     // is never let go of here.
     void update(SDL_Renderer& renderer);
 
+    // When the first of the covers drawn in the last frame is due to be fetched
+    // again; none when none of them waits for that. Another frame has to be drawn
+    // then, as texture() is what asks. As of the last update().
+    [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> next_retry() const noexcept {
+        return next_retry_;
+    }
+
     // For the tests.
     [[nodiscard]] std::size_t texture_bytes() const noexcept { return texture_bytes_; }
     [[nodiscard]] std::size_t entries() const noexcept { return entries_.size(); }
@@ -136,12 +144,14 @@ class CoverArt {
     void decode(SDL_Renderer& renderer);
     void start_fetches();
     void evict();
+    void find_next_retry();
 
     std::function<void()> wake_;
     std::size_t max_texture_bytes_;
     std::chrono::milliseconds retry_after_;
     std::uint64_t frame_ = 1;
     std::size_t texture_bytes_ = 0;
+    std::optional<std::chrono::steady_clock::time_point> next_retry_;
     std::unordered_map<std::string, Entry, Hash, std::equal_to<>> entries_;
     // Declared last, so its HTTP thread stops before the rest goes.
     CoverFetcher fetcher_;
