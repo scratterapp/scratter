@@ -553,7 +553,10 @@ int run_window(int argc, char** argv) {
                 !am::client::spectrum_at_rest(telemetry.snapshot().fft_magnitude_db);
             const bool spectrum_on_screen =
                 screen == am::client::Screen::NowPlaying && now_playing.spectrum_shown();
-            pacer.set_animating(connected && spectrum_on_screen && bars_can_move,
+            const bool queue_scrolls = screen == am::client::Screen::Library &&
+                                       library.queue_open() && queue_view.scrolling();
+            pacer.set_animating(connected &&
+                                    ((spectrum_on_screen && bars_can_move) || queue_scrolls),
                                 am::client::FramePacer::kSpectrumFrameMs);
         }
 
@@ -588,6 +591,9 @@ int run_window(int argc, char** argv) {
             library.follow(state);
             now_playing.draw(fonts, state, telemetry, **link, keys, screen,
                              library.active_playlist_name());
+            if (const auto asked = now_playing.take_shuffle_request()) {
+                library.keep_active_playlist(*asked, state);
+            }
         } else {
             am::client::draw_waiting_view(fonts, state, starter);
         }

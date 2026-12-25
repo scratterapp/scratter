@@ -72,11 +72,16 @@ class Folder {
 
 TEST_CASE("settings read back as they were written", "[settings]") {
     CHECK(settings_text({.volume_percent = 35, .repeat = RepeatMode::All}) ==
-          "volume=35\nrepeat=all\n");
+          "volume=35\nrepeat=all\nshuffle=off\nequalizer=off\n"
+          "equalizer_gains=0,0,0,0,0,0,0,0,0,0\n");
+    CHECK(
+        settings_text({.shuffle = true}) ==
+        "volume=100\nrepeat=off\nshuffle=on\nequalizer=off\nequalizer_gains=0,0,0,0,0,0,0,0,0,0\n");
     for (const RepeatMode repeat : {RepeatMode::Off, RepeatMode::All, RepeatMode::One}) {
         for (const int volume : {0, 1, 35, 100}) {
             const Settings settings{.volume_percent = static_cast<std::uint8_t>(volume),
-                                    .repeat = repeat};
+                                    .repeat = repeat,
+                                    .shuffle = volume == 35};
             CHECK(read_settings_text(settings_text(settings)) == settings);
         }
     }
@@ -84,17 +89,58 @@ TEST_CASE("settings read back as they were written", "[settings]") {
 
 TEST_CASE("a line that makes no sense leaves its setting alone", "[settings]") {
     const Settings defaults;
-    for (const char* text :
-         {"", "\n\n", "volume", "volume=", "volume=101", "volume=-1", "volume=300", "volume=5x",
-          "volume= 5", "volume=99999999999999999999", "Volume=5", "=5", "repeat=", "repeat=ALL",
-          "repeat=2", "[settings]", "\x01\xFF=\x02", "equalizer=rock"}) {
+    for (const char* text : {"",
+                             "\n\n",
+                             "volume",
+                             "volume=",
+                             "volume=101",
+                             "volume=-1",
+                             "volume=300",
+                             "volume=5x",
+                             "volume= 5",
+                             "volume=99999999999999999999",
+                             "Volume=5",
+                             "=5",
+                             "repeat=",
+                             "repeat=ALL",
+                             "repeat=2",
+                             "shuffle=",
+                             "shuffle=1",
+                             "shuffle=ON",
+                             "[settings]",
+                             "\x01\xFF=\x02",
+                             "equalizer=rock"}) {
         INFO(text);
         CHECK(read_settings_text(text) == defaults);
     }
     // The other lines still count, whatever their order and line ends.
     CHECK(read_settings_text("repeat=one\r\nnew-thing=1\r\nvolume=7") ==
           Settings{.volume_percent = 7, .repeat = RepeatMode::One});
+    CHECK(read_settings_text("shuffle=on\nvolume=7") ==
+          Settings{.volume_percent = 7, .shuffle = true});
     CHECK(read_settings_text("volume=500\nrepeat=all\n") == Settings{.repeat = RepeatMode::All});
+}
+
+TEST_CASE("the equalizer reads back, and gains that make no sense are left out (#422)",
+          "[settings]") {
+    Settings settings;
+    settings.equalizer_on = true;
+    settings.equalizer_gains = {120, -120, 0, 35, -5, 1, 2, 3, 4, -20};
+    const std::string text = settings_text(settings);
+    CHECK(text.find("equalizer=on\nequalizer_gains=120,-120,0,35,-5,1,2,3,4,-20\n") !=
+          std::string::npos);
+    CHECK(read_settings_text(text) == settings);
+    CHECK(read_settings_text("equalizer_gains=1,2,3,4,5,6,7,8,9,10\r\n").equalizer_gains[9] == 10);
+
+    for (const char* const bad :
+         {"equalizer=yes", "equalizer_gains=", "equalizer_gains=1,2,3,4,5,6,7,8,9",
+          "equalizer_gains=1,2,3,4,5,6,7,8,9,10,11", "equalizer_gains=1,2,3,4,5,6,7,8,9,10,",
+          "equalizer_gains=121,2,3,4,5,6,7,8,9,10", "equalizer_gains=1,2,3,4,5,6,7,8,9,-121",
+          "equalizer_gains=1,2,3,4,,6,7,8,9,10", "equalizer_gains=1 2 3 4 5 6 7 8 9 10",
+          "equalizer_gains=99999,2,3,4,5,6,7,8,9,10"}) {
+        INFO(bad);
+        CHECK(read_settings_text(bad) == Settings{});
+    }
 }
 
 TEST_CASE("settings are kept in a file, and saving again replaces it", "[settings]") {

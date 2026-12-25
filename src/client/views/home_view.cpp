@@ -142,12 +142,12 @@ void HomeView::draw_item(const net::HomeItem& item, std::size_t which, float sid
     }
 }
 
-std::optional<ItemPlayer::Play> HomeView::take_play() {
+std::optional<ItemPlayer::Play> HomeView::take_play(std::mt19937_64* shuffle) {
     if (refresh_at_ && std::chrono::steady_clock::now() >= *refresh_at_) {
         refresh_at_.reset();
         library_.refresh_home_older_than({});
     }
-    auto play = player_.take();
+    auto play = player_.take(shuffle);
     if (play) {
         refresh_at_ = std::chrono::steady_clock::now() + refresh_after_play_;
     }

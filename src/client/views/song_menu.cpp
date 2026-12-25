@@ -36,6 +36,8 @@ std::string_view trimmed(std::string_view text) {
 
 } // namespace
 
+void SongMenu::picked_elsewhere() { picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left); }
+
 void SongMenu::follow(const DaemonState& state) {
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         picked_ = picked_ && ImGui::GetMouseClickedCount(ImGuiMouseButton_Left) > 1;
@@ -48,6 +50,7 @@ void SongMenu::follow(const DaemonState& state) {
         // A new daemon: nothing asked before it gets an answer.
         seen_connection_ = state.connection_count;
         asked_request_ = 0;
+        watched_ = 0;
         call_off();
     }
     if (state.has_auth && state.auth != common::AuthState::SignedIn) {
@@ -91,14 +94,21 @@ void SongMenu::follow(const DaemonState& state) {
 }
 
 void SongMenu::read_answer(const DaemonState& state) {
+    if (watched_ != 0 && state.last_result && state.last_result->id >= watched_) {
+        if (state.last_result->id == watched_ && state.last_result->outcome != CommandOutcome::Ok) {
+            say(command_failure_text(*state.last_result), true);
+        }
+        watched_ = 0;
+    }
     if (asked_request_ == 0 || !state.last_result || state.last_result->id < asked_request_) {
         return;
     }
     // A newer answer means this one went by unseen: then there's nothing to say.
     if (state.last_result->id == asked_request_) {
         const bool failed = state.last_result->outcome != CommandOutcome::Ok;
-        say(failed ? std::string{command_failure_text(*state.last_result)}
-                   : "Added " + in_quotes(asked_title_) + " to the queue",
+        say(failed        ? std::string{command_failure_text(*state.last_result)}
+            : asked_next_ ? in_quotes(asked_title_) + " plays next"
+                          : "Added " + in_quotes(asked_title_) + " to the queue",
             failed);
     }
     asked_request_ = 0;
@@ -148,6 +158,11 @@ SongMenu::Menu SongMenu::menu(bool song) {
             picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
             result.picked = true;
         }
+        if (ImGui::MenuItem("Play next")) {
+            picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+            result.picked = true;
+            result.next = true;
+        }
         if (song) {
             draw_playlists();
         }
@@ -173,9 +188,10 @@ bool SongMenu::draw(const net::Song& song, DaemonLink& link) {
         // Behind an album or a playlist that isn't in yet, so the queue gets
         // them in the order they were picked.
         if (!waiting_.empty() || (asked_item_ && asked_request_ != 0)) {
-            waiting_.push_back({.song = opened_id_, .href = {}, .name = opened_title_});
+            waiting_.push_back(
+                {.song = opened_id_, .href = {}, .name = opened_title_, .next = shown.next});
         } else {
-            add_song(opened_id_, opened_title_, link);
+            add_song(opened_id_, opened_title_, shown.next, link);
         }
     }
     return shown.open && opened_id_ == song.catalog_id;
@@ -194,7 +210,8 @@ bool SongMenu::draw_item(std::string_view href, std::string_view name, bool sign
         if (!signed_in) {
             say("Sign in to add whole albums and playlists", true);
         } else {
-            waiting_.push_back({.song = 0, .href = opened_href_, .name = opened_title_});
+            waiting_.push_back(
+                {.song = 0, .href = opened_href_, .name = opened_title_, .next = shown.next});
             if (waiting_.size() == 1) {
                 // At once, so a sign-out before the next send_ready() is seen.
                 fetching_ = library.fetch_item_songs(opened_href_, ItemUse::Queue);
@@ -206,23 +223,25 @@ bool SongMenu::draw_item(std::string_view href, std::string_view name, bool sign
     return shown.open && opened_href_ == href;
 }
 
-void SongMenu::add_song(std::uint64_t catalog_id, std::string name, DaemonLink& link) {
+void SongMenu::add_song(std::uint64_t catalog_id, std::string name, bool next, DaemonLink& link) {
     asked_item_ = false;
     append({common::QueueItem{
                .catalog_id = catalog_id,
                .source = common::TrackSource::Catalog,
                .reserved = {},
            }},
-           std::move(name), link);
+           std::move(name), next, link);
 }
 
-void SongMenu::append(std::vector<common::QueueItem> items, std::string name, DaemonLink& link) {
+void SongMenu::append(std::vector<common::QueueItem> items, std::string name, bool next,
+                      DaemonLink& link) {
     last_sent_.clear();
     for (const common::QueueItem& item : items) {
         last_sent_.push_back(item.catalog_id);
     }
     asked_title_ = std::move(name);
-    asked_request_ = link.append_queue(std::move(items));
+    asked_next_ = next;
+    asked_request_ = next ? link.play_next(std::move(items)) : link.append_queue(std::move(items));
     added_ = asked_request_;
 }
 
@@ -244,7 +263,7 @@ void SongMenu::send_ready(const DaemonState& state, UserLibrary& library, Daemon
     }
     const Waiting& next = waiting_.front();
     if (next.song != 0) {
-        add_song(next.song, next.name, link);
+        add_song(next.song, next.name, next.next, link);
         waiting_.pop_front();
         return;
     }
@@ -273,7 +292,7 @@ void SongMenu::send_ready(const DaemonState& state, UserLibrary& library, Daemon
         say("\xE2\x80\x9C" + next.name + "\xE2\x80\x9D: " + why, true);
     } else {
         asked_item_ = true;
-        append(std::move(items), next.name, link);
+        append(std::move(items), next.name, next.next, link);
     }
     waiting_.pop_front();
 }

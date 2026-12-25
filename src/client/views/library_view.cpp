@@ -127,9 +127,12 @@ void LibraryView::follow_active_playlist(const DaemonState& state) {
 }
 
 void LibraryView::play_when_ready(const DaemonState& state, DaemonLink& link) {
-    std::optional<ItemPlayer::Play> play = home_ != nullptr ? home_->take_play() : std::nullopt;
+    shuffle_.follow(state); // draw() may not have run since it changed
+    std::mt19937_64* const shuffle = shuffle_.shown() ? &rng_ : nullptr;
+    std::optional<ItemPlayer::Play> play =
+        home_ != nullptr ? home_->take_play(shuffle) : std::nullopt;
     if (!play && search_ != nullptr) {
-        play = search_->take_play();
+        play = search_->take_play(shuffle);
     }
     if (play) {
         queue_and_play(std::move(play->queue), play->name, play->id, play->name, state, link);
@@ -285,8 +288,8 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, em * 1.5f});
         ImGui::BeginChild("##queue", {queue_width - gap, upper_height},
                           ImGuiChildFlags_AlwaysUseWindowPadding);
-        if (const std::optional<std::size_t> row = queue_->draw(fonts, state)) {
-            jump_to_queue_row(*row, state, link);
+        if (const std::optional<QueueEdit> edit = queue_->draw(fonts, state)) {
+            send_queue_edit(*edit, state, link);
         }
         ImGui::EndChild();
         ImGui::PopStyleVar();
@@ -471,16 +474,33 @@ void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
     }
 }
 
-void LibraryView::jump_to_queue_row(std::size_t index, const DaemonState& state, DaemonLink& link) {
-    const common::QueueList* list = state.queue_list.get();
-    if (list == nullptr || index >= list->items.size()) {
-        return;
+void LibraryView::send_queue_edit(const QueueEdit& edit, const DaemonState& state,
+                                  DaemonLink& link) {
+    RequestId request = 0;
+    switch (edit.kind) {
+    case QueueEdit::Kind::Play:
+        forget_clicks();
+        request = link.play_from_queue(edit.index, edit.revision);
+        break;
+    case QueueEdit::Kind::Remove:
+        request = link.remove_from_queue(edit.index, edit.revision);
+        break;
+    case QueueEdit::Kind::Move:
+        request = link.move_in_queue(edit.index, edit.to, edit.revision);
+        break;
     }
-    forget_clicks();
-    const RequestId request = link.replace_queue(list->items, index, /*play_if_paused=*/true);
-    last_queue_jump_ = QueueJump{.request = request, .index = index, .items = list->items.size()};
-    // The same songs, so the playlist they came from is still the one playing.
-    keep_active_playlist(request, state);
+    if (edit.from_menu) {
+        song_menu_.picked_elsewhere();
+    }
+    last_queue_edit_ = SentQueueEdit{.request = request, .edit = edit};
+    song_menu_.watch(request);
+    // The rest of the songs are still the playlist's. Playing one doesn't change
+    // the queue, so there's no new revision to wait for; taking the only one out
+    // leaves nothing of the playlist.
+    const bool last_one = state.queue_list && state.queue_list->items.size() == 1;
+    if (edit.kind != QueueEdit::Kind::Play && !last_one) {
+        keep_active_playlist(request, state);
+    }
 }
 
 void LibraryView::keep_active_playlist(RequestId request, const DaemonState& state) {
@@ -614,7 +634,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     const float left = ImGui::GetCursorScreenPos().x;
     const float right = left + ImGui::GetContentRegionAvail().x;
 
-    // The header: cover, name, who made it and how long it is, Play, Shuffle and Refresh.
+    // The header: cover, name, who made it and how long it is, Play and Refresh.
     const float cover = std::clamp((right - left) * 0.22f, em * 5.0f, em * 9.0f);
     const ImVec2 cover_at = ImGui::GetCursorScreenPos();
     draw_cover(draw, cover_at, cover, open_, covers_, playlist.artwork.url_template,
@@ -669,7 +689,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         clear_asked_queue();
     }
 
-    // Play and Shuffle queue the playlist's playable tracks through the daemon (#258).
+    // Play queues the playlist's playable tracks through the daemon (#258).
     const bool can_play = tracks_ready && has_playable_tracks(tracks);
     const bool playlist_active = !active_playlist_id_.empty() && active_playlist_id_ == playlist.id;
     const bool playing_state =
@@ -683,7 +703,11 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         } else if (playlist_active && state.playback == PlaybackState::Paused) {
             link.play();
         } else {
-            queue_and_play(build_playlist_queue(tracks), name, open_id_, name, state, link);
+            // Shuffled, it starts with any of them, and the daemon shuffles the
+            // rest (#468).
+            const std::optional<std::size_t> first =
+                shuffle_.shown() ? random_playable_row(tracks, rng_) : std::nullopt;
+            queue_and_play(build_playlist_queue(tracks, first), name, open_id_, name, state, link);
         }
     }
     const bool play_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
@@ -691,14 +715,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         ImGui::SetItemTooltip("Click to pause");
     }
     ImGui::EndDisabled();
-    ImGui::SameLine(0.0f, em * 0.7f);
-    ImGui::BeginDisabled(!can_play);
-    if (chip("Shuffle", false)) {
-        queue_and_play(build_shuffled_queue(tracks, rng_), name, open_id_, name, state, link);
-    }
-    const bool shuffle_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-    ImGui::EndDisabled();
-    if ((!can_play && !playlist_playing && play_hovered) || (!can_play && shuffle_hovered)) {
+    if (!can_play && !playlist_playing && play_hovered) {
         const char* reason = tracks_loading  ? "Loading songs\xE2\x80\xA6"
                              : tracks_failed ? "Couldn't load the songs in this playlist"
                              : tracks.empty()
@@ -911,6 +928,14 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     const float small = em * 0.75f;
     const float buttons_y = top + bar_height * 0.40f;
     const float skip_apart = radius + em * 0.9f + small;
+    // Shuffle left of Previous (#468), as far out as repeat is on the right.
+    shuffle_.follow(state);
+    ImGui::SetCursorScreenPos(
+        {center_x - skip_apart - small * 3.0f - em * 0.6f, buttons_y - small});
+    shuffle_.draw("##shuffle", small, link);
+    if (const std::optional<RequestId> asked = shuffle_.take_request()) {
+        keep_active_playlist(*asked, state);
+    }
     ImGui::SetCursorScreenPos({center_x - skip_apart - small, buttons_y - small});
     if (round_button("##previous", "Previous (Left)", Icon::Previous, small, false, loaded)) {
         link.previous();

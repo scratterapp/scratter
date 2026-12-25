@@ -87,6 +87,25 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
         }
         break;
     }
+    case Icon::ShuffleOff:
+    case Icon::ShuffleOn: {
+        // Two lines that swap sides, each ending in an arrowhead on the right.
+        // Off is drawn dimmer, like repeat.
+        const ImU32 line = icon == Icon::ShuffleOff ? to_u32(kText, alpha * 0.5f) : ink;
+        const float thick = r * 0.11f;
+        for (const float side : {-1.0f, 1.0f}) {
+            const float from = c.y - side * r * 0.22f;
+            const float to = c.y + side * r * 0.22f;
+            draw.PathLineTo({c.x - r * 0.42f, from});
+            draw.PathLineTo({c.x - r * 0.22f, from});
+            draw.PathLineTo({c.x + r * 0.08f, to});
+            draw.PathLineTo({c.x + r * 0.26f, to});
+            draw.PathStroke(line, thick);
+            draw.AddTriangleFilled({c.x + r * 0.22f, to - r * 0.16f}, {c.x + r * 0.46f, to},
+                                   {c.x + r * 0.22f, to + r * 0.16f}, line);
+        }
+        break;
+    }
     case Icon::Previous:
     case Icon::Next: {
         // A bar and a triangle pointing at it: |< for Previous, >| for Next.
