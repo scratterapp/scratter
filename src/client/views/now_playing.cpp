@@ -25,6 +25,12 @@ bool player_takes_keys() {
     return !io.NavVisible && !io.WantTextInput && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
 }
 
+void restart_tab_after_escape() {
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemFocused()) {
+        ImGui::SetNavCursorVisible(false);
+    }
+}
+
 void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
                           const TelemetryReader& telemetry, DaemonLink& link, PlayerKeys keys,
                           Screen& screen, std::string_view playing_from) {

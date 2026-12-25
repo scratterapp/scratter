@@ -15,6 +15,7 @@
 #include "client/views/imgui_flags.hpp"
 #include "client/now_playing_text.hpp"
 #include "client/views/library_view.hpp"
+#include "client/views/now_playing.hpp"
 #include "client/views/queue_view.hpp"
 #include "client/views/search_view.hpp"
 #include "net/music_api.hpp"
@@ -127,6 +128,7 @@ struct Scene {
         ImGui::GetIO().DeltaTime = seconds;
         view.play_when_ready(state, *link); // the window's loop does, before it draws
         ImGui::NewFrame();
+        am::client::restart_tab_after_escape(); // and this
         view.draw(fonts, state, telemetry, *link, {}, screen);
         ImGui::Render();
     }
@@ -2023,6 +2025,33 @@ TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[libr
         scene.frame();
         CHECK(scene.view.song_menu().note().empty());
     }
+}
+
+TEST_CASE("Tab works again after Escape, and the player gets its keys back", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const auto press = [&](ImGuiKey key) {
+        io.AddKeyEvent(key, true);
+        scene.frame();
+        io.AddKeyEvent(key, false);
+        scene.frame();
+        scene.frame();
+    };
+    press(ImGuiKey_Tab);
+    press(ImGuiKey_Tab);
+    CHECK(ImGui::IsAnyItemFocused());
+    CHECK_FALSE(am::client::player_takes_keys());
+    press(ImGuiKey_Escape);
+    CHECK_FALSE(ImGui::IsAnyItemFocused());
+    CHECK(am::client::player_takes_keys());
+    press(ImGuiKey_Tab);
+    CHECK(ImGui::IsAnyItemFocused());
+    const ImGuiID first = ImGui::GetFocusID();
+    press(ImGuiKey_Tab);
+    CHECK(ImGui::GetFocusID() != first);
 }
 
 TEST_CASE("the note goes by itself while nothing plays (#466)", "[library][queue]") {
