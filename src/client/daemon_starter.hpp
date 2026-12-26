@@ -9,8 +9,8 @@
 // stays gone until the user presses the waiting view's button.
 //
 // The launch is passed in, so the tests need no real daemon. main_client.cpp
-// passes pal::launch_daemon() (daemon_launch.hpp). Where that isn't written
-// yet, nothing changes: the window waits, with no button.
+// passes pal::launch_daemon() (daemon_launch.hpp), or nothing with --frames:
+// the window then only waits, with no button.
 
 #include "client/ui_state.hpp"
 
