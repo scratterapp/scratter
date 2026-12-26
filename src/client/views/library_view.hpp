@@ -2,6 +2,7 @@
 
 #include "client/daemon_link.hpp"
 #include "client/library.hpp"
+#include "client/song_order.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
@@ -67,6 +68,7 @@ class LibraryView {
     [[nodiscard]] const std::optional<std::vector<std::size_t>>& found() const {
         return find_.rows;
     }
+    [[nodiscard]] SongOrder song_order() const { return find_.order; }
     [[nodiscard]] bool search_open() const { return search_open_; }
     [[nodiscard]] bool settings_open() const { return settings_open_; }
     [[nodiscard]] bool home_open() const { return home_open_; }
@@ -154,6 +156,10 @@ class LibraryView {
         std::string words;                              // `rows` is for these...
         std::weak_ptr<const PlaylistTracksPage> tracks; // ...in these songs
         std::optional<std::vector<std::size_t>> rows;   // none while the box is empty
+        SongOrder order;                                // from a click on a head (#685)
+        SongOrder sorted_by;                            // `sorted` and `rows` are for this
+        // Every row in that order, or none in the playlist's own.
+        std::optional<std::vector<std::size_t>> sorted;
     };
     Find find_;
     bool scroll_to_top_ = false;
