@@ -113,12 +113,12 @@ TEST_CASE("how albums and playlists are sorted is saved and read (#666)", "[wind
     using am::client::ListSort;
     const Folder folder;
     const WindowSettings settings{.albums_sort = ListSort::Artist,
-                                  .playlists_sort = ListSort::Name};
+                                  .playlists_sort = ListSort::Added};
     CHECK(window_settings_text(settings) ==
-          "theme=" + std::string{kThemes[0].key} + "\nalbums_sort=artist\nplaylists_sort=name\n");
+          "theme=" + std::string{kThemes[0].key} + "\nalbums_sort=artist\nplaylists_sort=added\n");
     CHECK(save_window_settings(folder.path(), settings).has_value());
     CHECK(load_window_settings(folder.path()) == settings);
-    CHECK(read_window_settings_text("albums_sort=name\r\n").albums_sort == ListSort::Name);
+    CHECK(read_window_settings_text("albums_sort=added\r\n").albums_sort == ListSort::Added);
     for (const char* unknown : {"albums_sort=", "albums_sort=size", "playlists_sort=artist"}) {
         CAPTURE(unknown);
         CHECK(read_window_settings_text(unknown) == WindowSettings{});

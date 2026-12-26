@@ -149,7 +149,7 @@ class LibraryView {
     };
     Find find_;
     FindBox playlist_find_;
-    ListSort playlist_sort_ = ListSort::Apple;
+    ListSort playlist_sort_ = ListSort::Name;
     ListOrder playlist_order_;
     bool scroll_to_top_ = false;
     std::uint64_t seen_connection_ = 0;

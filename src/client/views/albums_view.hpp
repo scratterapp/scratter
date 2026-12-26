@@ -101,7 +101,7 @@ class AlbumsView {
     std::uint64_t asked_ = 0;           // UserLibrary::fetch_item_songs()'s id for its songs
     std::optional<std::size_t> picked_; // the song clicked last
     FindBox find_;
-    ListSort sort_ = ListSort::Apple;
+    ListSort sort_ = ListSort::Name;
     ListOrder order_;
     float covers_scroll_ = 0.0f; // where the covers were when it was opened
     bool restore_scroll_ = false;

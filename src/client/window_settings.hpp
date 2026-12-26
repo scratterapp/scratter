@@ -10,7 +10,7 @@
 //
 // `place` is x, y, width and height, as SDL counts them, and `maximized` is only
 // there for a window that was. `albums_sort` and `playlists_sort` are only there
-// when it isn't Apple's order.
+// when it isn't by name.
 //
 // A file of its own, since the window and the daemon run and save at the same
 // time. Someone may have edited it, or a newer window written it: a line it
@@ -64,8 +64,8 @@ struct WindowPlace {
 struct WindowSettings {
     ThemeId theme = kThemes[0].id;
     std::optional<WindowPlace> place = std::nullopt; // none before the first close
-    ListSort albums_sort = ListSort::Apple;
-    ListSort playlists_sort = ListSort::Apple; // never by artist
+    ListSort albums_sort = ListSort::Name;
+    ListSort playlists_sort = ListSort::Name; // never by artist
 
     friend bool operator==(const WindowSettings&, const WindowSettings&) = default;
 };
@@ -79,10 +79,10 @@ struct WindowSettings {
             text += "maximized=yes\n";
         }
     }
-    if (settings.albums_sort != ListSort::Apple) {
+    if (settings.albums_sort != ListSort::Name) {
         text += "albums_sort=" + std::string{sort_key(settings.albums_sort)} + "\n";
     }
-    if (settings.playlists_sort != ListSort::Apple) {
+    if (settings.playlists_sort != ListSort::Name) {
         text += "playlists_sort=" + std::string{sort_key(settings.playlists_sort)} + "\n";
     }
     return text;
@@ -136,7 +136,7 @@ struct WindowSettings {
             settings.albums_sort = sort_from_key(line.substr(kAlbumsKey.size()));
         } else if (line.starts_with(kPlaylistsKey)) {
             const ListSort sort = sort_from_key(line.substr(kPlaylistsKey.size()));
-            settings.playlists_sort = sort == ListSort::Name ? sort : ListSort::Apple;
+            settings.playlists_sort = sort == ListSort::Added ? sort : ListSort::Name;
         }
         if (!line.starts_with(kThemeKey)) {
             continue;

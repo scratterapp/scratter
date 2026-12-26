@@ -45,7 +45,7 @@ AlbumsView::order_of(const std::shared_ptr<const AlbumListPage>& page) {
         std::vector<ListNames> names;
         names.reserve(page->albums.size());
         for (const net::HomeItem& item : page->albums) {
-            names.push_back({.name = item_name(item), .artist = item.by});
+            names.push_back({.name = item_name(item), .artist = item.by, .added = item.added});
         }
         return names;
     });

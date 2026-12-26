@@ -395,6 +395,24 @@ TEST_CASE("a library playlist says whether it can be edited", "[catalog]") {
     CHECK(f.parser.parse_playlist_list(bad.span(), f.arena).error() == ParseError::WrongType);
 }
 
+TEST_CASE("a library's albums and playlists say when they were added (#666)", "[catalog]") {
+    Fixture f;
+    const PaddedBody albums(
+        R"({"data":[{"id":"l.1","type":"library-albums","attributes":{"dateAdded":"2026-11-04T15:24:18Z"}},)"
+        R"({"id":"l.2","type":"library-albums","attributes":{}}]})");
+    const auto page = f.parser.parse_album_list(albums.span(), f.arena);
+    REQUIRE(page.has_value());
+    REQUIRE(page->albums.size() == 2);
+    CHECK(page->albums[0].added == "2026-11-04T15:24:18Z");
+    CHECK(page->albums[1].added.empty());
+
+    const PaddedBody playlists(
+        R"({"data":[{"id":"p.a","attributes":{"dateAdded":"2025-08-09T23:52:38Z"}}]})");
+    const auto lists = f.parser.parse_playlist_list(playlists.span(), f.arena);
+    REQUIRE(lists.has_value());
+    CHECK(lists->playlists[0].added == "2025-08-09T23:52:38Z");
+}
+
 TEST_CASE("a 500-track playlist comes out whole", "[catalog]") {
     Fixture f;
     const std::string json = make_playlist_json(500);

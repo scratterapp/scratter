@@ -9,29 +9,29 @@
 namespace am::client {
 
 enum class ListSort : std::uint8_t {
-    Apple, // as Apple sends them
-    Name,
+    Name,   // as Apple sends them, which is by name
+    Added,  // the newest first
     Artist, // albums only
 };
 
 [[nodiscard]] constexpr std::string_view sort_key(ListSort sort) noexcept {
     switch (sort) {
-    case ListSort::Name:
-        return "name";
+    case ListSort::Added:
+        return "added";
     case ListSort::Artist:
         return "artist";
-    case ListSort::Apple:
+    case ListSort::Name:
         break;
     }
-    return "apple";
+    return "name";
 }
 
-// Apple's order for anything else.
+// By name for anything else.
 [[nodiscard]] constexpr ListSort sort_from_key(std::string_view key) noexcept {
-    if (key == sort_key(ListSort::Name)) {
-        return ListSort::Name;
+    if (key == sort_key(ListSort::Added)) {
+        return ListSort::Added;
     }
-    return key == sort_key(ListSort::Artist) ? ListSort::Artist : ListSort::Apple;
+    return key == sort_key(ListSort::Artist) ? ListSort::Artist : ListSort::Name;
 }
 
 } // namespace am::client

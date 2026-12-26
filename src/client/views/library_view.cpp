@@ -468,7 +468,8 @@ LibraryView::draw_playlist_tools(const std::shared_ptr<const PlaylistListPage>& 
         std::vector<ListNames> names;
         names.reserve(page->playlists.size());
         for (const net::Playlist& playlist : page->playlists) {
-            names.push_back({.name = playlist_label(playlist), .artist = {}});
+            names.push_back(
+                {.name = playlist_label(playlist), .artist = {}, .added = playlist.added});
         }
         return names;
     });

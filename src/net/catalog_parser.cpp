@@ -489,6 +489,9 @@ std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& aren
                 if (attribute == "artwork") {
                     return read_artwork(v, arena, playlist.artwork);
                 }
+                if (attribute == "dateAdded") {
+                    return read_string(v, arena, playlist.added);
+                }
                 if (attribute == "canEdit") {
                     return read_bool(v, playlist.can_edit);
                 }
@@ -550,6 +553,9 @@ std::expected<bool, ParseError> read_home_item(od::value value, LinearArena& are
                 }
                 if (attribute == "artwork") {
                     return read_artwork(v, arena, item.artwork);
+                }
+                if (attribute == "dateAdded") {
+                    return read_string(v, arena, item.added);
                 }
                 if (attribute == "isLive") {
                     return read_bool(v, item.is_live);

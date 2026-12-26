@@ -250,23 +250,26 @@ TEST_CASE("albums are narrowed by name or artist and sorted (#666)", "[library][
     using am::client::ListNames;
     using am::client::ListSort;
     using Indexes = std::vector<std::size_t>;
-    const std::vector<ListNames> items{{.name = "Zenith", .artist = "Abel"},
-                                       {.name = "The Meadow", .artist = "Cora"},
-                                       {.name = "\xC3\x89"
-                                                "clair",
-                                        .artist = "The Byrds"},
-                                       {.name = "apple", .artist = "Cora"},
-                                       {.name = "Meadow", .artist = "Abel"}};
+    const std::vector<ListNames> items{
+        {.name = "Zenith", .artist = "Abel", .added = "2026-02-01T10:00:00Z"},
+        {.name = "The Meadow", .artist = "Cora", .added = {}},
+        {.name = "\xC3\x89"
+                 "clair",
+         .artist = "The Byrds",
+         .added = "2026-11-30T10:00:00Z"},
+        {.name = "apple", .artist = "Cora", .added = "2025-12-31T23:59:59Z"},
+        {.name = "Meadow", .artist = "Abel", .added = "2026-02-01T10:00:01Z"}};
 
-    CHECK(arranged(items, "", ListSort::Apple) == Indexes{0, 1, 2, 3, 4});
-    CHECK(arranged(items, "  ", ListSort::Apple) == Indexes{0, 1, 2, 3, 4});
-    CHECK(arranged(items, "ECLAIR", ListSort::Apple) == Indexes{2});
-    CHECK(arranged(items, "cora mead", ListSort::Apple) == Indexes{1});
+    CHECK(arranged(items, "", ListSort::Name) == Indexes{0, 1, 2, 3, 4});
+    CHECK(arranged(items, "  ", ListSort::Name) == Indexes{0, 1, 2, 3, 4});
+    CHECK(arranged(items, "ECLAIR", ListSort::Name) == Indexes{2});
+    CHECK(arranged(items, "cora mead", ListSort::Name) == Indexes{1});
     CHECK(arranged(items, "nothing", ListSort::Name).empty());
-    // Capitals, accents and a leading "The " don't count; equals keep their order.
-    CHECK(arranged(items, "", ListSort::Name) == Indexes{3, 2, 1, 4, 0});
-    CHECK(arranged(items, "", ListSort::Artist) == Indexes{4, 0, 2, 3, 1});
-    CHECK(arranged(items, "meadow", ListSort::Name) == Indexes{1, 4});
+    // Capitals and a leading "The " don't count; equals keep their order.
+    CHECK(arranged(items, "", ListSort::Artist) == Indexes{0, 4, 2, 1, 3});
+    // One without a date goes last.
+    CHECK(arranged(items, "", ListSort::Added) == Indexes{2, 4, 0, 3, 1});
+    CHECK(arranged(items, "meadow", ListSort::Added) == Indexes{4, 1});
 }
 
 TEST_CASE("the order is only worked out again for other items, words or sort (#666)",
@@ -277,16 +280,17 @@ TEST_CASE("the order is only worked out again for other items, words or sort (#6
     int asked = 0;
     const auto names = [&] {
         ++asked;
-        return std::vector<ListNames>{{.name = "b", .artist = {}}, {.name = "a", .artist = {}}};
+        return std::vector<ListNames>{{.name = "b", .artist = {}, .added = {}},
+                                      {.name = "a", .artist = {}, .added = {}}};
     };
     std::shared_ptr<const int> items = std::make_shared<const int>(1);
-    CHECK(order.rows(items, "", ListSort::Apple, names).size() == 2);
-    CHECK(order.rows(items, "", ListSort::Apple, names).size() == 2);
+    CHECK(order.rows(items, "", ListSort::Name, names).size() == 2);
+    CHECK(order.rows(items, "", ListSort::Name, names).size() == 2);
     CHECK(asked == 1);
-    CHECK(order.rows(items, "a", ListSort::Apple, names).size() == 1);
     CHECK(order.rows(items, "a", ListSort::Name, names).size() == 1);
+    CHECK(order.rows(items, "a", ListSort::Added, names).size() == 1);
     CHECK(asked == 3);
     items = std::make_shared<const int>(2);
-    CHECK(order.rows(items, "a", ListSort::Name, names).size() == 1);
+    CHECK(order.rows(items, "a", ListSort::Added, names).size() == 1);
     CHECK(asked == 4);
 }

@@ -56,7 +56,7 @@ namespace {
 constexpr std::string_view kPlaylistsJson =
     R"({"data":[)"
     R"({"id":"p.1","type":"library-playlists","attributes":{"name":"Late Night Drive","description":{"standard":"Quiet synth tracks for empty highways."}}},)"
-    R"({"id":"p.2","type":"library-playlists","attributes":{"name":"Focus, Mostly","curatorName":"Ada Brook"}},)"
+    R"({"id":"p.2","type":"library-playlists","attributes":{"name":"Focus, Mostly","curatorName":"Ada Brook","dateAdded":"2026-11-02T10:00:00Z"}},)"
     R"({"id":"p.empty","type":"library-playlists","attributes":{"name":""}})"
     R"(]})";
 
@@ -3607,7 +3607,9 @@ albums_json(const std::vector<std::pair<std::string_view, std::string_view>>& al
               std::string_view{id},
               std::string_view{R"(","type":"library-albums","href":"/v1/me/library/albums/)"},
               std::string_view{id}, std::string_view{R"(","attributes":{"name":")"},
-              albums[i].first, std::string_view{R"(","artistName":")"}, albums[i].second,
+              albums[i].first, std::string_view{R"(","dateAdded":"2026-11-0)"},
+              std::string_view{"132"}.substr(i % 3, 1),
+              std::string_view{R"(T10:00:00Z","artistName":")"}, albums[i].second,
               std::string_view{R"("}})"}}) {
             json += part;
         }
@@ -3696,11 +3698,11 @@ TEST_CASE("the box on Albums narrows them by name and artist, and sorting keeps 
         CHECK(s.albums.shown().empty());
         CHECK(open_first_shown(s).empty());
     }
-    SECTION("by name, picked in the menu") {
+    SECTION("the newest first, picked in the menu") {
         REQUIRE(pick_sort(s.scene, 540.0f, 50, 200, 1, 3));
-        CHECK(s.albums.sort() == ListSort::Name);
-        CHECK(s.albums.shown() == Indexes{2, 1, 0});
-        CHECK(open_first_shown(s) == "l.3");
+        CHECK(s.albums.sort() == ListSort::Added);
+        CHECK(s.albums.shown() == Indexes{1, 2, 0});
+        CHECK(open_first_shown(s) == "l.2");
     }
     SECTION("by artist") {
         REQUIRE(pick_sort(s.scene, 540.0f, 50, 200, 2, 3));
@@ -3780,9 +3782,9 @@ TEST_CASE("the playlists in the side bar can be narrowed and sorted (#666)", "[l
         REQUIRE(scene.wait_until_loaded());
         CHECK(scene.view.playlists_shown() == Indexes{0, 1, 2});
     }
-    SECTION("by name, picked in the menu") {
+    SECTION("the newest first, picked in the menu") {
         REQUIRE(pick_sort(scene, 80.0f, 0, 400, 1, 2));
-        CHECK(scene.view.playlist_sort() == ListSort::Name);
+        CHECK(scene.view.playlist_sort() == ListSort::Added);
         CHECK(scene.view.playlists_shown() == Indexes{1, 0, 2});
         CHECK(click_first_row() == 1);
     }
