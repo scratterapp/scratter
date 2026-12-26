@@ -8,6 +8,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace am::client {
 
@@ -68,7 +69,7 @@ void draw_song_heads(const Fonts& fonts, SongTable table, float y) {
 
 std::optional<std::size_t> draw_song_rows(std::span<const net::Song> songs, SongTable table,
                                           std::optional<std::size_t>& picked, SongMenu& menu,
-                                          DaemonLink& link) {
+                                          DaemonLink& link, const std::vector<std::size_t>* only) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     const Columns at_x = columns_of(table);
@@ -79,13 +80,14 @@ std::optional<std::size_t> draw_song_rows(std::span<const net::Song> songs, Song
     std::optional<std::size_t> play;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int>(songs.size()), row_height);
+    clipper.Begin(static_cast<int>(only != nullptr ? only->size() : songs.size()), row_height);
     while (clipper.Step()) {
         for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
-            const auto index = static_cast<std::size_t>(row);
+            const auto shown = static_cast<std::size_t>(row);
+            const std::size_t index = only != nullptr ? (*only)[shown] : shown;
             const net::Song& song = songs[index];
             const ImVec2 at = ImGui::GetCursorScreenPos();
-            ImGui::PushID(row);
+            ImGui::PushID(static_cast<int>(index));
             const bool clicked = ImGui::InvisibleButton(
                 "##song", {at_x.right - at_x.left, row_height}, ImGuiButtonFlags_EnableNav);
             const bool hovered = ImGui::IsItemHovered();
