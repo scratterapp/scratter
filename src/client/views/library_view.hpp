@@ -51,6 +51,9 @@ class LibraryView {
 
     void set_queue(QueueView* queue) { queue_ = queue; }
 
+    // Whether the player bar's mini player button was clicked, told once.
+    [[nodiscard]] bool take_mini_request() { return std::exchange(mini_asked_, false); }
+
     void set_settings(SettingsView* settings) { settings_ = settings; }
     void set_home(HomeView* home) { home_ = home; }
     // Adds Albums to the side bar, which opens `albums` in the middle. `albums`
@@ -148,6 +151,7 @@ class LibraryView {
     std::optional<float> back_to_scroll_;
     bool scrolled_ = false;
     bool queue_open_ = false;
+    bool mini_asked_ = false;
     std::optional<SentQueueEdit> last_queue_edit_;
     std::size_t open_ = 0;
     std::string open_id_;

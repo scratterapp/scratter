@@ -91,7 +91,7 @@ enum class SongAddStatus : std::uint8_t {
     Unknown,  // sent, but no clear answer: it may be in the playlist
 };
 
-// The newest add_song() or create_playlist().
+// The newest add_song(), create_playlist() or save().
 struct SongAdd {
     std::uint64_t id = 0; // what it returned
     SongAddStatus status = SongAddStatus::None;
@@ -242,6 +242,14 @@ class UserLibrary {
     // playlists are fetched again, and the ones shown stay until the new ones
     // are here. Returns 0 also for a name net::valid_playlist_name() refuses.
     [[nodiscard]] std::uint64_t create_playlist(std::string_view name, std::uint64_t catalog_id);
+
+    // Puts a catalog song, album or playlist into the user's library or
+    // favorites. As add_song() in every way (state().add, sent at most once,
+    // one add or save at a time). Once something is in the library, or may be,
+    // the albums or the playlists are fetched again, if they had been, and the
+    // ones shown stay until then. Returns 0 also for an id
+    // net::valid_catalog_id() refuses.
+    [[nodiscard]] std::uint64_t save(net::SaveTo to, net::CatalogRef item);
 
     // Waits until no add is under way, `most` at the longest; false when one
     // still is. For quitting, so a song just added isn't dropped on the way.

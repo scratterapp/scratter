@@ -30,7 +30,8 @@ enum class Icon : std::uint8_t {
     ShuffleOff,
     ShuffleOn,
     Queue,
-    Expand
+    Expand,
+    Mini
 };
 
 // A round button with an icon drawn on it. ImGui's own buttons are text in a
@@ -65,6 +66,9 @@ void draw_play_mark(ImDrawList& draw, ImVec2 at);
 // square with rounded corners in a gradient, a different pair of colors for
 // each `which`, so playlists and search results are told apart at a glance.
 void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which);
+
+// Whether the mouse was just let go for a double-click's second time.
+[[nodiscard]] bool ends_double_click();
 
 // A word in small bold capitals, like the "VOL" label beside the volume.
 void small_caps(const Fonts& fonts, const char* text, ImVec4 color);
