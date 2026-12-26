@@ -153,7 +153,7 @@ class Playback {
     void song_ended();
 
     [[nodiscard]] common::RepeatMode repeat() const noexcept { return repeat_; }
-    [[nodiscard]] bool set_repeat(common::RepeatMode mode) noexcept;
+    [[nodiscard]] bool set_repeat(common::RepeatMode mode);
 
     // MusicKit keeps a loaded song as it was, so a preview reloads in full from 0 (#163).
     [[nodiscard]] CommandStatus on_signed_in();

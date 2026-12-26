@@ -549,7 +549,8 @@ void Playback::finish_seek() {
 }
 
 std::uint64_t Playback::next_song_id() const noexcept {
-    if (!queue_.has_next()) {
+    // With Repeat One this song comes again, and a song queued in the page would play first.
+    if (!queue_.has_next() || repeat_ == common::RepeatMode::One) {
         return 0;
     }
     const common::QueueItem& next = queue_.at(queue_.index() + 1);
@@ -640,9 +641,10 @@ void Playback::play_on_into(std::size_t index) {
     call(hooks_.switched);
 }
 
-bool Playback::set_repeat(common::RepeatMode mode) noexcept {
+bool Playback::set_repeat(common::RepeatMode mode) {
     const bool changed = repeat_ != mode;
     repeat_ = mode;
+    refresh_next_song();
     return changed;
 }
 

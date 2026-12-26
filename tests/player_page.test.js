@@ -62,7 +62,10 @@ class FakeMusic {
     }
     addEventListener(name, listener) { (this.listeners[name] ??= []).push(listener); }
     fire(name, event) { for (const listener of this.listeners[name] ?? []) listener(event); }
-    state(state) { this.fire('playbackStateDidChange', { state }); }
+    state(state) {
+        this.playbackState = state;
+        this.fire('playbackStateDidChange', { state });
+    }
     get queue() {
         return {
             items: this.items,
@@ -1703,6 +1706,64 @@ test('the song MusicKit went on to by itself isn\'t started again (#652)', async
     await goOn(p, music, '3', '3');
     assert.deepEqual(music.calls, ['setQueue', 'playLater', 'playLater']);
     assert.deepEqual(p.tracks().map((t) => t.id), ['1', '2', '3']);
+});
+
+test('the same song twice in a row ends the first time (#652)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '1');
+    music.items[0].id = '1'; // as MusicKit has it
+    music.fire('nowPlayingItemDidChange', {});
+    assert.deepEqual(p.events(), ['am:ready']);
+    await goOn(p, music, '1', '2');
+    music.fire('nowPlayingItemDidChange', {});
+    heard(music);
+    assert.deepEqual(p.events(), ['am:ready', 'am:ended 1']);
+    assert.deepEqual(music.calls, ['setQueue', 'playLater']);
+    assert.deepEqual(p.tracks().map((t) => t.load), ['1', '2']);
+});
+
+test('a song MusicKit went on to but doesn\'t play is started again (#652)', async () => {
+    for (const state of [S.none, S.paused, S.stopped, S.ended, S.completed]) {
+        const p = openPage();
+        const music = await configure(p);
+        await loadWithNext(p, music, '1', '1', '2');
+        music.state(S.playing);
+        music.position = 1;
+        music.fire('nowPlayingItemDidChange', {});
+        music.playbackState = state;
+        p.page.amLoad('2', '2');
+        p.page.amPlay();
+        await settle();
+        assert.equal(music.calls.at(-1), 'change 1', `state ${state}`);
+    }
+});
+
+test('a song MusicKit went on to is left alone while it loads (#652)', async () => {
+    for (const state of [S.playing, S.loading, S.waiting, S.stalled]) {
+        const p = openPage();
+        const music = await configure(p);
+        await loadWithNext(p, music, '1', '1', '2');
+        music.state(state);
+        await goOn(p, music, '2', '2');
+        assert.deepEqual(music.calls, ['setQueue', 'playLater'], `state ${state}`);
+        assert.equal(music.played, 1);
+    }
+});
+
+test('a song that failed right after MusicKit went on to it is started again (#652)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    music.state(S.playing);
+    music.position = 1;
+    music.fire('nowPlayingItemDidChange', {});
+    music.fire('mediaPlaybackError', refused);
+    p.page.amLoad('2', '2');
+    p.page.amPlay();
+    await settle();
+    assert.equal(music.calls.at(-1), 'change 1');
 });
 
 test('a song stopped after MusicKit went on to it is started again (#652)', async () => {

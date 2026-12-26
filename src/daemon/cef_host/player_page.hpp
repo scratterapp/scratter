@@ -127,7 +127,7 @@ let queueing = false;     // a playLater() for this load hasn't answered yet
 let joined = false;       // MusicKit went on to this load's song by itself
 let underway = false;     // this load has been heard, so the next song can be queued
 let endSent = false;      // am:ended has been printed for this load
-let stopped = false;      // amStop() has come since the last load
+let stopped = false;      // amStop(), or an error after the end, has come since the last load
 let ready = false;        // the song has loaded and can play, pause and seek
 let loads = 0;            // counts loads, so a superseded one gives up
 let lastState = null;     // the last am:state line, so each is printed once
@@ -239,10 +239,13 @@ function sayEnded() {
 
 // MusicKit's song changed. Moving on to another item (the queued song) means
 // this one is over, even without the ended state: a seamless transition has
-// none.
+// none. The queued song can be this one again, so its place in the queue counts too.
 function onItemChanged() {
   const now = nowPlaying();
-  if (ready && item && now && now.id !== item.id) sayEnded();
+  if (ready && item && now &&
+      (now.id !== item.id || (queued && music.nowPlayingItemIndex === queued.index))) {
+    sayEnded();
+  }
   sendTrack();
 }
 
@@ -300,7 +303,7 @@ function onTimeChanged() {
     underway = true;
     queueNext(loads);
   }
-  sendTrack();
+  onItemChanged();
 }
 
 // Takes the queued song out of MusicKit's queue, or MusicKit would move on to it
@@ -331,6 +334,7 @@ function replaceNext(mine) {
 // other device, and an error after that is this song's own.
 function playbackError(error) {
   if (!underway || !queued || endSent) {
+    if (endSent) stopped = true; // it may be about the song MusicKit went on to
     songError(loads, error);
     return;
   }
@@ -346,13 +350,16 @@ function playbackError(error) {
 // Plays the queued song from MusicKit's queue, if it's songId and still there.
 // True once MusicKit plays it; false if it can't, to load it with setQueue.
 // When the song before it ended, MusicKit has gone on to it by itself, and
-// starting it again would be heard.
+// starting it again would be heard, unless it isn't playing after all. While it
+// loads it's left alone: starting it then would bring back the gap.
 async function changeToNext(mine, next, wentOn) {
   if (!next || next.id !== songId || !next.item || next.item.isPlayable === false ||
       music.queue?.item?.(next.index) !== next.item) {
     return false;
   }
-  if (wentOn && music.nowPlayingItemIndex === next.index) {
+  const S = MusicKit.PlaybackStates;
+  const idle = [S.none, S.paused, S.stopped, S.ended, S.completed];
+  if (wentOn && music.nowPlayingItemIndex === next.index && !idle.includes(music.playbackState)) {
     item = next.item;
     joined = true;
     return true;

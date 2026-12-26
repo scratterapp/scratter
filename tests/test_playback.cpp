@@ -1775,6 +1775,10 @@ TEST_CASE("after a switch from what wasn't sending, the page is let in at once",
     }
 }
 
+namespace {
+using Ids = std::vector<std::uint64_t>;
+} // namespace
+
 TEST_CASE("next_song_id is the song after the one playing, if the next item is one",
           "[playback][queue][song]") {
     SECTION("a song next") {
@@ -1804,6 +1808,21 @@ TEST_CASE("next_song_id is the song after the one playing, if the next item is o
         SongFixture f({song(5), song(5)});
         CHECK(f.playback->next_song_id() == 5);
     }
+    SECTION("none with Repeat One: this song comes again") {
+        SongFixture f({song(1), song(2)});
+        REQUIRE(f.playback->set_repeat(RepeatMode::One));
+        CHECK(f.playback->next_song_id() == 0);
+        CHECK(f.next_songs == Ids{0}); // or MusicKit goes on into song 2
+        f.playback->song_ended();
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+        CHECK(f.playback->next_song_id() == 0);
+        REQUIRE(f.playback->set_repeat(RepeatMode::All));
+        CHECK(f.playback->next_song_id() == 2);
+        CHECK(f.next_songs == Ids{0, 2});
+        REQUIRE(f.playback->set_repeat(RepeatMode::Off));
+        CHECK(f.next_songs == Ids{0, 2});
+    }
 }
 
 namespace {
@@ -1815,8 +1834,6 @@ std::vector<std::uint64_t> ids(const Playback& playback) {
     }
     return all;
 }
-
-using Ids = std::vector<std::uint64_t>;
 
 std::uint32_t revision(const Fixture& f) { return f.playback->queue().revision(); }
 
