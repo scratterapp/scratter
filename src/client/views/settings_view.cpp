@@ -27,6 +27,30 @@ void dim_text(const char* text) {
     ImGui::PopStyleColor();
 }
 
+// What the keys do (take_player_key() in main_client.cpp, and ImGui's own).
+struct Shortcut {
+    const char* keys;
+    const char* what;
+};
+constexpr std::array kShortcuts{
+    Shortcut{.keys = "Space", .what = "Play or pause"},
+    Shortcut{.keys = "Left, Right", .what = "Previous or next song"},
+    Shortcut{.keys = "Up, Down", .what = "Volume"},
+    Shortcut{.keys = "M", .what = "Mute"},
+    Shortcut{.keys = "Ctrl+F", .what = "Find a song in the open playlist"},
+    Shortcut{.keys = "Tab", .what = "Move between buttons, then Space presses one"},
+    Shortcut{.keys = "Esc", .what = "Give the keys back to the player, or leave Now playing"},
+};
+
+void draw_shortcuts() {
+    const float what_x = ImGui::GetCursorPosX() + ImGui::GetFontSize() * 7.0f;
+    for (const Shortcut& shortcut : kShortcuts) {
+        ImGui::TextUnformatted(shortcut.keys);
+        ImGui::SameLine(what_x);
+        dim_text(shortcut.what);
+    }
+}
+
 } // namespace
 
 void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link) {
@@ -59,6 +83,10 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     } else {
         dim_text("Checking Apple ID sign-in\xE2\x80\xA6");
     }
+
+    ImGui::Dummy({0.0f, em * 1.2f});
+    heading(fonts, "KEYBOARD");
+    draw_shortcuts();
 
     ImGui::Dummy({0.0f, em * 1.2f});
     heading(fonts, "ABOUT");
