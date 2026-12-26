@@ -13,8 +13,8 @@ ends differently to the shortest that still does. The commands are Next,
 Previous, play, pause, stop, load, append, play next, replace, remove, move,
 jump, shuffle, repeat, a song ending, and a browser that won't start.
 
-"The docs are silent" lists where the spec had to guess and the daemon does
-something else. Those don't fail.
+Where the docs say nothing, the spec expects what the daemon does today, and
+names the issue that asks whether it should.
 
 styx and Lean are fetched once, at the versions pinned below, into --cache
 (about 3 GB), and styx is built there. Later runs reuse both. styx isn't
@@ -26,7 +26,6 @@ couldn't finish, 2 when something is missing or couldn't be fetched or built.
 """
 
 import argparse
-import fcntl
 import hashlib
 import os
 import platform
@@ -69,7 +68,7 @@ class SetupError(Exception):
 
 def run(what: str, *command: str | Path, **kwargs) -> None:
     result = subprocess.run([str(part) for part in command], stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, errors="replace", **kwargs)
+                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **kwargs)
     if result.returncode != 0:
         raise SetupError(f"couldn't {what} (exit {result.returncode}):\n{result.stdout[-4000:]}")
 
@@ -81,7 +80,7 @@ def check_tools() -> None:
     if "clang-20" not in missing:
         sanitizer = subprocess.run(
             ["clang-20", "-print-file-name=libclang_rt.asan-x86_64.a"],
-            capture_output=True, text=True, check=False).stdout.strip()
+            capture_output=True, text=True, encoding="utf-8", check=False).stdout.strip()
         # Clang echoes the bare name when it has no such file.
         if not Path(sanitizer).is_absolute():
             missing["the clang 20 sanitizers"] = "libclang-rt-20-dev"
@@ -127,9 +126,9 @@ def fetch_styx(cache: Path) -> Path:
             run("check styx out", "git", "-C", clone, "checkout", "--quiet", "FETCH_HEAD")
             clone.rename(source)
     head = subprocess.run(["git", "-C", source, "rev-parse", "HEAD"], capture_output=True,
-                          text=True, check=False).stdout.strip()
+                          text=True, encoding="utf-8", check=False).stdout.strip()
     changed = subprocess.run(["git", "-C", source, "status", "--porcelain"], capture_output=True,
-                             text=True, check=False).stdout.strip()
+                             text=True, encoding="utf-8", check=False).stdout.strip()
     if head != STYX_COMMIT or changed:
         raise SetupError(f"{source} isn't styx as pinned; delete it and run this again\n{changed}")
     return source
@@ -177,6 +176,8 @@ def main() -> int:
         if not (src / "daemon/playback.cpp").is_file():
             raise SetupError(f"{src} has no daemon/playback.cpp")
         check_tools()
+        import fcntl  # Windows has none, and check_tools() says why this can't run there
+
         cache.mkdir(parents=True, exist_ok=True)
         # One run at a time per cache: they build in the same folder, and one could test the
         # other's code. The lock goes when this process ends.

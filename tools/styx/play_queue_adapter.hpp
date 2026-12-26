@@ -66,7 +66,6 @@ class PlaybackAdapter {
 
         std::optional<spec::Picked> step(const spec::Op& op) {
             bool picks = false;
-            const PlayState before = playback_.state();
             bool settle_now = settles_at_once_;
             const Overloaded run{
                 [&](const spec::OpNext&) { return playback_.press_next().status; },
@@ -134,12 +133,6 @@ class PlaybackAdapter {
                 settle();
             }
             settled_ = settle_now;
-            // The docs don't say if Previous fails while the browser won't start, but neither
-            // answer plays, pauses or stops anything.
-            if (std::holds_alternative<spec::OpPrevious>(op) && !browser_works_ &&
-                playback_.state() != before) {
-                sound_ = false;
-            }
             if (playback_.state() == PlayState::Stopped) {
                 page_ms_ = 0; // a stopped page starts its song over
             }

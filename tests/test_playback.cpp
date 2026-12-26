@@ -692,6 +692,12 @@ TEST_CASE("Next and Previous at the ends of the queue", "[playback][queue]") {
         CHECK(pressed.at_end);
         CHECK_FALSE(pressed.stopped);
     }
+    SECTION("what's loaded after Next stopped at the end stays stopped") {
+        CHECK(f.playback->press_next().stopped);
+        REQUIRE(f.playback->replace(list_of({tone(), tone()}, 0)) == CommandStatus::Ok);
+        f.finish();
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
     SECTION("Next pressed on the last item during a switch to it: the switch ends stopped") {
         REQUIRE(f.playback->replace(list_of({tone(), tone()}, 1)) == CommandStatus::Ok);
         REQUIRE(f.playback->switching());
@@ -1921,9 +1927,16 @@ TEST_CASE("removing the last song while it plays stops on the new last one",
     CHECK(f.playback->song_id() == 1);
     CHECK(f.playback->current_track().queue_index == 0);
     CHECK(f.audio->state() == PlaybackState::Stopped);
-    f.command(PlaybackState::Playing);
-    CHECK(f.playback->state() == PlaybackState::Playing);
-    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{1, false}});
+    SECTION("and Play plays it") {
+        f.command(PlaybackState::Playing);
+        CHECK(f.playback->state() == PlaybackState::Playing);
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{1, false}});
+    }
+    SECTION("and what's loaded next stays stopped (#663)") {
+        REQUIRE(f.playback->replace(list_of({song(3)}, 0)) == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
 }
 
 TEST_CASE("removing the only song leaves nothing loaded", "[playback][queue][edit]") {
