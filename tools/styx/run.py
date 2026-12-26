@@ -41,7 +41,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 
 STYX_URL = "https://github.com/cocoa55/styx"
-STYX_COMMIT = "68cb1bc9c2b9c7e11771a368a135ece9992c3750"
+STYX_COMMIT = "296a3462a6e840187b4f76ebb70ff9be1698e729"
 # The version and hash styx's own Dockerfile pins.
 LEAN_VERSION = "4.36.0"
 LEAN_SHA256 = "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb"

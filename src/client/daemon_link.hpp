@@ -120,6 +120,10 @@ class DaemonLink {
     // Shuffles what comes after the item playing, or goes back to the original
     // order (#468). Ok once the daemon has it; DaemonState::shuffle follows.
     RequestId set_shuffle(bool on);
+    // Whether the daemon adds similar songs before the queue runs out (#469). Ok once the daemon
+    // has it; DaemonState::autoplay follows. Not while that's Unsupported: a daemon from before it
+    // drops the connection.
+    RequestId set_autoplay(bool on);
     // Sets all of the equalizer (#422). Ok once the daemon has it;
     // DaemonState::equalizer follows. Only when has_equalizer: a daemon from
     // before it drops the connection.

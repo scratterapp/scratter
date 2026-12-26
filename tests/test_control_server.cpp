@@ -111,6 +111,8 @@ struct Fixture {
         hooks.repeat = [this] { return playback->repeat(); };
         hooks.set_shuffle = [this](bool on) { return playback->set_shuffle(on); };
         hooks.shuffled = [this] { return playback->shuffled(); };
+        hooks.set_autoplay = [this](bool on) { return playback->set_autoplay(on); };
+        hooks.autoplay = [this] { return playback->autoplay(); };
         hooks.queue = [this] {
             return am::daemon::QueueView{.current_index = playback->queue().index(),
                                          .items = playback->queue().items(),
@@ -392,6 +394,21 @@ TEST_CASE("shuffle is told with the state and the queue", "[server][shuffle]") {
     CHECK(f.state_event().shuffle == 0);
     CHECK(f.queue_changed() == revision + 2);
     CHECK(f.ids() == original);
+}
+
+TEST_CASE("autoplay is told with the state (#469)", "[server][autoplay]") {
+    Fixture f;
+    CHECK(f.answer(f.send(Opcode::SetAutoplayReq, SetAutoplayBody{.on = 1})) == CommandStatus::Ok);
+    CHECK(f.state_event().autoplay == AutoplayState::On);
+    CHECK(f.playback->autoplay());
+
+    CHECK(f.answer(f.send(Opcode::SetAutoplayReq, SetAutoplayBody{.on = 1})) == CommandStatus::Ok);
+    CHECK(f.answer(f.send(Opcode::SetAutoplayReq, SetAutoplayBody{.on = 2})) ==
+          CommandStatus::BadRequest);
+    f.nothing_more(); // it was on already
+
+    CHECK(f.answer(f.send(Opcode::SetAutoplayReq, SetAutoplayBody{.on = 0})) == CommandStatus::Ok);
+    CHECK(f.state_event().autoplay == AutoplayState::Off);
 }
 
 TEST_CASE("the equalizer is set, kept while off, and told to everyone (#422)",

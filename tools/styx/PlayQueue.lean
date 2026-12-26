@@ -316,9 +316,9 @@ def previousTarget (s : State) : Nat :=
 
 def previous (s : State) : State :=
   if s.queue.size = 0 then s.refuse .failed
-  -- A restart is a jump inside the song, which works without the browser starting (#664).
+  -- A restart is a jump inside the song, but the browser still has to work.
   else if s.previousTarget = s.queue.current ∧ s.play ≠ .stopped ∧ ¬ s.noLength ∧ ¬ s.reload then
-    { s with position := 0 }
+    if s.browserWorks then { s with position := 0 } else s.refuse .failed
   else s.goTo s.previousTarget
 
 def ended (s : State) : State :=
@@ -365,8 +365,8 @@ def remove (s : State) (index : Nat) : State :=
   else
     let edited := { edited with position := 0, reload := false, noLength := !s.settled }
     if index + 1 < s.queue.size ∨ s.play = .stopped then edited
-    -- What's loaded next stays stopped, unlike after removing the only item (#663).
-    else { edited with play := .stopped, byItself := false }
+    -- "Nobody asked for either stop, so what's loaded next plays."
+    else { edited with play := .stopped, byItself := true }
 
 def place (s : State) : Place → Nat
   | .front n => n.toNat
@@ -453,7 +453,9 @@ def observe (s : State) : Observable :=
   let q := s.queue
   let index := if q.size = 0 then noIndex else UInt32.ofNat q.current
   let song := if q.size = 0 then 0 else q.item.song.id
-  let next := (q.order[q.current + 1]?.map (·.song.id)).getD 0
+  -- With repeat one this song comes again, and the page would play a queued one first.
+  let next := if s.repeatMode = .one then 0
+    else (q.order[q.current + 1]?.map (·.song.id)).getD 0
   let whilePlaying (id : UInt8) := if s.play = .playing then some id else none
   { status := s.status, play := s.play, index := index, revision := s.revision,
     shuffle := s.shuffle, repeatMode := s.repeatMode, nextSong := next, items := q.order,

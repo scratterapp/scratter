@@ -3,8 +3,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -244,6 +247,29 @@ TEST_CASE("am:track refuses a line that isn't exactly right", "[page]") {
 
     CHECK_FALSE(parse_page_event(with("title", "\"" + std::string(kMaxPageEventBytes, 'x') + "\""))
                     .has_value());
+}
+
+TEST_CASE("am:similar reads the load and the songs (#469)", "[page]") {
+    const PageEvent event = parsed("am:similar 12 1440833098 5");
+    CHECK(event.kind == PageEventKind::Similar);
+    CHECK(event.load == 12);
+    CHECK(event.songs == std::vector<std::uint64_t>{1440833098, 5});
+
+    for (const char* line :
+         {"am:similar", "am:similar ", "am:similar 12", "am:similar 12 ", "am:similar - 5",
+          "am:similar 0 5", "am:similar x 5", "am:similar 12 0", "am:similar 12 5 ",
+          "am:similar 12  5", "am:similar 12 5 x", "am:similar 12 5,6", "am:similar 12 i.abc",
+          "am:similar 12 18446744073709551616"}) {
+        INFO(line);
+        CHECK_FALSE(parse_page_event(line).has_value());
+    }
+
+    std::string most = "am:similar 1";
+    for (std::size_t i = 0; i < am::daemon::kMaxSimilarSongs; ++i) {
+        most += " 7";
+    }
+    CHECK(parsed(most).songs.size() == am::daemon::kMaxSimilarSongs);
+    CHECK_FALSE(parse_page_event(most + " 7").has_value());
 }
 
 TEST_CASE("am:track only keeps a cover art link to Apple's covers", "[page]") {

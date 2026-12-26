@@ -1,7 +1,7 @@
 #pragma once
 
-// Volume, repeat, shuffle and equalizer across restarts (#385). The file may be edited or from
-// another version, so bad lines are skipped.
+// Volume, repeat, shuffle, autoplay and equalizer across restarts (#385). The file may be edited or
+// from another version, so bad lines are skipped.
 
 #include "common/ipc_messages.hpp"
 #include "common/telemetry_shm.hpp"
@@ -28,6 +28,7 @@ struct Settings {
     std::uint8_t volume_percent = 100;
     common::RepeatMode repeat = common::RepeatMode::Off;
     bool shuffle = false;
+    bool autoplay = false;
     bool equalizer_on = false;
     std::array<std::int16_t, common::kEqualizerBands> equalizer_gains{};
 
@@ -50,6 +51,7 @@ inline constexpr std::array<std::pair<std::string_view, common::RepeatMode>, 3> 
         }
     }
     text += settings.shuffle ? "\nshuffle=on\n" : "\nshuffle=off\n";
+    text += settings.autoplay ? "autoplay=on\n" : "autoplay=off\n";
     text += settings.equalizer_on ? "equalizer=on\n" : "equalizer=off\n";
     text += "equalizer_gains=";
     for (std::size_t band = 0; band < settings.equalizer_gains.size(); ++band) {
@@ -112,6 +114,8 @@ read_gains(std::string_view text) {
             }
         } else if (key == "shuffle" && (value == "on" || value == "off")) {
             settings.shuffle = value == "on";
+        } else if (key == "autoplay" && (value == "on" || value == "off")) {
+            settings.autoplay = value == "on";
         } else if (key == "equalizer") {
             if (value == "on" || value == "off") {
                 settings.equalizer_on = value == "on";
