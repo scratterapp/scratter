@@ -478,7 +478,7 @@ int run_window(int argc, char** argv) {
     const auto update_window = [&](const am::client::PlayerKeys& keys) {
         // A copy, so the connection thread can carry on while this frame is
         // drawn from a state that doesn't change under it.
-        const am::client::DaemonState state = (*link)->state();
+        am::client::DaemonState state = (*link)->state();
         // Connected and the daemon has said both its play state and what's
         // loaded. Between the two the waiting view stays up, so the window
         // never flashes "stopped, volume 0" or "No song loaded" for a frame.
@@ -509,14 +509,15 @@ int run_window(int argc, char** argv) {
             pacer.on_event(); // a daemon that ended wakes nothing by itself
         }
         telemetry.update(state);
+        // Every frame, whichever view is shown: a playlist opened and left
+        // before the queue is looked at still names the queue's songs.
+        queue_view.follow(state);
+        am::client::name_unloaded_song(state, queue_view.known());
         // Before a hidden window returns below: the taskbar shows it then too (#622).
         if (std::string now = am::client::title_with_song(state, title); now != shown_title) {
             shown_title = std::move(now);
             SDL_SetWindowTitle(window.get(), shown_title.c_str());
         }
-        // Every frame, whichever view is shown: a playlist opened and left
-        // before the queue is looked at still names the queue's songs.
-        queue_view.follow(state);
         if (connected) {
             startup.connected(link_started, state, telemetry);
         }
