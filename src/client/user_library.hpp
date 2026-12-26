@@ -105,6 +105,12 @@ struct HomePage {
     std::span<const net::Recommendation> groups;
 };
 
+// Immutable snapshot of what the user played last, the latest first (#680).
+struct RecentPage {
+    std::vector<common::LinearArena> arenas;
+    std::span<const net::HomeItem> items;
+};
+
 enum class FetchStatus : std::uint8_t {
     Idle,    // not asked for yet, or cleared after sign-out
     Loading, // on its way
@@ -116,6 +122,9 @@ struct HomeState {
     FetchStatus status = FetchStatus::Idle;
     std::string message; // for Failed: one line for the window
     std::shared_ptr<const HomePage> page;
+    // Fetched along with the page, but on its own: nothing when it failed.
+    std::shared_ptr<const RecentPage> recent;
+    bool recent_loading = false;
 };
 
 // Immutable snapshot of the albums in the user's library (#607).
