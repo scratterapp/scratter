@@ -136,7 +136,6 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
     const float left = ImGui::GetCursorScreenPos().x;
     const float right = left + ImGui::GetContentRegionAvail().x;
 
-    small_caps(fonts, "PLAY QUEUE", kTextDim);
     ImGui::PushFont(fonts.display, kBodySize * 2.6f);
     ImGui::TextUnformatted("Queue");
     ImGui::PopFont();

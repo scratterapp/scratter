@@ -4385,9 +4385,10 @@ void add_by_autoplay(am::client::DaemonState& state, std::size_t added) {
 
 ImVec2 autoplay_button_at(Scene& scene) {
     scene.frame();
-    const ImRect inside = queue_panel().ContentRegionRect;
+    const ImGuiWindow* panel = queue_panel().ParentWindow; // its rows scroll inside it
+    REQUIRE(panel != nullptr);
     const float em = ImGui::GetFontSize();
-    return {inside.Max.x - em * 1.05f, inside.Min.y + em * (0.9f + 1.05f)};
+    return {panel->Pos.x + panel->Size.x - em * (1.2f + 1.05f), panel->Pos.y + em * (0.8f + 1.05f)};
 }
 
 } // namespace
@@ -4409,6 +4410,14 @@ TEST_CASE("the queue panel's autoplay button turns autoplay on and off (#469)",
     const ImVec2 button = autoplay_button_at(scene);
     const am::client::RequestId before = scene.link->stop();
 
+    SECTION("it stays in place when a long queue scrolls") {
+        set_queue_state(scene.state, 200, 150, 2);
+        scene.frame();
+        scene.frame();
+        CHECK(queue_panel().Scroll.y > 0.0f);
+        scene.click(button);
+        CHECK(scene.view.autoplay_shown());
+    }
     SECTION("a click asks, and it's lit until the daemon refuses") {
         scene.click(button);
         CHECK(scene.view.autoplay_shown());
