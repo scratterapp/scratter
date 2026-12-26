@@ -56,6 +56,18 @@ class Flaky(unittest.TestCase):
         self.assertEqual(ci_report.flaky_jobs(runs), ([("a", "x")], 1))
 
 
+class Timeouts(unittest.TestCase):
+    def test_a_cancelled_job_with_the_annotation_timed_out(self):
+        jobs = [job("slow", 0, 30, "cancelled"), job("replaced", 0, 30, "cancelled"), job("short", 0, 4, "cancelled")]
+        note = {"slow": "The job has exceeded the maximum execution time of 30m0s", "replaced": "The run was canceled"}
+        ci_report.mark_timeouts(jobs, lambda j: [{"message": note[j["name"]]}])
+        self.assertEqual([j["conclusion"] for j in jobs], ["timed_out", "cancelled", "cancelled"])
+
+    def test_the_run_counts(self):
+        times = ci_report.run_times(run(), [FIRST, job(ci_report.BUILD_JOB, 2, 6), job("slow", 2, 32, "timed_out")])
+        self.assertEqual(times["wall"], 32)
+
+
 class Steps(unittest.TestCase):
     def test_only_the_first_try_of_a_run_that_built_counts(self):
         step = {"name": "Build", "conclusion": "success", "started_at": "2026-12-20T10:01:00Z",

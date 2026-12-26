@@ -12,7 +12,8 @@ Markdown. The two columns of times mean:
                    same run takes when every job gets a runner at once
 
 Only the first try of each run counts towards times, and runs that were cancelled
-or built nothing (documentation only) don't. Runs still going aren't counted, and those
+or built nothing (documentation only) don't. GitHub also says "cancelled" for a job that ran
+into its timeout; those are told apart by their annotation and do count, as failed. Runs still going aren't counted, and those
 are the slow ones, so a period that ends now looks a little too fast. A job is flaky when it failed and passed on
 the same commit, so a failure nobody re-ran isn't in the flake rate.
 
@@ -33,6 +34,8 @@ BUILD_JOB = "Linux build (linux-debug)"
 TARGET_P90_MIN = 5.0
 FINISHED = ("success", "failure", "timed_out")
 MIN_RANKED = 5  # fewer runs than this say too little to call a job or step the slowest
+SHORTEST_TIMEOUT_MIN = 5.0  # timeout-minutes in ci.yml; a job cancelled sooner didn't run into it
+TIMEOUT_NOTE = "exceeded the maximum execution time"
 MAX_PAGES = 10  # GitHub lists at most 1000 runs per query
 
 
@@ -133,6 +136,21 @@ def gh_api(path: str) -> dict | list:
     return json.loads(result.stdout)
 
 
+def mark_timeouts(jobs: list[dict], annotations) -> None:
+    """Turns "cancelled" into "timed_out" where a job ran into its timeout."""
+    for job in jobs:
+        if (job["conclusion"] == "cancelled" and job["started_at"]
+                and minutes(job["started_at"], job["completed_at"]) >= SHORTEST_TIMEOUT_MIN
+                and any(TIMEOUT_NOTE in note["message"] for note in annotations(job))):
+            job["conclusion"] = "timed_out"
+
+
+def fetch_jobs(repo: str, run: dict) -> list[dict]:
+    jobs = gh_api(f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=all&per_page=100")["jobs"]
+    mark_timeouts(jobs, lambda job: gh_api(f"repos/{repo}/check-runs/{job['id']}/annotations"))
+    return jobs
+
+
 def fetch_runs(repo: str, since: datetime.datetime, until: datetime.datetime) -> list[tuple[dict, list[dict]]]:
     span = f"{since:%Y-%m-%dT%H:%M:%SZ}..{until:%Y-%m-%dT%H:%M:%SZ}"
     runs = []
@@ -145,10 +163,11 @@ def fetch_runs(repo: str, since: datetime.datetime, until: datetime.datetime) ->
         print(f"note: only the newest {len(runs)} of {found['total_count']} runs are counted", file=sys.stderr)
     if going := sum(r["status"] != "completed" for r in runs):
         print(f"{going} runs are still going and aren't counted.\n")
-    runs = [r for r in runs if r["status"] == "completed" and r["conclusion"] != "cancelled"]
+    runs = [r for r in runs if r["status"] == "completed"]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        jobs = pool.map(lambda r: gh_api(f"repos/{repo}/actions/runs/{r['id']}/jobs?filter=all&per_page=100")["jobs"], runs)
-        return list(zip(runs, jobs))
+        found = list(zip(runs, pool.map(lambda run: fetch_jobs(repo, run), runs)))
+    return [(run, jobs) for run, jobs in found
+            if run["conclusion"] != "cancelled" or any(j["conclusion"] == "timed_out" for j in jobs)]
 
 
 def fetch_merged_pulls(repo: str, since: datetime.datetime, until: datetime.datetime) -> list[dict]:
