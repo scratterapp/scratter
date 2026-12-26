@@ -234,6 +234,8 @@ LAYERS = {
                    "src/client/fonts"),
     "tools/amctl": ("src/common", "src/pal/interfaces"),
     "tools/amapi": ("src/common", "src/net", "src/pal/interfaces"),
+    # Drives the daemon's Playback as styx asks, so it reaches what Playback does.
+    "tools/styx": ("src/common", "src/daemon", "src/daemon/audio_engine", "src/daemon/cef_host"),
     "bench": ("src/common", "src/net", "src/pal/interfaces", "src/daemon/audio_engine", "tests"),
 }
 LAYER_DIRS = ("src", "tools", "bench")
