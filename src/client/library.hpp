@@ -16,6 +16,27 @@
 
 namespace am::client {
 
+// "44 minutes", "2 hours 5 minutes": rounded to the nearest minute, and less than
+// half of one is "under a minute".
+[[nodiscard]] inline std::string total_length_text(std::uint64_t micros) {
+    const std::uint64_t minutes = (micros + 30'000'000) / 60'000'000;
+    if (minutes == 0) {
+        return "under a minute";
+    }
+    const std::uint64_t hours = minutes / 60;
+    const std::uint64_t rest = minutes % 60;
+    std::string text;
+    if (hours > 0) {
+        text = std::to_string(hours) + (hours == 1 ? " hour" : " hours");
+        if (rest == 0) {
+            return text;
+        }
+        text += ' ';
+    }
+    return text + std::to_string(rest) + (rest == 1 ? " minute" : " minutes");
+}
+
+// "10 songs, 44 minutes", "1 song, 3 minutes".
 [[nodiscard]] inline std::string playlist_summary(std::span<const net::Song> tracks) {
     if (tracks.empty()) {
         return "No songs yet";
@@ -24,22 +45,8 @@ namespace am::client {
     for (const net::Song& song : tracks) {
         micros += song.duration_micros;
     }
-    std::string text =
-        std::to_string(tracks.size()) + (tracks.size() == 1 ? " song, " : " songs, ");
-    const std::uint64_t minutes = (micros + 30'000'000) / 60'000'000;
-    if (minutes == 0) {
-        return text + "under a minute";
-    }
-    const std::uint64_t hours = minutes / 60;
-    const std::uint64_t rest = minutes % 60;
-    if (hours > 0) {
-        text += std::to_string(hours) + (hours == 1 ? " hour" : " hours");
-        if (rest == 0) {
-            return text;
-        }
-        text += ' ';
-    }
-    return text + std::to_string(rest) + (rest == 1 ? " minute" : " minutes");
+    return std::to_string(tracks.size()) + (tracks.size() == 1 ? " song, " : " songs, ") +
+           total_length_text(micros);
 }
 
 template <std::invocable<std::string_view> Measure>
