@@ -3592,6 +3592,186 @@ struct AlbumsScene {
 
 } // namespace
 
+namespace {
+
+using Indexes = std::vector<std::size_t>;
+
+[[nodiscard]] std::string
+albums_json(const std::vector<std::pair<std::string_view, std::string_view>>& albums,
+            std::string_view next = {}) {
+    std::string json = R"({"data":[)";
+    for (std::size_t i = 0; i < albums.size(); ++i) {
+        const std::string id = "l." + std::to_string(i + 1);
+        json += (i == 0 ? "" : ",") + std::string{R"({"id":")"} + id +
+                R"(","type":"library-albums","href":"/v1/me/library/albums/)" + id +
+                R"(","attributes":{"name":")" + std::string{albums[i].first} +
+                R"(","artistName":")" + std::string{albums[i].second} + R"("}})";
+    }
+    json += "]";
+    if (!next.empty()) {
+        json += R"(,"next":")" + std::string{next} + '"';
+    }
+    return json + "}";
+}
+
+const std::vector<std::pair<std::string_view, std::string_view>> kThreeAlbums{
+    {"Zenith", "Abel"}, {"The Meadow", "Cora"}, {"apple", "The Byrds"}};
+
+void chord(Scene& scene, bool shift) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    io.AddKeyEvent(ImGuiMod_Shift, shift);
+    scene.press(ImGuiKey_F);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    io.AddKeyEvent(ImGuiMod_Shift, false);
+    scene.frame();
+}
+
+// Clicks along a column until a sort menu opens, then picks its `row` of `rows`.
+bool pick_sort(Scene& scene, float x, int from_y, int to_y, int row, int rows) {
+    for (int y = from_y; y < to_y; y += 6) {
+        scene.click({x, static_cast<float>(y)});
+        if (Scene::open_popups() == 0) {
+            continue;
+        }
+        scene.frame();
+        const ImGuiWindow* list = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+        const float down = (static_cast<float>(row) + 0.5f) / static_cast<float>(rows);
+        scene.click({list->Pos.x + 20.0f, list->Pos.y + list->Size.y * down});
+        return true;
+    }
+    return false;
+}
+
+// Clicks down over the first cover until a page is open, and says which.
+std::string open_first_shown(AlbumsScene& s) {
+    for (int y = 100; y < 480 && s.albums.open_id().empty(); y += 12) {
+        s.scene.click(
+            {AlbumsScene::kSize.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+    }
+    return std::string{s.albums.open_id()};
+}
+
+} // namespace
+
+TEST_CASE("the box on Albums narrows them by name and artist, and sorting keeps the right one "
+          "under the mouse (#666)",
+          "[library][albums][find]") {
+    using am::client::ListSort;
+    AlbumsScene s;
+    s.scene.server.answer(std::string{AlbumsScene::kAlbums}, {.body = albums_json(kThreeAlbums)});
+    s.open();
+    CHECK(s.albums.shown() == Indexes{0, 1, 2});
+
+    SECTION("typing narrows, and Escape empties it and gives the keyboard back") {
+        chord(s.scene, false);
+        REQUIRE(ImGui::GetIO().WantTextInput);
+        s.scene.type("byrds");
+        CHECK(s.albums.shown() == Indexes{2});
+        CHECK(open_first_shown(s) == "l.3");
+        // Back: the words are still there.
+        s.albums.show_all();
+        s.scene.frame();
+        s.scene.frame();
+        CHECK(s.albums.shown() == Indexes{2});
+        chord(s.scene, false);
+        s.scene.press(ImGuiKey_Escape);
+        CHECK(s.albums.shown() == Indexes{0, 1, 2});
+        s.scene.press(ImGuiKey_Escape);
+        CHECK_FALSE(ImGui::GetIO().WantTextInput);
+        CHECK(am::client::player_takes_keys());
+    }
+    SECTION("no match shows none") {
+        chord(s.scene, false);
+        s.scene.type("nowhere");
+        CHECK(s.albums.shown().empty());
+        CHECK(open_first_shown(s).empty());
+    }
+    SECTION("by name, picked in the menu") {
+        REQUIRE(pick_sort(s.scene, 540.0f, 50, 200, 1, 3));
+        CHECK(s.albums.sort() == ListSort::Name);
+        CHECK(s.albums.shown() == Indexes{2, 1, 0});
+        CHECK(open_first_shown(s) == "l.3");
+    }
+    SECTION("by artist") {
+        REQUIRE(pick_sort(s.scene, 540.0f, 50, 200, 2, 3));
+        CHECK(s.albums.sort() == ListSort::Artist);
+        CHECK(s.albums.shown() == Indexes{0, 2, 1});
+        CHECK(open_first_shown(s) == "l.1");
+    }
+    SECTION("a list that comes in while there are words is narrowed too") {
+        chord(s.scene, false);
+        s.scene.type("me");
+        CHECK(s.albums.shown() == Indexes{1});
+        constexpr std::string_view kNext = "/v1/me/library/albums?offset=1";
+        s.scene.server.answer(std::string{AlbumsScene::kAlbums},
+                              {.body = albums_json({{"Zenith", "Abel"}}, kNext)});
+        s.scene.server.answer(std::string{kNext} + "&limit=100",
+                              {.body = albums_json({{"Home", "Cora"}, {"Meridian", "Dot"}})});
+        s.scene.library.refresh_albums();
+        s.wait([&] {
+            return s.scene.library.state().albums.status == am::client::FetchStatus::Ready;
+        });
+        REQUIRE(s.scene.library.state().albums.page->albums.size() == 3);
+        CHECK(s.albums.shown() == Indexes{1, 2});
+    }
+    SECTION("signing out empties it") {
+        chord(s.scene, false);
+        s.scene.type("byrds");
+        s.scene.press(ImGuiKey_Enter);
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        s.scene.frame();
+        s.scene.state.auth = am::common::AuthState::SignedIn;
+        s.wait([&] {
+            return s.scene.library.state().albums.status == am::client::FetchStatus::Ready;
+        });
+        CHECK(s.albums.shown() == Indexes{0, 1, 2});
+    }
+}
+
+TEST_CASE("the playlists in the side bar can be narrowed and sorted (#666)", "[library][find]") {
+    using am::client::ListSort;
+    const Headless imgui{{960.0f, 700.0f}};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    CHECK(scene.view.playlists_shown() == Indexes{0, 1, 2});
+    // The first row listed under the menu.
+    const auto click_first_row = [&] {
+        for (int y = 0; y < 400 && scene.view.open_playlist() == 0; y += 6) {
+            scene.click({80.0f, static_cast<float>(y)});
+        }
+        return scene.view.open_playlist();
+    };
+
+    SECTION("Ctrl+Shift+F, words, a click, and Escape") {
+        chord(scene, true);
+        REQUIRE(ImGui::GetIO().WantTextInput);
+        CHECK_FALSE(scene.view.found()); // not the songs' box
+        scene.type("focus");
+        CHECK(scene.view.playlists_shown() == Indexes{1});
+        CHECK(click_first_row() == 1);
+        CHECK(scene.view.playlists_shown() == Indexes{1});
+        chord(scene, true);
+        scene.press(ImGuiKey_Escape);
+        CHECK(scene.view.playlists_shown() == Indexes{0, 1, 2});
+        scene.press(ImGuiKey_Escape);
+        CHECK(am::client::player_takes_keys());
+    }
+    SECTION("no match lists none, and the open one stays open") {
+        chord(scene, true);
+        scene.type("nowhere");
+        CHECK(scene.view.playlists_shown().empty());
+        CHECK(scene.view.open_playlist() == 0);
+    }
+    SECTION("by name, picked in the menu") {
+        REQUIRE(pick_sort(scene, 80.0f, 0, 400, 1, 2));
+        CHECK(scene.view.playlist_sort() == ListSort::Name);
+        CHECK(scene.view.playlists_shown() == Indexes{1, 0, 2});
+        CHECK(click_first_row() == 1);
+    }
+}
+
 TEST_CASE("Albums lists the library's, and a click opens one with its songs (#607)",
           "[library][albums]") {
     AlbumsScene s;
