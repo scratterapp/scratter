@@ -626,7 +626,8 @@ int run_window(int argc, char** argv) {
         SDL_RenderPresent(renderer.get());
         const std::uint64_t drawn_at = SDL_GetTicks();
         pacer.on_frame_drawn(drawn_at);
-        if (albums_view.take_scrolled()) {
+        const bool page_scrolled = library.take_scrolled();
+        if (albums_view.take_scrolled() || page_scrolled) {
             pacer.on_event(); // ImGui only scrolls in the frame after it's asked to
         }
         // A cover that got no answer is asked for again by a frame drawn once its
