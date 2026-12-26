@@ -1060,6 +1060,63 @@ TEST_CASE("left and right skip from the library view", "[library][view]") {
     }
 }
 
+TEST_CASE("a click on a head sorts the playlist's songs (#685)", "[library][sort]") {
+    using am::client::SongColumn;
+    using am::client::SongOrder;
+    using Rows = std::vector<std::size_t>;
+    const Headless imgui{{960.0f, 700.0f}};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    CHECK(scene.view.song_order() == SongOrder{});
+    // Down the column at `x` until a head is found.
+    const auto click_head = [&](float x) -> std::optional<float> {
+        const SongOrder before = scene.view.song_order();
+        for (int y = 180; y < 360; y += 4) {
+            scene.click({x, static_cast<float>(y)});
+            if (scene.view.song_order() != before) {
+                return static_cast<float>(y);
+            }
+        }
+        return std::nullopt;
+    };
+    const float time_x = 960.0f - ImGui::GetFontSize() * 2.5f;
+    const auto y = click_head(time_x);
+    REQUIRE(y);
+    CHECK(scene.view.song_order() == SongOrder{.by = SongColumn::Time, .backwards = false});
+    scene.click({time_x, *y});
+    CHECK(scene.view.song_order() == SongOrder{.by = SongColumn::Time, .backwards = true});
+    CHECK_FALSE(scene.view.found());
+    CHECK_FALSE(scene.view.asked_queue_request());
+
+    SECTION("the first row is then another song, and playing it starts there") {
+        for (int row = static_cast<int>(*y) + 20; !scene.view.asked_queue_request() && row < 480;
+             row += 8) {
+            scene.double_click({500.0f, static_cast<float>(row)});
+        }
+        CHECK(scene.view.asked_queue_request());
+        CHECK(scene.view.picked_song() == 1); // the longer one
+    }
+
+    SECTION("what's found keeps the order") {
+        ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+        scene.press(ImGuiKey_F);
+        ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+        scene.frame();
+        scene.type("e");
+        REQUIRE(scene.view.found());
+        CHECK(*scene.view.found() == Rows{1, 0});
+    }
+
+    SECTION("another playlist has its own order") {
+        for (int at = 0; at < 400 && scene.view.open_playlist() != 1; at += 6) {
+            scene.click({80.0f, static_cast<float>(at)});
+        }
+        REQUIRE(scene.view.open_playlist() == 1);
+        REQUIRE(scene.wait_until_loaded());
+        CHECK(scene.view.song_order() == SongOrder{});
+    }
+}
+
 TEST_CASE("Play and double-clicking a track queue through the daemon (#258)", "[library][view]") {
     using am::client::Command;
     using am::client::CommandOutcome;
