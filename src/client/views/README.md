@@ -18,6 +18,8 @@ section 3.4.2.
 - `settings_view.cpp`: the settings pane: the theme, the equalizer, the Apple ID
   and the version.
 - `equalizer_panel.cpp`: the equalizer in it: a switch, presets and ten sliders.
+- `mini_view.cpp`: the mini player (Ctrl+M): a small window kept on top, over
+  whichever of the two was open (`../mini_window.hpp` resizes it and back).
 - `screen.hpp`: which of the two fills the window; each view can switch to the other.
 - `drawing.cpp`: what they share: the app label, round buttons, chips, small
   capitals, the made-up covers and text cut to fit.

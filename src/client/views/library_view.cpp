@@ -982,17 +982,24 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     }
     ImGui::PopFont();
 
-    // The two toggles at the right end (#376): the queue panel, then the
-    // now-playing view, lit while they're on. The volume sits left of them.
+    // The toggles at the right end (#376): the queue panel, the mini player
+    // (#672), then the now-playing view, lit while they're on. The volume sits
+    // left of them, and they're small enough for it in the smallest window.
     const float middle_y = top + bar_height * 0.5f;
-    const float toggle_radius = em * 0.95f;
-    const float toggle_gap = em * 0.5f;
+    const float toggle_radius = em * 0.85f;
+    const float toggle_gap = em * 0.3f;
     float toggles_left = window_at.x + size.x - em * 1.5f;
     toggles_left -= toggle_radius * 2.0f;
     ImGui::SetCursorScreenPos({toggles_left, middle_y - toggle_radius});
     if (round_button("##now playing toggle", "Now playing (Esc goes back)", Icon::Expand,
                      toggle_radius, false, true)) {
         screen = Screen::NowPlaying;
+    }
+    toggles_left -= toggle_gap + toggle_radius * 2.0f;
+    ImGui::SetCursorScreenPos({toggles_left, middle_y - toggle_radius});
+    if (round_button("##mini player toggle", "Mini player (Ctrl+M)", Icon::Mini, toggle_radius,
+                     false, true)) {
+        mini_asked_ = true;
     }
     if (queue_ != nullptr) {
         toggles_left -= toggle_gap + toggle_radius * 2.0f;

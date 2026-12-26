@@ -1428,15 +1428,15 @@ std::optional<am::client::CommandResult> answer_from(am::client::DaemonLink& lin
     return std::nullopt;
 }
 
-// Where library_view.cpp puts the player bar's two toggles in a window of
-// `window`: at the right end, in the middle of the bar. The full-screen button
-// is last, the queue button just left of it.
+// Where library_view.cpp puts the player bar's toggles in a window of `window`:
+// at the right end, in the middle of the bar. The full-screen button is last,
+// the mini player's left of it, then the queue button.
 ImVec2 toggle_at(ImVec2 window, bool queue) {
     const float em = ImGui::GetFontSize();
-    const float radius = em * 0.95f;
+    const float radius = em * 0.85f;
     float x = window.x - em * 1.5f - radius; // the full-screen button's middle
     if (queue) {
-        x -= em * 0.5f + radius * 2.0f;
+        x -= (em * 0.3f + radius * 2.0f) * 2.0f;
     }
     const float bar_top = window.y - em * 0.5f - em * 4.6f;
     return {x, bar_top + em * 4.6f * 0.5f};
@@ -3874,4 +3874,34 @@ TEST_CASE("the player bar's volume mutes and follows the wheel (#612)", "[librar
     (void)scene.link->set_volume(10);
     (void)scene.link->set_volume(0);
     CHECK(scene.link->mute_or_unmute(0) == 25);
+}
+
+TEST_CASE("the player bar's mini player button asks for it once (#672)", "[library][view]") {
+    for (const ImVec2 size : {ImVec2{1024.0f, 600.0f}, ImVec2{640.0f, 400.0f}}) {
+        const Headless imgui{size};
+        Scene scene;
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        REQUIRE(scene.wait_until_loaded());
+        scene.frame();
+        CHECK_FALSE(scene.view.take_mini_request());
+        const ImGuiID button = ImGui::FindWindowByName("library")->GetID("##mini player toggle");
+        std::optional<ImVec2> at;
+        for (int up = 4; !at && up < 120; up += 8) {
+            for (int in = 4; !at && in < static_cast<int>(size.x) / 2; in += 8) {
+                const ImVec2 mouse{size.x - static_cast<float>(in),
+                                   size.y - static_cast<float>(up)};
+                ImGui::GetIO().AddMousePosEvent(mouse.x, mouse.y);
+                scene.frame();
+                if (ImGui::GetCurrentContext()->HoveredIdPreviousFrame == button) {
+                    at = mouse;
+                }
+            }
+        }
+        REQUIRE(at.has_value());
+        scene.click(*at);
+        CHECK(scene.view.take_mini_request());
+        CHECK_FALSE(scene.view.take_mini_request());
+        CHECK(scene.screen == Screen::Library);
+    }
 }

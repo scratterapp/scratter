@@ -194,6 +194,7 @@ add_executable(am-ui
     views/equalizer_panel.cpp
     views/home_view.cpp
     views/library_view.cpp
+    views/mini_view.cpp
     views/now_playing.cpp
     views/queue_view.cpp
     views/repeat_button.cpp

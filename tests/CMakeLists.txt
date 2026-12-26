@@ -676,6 +676,26 @@ endif()
 am_enable_warnings(test_now_playing_view)
 catch_discover_tests(test_now_playing_view)
 
+# The mini player (#672), drawn the same way.
+add_executable(test_mini_view test_mini_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/mini_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/volume_input.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/shuffle_button.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
+target_link_libraries(test_mini_view PRIVATE am_client_core am_client_covers am_imgui
+                                             SDL3_image::SDL3_image Catch2::Catch2WithMain)
+if(WIN32)
+    target_link_libraries(test_mini_view PRIVATE ws2_32)
+endif()
+am_enable_warnings(test_mini_view)
+catch_discover_tests(test_mini_view)
+
 # The queue pane (#359), drawn the same way.
 add_executable(test_queue_view test_queue_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/queue_view.cpp

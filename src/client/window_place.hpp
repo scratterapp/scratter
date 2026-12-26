@@ -52,13 +52,12 @@ namespace am::client {
     return SDL_GetWindowBordersSize(window, &height, nullptr, nullptr, nullptr) ? height : 0;
 }
 
-// `saved`, fitted to the screens there are now. Nothing without screens.
-[[nodiscard]] inline std::optional<WindowPlace> fitted_place(SDL_Window* window,
-                                                             const WindowPlace& saved) {
+// The part of each screen a window's inside can use, the main one first.
+[[nodiscard]] inline std::vector<SDL_Rect> usable_screens(SDL_Window* window) {
     const int title_bar = title_bar_height(window); // above the inside: must stay reachable
     std::vector<SDL_Rect> screens;
     int count = 0;
-    SDL_DisplayID* const displays = SDL_GetDisplays(&count); // the main one first
+    SDL_DisplayID* const displays = SDL_GetDisplays(&count);
     for (int i = 0; displays != nullptr && i < count; ++i) {
         SDL_Rect usable{};
         if (SDL_GetDisplayUsableBounds(displays[i], &usable) && usable.h > title_bar) {
@@ -66,7 +65,13 @@ namespace am::client {
         }
     }
     SDL_free(displays);
-    return fit_to_screens(saved, screens);
+    return screens;
+}
+
+// `saved`, fitted to the screens there are now. Nothing without screens.
+[[nodiscard]] inline std::optional<WindowPlace> fitted_place(SDL_Window* window,
+                                                             const WindowPlace& saved) {
+    return fit_to_screens(saved, usable_screens(window));
 }
 
 // Puts the still hidden `window` where `saved` says, as far as the screens there
