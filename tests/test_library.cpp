@@ -1,3 +1,4 @@
+#include "client/list_order.hpp"
 #include "client/library.hpp"
 #include "client/song_filter.hpp"
 
@@ -242,4 +243,50 @@ TEST_CASE("a song is found by words from its title, artist and album (#623)", "[
     CHECK(rows_with(songs, "") == Rows{0, 1, 2});
     CHECK(rows_with(songs, "   ") == Rows{0, 1, 2});
     CHECK(rows_with({}, "daft").empty());
+}
+
+TEST_CASE("albums are narrowed by name or artist and sorted (#666)", "[library][find]") {
+    using am::client::arranged;
+    using am::client::ListNames;
+    using am::client::ListSort;
+    using Indexes = std::vector<std::size_t>;
+    const std::vector<ListNames> items{{.name = "Zenith", .artist = "Abel"},
+                                       {.name = "The Meadow", .artist = "Cora"},
+                                       {.name = "\xC3\x89"
+                                                "clair",
+                                        .artist = "The Byrds"},
+                                       {.name = "apple", .artist = "Cora"},
+                                       {.name = "Meadow", .artist = "Abel"}};
+
+    CHECK(arranged(items, "", ListSort::Apple) == Indexes{0, 1, 2, 3, 4});
+    CHECK(arranged(items, "  ", ListSort::Apple) == Indexes{0, 1, 2, 3, 4});
+    CHECK(arranged(items, "ECLAIR", ListSort::Apple) == Indexes{2});
+    CHECK(arranged(items, "cora mead", ListSort::Apple) == Indexes{1});
+    CHECK(arranged(items, "nothing", ListSort::Name).empty());
+    // Capitals, accents and a leading "The " don't count; equals keep their order.
+    CHECK(arranged(items, "", ListSort::Name) == Indexes{3, 2, 1, 4, 0});
+    CHECK(arranged(items, "", ListSort::Artist) == Indexes{4, 0, 2, 3, 1});
+    CHECK(arranged(items, "meadow", ListSort::Name) == Indexes{1, 4});
+}
+
+TEST_CASE("the order is only worked out again for other items, words or sort (#666)",
+          "[library][find]") {
+    using am::client::ListNames;
+    using am::client::ListSort;
+    am::client::ListOrder order;
+    int asked = 0;
+    const auto names = [&] {
+        ++asked;
+        return std::vector<ListNames>{{.name = "b", .artist = {}}, {.name = "a", .artist = {}}};
+    };
+    std::shared_ptr<const int> items = std::make_shared<const int>(1);
+    CHECK(order.rows(items, "", ListSort::Apple, names).size() == 2);
+    CHECK(order.rows(items, "", ListSort::Apple, names).size() == 2);
+    CHECK(asked == 1);
+    CHECK(order.rows(items, "a", ListSort::Apple, names).size() == 1);
+    CHECK(order.rows(items, "a", ListSort::Name, names).size() == 1);
+    CHECK(asked == 3);
+    items = std::make_shared<const int>(2);
+    CHECK(order.rows(items, "a", ListSort::Name, names).size() == 1);
+    CHECK(asked == 4);
 }
