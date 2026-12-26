@@ -107,7 +107,7 @@ def main() -> int:
         ours.write_text(json.dumps([entry for entry in entries if is_ours(entry["file"].removeprefix(f"{REPO}/"))]),
                         encoding="utf-8")
         scan = subprocess.run([args.scan_deps, "-format=make", "-compilation-database", str(ours)],
-                              capture_output=True, text=True, check=False)
+                              capture_output=True, text=True, encoding="utf-8", check=False)
     if scan.returncode != 0:
         sys.exit(f"{args.scan_deps} exited {scan.returncode}: {scan.stderr.strip()[-2000:]}")
     for file in affected(parse_deps(scan.stdout), REPO, args.base.resolve()):

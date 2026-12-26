@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Tests ci_report.py's arithmetic on made-up runs. ctest runs this as ci_report_tests."""
 
+import contextlib
+import io
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_report  # noqa: E402
@@ -66,6 +69,28 @@ class Timeouts(unittest.TestCase):
     def test_the_run_counts(self):
         times = ci_report.run_times(run(), [FIRST, job(ci_report.BUILD_JOB, 2, 6), job("slow", 2, 32, "timed_out")])
         self.assertEqual(times["wall"], 32)
+
+
+class Fetch(unittest.TestCase):
+    SINCE, UNTIL = ci_report.parse_time("2026-12-01"), ci_report.parse_time("2026-12-30")
+
+    def test_a_cancelled_run_counts_only_with_an_earlier_try_or_a_timeout(self):
+        runs = [{"id": 1, "status": "completed", "conclusion": "cancelled", "run_attempt": 1},
+                {"id": 2, "status": "completed", "conclusion": "cancelled", "run_attempt": 2}]
+
+        def answer(path):
+            return {"jobs": []} if "/jobs" in path else {"workflow_runs": runs, "total_count": 2}
+        with mock.patch.object(ci_report, "gh_api", answer):
+            found = ci_report.fetch_runs("a/b", self.SINCE, self.UNTIL)
+        self.assertEqual([run["id"] for run, _ in found], [2])
+
+    def test_says_when_pull_requests_are_left_out(self):
+        pull = {"merged_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z", "user": {"type": "User"}}
+        for size, noted in ((100, True), (99, False)):
+            said = io.StringIO()
+            with mock.patch.object(ci_report, "gh_api", lambda _: [pull] * size), contextlib.redirect_stderr(said):
+                ci_report.fetch_merged_pulls("a/b", self.SINCE, self.UNTIL)
+            self.assertEqual("only the 1000" in said.getvalue(), noted)
 
 
 class Steps(unittest.TestCase):

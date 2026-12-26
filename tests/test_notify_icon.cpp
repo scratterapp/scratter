@@ -351,6 +351,81 @@ TEST_CASE("the tray menu is dark, and the item under the mouse stands out (#471)
     }
 }
 
+namespace {
+
+// The menu this process has on the screen, or null.
+HWND open_menu_window() {
+    HWND found = nullptr;
+    while ((found = ::FindWindowExW(nullptr, found, L"#32768", nullptr)) != nullptr) {
+        DWORD process = 0;
+        ::GetWindowThreadProcessId(found, &process);
+        if (process == ::GetCurrentProcessId() && ::IsWindowVisible(found) != FALSE) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+bool wait_for_menu(bool open) {
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while ((open_menu_window() != nullptr) != open) {
+        if (std::chrono::steady_clock::now() >= give_up) {
+            return false;
+        }
+        ::Sleep(20);
+    }
+    return true;
+}
+
+// How wide the open menu says its first item is, asked through the icon's window
+// as Windows does; 0 when nothing there answers for the menu.
+UINT width_from_window(HWND window, HMENU menu) {
+    MEASUREITEMSTRUCT measure{};
+    measure.CtlType = ODT_MENU;
+    measure.itemData = item_info(menu, 0).dwItemData;
+    ::SendMessageW(window, WM_MEASUREITEM, 0, reinterpret_cast<LPARAM>(&measure));
+    return measure.itemWidth;
+}
+
+} // namespace
+
+TEST_CASE("asking for the tray menu again leaves the open one alone (#471)", "[notify_icon]") {
+    auto reactor = am::pal::Reactor::create();
+    REQUIRE(reactor);
+    auto tray = TrayIcon::open(*reactor, [](TrayAction) {});
+    REQUIRE(tray);
+    const HWND window = find_our_window();
+    REQUIRE(window != nullptr);
+    if (!icon_exists(window)) {
+        std::printf("AM_TEST_SKIPPED: no tray here\n");
+        return;
+    }
+    const auto ask = [&] { // what the shell sends for a right click
+        return ::PostMessageW(window, WM_APP + 3, MAKEWPARAM(200, 200),
+                              MAKELPARAM(WM_CONTEXTMENU, 1)) != FALSE;
+    };
+
+    REQUIRE(ask());
+    REQUIRE(wait_for_menu(true));
+    const HWND shown = open_menu_window();
+    constexpr UINT kGetMenu = 0x01E1; // MN_GETHMENU
+    const auto menu = reinterpret_cast<HMENU>(::SendMessageW(shown, kGetMenu, 0, 0));
+    REQUIRE(menu != nullptr);
+    const UINT width = width_from_window(window, menu);
+    CHECK(width > 0);
+
+    REQUIRE(ask());
+    ::Sleep(200); // time for the window to get to it
+    CHECK(open_menu_window() == shown);
+    CHECK(width_from_window(window, menu) == width);
+
+    // Once it's closed, the next request opens it again.
+    REQUIRE(::PostMessageW(window, WM_CANCELMODE, 0, 0));
+    REQUIRE(wait_for_menu(false));
+    REQUIRE(ask());
+    CHECK(wait_for_menu(true));
+}
+
 TEST_CASE("a long title doesn't stretch the tray menu, and no song says so (#471)",
           "[notify_icon]") {
     TrayMenu longest{{.title = std::wstring(300, L'W'), .artist = {}}, kPlaying, 96, false};
