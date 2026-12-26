@@ -54,6 +54,7 @@ surviving mutant is a line worth a test, or an issue saying why not.
 `tools/mutation/mull.yml` sets what it mutates.
 
 `tools/styx/PlayQueue.lean` says what the play queue should do. After changing the queue
-or playback, run `tools/styx/run.py`: it gives made-up runs of commands to the spec and to
+or playback, run `tools/styx/run.py` (Linux on x86-64 only; elsewhere the pull request's
+own check covers it). It gives made-up runs of commands to the spec and to
 the daemon's code and prints the shortest one that ends differently. A bug it finds gets a
 normal test too. If the queue should behave in a new way, change the spec in the same PR.

@@ -10,7 +10,8 @@ meta import Styx.RangeCmd
 /-!
 What the play queue does, taken from "The play queue", "Editing the queue" and "Shuffle" in
 docs/SPECIFICATION.md 3.2.1, the player page's section of docs/CEF.md, and the tests where those
-two leave something open. `SpecSilent` at the end lists what none of them says.
+two leave something open. Where none of them says, it's what the daemon does today, with the issue
+that asks whether it should.
 
 Every item gets a number of its own, so the same song queued twice can be told apart. An order is
 then just a list of items, and "what plays keeps playing" means the current item is the same one.
@@ -270,8 +271,10 @@ structure State where
   play : Play
   /-- While stopped: nobody asked for it, so "whatever loads next plays". -/
   byItself : Bool
-  /-- False where the docs leave open which of the two a stop was. -/
-  sure : Bool
+  /-- The page has no song, so Play asks for it again. -/
+  reload : Bool
+  /-- The song was only just asked for, so its length isn't known. -/
+  noLength : Bool
   position : Nat
   browserWorks : Bool
   status : Status
@@ -279,8 +282,8 @@ structure State where
 
 def init (c : Config) : Except Unit State := .ok
   { settlesAtOnce := c.settlesAtOnce, queue := .empty, revision := 0, nextNumber := 1,
-    shuffle := false, repeatMode := .off, play := .stopped, byItself := true, sure := true,
-    position := 0, browserWorks := true, status := .ok, settled := c.settlesAtOnce }
+    shuffle := false, repeatMode := .off, play := .stopped, byItself := true, reload := false,
+    noLength := false, position := 0, browserWorks := true, status := .ok, settled := c.settlesAtOnce }
 
 namespace State
 
@@ -288,7 +291,7 @@ def refuse (s : State) (status : Status) : State := { s with status := status }
 
 /-- Starts what `queue` has current, "in the play state it had". -/
 def start (s : State) (queue : Queue) : State :=
-  { s with queue := queue, position := 0
+  { s with queue := queue, position := 0, reload := false, noLength := !s.settled
            play := if s.play = .stopped ∧ s.byItself then .playing else s.play }
 
 /-- If the browser won't start, the answer is Failed and nothing changes. -/
@@ -297,14 +300,14 @@ def goTo (s : State) (index : Nat) : State :=
 
 /-- A stop nobody asked for, or with nothing left to play. -/
 def stopByItself (s : State) : State :=
-  { s with play := .stopped, byItself := true, sure := true, position := 0 }
+  { s with play := .stopped, byItself := true, reload := true, position := 0 }
 
 def next (s : State) : State :=
   if s.queue.size = 0 then s.refuse .failed
   else if s.queue.current + 1 < s.queue.size then s.goTo (s.queue.current + 1)
   else if s.repeatMode ≠ .off then s.goTo 0
   else if s.play = .stopped then s
-  else { s with play := .stopped, byItself := false, sure := false }
+  else { s with play := .stopped, byItself := false }
 
 def previousTarget (s : State) : Nat :=
   if s.play ≠ .stopped ∧ s.position > restartAfter then s.queue.current
@@ -312,7 +315,11 @@ def previousTarget (s : State) : Nat :=
   else s.queue.current - 1
 
 def previous (s : State) : State :=
-  if s.queue.size = 0 then s.refuse .failed else s.goTo s.previousTarget
+  if s.queue.size = 0 then s.refuse .failed
+  -- A restart is a jump inside the song, which works without the browser starting (#664).
+  else if s.previousTarget = s.queue.current ∧ s.play ≠ .stopped ∧ ¬ s.noLength ∧ ¬ s.reload then
+    { s with position := 0 }
+  else s.goTo s.previousTarget
 
 def ended (s : State) : State :=
   if s.play ≠ .playing then s
@@ -325,10 +332,11 @@ def ended (s : State) : State :=
 /-- Play, Pause and Stop. With nothing loaded, it stays stopped. -/
 def setPlay (s : State) (play : Play) : State :=
   if s.queue.size = 0 then s
-  else if play = .stopped then
-    if s.play = .stopped then { s with sure := s.sure && !s.byItself }
-    else { s with play := .stopped, byItself := false, sure := true }
-  else { s with play := play, position := if s.play = .stopped then 0 else s.position }
+  else if play = s.play then s
+  else if play = .stopped then { s with play := .stopped, byItself := false }
+  else { s with play := play, reload := s.reload && play ≠ .playing
+                noLength := s.noLength || (s.reload && play = .playing && !s.settled)
+                position := if s.play = .stopped then 0 else s.position }
 
 def number (s : State) (songs : List Song) : List Item :=
   (songs.zipIdx).map fun (song, i) => { number := s.nextNumber + UInt32.ofNat i, song := song }
@@ -354,8 +362,11 @@ def remove (s : State) (index : Nat) : State :=
   if s.queue.size = 1 then edited.stopByItself -- "as at the start"
   else if index ≠ s.queue.current then edited
   else if ¬ s.browserWorks then s.refuse .failed
-  else if index + 1 < s.queue.size ∨ s.play = .stopped then { edited with position := 0 }
-  else { edited with play := .stopped, byItself := true, sure := false, position := 0 }
+  else
+    let edited := { edited with position := 0, reload := false, noLength := !s.settled }
+    if index + 1 < s.queue.size ∨ s.play = .stopped then edited
+    -- What's loaded next stays stopped, unlike after removing the only item (#663).
+    else { edited with play := .stopped, byItself := false }
 
 def place (s : State) : Place → Nat
   | .front n => n.toNat
@@ -403,10 +414,12 @@ def step (s : State) (op : Op) (picked : Picked) : State :=
   | .staleEdit _ => s.refuse .failed
   | .setShuffle on => s.setShuffle on picked
   | .setRepeat mode => { s with repeatMode := mode }
-  | .ended => s.ended
-  | .elapse ms => if s.play = .playing then { s with position := s.position + ms.toNat } else s
+  | .ended => { s with noLength := false }.ended
+  | .elapse ms =>
+    { s with noLength := false
+             position := if s.play = .playing then s.position + ms.toNat else s.position }
   | .browser works => { s with browserWorks := works }
-  | .settle => s
+  | .settle => { s with noLength := false }
   | .fill room =>
     let new := s.number (List.replicate (s.fillCount room) .a)
     if new.isEmpty then s else (s.add new (s.queue.append new)).numbered new.length
@@ -449,22 +462,6 @@ def observe (s : State) : Observable :=
           position := if s.play = .stopped then none else some (UInt32.ofNat s.position)
           pageSong := whilePlaying song, pageNext := whilePlaying next }
       else none }
-
-/-- Steps the docs don't settle; `step` guesses. -/
-def silent (s : State) (op : Op) : Bool :=
-  let stopped := s.play = .stopped && s.queue.size > 0
-  -- After Next at the end, a removal that stopped, or Stop on what had stopped by itself, was the
-  -- stop "one someone asked for"? If not, what's started next plays.
-  let starts := stopped && !s.sure && match op with
-    | .next | .previous | .load _ | .replace .. | .edit (.jump _) => true
-    | _ => false
-  -- A restart may or may not need the browser.
-  let restart := !s.browserWorks && s.queue.size > 0 && match op with
-    | .previous => s.previousTarget == s.queue.current
-    | _ => false
-  starts || restart
-
-instance : SpecSilent State Op := ⟨silent⟩
 
 /-! ## What always holds -/
 
@@ -615,9 +612,8 @@ theorem next_sound {s : State} (h : s.queue.Sound) : s.next.queue.Sound := by
 
 theorem previous_sound {s : State} (h : s.queue.Sound) : s.previous.queue.Sound := by
   unfold previous
-  split
-  · exact h
-  · exact goTo_sound h _
+  repeat' split
+  all_goals first | exact h | exact goTo_sound h _
 
 theorem ended_sound {s : State} (h : s.queue.Sound) : s.ended.queue.Sound := by
   unfold ended
@@ -675,8 +671,7 @@ theorem step_sound {s : State} (h : s.queue.Sound) (op : Op) (picked : Picked) :
   | edit e => exact edit_sound h e
   | setShuffle on => exact setShuffle_sound h on picked
   | ended => exact ended_sound h
-  | elapse ms => simp only [step]; split <;> exact h
-  | staleEdit | setRepeat | browser | settle => exact h
+  | staleEdit | setRepeat | browser | settle | elapse => exact h
   | fill room =>
     simp only [step]
     split
