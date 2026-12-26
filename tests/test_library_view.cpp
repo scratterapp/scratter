@@ -3887,12 +3887,14 @@ TEST_CASE("the player bar's mini player button asks for it once (#672)", "[libra
         CHECK_FALSE(scene.view.take_mini_request());
         const ImGuiID button = ImGui::FindWindowByName("library")->GetID("##mini player toggle");
         std::optional<ImVec2> at;
-        for (float y = size.y - 4.0f; !at && y > size.y - 120.0f; y -= 8.0f) {
-            for (float x = size.x - 4.0f; !at && x > size.x * 0.5f; x -= 8.0f) {
-                ImGui::GetIO().AddMousePosEvent(x, y);
+        for (int up = 4; !at && up < 120; up += 8) {
+            for (int in = 4; !at && in < static_cast<int>(size.x) / 2; in += 8) {
+                const ImVec2 mouse{size.x - static_cast<float>(in),
+                                   size.y - static_cast<float>(up)};
+                ImGui::GetIO().AddMousePosEvent(mouse.x, mouse.y);
                 scene.frame();
                 if (ImGui::GetCurrentContext()->HoveredIdPreviousFrame == button) {
-                    at = ImVec2{x, y};
+                    at = mouse;
                 }
             }
         }
