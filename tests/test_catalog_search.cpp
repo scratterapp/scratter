@@ -676,6 +676,7 @@ TEST_CASE("only the ids of a failed request wait; the rest are answered", "[sear
         CHECK(song.found);
     }
     CHECK(server.requests() == 2);
+    // Let the client note the failed batch's retry before the clock moves.
     std::this_thread::sleep_for(100ms);
     server.answer(songs_path(all.first(300)), Answer{.body = songs_body(all.first(300))});
     clock.advance(2s);
@@ -708,6 +709,7 @@ TEST_CASE("the newest call's ids are sent first", "[search][lookup]") {
     }
     server.answer(songs_path(first_batch),
                   Answer{.body = songs_body(first_batch), .delay = std::chrono::milliseconds{100}});
+    // Hold the keyring so both calls land before the first batch is taken.
     std::mutex gate;
     gate.lock();
     CatalogSearch search{options_for(server),

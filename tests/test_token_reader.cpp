@@ -128,6 +128,7 @@ TEST_CASE("a reader that goes away first never touches the reactor", "[token-rea
         std::this_thread::sleep_for(1ms);
     }
     REQUIRE(done->load());
+    // done is set inside the read; give the thread time to finish what follows it.
     (void)reactor->run_once(200ms);
     CHECK_FALSE(woke);
 }
