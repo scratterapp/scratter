@@ -44,6 +44,10 @@ struct SetRepeatModeBody {
     RepeatMode mode;
 };
 
+struct SetAutoplayBody {
+    std::uint8_t on;
+};
+
 inline constexpr std::size_t kEqualizerBands = 10; // an octave apart, 31 Hz to 16 kHz
 inline constexpr std::int16_t kMaxEqualizerGain = 120;
 
@@ -79,13 +83,21 @@ struct CommandResultBody {
     std::array<std::uint8_t, 6> reserved;
 };
 
+// Unsupported is 0, so it's also what a daemon from before autoplay says.
+enum class AutoplayState : std::uint8_t {
+    Unsupported = 0,
+    Off = 1,
+    On = 2,
+};
+
 struct PlaybackStateBody {
     std::uint64_t position_micros;
     PlaybackState state;
     std::uint8_t volume_percent;
     RepeatMode repeat_mode;
     std::uint8_t shuffle;
-    std::array<std::uint8_t, 4> reserved;
+    AutoplayState autoplay = AutoplayState::Unsupported;
+    std::array<std::uint8_t, 3> reserved;
 };
 
 enum class TrackSource : std::uint8_t {
@@ -96,11 +108,26 @@ enum class TrackSource : std::uint8_t {
     None = 4,
 };
 
+enum class AddedBy : std::uint8_t {
+    User = 0,
+    Autoplay = 1,
+    Station = 2,
+};
+
 // Replaces the queue with this one item; the play state carries over.
 struct LoadTrackBody {
     std::uint64_t catalog_id;
     TrackSource source;
-    std::array<std::uint8_t, 7> reserved;
+    AddedBy added_by = AddedBy::User; // QueueListEvent only: the daemon ignores it in requests
+    std::array<std::uint8_t, 6> reserved;
+};
+
+inline constexpr std::size_t kStationIdBytes = 64;
+inline constexpr std::string_view kStationIdPrefix = "ra.";
+
+// Zero-padded; see is_station_id().
+struct PlayStationBody {
+    std::array<char, kStationIdBytes> id;
 };
 
 inline constexpr std::size_t kTrackTitleBytes = 256;
@@ -225,6 +252,20 @@ struct SignInPageBody {
     std::array<char, kSignInPageUrlBytes> url;
 };
 
+// Strict on purpose: the id goes into the player page and Apple's addresses.
+[[nodiscard]] constexpr bool is_station_id(std::string_view id) noexcept {
+    return id.size() > kStationIdPrefix.size() && id.size() <= kStationIdBytes &&
+           id.starts_with(kStationIdPrefix) && std::ranges::all_of(id, [](char c) {
+               return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                      c == '-' || c == '.' || c == '_';
+           });
+}
+
+static_assert(is_station_id("ra.1234567890"));
+static_assert(!is_station_id("ra."));
+static_assert(!is_station_id("pl.1234567890"));
+static_assert(!is_station_id("ra.1/../2"));
+
 // Strict on purpose: a client hands this address to the desktop to open.
 [[nodiscard]] constexpr bool is_sign_in_page_url(std::string_view url) noexcept {
     if (!url.starts_with(kSignInPageUrlPrefix)) {
@@ -267,6 +308,8 @@ concept WireBody = std::is_trivially_copyable_v<T> && std::has_unique_object_rep
 static_assert(WireBody<HelloBody> && sizeof(HelloBody) == 32);
 static_assert(WireBody<SetVolumeBody> && sizeof(SetVolumeBody) == 1);
 static_assert(WireBody<SetRepeatModeBody> && sizeof(SetRepeatModeBody) == 1);
+static_assert(WireBody<SetAutoplayBody> && sizeof(SetAutoplayBody) == 1);
+static_assert(WireBody<PlayStationBody> && sizeof(PlayStationBody) == kStationIdBytes);
 static_assert(WireBody<EqualizerBody> && sizeof(EqualizerBody) == 24);
 static_assert(offsetof(EqualizerBody, gains) == 2);
 static_assert(WireBody<SeekBody> && sizeof(SeekBody) == 8);
@@ -278,8 +321,10 @@ static_assert(offsetof(PlaybackStateBody, state) == 8);
 static_assert(offsetof(PlaybackStateBody, volume_percent) == 9);
 static_assert(offsetof(PlaybackStateBody, repeat_mode) == 10);
 static_assert(offsetof(PlaybackStateBody, shuffle) == 11);
+static_assert(offsetof(PlaybackStateBody, autoplay) == 12);
 static_assert(WireBody<LoadTrackBody> && sizeof(LoadTrackBody) == 16);
 static_assert(offsetof(LoadTrackBody, source) == 8);
+static_assert(offsetof(LoadTrackBody, added_by) == 9);
 static_assert(WireBody<AuthEscalationBody> && sizeof(AuthEscalationBody) == 8);
 static_assert(WireBody<AuthStatusBody> && sizeof(AuthStatusBody) == 8);
 static_assert(offsetof(AuthStatusBody, problem) == 1);
@@ -328,6 +373,15 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
     return is_known(body.mode);
 }
 
+[[nodiscard]] constexpr bool is_valid(const SetAutoplayBody& body) noexcept { return body.on <= 1; }
+
+[[nodiscard]] constexpr bool is_valid(const PlayStationBody& body) noexcept {
+    const std::string_view all(body.id.data(), body.id.size());
+    const std::size_t end = std::min(all.find('\0'), all.size());
+    return is_station_id(all.substr(0, end)) &&
+           std::ranges::all_of(all.substr(end), [](char c) { return c == '\0'; });
+}
+
 [[nodiscard]] constexpr bool is_valid(const EqualizerBody& body) noexcept {
     return body.on <= 1 && std::ranges::all_of(body.gains, [](std::int16_t gain) {
                return gain >= -kMaxEqualizerGain && gain <= kMaxEqualizerGain;
@@ -349,9 +403,19 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
     return false;
 }
 
+[[nodiscard]] constexpr bool is_known(AutoplayState state) noexcept {
+    switch (state) {
+    case AutoplayState::Unsupported:
+    case AutoplayState::Off:
+    case AutoplayState::On:
+        return true;
+    }
+    return false;
+}
+
 [[nodiscard]] constexpr bool is_valid(const PlaybackStateBody& body) noexcept {
     if (body.volume_percent > kMaxVolumePercent || !is_known(body.repeat_mode) ||
-        body.shuffle > 1) {
+        body.shuffle > 1 || !is_known(body.autoplay)) {
         return false;
     }
     switch (body.state) {
@@ -381,8 +445,19 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
     return is_known(source) && (source == TrackSource::Catalog) == (catalog_id != 0);
 }
 
+[[nodiscard]] constexpr bool is_known(AddedBy added_by) noexcept {
+    switch (added_by) {
+    case AddedBy::User:
+    case AddedBy::Autoplay:
+    case AddedBy::Station:
+        return true;
+    }
+    return false;
+}
+
 [[nodiscard]] constexpr bool is_valid(const LoadTrackBody& body) noexcept {
-    return body.source != TrackSource::None && is_valid_catalog_id(body.source, body.catalog_id);
+    return body.source != TrackSource::None && is_valid_catalog_id(body.source, body.catalog_id) &&
+           is_known(body.added_by);
 }
 
 [[nodiscard]] constexpr bool is_valid(const TrackChangedBody& body) noexcept {
@@ -630,6 +705,20 @@ template <std::size_t N>
 [[nodiscard]] constexpr std::string_view text_field(const std::array<char, N>& field) noexcept {
     const std::string_view all(field.data(), field.size());
     return all.substr(0, all.find('\0'));
+}
+
+[[nodiscard]] constexpr std::string_view station_id(const PlayStationBody& body) noexcept {
+    return text_field(body.id);
+}
+
+[[nodiscard]] constexpr std::expected<PlayStationBody, BodyError>
+make_play_station(std::string_view id) noexcept {
+    if (!is_station_id(id)) {
+        return std::unexpected(BodyError::BadValue);
+    }
+    PlayStationBody body{};
+    std::ranges::copy(id, body.id.begin());
+    return body;
 }
 
 [[nodiscard]] constexpr std::expected<SignInPageBody, BodyError>
