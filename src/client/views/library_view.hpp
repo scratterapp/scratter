@@ -131,6 +131,7 @@ class LibraryView {
     struct Find {
         std::string playlist; // the one it's for: another one starts empty
         std::array<char, 128> box{};
+        int box_id = 0; // a new one each time, or ImGui puts back the words it kept for the old box
         std::string words;                              // `rows` is for these...
         std::weak_ptr<const PlaylistTracksPage> tracks; // ...in these songs
         std::optional<std::vector<std::size_t>> rows;   // none while the box is empty
