@@ -120,7 +120,8 @@ COAUTHOR = re.compile(r"^\s*co-" + r"authored-by:.*" + AI_NAMES, re.IGNORECASE)
 # so that a line that mentions a name later on doesn't count.
 GENERATED = re.compile(r"\bgener" + r"ated (?:with|by)\W{0,4}" + AI_NAMES, re.IGNORECASE)
 AI_IDENTITY = re.compile(
-    r"^claude( code)? <|\bcopilot\b|\bcodex\b|@(?:[\w-]+\.)*(?:anthropic|openai)\.com>", re.IGNORECASE)
+    r"^claude code <|^(?:claude|codex|copilot|copilot-swe-agent)\[bot\] <|\+copilot@users\.noreply\.github\.com>"
+    r"|@(?:[\w-]+\.)*(?:anthropic|openai)\.com>", re.IGNORECASE)
 SESSION_LINK = re.compile(r"\bclaude" + r"\.ai/", re.IGNORECASE)
 
 # Only at the very start and the very end, so a description can still quote them.

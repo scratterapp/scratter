@@ -143,11 +143,14 @@ class CommitAttribution(unittest.TestCase):
 
     def test_flags_ai_identities(self):
         for identity in ("Claude <noreply@anthropic.com>", "robbie <noreply@anthropic.com>",
-                         "claude <me@example.com>", "copilot-swe-agent[bot] <1+Copilot@users.noreply.github.com>"):
+                         "Claude Code <me@example.com>",
+                         "claude[bot] <1+claude[bot]@users.noreply.github.com>",
+                         "copilot-swe-agent[bot] <1+Copilot@users.noreply.github.com>"):
             with self.subTest(identity=identity):
                 self.assertTrue(check_rules.AI_IDENTITY.search(identity))
         for identity in ("kero <kero@users.noreply.github.com>", "GitHub <noreply@github.com>",
-                         "Claude Dupont <claude@example.com>", "dependabot[bot] <support@github.com>"):
+                         "Claude Dupont <claude@example.com>", "Claude <claude@example.com>",
+                         "Jane <jane.codex@example.com>", "Jean Copilot <jean@example.com>", "dependabot[bot] <support@github.com>"):
             with self.subTest(identity=identity):
                 self.assertFalse(check_rules.AI_IDENTITY.search(identity))
 
