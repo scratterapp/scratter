@@ -3602,16 +3602,24 @@ albums_json(const std::vector<std::pair<std::string_view, std::string_view>>& al
     std::string json = R"({"data":[)";
     for (std::size_t i = 0; i < albums.size(); ++i) {
         const std::string id = "l." + std::to_string(i + 1);
-        json += (i == 0 ? "" : ",") + std::string{R"({"id":")"} + id +
-                R"(","type":"library-albums","href":"/v1/me/library/albums/)" + id +
-                R"(","attributes":{"name":")" + std::string{albums[i].first} +
-                R"(","artistName":")" + std::string{albums[i].second} + R"("}})";
+        for (const std::string_view part :
+             {std::string_view{i == 0 ? "" : ","}, std::string_view{R"({"id":")"},
+              std::string_view{id},
+              std::string_view{R"(","type":"library-albums","href":"/v1/me/library/albums/)"},
+              std::string_view{id}, std::string_view{R"(","attributes":{"name":")"},
+              albums[i].first, std::string_view{R"(","artistName":")"}, albums[i].second,
+              std::string_view{R"("}})"}}) {
+            json += part;
+        }
     }
-    json += "]";
+    json += ']';
     if (!next.empty()) {
-        json += R"(,"next":")" + std::string{next} + '"';
+        json += R"(,"next":")";
+        json += next;
+        json += '"';
     }
-    return json + "}";
+    json += '}';
+    return json;
 }
 
 const std::vector<std::pair<std::string_view, std::string_view>> kThreeAlbums{
