@@ -2,8 +2,8 @@
 
 // What the window remembers for next time: the theme (#464), the text size
 // (#683), where it was (#610), which screen of the library was open (#684), and
-// how albums and playlists are sorted (#666). Lines of key=value in window.ini, in the folder pal::settings_dir() gives, next
-// to the daemon's settings.ini:
+// how albums and playlists are sorted (#666). Lines of key=value in window.ini, in the folder
+// pal::settings_dir() gives, next to the daemon's settings.ini:
 //
 //   theme=midnight
 //   text_size=large
