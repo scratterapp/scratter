@@ -66,6 +66,7 @@ class PlaybackAdapter {
 
         std::optional<spec::Picked> step(const spec::Op& op) {
             bool picks = false;
+            const PlayState before = playback_.state();
             bool settle_now = settles_at_once_;
             const Overloaded run{
                 [&](const spec::OpNext&) { return playback_.press_next().status; },
@@ -133,6 +134,12 @@ class PlaybackAdapter {
                 settle();
             }
             settled_ = settle_now;
+            // The docs don't say if Previous fails while the browser won't start, but neither
+            // answer plays, pauses or stops anything.
+            if (std::holds_alternative<spec::OpPrevious>(op) && !browser_works_ &&
+                playback_.state() != before) {
+                sound_ = false;
+            }
             if (playback_.state() == PlayState::Stopped) {
                 page_ms_ = 0; // a stopped page starts its song over
             }
@@ -160,7 +167,8 @@ class PlaybackAdapter {
 
         // Whatever the spec allows, a settled daemon has no switch left over.
         [[nodiscard]] bool nothing_left_over() const {
-            return !settled_ || (!playback_.switching() && !playback_.seeking() && page_follows());
+            return sound_ && (!settled_ ||
+                              (!playback_.switching() && !playback_.seeking() && page_follows()));
         }
 
       private:
@@ -313,6 +321,11 @@ class PlaybackAdapter {
             }
             daemon::PageEvent event;
             event.kind = daemon::PageEventKind::Ended;
+            // One from the song before comes too late to count (#139).
+            event.load = playback_.song_load() - 1;
+            if (playback_.judge(event) != daemon::PageVerdict::Ignore) {
+                sound_ = false;
+            }
             event.load = playback_.song_load();
             if (playback_.judge(event) == daemon::PageVerdict::PlayNext) {
                 playback_.song_ended();
@@ -341,6 +354,7 @@ class PlaybackAdapter {
         bool settles_at_once_;
         bool settled_;
         bool browser_works_ = true;
+        bool sound_ = true;
         Status status_ = Status::Ok;
         std::uint32_t next_number_ = 1;
         std::uint64_t page_song_ = 0;
