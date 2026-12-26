@@ -1,6 +1,7 @@
 #include "client/views/albums_view.hpp"
 
 #include "client/library.hpp"
+#include "client/now_playing_text.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/cover_tile.hpp"
 #include "client/views/drawing.hpp"
@@ -233,7 +234,8 @@ std::optional<AlbumsView::Play> AlbumsView::draw_album(const Fonts& fonts, const
         }
     } else if (tracks.empty()) {
         text("No songs on this album", kTextDim);
-    } else if (const auto row = draw_song_rows(tracks, SongTable::Album, picked_, menu, link);
+    } else if (const auto row = draw_song_rows(tracks, SongTable::Album, picked_,
+                                               playing_song(state), menu, link);
                row && !click_was_for_other_page()) {
         ask(tracks[*row].title.empty() ? std::string_view{album.name} : tracks[*row].title, row);
     }

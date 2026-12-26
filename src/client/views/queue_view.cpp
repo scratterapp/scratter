@@ -275,10 +275,7 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
 
             const float middle_y = at.y + (row_height - em) * 0.5f;
             if (playing) {
-                const float mark = em * 0.7f;
-                const float mark_y = at.y + row_height * 0.5f;
-                draw.AddTriangleFilled({left, mark_y - mark * 0.5f}, {left, mark_y + mark * 0.5f},
-                                       {left + mark * 0.85f, mark_y}, to_u32(kText));
+                draw_play_mark(draw, {left, at.y + row_height * 0.5f});
             } else {
                 const std::string number = std::to_string(index + 1);
                 draw.AddText({left, middle_y}, to_u32(kTextDim), number.c_str());
