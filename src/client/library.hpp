@@ -93,6 +93,21 @@ struct PlaylistQueue {
     std::size_t start_index = 0;
 };
 
+struct FittedTitle {
+    std::string shown;
+    float badge_x = 0.0f; // from where the title starts
+};
+
+// A title with a badge `badge_width` wide after it, both within `max_width`: the
+// title is what gets cut.
+template <std::invocable<std::string_view> Measure>
+[[nodiscard]] FittedTitle fit_title(std::string_view title, float max_width, float badge_width,
+                                    float gap, Measure measure) {
+    std::string shown = elide(title, max_width - badge_width - gap, measure);
+    const float badge_x = shown.empty() ? 0.0f : measure(std::string_view{shown}) + gap;
+    return {.shown = std::move(shown), .badge_x = badge_x};
+}
+
 [[nodiscard]] inline bool has_playable_tracks(std::span<const net::Song> tracks) noexcept {
     return std::ranges::any_of(tracks, [](const net::Song& song) { return song.catalog_id != 0; });
 }

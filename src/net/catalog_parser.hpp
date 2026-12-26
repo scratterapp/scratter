@@ -74,6 +74,7 @@ struct Song {
     std::uint64_t duration_micros = 0; // the same unit as TrackChangedBody
     std::uint32_t track_number = 0;
     std::uint32_t disc_number = 0;
+    bool explicit_words = false; // Apple's "contentRating" says "explicit"
     Artwork artwork;
 };
 

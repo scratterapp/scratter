@@ -13,6 +13,7 @@
 #include "client/daemon_link.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
+#include "client/views/drawing.hpp"
 #include "client/views/equalizer_panel.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/now_playing_text.hpp"
@@ -63,7 +64,7 @@ constexpr std::string_view kPlaylistsJson =
 constexpr std::string_view kTracksP1Json =
     R"({"data":[)"
     R"({"id":"i.1","type":"library-songs","attributes":{"name":"Sodium Lights","artistName":"The Quiet Hours","albumName":"Overpass","durationInMillis":252000,"playParams":{"catalogId":"1001"}}},)"
-    R"({"id":"i.2","type":"library-songs","attributes":{"name":"A Song With a Title Long Enough That No Column Could Ever Hold All of It, Not Even on a Wide Screen","artistName":"The Band With an Equally Unreasonable Name","albumName":"Live at Somewhere Far Away","durationInMillis":754000,"playParams":{"catalogId":"1002"}}})"
+    R"({"id":"i.2","type":"library-songs","attributes":{"name":"A Song With a Title Long Enough That No Column Could Ever Hold All of It, Not Even on a Wide Screen","contentRating":"explicit","artistName":"The Band With an Equally Unreasonable Name","albumName":"Live at Somewhere Far Away","durationInMillis":754000,"playParams":{"catalogId":"1002"}}})"
     R"(]})";
 
 constexpr std::string_view kTracksP2Json =
@@ -427,6 +428,29 @@ TEST_CASE("the library view draws loaded playlists at the usual and smallest siz
         }
         CHECK(scene.screen != Screen::Library); // the player bar's title was clicked on the way
     }
+}
+
+TEST_CASE("an explicit song's title ends in a badge that stays in its column (#682)") {
+    const Headless imgui{{640.0f, 400.0f}};
+    ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    ImDrawList& draw = *ImGui::GetForegroundDrawList();
+    const ImVec2 at{10.0f, 10.0f};
+    constexpr float kWidth = 120.0f;
+    constexpr std::string_view kTitle = "A Song With a Title Much Too Long for Its Column";
+    // Draws the title, and says how many points that took.
+    const auto points = [&](bool explicit_words) {
+        const int before = draw.VtxBuffer.Size;
+        CHECK(am::client::draw_title(draw, at, kTitle, kWidth, IM_COL32_WHITE, explicit_words));
+        for (int i = before; i < draw.VtxBuffer.Size; ++i) {
+            CHECK(draw.VtxBuffer[i].pos.x <= at.x + kWidth + 1.0f); // the soft edge
+        }
+        return draw.VtxBuffer.Size - before;
+    };
+    const int plain = points(false);
+    CHECK(points(true) != plain);
+    CHECK_FALSE(am::client::draw_title(draw, at, "Short", kWidth, IM_COL32_WHITE, true));
+    ImGui::Render();
 }
 
 TEST_CASE("the window starts on the library (#376)") {
@@ -1105,6 +1129,63 @@ TEST_CASE("left and right skip from the library view", "[library][view]") {
         const am::client::RequestId before = scene.link->stop();
         draw_with(scene, {.next_presses = 1, .previous_presses = 1});
         CHECK(scene.link->stop() == before + 1); // nothing asked in between
+    }
+}
+
+TEST_CASE("a click on a head sorts the playlist's songs (#685)", "[library][sort]") {
+    using am::client::SongColumn;
+    using am::client::SongOrder;
+    using Rows = std::vector<std::size_t>;
+    const Headless imgui{{960.0f, 700.0f}};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    CHECK(scene.view.song_order() == SongOrder{});
+    // Down the column at `x` until a head is found.
+    const auto click_head = [&](float x) -> std::optional<float> {
+        const SongOrder before = scene.view.song_order();
+        for (int y = 180; y < 360; y += 4) {
+            scene.click({x, static_cast<float>(y)});
+            if (scene.view.song_order() != before) {
+                return static_cast<float>(y);
+            }
+        }
+        return std::nullopt;
+    };
+    const float time_x = 960.0f - ImGui::GetFontSize() * 2.5f;
+    const auto y = click_head(time_x);
+    REQUIRE(y);
+    CHECK(scene.view.song_order() == SongOrder{.by = SongColumn::Time, .backwards = false});
+    scene.click({time_x, *y});
+    CHECK(scene.view.song_order() == SongOrder{.by = SongColumn::Time, .backwards = true});
+    CHECK_FALSE(scene.view.found());
+    CHECK_FALSE(scene.view.asked_queue_request());
+
+    SECTION("the first row is then another song, and playing it starts there") {
+        for (int row = static_cast<int>(*y) + 20; !scene.view.asked_queue_request() && row < 480;
+             row += 8) {
+            scene.double_click({500.0f, static_cast<float>(row)});
+        }
+        CHECK(scene.view.asked_queue_request());
+        CHECK(scene.view.picked_song() == 1); // the longer one
+    }
+
+    SECTION("what's found keeps the order") {
+        ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+        scene.press(ImGuiKey_F);
+        ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+        scene.frame();
+        scene.type("e");
+        REQUIRE(scene.view.found());
+        CHECK(*scene.view.found() == Rows{1, 0});
+    }
+
+    SECTION("another playlist has its own order") {
+        for (int at = 0; at < 400 && scene.view.open_playlist() != 1; at += 6) {
+            scene.click({80.0f, static_cast<float>(at)});
+        }
+        REQUIRE(scene.view.open_playlist() == 1);
+        REQUIRE(scene.wait_until_loaded());
+        CHECK(scene.view.song_order() == SongOrder{});
     }
 }
 
@@ -3690,6 +3771,26 @@ TEST_CASE("Add to queue on Home adds a mix, and a station has no menu (#466)",
 namespace {
 
 // The library with Albums in its side bar, and two albums from the server.
+// Clicks down the side bar until Songs is open, and waits for them. Returns where
+// it was, or nothing.
+std::optional<float> open_songs(Scene& scene) {
+    for (int y = 0; y < 400; y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        if (!scene.view.songs_open()) {
+            continue;
+        }
+        for (int i = 0; i < 500; ++i) {
+            scene.frame();
+            if (scene.library.state().tracks_status == am::client::TracksStatus::Ready) {
+                return static_cast<float>(y);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
 struct AlbumsScene {
     static constexpr ImVec2 kSize{960.0f, 600.0f};
     static constexpr std::string_view kAlbums = "/v1/me/library/albums?limit=100";
@@ -4702,4 +4803,61 @@ TEST_CASE("the screen to remember follows the side bar, but not to Settings (#68
     }
     REQUIRE_FALSE(s.scene.view.settings_open());
     CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Playlists);
+}
+
+TEST_CASE("Songs in the side bar shows all the library's songs and plays them (#679)") {
+    const Headless imgui{{960.0f, 600.0f}};
+    constexpr std::string_view kSongsPath = "/v1/me/library/songs?limit=100";
+    SECTION("next to the playlists") {
+        Scene scene;
+        scene.server.answer(std::string{kSongsPath}, {.body = std::string{kTracksP2Json}});
+        REQUIRE(scene.wait_until_loaded());
+        CHECK_FALSE(scene.view.songs_open());
+        const auto y = open_songs(scene);
+        REQUIRE(y);
+        const am::client::LibraryState lib = scene.library.state();
+        REQUIRE(lib.tracks_status == am::client::TracksStatus::Ready);
+        REQUIRE(lib.tracks->tracks.size() == 1);
+        CHECK(lib.tracks->tracks[0].title == "Grid Paper");
+        for (int row = 200; !scene.view.asked_queue_request() && row < 480; row += 8) {
+            scene.double_click({500.0f, static_cast<float>(row)});
+        }
+        CHECK(scene.view.asked_queue_request());
+        CHECK(scene.view.picked_song() == 0);
+
+        // The first playlist, which was open before, and a song isn't picked in it.
+        for (int at = static_cast<int>(*y); scene.view.songs_open() && at < 400; at += 6) {
+            scene.click({80.0f, static_cast<float>(at)});
+        }
+        CHECK_FALSE(scene.view.songs_open());
+        CHECK(scene.view.open_playlist() == 0);
+        CHECK_FALSE(scene.view.picked_song());
+        REQUIRE(scene.wait_until_loaded());
+        CHECK(scene.library.state().tracks->playlist_id == "p.1");
+
+        // Signed out, nothing of the account stays open.
+        scene.click({80.0f, *y});
+        REQUIRE(scene.view.songs_open());
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        CHECK_FALSE(scene.view.songs_open());
+    }
+    SECTION("in a library without playlists") {
+        Scene scene{nullptr, false};
+        scene.server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
+                            am::test::Answer{.body = R"({"data":[]})"});
+        scene.server.answer(std::string{kSongsPath}, {.body = std::string{kTracksP1Json}});
+        REQUIRE(scene.wait_until_loaded());
+        const auto y = open_songs(scene);
+        REQUIRE(y);
+        REQUIRE(scene.library.state().tracks);
+        CHECK(scene.library.state().tracks->tracks.size() == 2);
+        scene.frame();
+        CHECK(scene.view.songs_open());
+        for (int at = static_cast<int>(*y); scene.view.songs_open() && at < 400; at += 6) {
+            scene.click({80.0f, static_cast<float>(at)}); // down to Your Library
+        }
+        CHECK_FALSE(scene.view.songs_open());
+        scene.frame();
+    }
 }

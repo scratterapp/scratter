@@ -91,6 +91,8 @@ TEST_CASE("an album comes out with its tracks", "[catalog]") {
     // Escapes come out as the characters they stand for.
     CHECK(album->tracks[1].title == "\"Quoted\" Stairs");
     CHECK(album->tracks[1].artist == "The Sample Quartet feat. José Niño");
+    CHECK(album->tracks[1].explicit_words);
+    CHECK_FALSE(first.explicit_words);
 
     // A track with no artwork, on the second disc, with a title in UTF-8.
     const Song& last = album->tracks[2];
@@ -300,6 +302,22 @@ TEST_CASE("null counts as missing", "[catalog]") {
     CHECK(songs_error(R"({"data":null})") == ParseError::NoResource);
 }
 
+TEST_CASE("only an explicit content rating marks a song (#682)", "[catalog]") {
+    Fixture f;
+    const auto list = songs(f, R"({"data":[{"id":"1","attributes":{"contentRating":"explicit"}},
+                            {"id":"2","attributes":{"contentRating":"clean"}},
+                            {"id":"3","attributes":{"contentRating":null}},
+                            {"id":"4","attributes":{"contentRating":"something new"}},
+                            {"id":"5","attributes":{}}]})");
+    REQUIRE(list.has_value());
+    REQUIRE(list->size() == 5);
+    CHECK((*list)[0].explicit_words);
+    for (std::size_t i = 1; i < list->size(); ++i) {
+        INFO(i);
+        CHECK_FALSE((*list)[i].explicit_words);
+    }
+}
+
 TEST_CASE("an id that isn't a number has catalog_id 0", "[catalog]") {
     Fixture f;
     const auto list = songs(f, R"({"data":[{"id":"i.abcDEF123"},{"id":"99999999999999999999"},
@@ -327,6 +345,7 @@ TEST_CASE("a field with the wrong type is an error", "[catalog]") {
              R"({"data":[{"id":"1","attributes":[]}]})",
              R"({"data":[{"id":"1","attributes":{"name":5}}]})",
              R"({"data":[{"id":"1","attributes":{"artistName":true}}]})",
+             R"({"data":[{"id":"1","attributes":{"contentRating":true}}]})",
              R"({"data":[{"id":"1","attributes":{"durationInMillis":"215347"}}]})",
              R"({"data":[{"id":"1","attributes":{"durationInMillis":-1}}]})",
              R"({"data":[{"id":"1","attributes":{"durationInMillis":1.5}}]})",
