@@ -91,6 +91,8 @@ class LibraryView {
     // Whether the last frame scrolled a pane back to where it was, once: that
     // shows a frame later, and no event may come to draw it.
     [[nodiscard]] bool take_scrolled() { return std::exchange(scrolled_, false); }
+    // All the library's songs (#679), rather than a playlist's.
+    [[nodiscard]] bool songs_open() const { return open_id_ == kLibrarySongsId; }
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
     [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
     [[nodiscard]] const SongMenu& song_menu() const { return song_menu_; }
@@ -135,6 +137,7 @@ class LibraryView {
                         std::string_view playlist_name, const DaemonState& state, DaemonLink& link);
     void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);
     void close_panes();
+    void open_songs_of(std::string_view playlist_id, LibraryState& lib);
     void forget_clicks();
     void clear_asked_queue();
     void follow_active_playlist(const DaemonState& state);

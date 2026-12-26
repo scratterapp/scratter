@@ -3759,6 +3759,26 @@ TEST_CASE("Add to queue on Home adds a mix, and a station has no menu (#466)",
 namespace {
 
 // The library with Albums in its side bar, and two albums from the server.
+// Clicks down the side bar until Songs is open, and waits for them. Returns where
+// it was, or nothing.
+std::optional<float> open_songs(Scene& scene) {
+    for (int y = 0; y < 400; y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        if (!scene.view.songs_open()) {
+            continue;
+        }
+        for (int i = 0; i < 500; ++i) {
+            scene.frame();
+            if (scene.library.state().tracks_status == am::client::TracksStatus::Ready) {
+                return static_cast<float>(y);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
 struct AlbumsScene {
     static constexpr ImVec2 kSize{960.0f, 600.0f};
     static constexpr std::string_view kAlbums = "/v1/me/library/albums?limit=100";
@@ -5011,4 +5031,61 @@ TEST_CASE("the screen to remember follows the side bar, but not to Settings (#68
     }
     REQUIRE_FALSE(s.scene.view.settings_open());
     CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Playlists);
+}
+
+TEST_CASE("Songs in the side bar shows all the library's songs and plays them (#679)") {
+    const Headless imgui{{960.0f, 600.0f}};
+    constexpr std::string_view kSongsPath = "/v1/me/library/songs?limit=100";
+    SECTION("next to the playlists") {
+        Scene scene;
+        scene.server.answer(std::string{kSongsPath}, {.body = std::string{kTracksP2Json}});
+        REQUIRE(scene.wait_until_loaded());
+        CHECK_FALSE(scene.view.songs_open());
+        const auto y = open_songs(scene);
+        REQUIRE(y);
+        const am::client::LibraryState lib = scene.library.state();
+        REQUIRE(lib.tracks_status == am::client::TracksStatus::Ready);
+        REQUIRE(lib.tracks->tracks.size() == 1);
+        CHECK(lib.tracks->tracks[0].title == "Grid Paper");
+        for (int row = 200; !scene.view.asked_queue_request() && row < 480; row += 8) {
+            scene.double_click({500.0f, static_cast<float>(row)});
+        }
+        CHECK(scene.view.asked_queue_request());
+        CHECK(scene.view.picked_song() == 0);
+
+        // The first playlist, which was open before, and a song isn't picked in it.
+        for (int at = static_cast<int>(*y); scene.view.songs_open() && at < 400; at += 6) {
+            scene.click({80.0f, static_cast<float>(at)});
+        }
+        CHECK_FALSE(scene.view.songs_open());
+        CHECK(scene.view.open_playlist() == 0);
+        CHECK_FALSE(scene.view.picked_song());
+        REQUIRE(scene.wait_until_loaded());
+        CHECK(scene.library.state().tracks->playlist_id == "p.1");
+
+        // Signed out, nothing of the account stays open.
+        scene.click({80.0f, *y});
+        REQUIRE(scene.view.songs_open());
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        CHECK_FALSE(scene.view.songs_open());
+    }
+    SECTION("in a library without playlists") {
+        Scene scene{nullptr, false};
+        scene.server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
+                            am::test::Answer{.body = R"({"data":[]})"});
+        scene.server.answer(std::string{kSongsPath}, {.body = std::string{kTracksP1Json}});
+        REQUIRE(scene.wait_until_loaded());
+        const auto y = open_songs(scene);
+        REQUIRE(y);
+        REQUIRE(scene.library.state().tracks);
+        CHECK(scene.library.state().tracks->tracks.size() == 2);
+        scene.frame();
+        CHECK(scene.view.songs_open());
+        for (int at = static_cast<int>(*y); scene.view.songs_open() && at < 400; at += 6) {
+            scene.click({80.0f, static_cast<float>(at)}); // down to Your Library
+        }
+        CHECK_FALSE(scene.view.songs_open());
+        scene.frame();
+    }
 }
