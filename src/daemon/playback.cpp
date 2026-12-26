@@ -478,7 +478,7 @@ void Playback::end_song_if_stuck() {
     }
     if (now() - *at_end_since_ >= kEndOfSongGrace) {
         at_end_since_.reset();
-        song_ended();
+        move_on(false);
     }
 }
 
@@ -597,7 +597,10 @@ void Playback::next_or_stop() {
     }
 }
 
-void Playback::song_ended() {
+void Playback::song_ended() { move_on(true); }
+
+// `page_said_so`: the page is well, so it may have gone on to the next song already.
+void Playback::move_on(bool page_said_so) {
     std::optional<std::size_t> to;
     if (repeat_ == common::RepeatMode::One && !queue_.empty()) {
         to = queue_.index();
@@ -606,9 +609,32 @@ void Playback::song_ended() {
     } else if (repeat_ == common::RepeatMode::All && !queue_.empty()) {
         to = 0;
     }
-    if (!to || play_item(*to) != CommandStatus::Ok) {
+    if (to && page_said_so && page_plays_on_into(*to)) {
+        play_on_into(*to);
+    } else if (!to || play_item(*to) != CommandStatus::Ok) {
         stop_song();
     }
+}
+
+// Whether the page has that song lined up after this one, so MusicKit goes on to it by itself.
+bool Playback::page_plays_on_into(std::size_t index) const noexcept {
+    return index == queue_.index() + 1 && next_song_id() != 0 && next_song_id() == page_next_ &&
+           !switching_ && !seeking_ && !settling_ && audio_.state() == PlaybackState::Playing;
+}
+
+// Unlike a switch, the audio isn't stopped: that would cut off the end of the old song, still in
+// the ring, and the start of the new one (#652). The page finds the song already playing.
+void Playback::play_on_into(std::size_t index) {
+    queue_.move_to(index);
+    playing_index_ = index;
+    song_id_ = queue_.current().catalog_id;
+    song_ = {};
+    song_track_load_ = 0;
+    song_retried_ = false;
+    at_end_since_.reset();
+    request_song(false);
+    audio_.set_position_frames(0);
+    call(hooks_.switched);
 }
 
 bool Playback::set_repeat(common::RepeatMode mode) noexcept {
