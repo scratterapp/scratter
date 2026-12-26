@@ -261,7 +261,9 @@ int run_amctl(std::vector<std::string> args) {
 
 std::string read_file(const std::filesystem::path& path) {
     std::ifstream in(path);
-    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    std::ostringstream text;
+    text << in.rdbuf();
+    return text.str();
 }
 
 // What CEF needs to start in a test: it draws nothing but still opens the
@@ -677,8 +679,7 @@ static int zombie_children_of(pid_t pid) {
         if (pid_text.find_first_not_of("0123456789") != std::string::npos) {
             continue; // /proc/self, /proc/net and so on
         }
-        std::ifstream in(entry.path() / "stat");
-        std::string stat((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const std::string stat = read_file(entry.path() / "stat");
         // "<pid> (<name>) <state> <ppid> ...": the name can hold spaces and
         // brackets, so start after the last ')'.
         const auto close = stat.rfind(')');

@@ -1344,6 +1344,7 @@ TEST_CASE("WebView2's crash dumps are deleted when the web view starts and close
     plant(old_dump, kStorageMarker);
     Seen seen;
     const Pages pages = test_pages();
+    auto closing = std::chrono::steady_clock::now();
     {
         auto view = start(options_for(seen, pages, profile.path()));
         if (!view) {
@@ -1353,7 +1354,19 @@ TEST_CASE("WebView2's crash dumps are deleted when the web view starts and close
         REQUIRE(load_page(*view, seen, "a.html"));
         plant(new_dump, kStorageMarker);
         REQUIRE(std::filesystem::exists(new_dump));
+        closing = std::chrono::steady_clock::now();
     }
+    const auto took = std::chrono::steady_clock::now() - closing;
+    // The web view waits 10 s for its browser to quit. One that takes longer still has the
+    // folder open, and then the dumps go at the next start (webview2_profile.hpp).
+    if (took >= 10s && std::filesystem::exists(new_dump)) {
+        WARN("the browser took over 10 s to quit, so the next start has to delete the dump");
+        Seen next;
+        auto view = start(options_for(next, pages, profile.path()));
+        REQUIRE(view);
+    }
+    INFO("closing took " << std::chrono::duration_cast<std::chrono::milliseconds>(took).count()
+                         << " ms");
     CHECK(!std::filesystem::exists(new_dump));
 }
 
