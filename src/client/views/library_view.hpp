@@ -7,6 +7,7 @@
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
 #include "client/views/albums_view.hpp"
+#include "client/views/autoplay_button.hpp"
 #include "client/views/home_view.hpp"
 #include "client/views/now_playing.hpp"
 #include "client/views/queue_view.hpp"
@@ -83,6 +84,7 @@ class LibraryView {
     [[nodiscard]] bool songs_open() const { return open_id_ == kLibrarySongsId; }
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
     [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
+    [[nodiscard]] bool autoplay_shown() const { return autoplay_.shown(); }
     [[nodiscard]] const SongMenu& song_menu() const { return song_menu_; }
 
     [[nodiscard]] bool note_shown() const { return !song_menu_.note().empty(); }
@@ -195,6 +197,7 @@ class LibraryView {
 
     RepeatButton repeat_;
     ShuffleButton shuffle_;
+    AutoplayButton autoplay_;
 
     SeekBar seek_;
     float volume_width_ = 0.0f;

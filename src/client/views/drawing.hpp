@@ -29,6 +29,8 @@ enum class Icon : std::uint8_t {
     RepeatOne,
     ShuffleOff,
     ShuffleOn,
+    AutoplayOff,
+    AutoplayOn,
     Queue,
     Expand
 };

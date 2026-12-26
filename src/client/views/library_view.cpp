@@ -338,6 +338,16 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, em * 1.5f});
         ImGui::BeginChild("##queue", {queue_width - gap, upper_height},
                           ImGuiChildFlags_AlwaysUseWindowPadding);
+        autoplay_.follow(state);
+        if (autoplay_.offered()) {
+            // In the top right corner, beside the pane's name.
+            const ImVec2 top_left = ImGui::GetCursorPos();
+            const float radius = em * 1.05f;
+            ImGui::SetCursorPos({top_left.x + ImGui::GetContentRegionAvail().x - radius * 2.0f,
+                                 top_left.y + em * 0.9f});
+            autoplay_.draw("##autoplay", radius, link);
+            ImGui::SetCursorPos(top_left);
+        }
         if (const std::optional<QueueEdit> edit = queue_->draw(fonts, state)) {
             send_queue_edit(*edit, state, link);
         }

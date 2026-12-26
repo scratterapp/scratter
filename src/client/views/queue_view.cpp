@@ -81,12 +81,15 @@ void QueueView::draw_drag(float left, float right, float top, float row_height,
         dragged_.reset();
         return;
     }
-    const std::size_t count = shown_list_->items.size();
+    const std::size_t lines = shown_list_->items.size() + headings_.count();
     const float mouse_y = ImGui::GetMousePos().y;
-    // Where the dragged row's top is now, in rows from the top of the list.
-    const float at = std::clamp(std::round((mouse_y - grabbed_at_ - top) / row_height), 0.0f,
-                                static_cast<float>(count - 1));
-    const auto to = static_cast<std::size_t>(at);
+    // Where the dragged row's top is now, in lines from the top of the list.
+    const auto line =
+        static_cast<std::size_t>(std::clamp(std::round((mouse_y - grabbed_at_ - top) / row_height),
+                                            0.0f, static_cast<float>(lines - 1)));
+    // Coming down onto a heading it stays above it, coming up below it.
+    const std::size_t under = headings_.row_at(line);
+    const std::size_t to = headings_.heading_at(line) && under > *dragged_ ? under - 1 : under;
     const bool dropped = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
     if (!dropped && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         dragged_.reset(); // the window lost the focus, and with it where the mouse was
@@ -103,7 +106,8 @@ void QueueView::draw_drag(float left, float right, float top, float row_height,
         return;
     }
     if (to != *dragged_) {
-        const float y = top + (to > *dragged_ ? at + 1.0f : at) * row_height;
+        const std::size_t edge = headings_.line_of(to) + (to > *dragged_ ? 1 : 0);
+        const float y = top + static_cast<float>(edge) * row_height;
         ImGui::GetWindowDrawList()->AddLine({left, y}, {right, y}, to_u32(palette::kText),
                                             ImGui::GetFontSize() * 0.12f);
     }
@@ -154,6 +158,9 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
     const std::optional<std::size_t> current =
         list_on_its_way ? shown_current_ : current_queue_row(*list, state);
 
+    if (last_list != shown_list_) {
+        headings_ = queue_headings(*list);
+    }
     // Only added up again for another list or name, not every frame.
     if (length_of_ != shown_list_ || length_changes_ != known_.changes()) {
         length_of_ = shown_list_;
@@ -214,7 +221,8 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
             *shown_current_ < last_list->items.size() && *current < list->items.size() &&
             last_list->items[*shown_current_].catalog_id == list->items[*current].catalog_id;
         const bool moved_on = current != shown_current_ && !same_song && !dragged_;
-        const float row_y = ImGui::GetCursorPosY() + static_cast<float>(*current) * row_height;
+        const float row_y =
+            ImGui::GetCursorPosY() + static_cast<float>(headings_.line_of(*current)) * row_height;
         const float view_top = ImGui::GetScrollY();
         const float view_bottom = view_top + ImGui::GetWindowHeight();
         const bool in_view = row_y >= view_top && row_y + row_height <= view_bottom;
@@ -232,14 +240,22 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
     std::vector<std::uint64_t> visible_unnamed;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int>(list->items.size()), row_height);
+    clipper.Begin(static_cast<int>(list->items.size() + headings_.count()), row_height);
     if (dragged_ && *dragged_ < list->items.size()) {
         // Out of sight too, or ImGui would take the mouse press from it.
-        clipper.IncludeItemByIndex(static_cast<int>(*dragged_));
+        clipper.IncludeItemByIndex(static_cast<int>(headings_.line_of(*dragged_)));
     }
     while (clipper.Step()) {
-        for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
-            const auto index = static_cast<std::size_t>(row);
+        for (int line = clipper.DisplayStart; line < clipper.DisplayEnd; ++line) {
+            const std::size_t index = headings_.row_at(static_cast<std::size_t>(line));
+            if (headings_.heading_at(static_cast<std::size_t>(line))) {
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                ImGui::SetCursorScreenPos({left, at.y + row_height - em * 1.4f});
+                small_caps(fonts, index == headings_.yours ? "ADDED BY YOU" : "AUTOPLAY", kTextDim);
+                ImGui::SetCursorScreenPos({left, at.y});
+                ImGui::Dummy({right - left, row_height});
+                continue;
+            }
             const QueueRowText text = queue_row_text(list->items[index], known_);
             if (needs_name_lookup(list->items[index], known_)) {
                 visible_unnamed.push_back(list->items[index].catalog_id);
@@ -247,7 +263,7 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
             const bool playing = current == index;
             const bool played = current && index < *current;
             const ImVec2 at = ImGui::GetCursorScreenPos();
-            ImGui::PushID(row);
+            ImGui::PushID(static_cast<int>(index));
             const bool clicked = ImGui::InvisibleButton("##row", {right - left, row_height},
                                                         ImGuiButtonFlags_EnableNav);
             const bool hovered = ImGui::IsItemHovered();

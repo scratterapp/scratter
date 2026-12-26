@@ -48,7 +48,7 @@ class QueueView {
     bool draw_menu(std::size_t index, std::optional<std::size_t> current,
                    std::optional<QueueEdit>& edit);
     // While a row is dragged: the line where it would go, scrolling near the
-    // panel's edges, and the move once it's let go. `top` is where row 0 is.
+    // panel's edges, and the move once it's let go. `top` is where the first line is.
     void draw_drag(float left, float right, float top, float row_height,
                    std::optional<QueueEdit>& edit);
 
@@ -60,6 +60,7 @@ class QueueView {
     std::optional<std::uint64_t> length_;
     std::shared_ptr<const common::QueueList> length_of_;
     std::uint64_t length_changes_ = 0;
+    QueueHeadings headings_; // of shown_list_
     std::uint64_t store_changes_ = 0;
     std::optional<std::size_t> shown_current_;
     bool scroll_to_current_ = true;

@@ -106,6 +106,22 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
         }
         break;
     }
+    case Icon::AutoplayOff:
+    case Icon::AutoplayOn: {
+        // An infinity sign: the music doesn't end. Off is drawn dimmer, like
+        // repeat.
+        const ImU32 line = icon == Icon::AutoplayOff ? to_u32(kText, alpha * 0.5f) : ink;
+        constexpr float kPi = 3.14159265f;
+        constexpr int kPoints = 40;
+        for (int i = 0; i < kPoints; ++i) {
+            const float t = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(kPoints);
+            const float wide = r * 0.50f / (1.0f + std::sin(t) * std::sin(t));
+            draw.PathLineTo(
+                {c.x + wide * std::cos(t), c.y + wide * std::sin(t) * std::cos(t) * 1.15f});
+        }
+        draw.PathStroke(line, r * 0.11f, ImDrawFlags_Closed);
+        break;
+    }
     case Icon::Previous:
     case Icon::Next: {
         // A bar and a triangle pointing at it: |< for Previous, >| for Next.

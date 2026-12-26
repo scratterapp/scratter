@@ -57,6 +57,7 @@ struct Request {
     std::uint8_t volume_percent = 0;          // SetVolume only
     RepeatMode repeat_mode = RepeatMode::Off; // SetRepeatMode only
     bool shuffle = false;                     // SetShuffle only
+    bool autoplay = false;                    // SetAutoplay only
     EqualizerBody equalizer{};                // SetEqualizer only
     TrackSource source = TrackSource::Tone;   // LoadTrack only
     std::uint64_t position_micros = 0;        // Seek only
@@ -340,6 +341,7 @@ struct DaemonLink::Impl {
                 s.volume_percent = body->volume_percent;
                 s.repeat_mode = body->repeat_mode;
                 s.shuffle = body->shuffle != 0;
+                s.autoplay = body->autoplay;
                 s.position_micros = body->position_micros;
             });
             return true;
@@ -569,6 +571,9 @@ struct DaemonLink::Impl {
             return transmit(
                 encode_message(make_header(Opcode::QueueShuffleReq, r.id),
                                QueueShuffleBody{.on = std::uint8_t{r.shuffle}, .reserved = {}}));
+        case Command::SetAutoplay:
+            return transmit(encode_message(make_header(Opcode::SetAutoplayReq, r.id),
+                                           SetAutoplayBody{.on = std::uint8_t{r.autoplay}}));
         case Command::SetEqualizer:
             return transmit(
                 encode_message(make_header(Opcode::SetEqualizerReq, r.id), r.equalizer));
@@ -712,6 +717,12 @@ RequestId DaemonLink::set_shuffle(bool on) {
     Request request;
     request.command = Command::SetShuffle;
     request.shuffle = on;
+    return impl_->enqueue(std::move(request));
+}
+RequestId DaemonLink::set_autoplay(bool on) {
+    Request request;
+    request.command = Command::SetAutoplay;
+    request.autoplay = on;
     return impl_->enqueue(std::move(request));
 }
 RequestId DaemonLink::set_equalizer(const EqualizerBody& wanted) {
