@@ -7,10 +7,13 @@
 //   theme=midnight
 //   place=200,120,1024,600
 //   maximized=yes
+//   mini=1500,40,400,160
 //
 // `place` is x, y, width and height, as SDL counts them, and `maximized` is only
 // there for a window that was. `albums_sort` and `playlists_sort` are only there
 // when it isn't Apple's order.
+// `mini` is the mini player's, apart from the big
+// window's so that neither takes the other's.
 //
 // A file of its own, since the window and the daemon run and save at the same
 // time. Someone may have edited it, or a newer window written it: a line it
@@ -63,9 +66,10 @@ struct WindowPlace {
 
 struct WindowSettings {
     ThemeId theme = kThemes[0].id;
-    std::optional<WindowPlace> place = std::nullopt; // none before the first close
     ListSort albums_sort = ListSort::Apple;
-    ListSort playlists_sort = ListSort::Apple; // never by artist
+    ListSort playlists_sort = ListSort::Apple;            // never by artist
+    std::optional<WindowPlace> place = std::nullopt;      // none before the first close
+    std::optional<WindowPlace> mini_place = std::nullopt; // never maximized
 
     friend bool operator==(const WindowSettings&, const WindowSettings&) = default;
 };
@@ -78,6 +82,10 @@ struct WindowSettings {
         if (place->maximized) {
             text += "maximized=yes\n";
         }
+    }
+    if (const auto& mini = settings.mini_place) {
+        text += "mini=" + std::to_string(mini->x) + "," + std::to_string(mini->y) + "," +
+                std::to_string(mini->width) + "," + std::to_string(mini->height) + "\n";
     }
     if (settings.albums_sort != ListSort::Apple) {
         text += "albums_sort=" + std::string{sort_key(settings.albums_sort)} + "\n";
@@ -119,6 +127,7 @@ struct WindowSettings {
     constexpr std::string_view kPlaceKey = "place=";
     constexpr std::string_view kAlbumsKey = "albums_sort=";
     constexpr std::string_view kPlaylistsKey = "playlists_sort=";
+    constexpr std::string_view kMiniKey = "mini=";
     WindowSettings settings;
     bool maximized = false;
     while (!text.empty()) {
@@ -137,6 +146,8 @@ struct WindowSettings {
         } else if (line.starts_with(kPlaylistsKey)) {
             const ListSort sort = sort_from_key(line.substr(kPlaylistsKey.size()));
             settings.playlists_sort = sort == ListSort::Name ? sort : ListSort::Apple;
+        } else if (line.starts_with(kMiniKey)) {
+            settings.mini_place = read_window_place(line.substr(kMiniKey.size()));
         }
         if (!line.starts_with(kThemeKey)) {
             continue;

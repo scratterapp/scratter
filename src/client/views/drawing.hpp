@@ -30,7 +30,8 @@ enum class Icon : std::uint8_t {
     ShuffleOff,
     ShuffleOn,
     Queue,
-    Expand
+    Expand,
+    Mini
 };
 
 // A round button with an icon drawn on it. ImGui's own buttons are text in a
