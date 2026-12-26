@@ -152,6 +152,10 @@ jobs:
           # What SDL3 needs to build its X11 and Wayland drivers for am-ui
           # (docs/SETUP.md). The test runs it with SDL's offscreen driver.
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
+      - name: Install a hidden screen
+        # With these the build adds the try_window test: the real window on Xvfb.
+        if: env.PRESET == 'linux-debug'
+        run: sudo apt-get install --no-install-recommends -y xvfb xdotool imagemagick
       - name: Allow ThreadSanitizer's memory layout
         if: env.PRESET == 'linux-tsan'
         # TSan aborts on Ubuntu's default ASLR entropy ("unexpected memory mapping").
