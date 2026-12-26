@@ -52,3 +52,7 @@ and `src/daemon/` with [Mull](https://github.com/mull-project/mull) and lists ea
 change the tests still pass on, in the run's summary. It never fails a PR; a
 surviving mutant is a line worth a test, or an issue saying why not.
 `tools/mutation/mull.yml` sets what it mutates.
+
+`tools/ci_report/ci_report.py` prints how long pull requests wait for CI, the slowest
+job and step, and how many jobs were flaky, for this week and the one before. Run it
+before and after a change meant to make CI faster.
