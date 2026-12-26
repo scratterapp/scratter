@@ -152,8 +152,8 @@ std::optional<std::size_t> draw_song_rows(std::span<const net::Song> songs, Song
 
             const float title_y = at.y + row_height * 0.5f - em * 1.0f;
             const ImVec4 title_color = (lit || song.catalog_id != 0) ? kText : kTextDim;
-            bool cut = draw_fitted(draw, {at_x.title_x, title_y}, song.title, at_x.title_width,
-                                   to_u32(title_color));
+            bool cut = draw_title(draw, {at_x.title_x, title_y}, song.title, at_x.title_width,
+                                  to_u32(title_color), song.explicit_words);
             ImGui::PushFont(nullptr, kBodySize * 0.82f);
             cut = draw_fitted(draw, {at_x.title_x, title_y + em * 1.15f}, song.artist,
                               at_x.title_width, to_u32(kTextDim)) ||

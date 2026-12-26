@@ -338,6 +338,12 @@ Status read_song_attributes(od::value value, LinearArena& arena, Song& song,
         if (key == "discNumber") {
             return read_u32(field, song.disc_number);
         }
+        if (key == "contentRating") {
+            std::string_view rating;
+            Status peeked = peek_string(field, rating);
+            song.explicit_words = rating == "explicit";
+            return peeked;
+        }
         if (key == "artwork") {
             return read_artwork(field, arena, song.artwork);
         }

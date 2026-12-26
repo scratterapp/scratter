@@ -53,6 +53,11 @@ bool chip(const char* label, bool lit);
 // in a tooltip.
 bool draw_fitted(ImDrawList& draw, ImVec2 pos, std::string_view text, float width, ImU32 color);
 
+// A song's title, as draw_fitted(), with a small "E" after it when the song has
+// explicit words.
+bool draw_title(ImDrawList& draw, ImVec2 pos, std::string_view title, float width, ImU32 color,
+                bool explicit_words);
+
 // The small mark on the song that plays, where a list has the song's number. `at`
 // is the middle of its left edge.
 void draw_play_mark(ImDrawList& draw, ImVec2 at);
