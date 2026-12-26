@@ -73,6 +73,17 @@ cmake --build --preset linux-debug
 ctest --preset linux-debug
 ```
 
+To see the window without a desktop, or let a script click through it,
+`tools/try_window/try_window.py` opens it on a hidden screen and saves screenshots:
+
+```sh
+sudo pacman -S --needed xorg-server-xvfb xdotool imagemagick
+tools/try_window/try_window.py "key space" "shot paused"
+```
+
+On Ubuntu the packages are `xvfb xdotool imagemagick`. ctest runs it too when they're
+installed.
+
 To use it like a normal desktop app (launcher entry, taskbar icon, clicking
 the player in the media widget opens the window), install it into your home
 folder:

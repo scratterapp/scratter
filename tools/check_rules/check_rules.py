@@ -62,7 +62,9 @@ a multi-line /* */ comment still counts, so reword such a comment.
 
 commits: no AI attribution in the commit messages from BASE to HEAD (the
 commits in HEAD that BASE doesn't have): no co-author trailer naming an AI,
-no line saying an AI tool generated it, no link to a Claude session. CI
+no line saying an AI tool generated it, no link to a Claude session. Nor is
+an AI the author or committer, as in a cloud session that kept its own git
+identity. CI
 passes the pull request's base and head, or on a push the commit before and
 after it.
 
@@ -117,6 +119,8 @@ COAUTHOR = re.compile(r"^\s*co-" + r"authored-by:.*" + AI_NAMES, re.IGNORECASE)
 # Only a few marks between "with" or "by" and the name, as in "with [Name](link)",
 # so that a line that mentions a name later on doesn't count.
 GENERATED = re.compile(r"\bgener" + r"ated (?:with|by)\W{0,4}" + AI_NAMES, re.IGNORECASE)
+AI_IDENTITY = re.compile(
+    r"^claude( code)? <|\bcopilot\b|\bcodex\b|@(?:[\w-]+\.)*(?:anthropic|openai)\.com>", re.IGNORECASE)
 SESSION_LINK = re.compile(r"\bclaude" + r"\.ai/", re.IGNORECASE)
 
 # Only at the very start and the very end, so a description can still quote them.
@@ -593,11 +597,25 @@ def commit_messages(base: str, head: str, repo: Path = REPO) -> list[tuple[str, 
     return [(parts[i].strip(), parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
 
 
+def commit_identities(base: str, head: str, repo: Path = REPO) -> list[tuple[str, str, str]]:
+    """Returns (hash, "author" or "committer", "name <email>") for each commit in base..head."""
+    out = subprocess.run(
+        ["git", "-C", str(repo), "log", "--format=%H%x00author%x00%an <%ae>%n%H%x00committer%x00%cn <%ce>",
+         f"{base}..{head}"],
+        check=True, stdout=subprocess.PIPE, encoding="utf-8", errors="replace",
+    ).stdout
+    return [tuple(line.split("\0")) for line in out.splitlines()]
+
+
 def check_commits(base: str, head: str, repo: Path = REPO) -> list[str]:
     problems = []
     for sha, message in commit_messages(base, head, repo):
         for line in attribution_in(message):
             problems.append(f"commit {sha[:12]}: AI attribution in the message: {line}")
+    for sha, role, identity in commit_identities(base, head, repo):
+        if AI_IDENTITY.search(identity):
+            problems.append(f"commit {sha[:12]}: the {role} is an AI: {identity}; set git's user.name and "
+                            "user.email to a person's, then git commit --amend --reset-author")
     return problems
 
 
