@@ -36,6 +36,9 @@ screenshots (Linux; `--help` lists the steps). It isn't signed in and makes no s
 say in the PR what still needs a person with an Apple ID or ears. To check only the
 daemon, use `tools/smoke/smoke.py`.
 
+Before shipping any functional change, run the verify skill
+(`.claude/skills/verify/SKILL.md`) and put its tier and evidence in the PR.
+
 When a mistake repeats, add a check that fails on it. Add a line here only if no check
 can catch it.
 
