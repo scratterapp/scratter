@@ -1,10 +1,3 @@
-// Tests for reading a developer token (src/net/developer_token.hpp): what a
-// good one gives back, every way a file can be the wrong thing, and when it
-// counts as running out.
-//
-// The tokens here are made up: real header and payload JSON with a signature
-// of "sig", since nothing on our side checks the signature.
-
 #include "net/developer_token.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -24,7 +17,6 @@ using am::net::read_developer_token;
 using am::net::TokenError;
 using std::chrono::sys_seconds;
 
-// base64url without padding, as JWTs use.
 std::string base64url(std::string_view bytes) {
     constexpr std::string_view kAlphabet =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -45,7 +37,6 @@ std::string base64url(std::string_view bytes) {
     return out;
 }
 
-// The pieces of a token joined with dots, the way a JWT is written.
 std::string dotted(std::initializer_list<std::string_view> pieces) {
     std::string out;
     for (bool first = true; const std::string_view piece : pieces) {
@@ -123,7 +114,6 @@ TEST_CASE("a token needs exactly three non-empty base64url pieces", "[token]") {
     CHECK(error_of(dotted({header, "", "sig"})) == TokenError::NotJwt);
     CHECK(error_of(dotted({header, payload, ""})) == TokenError::NotJwt);
     CHECK(error_of(dotted({"", payload, "sig"})) == TokenError::NotJwt);
-    // Standard base64's + / = aren't base64url, and nor is a space inside.
     CHECK(error_of(dotted({header, payload, "si+g"})) == TokenError::NotJwt);
     CHECK(error_of(dotted({header, payload, "sig=="})) == TokenError::NotJwt);
     CHECK(error_of(dotted({header, " " + payload, "sig"})) == TokenError::NotJwt);
@@ -134,7 +124,6 @@ TEST_CASE("the header and payload have to be JSON objects", "[token]") {
     CHECK(error_of(make_token(R"({"alg":"ES256","kid":"K")", kPayload)) == TokenError::NotJson);
     CHECK(error_of(make_token(R"(["ES256"])", kPayload)) == TokenError::NotJson);
     CHECK(error_of(make_token(kHeader, R"({"iss":"T","iat":1,"exp":2}x)")) == TokenError::NotJson);
-    // Five characters can't be base64url for whole bytes.
     CHECK(error_of("abcde." + base64url(kPayload) + ".sig") == TokenError::NotJson);
 }
 
@@ -166,8 +155,6 @@ TEST_CASE("a token lasts more than nothing and at most six months", "[token]") {
     CHECK(error_of(make_token(kHeader, R"({"iss":"T","iat":100,"exp":15777101})")) ==
           TokenError::BadLifetime);
     CHECK_FALSE(error_of(make_token(kHeader, R"({"iss":"T","iat":100,"exp":101})")));
-    // Dates before 1970 or after 9999, including ones whose difference would
-    // overflow a 64-bit number.
     CHECK(error_of(make_token(
               kHeader, R"({"iss":"T","iat":-9223372036854775808,"exp":9223372036854775807})")) ==
           TokenError::BadLifetime);
@@ -203,7 +190,6 @@ TEST_CASE("a token is fresh, then expires soon, then expired", "[token]") {
     CHECK(am::net::freshness(expires_at, at(kExp + 1)) == Freshness::Expired);
 }
 
-// freshness() is constexpr, so the same holds at compile time.
 static_assert(am::net::freshness(sys_seconds{std::chrono::days{100}},
                                  sys_seconds{std::chrono::days{10}}) == Freshness::Fresh);
 static_assert(am::net::freshness(sys_seconds{std::chrono::days{100}},
@@ -212,7 +198,6 @@ static_assert(am::net::freshness(sys_seconds{std::chrono::days{100}},
                                  sys_seconds{std::chrono::days{100}}) == Freshness::Expired);
 
 TEST_CASE("a wiped secret is zeros, then empty", "[token]") {
-    // The zeros, on bytes the test still owns.
     std::array<char, 6> bytes{'s', 'e', 'c', 'r', 'e', 't'};
     am::net::wipe_bytes(bytes);
     CHECK(bytes == std::array<char, 6>{});
@@ -222,6 +207,6 @@ TEST_CASE("a wiped secret is zeros, then empty", "[token]") {
     CHECK(secret.empty());
 
     std::string empty;
-    am::net::wipe_secret(empty); // nothing to wipe is fine
+    am::net::wipe_secret(empty);
     CHECK(empty.empty());
 }

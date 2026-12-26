@@ -42,8 +42,6 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         state.playback == PlaybackState::Playing || state.playback == PlaybackState::Buffering;
     const common::TelemetrySnapshot& snapshot = telemetry.snapshot();
 
-    // A new connection: answers from before it (say "couldn't pause: the
-    // daemon isn't running" from while it was down) no longer apply.
     const bool new_connection = state.connection_count != seen_connection_;
     if (new_connection) {
         seen_connection_ = state.connection_count;
@@ -51,12 +49,8 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     }
     const bool fresh_result = state.last_result && state.last_result->id > results_after_;
 
-    // The volume to show: what this window asked for, until the daemon's state
-    // shows it. The daemon acks a request before it sends the new state, so
-    // letting go at the ack would flick the slider back for a frame. Also let
-    // go when that request failed (the daemon won't change), or when a newer
-    // answer arrived (request ids only go up, and the state event for ours
-    // came before it).
+    // Show what was asked until the daemon's state has it: it acks before sending the state. Give
+    // up if the request failed or a newer answer arrived.
     if (asked_volume_) {
         const bool answered = fresh_result && state.last_result->id >= asked_volume_id_;
         const bool failed = answered && state.last_result->id == asked_volume_id_ &&
@@ -75,8 +69,6 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     repeat_.follow(state);
     shuffle_.follow(state);
 
-    // The position to show, the same way: what this window seeked to, until
-    // the daemon's position is there (SeekBar).
     const bool loaded = has_loaded_track(state);
     const std::uint64_t daemon_position =
         telemetry.mapped() ? snapshot.pts_micros : state.position_micros;
@@ -102,9 +94,8 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
     ImGui::SetNextWindowSize(viewport->WorkSize);
-    // Nothing here scrolls (#343): with the wheel on, a window whose content
-    // ran a little past the bottom moved its widgets but not what's drawn
-    // straight onto it, like the volume bar and the dashed lines.
+    // Nothing scrolls (#343): scrolling moved widgets but not what's drawn straight onto the
+    // window.
     constexpr ImGuiWindowFlags kFlags = flags(
         ImGuiWindowFlags_NoDecoration, ImGuiWindowFlags_NoMove, ImGuiWindowFlags_NoSavedSettings,
         ImGuiWindowFlags_NoBringToFrontOnFocus, ImGuiWindowFlags_NoScrollWithMouse);
@@ -115,20 +106,13 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     const float em = ImGui::GetFontSize();
     const float edge = em * 1.5f;
     const float frame = ImGui::GetFrameHeight();
-    const float row_y = em * 1.2f; // the chips along the top
+    const float row_y = em * 1.2f;
     ImDrawList& draw = *ImGui::GetWindowDrawList();
 
-    // A soft light from the top that fades out before the bottom, so the
-    // window isn't one flat colour behind the cover.
     draw.AddRectFilledMultiColor(origin, {origin.x + size.x, origin.y + size.y * 0.75f},
                                  to_u32(kRaised, 0.9f), to_u32(kRaised, 0.9f),
                                  to_u32(kRaised, 0.0f), to_u32(kRaised, 0.0f));
 
-    // The way back to the library (views/library_view.cpp, #376): the same
-    // full-screen button as on its player bar, lit because this view is what's
-    // on, in the top corner where it stays in view however small the window
-    // gets. Escape does the same, unless a question is up or the position bar is
-    // held: those take it.
     const float back_radius = frame * 0.5f;
     float chips_left = size.x - edge - back_radius * 2.0f;
     ImGui::SetCursorPos({chips_left, row_y});
@@ -140,9 +124,6 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         screen = Screen::Library;
     }
 
-    // The Apple ID, left of it (#127): "Sign in" while nobody is, lit
-    // "Signed in" once someone is (a click asks, then signs out), and a word
-    // for the states in between.
     if (state.has_auth) {
         const float auth_width = auth_chip_width(state);
         chips_left -= em * 0.7f + auth_width;
@@ -150,8 +131,6 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         auth_chip(state, link);
     }
 
-    // Top left: the playlist it's playing from, or the app's name when
-    // nothing from a playlist plays.
     const float header_width = std::max(chips_left - edge - em, em);
     if (playing_from.empty()) {
         ImGui::SetCursorPos({edge, row_y + (frame - em * 0.82f) * 0.5f});
@@ -170,9 +149,6 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::PopFont();
     }
 
-    // What goes under the player, along the bottom: the row of
-    // switches, the Details lines over it when they're open, and the spectrum
-    // over those.
     const std::vector<std::string> details = [&] {
         std::vector<std::string> lines;
         if (!details_shown_) {
@@ -192,11 +168,6 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     const bool spectrum_drawn = spectrum_shown_ && size.y > em * 30.0f;
     const float spectrum_top = spectrum_bottom - em * 3.5f;
 
-    // Anything to say under the player: a sign-out the keyring refused (the
-    // daemon says so after its ack, so it isn't a command's answer; a keyring
-    // that wouldn't be read at all has the chip to say so instead), and the
-    // newest answer when it's a no. A later command that works replaces the
-    // answer, so it doesn't stay around once things are fine again.
     std::vector<std::string> problems;
     if (state.has_auth && state.auth_problem != common::AuthProblem::None &&
         !keyring_refused(state.auth, state.auth_problem)) {
@@ -209,16 +180,12 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         }
     }
 
-    // The player: one column in the middle, the cover at the top and the
-    // song, the position and the controls under it, all as wide as the cover.
-    // The cover takes what height is left over, up to about 34 em, and is
-    // left out when that's under 6 em.
     const float top = row_y + frame + em * 1.5f;
     const float bottom = (spectrum_drawn ? spectrum_top : switches_y) - em * 1.2f;
     const float title_size = kBodySize * 1.9f;
     const float subtitle_size = kBodySize * 1.25f;
-    const float big = em * 1.9f;   // play/pause's radius
-    const float small = em * 1.3f; // the other buttons'
+    const float big = em * 1.9f;
+    const float small = em * 1.3f;
     const float scale = em / kBodySize;
     const float under_cover = title_size * scale + em * 0.2f + subtitle_size * scale + em * 1.0f +
                               em + em * 0.3f + em + em * 0.9f + big * 2.0f + em * 0.9f + frame +
@@ -234,8 +201,6 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     const float block = (cover > 0.0f ? cover + em * 1.4f : 0.0f) + under_cover;
     float y = top + std::max(0.0f, (bottom - top - block) * 0.5f);
 
-    // The playing track's cover (#320), the same one as the library's player
-    // bar, with the same stand-in while it loads or when nothing is loaded.
     if (cover > 0.0f) {
         draw_cover(draw, {origin.x + left + (column - cover) * 0.5f, origin.y + y}, cover, 0,
                    covers_,
@@ -243,9 +208,6 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         y += cover + em * 1.4f;
     }
 
-    // What's playing, from the daemon's TrackChangedEvent (#38), and who
-    // it's by and from what album. Each is cut to the column with "…", the
-    // whole of it in a tooltip. Apple Music titles run long.
     auto fitted_line = [&](ImFont* font, float font_size, std::string_view text, ImVec4 color) {
         ImGui::PushFont(font, font_size);
         ImGui::SetCursorPos({left, y});
@@ -259,18 +221,12 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     const std::string title(displayed_track_title(state));
     fitted_line(fonts.display, title_size, title, kText);
     y += title_size * scale + em * 0.2f;
-    // The test films name which of the two films it is in the album line.
     const std::string from = displayed_track_subtitle(state, daemon);
     fitted_line(fonts.display_italic, subtitle_size, from, kTextDim);
     y += subtitle_size * scale + em * 1.0f;
 
-    // Where playback is, from the telemetry page, which the daemon updates
-    // many times a second. The window only redraws once a second while
-    // playing (FramePacer), which is all an m:ss clock needs. Greyed out when
-    // the page is stale.
     const std::uint64_t position = seek_.shown(daemon_position);
     if (length > 0) {
-        // A source with a length gets a bar you can drag (#39).
         ImGui::SetCursorPos({left, y});
         seek_.draw("##position", draw, ImGui::GetCursorScreenPos(), column, em, daemon_position,
                    length, link);
@@ -281,8 +237,6 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     }
     y += em + em * 0.3f;
 
-    // The clock under the bar's left end, and the length under its right
-    // end, or with no length (the tone) what the player is doing.
     ImGui::PushFont(fonts.body, kBodySize * 0.82f);
     const std::string clock = format_clock(position);
     draw.AddText({origin.x + left, origin.y + y},
@@ -293,10 +247,6 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::PopFont();
     y += em + em * 0.9f;
 
-    // The controls: shuffle at the left end, previous, play/pause and next in
-    // the middle, repeat at the right end. Previous and Next work through the
-    // daemon's play queue (#290), and like play/pause they need something
-    // loaded.
     const float middle_x = (left + right) * 0.5f;
     const float gap = em * 1.2f;
     const float previous_left = middle_x - big - gap - small * 2.0f;
@@ -321,18 +271,11 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     if (round_button("##next", "Next (Right)", Icon::Next, small, false, loaded)) {
         link.next();
     }
-    // Repeat at the right end (#318). No Stop button (#346): Play/Pause does
-    // what it was for, and keeps the place in the song.
     ImGui::SetCursorPos(
         {std::max(next_left + small * 2.0f + em * 0.8f, right - small * 2.0f), y + big - small});
     repeat_.draw("##repeat", small, link);
     y += big * 2.0f + em * 0.9f;
 
-    // The volume: a thin bar across the column, between "VOL" and the
-    // percentage. Under it is ImGui's slider, with its own look turned off,
-    // so dragging and the keyboard (Tab, space, then the arrows) work as
-    // they always have. Each change is sent while dragging, so the sound
-    // follows; that's one small local request per whole percent at most.
     {
         ImGui::PushFont(fonts.body_bold, kBodySize * 0.72f);
         const float label_width = ImGui::CalcTextSize("VOL").x;
@@ -388,14 +331,12 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         y += em * 1.4f;
     }
 
-    // The spectrum, when it's on and the window is tall enough for it.
     if (spectrum_drawn) {
         draw_spectrum(draw, {origin.x + edge, origin.y + spectrum_top},
                       {origin.x + size.x - edge, origin.y + spectrum_bottom},
                       snapshot.fft_magnitude_db, telemetry.fresh() ? 1.0f : 0.35f);
     }
 
-    // The Details lines, for hand testing, over the row that opens them.
     ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
     float line_y = details_y;
     for (const std::string& line : details) {
@@ -405,8 +346,6 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     }
     ImGui::PopStyleColor();
 
-    // Along the bottom, out of the player's way: the switches for the spectrum
-    // and Details, which change this window, not what plays.
     ImGui::SetCursorPos({edge, switches_y});
     if (chip("Spectrum", spectrum_shown_)) {
         spectrum_shown_ = !spectrum_shown_;

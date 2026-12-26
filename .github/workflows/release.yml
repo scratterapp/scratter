@@ -1,15 +1,7 @@
 name: Release
 
-# Builds the Windows installer, and for a version tag puts it in a draft
-# release:
-#
-#   git tag -s v0.1.0 -m "Scratter 0.1.0" && git push origin v0.1.0
-#
-# The tag has to be the version in the root CMakeLists.txt (a suffix like
-# v0.1.0-beta.1 makes it a pre-release) and on main. Nothing here publishes: a
-# person goes through docs/release-checklist.md and presses Publish. Run by
-# hand, or on a pull request that changes the packaging or cmake/, it only
-# builds and tests the installer and keeps it as an artifact.
+# Builds the Windows installer; a version tag (git tag -s v0.1.0) on main puts it in a draft
+# release. The tag must match the version in CMakeLists.txt. See docs/release-checklist.md.
 on:
   push:
     tags: ["v*"]
@@ -18,7 +10,7 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - "packaging/windows/**"
-      - "cmake/**" # how Release is built
+      - "cmake/**"
 
 permissions:
   contents: read
@@ -46,8 +38,6 @@ jobs:
             exit 1
           fi
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-      # Ninja and Inno Setup come with the runner. Without Inno Setup there's
-      # no installer target, so the installer step fails.
       - name: Configure
         run: cmake --preset windows-msvc-release
       - name: Build
@@ -67,8 +57,6 @@ jobs:
           [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", "$hash  $($setup[0].Name)`n")
           Get-Content dist/SHA256SUMS.txt
       - name: Install it, start it and uninstall it
-        # Silently, as a user without admin rights would get it. The window
-        # draws a few frames offscreen, like the am_ui_opens_and_closes test.
         env:
           SDL_VIDEO_DRIVER: offscreen
           SDL_RENDER_DRIVER: software
@@ -100,8 +88,7 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  # Its own job, so the token that can write releases is never in reach of the
-  # code being built.
+  # Its own job, so the release-writing token is never in reach of the code being built.
   draft:
     name: Draft release
     needs: windows

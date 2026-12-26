@@ -1,8 +1,5 @@
 #pragma once
 
-// Reading and replacing the window's small text files: window.ini
-// (window_settings.hpp) and recent-searches.txt (recent_searches.hpp).
-
 #include <cstddef>
 #include <expected>
 #include <filesystem>
@@ -13,7 +10,6 @@
 
 namespace am::client {
 
-// The first `most` bytes of `file`, or "" when there's nothing to read.
 [[nodiscard]] inline std::string read_small_file(const std::filesystem::path& file,
                                                  std::size_t most) {
     std::ifstream in(file, std::ios::binary);
@@ -23,8 +19,7 @@ namespace am::client {
     return text;
 }
 
-// Into a new file that then takes the old one's place, so a crash halfway
-// leaves the old one.
+// Written to a new file that replaces the old one, so a crash leaves the old one.
 [[nodiscard]] inline std::expected<void, std::error_code>
 replace_small_file(const std::filesystem::path& file, std::string_view text) {
     std::filesystem::path fresh = file;

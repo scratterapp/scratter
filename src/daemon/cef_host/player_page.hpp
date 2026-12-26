@@ -117,6 +117,9 @@ let waiting = false;      // an amLoad is waiting for amConfigure to finish
 let item = null;          // MusicKit's item for songId, once it has loaded
 let seekTo = null;        // an amSeek() from before the song had loaded
 let moving = null;        // the amSeek() MusicKit hasn't finished yet, which play waits for
+let songEnd = 0;          // the song's length as the daemon has it, in ms; 0 before am:track
+let atEnd = false;        // the last amSeek() was to the song's end
+let seeking = 0;          // how many seekToTime() calls MusicKit hasn't answered
 let element = null;       // the audio element this load plays through, once a seek has found it
 let nextId = null;        // the song after songId in the daemon's queue, if there is one
 let queued = null;        // nextId in MusicKit's queue: { id, index, item }
@@ -206,15 +209,18 @@ function sendTrack(fallback = false) {
   const known = !preview || (playing > 0 && (full <= 0 || playing < full - 1000));
   if (!known && (!fallback || trackSent)) return;
   const art = a.artwork?.url ?? item.artwork?.url ?? item.artworkURL ?? '';
+  const length = playing > 0 ? playing : full;
   trackSent = true;
   trackDone = known;
+  // The daemon counts at most 30 seconds of a preview (song_length()).
+  songEnd = preview ? Math.min(length, 30000) : length;
   say(`track ${songLoad} ${JSON.stringify({
     id: songId,
     title: a.name ?? item.title ?? '',
     artist: a.artistName ?? item.artistName ?? '',
     album: a.albumName ?? item.albumName ?? '',
     artwork_url: art.replace('{w}', '600').replace('{h}', '600'),
-    duration_ms: playing > 0 ? playing : full,
+    duration_ms: length,
     preview,
   })}`);
 }
@@ -354,6 +360,8 @@ async function load() {
   const mine = ++loads;
   ready = false;
   moving = null;
+  songEnd = 0;
+  atEnd = false;
   element = null;
   item = null;
   trackSent = false;
@@ -412,7 +420,7 @@ async function load() {
 
 async function play() {
   // Playing an element that is at its end starts it over from 0.
-  if (element?.ended) {
+  if (atEnd || element?.ended) {
     sayEnded();
     return;
   }
@@ -616,6 +624,7 @@ window.amPause = () => {
 window.amStop = () => {
   wanted = 'stop';
   seekTo = null;
+  atEnd = false;
   if (!music || !ready) return;
   const instance = music;
   const stopping = limited(() => instance.stop())
@@ -650,16 +659,35 @@ function songElement() {
   return element;
 }
 
+// Whether element `e` can play from `at` seconds without MusicKit's help.
+function hasLoaded(e, at) {
+  if (at >= e.duration) return true; // its end
+  const ranges = e.buffered;
+  for (let i = 0; i < ranges.length; ++i) {
+    if (ranges.start(i) <= at && at < ranges.end(i)) return true;
+  }
+  return false;
+}
+
 // amSeek(83.5) jumps to 1:23.5 from the start of the song (#534). It moves the
 // audio element, which is at once: seekToTime() waits about 250 ms first.
-// Without the element it has to be seekToTime(), which plays on from the old
-// spot if it's told to play before it has moved, so amPlay() waits for it. For
-// 5 seconds at most: a seek that's never answered mustn't leave the player
-// silent.
+// MusicKit loads a long song in parts, and only seekToTime() has it load the
+// part at the new spot: an element moved there would wait for good (#627).
+// So where the song hasn't loaded, or without the element, it's seekToTime(),
+// which plays on from the old spot if it's told to play before it has moved, so
+// amPlay() waits for it. For 5 seconds at most: a seek that's never answered
+// mustn't leave the player silent. A seek after one MusicKit hasn't answered is
+// MusicKit's too, or the older one could land last.
+// A seek to the song's end moves nothing, and the next amPlay() ends the song:
+// with another song queued the element's duration is Infinity, so it would wait
+// at the end without ever having ended (#626).
 const kSeekLimitMillis = 5000;
 
 window.amSeek = (seconds) => {
-  if (music && ready && songElement()) {
+  atEnd = ready && songEnd > 0 && Math.round(seconds * 1000) >= songEnd;
+  if (atEnd) {
+    moving = null;
+  } else if (music && ready && !seeking && songElement() && hasLoaded(element, seconds)) {
     moving = null;
     element.currentTime = seconds;
   } else if (music && ready) {
@@ -672,7 +700,9 @@ window.amSeek = (seconds) => {
       if (wanted === 'play') play();
     };
     const timer = setTimeout(moved, kSeekLimitMillis);
+    ++seeking;
     music.seekToTime(seconds).catch((e) => songError(mine, e)).then(() => {
+      --seeking;
       clearTimeout(timer);
       moved();
     });

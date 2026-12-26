@@ -1,15 +1,5 @@
 #pragma once
 
-// What the daemon says about its own test sources (issue #106): the title,
-// artist, album and cover art that the desktop's media widget (MPRIS, SMTC),
-// amctl and the window show.
-//
-// Apple Music tracks won't come from here. With MusicKit (#4) the page knows
-// what plays and tells the daemon, which hands it on the same two ways: to
-// MediaControls::set_track() and in a TrackChangedEvent. Until then this table
-// stands in for the page, so the whole path can be tried, and tested, without
-// CEF.
-
 #include "common/app_name.hpp"
 #include "common/ipc_messages.hpp"
 #include "media_controls.hpp"
@@ -21,15 +11,14 @@
 
 namespace am::daemon {
 
-// The film's poster, from Wikimedia Commons (CC BY 3.0, Blender Foundation).
-// The desktop fetches it itself; the daemon has no HTTP.
+// CC BY 3.0, Blender Foundation.
 inline constexpr std::string_view kTestFilmPoster =
     "https://upload.wikimedia.org/wikipedia/commons/thumb/7/70/Tos-poster.png/330px-Tos-poster.png";
 
 struct SourceInfo {
     std::string_view title;
     std::string_view artist;
-    std::string_view album; // for the films, which of the two it is
+    std::string_view album;
     std::string_view artwork_url;
 };
 
@@ -52,12 +41,11 @@ struct SourceInfo {
                 .artwork_url = kTestFilmPoster};
     case common::TrackSource::Catalog:
     case common::TrackSource::None:
-        return {}; // a song's title comes from Apple; None has nothing loaded
+        return {};
     }
     return {};
 }
 
-// For the media widget. `length` is 0 for the tone, which has no end.
 [[nodiscard]] inline pal::TrackInfo track_info(common::TrackSource source,
                                                std::chrono::microseconds length) {
     const SourceInfo info = source_info(source);
@@ -68,7 +56,6 @@ struct SourceInfo {
             .length = length};
 }
 
-// For the TrackChangedEvent that tells am-ui and amctl.
 [[nodiscard]] constexpr common::TrackChangedBody
 track_changed(common::TrackSource source, std::chrono::microseconds length) noexcept {
     const SourceInfo info = source_info(source);
@@ -86,7 +73,6 @@ track_changed(common::TrackSource source, std::chrono::microseconds length) noex
     };
 }
 
-// The link has to fit whole, or make_url_field() would leave it out.
 static_assert(kTestFilmPoster.size() <= common::kTrackArtworkUrlBytes);
 
 } // namespace am::daemon

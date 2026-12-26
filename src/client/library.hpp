@@ -1,9 +1,5 @@
 #pragma once
 
-// What the library view (views/library_view.cpp) says about playlists and how
-// it cuts long names short. Kept apart from the drawing so tests can check
-// them without a window (tests/test_library.cpp).
-
 #include "common/ipc_messages.hpp"
 #include "net/catalog_parser.hpp"
 
@@ -53,19 +49,13 @@ namespace am::client {
            total_length_text(micros);
 }
 
-// `text` cut short with "…" so it fits in `max_width`, or as it is when it
-// already fits. `measure` gives a string's width (in the window, ImGui's
-// CalcTextSize for the font in use). Cuts only between whole UTF-8 letters,
-// drops spaces left before the "…", and returns "" when not even the "…"
-// fits.
 template <std::invocable<std::string_view> Measure>
 [[nodiscard]] std::string elide(std::string_view text, float max_width, Measure measure) {
     if (measure(text) <= max_width) {
         return std::string{text};
     }
-    constexpr std::string_view kEllipsis = "\xE2\x80\xA6"; // …
+    constexpr std::string_view kEllipsis = "\xE2\x80\xA6";
     auto start_of_letter = [&](std::size_t at) {
-        // UTF-8 continuation bytes look like 10xxxxxx: step back over them.
         while (at > 0 && (static_cast<unsigned char>(text[at]) & 0xC0U) == 0x80U) {
             --at;
         }
@@ -76,8 +66,7 @@ template <std::invocable<std::string_view> Measure>
         candidate += kEllipsis;
         return measure(candidate) <= max_width;
     };
-    // The longest cut that fits, by halving: widths only grow with length.
-    std::size_t low = 0; // fits (or is 0)
+    std::size_t low = 0;
     std::size_t high = text.size();
     while (high - low > 1) {
         const std::size_t middle = low + (high - low) / 2;
@@ -99,22 +88,15 @@ template <std::invocable<std::string_view> Measure>
     return result;
 }
 
-// A playlist turned into QueueReplaceReq items ready for DaemonLink (#258).
 struct PlaylistQueue {
     std::vector<common::QueueItem> items;
     std::size_t start_index = 0;
 };
 
-// True when at least one track has a playable Apple Music catalog id.
 [[nodiscard]] inline bool has_playable_tracks(std::span<const net::Song> tracks) noexcept {
     return std::ranges::any_of(tracks, [](const net::Song& song) { return song.catalog_id != 0; });
 }
 
-// Builds an ordered play queue from `tracks`, skipping tracks without a
-// catalog id (`catalog_id == 0`) and capping at `common::kMaxQueueItems`.
-// When `start_row` is set, starts at that row (returning an empty queue if
-// `start_row` is out of range or unplayable) and preserves a window of up to
-// `kMaxQueueItems` around it.
 [[nodiscard]] inline PlaylistQueue
 build_playlist_queue(std::span<const net::Song> tracks,
                      std::optional<std::size_t> start_row = std::nullopt) {
@@ -152,8 +134,6 @@ build_playlist_queue(std::span<const net::Song> tracks,
     return queue;
 }
 
-// One of the rows build_playlist_queue() can start at, picked at random, or
-// nothing when no track can be played.
 template <std::uniform_random_bit_generator Rng>
 [[nodiscard]] std::optional<std::size_t> random_playable_row(std::span<const net::Song> tracks,
                                                              Rng& rng) {

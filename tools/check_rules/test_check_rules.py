@@ -6,6 +6,7 @@ ones are put together from pieces so that no attribution line appears in this
 file or in the repo's history.
 """
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -139,6 +140,43 @@ class CommitAttribution(unittest.TestCase):
             problems = check_rules.check_commits(base, head, repo)
         self.assertEqual(len(problems), 1)
         self.assertTrue(problems[0].startswith(f"commit {head[:12]}:"))
+
+    def test_flags_ai_identities(self):
+        for identity in ("Claude <noreply@anthropic.com>", "robbie <noreply@anthropic.com>",
+                         "Claude Code <me@example.com>",
+                         "claude[bot] <1+claude[bot]@users.noreply.github.com>",
+                         "copilot-swe-agent[bot] <1+Copilot@users.noreply.github.com>"):
+            with self.subTest(identity=identity):
+                self.assertTrue(check_rules.AI_IDENTITY.search(identity))
+        for identity in ("kero <kero@users.noreply.github.com>", "GitHub <noreply@github.com>",
+                         "Claude Dupont <claude@example.com>", "Claude <claude@example.com>",
+                         "Jane <jane.codex@example.com>", "Jean Copilot <jean@example.com>", "dependabot[bot] <support@github.com>"):
+            with self.subTest(identity=identity):
+                self.assertFalse(check_rules.AI_IDENTITY.search(identity))
+
+    def test_checks_author_and_committer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            person = {"NAME": "t", "EMAIL": "t@example.com"}
+            ai = {"NAME": "Claude", "EMAIL": "noreply@anthropic.com"}
+
+            def commit(author, committer):
+                env = {**os.environ,
+                       **{f"GIT_AUTHOR_{k}": v for k, v in author.items()},
+                       **{f"GIT_COMMITTER_{k}": v for k, v in committer.items()}}
+                subprocess.run(["git", "-C", tmp, "-c", "commit.gpgsign=false", "commit", "-q",
+                                "--allow-empty", "-m", "Add seek to amctl"], check=True, env=env)
+                return subprocess.run(["git", "-C", tmp, "rev-parse", "HEAD"], check=True,
+                                      capture_output=True, text=True).stdout.strip()
+
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            base = commit(ai, ai)
+            commit(person, person)
+            authored = commit(ai, person)
+            committed = commit(person, ai)
+            problems = check_rules.check_commits(base, committed, Path(tmp))
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(problems[0].startswith(f"commit {committed[:12]}: the committer"))
+        self.assertTrue(problems[1].startswith(f"commit {authored[:12]}: the author"))
 
     def test_own_sources_pass(self):
         # The patterns are built from pieces, so these files don't trip them.

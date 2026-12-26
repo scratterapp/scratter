@@ -1,8 +1,3 @@
-// Prints the Windows web view's audio bridge script
-// (src/pal/win32/web_audio_bridge.hpp), or with --layout the ring's layout
-// from web_audio_ring.hpp as JSON, for web_audio_bridge.test.js. Neither
-// header has Windows types in it, so this builds everywhere.
-
 #include "pal/win32/web_audio_bridge.hpp"
 #include "pal/win32/web_audio_ring.hpp"
 
