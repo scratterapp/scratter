@@ -332,9 +332,10 @@ int run_window(int argc, char** argv) {
     if (scale <= 0.0f) {
         scale = 1.0f;
     }
-    // The theme picked last time (#470), and where the window was (#610). Without
-    // a settings folder it's the usual ones, and a change is only for this run. The
-    // same goes for a window with a --name of its own (#542).
+    // The theme picked last time (#470), where the window was (#610) and on which
+    // screen (#684). Without a settings folder it's the usual ones, and a change
+    // is only for this run. The same goes for a window with a --name of its own
+    // (#542).
     const auto settings_folder =
         am::client::window_settings_folder(options->daemon_name, am::pal::settings_dir);
     am::client::WindowSettings settings = settings_folder
@@ -456,6 +457,7 @@ int run_window(int argc, char** argv) {
     library.set_queue(&queue_view);
     am::client::SettingsView settings_view{settings.theme, AM_CLIENT_VERSION, AM_REPO_URL};
     library.set_settings(&settings_view);
+    library.open_screen(settings.screen);
     am::client::Screen screen = am::client::kStartScreen;
 
     // The daemon's raise_count when the window last came to the front, and
@@ -627,7 +629,8 @@ int run_window(int argc, char** argv) {
         SDL_RenderPresent(renderer.get());
         const std::uint64_t drawn_at = SDL_GetTicks();
         pacer.on_frame_drawn(drawn_at);
-        if (albums_view.take_scrolled()) {
+        const bool page_scrolled = library.take_scrolled();
+        if (albums_view.take_scrolled() || page_scrolled) {
             pacer.on_event(); // ImGui only scrolls in the frame after it's asked to
         }
         // A cover that got no answer is asked for again by a frame drawn once its
@@ -651,9 +654,12 @@ int run_window(int argc, char** argv) {
     // While an edge of the window is dragged on Windows, the loop below is
     // stuck in SDL's event call, so this draws instead. Disarmed before
     // `update_window` and the locals it captures go out of scope (#421).
+    am::client::WindowDrag drag{window.get(), renderer.get()};
     const auto armed_live_redraw = live_redraw.arm([&] {
-        pacer.on_event();
-        update_window({});
+        if (drag.should_draw()) {
+            pacer.on_event();
+            update_window({});
+        }
     });
 
     while (!quit) {
@@ -679,17 +685,21 @@ int run_window(int argc, char** argv) {
             break;
         }
 
+        drag.ended();
         update_window(keys);
         am::client::follow_window_place(place, window.get());
     }
     am::client::follow_window_place(place, window.get());
     // Not after --frames, which is a measurement and not someone's window.
-    if (settings_folder && !options->frame_limit && place != settings.place) {
+    const am::client::LibraryScreen last_screen = library.screen_to_remember();
+    if (settings_folder && !options->frame_limit &&
+        (place != settings.place || last_screen != settings.screen)) {
         // Read again: another window may have saved a theme meanwhile.
         settings = am::client::load_window_settings(*settings_folder);
         settings.place = place;
+        settings.screen = last_screen;
         if (auto saved = am::client::save_window_settings(*settings_folder, settings); !saved) {
-            std::fprintf(stderr, "am-ui: couldn't save where the window is: %s\n",
+            std::fprintf(stderr, "am-ui: couldn't save where the window was: %s\n",
                          saved.error().message().c_str());
         }
     }
