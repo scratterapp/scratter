@@ -1528,6 +1528,65 @@ test('an amLoad of another song than the queued one loads it with setQueue', asy
     assert.equal(music.queues[1].song, '7');
 });
 
+const refused = { error: { errorCode: 'STREAM_UPSELL', description: 'More than one device.' } };
+
+test('a playback error with the next song queued loads this one again, once', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    music.currentPlaybackTime = 53;
+    p.elements.push({ readyState: 4, currentTime: 52.4 });
+    music.fire('mediaPlaybackError', refused);
+    music.fire('mediaPlaybackError', refused); // the same failure
+    await load(music);
+    assert.deepEqual(music.calls, ['setQueue', 'playLater', 'remove 1', 'setQueue']);
+    assert.equal(music.queues[1].song, '1');
+    assert.equal(music.queues[1].startTime, 52.4);
+    assert.equal(music.played, 2);
+    assert.deepEqual(p.events(), ['am:ready']);
+    assert.ok(p.logs().some((line) => line.includes('with 2 queued: STREAM_UPSELL')));
+    music.fire('mediaPlaybackError', refused); // now it's this song's own
+    assert.deepEqual(p.events(), [
+        'am:ready', 'am:error 1 not-playable STREAM_UPSELL: More than one device.',
+    ]);
+});
+
+test('after such an error the next song loads with setQueue', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    music.fire('mediaPlaybackError', refused);
+    await load(music);
+    music.state(S.completed);
+    p.page.amLoad('2', '2', '3');
+    p.page.amPlay();
+    await load(music);
+    assert.equal(music.queues[2].song, '2');
+    assert.equal(music.queues[2].startTime, undefined);
+    assert.equal(music.laters.at(-1).song, '3');
+    assert.deepEqual(p.events(), ['am:ready', 'am:ended 1']);
+});
+
+test('such an error leaves a paused song paused, and a stopped one alone', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    p.page.amPause();
+    music.fire('mediaPlaybackError', refused);
+    await load(music);
+    assert.equal(music.queues.length, 2);
+    assert.equal(music.played, 1);
+    p.page.amLoad('5', '2', '6');
+    await load(music);
+    music.laters.at(-1).resolve();
+    await settle();
+    p.page.amStop();
+    music.fire('mediaPlaybackError', refused);
+    await settle();
+    assert.equal(music.queues.length, 3);
+    assert.ok(!p.events().some((line) => line.startsWith('am:error')));
+});
+
 test('a playLater() that fails is only logged, and Next loads with setQueue', async () => {
     const p = openPage();
     const music = await configure(p);

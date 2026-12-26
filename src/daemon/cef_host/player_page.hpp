@@ -303,9 +303,9 @@ function onTimeChanged() {
   sendTrack();
 }
 
-// Takes the song queued before out of MusicKit's queue, or MusicKit would move
-// on to it when this one ends, and queues nextId instead.
-function replaceNext(mine) {
+// Takes the queued song out of MusicKit's queue, or MusicKit would move on to it
+// when this one ends.
+function dropNext() {
   const old = queued;
   queued = null;
   if (old && old.index !== music.nowPlayingItemIndex &&
@@ -316,7 +316,31 @@ function replaceNext(mine) {
       console.log(`next song ${old.id}: ${clean(e?.message ?? e)}`);
     }
   }
+}
+
+function replaceNext(mine) {
+  dropNext();
   queueNext(mine);
+}
+
+// MusicKit's own error, which doesn't say which song it's about. It fetches the
+// queued song's licence about 14 seconds before this one ends, and stops this
+// one if Apple refuses it, as it does while another device plays. So with a song
+// queued, this one is loaded again from where it was, once: nothing is queued
+// after it, so the next song loads with setQueue, which may take over from the
+// other device, and an error after that is this song's own.
+function playbackError(error) {
+  if (!underway || !queued || endSent) {
+    songError(loads, error);
+    return;
+  }
+  console.log(`with ${queued.id} queued: ${clean(error?.errorCode ?? '')} ` +
+              clean(error?.description || error?.message || error));
+  dropNext();
+  nextId = null;
+  if (wanted === 'stop') return;
+  seekTo = songElement() ? element.currentTime - songStart() : music.currentPlaybackTime;
+  load();
 }
 
 // Plays the queued song from MusicKit's queue, if it's songId and still there.
@@ -610,7 +634,7 @@ window.amConfigure = async (developerToken) => {
       // Until the current load's setQueue() has finished, MusicKit is still on
       // the previous song, and an error now is about that one. A failure of the
       // load itself comes from setQueue().
-      if (music === configured && ready) songError(loads, e?.error ?? e);
+      if (music === configured && ready) playbackError(e?.error ?? e);
     });
   }
   music = configured;
