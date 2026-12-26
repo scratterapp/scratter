@@ -1,24 +1,27 @@
 #pragma once
 
 // What the window remembers for next time: the theme (#464), where it was
-// (#610), and where the mini player was (#672). Lines of key=value in window.ini, in the folder
-// pal::settings_dir() gives, next to the daemon's settings.ini:
+// (#610), where the mini player was (#672) and which screen of the library was open
+// (#684). Lines of key=value in window.ini, in the folder pal::settings_dir() gives,
+// next to the daemon's settings.ini:
 //
 //   theme=midnight
 //   place=200,120,1024,600
 //   maximized=yes
 //   mini=1500,40,400,160
+//   screen=albums
 //
 // `place` is x, y, width and height, as SDL counts them, and `maximized` is only
 // there for a window that was. `mini` is the mini player's, apart from the big
-// window's so that neither takes the other's.
+// window's so that neither takes the other's. `screen` isn't there for the playlists.
 //
 // A file of its own, since the window and the daemon run and save at the same
 // time. Someone may have edited it, or a newer window written it: a line it
-// doesn't know is skipped, and an unknown theme is the usual one.
+// doesn't know is skipped, and an unknown theme or screen is the usual one.
 
 #include "client/small_file.hpp"
 #include "client/theme.hpp"
+#include "client/views/screen.hpp"
 #include "common/app_name.hpp"
 
 #include <algorithm>
@@ -65,6 +68,7 @@ struct WindowSettings {
     ThemeId theme = kThemes[0].id;
     std::optional<WindowPlace> place = std::nullopt;      // none before the first close
     std::optional<WindowPlace> mini_place = std::nullopt; // never maximized
+    LibraryScreen screen = LibraryScreen::Playlists;
 
     friend bool operator==(const WindowSettings&, const WindowSettings&) = default;
 };
@@ -81,6 +85,13 @@ struct WindowSettings {
     if (const auto& mini = settings.mini_place) {
         text += "mini=" + std::to_string(mini->x) + "," + std::to_string(mini->y) + "," +
                 std::to_string(mini->width) + "," + std::to_string(mini->height) + "\n";
+    }
+    for (const LibraryScreenKey& screen : kLibraryScreens) {
+        if (screen.id == settings.screen && screen.id != LibraryScreen::Playlists) {
+            text += "screen=";
+            text += screen.key;
+            text += '\n';
+        }
     }
     return text;
 }
@@ -115,6 +126,7 @@ struct WindowSettings {
     constexpr std::string_view kThemeKey = "theme=";
     constexpr std::string_view kPlaceKey = "place=";
     constexpr std::string_view kMiniKey = "mini=";
+    constexpr std::string_view kScreenKey = "screen=";
     WindowSettings settings;
     bool maximized = false;
     while (!text.empty()) {
@@ -130,6 +142,12 @@ struct WindowSettings {
             settings.place = read_window_place(line.substr(kPlaceKey.size()));
         } else if (line.starts_with(kMiniKey)) {
             settings.mini_place = read_window_place(line.substr(kMiniKey.size()));
+        } else if (line.starts_with(kScreenKey)) {
+            for (const LibraryScreenKey& screen : kLibraryScreens) {
+                if (line.substr(kScreenKey.size()) == screen.key) {
+                    settings.screen = screen.id;
+                }
+            }
         }
         if (!line.starts_with(kThemeKey)) {
             continue;

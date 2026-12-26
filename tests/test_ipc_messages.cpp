@@ -241,6 +241,109 @@ TEST_CASE("PlaybackStateBody carries shuffle at offset 11 and refuses anything b
     }
 }
 
+TEST_CASE("PlaybackStateBody carries autoplay at offset 12, and 0 is a daemon without it (#469)",
+          "[ipc][messages]") {
+    std::array<std::byte, sizeof(PlaybackStateBody)> payload{};
+    const auto old_daemon = decode_body<PlaybackStateBody>(payload);
+    REQUIRE(old_daemon.has_value());
+    CHECK(old_daemon->autoplay == AutoplayState::Unsupported);
+    CHECK(static_cast<int>(AutoplayState::Off) == 1);
+    CHECK(static_cast<int>(AutoplayState::On) == 2);
+    for (unsigned byte = 0; byte <= 0xFF; ++byte) {
+        INFO("autoplay " << byte);
+        payload[12] = static_cast<std::byte>(byte);
+        const auto result = decode_body<PlaybackStateBody>(payload);
+        REQUIRE(result.has_value() == (byte <= 2));
+        if (result) {
+            CHECK(result->autoplay == static_cast<AutoplayState>(byte));
+        } else {
+            CHECK(result.error() == BodyError::BadValue);
+        }
+    }
+}
+
+TEST_CASE("SetAutoplayBody takes 0 and 1 and refuses any other byte (#469)", "[ipc][messages]") {
+    for (unsigned byte = 0; byte <= 0xFF; ++byte) {
+        INFO("on " << byte);
+        const std::array payload{static_cast<std::byte>(byte)};
+        const auto result = decode_body<SetAutoplayBody>(payload);
+        REQUIRE(result.has_value() == (byte <= 1));
+        if (!result) {
+            CHECK(result.error() == BodyError::BadValue);
+        }
+    }
+    CHECK(round_trip(Opcode::SetAutoplayReq, SetAutoplayBody{.on = 1}).has_value());
+}
+
+TEST_CASE("a queue item says who added it at offset 9, and 0 is the user", "[ipc][messages]") {
+    std::array<std::byte, sizeof(QueueItem)> payload{};
+    payload[0] = std::byte{7};
+    payload[8] = static_cast<std::byte>(TrackSource::Catalog);
+    const auto old_daemon = decode_body<QueueItem>(payload);
+    REQUIRE(old_daemon.has_value());
+    CHECK(old_daemon->added_by == AddedBy::User);
+    CHECK(static_cast<int>(AddedBy::Autoplay) == 1);
+    CHECK(static_cast<int>(AddedBy::Station) == 2);
+    for (unsigned byte = 0; byte <= 0xFF; ++byte) {
+        INFO("added_by " << byte);
+        payload[9] = static_cast<std::byte>(byte);
+        CHECK(decode_body<QueueItem>(payload).has_value() == (byte <= 2));
+    }
+
+    // Through a whole list, too.
+    const std::array items{QueueItem{.catalog_id = 7,
+                                     .source = TrackSource::Catalog,
+                                     .added_by = AddedBy::Station,
+                                     .reserved = {}}};
+    const auto frame = encode_queue_message(header_for(Opcode::QueueListEvent), 0, items);
+    REQUIRE(frame.has_value());
+    const auto list = decode_queue_list(
+        Opcode::QueueListEvent, std::span<const std::byte>(*frame).subspan(kFrameHeaderBytes));
+    REQUIRE(list.has_value());
+    REQUIRE(list->items.size() == 1);
+    CHECK(list->items[0].added_by == AddedBy::Station);
+}
+
+TEST_CASE("PlayStationBody carries a station's id and refuses anything else (#484)",
+          "[ipc][messages]") {
+    const auto body = make_play_station("ra.978194965");
+    REQUIRE(body.has_value());
+    const auto received = round_trip(Opcode::PlayStationReq, *body);
+    REQUIRE(received.has_value());
+    CHECK(station_id(*received) == "ra.978194965");
+
+    const std::string longest = "ra." + std::string(kStationIdBytes - 3, 'x');
+    const auto full = make_play_station(longest);
+    REQUIRE(full.has_value());
+    CHECK(round_trip(Opcode::PlayStationReq, *full).has_value());
+    CHECK(station_id(*full) == longest);
+
+    const std::string too_long = longest + "x";
+    for (const std::string_view bad :
+         {std::string_view{}, std::string_view{"ra."}, std::string_view{"978194965"},
+          std::string_view{"pl.978194965"}, std::string_view{"ra.a b"}, std::string_view{"ra.a/b"},
+          std::string_view{"ra.a'b"}, std::string_view{"ra.a%2Fb"}, std::string_view{"ra.\xC3\xA9"},
+          std::string_view{too_long}}) {
+        INFO(bad);
+        CHECK(make_play_station(bad).error() == BodyError::BadValue);
+        if (bad.size() <= kStationIdBytes) {
+            PlayStationBody raw{};
+            std::ranges::copy(bad, raw.id.begin());
+            CHECK(round_trip(Opcode::PlayStationReq, raw).error() == BodyError::BadValue);
+        }
+    }
+
+    PlayStationBody after = *body;
+    after.id.back() = 'x'; // bytes after the id
+    CHECK(round_trip(Opcode::PlayStationReq, after).error() == BodyError::BadValue);
+
+    const std::vector<std::byte> bytes(sizeof(PlayStationBody) + 1);
+    CHECK(decode_body<PlayStationBody>(bytes).error() == BodyError::WrongSize);
+    CHECK(
+        decode_body<PlayStationBody>(std::span(bytes).first(sizeof(PlayStationBody) - 1)).error() ==
+        BodyError::WrongSize);
+}
+
 TEST_CASE("PlaybackStateBody refuses an unknown state or volume over 100", "[ipc][messages]") {
     std::array<std::byte, sizeof(PlaybackStateBody)> payload{};
     payload[8] = std::byte{4}; // one past Buffering
@@ -320,6 +423,7 @@ TEST_CASE("LoadTrackBody refuses an unknown source, or a catalog id on the wrong
     CHECK(decode_body<LoadTrackBody>(payload).has_value());
     payload.fill(std::byte{0xFF});
     payload[8] = std::byte{3};
+    payload[9] = std::byte{0}; // added by the user
     CHECK(decode_body<LoadTrackBody>(payload).has_value());
     payload[0] = payload[1] = payload[2] = payload[3] = payload[4] = payload[5] = payload[6] =
         payload[7] = std::byte{0};
@@ -625,6 +729,7 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     check_sizes(std::type_identity<HelloBody>{});
     check_sizes(std::type_identity<SetVolumeBody>{});
     check_sizes(std::type_identity<SetRepeatModeBody>{});
+    check_sizes(std::type_identity<SetAutoplayBody>{});
     check_sizes(std::type_identity<EqualizerBody>{});
     check_sizes(std::type_identity<SeekBody>{});
     check_sizes(std::type_identity<CommandResultBody>{});
@@ -648,11 +753,11 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     CHECK(decode_body<SignInPageBody>(page).error() == BodyError::WrongSize);
 }
 
-TEST_CASE("Play, Pause, Stop, Next, Previous and QueueGet are header-only frames",
+TEST_CASE("Play, Pause, Stop, Next, Previous, QueueGet and QueueClear are header-only frames",
           "[ipc][messages]") {
     for (const Opcode opcode :
          {Opcode::PlayReq, Opcode::PauseReq, Opcode::StopReq, Opcode::NextTrackReq,
-          Opcode::PreviousTrackReq, Opcode::QueueGetReq}) {
+          Opcode::PreviousTrackReq, Opcode::QueueGetReq, Opcode::QueueClearReq}) {
         const auto frame = encode_header(header_for(opcode));
         const auto header = validate_frame(frame);
         REQUIRE(header.has_value());

@@ -255,7 +255,9 @@ TEST_CASE("the Home page's requests carry both tokens", "[music-api]") {
     CHECK(home.url == "https://api.music.apple.com/v1/me/recommendations?limit=30");
     const auto stations = am::net::recent_stations_request("dev-tok", "user-tok");
     CHECK(stations.url == "https://api.music.apple.com/v1/me/recent/radio-stations?limit=10");
-    for (const auto& request : {home, stations}) {
+    const auto recent = am::net::recently_played_request("dev-tok", "user-tok");
+    CHECK(recent.url == "https://api.music.apple.com/v1/me/recent/played?limit=10");
+    for (const auto& request : {home, stations, recent}) {
         REQUIRE(request.headers.size() == 2);
         CHECK(request.headers[0].value == "Bearer dev-tok");
         CHECK(request.headers[1].name == "Music-User-Token");
