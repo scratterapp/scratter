@@ -9,11 +9,12 @@ permissions:
   contents: read
   pull-requests: read # dorny/paths-filter lists PR files through the API
 
-# A new push to a pull request cancels the run of the commit it replaces. Runs
-# on main all finish: each has a group of its own.
+# A new push to a pull request cancels the run of the commit it replaces. On main
+# a run that has started always finishes, and of the merges that come in
+# meanwhile only the newest gets a run: it has the others' changes too.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # ccache keeps what a job compiled, so the next run compiles only what changed
 # (#537). A job turns it on with its CMAKE_*_COMPILER_LAUNCHER variables.
@@ -21,9 +22,14 @@ concurrency:
 # it out of the repo's 10 GB.
 
 # The fuzzers, the debug CEF build and the Windows ASan build run on main, not on
-# every pull request, to leave runners free. The main-branch ruleset requires the
-# first two by name. A skipped job passes that, but only if its name has no
-# ${{ matrix }} in it: GitHub doesn't fill that in for a job it skips.
+# every pull request, to leave runners free. A pull request that changes only
+# documentation builds nothing. The main-branch ruleset requires most of these
+# jobs by name. A skipped job passes that, but only if its name has no
+# ${{ matrix }} in it: GitHub doesn't fill that in for a job it skips. So the
+# Linux builds are four jobs that share their steps, not a matrix.
+#
+# On main every job runs, whatever the push changed: the run may stand in for
+# earlier merges that got none.
 
 # Every action is pinned to a full commit SHA, with its version in a comment.
 # A tag like v4 can be moved by whoever controls the action, so a pin is the
@@ -35,8 +41,7 @@ jobs:
     name: Detect platform changes
     runs-on: ubuntu-latest
     outputs:
-      linux: ${{ steps.filter.outputs.linux }}
-      windows: ${{ steps.filter.outputs.windows }}
+      code: ${{ steps.filter.outputs.code }}
       fuzzed: ${{ steps.filter.outputs.fuzzed }}
       win32: ${{ steps.filter.outputs.win32 }}
     steps:
@@ -44,13 +49,14 @@ jobs:
       - id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
+          # By default a file that matches any line counts, so '**' alone would
+          # let everything through whatever the '!' lines say.
+          predicate-quantifier: some-with-excludes
           filters: |
-            linux:
+            code:
               - '**'
-              - '!src/pal/win32/**'
-            windows:
-              - '**'
-              - '!src/pal/linux/**'
+              - '!docs/**'
+              - '!**/*.md'
             fuzzed:
               - 'src/common/{ipc_,crc32c,https_url,arena_allocator}*'
               - 'src/net/catalog_parser*'
@@ -64,12 +70,15 @@ jobs:
 
   # The repo rules a compiler can't check, by tools/check_rules/check_rules.py
   # (its docstring lists them), and no AI attribution in the commit messages
-  # this pull request or push adds. Runs on every change, whatever the path
+  # this pull request adds, or main got since its last run. Runs on every change, whatever the path
   # filter says, because the commits can be anywhere.
   rules:
     name: CLAUDE.md rules
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the previous run on main, for the commit range
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,14 +96,22 @@ jobs:
           "$RUNNER_TEMP/clang-format/bin/pip" install --quiet --require-hashes -r tools/check_rules/clang-format-requirements.txt
           git ls-files -z '*.cpp' '*.hpp' '*.h' | xargs -0 "$RUNNER_TEMP/clang-format/bin/clang-format" --dry-run --Werror
       - name: No AI attribution in the new commits
+        # Even if a check above failed: the next run on main starts after this one.
+        if: ${{ !cancelled() }}
         env:
           # A pull request checks its own commits. A push to main checks what
-          # the push added; a push that rewrote main has no usable before, so
-          # it checks just the new head.
+          # came in since the run before it that wasn't cancelled. If that
+          # commit isn't in the history, it checks just the new head.
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUNS: repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=100
         run: |
+          if [ "$EVENT" = push ]; then
+            BASE=$(gh api "$RUNS" --jq '[.workflow_runs[] | select(.run_number < (env.RUN_NUMBER | tonumber) and .conclusion != "cancelled") | .head_sha][0]')
+          fi
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             if [ "$EVENT" = pull_request ]; then
               echo "::error::the pull request's base $BASE isn't in the checkout"
@@ -104,28 +121,25 @@ jobs:
           fi
           python3 -I tools/check_rules/check_rules.py commits "$BASE" "$HEAD"
 
-  linux-build:
-    name: Linux build (${{ matrix.preset }})
+  linux-debug:
+    name: Linux build (linux-debug)
     needs: changes
-    if: needs.changes.outputs.linux == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     # A normal run takes about 5 minutes. Without a limit, a test that hangs
     # holds the job for GitHub's 6 hours.
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [linux-debug, linux-asan, linux-tsan, linux-rtsan]
     env:
+      PRESET: linux-debug
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 500M
-    steps:
+    steps: &linux-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # linux-debug needs the base branch too, for the coverage diff.
-          fetch-depth: ${{ matrix.preset == 'linux-debug' && '0' || '1' }}
+          fetch-depth: ${{ env.PRESET == 'linux-debug' && '0' || '1' }}
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -139,40 +153,82 @@ jobs:
           # (docs/SETUP.md). The test runs it with SDL's offscreen driver.
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
       - name: Allow ThreadSanitizer's memory layout
-        if: matrix.preset == 'linux-tsan'
+        if: env.PRESET == 'linux-tsan'
         # TSan aborts on Ubuntu's default ASLR entropy ("unexpected memory mapping").
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Restore ccache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
-          key: ccache-${{ matrix.preset }}-${{ github.sha }}
-          restore-keys: ccache-${{ matrix.preset }}-
+          key: ccache-${{ env.PRESET }}-${{ github.sha }}
+          restore-keys: ccache-${{ env.PRESET }}-
       - name: Configure
         # The C compiler too, for SDL3: sanitized C and C++ must come from the
         # same compiler. linux-debug also counts the lines the tests run.
-        run: cmake --preset ${{ matrix.preset }} -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 -DAM_ENABLE_COVERAGE=${{ matrix.preset == 'linux-debug' && 'ON' || 'OFF' }}
+        run: cmake --preset ${{ env.PRESET }} -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 -DAM_ENABLE_COVERAGE=${{ env.PRESET == 'linux-debug' && 'ON' || 'OFF' }}
       - name: Build
-        run: cmake --build --preset ${{ matrix.preset }}
+        run: cmake --build --preset ${{ env.PRESET }}
       - name: Save ccache
         if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
-          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+          key: ccache-${{ env.PRESET }}-${{ github.sha }}
       - name: Test
         # dbus-run-session starts a private D-Bus session bus for the run, so
         # the media keys (MPRIS) tests have one to talk over.
-        run: dbus-run-session -- ctest --preset ${{ matrix.preset }} -j "$(nproc)" --timeout 300
+        run: dbus-run-session -- ctest --preset ${{ env.PRESET }} -j "$(nproc)" --timeout 300
       # Of the C++ lines a pull request adds or changes under src/, at least 80%
       # must run in the tests (#223). Only changed lines count, so old untested
       # code doesn't block new work. A push has nothing to compare.
       - name: Coverage of changed lines
-        if: github.event_name == 'pull_request' && matrix.preset == 'linux-debug'
+        if: github.event_name == 'pull_request' && env.PRESET == 'linux-debug'
         run: python3 -I tools/coverage/check_coverage.py --base "origin/${{ github.base_ref }}" --build "$PWD/build/linux-debug" --gcov "llvm-cov-20 gcov"
 
+  linux-asan:
+    name: Linux build (linux-asan)
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PRESET: linux-asan
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+    steps: *linux-steps
+
+  linux-tsan:
+    name: Linux build (linux-tsan)
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PRESET: linux-tsan
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+    steps: *linux-steps
+
+  linux-rtsan:
+    name: Linux build (linux-rtsan)
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PRESET: linux-rtsan
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+    steps: *linux-steps
+
   # Phase 1 gate (spec section 6): the IPC frame parser survives 10 million
-  # fuzzed inputs under ASan and UBSan. The TSan and ASan test runs in the job
+  # fuzzed inputs under ASan and UBSan. The TSan and ASan test runs in the jobs
   # above cover the rest of the gate. The parsers of what comes from the
   # internet, the player page and the sign-in page are fuzzed here too; the job
   # keeps its old name because the main-branch ruleset requires a check called
@@ -273,7 +329,7 @@ jobs:
   clang-tidy:
     name: clang-tidy
     needs: changes
-    if: needs.changes.outputs.linux == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -300,7 +356,7 @@ jobs:
   perf-budgets:
     name: Performance budgets
     needs: changes
-    if: needs.changes.outputs.linux == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
@@ -343,7 +399,7 @@ jobs:
   linux-cef-release-build:
     name: Linux build (linux-cef-release)
     needs: changes
-    if: needs.changes.outputs.linux == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     # A normal run takes about 5 minutes. Without a limit, a test that hangs
     # holds the job for GitHub's 6 hours.
@@ -361,7 +417,7 @@ jobs:
         run: |
           sudo apt-get update
           # libx11-dev because CEF's Linux build links X11. The second line is
-          # for SDL3 (am-ui), as in linux-build.
+          # for SDL3 (am-ui), as in linux-debug.
           sudo apt-get install --no-install-recommends -y ccache clang-20 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev libx11-dev dbus
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
       - name: Cache CEF
@@ -443,7 +499,7 @@ jobs:
   windows-build:
     name: Windows build
     needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     env:
