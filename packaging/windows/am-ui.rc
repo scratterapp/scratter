@@ -1,15 +1,8 @@
-// am-ui's icon, built into am-ui.exe. The first icon in an exe is the one
-// Explorer and the taskbar show, and SDL takes the same one for the window's
-// title bar. scratter.ico comes from make-icon.ps1. The daemon's exe has it
-// too, for its tray icon (root CMakeLists.txt, #319).
+// The daemon's tray uses this icon too (#319).
 
 1 ICON "scratter.ico"
 
-// The version resource. Task Manager names the process by FileDescription,
-// and by the file name ("am-ui.exe") without one (#356). src/client/CMakeLists.txt
-// defines AM_DISPLAY_NAME and the AM_VERSION* numbers from the project, for
-// am-ui's copy only: another target that builds this file for the icon (the
-// daemon's tray, #319) gets no version resource rather than a broken build.
+// Version info for am-ui only; other targets that build this file for the icon get none.
 
 #ifdef AM_DISPLAY_NAME
 1 VERSIONINFO

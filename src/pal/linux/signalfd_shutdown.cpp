@@ -1,11 +1,5 @@
-// Linux implementation of am::pal::ShutdownSignal (src/pal/interfaces/shutdown_signal.hpp).
-//
-// A normal signal handler runs in the middle of whatever the thread was doing,
-// and may only call a short list of "async-signal-safe" functions, which rules
-// out nearly everything useful. signalfd avoids handlers altogether: block
-// SIGINT and SIGTERM so the kernel holds them as pending instead of acting on
-// them, and read them from a file descriptor that the reactor watches like any
-// other. The callback then runs as an ordinary reactor callback.
+// Signals are blocked and read through a signalfd the reactor watches, so no async-signal-safety
+// rules apply.
 
 #include "shutdown_signal.hpp"
 
@@ -23,7 +17,7 @@ namespace am::pal {
 struct ShutdownSignal::Impl {
     Reactor* reactor = nullptr;
     int fd = -1;
-    sigset_t previous_mask{}; // what was blocked before, restored on destroy
+    sigset_t previous_mask{};
     Callback on_shutdown;
 };
 
@@ -51,12 +45,8 @@ std::expected<ShutdownSignal, std::error_code> ShutdownSignal::watch(Reactor& re
         return std::unexpected(std::error_code(error, std::system_category()));
     }
 
-    // The Impl lives on the heap and never moves, so the callback can keep a
-    // plain pointer to it. The destructor unwatches before freeing it.
     Impl* self = impl.get();
     auto watched = reactor.watch({self->fd}, {.readable = true}, [self](const IoEvent&) {
-        // Read every pending signal so the fd stops being readable, then
-        // tell the daemon once.
         signalfd_siginfo info{};
         bool got_one = false;
         while (::read(self->fd, &info, sizeof(info)) == static_cast<ssize_t>(sizeof(info))) {
@@ -77,20 +67,15 @@ std::expected<ShutdownSignal, std::error_code> ShutdownSignal::watch(Reactor& re
 
 ShutdownSignal::ShutdownSignal(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
 
-// Nothing to take back: the signals stay blocked and reach the signalfd
-// whatever handlers are installed, and CEF is told to leave them alone
-// (CefSettings::disable_signal_handlers in cef_host.cpp).
 std::expected<void, std::error_code> ShutdownSignal::reclaim() { return {}; }
 
 ShutdownSignal::~ShutdownSignal() {
     if (!impl_) {
-        return; // moved from
+        return;
     }
     (void)impl_->reactor->unwatch({impl_->fd});
     ::close(impl_->fd);
-    // Any SIGINT or SIGTERM still pending is delivered as soon as this
-    // unblocks it, with the default "kill the process" reaction. That's what
-    // a second Ctrl-C during the last steps of shutdown should do anyway.
+    // A pending signal now kills the process, as a second Ctrl-C during shutdown should.
     ::pthread_sigmask(SIG_SETMASK, &impl_->previous_mask, nullptr);
 }
 
@@ -98,7 +83,7 @@ ShutdownSignal::ShutdownSignal(ShutdownSignal&&) noexcept = default;
 
 ShutdownSignal& ShutdownSignal::operator=(ShutdownSignal&& other) noexcept {
     if (this != &other) {
-        ShutdownSignal old(std::move(*this)); // cleans up what this held, at the end of the block
+        ShutdownSignal old(std::move(*this));
         impl_ = std::move(other.impl_);
     }
     return *this;

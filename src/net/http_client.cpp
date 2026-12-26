@@ -23,22 +23,16 @@ namespace am::net {
 
 namespace {
 
-// How long the HTTP thread sleeps in curl_multi_poll() when nothing happens.
-// get(), cancel() and the destructor wake it early with curl_multi_wakeup(),
-// and curl wakes it for its own timeouts, so this is only a backstop.
+// Only a backstop: get(), cancel() and the destructor wake the poll.
 constexpr int kIdlePollMillis = 1000;
 
-// Easy handles kept for the next requests; any more are cleaned up. The
-// connections and caches they used stay with the multi and share handles.
 constexpr std::size_t kMaxSpareEasy = 2;
 
-// curl_global_init() has to run once, before any other curl call.
 bool curl_ready() {
     static const bool ready = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
     return ready;
 }
 
-// Whether this libcurl was built with HTTP/2 (HttpClient::speaks_http2).
 bool curl_has_http2() {
     static const bool has =
         has_curl_feature(curl_version_info(CURLVERSION_NOW)->features, CURL_VERSION_HTTP2);
@@ -68,9 +62,7 @@ struct CurlText {
     [[nodiscard]] std::string_view view() const { return text != nullptr ? text : ""; }
 };
 
-// Parses `url` with curl's own parser, and keeps it only if it's allowed (see
-// the header). The transfer then uses this parsed URL (CURLOPT_CURLU), so the
-// check and the request can't read the same text two ways.
+// The transfer uses this parsed URL, so the check and the request can't read the text two ways.
 UrlHandle parse_allowed(std::string_view url) {
     if (url.find('\0') != std::string_view::npos) {
         return {};
@@ -86,8 +78,6 @@ UrlHandle parse_allowed(std::string_view url) {
         curl_url_get(parsed.get(), CURLUPART_HOST, &host.text, 0) != CURLUE_OK) {
         return {};
     }
-    // curl gives the scheme in lower case. The host as written, an IPv6
-    // address in its brackets.
     const bool tls = scheme.view() == "https" && !host.view().empty();
     const bool this_machine =
         scheme.view() == "http" && (host.view() == "127.0.0.1" || host.view() == "[::1]" ||
@@ -104,8 +94,7 @@ bool url_is_https(CURLU* url) {
            scheme.view() == "https";
 }
 
-// "Name: value" for curl's header list. Nothing with a line break, which
-// would start a header of its own, and no colon in the name.
+// No line breaks (they'd start another header) and no colon in the name.
 bool header_line(const HttpHeader& header, std::string& line) {
     const auto breaks = [](std::string_view s) {
         return s.find_first_of("\r\n") != std::string_view::npos ||
@@ -115,10 +104,8 @@ bool header_line(const HttpHeader& header, std::string& line) {
         header.name.find(':') != std::string::npos) {
         return false;
     }
-    // "Name;" is curl's way of sending a header with an empty value ("Name:"
-    // would remove it instead). Built straight into `line`, with room for all
-    // of it up front, so no other string ever holds the value (it can be a
-    // token).
+    // "Name;" sends an empty header ("Name:" would remove it). One buffer, so no other string holds
+    // the value, which may be a token.
     line.clear();
     line.reserve(header.name.size() + 2 + header.value.size());
     line += header.name;
@@ -127,16 +114,13 @@ bool header_line(const HttpHeader& header, std::string& line) {
     return true;
 }
 
-// Request headers carry the bearer token and the Music-User-Token, so every
-// copy of their values is wiped (wipe_secret) before its memory goes back.
+// Headers carry tokens, so every copy is wiped.
 void wipe_headers(std::vector<HttpHeader>& headers) noexcept {
     for (HttpHeader& header : headers) {
         wipe_secret(header.value);
     }
 }
 
-// Wipes a request's header values when start() returns, whichever way it
-// returns.
 class WipeHeadersOnExit {
   public:
     explicit WipeHeadersOnExit(std::vector<HttpHeader>& headers) noexcept : headers_(headers) {}
@@ -150,8 +134,7 @@ class WipeHeadersOnExit {
     std::vector<HttpHeader>& headers_;
 };
 
-// curl_slist_append() keeps its own copy of each line, and
-// curl_slist_free_all() frees them as they are, so each is wiped first.
+// curl keeps its own copy of each line, so wipe it before freeing.
 struct SlistDeleter {
     void operator()(curl_slist* list) const noexcept {
         for (curl_slist* node = list; node != nullptr; node = node->next) {
@@ -190,8 +173,8 @@ bool HttpClient::allowed_url(std::string_view url) noexcept {
 
 bool HttpClient::speaks_http2() noexcept { return curl_ready() && curl_has_http2(); }
 
-// Everything below runs on the HTTP thread, except get(), cancel() and the
-// parts of the destructor marked otherwise, which only touch `queue_`.
+// Runs on the HTTP thread, except get(), cancel() and parts of the destructor, which only touch
+// `queue_`.
 struct HttpClient::Impl {
     struct Transfer {
         RequestId id = 0;
@@ -199,7 +182,7 @@ struct HttpClient::Impl {
         UrlHandle url;
         HeaderList headers;
         std::vector<std::string> want_headers;
-        std::string request_body; // a POST's; curl reads it from here
+        std::string request_body;
         std::vector<std::byte> body;
         bool too_large = false;
         std::size_t max_body = 0;
@@ -210,7 +193,7 @@ struct HttpClient::Impl {
         : on_done(std::move(done)), options(opts), multi(m), share(s) {}
 
     ~Impl() {
-        for (Queued& waiting : queued) { // never started: the thread stopped first
+        for (Queued& waiting : queued) {
             wipe_headers(waiting.request.headers);
         }
         for (auto& [id, transfer] : active) {
@@ -231,7 +214,7 @@ struct HttpClient::Impl {
         const std::size_t bytes = size * count;
         if (bytes > t.max_body - std::min(t.max_body, t.body.size())) {
             t.too_large = true;
-            return 0; // anything but `bytes` stops the transfer (CURLE_WRITE_ERROR)
+            return 0; // anything but `bytes` stops the transfer
         }
         const auto* first = reinterpret_cast<const std::byte*>(data);
         t.body.insert(t.body.end(), first, first + bytes);
@@ -250,8 +233,6 @@ struct HttpClient::Impl {
     }
 
     void start(RequestId id, HttpRequest request, bool post) {
-        // curl's header list keeps its own copy; the request's go when this
-        // returns.
         const WipeHeadersOnExit wipe_request(request.headers);
         UrlHandle url = parse_allowed(request.url);
         if (!url || (!post && !request.body.empty())) {
@@ -268,7 +249,7 @@ struct HttpClient::Impl {
             curl_slist* longer = curl_slist_append(headers.get(), line.c_str());
             wipe_secret(line);
             if (longer == nullptr) {
-                refuse(id); // out of memory; rare enough not to have its own error
+                refuse(id);
                 return;
             }
             (void)headers.release();
@@ -303,14 +284,13 @@ struct HttpClient::Impl {
         curl_easy_setopt(e, CURLOPT_CURLU, transfer->url.get());
         curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "http,https");
         curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 0L);
-        // Verification stays on. There's deliberately no option to turn it off.
+        // No option to turn verification off, on purpose.
         curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
         curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
         curl_easy_setopt(e, CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_2TLS));
         if (post) {
-            // Sent once (see the header): curl sends a request again when a
-            // reused connection turns out to be dead or HTTP/2 refuses its
-            // stream, so a POST gets neither.
+            // curl resends on a dead reused connection or a refused HTTP/2 stream, so a POST gets
+            // neither (see the header).
             transfer->request_body = std::move(request.body);
             curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE,
                              static_cast<curl_off_t>(transfer->request_body.size()));
@@ -319,10 +299,8 @@ struct HttpClient::Impl {
             curl_easy_setopt(e, CURLOPT_FRESH_CONNECT, 1L);
             curl_easy_setopt(e, CURLOPT_FORBID_REUSE, 1L);
         } else if (curl_has_http2() && url_is_https(transfer->url.get())) {
-            // Wait for a connection being set up to say whether it can be
-            // shared, rather than opening a second one. Only worth it where
-            // HTTP/2 is possible: on HTTP/1.1 it would make every request to
-            // a host wait behind the first one's answer.
+            // Wait to share a connection rather than open a second. Only with HTTP/2: on HTTP/1.1
+            // it would serialize requests.
             curl_easy_setopt(e, CURLOPT_PIPEWAIT, 1L);
         }
         curl_easy_setopt(e, CURLOPT_TCP_KEEPALIVE, 1L);
@@ -332,7 +310,7 @@ struct HttpClient::Impl {
                          static_cast<long>(options.connect_timeout.count()));
         curl_easy_setopt(e, CURLOPT_MAXFILESIZE_LARGE,
                          static_cast<curl_off_t>(options.max_body_bytes));
-        curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, ""); // whatever this curl can decode
+        curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "");
         curl_easy_setopt(e, CURLOPT_USERAGENT, common::kAppName.data());
         curl_easy_setopt(e, CURLOPT_HTTPHEADER, transfer->headers.get());
         curl_easy_setopt(e, CURLOPT_SHARE, share);
@@ -355,7 +333,7 @@ struct HttpClient::Impl {
         HttpResponse response;
         response.id = transfer->id;
         response.error = error;
-        long sent = 0; // bytes of the request that went out
+        long sent = 0;
         curl_easy_getinfo(transfer->easy, CURLINFO_REQUEST_SIZE, &sent);
         response.maybe_sent = error == HttpError::None || sent > 0;
         if (error == HttpError::None) {
@@ -379,7 +357,7 @@ struct HttpClient::Impl {
                 response.headers.push_back({.name = name, .value = found->value});
             }
             const std::size_t size = transfer->body.size();
-            transfer->body.resize(size + kBodyPadding); // zeros: resize value-initializes
+            transfer->body.resize(size + kBodyPadding);
             response.body = std::span<const std::byte>(transfer->body).first(size);
         } else if (error != HttpError::Cancelled) {
             response.detail = curl_easy_strerror(code);
@@ -410,9 +388,6 @@ struct HttpClient::Impl {
         }
     }
 
-    // Spare easy handles and body buffers, so a steady stream of requests
-    // reuses the same memory, up to a few of each. curl_easy_reset() keeps
-    // the handle's connections and caches; it only forgets the options.
     CURL* take_easy() {
         if (spare_easy.empty()) {
             return curl_easy_init();
@@ -484,7 +459,6 @@ struct HttpClient::Impl {
     std::vector<CURL*> spare_easy;
     SpareBuffers spare_buffers;
 
-    // Shared with the threads calling get() and cancel().
     std::mutex mutex;
     struct Queued {
         RequestId id = 0;
@@ -496,7 +470,7 @@ struct HttpClient::Impl {
     bool stopping = false;
     std::atomic<RequestId> next_id{1};
 
-    std::thread thread; // last, so it starts after everything above exists
+    std::thread thread; // Last, so everything exists before it starts.
 };
 
 std::expected<std::unique_ptr<HttpClient>, std::error_code> HttpClient::create(Callback on_done,
@@ -511,10 +485,8 @@ std::expected<std::unique_ptr<HttpClient>, std::error_code> HttpClient::create(C
         curl_share_cleanup(share);
         return std::unexpected(std::make_error_code(std::errc::not_enough_memory));
     }
-    // HTTP/2 requests to the same host share one connection where possible.
     curl_multi_setopt(multi, CURLMOPT_PIPELINING, static_cast<long>(CURLPIPE_MULTIPLEX));
-    // DNS answers and TLS sessions are reused by every request. Only the
-    // HTTP thread touches the share, so it needs no lock functions.
+    // Only the HTTP thread touches the share, so no lock functions.
     curl_share_setopt(share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
     curl_share_setopt(share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
 
@@ -532,7 +504,6 @@ HttpClient::~HttpClient() {
     }
     curl_multi_wakeup(impl_->multi);
     impl_->thread.join();
-    // ~Impl drops whatever was still in flight, without callbacks.
 }
 
 RequestId HttpClient::get(HttpRequest request) { return enqueue(std::move(request), false); }

@@ -1,18 +1,4 @@
-// How much CPU our own audio code costs: the drift controller, resampler,
-// fades and volume in AudioPath::render(), plus write_planar(), which copies
-// CEF's packets into the ring buffer.
-//
-// It plays a simulated minute of audio as fast as it can, the way the daemon
-// does with --test-film: 512-frame packets go in as the ring buffer needs
-// them, like CEF's, and render() takes 1024 frames at a time, like a PipeWire
-// callback. Then it says what share of one CPU core that would take in real
-// time.
-//
-//   ./build/linux-release/bench/audio_render [seconds_of_audio]
-//
-// Compare a debug build (linux-debug, linux-cef) with an optimized one
-// (linux-release, linux-cef-release): the code is the same, only the compiler
-// settings differ. docs/BENCHMARKS.md has the numbers.
+// CPU cost of our audio path: audio_render [seconds_of_audio]
 
 #include "bench_args.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
@@ -45,7 +31,6 @@ int main(int argc, char** argv) {
     }
     const double seconds = *arg;
 
-    // One packet of the tone, split into two channels the way CEF delivers it.
     am::audio::SineGenerator sine(kSampleRate);
     std::vector<float> interleaved(AudioPath::kPacketFrames * AudioPath::kChannels);
     sine.fill(interleaved);
@@ -62,14 +47,12 @@ int main(int argc, char** argv) {
     const auto callbacks =
         static_cast<std::size_t>(seconds * kSampleRate / static_cast<double>(kCallbackFrames));
 
-    // The sum of everything played, printed at the end, so the compiler
-    // can't decide the output is never used and skip the work.
+    // Printed, so the work isn't optimized away.
     double checksum = 0.0;
     std::size_t written = 0;
     std::size_t rendered = 0;
     const auto started = Clock::now();
     for (std::size_t c = 0; c < callbacks; ++c) {
-        // CEF delivers in real time, so it stays about kTargetFrames ahead.
         while (written < rendered + AudioPath::kTargetFrames) {
             written += audio->write_planar(packet, AudioPath::kPacketFrames);
         }

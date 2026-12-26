@@ -1,20 +1,7 @@
 #pragma once
 
-// CEF's log files in the browser profile, owner-only (#294). Chromium opens
-// its logs with fopen(), so a log it creates is readable by everyone (0644
-// with the usual umask), and logs can hold addresses and errors from the
-// player page. The profile folder is the owner's alone, but the logs
-// shouldn't rely on that. The daemon makes both owner-only
-// (pal::make_owner_only(), browser_files.hpp) before CefInitialize():
-//
-//   cef.log           CEF's own (CefSettings::log_file). Chromium's browser
-//                     process deletes it and starts a new one inside
-//                     CefInitialize(), so the daemon does it again right after
-//   chrome_debug.log  where Chromium's helper processes that weren't handed
-//                     log_file write theirs. They append to it, so the mode
-//                     it was made with stays
-//
-// No CEF types here, so test_daemon.cpp can name the logs in every build.
+// Chromium creates its logs world-readable and they can hold page errors and addresses, so make
+// them owner-only (#294). CefInitialize() replaces cef.log, so it's done again afterwards.
 
 #include <array>
 #include <string_view>

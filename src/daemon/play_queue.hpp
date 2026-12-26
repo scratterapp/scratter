@@ -1,29 +1,8 @@
 #pragma once
 
-// The daemon's play queue (#129): what plays now, and what plays after it, so
-// an album plays on from song to song.
-//
-//   PlayQueue queue(QueueItem{.catalog_id = 0, .source = TrackSource::Tone});
-//   queue.replace(album_songs, 0);   // QueueReplaceReq
-//   queue.append(more_songs);        // QueueAppendReq
-//   if (queue.has_next()) { queue.move_to(queue.index() + 1); }
-//   queue.insert_next(songs);                // Play next (#466)
-//   queue.remove(3, queue.revision());
-//   queue.move_item(5, 2, queue.revision());
-//   queue.set_shuffle(true, rng);            // #468
-//
-// It's only the list and the index. main_daemon.cpp does the playing: it
-// starts the switch to an item first, and moves the index here only once the
-// switch has started, so a request the daemon can't do changes nothing.
-//
-// It may start empty when nothing is loaded yet (#181), and removing its only
-// item empties it again. It never has more than kMaxQueueItems, so the whole
-// queue fits in one QueueListEvent. The same song can be in it twice; the
-// index is what says which one plays.
-//
-// With shuffle on, items() and every index are the shuffled order, so Next,
-// Previous and repeat follow it. The original order is kept for when shuffle
-// goes off.
+// Only the list and the index; main_daemon.cpp moves the index after a switch has started, so a
+// refused request changes nothing. At most kMaxQueueItems, so it fits one QueueListEvent.
+// With shuffle on, items() and every index are the shuffled order.
 
 #include "common/ipc_messages.hpp"
 
@@ -41,8 +20,6 @@ namespace am::daemon {
 
 using common::QueueItem;
 
-// Previous restarts the item that plays when it's further in than this, as
-// most players do, instead of going back one.
 inline constexpr std::chrono::microseconds kRestartAfter = std::chrono::seconds{3};
 
 // Why remove() or move_item() changed nothing.
@@ -61,17 +38,11 @@ enum class QueueRemoval : std::uint8_t {
 
 class PlayQueue {
   public:
-    // An empty queue: what the daemon starts with when nothing is loaded (#181).
     PlayQueue() = default;
 
-    // A queue of one: what --tone / --test-film / --clear-film starts with,
-    // and what LoadTrackReq makes.
     explicit PlayQueue(const QueueItem& first) : items_{first}, index_{0} {}
 
-    // Replaces the whole queue, with `current` the item that plays. `items`
-    // must be a valid queue list (common::is_valid_queue_list()); a decoded
-    // QueueReplaceReq always is. It plays in the order given, with shuffle on
-    // too: that's the overload below.
+    // `items` must pass common::is_valid_queue_list(). Keeps their order even with shuffle on.
     void replace(std::span<const QueueItem> items, std::size_t current) {
         items_.assign(items.begin(), items.end());
         index_ = current;
@@ -93,9 +64,6 @@ class PlayQueue {
         }
     }
 
-    // Adds `items` at the end. False, with nothing changed, if the queue
-    // would grow past kMaxQueueItems. If the queue was empty, item 0 becomes
-    // the current item.
     [[nodiscard]] bool append(std::span<const QueueItem> items) {
         if (items.size() > common::kMaxQueueItems - items_.size()) {
             return false;
@@ -117,8 +85,6 @@ class PlayQueue {
         return true;
     }
 
-    // Takes out the item at `index`, from the original order too. `revision`
-    // is the one the caller saw.
     [[nodiscard]] std::expected<QueueRemoval, QueueEditError> remove(std::size_t index,
                                                                      std::uint32_t revision) {
         if (revision != revision_) {
@@ -157,8 +123,6 @@ class PlayQueue {
         return QueueRemoval::PlayCurrent;
     }
 
-    // Moves the item at `from` so that it ends up at `to`. The current item
-    // stays current. With shuffle on the original order doesn't change.
     [[nodiscard]] std::expected<void, QueueEditError> move_item(std::size_t from, std::size_t to,
                                                                 std::uint32_t revision) {
         if (revision != revision_) {
@@ -185,9 +149,6 @@ class PlayQueue {
         return {};
     }
 
-    // On shuffles what comes after the current item; off goes back to the
-    // original order. The current item stays current. False, with nothing
-    // changed, if shuffle was already that.
     template <std::uniform_random_bit_generator Rng>
     [[nodiscard]] bool set_shuffle(bool on, Rng& rng) {
         if (on == shuffled_) {
@@ -213,11 +174,10 @@ class PlayQueue {
 
     [[nodiscard]] bool shuffled() const noexcept { return shuffled_; }
 
-    // One more with every change to the items or their order, wrapping around.
-    // Playing another item (move_to()) isn't one.
+    // Goes up with every change to the items or their order, but not with move_to().
     [[nodiscard]] std::uint32_t revision() const noexcept { return revision_; }
 
-    // Makes item `index` the one that plays. It must be below size().
+    // `index` must be below size().
     void move_to(std::size_t index) noexcept { index_ = index; }
 
     [[nodiscard]] bool empty() const noexcept { return items_.empty(); }
@@ -233,11 +193,7 @@ class PlayQueue {
         return !items_.empty() && index_ + 1 < items_.size();
     }
 
-    // Where Previous goes when what plays is `position` in: the item before,
-    // or this one again (from the start) if it's past kRestartAfter or the
-    // first. With `wrap` (repeat All, #318) the first goes to the last item
-    // instead. Returns the index; equal to index() means "restart this one".
-    // Precondition: !empty().
+    // Equal to index() means "restart this one". Precondition: !empty().
     [[nodiscard]] std::size_t previous_index(std::chrono::microseconds position,
                                              bool wrap = false) const noexcept {
         if (position > kRestartAfter) {
