@@ -2023,6 +2023,24 @@ TEST_CASE("a browser that won't start keeps the song from being removed",
     CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok); // to nothing: no browser
 }
 
+TEST_CASE("Previous fails when the browser won't start, for a restart too (#664)",
+          "[playback][queue]") {
+    SongFixture f({song(1), song(2)}, 1);
+    f.page_answer = CommandStatus::Failed;
+    SECTION("to the song before") {}
+    SECTION("to the start of a song whose length is known") {
+        f.playback->take_song(track_of(2).track);
+        f.move_to(10s);
+    }
+    const std::uint32_t now = revision(f);
+    CHECK(f.playback->press_previous() == CommandStatus::Failed);
+    CHECK_FALSE(f.playback->seeking());
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.playback->queue().index() == 1);
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    CHECK(revision(f) == now);
+}
+
 TEST_CASE("an edit during a switch moves where it's going", "[playback][queue][edit][switch]") {
     SongFixture f({song(1), song(2), song(3), song(4)});
     CHECK(f.playback->next() == CommandStatus::Ok); // to song 2
