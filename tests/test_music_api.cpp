@@ -35,12 +35,21 @@ TEST_CASE("search words are escaped for a URL", "[music-api]") {
     CHECK(query_escape("").empty());
 }
 
-TEST_CASE("a catalog search asks for songs, albums and playlists", "[music-api]") {
+TEST_CASE("a catalog search asks for songs, albums, playlists and artists", "[music-api]") {
     const auto request = catalog_search_request("eyJ.test.token", "gb", "the xx", 5);
     CHECK(request.url == "https://api.music.apple.com/v1/catalog/gb/search"
-                         "?types=songs,albums,playlists&limit=5&term=the+xx");
+                         "?types=songs,albums,playlists,artists&limit=5&term=the+xx");
     REQUIRE(request.headers.size() == 1);
     CHECK(request.headers[0].name == "Authorization");
+    CHECK(request.headers[0].value == "Bearer eyJ.test.token");
+    CHECK(am::net::HttpClient::allowed_url(request.url));
+}
+
+TEST_CASE("an artist is asked for with their top songs and albums", "[music-api]") {
+    const auto request = am::net::catalog_artist_request("eyJ.test.token", "gb", 178834);
+    CHECK(request.url == "https://api.music.apple.com/v1/catalog/gb/artists/178834"
+                         "?views=top-songs&include=albums");
+    REQUIRE(request.headers.size() == 1); // the developer token is enough
     CHECK(request.headers[0].value == "Bearer eyJ.test.token");
     CHECK(am::net::HttpClient::allowed_url(request.url));
 }
@@ -56,7 +65,7 @@ TEST_CASE("a token as long as a real one goes into the header whole", "[music-ap
 TEST_CASE("a catalog search can go to another origin, for the tests", "[music-api]") {
     const auto request = catalog_search_request("t", "us", "x", 5, "http://127.0.0.1:8080");
     CHECK(request.url == "http://127.0.0.1:8080/v1/catalog/us/search"
-                         "?types=songs,albums,playlists&limit=5&term=x");
+                         "?types=songs,albums,playlists,artists&limit=5&term=x");
     CHECK(am::net::HttpClient::allowed_url(request.url));
 }
 

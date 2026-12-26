@@ -17,6 +17,7 @@ namespace {
 
 using am::common::LinearArena;
 using am::net::Album;
+using am::net::Artist;
 using am::net::CatalogParser;
 using am::net::HomeItem;
 using am::net::Playlist;
@@ -92,6 +93,13 @@ std::size_t touch(std::span<const HomeItem> items, std::size_t input_size) {
     return sum;
 }
 
+std::size_t touch(const Artist& artist) {
+    if (artist.id == 0) {
+        std::abort();
+    }
+    return touch(artist.name) + touch(artist.artwork.url_template);
+}
+
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
@@ -124,6 +132,13 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         for (const Playlist& playlist : results->playlists) {
             sum = sum + touch(playlist, size);
         }
+        for (const Artist& artist : results->artists) {
+            sum = sum + touch(artist);
+        }
+    }
+    arena().reset();
+    if (const auto page = parser().parse_artist(body, arena())) {
+        sum = sum + touch(page->artist) + touch(page->top_songs, size) + touch(page->albums, size);
     }
     arena().reset();
     if (const auto playlists = parser().parse_playlist_list(body, arena())) {
