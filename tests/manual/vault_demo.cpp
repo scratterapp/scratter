@@ -1,16 +1,6 @@
-// Saves a dummy secret in your password store so you can see it there, then
-// deletes it when you press Enter. This is the hand test for issues #53 and
-// #10. It's not run by ctest because the point is to look.
-//
-//   Linux:    ./build/linux-debug/tests/manual/vault_demo
-//             then look in Seahorse (or KWalletManager), Login keyring
-//   Windows:  .\build\windows-msvc-debug\tests\manual\vault_demo.exe
-//             then `cmdkey /list | findstr scratter-demo` from another
-//             window, or Control Panel > Credential Manager > Windows
-//             Credentials
-//
-// The item is filed under "<product>-demo", never the real service name, so it
-// can't overwrite a real saved login.
+// Hand test (#53, #10): saves a dummy secret under "<product>-demo" to look at in the keyring, then
+// deletes it. Look in Seahorse or KWalletManager (Login keyring), or on Windows with
+// cmdkey /list | findstr scratter-demo
 
 #include "credential_vault.hpp"
 

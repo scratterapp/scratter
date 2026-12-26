@@ -1,9 +1,6 @@
 #pragma once
 
-// The last searches made in the window (#483), newest first, for the Search
-// page to list. They're kept in recent-searches.txt, one a line, in the folder
-// pal::settings_dir() gives. It's a list of what someone looked for, so it
-// stays on this computer, and signing out clears it (SearchView).
+// Kept on this computer only; signing out clears them (#483).
 
 #include "client/small_file.hpp"
 
@@ -24,20 +21,16 @@ namespace am::client {
 class RecentSearches {
   public:
     static constexpr std::size_t kMost = 10;
-    // The search box holds this many bytes; a longer line in the file isn't ours.
     static constexpr std::size_t kLongest = 255;
 
     [[nodiscard]] const std::vector<std::string>& terms() const { return terms_; }
 
-    // Puts `term` at the top, without the spaces around it. The same words
-    // further down go, whether or not their capitals match; at kMost the
-    // oldest goes.
     void add(std::string_view term) {
         const std::string_view words = trimmed(term);
         if (words.empty() || words.size() > kLongest) {
             return;
         }
-        std::string newest{words}; // a copy first: `term` may be one of ours
+        std::string newest{words};
         std::erase_if(terms_, [&](const std::string& old) { return same(old, newest); });
         terms_.insert(terms_.begin(), std::move(newest));
         terms_.resize(std::min(terms_.size(), kMost));
@@ -51,8 +44,6 @@ class RecentSearches {
 
     void clear() { terms_.clear(); }
 
-    // The file's text, and back. Someone may have edited it: empty lines,
-    // repeats and too many are dropped.
     [[nodiscard]] std::string text() const {
         std::string text;
         for (const std::string& term : terms_) {
@@ -88,7 +79,6 @@ class RecentSearches {
         return text.substr(first, text.find_last_not_of(kSpaces) - first + 1);
     }
 
-    // Only a to z: enough for "Daft Punk" and "daft punk".
     [[nodiscard]] static bool same(std::string_view a, std::string_view b) {
         const auto lower = [](char c) {
             return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
@@ -104,7 +94,6 @@ recent_searches_file(const std::filesystem::path& folder) {
     return folder / "recent-searches.txt";
 }
 
-// What's saved in `folder`; none when there's nothing to read.
 [[nodiscard]] inline RecentSearches load_recent_searches(const std::filesystem::path& folder) {
     constexpr std::size_t kMostBytes = RecentSearches::kMost * (RecentSearches::kLongest + 1);
     return RecentSearches::from_text(read_small_file(recent_searches_file(folder), kMostBytes));
@@ -115,11 +104,9 @@ save_recent_searches(const std::filesystem::path& folder, const RecentSearches& 
     return replace_small_file(recent_searches_file(folder), recent.text());
 }
 
-// Saves the searches when they change. A clear that couldn't be written must
-// not come back at the next start, so quitting tries again what failed.
+// A clear that couldn't be written must not come back at the next start, so quitting tries again.
 class RecentSearchesKeeper {
   public:
-    // Without a folder they last until the window closes.
     explicit RecentSearchesKeeper(std::optional<std::filesystem::path> folder)
         : folder_(std::move(folder)) {}
 
@@ -131,20 +118,18 @@ class RecentSearchesKeeper {
         return saved_;
     }
 
-    // Saves `now` if it changed. After a save that failed it's left at that
-    // until the next change, not tried at every frame.
+    // A failed save isn't retried every frame.
     void update(const RecentSearches& now) {
         if (now != tried_) {
             flush(now);
         }
     }
 
-    // Saves `now` if the file doesn't have it, also after a save of it failed.
     void flush(const RecentSearches& now) {
         if (!folder_) {
             return;
         }
-        tried_ = now; // also when it's saved already: the last try may have been another
+        tried_ = now;
         if (now == saved_) {
             return;
         }
@@ -158,8 +143,8 @@ class RecentSearchesKeeper {
 
   private:
     std::optional<std::filesystem::path> folder_;
-    RecentSearches saved_; // what the file has
-    RecentSearches tried_; // what the last save was given, whether it worked or not
+    RecentSearches saved_;
+    RecentSearches tried_;
 };
 
 } // namespace am::client

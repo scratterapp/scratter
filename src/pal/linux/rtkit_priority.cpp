@@ -1,12 +1,3 @@
-// Linux implementation of src/pal/interfaces/realtime.hpp and best-effort
-// real-time priority elevation for the ALSA audio thread.
-//
-// PipeWire's own data thread already runs real-time (PipeWire talks to rtkit
-// itself). The ALSA backend owns its playback thread, so it calls
-// linux_audio::elevate_audio_thread_priority() once at thread startup: direct
-// SCHED_FIFO first (for users with RLIMIT_RTPRIO), falling back to
-// org.freedesktop.RealtimeKit1 over the system D-Bus via sd-bus.
-
 #include "pal/linux/alsa_sink_internal.hpp"
 #include "realtime.hpp"
 
@@ -47,10 +38,8 @@ struct BusErrorGuard {
     void reset() noexcept { sd_bus_error_free(&raw); }
 };
 
-// Lowers RLIMIT_RTTIME to `limit` microseconds (or the hard limit, if that is
-// lower). A real-time thread that runs that long without sleeping gets
-// SIGXCPU and then SIGKILL, so a stuck audio loop can't freeze the machine.
-// rtkit refuses unless the hard limit is at most its RTTimeUSecMax.
+// A real-time thread that never sleeps for this long is killed, so a stuck loop can't freeze the
+// machine. rtkit requires it.
 bool cap_rttime(rlim_t limit) noexcept {
     rlimit current{};
     if (::getrlimit(RLIMIT_RTTIME, &current) != 0) {
@@ -62,9 +51,7 @@ bool cap_rttime(rlim_t limit) noexcept {
     return ::setrlimit(RLIMIT_RTTIME, &updated) == 0;
 }
 
-// The direct path's cap: only the soft limit, so the hard limit stays where it
-// was (lowering it can't be undone) and crossing the soft one sends SIGXCPU
-// rather than an outright SIGKILL.
+// Only the soft limit: lowering the hard one can't be undone.
 void cap_rttime_soft(rlim_t limit) noexcept {
     rlimit current{};
     if (::getrlimit(RLIMIT_RTTIME, &current) != 0) {
@@ -73,7 +60,7 @@ void cap_rttime_soft(rlim_t limit) noexcept {
     const rlim_t soft =
         (current.rlim_max == RLIM_INFINITY) ? limit : std::min(limit, current.rlim_max);
     if (current.rlim_cur != RLIM_INFINITY && current.rlim_cur <= soft) {
-        return; // already capped at least this tightly
+        return;
     }
     const rlimit updated{.rlim_cur = soft, .rlim_max = current.rlim_max};
     (void)::setrlimit(RLIMIT_RTTIME, &updated);
@@ -90,8 +77,7 @@ bool try_direct_sched_fifo() noexcept {
     if (::pthread_setschedparam(::pthread_self(), SCHED_FIFO, &param) != 0) {
         return false;
     }
-    // Same 200 ms safety cap rtkit insists on, set only now that we know we
-    // run real-time, so a failed attempt leaves the limits alone.
+    // Set only once we know we're real-time, so a failed attempt leaves the limits alone.
     cap_rttime_soft(kDefaultRttimeUsec);
     return true;
 }
@@ -125,8 +111,7 @@ bool try_rtkit_realtime() noexcept {
     }
     error.reset();
 
-    // rtkit requires both a finite RLIMIT_RTTIME (<= RTTimeUSecMax) and
-    // SCHED_RESET_ON_FORK before it will grant SCHED_FIFO.
+    // rtkit requires a finite RLIMIT_RTTIME and SCHED_RESET_ON_FORK.
     const auto allowed_max = static_cast<rlim_t>(max_rttime_usec);
     if (!cap_rttime(std::min(kDefaultRttimeUsec, allowed_max))) {
         return false;
@@ -147,8 +132,7 @@ std::expected<void, std::error_code> lock_memory(std::span<const std::byte> memo
     if (memory.empty()) {
         return {};
     }
-    // Plain mlock(), not mlock2(MLOCK_ONFAULT): it faults every page in now,
-    // so none can fault later on the audio thread.
+    // Not MLOCK_ONFAULT: every page must be faulted in now.
     if (::mlock(memory.data(), memory.size()) != 0) {
         return std::unexpected(std::error_code(errno, std::system_category()));
     }

@@ -1,79 +1,23 @@
 #pragma once
 
-// The page the daemon plays until Apple Music arrives (issue #4): Google's
-// public Widevine test film "Tears of Steel" (12 minutes, looped), audio
-// only, through Shaka Player. Google encrypts it with Widevine and runs a test
-// license server that gives the key to anyone, so it exercises the same path
-// as an Apple Music track (AAC audio, a Widevine license, protected audio
-// reaching CefAudioHandler) without an Apple account. Android's ExoPlayer and
-// dash.js test against the same stream and server.
-//
-// The #5 experiment and the first version of this page used Shaka's "Angel
-// One" demo through cwip-shaka-proxy.appspot.com. kClearFilmUrl plays Google's
-// unencrypted copy of the same film, for testing everything but Widevine.
-//
-// CEF serves this from memory at kTestFilmUrl. It has to be an https address:
-// Chromium refuses DRM on file:// pages ("EME use is not allowed on unique
-// origins"), and https counts as a secure origin even though nothing is
-// fetched over the network for it.
-//
-// The page logs every license request it makes: its kind, its size, and what
-// Widevine put in it about the device (its Widevine version and device
-// certificate, which the server sees anyway), and the size of each license
-// that comes back. It never logs keys or the license itself. When a server
-// says no, the page prints its answer as plain text: that's how issue #21
-// found a revoked Widevine. If a license
-// is refused (Shaka error 6007) or
-// anything else goes wrong, it checks 3 seconds later whether the film is
-// still moving. Only if it stopped does the page wait 5 more seconds and load
-// the film again from where it was, with a fresh license. It logs "reloading
-// the film" so the soak test (tools/soak/soak.py) can tell a refused license
-// from a fault of ours.
-//
-// It also keeps where the film is in sessionStorage. If the page's renderer
-// process dies, the daemon loads the page again (cef_host.cpp, #60), and the
-// page starts the film from there and logs "carrying on from".
-//
-// The daemon switches films with amLoad() (#38), in the same page and player,
-// from the start. sessionStorage remembers which film, for that reload.
-//
-// Shaka Player comes from jsdelivr with an integrity hash: Chromium refuses to
-// run the file unless its SHA-384 matches, so a broken-into CDN can't put its
-// own script in our page. A new Shaka version needs a new hash. Take it from
-// the npm package, not from the CDN, after checking the package against npm's
-// own record:
-//
-//   curl -fsSL https://registry.npmjs.org/shaka-player/VERSION | jq -r .dist.integrity
-//   curl -fsSLO https://registry.npmjs.org/shaka-player/-/shaka-player-VERSION.tgz
-//   echo "sha512-$(openssl dgst -sha512 -binary shaka-player-VERSION.tgz | base64 -w0)"
-//   tar -xzf shaka-player-VERSION.tgz package/dist/shaka-player.compiled.js
-//   echo "sha384-$(openssl dgst -sha384 -binary package/dist/shaka-player.compiled.js | base64
-//   -w0)"
-//
-// The first and third lines must print the same thing; the last one is the hash.
-//
-// The daemon drives the page through five functions: amPlay(), amPause(),
-// amStop(), amLoad() and amSeek(). The page prints what it's doing to its console, and the daemon
-// copies those lines to its own output with a "page:" in front.
+// Google's public Widevine test film and license server (#4), so protected audio can be tested
+// without an Apple account. Never log keys or licenses. A new Shaka version needs a new integrity
+// hash, taken from the npm tarball (checked against npm's dist.integrity), not from the CDN.
 
 #include <chrono>
 #include <string_view>
 
 namespace am::daemon {
 
-// How long the film is: both copies' manifests say mediaPresentationDuration
-// "PT734S". The page loops it, and the daemon reports this length so the
-// window's bar, amctl and the media widget can seek in it (#39).
+// Both manifests say "PT734S".
 inline constexpr std::chrono::microseconds kTestFilmLength = std::chrono::seconds{734};
 
-// A made-up host under .invalid, a name reserved so it can never be a real site.
+// .invalid is reserved, so it can never be a real site.
 inline constexpr std::string_view kTestFilmOrigin = "https://player.invalid";
 inline constexpr std::string_view kTestFilmUrl = "https://player.invalid/test-film.html";
-// The same page asked to play the film's unencrypted copy (--clear-film).
 inline constexpr std::string_view kClearFilmUrl = "https://player.invalid/test-film.html?clear";
 
-// The one script the film page loads from another site. It's the only request
-// that may wait while the daemon switches to the film page (cef_host.cpp).
+// The only request that may wait while the daemon switches to the film page (cef_host.cpp).
 inline constexpr std::string_view kShakaPlayerUrl =
     "https://cdn.jsdelivr.net/npm/shaka-player@4.11.2/dist/shaka-player.compiled.js";
 
@@ -242,6 +186,7 @@ async function main() {
     if (reloading) return; // errors during the reload itself land here too
     reloading = true;
     const at = film.currentTime;
+    // tools/soak/soak.py looks for this text.
     console.log(`reloading the film at ${at.toFixed(1)} s after Shaka error ${code}`);
     // Not at once: a server that just said no shouldn't be asked again and again.
     await new Promise((resolve) => setTimeout(resolve, 5000));

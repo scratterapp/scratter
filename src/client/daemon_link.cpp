@@ -56,12 +56,16 @@ struct Request {
     Command command = Command::Play;
     std::uint8_t volume_percent = 0;          // SetVolume only
     RepeatMode repeat_mode = RepeatMode::Off; // SetRepeatMode only
+    bool shuffle = false;                     // SetShuffle only
+    EqualizerBody equalizer{};                // SetEqualizer only
     TrackSource source = TrackSource::Tone;   // LoadTrack only
     std::uint64_t position_micros = 0;        // Seek only
     std::uint64_t catalog_id = 0;             // LoadTrack of TrackSource::Catalog only
-    std::vector<QueueItem> queue_items;       // ReplaceQueue and AppendQueue
-    std::size_t queue_index = 0;              // ReplaceQueue only
-    bool play_if_paused = false;              // ReplaceQueue only
+    std::vector<QueueItem> queue_items;       // ReplaceQueue, AppendQueue and PlayNext
+    std::size_t queue_index = 0;              // ReplaceQueue, and the item for the three below
+    std::size_t queue_to = 0;                 // MoveInQueue only
+    std::uint32_t queue_revision = 0;         // RemoveFromQueue, MoveInQueue and PlayFromQueue
+    bool play_if_paused = false;              // ReplaceQueue and PlayFromQueue
 };
 
 // A command that went out, waiting for its CommandAck or CommandNak.
@@ -69,7 +73,7 @@ struct Pending {
     RequestId id = 0;
     Command command = Command::Play;
     Clock::time_point deadline{};
-    bool play_if_paused = false; // ReplaceQueue: send PlayReq on Ok if not playing
+    bool play_if_paused = false; // send PlayReq on Ok if not playing
     bool silent = false;         // internal follow-up: don't overwrite DaemonState::last_result
 };
 
@@ -316,6 +320,7 @@ struct DaemonLink::Impl {
                 s.queue_revision = 0;
                 s.queue_list.reset();
                 s.has_auth = false;
+                s.has_equalizer = false;
             });
             queue_fetch.reset();
             arm_timer();
@@ -334,6 +339,7 @@ struct DaemonLink::Impl {
                 s.playback = body->state;
                 s.volume_percent = body->volume_percent;
                 s.repeat_mode = body->repeat_mode;
+                s.shuffle = body->shuffle != 0;
                 s.position_micros = body->position_micros;
             });
             return true;
@@ -399,6 +405,17 @@ struct DaemonLink::Impl {
                 s.has_auth = true;
                 s.auth = body->state;
                 s.auth_problem = body->problem;
+            });
+            return true;
+        }
+        case Opcode::EqualizerEvent: {
+            auto body = decode_body<EqualizerBody>(payload);
+            if (!body) {
+                return false;
+            }
+            publish([&](DaemonState& s) {
+                s.has_equalizer = true;
+                s.equalizer = *body;
             });
             return true;
         }
@@ -548,6 +565,13 @@ struct DaemonLink::Impl {
         case Command::SetRepeatMode:
             return transmit(encode_message(make_header(Opcode::SetRepeatModeReq, r.id),
                                            SetRepeatModeBody{.mode = r.repeat_mode}));
+        case Command::SetShuffle:
+            return transmit(
+                encode_message(make_header(Opcode::QueueShuffleReq, r.id),
+                               QueueShuffleBody{.on = std::uint8_t{r.shuffle}, .reserved = {}}));
+        case Command::SetEqualizer:
+            return transmit(
+                encode_message(make_header(Opcode::SetEqualizerReq, r.id), r.equalizer));
         case Command::LoadTrack:
             return transmit(encode_message(
                 make_header(Opcode::LoadTrackReq, r.id),
@@ -560,14 +584,36 @@ struct DaemonLink::Impl {
             }
             return transmit(*frame);
         }
-        case Command::AppendQueue: {
-            const auto frame =
-                encode_queue_message(make_header(Opcode::QueueAppendReq, r.id), 0, r.queue_items);
+        case Command::AppendQueue:
+        case Command::PlayNext: {
+            const Opcode opcode =
+                r.command == Command::PlayNext ? Opcode::QueuePlayNextReq : Opcode::QueueAppendReq;
+            const auto frame = encode_queue_message(make_header(opcode, r.id), 0, r.queue_items);
             if (!frame) {
                 return SendResult::BadRequest;
             }
             return transmit(*frame);
         }
+        // The window's positions come from a queue list, so they always fit.
+        case Command::RemoveFromQueue:
+            return transmit(
+                encode_message(make_header(Opcode::QueueRemoveReq, r.id),
+                               QueueRemoveBody{.index = static_cast<std::uint32_t>(r.queue_index),
+                                               .revision = r.queue_revision,
+                                               .reserved = {}}));
+        case Command::MoveInQueue:
+            return transmit(
+                encode_message(make_header(Opcode::QueueMoveReq, r.id),
+                               QueueMoveBody{.from = static_cast<std::uint32_t>(r.queue_index),
+                                             .to = static_cast<std::uint32_t>(r.queue_to),
+                                             .revision = r.queue_revision,
+                                             .reserved = {}}));
+        case Command::PlayFromQueue:
+            return transmit(
+                encode_message(make_header(Opcode::QueuePlayItemReq, r.id),
+                               QueuePlayItemBody{.index = static_cast<std::uint32_t>(r.queue_index),
+                                                 .revision = r.queue_revision,
+                                                 .reserved = {}}));
         case Command::Seek:
             return transmit(encode_message(make_header(Opcode::SeekReq, r.id),
                                            SeekBody{.position_micros = r.position_micros}));
@@ -644,7 +690,12 @@ RequestId DaemonLink::stop() { return ask(Command::Stop, 0); }
 RequestId DaemonLink::toggle() { return ask(Command::Toggle, 0); }
 RequestId DaemonLink::next() { return ask(Command::Next, 0); }
 RequestId DaemonLink::previous() { return ask(Command::Previous, 0); }
-RequestId DaemonLink::set_volume(std::uint8_t percent) { return ask(Command::SetVolume, percent); }
+RequestId DaemonLink::set_volume(std::uint8_t percent) {
+    if (percent != 0) {
+        before_mute_ = kQuietVolume; // set by hand: the last mute is over
+    }
+    return ask(Command::SetVolume, percent);
+}
 RequestId DaemonLink::set_repeat_mode(common::RepeatMode mode) {
     return impl_->enqueue({.id = 0,
                            .command = Command::SetRepeatMode,
@@ -656,6 +707,18 @@ RequestId DaemonLink::set_repeat_mode(common::RepeatMode mode) {
                            .queue_items = {},
                            .queue_index = 0,
                            .play_if_paused = false});
+}
+RequestId DaemonLink::set_shuffle(bool on) {
+    Request request;
+    request.command = Command::SetShuffle;
+    request.shuffle = on;
+    return impl_->enqueue(std::move(request));
+}
+RequestId DaemonLink::set_equalizer(const EqualizerBody& wanted) {
+    Request request;
+    request.command = Command::SetEqualizer;
+    request.equalizer = wanted;
+    return impl_->enqueue(std::move(request));
 }
 RequestId DaemonLink::load_track(TrackSource source) { return ask(Command::LoadTrack, 0, source); }
 RequestId DaemonLink::load_song(std::uint64_t catalog_id) {
@@ -685,6 +748,35 @@ RequestId DaemonLink::append_queue(std::vector<QueueItem> items) {
                            .queue_items = std::move(items),
                            .queue_index = 0,
                            .play_if_paused = false});
+}
+RequestId DaemonLink::play_next(std::vector<QueueItem> items) {
+    Request request;
+    request.command = Command::PlayNext;
+    request.queue_items = std::move(items);
+    return impl_->enqueue(std::move(request));
+}
+RequestId DaemonLink::remove_from_queue(std::size_t index, std::uint32_t revision) {
+    Request request;
+    request.command = Command::RemoveFromQueue;
+    request.queue_index = index;
+    request.queue_revision = revision;
+    return impl_->enqueue(std::move(request));
+}
+RequestId DaemonLink::move_in_queue(std::size_t from, std::size_t to, std::uint32_t revision) {
+    Request request;
+    request.command = Command::MoveInQueue;
+    request.queue_index = from;
+    request.queue_to = to;
+    request.queue_revision = revision;
+    return impl_->enqueue(std::move(request));
+}
+RequestId DaemonLink::play_from_queue(std::size_t index, std::uint32_t revision) {
+    Request request;
+    request.command = Command::PlayFromQueue;
+    request.queue_index = index;
+    request.queue_revision = revision;
+    request.play_if_paused = true;
+    return impl_->enqueue(std::move(request));
 }
 RequestId DaemonLink::sign_in() { return ask(Command::SignIn, 0); }
 RequestId DaemonLink::sign_out() {

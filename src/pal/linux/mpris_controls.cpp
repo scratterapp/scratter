@@ -1,31 +1,5 @@
-// MediaControls on Linux: MPRIS v2 over D-Bus, with sd-bus (spec section
-// 3.4.1, issue #56).
-//
-// D-Bus is the desktop's message bus. Programs connect to it and publish
-// objects; each object has interfaces, and each interface has methods (calls
-// other programs can make), properties (values they can read) and signals
-// (notices we send out). MPRIS is a standard set of those for music players:
-//
-//   bus name   org.mpris.MediaPlayer2.<name>    how the desktop finds us
-//   object     /org/mpris/MediaPlayer2
-//     org.mpris.MediaPlayer2          who we are: Identity, CanQuit, ...
-//     org.mpris.MediaPlayer2.Player   PlayPause(), Seek(), PlaybackStatus,
-//                                     Metadata, Volume, Position, Seeked, ...
-//
-// The KDE and GNOME media widgets, playerctl and the media keys all look for
-// names starting with org.mpris.MediaPlayer2. and talk to whatever is there.
-//
-// sd-bus (part of libsystemd) is the library. We describe each interface with
-// a table (a "vtable") of method and property handlers below, and sd-bus calls
-// them when a message comes in. When a property changes we call
-// sd_bus_emit_properties_changed(), and sd-bus asks the handler for the new
-// value and sends a PropertiesChanged signal, which is how the widget learns
-// a song started or got paused without asking every second.
-//
-// The connection is one socket. Its fd goes to Reactor::watch(), and when it's
-// readable pump() lets sd-bus read and handle everything waiting. So every
-// handler, and the callback it calls, runs on the reactor thread, as the
-// header promises. There's no extra thread.
+// MPRIS v2 over sd-bus (spec 3.4.1, #56). The bus fd is watched by the reactor, so every handler
+// runs on the reactor thread.
 
 #include "media_controls.hpp"
 
@@ -59,18 +33,15 @@ constexpr const char* kObjectPath = "/org/mpris/MediaPlayer2";
 constexpr const char* kRootInterface = "org.mpris.MediaPlayer2";
 constexpr const char* kPlayerInterface = "org.mpris.MediaPlayer2.Player";
 
-// MPRIS wants every track to have an id, an object path. There's only ever
-// one current track and nothing else refers to tracks by id, so one fixed path
-// is enough. NoTrack is the value MPRIS reserves for "nothing loaded".
+// MPRIS requires a track object path; we only ever have the current one.
 constexpr const char* kTrackId = "/CurrentTrack";
 constexpr const char* kNoTrack = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
 
 std::error_code make_error(std::errc code) noexcept { return std::make_error_code(code); }
 
-// sd-bus returns errors as negative errno values.
 std::error_code from_sd_bus(int result) noexcept { return {-result, std::system_category()}; }
 
-// MPRIS has no "buffering", so that shows as playing: it's about to be.
+// MPRIS has no "buffering".
 const char* status_name(common::PlaybackState state) noexcept {
     switch (state) {
     case common::PlaybackState::Playing:
@@ -84,7 +55,6 @@ const char* status_name(common::PlaybackState state) noexcept {
     return "Stopped";
 }
 
-// MPRIS volume is 0.0 to 1.0 (clients may send more; we stop at 1.0).
 std::uint8_t to_percent(double volume) noexcept {
     if (!(volume > 0.0)) { // also catches NaN
         return 0;
@@ -92,8 +62,6 @@ std::uint8_t to_percent(double volume) noexcept {
     return static_cast<std::uint8_t>(std::lround(std::min(volume, 1.0) * 100.0));
 }
 
-// Everything behind one MediaControls: the connection and the values we show
-// the desktop. MediaControls::Impl (at the bottom) just holds one.
 struct Mpris {
     Mpris(Reactor& r, MediaControls::Callback callback, std::string name)
         : reactor(r), on_request(std::move(callback)), bus_name("org.mpris.MediaPlayer2." + name),
@@ -104,8 +72,6 @@ struct Mpris {
     Mpris(const Mpris&) = delete;
     Mpris& operator=(const Mpris&) = delete;
 
-    // Lets sd-bus handle everything that has arrived, then watches for
-    // "writable" too if it still has something queued to send.
     void pump() {
         if (bus == nullptr) {
             return;
@@ -121,15 +87,13 @@ struct Mpris {
                 return;
             }
             if (r == 0) {
-                break; // nothing left to do
+                break;
             }
         }
         update_interest();
     }
 
-    // sd-bus sends what it can straight away and queues the rest. Ask the
-    // reactor for "writable" only while something is queued, or it would wake
-    // us up all the time.
+    // Ask for "writable" only while output is queued, or the reactor wakes constantly.
     void update_interest() {
         if (bus == nullptr) {
             return;
@@ -142,8 +106,7 @@ struct Mpris {
         }
     }
 
-    // Gives up the name (so it's free for the next open() at once), then
-    // closes the connection. Safe to call twice.
+    // Releases the name first so the next open() can take it. Safe to call twice.
     void close() {
         if (bus == nullptr) {
             return;
@@ -159,8 +122,6 @@ struct Mpris {
         bus = sd_bus_flush_close_unref(bus);
     }
 
-    // Tells clients these Player properties have new values. sd-bus reads the
-    // values back through the property handlers below.
     template <typename... Names> void properties_changed(Names... names) {
         if (bus == nullptr) {
             return;
@@ -182,8 +143,6 @@ struct Mpris {
     bool named = false;
     bool want_writable = false;
 
-    // What we tell the desktop. The setters change these; the property
-    // handlers read them.
     std::optional<TrackInfo> track;
     common::PlaybackState state = common::PlaybackState::Stopped;
     microseconds position{0};
@@ -192,22 +151,14 @@ struct Mpris {
 
 Mpris& mpris_of(void* userdata) noexcept { return *static_cast<Mpris*>(userdata); }
 
-// --- Methods -------------------------------------------------------------
-//
-// Each one gets the incoming call, and replies to it. The reply goes out after
-// the daemon's callback has run, so a client that reads PlaybackStatus right
-// after PlayPause() returns already sees the new state.
+// Replies go out after the daemon's callback, so the client sees the new state.
 
-// Play, Pause, PlayPause, Stop, Next, Previous, Raise: no arguments, one
-// request.
 template <MediaRequest::Kind kind>
 int simple_request(sd_bus_message* call, void* userdata, sd_bus_error*) {
     mpris_of(userdata).request({.kind = kind});
     return sd_bus_reply_method_return(call, nullptr);
 }
 
-// Seek(offset): jump this far from where we are, forward or back. The header
-// only has "go to this position", so work it out from the last set_position().
 int seek(sd_bus_message* call, void* userdata, sd_bus_error*) {
     Mpris& mpris = mpris_of(userdata);
     std::int64_t offset = 0;
@@ -215,10 +166,7 @@ int seek(sd_bus_message* call, void* userdata, sd_bus_error*) {
         return r;
     }
     if (mpris.track) {
-        // Any program on the bus can send any 64-bit offset, and a sum past
-        // the largest or smallest int64 is undefined behavior in C++. With
-        // `from` 0 or more, only a forward seek can go over, so stop at the
-        // end of the range instead.
+        // Clients can send any int64 offset; only a forward seek can overflow, so clamp.
         const std::int64_t from = std::max<std::int64_t>(mpris.position.count(), 0);
         const std::int64_t max = std::numeric_limits<std::int64_t>::max();
         const std::int64_t to = offset > 0 && from > max - offset ? max : from + offset;
@@ -228,9 +176,7 @@ int seek(sd_bus_message* call, void* userdata, sd_bus_error*) {
     return sd_bus_reply_method_return(call, nullptr);
 }
 
-// SetPosition(track_id, position): go to `position`. MPRIS says to ignore it
-// if the track id isn't the current one (the track changed while the user was
-// dragging the slider) or the position is outside the track.
+// MPRIS says to ignore a stale track id or a position outside the track.
 int set_position(sd_bus_message* call, void* userdata, sd_bus_error*) {
     Mpris& mpris = mpris_of(userdata);
     const char* track_id = nullptr;
@@ -248,22 +194,13 @@ int set_position(sd_bus_message* call, void* userdata, sd_bus_error*) {
     return sd_bus_reply_method_return(call, nullptr);
 }
 
-// We don't open links or files given to us from outside.
 int open_uri(sd_bus_message*, void*, sd_bus_error* error) {
     return sd_bus_error_set(error, SD_BUS_ERROR_NOT_SUPPORTED, "OpenUri isn't supported");
 }
 
-// Quit(): CanQuit says we don't, so it does nothing. MPRIS still requires it
-// to exist. (Quitting from the media widget would stop the music for good,
-// which is what closing the window deliberately doesn't do.)
 int do_nothing(sd_bus_message* call, void*, sd_bus_error*) {
     return sd_bus_reply_method_return(call, nullptr);
 }
-
-// --- Properties ----------------------------------------------------------
-//
-// sd-bus calls a getter when a client reads a property and when we emit
-// PropertiesChanged. It appends the value to `reply`.
 
 #define AM_GETTER(name)                                                                            \
     int name(sd_bus*, const char*, const char*, const char*, sd_bus_message* reply,                \
@@ -274,9 +211,6 @@ AM_GETTER(get_false) { return sd_bus_message_append(reply, "b", 0); }
 AM_GETTER(get_rate) { return sd_bus_message_append(reply, "d", 1.0); }
 AM_GETTER(get_no_strings) { return sd_bus_message_append(reply, "as", 0); }
 
-// The .desktop file the player belongs to, without ".desktop"
-// (packaging/linux/, installed as <app>.desktop). KDE's media widget takes the
-// player's icon from it.
 AM_GETTER(get_desktop_entry) {
     return sd_bus_message_append(reply, "s", std::string(common::kAppName).c_str());
 }
@@ -298,7 +232,6 @@ AM_GETTER(get_position) {
                                  static_cast<std::int64_t>(mpris_of(userdata).position.count()));
 }
 
-// Seeking needs a track whose length we know.
 AM_GETTER(get_can_seek) {
     const auto& track = mpris_of(userdata).track;
     return sd_bus_message_append(reply, "b", track && track->length.count() > 0 ? 1 : 0);
@@ -306,8 +239,6 @@ AM_GETTER(get_can_seek) {
 
 #undef AM_GETTER
 
-// One "key: value" entry of the Metadata dictionary. The value is a variant,
-// so it carries its own type: "s" for text, "x" for a number, and so on.
 template <typename... Values>
 int append_entry(sd_bus_message* reply, const char* key, const char* type, Values... values) {
     int r = sd_bus_message_open_container(reply, 'e', "sv");
@@ -329,9 +260,7 @@ int append_entry(sd_bus_message* reply, const char* key, const char* type, Value
     return r;
 }
 
-// Metadata is a dictionary (D-Bus type a{sv}) with standard keys: xesam: ones
-// come from an old desktop search project, mpris: ones from MPRIS itself.
-// Artist is a list because songs can have several.
+// xesam: and mpris: are MPRIS's standard keys. Artist is a list.
 int get_metadata(sd_bus*, const char*, const char*, const char*, sd_bus_message* reply,
                  void* userdata, sd_bus_error*) {
     const auto& track = mpris_of(userdata).track;
@@ -366,8 +295,6 @@ int get_metadata(sd_bus*, const char*, const char*, const char*, sd_bus_message*
     return sd_bus_message_close_container(reply);
 }
 
-// A client set Volume. Pass it on; the daemon calls set_volume() back, which
-// stores it and tells everyone.
 int set_volume_property(sd_bus*, const char*, const char*, const char*, sd_bus_message* value,
                         void* userdata, sd_bus_error*) {
     double volume = 0.0;
@@ -378,13 +305,6 @@ int set_volume_property(sd_bus*, const char*, const char*, const char*, sd_bus_m
         {.kind = MediaRequest::Kind::SetVolume, .volume_percent = to_percent(volume)});
     return 0;
 }
-
-// --- The two interfaces ---------------------------------------------------
-//
-// CONST: never changes, clients may cache it. EMITS_CHANGE: we send
-// PropertiesChanged when it does. Position has neither: it changes all the
-// time, so clients read it when they want it, and Seeked tells them about
-// jumps.
 
 using Kind = MediaRequest::Kind;
 constexpr auto kConst = SD_BUS_VTABLE_PROPERTY_CONST;
@@ -404,10 +324,7 @@ const sd_bus_vtable kRootVtable[] = {
     SD_BUS_VTABLE_END,
 };
 
-// CanGoNext and CanGoPrevious are always true (#309), as on Windows: the
-// daemon moves through its play queue and decides what a press does when
-// there's nothing to move to (Next on the last item stops, Previous starts
-// the item over).
+// Always true (#309), as on Windows: the daemon decides what a press does at the ends.
 const sd_bus_vtable kPlayerVtable[] = {
     SD_BUS_VTABLE_START(0),
     SD_BUS_METHOD("Next", "", "", simple_request<Kind::Next>, 0),
@@ -452,16 +369,12 @@ MediaControls::open(Reactor& reactor, Callback on_request, std::string_view name
     auto impl = std::make_unique<Impl>(reactor, std::move(on_request), std::string(name));
     Mpris& mpris = impl->mpris;
 
-    // The session bus: one per logged-in user, found through
-    // $DBUS_SESSION_BUS_ADDRESS or $XDG_RUNTIME_DIR/bus. A CI runner or an
-    // ssh login may not have one.
     if (sd_bus_open_user(&mpris.bus) < 0) {
         mpris.bus = nullptr;
         return std::unexpected(make_error(std::errc::function_not_supported));
     }
 
-    // The handlers get &mpris as their userdata. It stays at one
-    // address (it's behind a unique_ptr), so moving MediaControls is fine.
+    // &mpris stays put (unique_ptr), so MediaControls can move.
     int r = sd_bus_add_object_vtable(mpris.bus, nullptr, kObjectPath, kRootInterface, kRootVtable,
                                      &mpris);
     if (r >= 0) {
@@ -472,11 +385,9 @@ MediaControls::open(Reactor& reactor, Callback on_request, std::string_view name
         return std::unexpected(from_sd_bus(r));
     }
 
-    // Claim the name last, once everything behind it is ready to answer.
-    // Flags 0: fail if someone else has it, rather than wait in line for it.
+    // Claim the name last, once ready. Flags 0: fail if taken rather than queue.
     r = sd_bus_request_name(mpris.bus, mpris.bus_name.c_str(), 0);
     if (r == -EINVAL) {
-        // Bus names allow letters, digits, '_' and '-' only.
         return std::unexpected(make_error(std::errc::invalid_argument));
     }
     if (r == -EEXIST) {
@@ -500,8 +411,7 @@ MediaControls::open(Reactor& reactor, Callback on_request, std::string_view name
     }
     mpris.watching = true;
 
-    // Requesting the name may have read other messages already; handle them
-    // now, since the fd won't say "readable" for those.
+    // Requesting the name may have read other messages; the fd won't signal those.
     mpris.pump();
     return MediaControls(std::move(impl));
 }
@@ -525,8 +435,6 @@ void MediaControls::clear_track() {
 }
 
 void MediaControls::set_playback_state(common::PlaybackState state) {
-    // Buffering and Playing look the same to MPRIS; don't send a notice for
-    // a change nobody can see.
     const bool visible = std::string_view(status_name(state)) != status_name(impl_->mpris.state);
     impl_->mpris.state = state;
     if (visible) {

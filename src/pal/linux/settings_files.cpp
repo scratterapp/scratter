@@ -1,5 +1,3 @@
-// Linux implementation of src/pal/interfaces/settings_files.hpp.
-
 #include "settings_files.hpp"
 
 #include "common/app_name.hpp"
@@ -10,8 +8,7 @@ namespace am::pal {
 
 namespace {
 
-// The state folder: $XDG_STATE_HOME if it's absolute (the XDG spec says to
-// ignore it otherwise), else ~/.local/state. Empty with neither.
+// The XDG spec says to ignore a relative $XDG_STATE_HOME.
 std::filesystem::path state_dir() {
     if (const char* xdg = std::getenv("XDG_STATE_HOME"); xdg != nullptr && *xdg == '/') {
         return xdg;
@@ -35,8 +32,7 @@ std::expected<std::filesystem::path, std::error_code> settings_dir() {
     if (error) {
         return std::unexpected(error);
     }
-    // create_directories() leaves it open to what the umask allows, and one
-    // that was there already keeps the permissions it had.
+    // create_directories() follows the umask, and an existing folder keeps its permissions.
     std::filesystem::permissions(dir, std::filesystem::perms::owner_all,
                                  std::filesystem::perm_options::replace, error);
     if (error) {

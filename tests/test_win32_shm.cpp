@@ -1,9 +1,3 @@
-// Windows-only tests for win32_shm.cpp (issue #8). The cross-platform contract
-// is covered by test_shm_mapping.cpp; this checks the Windows specifics: the
-// owner and DACL on a created section, read-only page protection, the
-// page-rounded size check, rejection of ill-formed names, and the per-handle
-// name lifetime.
-
 #include "shm_mapping.hpp"
 
 #include <windows.h>
@@ -40,7 +34,6 @@ std::wstring os_name(std::string_view name) {
     return L"Local\\" + w;
 }
 
-// The current process user's SID, copied into `buf`.
 PSID current_user_sid(void* buf, DWORD buf_len) {
     DWORD got = 0;
     REQUIRE(::GetTokenInformation(::GetCurrentProcessToken(), TokenUser, buf, buf_len, &got) != 0);
@@ -145,10 +138,10 @@ TEST_CASE("two creators keep the name until the last is gone", "[win32shm]") {
     REQUIRE(first.has_value());
     REQUIRE(second.has_value());
 
-    *first = ShmMapping{}; // destroy the first creator's mapping
+    *first = ShmMapping{};
     CHECK(ShmMapping::open_read_only(name, kPage).has_value());
 
-    *second = ShmMapping{}; // destroy the last creator's mapping
+    *second = ShmMapping{};
     CHECK(ShmMapping::open_read_only(name, kPage).error() == std::errc::no_such_file_or_directory);
 }
 
@@ -161,24 +154,16 @@ TEST_CASE("a name kept alive only by a reader view is gone", "[win32shm]") {
     auto reader = ShmMapping::open_read_only(name, kPage);
     REQUIRE(reader.has_value());
 
-    *writer = ShmMapping{}; // only the reader's view remains
+    *writer = ShmMapping{};
 
-    // The name is released with the creator's handle, even though the view
-    // still holds the old pages.
     CHECK(ShmMapping::open_read_only(name, kPage).error() == std::errc::no_such_file_or_directory);
 
-    // A fresh create() under the same name makes a new, zeroed region.
     auto again = ShmMapping::create(name, kPage);
     REQUIRE(again.has_value());
     CHECK(again->bytes()[0] == std::byte{0});
     CHECK(reader->bytes()[0] == std::byte{0xAB});
 }
 
-// Catch2's SKIP() works by throwing, and this project builds Catch2 without
-// exceptions, where it terminates the process instead (a debug-CRT abort
-// dialog). So a test that can't run here prints AM_TEST_SKIPPED and returns, and
-// tests/CMakeLists.txt gives ctest a SKIP_REGULAR_EXPRESSION that turns that
-// line into a "Skipped" result.
 TEST_CASE("a region owned by another principal is refused", "[win32shm]") {
     if (!is_elevated()) {
         WARN("AM_TEST_SKIPPED: needs an elevated token to create a section owned by "
@@ -197,8 +182,7 @@ TEST_CASE("a region owned by another principal is refused", "[win32shm]") {
     REQUIRE(::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admin_buf, &admin_len) != 0);
     PSID admin = reinterpret_cast<PSID>(admin_buf);
 
-    // A DACL granting the current user full access, so our own open can read the
-    // owner, but with Administrators as the owner.
+    // Our user keeps full access, so open can read the owner, which is Administrators.
     alignas(DWORD) unsigned char
         acl_buf[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE];
     PACL dacl = reinterpret_cast<PACL>(acl_buf);

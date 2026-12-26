@@ -1,16 +1,7 @@
 #pragma once
 
-// What the daemon says about an Apple Music song (#4): the details the player
-// page sent in its am:track line (page_events.hpp), for the desktop's media
-// widget and, in a TrackChangedEvent, for am-ui and amctl. The test sources'
-// own details are in test_sources.hpp.
-//
-// Until am:track arrives, a song is only its catalog id: the details are
-// empty and its length is 0, "not known yet".
-//
-// A preview's length is never more than Apple's 30 seconds, whatever
-// duration_ms says: the length is how far a seek can go, and a longer one
-// would let `amctl seek` go past the end of what the page can play.
+// Details from am:track (#4); until it arrives a song is only its id. A preview's length is capped
+// at 30 s so seeks can't pass what plays.
 
 #include "common/ipc_messages.hpp"
 #include "daemon/cef_host/page_events.hpp"
@@ -23,17 +14,13 @@
 
 namespace am::daemon {
 
-// How long Apple's preview of a song plays, when nobody has signed in.
 inline constexpr std::chrono::seconds kPreviewLength{30};
 
-// How long `details` plays: the song, or no more than its preview.
 [[nodiscard]] constexpr std::chrono::microseconds song_length(const PageTrack& details) noexcept {
     const auto length = std::chrono::duration_cast<std::chrono::microseconds>(details.duration);
     return details.preview ? std::min<std::chrono::microseconds>(length, kPreviewLength) : length;
 }
 
-// For the TrackChangedEvent. `details` belongs to another song (or none
-// came yet) unless its catalog id is `catalog_id`; then only the id is sent.
 [[nodiscard]] inline common::TrackChangedBody song_changed(std::uint64_t catalog_id,
                                                            const PageTrack& details) {
     const bool known = details.catalog_id == catalog_id;
@@ -51,7 +38,6 @@ inline constexpr std::chrono::seconds kPreviewLength{30};
     };
 }
 
-// For the media widget, the same rule.
 [[nodiscard]] inline pal::TrackInfo song_info(std::uint64_t catalog_id, const PageTrack& details) {
     if (details.catalog_id != catalog_id) {
         return {};

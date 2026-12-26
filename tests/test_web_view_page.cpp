@@ -116,7 +116,13 @@ struct Host {
 } // namespace
 
 TEST_CASE("the web view serves only the player page, and keeps to page_policy.hpp") {
-    CHECK(am::daemon::web_view_page(kPlayerUrl) == std::string(am::daemon::kPlayerPage));
+    std::string player(am::daemon::kPlayerPage);
+#ifdef AM_WEB_VIEW_ASKS_LATE // QtWebEngine, whose redirects need the policy too
+    player.insert(std::string_view("<!doctype html>\n").size(),
+                  "<meta http-equiv=\"Content-Security-Policy\" content=\"" +
+                      std::string(am::daemon::kPlayerSitesPolicy) + "\">\n");
+#endif
+    CHECK(am::daemon::web_view_page(kPlayerUrl) == player);
     CHECK(!am::daemon::web_view_page("https://player.invalid/test-film.html"));
     CHECK(!am::daemon::web_view_page("https://player.invalid/other.html"));
 

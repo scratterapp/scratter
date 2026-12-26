@@ -1,11 +1,3 @@
-// Tests for the parts of am::pal::Reactor that behave the same on every
-// platform: the run loop, wake(), stop() and the timer. Watching handles is
-// platform-specific, so those tests live in test_epoll_reactor.cpp (and later
-// a Windows equivalent).
-//
-// Run under linux-tsan: wake() and stop() are the only calls allowed from
-// another thread, and these tests make them from one.
-
 #include "reactor.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -19,7 +11,6 @@ using am::pal::Reactor;
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
-// Calls run_once() until `done` returns true or `limit` passes.
 template <typename Done>
 bool run_until(Reactor& reactor, Done done, std::chrono::milliseconds limit = 2000ms) {
     const auto deadline = Clock::now() + limit;
@@ -61,14 +52,12 @@ TEST_CASE("the timer fires once, after its delay", "[reactor][timer]") {
     REQUIRE(run_until(*reactor, [&] { return fired > 0; }));
     CHECK(Clock::now() - start >= 30ms);
 
-    // One-shot: nothing more after it has fired.
     REQUIRE(reactor->run_once(60ms));
     CHECK(fired == 1);
 }
 
 TEST_CASE("a zero delay still fires the timer", "[reactor][timer]") {
-    // On Linux an all-zero timerfd setting disarms the timer, so this checks
-    // the reactor doesn't pass zero straight through.
+    // An all-zero timerfd setting disarms the timer, so zero mustn't be passed straight through.
     auto reactor = Reactor::create();
     REQUIRE(reactor);
 
@@ -122,9 +111,8 @@ TEST_CASE("wake() from another thread runs the wake callback", "[reactor][wake]"
     auto reactor = Reactor::create();
     REQUIRE(reactor);
 
-    // A plain int, not an atomic: the reactor promises that what the other
-    // thread wrote before wake() is visible in the wake callback. Under
-    // linux-tsan this is a data race unless wake() really provides that.
+    // Not atomic on purpose: wake() promises the write is visible in the callback, and linux-tsan
+    // checks it.
     int handed_over = 0;
     bool woken = false;
     reactor->set_wake_callback([&] {

@@ -20,6 +20,7 @@
 #include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/browser_host/web_view_page.hpp"
 #include "daemon/cef_host/player_page.hpp"
+#include "loopback_listener.hpp"
 #include "web_view.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -137,17 +138,22 @@ TEST_CASE("the WebView2 host runs the player page offline, and hears it") {
 
     // The sign-in page is served to the user's own browser, so it doesn't
     // wait for the player page: an address for each call, on one port (#289).
+    // Linux can't serve it yet, so there each call fails.
+    const auto listener = am::pal::LoopbackListener::open();
+    const bool serves = listener || listener.error() != std::errc::function_not_supported;
     host->sign_in();
     host->sign_in();
     auto events = host->take_page_events();
     REQUIRE(events.size() == 2);
     for (const PageEvent& event : events) {
-        CHECK(event.kind == PageEventKind::SignInPage);
-        CHECK(am::common::is_sign_in_page_url(event.text));
+        CHECK(event.kind == (serves ? PageEventKind::SignInPage : PageEventKind::SignIn));
+        CHECK(am::common::is_sign_in_page_url(event.text) == serves);
     }
-    CHECK(events[0].text != events[1].text);
-    CHECK(events[0].text.substr(0, events[0].text.rfind('/')) ==
-          events[1].text.substr(0, events[1].text.rfind('/')));
+    if (serves) {
+        CHECK(events[0].text != events[1].text);
+        CHECK(events[0].text.substr(0, events[0].text.rfind('/')) ==
+              events[1].text.substr(0, events[1].text.rfind('/')));
+    }
     // Cancelled, it says nothing, not even what nobody had taken yet.
     host->sign_in();
     host->cancel_sign_in();

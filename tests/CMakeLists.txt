@@ -77,6 +77,7 @@ set(AM_TESTS
     test_tick_deadline
     test_browser_warm_up
     test_playback
+    test_control_server
     test_user_token
     test_sign_in_sync
     test_imgui_flags
@@ -85,6 +86,7 @@ set(AM_TESTS
     test_loopback_peer
     test_settings
     test_window_settings
+    test_window_place
     test_recent_searches
     test_web_audio_ring
     test_smtc_first_track
@@ -104,15 +106,17 @@ set(AM_TESTS
 # the ways /dev/shm can refuse a mapping, and test_launch_ui what test_daemon's
 # MPRIS Raise doesn't reach in launch_ui(). test_flag_bits checks how the
 # Linux code tests and joins POSIX and PipeWire flags. test_loopback_peer_linux
-# reads /proc/net/tcp's lines and makes real loopback connections.
+# reads /proc/net/tcp's lines and makes real loopback connections, and
+# test_loopback_listener_linux makes them to the sign-in page's server (#289).
 # test_cef_logs checks the file modes CEF's logs get, and test_profile_dir the
-# browser profile folder each daemon name gets.
+# browser profile folder each daemon name gets. test_daemon_launch starts /bin/sh
+# as if it were the daemon (#444).
 if(LINUX)
     list(APPEND AM_TESTS test_epoll_reactor test_pipewire_sink test_alsa_sink test_device_reservation
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
          test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
-         test_loopback_listener test_settings_files test_crash_dumps_linux test_alsa_recovery)
+         test_loopback_listener_linux test_settings_files test_crash_dumps_linux test_alsa_recovery)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -135,6 +139,12 @@ if(WIN32)
          test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id
          test_notify_icon test_daemon_launch_win32 test_loopback_peer_win32
          test_loopback_listener_win32 test_settings_files_win32 test_crash_dumps_win32)
+endif()
+
+# The Linux web view on the system's QtWebEngine (#426), driven for real, and
+# the daemon's host on it.
+if(AM_WITH_QTWEBENGINE)
+    list(APPEND AM_TESTS test_qt_web_view test_web_view_host)
 endif()
 
 
@@ -164,6 +174,10 @@ foreach(test ${AM_TESTS})
     if(test STREQUAL "test_wasapi_sink")
         list(APPEND extra_properties RESOURCE_LOCK sound_card)
     endif()
+    # The longest ones. ctest starts them first, so none is left running alone at the end.
+    if(test MATCHES "^test_(audio_path|resampler_drift|spsc_concurrency)$")
+        list(APPEND extra_properties COST 100)
+    endif()
     # Registers each TEST_CASE as its own ctest test. PRE_TEST lists them when
     # ctest runs instead of at build time. A test that can't run here (say, it
     # needs root) prints AM_TEST_SKIPPED and returns instead of calling Catch2's
@@ -171,6 +185,27 @@ foreach(test ${AM_TESTS})
     catch_discover_tests(${test} DISCOVERY_MODE PRE_TEST
                          PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED" ${extra_properties})
 endforeach()
+
+if(AM_WITH_QTWEBENGINE)
+    target_link_libraries(test_web_view PRIVATE am_pal_qt)
+    target_link_libraries(test_qt_web_view PRIVATE am_pal_qt)
+    target_link_libraries(test_web_view_host PRIVATE am_pal_qt)
+    # Only the daemon loads QtWebEngine: am-ui and amctl start without it.
+    foreach(program am-ui amctl)
+        if(TARGET ${program})
+            add_test(NAME ${program}_loads_no_qt
+                     COMMAND "${CMAKE_READELF}" -d "$<TARGET_FILE:${program}>")
+            set_tests_properties(${program}_loads_no_qt PROPERTIES
+                FAIL_REGULAR_EXPRESSION "libQt")
+        endif()
+    endforeach()
+    # Again, with what a user may have set for their other Qt browsers.
+    add_test(NAME qt_web_view_ignores_environment
+             COMMAND test_qt_web_view "the environment can't change the browser's switches,the browser gets the switches it was asked for")
+    set_tests_properties(qt_web_view_ignores_environment PROPERTIES
+        ENVIRONMENT "QTWEBENGINE_CHROMIUM_FLAGS=--mute-audio;QTWEBENGINE_DISABLE_SANDBOX=1;QTWEBENGINE_REMOTE_DEBUGGING=0"
+        SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
+endif()
 
 if(LINUX)
     # Plays the desktop's side of D-Bus with sd-bus directly.
@@ -204,6 +239,7 @@ target_link_libraries(test_imgui_flags PRIVATE am_imgui)
 # Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
 target_link_libraries(test_theme PRIVATE am_client_theme)
 target_link_libraries(test_window_settings PRIVATE am_client_theme)
+target_link_libraries(test_window_place PRIVATE am_client_theme SDL3::SDL3-static)
 # SDL alone: LiveRedraw is an SDL event watcher.
 target_link_libraries(test_live_redraw PRIVATE SDL3::SDL3-static)
 
@@ -249,8 +285,11 @@ target_link_libraries(test_page_log PRIVATE am_page_events)
 # WebView2 host's part of it on a fake view (web_view_page.hpp).
 target_link_libraries(test_page_session PRIVATE am_page_events)
 target_link_libraries(test_web_view_page PRIVATE am_page_events)
-if(WIN32)
-    # The WebView2 host itself, built the way the daemon builds it.
+if(AM_WITH_QTWEBENGINE)
+    target_link_libraries(test_web_view_page PRIVATE am_pal_qt) # for its AM_WEB_VIEW_ASKS_LATE
+endif()
+if(TARGET test_web_view_host)
+    # The web view host itself, built the way the daemon builds it.
     target_sources(test_web_view_host PRIVATE
                    "${PROJECT_SOURCE_DIR}/src/daemon/browser_host/web_view_host.cpp")
     target_link_libraries(test_web_view_host PRIVATE am_page_events am_net)
@@ -278,6 +317,9 @@ target_link_libraries(test_sign_in_sync PRIVATE am_net)
 target_link_libraries(test_track_metadata PRIVATE am_page_events)
 # What plays, and the switches and seeks on their way (playback.hpp).
 target_link_libraries(test_playback PRIVATE am_playback)
+# The daemon's answers to clients (control_server.hpp), with Playback behind it.
+target_sources(test_control_server PRIVATE "${PROJECT_SOURCE_DIR}/src/daemon/control_server.cpp")
+target_link_libraries(test_control_server PRIVATE am_playback)
 
 # amapi run as a process (Linux only for now: it uses posix_spawn, like
 # test_daemon). It never gets as far as the keyring.
@@ -387,7 +429,9 @@ if(LINUX)
         AM_DAEMON_PATH="$<TARGET_FILE:${AM_DAEMON_TARGET}>"
         AM_AMCTL_PATH="$<TARGET_FILE:amctl>"
         # 1 when the daemon has CEF and can play the films, 0 when it refuses them.
-        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>)
+        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>
+        # 1 when it has a browser (CEF or QtWebEngine) for songs and sign-in.
+        AM_DAEMON_PLAYS_SONGS=$<OR:$<BOOL:${AM_WITH_CEF}>,$<BOOL:${AM_WITH_QTWEBENGINE}>>)
     add_dependencies(test_daemon ${AM_DAEMON_TARGET} amctl)
     target_include_directories(test_daemon PRIVATE "${PROJECT_SOURCE_DIR}/tools")
     am_enable_warnings(test_daemon)
@@ -401,7 +445,9 @@ if(LINUX)
     target_link_libraries(test_daemon_link PRIVATE am_client_core Catch2::Catch2WithMain)
     target_compile_definitions(test_daemon_link PRIVATE
         AM_DAEMON_PATH="$<TARGET_FILE:${AM_DAEMON_TARGET}>"
-        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>)
+        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>
+        # 1 when it has a browser (CEF or QtWebEngine) for songs and sign-in.
+        AM_DAEMON_PLAYS_SONGS=$<OR:$<BOOL:${AM_WITH_CEF}>,$<BOOL:${AM_WITH_QTWEBENGINE}>>)
     add_dependencies(test_daemon_link ${AM_DAEMON_TARGET})
     am_enable_warnings(test_daemon_link)
     catch_discover_tests(test_daemon_link DISCOVERY_MODE PRE_TEST)
@@ -433,6 +479,7 @@ if(LINUX)
                  COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/smoke/smoke.py"
                          --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>")
         set_tests_properties(smoke PROPERTIES LABELS smoke TIMEOUT 120)
+        set_tests_properties(soak_smoke PROPERTIES COST 50)
 
         # The window relaunch test (tools/relaunch/relaunch.py, the phase 5
         # gate) with 4 windows instead of 50, the tone with no sound card, and
@@ -447,7 +494,24 @@ if(LINUX)
                          --name relaunch --out "${relaunch_dir}/results" --no-time-limits
                          -- --no-audio --tone)
         set_tests_properties(relaunch_smoke PROPERTIES
+                             COST 50
                              ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
+
+        # The real window on a hidden X screen (tools/try_window/try_window.py),
+        # where its programs are installed.
+        find_program(AM_XVFB Xvfb)
+        find_program(AM_XDOTOOL xdotool)
+        find_program(AM_IMAGEMAGICK_IMPORT import)
+        if(AM_XVFB AND AM_XDOTOOL AND AM_IMAGEMAGICK_IMPORT)
+            add_test(NAME try_window
+                     COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/try_window/try_window.py"
+                             --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>"
+                             --out "${CMAKE_CURRENT_BINARY_DIR}/try_window"
+                             "key space" "shot paused")
+            set_tests_properties(try_window PROPERTIES LABELS smoke TIMEOUT 120
+                                 PASS_REGULAR_EXPRESSION "state: +paused"
+                                 FAIL_REGULAR_EXPRESSION "FAIL")
+        endif()
     endif()
 endif()
 
@@ -467,7 +531,8 @@ set_target_properties(play_sine PROPERTIES RUNTIME_OUTPUT_DIRECTORY manual)
 # libFuzzer targets. libFuzzer ships with Clang and supplies its own main(), so
 # these can't be Catch2 tests. Use the linux-fuzz preset, which turns this on
 # together with ASan/UBSan. ctest only runs a short smoke run of each; the long
-# run is a separate command (see the comment at the top of each fuzz_*.cpp).
+# run is a separate command (see the top of fuzz_ipc_framing.cpp and
+# fuzz_catalog_parser.cpp).
 if(AM_BUILD_FUZZERS)
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         message(FATAL_ERROR "AM_BUILD_FUZZERS needs Clang (libFuzzer is part of it)")
@@ -544,18 +609,24 @@ endif()
 # needs ImGui but not SDL's video. Built from the view's own sources: am-ui is
 # a program, not a library.
 add_executable(test_library_view test_library_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/albums_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/cover_tile.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/home_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/volume_input.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/queue_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/search_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/shuffle_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/equalizer_panel.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/settings_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/song_menu.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/song_rows.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_client_library
                                                 am_client_covers am_imgui SDL3_image::SDL3_image
@@ -576,12 +647,13 @@ add_executable(test_cover_art test_cover_art.cpp
 target_link_libraries(test_cover_art PRIVATE am_client_covers am_imgui SDL3_image::SDL3_image
                                              Catch2::Catch2WithMain)
 target_compile_definitions(test_cover_art PRIVATE
-    AM_COVER_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/covers")
+    AM_COVER_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/covers"
+    AM_WITH_TSAN=$<BOOL:${AM_ENABLE_TSAN}>)
 if(WIN32)
     target_link_libraries(test_cover_art PRIVATE ws2_32)
 endif()
 am_enable_warnings(test_cover_art)
-catch_discover_tests(test_cover_art)
+catch_discover_tests(test_cover_art PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
 
 # The position bar on its own.
 add_executable(test_seek_bar test_seek_bar.cpp
@@ -596,8 +668,10 @@ add_executable(test_now_playing_view test_now_playing_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/volume_input.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/shuffle_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_now_playing_view PRIVATE am_client_core am_client_covers am_imgui
@@ -682,12 +756,18 @@ if(Python3_FOUND)
     # The report the nightly mutation job prints (tools/mutation/mutation_report.py).
     add_test(NAME mutation_report_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/mutation/test_mutation_report.py")
+    # The CI numbers (tools/ci_report/ci_report.py), on made-up runs.
+    add_test(NAME ci_report_tests
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/ci_report/test_ci_report.py")
     # What footprint.py and soak.py make of memory that's swapped out. Both read /proc.
     if(LINUX)
         add_test(NAME footprint_tests
                  COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/perf/test_footprint.py")
         add_test(NAME soak_tests
                  COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/test_soak.py")
+        # Which files clang-tidy checks on a pull request, in a Linux job.
+        add_test(NAME tidy_affected_tests
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/tidy/test_affected.py")
     endif()
 endif()
 

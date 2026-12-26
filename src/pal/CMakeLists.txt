@@ -15,14 +15,16 @@ if(LINUX)
         linux/mpris_controls.cpp
         linux/posix_shm.cpp
         linux/loopback_peer.cpp
-        linux/loopback_listener_none.cpp
+        linux/loopback_listener.cpp
         linux/process_launch.cpp
-        linux/daemon_launch_none.cpp
-        linux/web_view_none.cpp
+        linux/daemon_launch.cpp
         linux/tray_icon_none.cpp
         linux/crash_dumps.cpp
         linux/settings_files.cpp
     )
+    if(NOT AM_WITH_QTWEBENGINE) # else am_pal_qt has it, below
+        list(APPEND AM_PAL_SOURCES linux/web_view_none.cpp)
+    endif()
 elseif(WIN32)
     list(APPEND AM_PAL_SOURCES
         win32/wasapi_sink.cpp
@@ -39,6 +41,7 @@ elseif(WIN32)
         win32/process_launch.cpp
         win32/daemon_launch.cpp
         win32/webview2_view.cpp
+        win32/tray_menu.cpp
         win32/notify_icon.cpp
         win32/crash_dumps.cpp
         win32/settings_files.cpp
@@ -53,6 +56,18 @@ target_include_directories(am_pal PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/interfaces"
 )
 target_link_libraries(am_pal PUBLIC am_common)
+if(AM_WITH_QTWEBENGINE)
+    # The web view, apart from am_pal so only the daemon loads QtWebEngine, and
+    # am-ui and the tools start without it.
+    # 6.7 is the first whose scheme handlers can read a request's body.
+    find_package(Qt6 6.7 REQUIRED COMPONENTS WebEngineCore)
+    add_library(am_pal_qt STATIC linux/qt_web_view.cpp)
+    target_link_libraries(am_pal_qt PUBLIC am_pal PRIVATE Qt6::WebEngineCore)
+    # It asks allows() about a redirect only once that's on its way, so the
+    # daemon also puts the sites in the player page's own policy.
+    target_compile_definitions(am_pal_qt PUBLIC AM_WEB_VIEW_ASKS_LATE)
+    am_enable_warnings(am_pal_qt)
+endif()
 
 if(WIN32)
     # One set of Windows header settings for every target that links am_pal, so
@@ -79,6 +94,10 @@ if(WIN32)
     # sign-in page's server (loopback_listener.cpp). COM, Credential Manager and
     # the rest come from libraries MSVC links by default.
     target_link_libraries(am_pal PRIVATE avrt runtimeobject crypt32 iphlpapi ws2_32)
+
+    # A screen's DPI and a menu's rounded corners, for the tray menu
+    # (win32/tray_menu.hpp).
+    target_link_libraries(am_pal PRIVATE shcore dwmapi)
 
     # The WebView2 SDK, fetched from NuGet (cmake/WebView2.cmake), for
     # win32/webview2_view.cpp (#200).

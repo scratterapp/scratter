@@ -1,9 +1,3 @@
-// Tests for ShmMapping (src/pal/interfaces/shm_mapping.hpp).
-//
-// The single-process tests check create, open, move and cleanup. The last test
-// is the issue #7 gate: this process writes through the SeqLock while a second
-// process (shm_reader_child) maps the page read-only and checks every read.
-
 #include "common/telemetry_shm.hpp"
 #include "run_child.hpp"
 #include "shm_mapping.hpp"
@@ -29,9 +23,7 @@ using am::common::kTelemetryPageSize;
 using am::common::TelemetryPage;
 using am::pal::ShmMapping;
 
-// Shared-memory names are global to the machine, so each test uses its own
-// random one. That keeps parallel ctest runs (and a stale name from a crashed
-// run) from interfering.
+// Shared-memory names are machine-wide, so a random one keeps parallel and crashed runs apart.
 std::string unique_name() {
     std::random_device rd;
     return "am_test_" + std::to_string(rd()) + "_" + std::to_string(rd());
@@ -62,8 +54,6 @@ TEST_CASE("a read-only open sees what the creator wrote", "[shm]") {
     CHECK_FALSE(reader->writable());
     CHECK(reader->writable_bytes().empty());
 
-    // Two mappings of the same region are two different addresses for the
-    // same memory.
     CHECK(reader->bytes().data() != writer->bytes().data());
     writer->writable_bytes()[100] = std::byte{0x5A};
     CHECK(reader->bytes()[100] == std::byte{0x5A});
@@ -101,13 +91,11 @@ TEST_CASE("destroying the creator removes the name", "[shm]") {
         REQUIRE(writer.has_value());
         writer->writable_bytes()[0] = std::byte{7};
         return ShmMapping::open_read_only(name, kTelemetryPageSize);
-    }(); // writer is destroyed here
+    }();
 
-    // A reader that was already open keeps its memory...
     REQUIRE(reader.has_value());
     CHECK(reader->bytes()[0] == std::byte{7});
 
-    // ...but nobody new can find it.
     auto late = ShmMapping::open_read_only(name, kTelemetryPageSize);
     REQUIRE_FALSE(late.has_value());
     CHECK(late.error() == std::errc::no_such_file_or_directory);
@@ -125,8 +113,6 @@ TEST_CASE("moving a mapping leaves the source empty", "[shm]") {
     CHECK(m->size() == 0);
     CHECK(m->bytes().empty());
 
-    // Move assignment releases what the target held. Afterwards the name is
-    // gone, because the mapping that owned it was replaced.
     moved = ShmMapping{};
     CHECK(moved.size() == 0);
     CHECK(ShmMapping::open_read_only(name, kTelemetryPageSize).error() ==
@@ -138,15 +124,11 @@ TEST_CASE("another process reads the SeqLock page tear-free", "[shm][stress]") {
     auto mapping = ShmMapping::create(name, kTelemetryPageSize);
     REQUIRE(mapping.has_value());
 
-    // Build the page inside the shared memory. The daemon will do the same.
     TelemetryPage* page =
         std::construct_at(reinterpret_cast<TelemetryPage*>(mapping->writable_bytes().data()));
 
     std::atomic<bool> stop{false};
-    // The writer yields after each write. Writing back to back with no gap
-    // keeps the counter odd nearly all the time, and on a slow CI machine the
-    // other process then almost never gets a clean read. The in-process test
-    // in test_telemetry_seqlock.cpp already covers that worst case.
+    // The writer yields, or on a slow CI machine the reader almost never gets a clean read.
     std::thread writer([page, &stop] {
         std::uint64_t n = 1;
         while (!stop.load(std::memory_order_relaxed)) {
@@ -155,8 +137,6 @@ TEST_CASE("another process reads the SeqLock page tear-free", "[shm][stress]") {
         }
     });
 
-    // The child exits 0 once it has read a thousand different snapshots and
-    // none of them was torn. See shm_reader_child.cpp for the other codes.
     const std::array<std::string, 1> args{name};
     const std::optional<int> status = am::test::run_child(AM_SHM_READER_CHILD, args);
 

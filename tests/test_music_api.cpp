@@ -196,6 +196,51 @@ TEST_CASE("adding tracks refuses a bad playlist, no tracks or an empty id", "[mu
     CHECK_FALSE(am::net::add_playlist_tracks_request("d", "u", "p.a", empty_id).has_value());
 }
 
+TEST_CASE("a new playlist is posted with its name and its songs (#467)", "[music-api]") {
+    const std::array<am::net::TrackRef, 1> one{{{.id = "1440857786"}}};
+    const auto request = am::net::create_playlist_request("dev", "usr", "Road trip", one);
+    REQUIRE(request.has_value());
+    CHECK(request->url == "https://api.music.apple.com/v1/me/library/playlists");
+    CHECK(request->body == R"({"attributes":{"name":"Road trip"},)"
+                           R"("relationships":{"tracks":{"data":[)"
+                           R"({"id":"1440857786","type":"songs"}]}}})");
+    REQUIRE(request->headers.size() == 3);
+    CHECK(request->headers[0].value == "Bearer dev");
+    CHECK(request->headers[1].name == "Music-User-Token");
+    CHECK(request->headers[1].value == "usr");
+    CHECK(request->headers[2].name == "Content-Type");
+    CHECK(request->headers[2].value == "application/json");
+}
+
+TEST_CASE("a playlist's name can't break out of the JSON body (#467)", "[music-api]") {
+    const std::array<am::net::TrackRef, 1> one{{{.id = "1"}}};
+    const auto request =
+        am::net::create_playlist_request("d", "u", "a\"b\\c\n\t\x01}é\xF0\x9F\x8E\xB5", one, "");
+    REQUIRE(request.has_value());
+    CHECK(request->body.starts_with("{\"attributes\":{\"name\":\"a\\\"b\\\\c\\u000a\\u0009\\u0001}"
+                                    "é\xF0\x9F\x8E\xB5\"},"));
+}
+
+TEST_CASE("a new playlist needs a name, UTF-8 and not too long, and a song (#467)", "[music-api]") {
+    const std::array<am::net::TrackRef, 1> one{{{.id = "1"}}};
+    const std::array<am::net::TrackRef, 1> empty_id{{{.id = ""}}};
+    const std::string longest(am::net::kMaxPlaylistNameBytes, 'a');
+    CHECK(am::net::valid_playlist_name("a"));
+    CHECK(am::net::valid_playlist_name("  a  "));
+    CHECK(am::net::valid_playlist_name(longest));
+    const std::string too_long = longest + "a";
+    for (const std::string_view bad :
+         {std::string_view{}, std::string_view{"   "}, std::string_view{" \t\n "},
+          std::string_view{too_long}, std::string_view{"a\xC3"}, std::string_view{"\xFF"}}) {
+        INFO(bad);
+        CHECK_FALSE(am::net::valid_playlist_name(bad));
+        CHECK(am::net::create_playlist_request("d", "u", bad, one).error() ==
+              am::net::HttpError::BadRequest);
+    }
+    CHECK_FALSE(am::net::create_playlist_request("d", "u", "a", {}).has_value());
+    CHECK_FALSE(am::net::create_playlist_request("d", "u", "a", empty_id).has_value());
+}
+
 TEST_CASE("the Home page's requests carry both tokens", "[music-api]") {
     const auto home = am::net::recommendations_request("dev-tok", "user-tok");
     CHECK(home.url == "https://api.music.apple.com/v1/me/recommendations?limit=30");

@@ -11,7 +11,6 @@ namespace am::client {
 
 namespace {
 
-// Whether the same request may well work a moment later.
 bool worth_another_try(const net::HttpResponse& response) {
     switch (response.error) {
     case net::HttpError::None:
@@ -32,17 +31,14 @@ struct CoverFetcher::Impl {
     const CoverFetcherOptions options;
     const WakeCallback on_finished;
 
-    // Guards everything below it, apart from `http`.
     mutable std::mutex mutex;
-    std::unordered_map<net::RequestId, std::string> in_flight; // id to its address
+    std::unordered_map<net::RequestId, std::string> in_flight;
     std::vector<FetchedCover> finished;
-    bool http_failed = false; // HttpClient::create() failed; don't try again
+    bool http_failed = false;
 
-    // Declared last, so it's destroyed first: its thread, which calls
-    // done() with the members above, stops before they go.
+    // Declared last so its thread stops before the members done() uses go away.
     std::unique_ptr<net::HttpClient> http;
 
-    // On the HTTP thread, once for each fetch.
     void done(const net::HttpResponse& response) {
         std::expected<CoverBytes, CoverRefusal> cover{std::unexpect, CoverRefusal::NotFetched};
         if (response.error == net::HttpError::TooLarge) {
@@ -76,7 +72,7 @@ CoverFetcher::CoverFetcher(CoverFetcherOptions options, WakeCallback on_finished
     : impl_(std::make_unique<Impl>(options, std::move(on_finished))) {}
 
 CoverFetcher::~CoverFetcher() {
-    // The HTTP thread first, while the rest is still there for its callback.
+    // First, while the rest is still there for its callback.
     impl_->http.reset();
 }
 
@@ -104,7 +100,6 @@ bool CoverFetcher::fetch(std::string url) {
     net::HttpRequest request{.url = url};
     request.timeout = std::chrono::seconds{20};
     // Under the lock, so done() can't look for the id before it's here.
-    // get() never calls back from inside itself.
     const net::RequestId id = impl_->http->get(std::move(request));
     impl_->in_flight.emplace(id, std::move(url));
     return true;

@@ -1,6 +1,3 @@
-// What the daemon remembers across restarts (src/daemon/settings.hpp, #385),
-// in a folder of the test's own.
-
 #include "daemon/settings.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -72,11 +69,16 @@ class Folder {
 
 TEST_CASE("settings read back as they were written", "[settings]") {
     CHECK(settings_text({.volume_percent = 35, .repeat = RepeatMode::All}) ==
-          "volume=35\nrepeat=all\n");
+          "volume=35\nrepeat=all\nshuffle=off\nequalizer=off\n"
+          "equalizer_gains=0,0,0,0,0,0,0,0,0,0\n");
+    CHECK(
+        settings_text({.shuffle = true}) ==
+        "volume=100\nrepeat=off\nshuffle=on\nequalizer=off\nequalizer_gains=0,0,0,0,0,0,0,0,0,0\n");
     for (const RepeatMode repeat : {RepeatMode::Off, RepeatMode::All, RepeatMode::One}) {
         for (const int volume : {0, 1, 35, 100}) {
             const Settings settings{.volume_percent = static_cast<std::uint8_t>(volume),
-                                    .repeat = repeat};
+                                    .repeat = repeat,
+                                    .shuffle = volume == 35};
             CHECK(read_settings_text(settings_text(settings)) == settings);
         }
     }
@@ -84,29 +86,69 @@ TEST_CASE("settings read back as they were written", "[settings]") {
 
 TEST_CASE("a line that makes no sense leaves its setting alone", "[settings]") {
     const Settings defaults;
-    for (const char* text :
-         {"", "\n\n", "volume", "volume=", "volume=101", "volume=-1", "volume=300", "volume=5x",
-          "volume= 5", "volume=99999999999999999999", "Volume=5", "=5", "repeat=", "repeat=ALL",
-          "repeat=2", "[settings]", "\x01\xFF=\x02", "equalizer=rock"}) {
+    for (const char* text : {"",
+                             "\n\n",
+                             "volume",
+                             "volume=",
+                             "volume=101",
+                             "volume=-1",
+                             "volume=300",
+                             "volume=5x",
+                             "volume= 5",
+                             "volume=99999999999999999999",
+                             "Volume=5",
+                             "=5",
+                             "repeat=",
+                             "repeat=ALL",
+                             "repeat=2",
+                             "shuffle=",
+                             "shuffle=1",
+                             "shuffle=ON",
+                             "[settings]",
+                             "\x01\xFF=\x02",
+                             "equalizer=rock"}) {
         INFO(text);
         CHECK(read_settings_text(text) == defaults);
     }
-    // The other lines still count, whatever their order and line ends.
     CHECK(read_settings_text("repeat=one\r\nnew-thing=1\r\nvolume=7") ==
           Settings{.volume_percent = 7, .repeat = RepeatMode::One});
+    CHECK(read_settings_text("shuffle=on\nvolume=7") ==
+          Settings{.volume_percent = 7, .shuffle = true});
     CHECK(read_settings_text("volume=500\nrepeat=all\n") == Settings{.repeat = RepeatMode::All});
+}
+
+TEST_CASE("the equalizer reads back, and gains that make no sense are left out (#422)",
+          "[settings]") {
+    Settings settings;
+    settings.equalizer_on = true;
+    settings.equalizer_gains = {120, -120, 0, 35, -5, 1, 2, 3, 4, -20};
+    const std::string text = settings_text(settings);
+    CHECK(text.find("equalizer=on\nequalizer_gains=120,-120,0,35,-5,1,2,3,4,-20\n") !=
+          std::string::npos);
+    CHECK(read_settings_text(text) == settings);
+    CHECK(read_settings_text("equalizer_gains=1,2,3,4,5,6,7,8,9,10\r\n").equalizer_gains[9] == 10);
+
+    for (const char* const bad :
+         {"equalizer=yes", "equalizer_gains=", "equalizer_gains=1,2,3,4,5,6,7,8,9",
+          "equalizer_gains=1,2,3,4,5,6,7,8,9,10,11", "equalizer_gains=1,2,3,4,5,6,7,8,9,10,",
+          "equalizer_gains=121,2,3,4,5,6,7,8,9,10", "equalizer_gains=1,2,3,4,5,6,7,8,9,-121",
+          "equalizer_gains=1,2,3,4,,6,7,8,9,10", "equalizer_gains=1 2 3 4 5 6 7 8 9 10",
+          "equalizer_gains=99999,2,3,4,5,6,7,8,9,10"}) {
+        INFO(bad);
+        CHECK(read_settings_text(bad) == Settings{});
+    }
 }
 
 TEST_CASE("settings are kept in a file, and saving again replaces it", "[settings]") {
     const Folder folder;
-    CHECK(load_settings(folder.path()) == Settings{}); // no file yet
+    CHECK(load_settings(folder.path()) == Settings{});
     const Settings first{.volume_percent = 20, .repeat = RepeatMode::One};
     const Settings second{.volume_percent = 5, .repeat = RepeatMode::Off};
     REQUIRE(save_settings(folder.path(), first));
     CHECK(load_settings(folder.path()) == first);
     REQUIRE(save_settings(folder.path(), second));
     CHECK(load_settings(folder.path()) == second);
-    CHECK(folder.files() == 1); // the new file it wrote first isn't left behind
+    CHECK(folder.files() == 1);
 }
 
 TEST_CASE("a file too big to be ours isn't read", "[settings]") {
@@ -122,7 +164,6 @@ TEST_CASE("a folder that's gone is an error, not a crash", "[settings]") {
     const auto gone = folder.path() / "gone";
     CHECK_FALSE(save_settings(gone, {}));
     CHECK(load_settings(gone) == Settings{});
-    // The daemon's side of it: it carries on with what it has.
     SettingsKeeper keeper(gone);
     CHECK(keeper.load() == Settings{});
     keeper.update({.volume_percent = 5}, SettingsKeeper::Clock::time_point{1h});
@@ -137,7 +178,6 @@ TEST_CASE("a change is saved once it has settled", "[settings]") {
     CHECK(now == Settings{.volume_percent = 50, .repeat = RepeatMode::All});
     const std::string before = folder.read();
 
-    // Dragging the slider: nothing is written until it stops.
     SettingsKeeper::Clock::time_point at{1h};
     for (int volume = 49; volume >= 40; --volume) {
         now.volume_percent = static_cast<std::uint8_t>(volume);
@@ -149,7 +189,6 @@ TEST_CASE("a change is saved once it has settled", "[settings]") {
     keeper.update(now, at + SettingsKeeper::kSettle);
     CHECK(load_settings(folder.path()) == now);
 
-    // Nothing new: the file isn't written again.
     folder.write("mine");
     keeper.update(now, at + 1h);
     keeper.flush();
@@ -171,11 +210,10 @@ TEST_CASE("a save that failed is tried again when quitting", "[settings]") {
     folder.write("volume=50\n");
     SettingsKeeper keeper(folder.path());
     (void)keeper.load();
-    // A folder where the new file would go: it can't be written.
     const auto in_the_way = folder.path() / "settings.ini.new";
     std::error_code error;
     std::filesystem::create_directory(in_the_way, error);
-    std::ofstream(in_the_way / "keep") << "x"; // so it isn't removed as a leftover
+    std::ofstream(in_the_way / "keep") << "x";
     REQUIRE_FALSE(save_settings(folder.path(), {}));
 
     const Settings changed{.volume_percent = 20};
@@ -184,7 +222,6 @@ TEST_CASE("a save that failed is tried again when quitting", "[settings]") {
     keeper.update(changed, at + SettingsKeeper::kSettle);
     CHECK(load_settings(folder.path())->volume_percent == 50);
 
-    // It can be now. Not tried again while nothing changes, but quitting does.
     std::filesystem::remove_all(in_the_way, error);
     keeper.update(changed, at + 1h);
     CHECK(load_settings(folder.path())->volume_percent == 50);
@@ -220,7 +257,6 @@ TEST_CASE("a change back to one that couldn't be saved is saved", "[settings]") 
 
 TEST_CASE("a file that can't be read isn't replaced", "[settings]") {
     const Folder folder;
-    // Too big to be ours, which is refused on every system.
     const std::string theirs =
         "volume=35\nrepeat=all\n" + std::string(am::daemon::kMaxSettingsBytes, '#');
     folder.write(theirs);

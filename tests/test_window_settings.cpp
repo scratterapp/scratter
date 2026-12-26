@@ -108,3 +108,29 @@ TEST_CASE("a folder that isn't there is an error, not a crash", "[window_setting
     CHECK_FALSE(save_window_settings(folder.path() / "gone", {}).has_value());
     CHECK(load_window_settings(folder.path() / "gone") == WindowSettings{});
 }
+
+TEST_CASE("where the window was survives being saved and read (#610)", "[window_settings]") {
+    const Folder folder;
+    WindowSettings settings{
+        .theme = ThemeId::Paper,
+        .place = am::client::WindowPlace{.x = -1200, .y = 40, .width = 900, .height = 700}};
+    CHECK(window_settings_text(settings) == "theme=paper\nplace=-1200,40,900,700\n");
+    CHECK(save_window_settings(folder.path(), settings).has_value());
+    CHECK(load_window_settings(folder.path()) == settings);
+    settings.place->maximized = true;
+    CHECK(window_settings_text(settings) == "theme=paper\nplace=-1200,40,900,700\nmaximized=yes\n");
+    CHECK(save_window_settings(folder.path(), settings).has_value());
+    CHECK(load_window_settings(folder.path()) == settings);
+}
+
+TEST_CASE("a place that makes no sense is no place (#610)", "[window_settings]") {
+    for (const char* bad :
+         {"", "1", "1,2,3", "1,2,3,", "1,2,900,700,5", "1,2,900,700 ", "a,2,900,700", "1,2,0,700",
+          "1,2,900,-700", "1;2;900;700", "1,2,900,100001", "-100001,2,900,700",
+          "1,2,99999999999999999999,700"}) {
+        CAPTURE(bad);
+        CHECK_FALSE(am::client::read_window_place(bad).has_value());
+        CHECK(read_window_settings_text("theme=rose\nmaximized=yes\nplace=" + std::string{bad}) ==
+              WindowSettings{.theme = ThemeId::Rose});
+    }
+}

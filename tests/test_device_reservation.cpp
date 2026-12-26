@@ -1,8 +1,3 @@
-// Tests for src/pal/linux/device_reservation.hpp: borrowing a sound card over
-// the org.freedesktop.ReserveDevice1 protocol. Each test runs its own private
-// session bus, and plays the card's current owner (WirePlumber, on a desktop)
-// on a second connection.
-
 #include "common/app_name.hpp"
 #include "pal/linux/device_reservation.hpp"
 #include "private_bus.hpp"
@@ -39,8 +34,6 @@ using Bus = std::unique_ptr<sd_bus, BusUnref>;
     return Bus(raw);
 }
 
-// Whether anyone owns `name` on the session bus, asked from a connection of
-// its own.
 [[nodiscard]] bool name_has_owner(const std::string& name) {
     const Bus bus = open_bus();
     REQUIRE(bus);
@@ -57,8 +50,6 @@ using Bus = std::unique_ptr<sd_bus, BusUnref>;
     return has_owner != 0;
 }
 
-// Plays the card's owner: holds the reservation name and answers
-// RequestRelease with `agree`, on a thread of its own.
 class FakeOwner {
   public:
     FakeOwner(int card, bool agree) : agree_(agree) {
@@ -148,15 +139,13 @@ TEST_CASE("a card's owner is asked to let go, and gets it back afterwards",
         REQUIRE(reservation.has_value());
         CHECK(owner.asked() == 1);
     }
-    // Once we let go, the name is free for the owner to take back.
     CHECK_FALSE(name_has_owner(reservation_name(0)));
 }
 
 TEST_CASE("while we hold a card, we answer RequestRelease at once with no",
           "[audio][reservation]") {
-    // WirePlumber asks this straight after handing the card over, and
-    // ignores the card coming free until it has an answer. Without a prompt
-    // answer it missed our quitting and never reopened the card.
+    // WirePlumber asks this right after handing the card over, and ignores the card coming free
+    // until answered.
     const am::test::PrivateBus bus("reserve-answer");
     REQUIRE(bus.running());
     const std::expected<DeviceReservation, std::error_code> reservation =

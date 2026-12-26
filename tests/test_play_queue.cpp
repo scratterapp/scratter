@@ -1,7 +1,3 @@
-// Tests for the daemon's play queue (src/daemon/play_queue.hpp, issue #129):
-// the list and its index, its edits (#466) and shuffle (#468). Playing through
-// it is in test_daemon.cpp.
-
 #include "daemon/play_queue.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -94,7 +90,7 @@ TEST_CASE("a queue starts as the one item it's made with", "[queue]") {
     CHECK(queue.index() == 0);
     CHECK(queue.current().source == TrackSource::Tone);
     CHECK_FALSE(queue.has_next());
-    CHECK(queue.previous_index(0us) == 0); // the first item restarts
+    CHECK(queue.previous_index(0us) == 0);
 }
 
 TEST_CASE("replace takes the new list and the item that plays", "[queue]") {
@@ -106,7 +102,7 @@ TEST_CASE("replace takes the new list and the item that plays", "[queue]") {
     CHECK(queue.current().catalog_id == 1002);
     CHECK(queue.has_next());
 
-    queue.replace(std::span(&kTone, 1), 0); // LoadTrackReq
+    queue.replace(std::span(&kTone, 1), 0);
     CHECK(queue.size() == 1);
     CHECK(queue.index() == 0);
     CHECK(queue.current().source == TrackSource::Tone);
@@ -129,7 +125,7 @@ TEST_CASE("the same song can be in the queue twice", "[queue]") {
     const std::vector items{song(7), song(8), song(7)};
     queue.replace(items, 2);
     CHECK(queue.current().catalog_id == 7);
-    CHECK(queue.index() == 2); // the index says which one
+    CHECK(queue.index() == 2);
     CHECK(queue.at(0).catalog_id == 7);
 }
 
@@ -138,7 +134,7 @@ TEST_CASE("previous goes back one, or restarts after 3 seconds", "[queue]") {
     const auto songs = album(3);
     queue.replace(songs, 2);
     CHECK(queue.previous_index(0us) == 1);
-    CHECK(queue.previous_index(3s) == 1); // 3 s exactly still goes back
+    CHECK(queue.previous_index(3s) == 1);
     CHECK(queue.previous_index(3s + 1us) == 2);
     CHECK(queue.previous_index(4min) == 2);
 
@@ -147,19 +143,18 @@ TEST_CASE("previous goes back one, or restarts after 3 seconds", "[queue]") {
     CHECK(queue.previous_index(1min) == 0);
 }
 
-// Repeat All (#318): early on the first item Previous goes to the last.
 TEST_CASE("previous wraps to the last item when asked to", "[queue]") {
     PlayQueue queue(kTone);
     const auto songs = album(3);
     queue.replace(songs, 0);
     CHECK(queue.previous_index(0us, true) == 2);
     CHECK(queue.previous_index(3s, true) == 2);
-    CHECK(queue.previous_index(3s + 1us, true) == 0); // restarts, as without wrapping
+    CHECK(queue.previous_index(3s + 1us, true) == 0);
     queue.move_to(2);
-    CHECK(queue.previous_index(0us, true) == 1); // only the first item wraps
+    CHECK(queue.previous_index(0us, true) == 1);
 
     PlayQueue one(kTone);
-    CHECK(one.previous_index(0us, true) == 0); // a queue of one restarts its item
+    CHECK(one.previous_index(0us, true) == 0);
 }
 
 TEST_CASE("append adds at the end and leaves what plays alone", "[queue]") {
@@ -179,7 +174,7 @@ TEST_CASE("the queue never grows past kMaxQueueItems", "[queue]") {
     queue.replace(full, 0);
     CHECK(queue.size() == kMaxQueueItems);
     CHECK_FALSE(queue.append(album(1)));
-    CHECK(queue.size() == kMaxQueueItems); // nothing changed
+    CHECK(queue.size() == kMaxQueueItems);
 
     queue.replace(album(kMaxQueueItems - 1), 0);
     CHECK_FALSE(queue.append(album(2)));

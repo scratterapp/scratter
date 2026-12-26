@@ -1,10 +1,6 @@
 #pragma once
 
-// Catalog responses for the catalog parser's tests, fuzzer and benchmark
-// (src/net/catalog_parser.hpp, #105): the saved samples in
-// tests/data/catalog/, and a playlist of any length made in code.
-
-#include "net/http_client.hpp" // kBodyPadding
+#include "net/http_client.hpp"
 
 #include <cstddef>
 #include <fstream>
@@ -15,8 +11,6 @@
 
 namespace am::test {
 
-// A body the way HttpResponse hands it over: the bytes, then kBodyPadding
-// zero bytes that aren't part of it.
 class PaddedBody {
   public:
     explicit PaddedBody(std::string_view json) : bytes_(json), size_(json.size()) {
@@ -32,18 +26,12 @@ class PaddedBody {
     std::size_t size_;
 };
 
-// tests/data/catalog/<name>, or an empty string if it can't be read.
-// AM_CATALOG_SAMPLES is set by tests/CMakeLists.txt.
 inline std::string read_sample(std::string_view name) {
     const std::string path = std::string(AM_CATALOG_SAMPLES) + "/" + std::string(name);
     std::ifstream file(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
-// A catalog playlist with `tracks` songs, each with the attributes a real
-// response has (most of which the parser skips), for the 500-track gate.
-// Song i has id 1700000000 + i, title "Song <i>", track number i % 20 + 1,
-// and lasts 180000 + i milliseconds.
 inline std::string make_playlist_json(std::size_t tracks) {
     std::string json =
         R"({"data":[{"id":"pl.0123456789abcdef0123456789abcdef","type":"playlists",)"
@@ -54,7 +42,6 @@ inline std::string make_playlist_json(std::size_t tracks) {
         R"("name":"Five Hundred","playlistType":"editorial"},)"
         R"("relationships":{"tracks":{"href":"/v1/catalog/us/playlists/pl.x/tracks",)"
         R"("data":[)";
-    // Appends each piece in turn (a + b + c would make a string for each +).
     const auto add = [&json](const auto&... pieces) { (json.append(pieces), ...); };
     for (std::size_t i = 0; i < tracks; ++i) {
         const std::string n = std::to_string(i);

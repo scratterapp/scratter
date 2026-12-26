@@ -1,5 +1,3 @@
-// Reading a developer token (developer_token.hpp).
-
 #include "net/developer_token.hpp"
 
 #include <simdjson.h>
@@ -24,7 +22,6 @@ constexpr std::string_view kWhitespace = " \t\r\n";
     return text.substr(first, last - first + 1);
 }
 
-// The value of one base64url character (A-Z a-z 0-9 - _), or -1.
 [[nodiscard]] constexpr int base64url_value(char c) noexcept {
     if (c >= 'A' && c <= 'Z') {
         return c - 'A';
@@ -44,9 +41,7 @@ constexpr std::string_view kWhitespace = " \t\r\n";
     return -1;
 }
 
-// A JWT's pieces are base64url without '=' padding: every 4 characters are 3
-// bytes, and a leftover 2 or 3 characters are 1 or 2 bytes. One leftover
-// character can't happen.
+// base64url without padding: one leftover character can't happen.
 [[nodiscard]] std::optional<std::string> base64url_decode(std::string_view text) {
     if (text.size() % 4 == 1) {
         return std::nullopt;
@@ -81,7 +76,6 @@ struct Payload {
     std::int64_t exp = 0;
 };
 
-// A string field, or MissingClaim if it isn't there or isn't a string.
 [[nodiscard]] std::expected<std::string, TokenError> string_field(simdjson::dom::object object,
                                                                   std::string_view name) {
     std::string_view value;
@@ -91,7 +85,6 @@ struct Payload {
     return std::string(value);
 }
 
-// A whole-number field, the way JWTs write times (seconds since 1970).
 [[nodiscard]] std::expected<std::int64_t, TokenError> time_field(simdjson::dom::object object,
                                                                  std::string_view name) {
     std::int64_t value = 0;
@@ -101,10 +94,6 @@ struct Payload {
     return value;
 }
 
-// Decodes one piece and parses it as a JSON object. The pieces are a few
-// hundred bytes, so this uses simdjson's DOM API, which checks the whole
-// document before handing it over, rather than the On-Demand walk the
-// catalog parser needs for speed.
 [[nodiscard]] std::expected<simdjson::dom::object, TokenError>
 parse_piece(simdjson::dom::parser& parser, std::string_view piece) {
     const auto json = base64url_decode(piece);
@@ -217,8 +206,7 @@ std::expected<DeveloperToken, TokenError> read_developer_token(std::string_view 
         return std::unexpected(payload.error());
     }
 
-    // Range first, so the subtraction below can't overflow, and every date
-    // after this has a year from 1970 to 9999.
+    // Range first, so the subtraction can't overflow and dates have years 1970 to 9999.
     const auto in_range = [](std::int64_t seconds) {
         return seconds >= 0 && seconds <= kLatestTime.count();
     };

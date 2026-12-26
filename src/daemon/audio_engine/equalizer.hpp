@@ -1,33 +1,8 @@
 #pragma once
 
-// The equalizer's filters (#422): ten bands an octave apart, each a second-order
-// peaking filter that boosts or cuts around its own frequency. AudioPath runs it
-// after the resampler, before the fade and the volume.
-//
-//   // Reactor thread: works the filters out from what the user picked.
-//   const EqualizerCurve curve = equalizer_curve(gains_db, sample_rate);
-//   // Audio thread, on the sink's buffer (interleaved stereo floats):
-//   equalizer.move_to(curve);  // or turn_off()
-//   equalizer.process(buffer);
-//
-// Off means the samples aren't touched. Every change fades over 40 ms from the
-// old filters to the new ones, both running, so moving a band, or switching the
-// equalizer on or off, doesn't click. Sliding one set of filters to its new
-// numbers instead was tried, and made low tones jump.
-//
-// Boosting a band can push a loud song past full scale, so a curve also turns
-// everything down by its largest boost. Bands overlap, so that's worked out
-// from the whole curve, not from the highest slider: all ten at +12 dB add up
-// to more than 12. It holds for steady tones. A sudden peak can still go
-// slightly over.
-//
-// The filters feed their output back in, so one sample that isn't a number would
-// silence them for good. While the equalizer is on, process() plays such a
-// sample, or one far too loud to be sound, as silence.
-//
-// The filters are the peaking EQ of the "Audio EQ Cookbook" (Robert
-// Bristow-Johnson), run in transposed direct form II. process() never
-// allocates, locks or makes a syscall.
+// Ten peaking filters an octave apart (#422), from the Audio EQ Cookbook. Changes cross-fade
+// between two filter sets: sliding one set's numbers made low tones jump. A curve turns everything
+// down by its largest boost, taken over the whole curve since bands overlap.
 
 #include "common/nonblocking.hpp"
 
@@ -44,10 +19,8 @@ namespace am::audio {
 inline constexpr std::size_t kEqualizerBands = 10;
 inline constexpr std::array<double, kEqualizerBands> kEqualizerHz{
     31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0};
-inline constexpr double kEqualizerMaxDb = 12.0; // each band goes from -12 to +12 dB
+inline constexpr double kEqualizerMaxDb = 12.0;
 
-// One band's numbers, scaled so that a0 is 1. All zero but b0 passes the sound
-// through.
 struct EqualizerFilter {
     double b0 = 1.0;
     double b1 = 0.0;
@@ -56,14 +29,11 @@ struct EqualizerFilter {
     double a2 = 0.0;
 };
 
-// What the equalizer does at one sample rate: a filter per band, and how much
-// everything is turned down to make room for the boosts.
 struct EqualizerCurve {
     std::array<EqualizerFilter, kEqualizerBands> filters{};
     double level = 1.0;
 };
 
-// How much `curve` changes a steady tone of `hz`: 1 is not at all.
 [[nodiscard]] inline double equalizer_gain_at(const EqualizerCurve& curve, double hz,
                                               double sample_rate) {
     const std::complex<double> z1 = std::polar(1.0, -2.0 * std::numbers::pi * hz / sample_rate);
@@ -75,13 +45,11 @@ struct EqualizerCurve {
     return gain;
 }
 
-// The filters for `gains_db`, one per band, each held to +-kEqualizerMaxDb
-// (anything that isn't a number counts as 0). A band too close to half the
-// sample rate is left out: its filter would be squashed out of shape.
+// A band too close to half the sample rate is left out.
 [[nodiscard]] inline EqualizerCurve
 equalizer_curve(const std::array<double, kEqualizerBands>& gains_db, double sample_rate) {
-    constexpr double kQ = std::numbers::sqrt2; // about an octave wide, the bands' spacing
-    constexpr double kHighest = 0.45;          // of the sample rate; half of it is the limit
+    constexpr double kQ = std::numbers::sqrt2;
+    constexpr double kHighest = 0.45;
     EqualizerCurve curve;
     bool boosts = false;
     for (std::size_t i = 0; i < kEqualizerBands; ++i) {
@@ -109,8 +77,6 @@ equalizer_curve(const std::array<double, kEqualizerBands>& gains_db, double samp
                 highest = std::max(highest, equalizer_gain_at(curve, hz, sample_rate));
             }
         };
-        // Each band's own frequency, and 24 points an octave for where bands
-        // add up between them.
         std::for_each(kEqualizerHz.begin(), kEqualizerHz.end(), look_at);
         constexpr int kPoints = 24 * static_cast<int>(kEqualizerBands);
         for (int i = 0; i <= kPoints; ++i) {
@@ -129,25 +95,19 @@ class Equalizer {
         : fade_frames_(std::max<std::size_t>(
               1, static_cast<std::size_t>(std::lround(kFadeSeconds * sample_rate)))) {}
 
-    // Audio thread. Fades over to `curve`, which must be for this sample rate.
-    // In the middle of another fade it waits for that one to end first; if
-    // several come then, only the last counts.
+    // `curve` must be for this sample rate. During a fade it waits; only the last one counts.
     void move_to(const EqualizerCurve& curve) noexcept AM_NONBLOCKING {
         wanted_ = {.curve = curve, .on = true};
         start_fade();
     }
 
-    // Audio thread. Fades over to the sound as it was, then leaves the samples
-    // alone.
     void turn_off() noexcept AM_NONBLOCKING {
         wanted_ = {};
         start_fade();
     }
 
-    // Whether process() changes anything.
     [[nodiscard]] bool active() const noexcept { return now_.sound.on || fading_; }
 
-    // Audio thread. Filters interleaved stereo in place.
     void process(std::span<float> samples) noexcept AM_NONBLOCKING {
         if (!active()) {
             return;
@@ -176,7 +136,7 @@ class Equalizer {
             for (std::size_t i = 0; i < frames; ++i) {
                 ++faded_;
                 const float t = static_cast<float>(faded_) / static_cast<float>(fade_frames_);
-                const float share = t * t * (3.0F - 2.0F * t); // no corner at either end
+                const float share = t * t * (3.0F - 2.0F * t);
                 for (std::size_t ch = 0; ch < kChannels; ++ch) {
                     float& sample = part[kChannels * i + ch];
                     sample += share * (next[kChannels * i + ch] - sample);
@@ -193,8 +153,7 @@ class Equalizer {
         }
     }
 
-    // Audio thread, with the resampler's reset(): forgets the sound so far, so
-    // none of it is heard in what plays next. A fade under way is finished.
+    // Call with the resampler's reset(), so no old sound is heard in what plays next.
     void reset() noexcept AM_NONBLOCKING {
         now_ = {.sound = wanted_};
         fading_ = false;
@@ -203,25 +162,23 @@ class Equalizer {
 
   private:
     static constexpr double kFadeSeconds = 0.04;
-    static constexpr std::size_t kBlockFrames = 64; // at a time, for the copy on the stack
-    static constexpr float kLoudest = 1000.0F;      // full scale is 1
+    static constexpr std::size_t kBlockFrames = 64;
+    static constexpr float kLoudest = 1000.0F; // full scale is 1
 
-    // Transposed direct form II keeps two numbers per band and channel.
     struct History {
         double s1 = 0.0;
         double s2 = 0.0;
     };
     struct Sound {
         EqualizerCurve curve;
-        bool on = false; // off passes everything through
+        bool on = false;
     };
     struct Filters {
         Sound sound;
         std::array<std::array<History, kEqualizerBands>, kChannels> history{};
     };
 
-    // To wanted_, once the fade under way has ended. The new filters start with
-    // no history, and what that does to them is over before they're loud.
+    // The new filters start with no history; that settles before they're loud.
     void start_fade() noexcept {
         if (fading_) {
             waiting_ = true;
@@ -247,8 +204,7 @@ class Equalizer {
                     h.s2 = f.b2 * in - f.a2 * out;
                     part[i] = static_cast<float>(out);
                 }
-                // In silence the history shrinks for good, and numbers close to
-                // zero (denormals) are very slow to work with.
+                // Flush to zero: denormals are very slow.
                 constexpr double kNothing = 1e-20;
                 if (std::abs(h.s1) < kNothing && std::abs(h.s2) < kNothing) {
                     h = {};
@@ -264,11 +220,11 @@ class Equalizer {
 
     std::size_t fade_frames_;
     std::size_t faded_ = 0;
-    Sound wanted_; // the last thing asked for
+    Sound wanted_;
     Filters now_;
-    Filters next_; // what a fade goes to
+    Filters next_;
     bool fading_ = false;
-    bool waiting_ = false; // wanted_ came during a fade
+    bool waiting_ = false;
 };
 
 } // namespace am::audio

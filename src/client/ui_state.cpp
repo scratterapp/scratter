@@ -8,8 +8,6 @@ namespace {
 
 using namespace std::chrono_literals;
 
-// How old the last good read may be before the numbers count as stale, and
-// how long to wait before trying to open a page that wasn't there.
 constexpr auto kStaleAfter = 1s;
 constexpr auto kReopenAfter = 1s;
 
@@ -20,14 +18,12 @@ TelemetryReader::TelemetryReader(std::string daemon_name)
 
 const common::TelemetrySnapshot& TelemetryReader::update(const DaemonState& state) {
     if (state.status != LinkStatus::Connected) {
-        // The daemon is gone (or not ready). Its page may be too, or about to
-        // be replaced by a new daemon's, so let go of it.
         mapping_ = {};
         open_failed_at_.reset();
         return last_;
     }
     if (mapped() && mapped_for_ != state.connection_count) {
-        mapping_ = {}; // a new connection, so maybe a new daemon with a new page
+        mapping_ = {};
     }
     if (!mapped()) {
         const auto now = Clock::now();
@@ -45,8 +41,6 @@ const common::TelemetrySnapshot& TelemetryReader::update(const DaemonState& stat
         open_failed_at_.reset();
     }
 
-    // The daemon built a TelemetryPage at the start of the region, as amctl
-    // status reads it.
     const auto& page = *reinterpret_cast<const common::TelemetryPage*>(mapping_.bytes().data());
     if (auto snapshot = page.try_read()) {
         last_ = *snapshot;

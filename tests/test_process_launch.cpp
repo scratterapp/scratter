@@ -1,10 +1,3 @@
-// launch_ui() on Windows (src/pal/win32/process_launch.cpp, issue #41).
-//
-// Linux's version is tested through the daemon and MPRIS in test_daemon.cpp.
-// Windows' media flyout has no button that opens the app, so here launch_ui()
-// starts launch_child (tests/launch_child.cpp) directly, and the child reports
-// what it got.
-
 #include "process_launch.hpp"
 #include "reactor.hpp"
 
@@ -28,8 +21,6 @@ namespace {
 
 const std::filesystem::path kChild = AM_LAUNCH_CHILD;
 
-// A report file of its own for each test, passed to the child as
-// AM_LAUNCH_CHILD_OUT (it inherits the environment).
 struct Report {
     std::filesystem::path path;
     explicit Report(const char* tag) {
@@ -42,16 +33,8 @@ struct Report {
     Report(const Report&) = delete;
     Report& operator=(const Report&) = delete;
 
-    // The child's report once it's there, or "" after thirty seconds.
-    //
-    // The report appears by rename, so it is whole the moment it exists, but
-    // that doesn't mean it can be opened yet: on a busy machine the virus
-    // scanner or search indexer often has the new file open for a moment, and
-    // the open fails with a sharing violation. Reading it once and giving up
-    // turned that into an empty report (issue #342), so this keeps trying
-    // until the file reads. Every report ends in "done", so empty means not
-    // read yet. It returns at the first good read, so the long limit costs
-    // nothing when all is well.
+    // The report appears by rename, but a virus scanner or indexer can briefly hold it open (#342),
+    // so retry until it reads and ends in "done".
     [[nodiscard]] std::string wait() const {
         const auto deadline = std::chrono::steady_clock::now() + 30s;
         do {
@@ -86,9 +69,6 @@ TEST_CASE("launch_ui passes every argument through unchanged", "[process_launch]
     REQUIRE(reactor.has_value());
     Report report("args");
 
-    // What the command line's quoting has to get right: spaces, quotes,
-    // backslashes inside, before a quote and at the end, an empty argument,
-    // and text that isn't ASCII.
     const std::vector<std::string> args = {
         "--name",
         "plain",
@@ -99,7 +79,7 @@ TEST_CASE("launch_ui passes every argument through unchanged", "[process_launch]
         "ends in\\",
         "ends in quote\\\"",
         "C:\\dir with space\\",
-        "\xce\xba\xce\xad\xcf\x81\xce\xbf", // Greek, four letters
+        "\xce\xba\xce\xad\xcf\x81\xce\xbf",
     };
     REQUIRE(am::pal::launch_ui(*reactor, kChild, args).has_value());
 
@@ -107,7 +87,6 @@ TEST_CASE("launch_ui passes every argument through unchanged", "[process_launch]
     for (std::size_t i = 0; i < args.size(); ++i) {
         expected += "arg " + std::to_string(i + 1) + " " + hex(args[i]) + "\n";
     }
-    // Standard input reads NUL: nothing.
     expected += "stdin 0\ndone\n";
     CHECK(report.wait() == expected);
 }
@@ -141,15 +120,10 @@ TEST_CASE("launch_ui refuses an argument that isn't UTF-8", "[process_launch]") 
     CHECK(started.error() == std::errc::invalid_argument);
 }
 
-// Every launch has to close the two handles CreateProcessW hands back and the
-// copies of the standard handles it passed on. A leak shows as the daemon's
-// handle count going up with every window.
 TEST_CASE("launch_ui keeps no handles", "[process_launch]") {
     auto reactor = am::pal::Reactor::create();
     REQUIRE(reactor.has_value());
     Report report("handles");
-    // One launch first, so whatever Windows sets up once and keeps is already
-    // counted.
     REQUIRE(am::pal::launch_ui(*reactor, kChild, {}).has_value());
     REQUIRE_FALSE(report.wait().empty());
 
@@ -162,7 +136,6 @@ TEST_CASE("launch_ui keeps no handles", "[process_launch]") {
     }
     DWORD after = 0;
     REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &after));
-    // Leaking even one handle per launch would be 20 more. A few either way
-    // are Windows' own bookkeeping.
+    // One leaked handle per launch would be 20 more; a few either way are Windows' own.
     CHECK(after <= before + 3);
 }

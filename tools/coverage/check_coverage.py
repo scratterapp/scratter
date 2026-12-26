@@ -53,6 +53,8 @@ NOT_BUILT_HERE = {
     "src/pal/win32/": "Windows-only; the Windows CI job builds and tests it",
     "src/daemon/cef_host/": "needs CEF, which the coverage build doesn't download",
     "src/pal/linux/cef_main_args.cpp": "needs CEF, which the coverage build doesn't download",
+    "src/pal/linux/qt_web_view.cpp": "needs QtWebEngine 6.7 (#426), newer than CI's Ubuntu 24.04 has; "
+    "only a local build with AM_WITH_QTWEBENGINE tests it",
     "src/daemon/browser_host/web_view_host.cpp": "Windows-only (the WebView2 host, #200); the "
     "Windows CI job builds it",
 }
@@ -64,10 +66,6 @@ NOT_BUILT_HERE = {
 UNREACHABLE_STUBS = {
     "src/pal/linux/web_view_none.cpp":
         "Linux has no web view: WebView::create() always fails, so its destructor and moves never run",
-    "src/pal/linux/daemon_launch_none.cpp":
-        "Linux can't start the daemon yet (#407): launch_daemon() always fails, so LaunchedDaemon's members never run",
-    "src/pal/linux/loopback_listener_none.cpp":
-        "Linux can't listen on 127.0.0.1 without CEF yet (#289): LoopbackListener::open() always fails, so no other member ever runs",
 }
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -82,7 +80,7 @@ def changed_lines(base: str) -> dict[str, set[int]]:
     """Repo-relative path -> the line numbers the diff adds or changes."""
     diff = subprocess.run(
         ["git", "diff", "-U0", "--no-color", "--no-ext-diff", f"{base}...HEAD", "--", "src"],
-        cwd=REPO, capture_output=True, text=True, check=True).stdout
+        cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True).stdout
     lines: dict[str, set[int]] = {}
     path = None
     for line in diff.splitlines():
@@ -150,7 +148,7 @@ def line_counts(build: Path, gcov: list[str]) -> dict[str, dict[int, bool]]:
     # A few hundred at a time keeps the command line short.
     for start in range(0, len(notes), 200):
         result = subprocess.run([*gcov, "-t", *notes[start:start + 200]],
-                                cwd=build, capture_output=True, text=True)
+                                cwd=build, capture_output=True, text=True, encoding="utf-8")
         if result.returncode != 0 and not result.stdout:
             sys.exit(f"{' '.join(gcov)} failed:\n{result.stderr}")
         parse_gcov(result.stdout, counts)

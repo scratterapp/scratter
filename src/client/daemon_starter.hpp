@@ -1,16 +1,7 @@
 #pragma once
 
-// Starts the daemon when the window opens and finds none (issue #407), so
-// opening the app is all it takes. main_client.cpp calls follow() with every
-// new state, and the waiting view shows what status() says.
-//
-// It starts one by itself only once, and only if this window never had a
-// connection: a daemon that quit (from its tray icon, say) was told to, and
-// stays gone until the user presses the waiting view's button.
-//
-// The launch is passed in, so the tests need no real daemon. main_client.cpp
-// passes pal::launch_daemon() (daemon_launch.hpp). Where that isn't written
-// yet, nothing changes: the window waits, with no button.
+// Starts the daemon by itself only once, and only if this window never had a connection: a daemon
+// that quit stays gone until the user asks (#407).
 
 #include "client/ui_state.hpp"
 
@@ -24,21 +15,20 @@
 
 namespace am::client {
 
-// scratterd's exit code for "a daemon is already running" (main_daemon.cpp):
-// two windows opened at once. The other one is as good as ours.
+// scratterd's exit code for "a daemon is already running" (main_daemon.cpp).
 inline constexpr int kDaemonAlreadyRunning = 3;
 
 struct StartStatus {
     enum class Phase : std::uint8_t {
-        Idle,         // nothing started, or it's done its job
-        Starting,     // started, not connected yet
-        CouldntStart, // `error` says why
-        Stopped,      // it started and ended before the window connected
+        Idle,
+        Starting,
+        CouldntStart,
+        Stopped,
     };
     Phase phase = Phase::Idle;
     std::error_code error;
-    int exit_code = 0;    // Stopped only
-    std::string log_path; // Stopped only, UTF-8
+    int exit_code = 0;
+    std::string log_path;
 
     bool operator==(const StartStatus&) const = default;
 };
@@ -46,18 +36,16 @@ struct StartStatus {
 class DaemonStarter {
   public:
     struct Started {
-        // How it ended, nothing while it runs.
         std::move_only_function<std::optional<int>()> exit_code;
         std::string log_path;
     };
     using Launch = std::move_only_function<std::expected<Started, std::error_code>()>;
 
-    // An empty `launch` never starts anything.
     explicit DaemonStarter(Launch launch) : launch_(std::move(launch)) {}
 
     void follow(const DaemonState& state) {
         if (state.status == LinkStatus::Connected) {
-            started_.reset(); // only lets go of it; it keeps running
+            started_.reset();
             status_ = {};
             return;
         }
@@ -75,15 +63,13 @@ class DaemonStarter {
             }
             return;
         }
-        // `looked` is false until the link's first try: before it, not
-        // connected doesn't mean there's no daemon.
+        // Before the link's first try, not connected doesn't mean there's no daemon.
         if (!asked_ && state.looked && state.status == LinkStatus::NotRunning &&
             state.connection_count == 0) {
             start();
         }
     }
 
-    // The waiting view's button.
     void start() {
         asked_ = true;
         if (!launch_ || started_) {
@@ -104,7 +90,6 @@ class DaemonStarter {
         }
     }
 
-    // Whether start() would do something, so whether to show the button.
     [[nodiscard]] bool can_start() const { return static_cast<bool>(launch_) && !started_; }
 
     [[nodiscard]] const StartStatus& status() const { return status_; }

@@ -1,9 +1,3 @@
-// Tests for am-ui's themes, embedded fonts and color emoji fallback
-// (src/client/theme.cpp).
-// Runs Dear ImGui headless without a window or GPU, checking that 32-bit
-// codepoints and FreeType are enabled and that ASCII, non-Latin, and full-color
-// emoji codepoints all resolve from the expected merged source in every font.
-
 #include "client/theme.hpp"
 #include "client/views/imgui_flags.hpp"
 
@@ -15,7 +9,6 @@
 #include <cmath>
 #include <string_view>
 
-// Emoji above U+FFFF (fire, musical note, faces, etc.) require 32-bit ImWchar.
 static_assert(sizeof(ImWchar) == 4);
 static_assert(IM_UNICODE_CODEPOINT_MAX >= 0x10FFFF);
 
@@ -44,7 +37,7 @@ struct NamedFont {
 
 struct ExpectedGlyph {
     ImWchar codepoint;
-    unsigned int source_idx; // 0 = primary, 1 = Noto Sans/Serif, 2 = Twemoji
+    unsigned int source_idx;
     bool colored;
 };
 
@@ -64,20 +57,17 @@ TEST_CASE("load_fonts resolves ASCII, non-Latin, and color emoji glyphs in every
         NamedFont{"display_italic", fonts.display_italic},
     };
 
-    // Visible glyphs spanning primary ASCII (including '7', which Twemoji also
-    // maps), Noto Sans/Serif fallback, BMP emoji, and supplementary-plane
-    // (U+1F000+) full-color COLRv0 emoji from Twemoji.
     constexpr std::array<ExpectedGlyph, 10> kVisibleGlyphs{{
         {'A', 0, false},
         {'7', 0, false},
         {0x03B1, 1, false}, // α (Greek, Noto Sans/Serif)
         {0x0416, 1, false}, // Ж (Cyrillic, Noto Sans/Serif)
-        {0x2764, 2, true},  // ❤ (heavy black heart, Twemoji)
-        {0x2B50, 2, true},  // ⭐ (star, Twemoji)
-        {0x1F525, 2, true}, // 🔥 (fire, Twemoji)
-        {0x1F3B5, 2, true}, // 🎵 (musical note, Twemoji)
-        {0x1F3B6, 2, true}, // 🎶 (multiple musical notes, Twemoji)
-        {0x1F600, 2, true}, // 😀 (grinning face, Twemoji)
+        {0x2764, 2, true},
+        {0x2B50, 2, true},
+        {0x1F525, 2, true},
+        {0x1F3B5, 2, true},
+        {0x1F3B6, 2, true},
+        {0x1F600, 2, true},
     }};
 
     for (const NamedFont& entry : loaded) {
@@ -97,9 +87,6 @@ TEST_CASE("load_fonts resolves ASCII, non-Latin, and color emoji glyphs in every
             CHECK(glyph->AdvanceX > 0.0f);
         }
 
-        // Variation selectors (U+FE0F, U+FE0E) and ZWJ (U+200D) are remapped
-        // to U+200B in Noto Sans/Serif so they stay invisible and zero-width
-        // (no fallback box, no 1-em Twemoji gap, no NotoSerif placeholder).
         for (const ImWchar cp : {ImWchar{0xFE0F}, ImWchar{0xFE0E}, ImWchar{0x200D}}) {
             CAPTURE(cp);
             const ImFontGlyph* glyph = baked->FindGlyphNoFallback(cp);
@@ -110,12 +97,9 @@ TEST_CASE("load_fonts resolves ASCII, non-Latin, and color emoji glyphs in every
             CHECK(glyph->AdvanceX == 0.0f);
         }
 
-        // Sanity check: an unmapped private-use codepoint still reports absent.
         CHECK(baked->FindGlyphNoFallback(0xE000) == nullptr);
     }
 
-    // Merged color emoji must scale proportionally when display fonts are baked
-    // at headline sizes (views push fonts.display up to ~4.2x kBodySize).
     ImFontBaked* display_body = fonts.display->GetFontBaked(am::client::kBodySize);
     ImFontBaked* display_large = fonts.display->GetFontBaked(am::client::kBodySize * 3.0f);
     REQUIRE(display_body != nullptr);
@@ -138,7 +122,6 @@ TEST_CASE("emoji playlist and track names measure and draw cleanly", "[theme][fo
     ImGui::NewFrame();
     ImGui::Begin("emoji-test");
 
-    // UTF-8 for: "Late Night 🔥🎵 ❤️‍🔥"
     constexpr const char* kTitle = "Late Night \xF0\x9F\x94\xA5\xF0\x9F\x8E\xB5 "
                                    "\xE2\x9D\xA4\xEF\xB8\x8F\xE2\x80\x8D\xF0\x9F\x94\xA5";
 
@@ -157,7 +140,6 @@ TEST_CASE("emoji playlist and track names measure and draw cleanly", "[theme][fo
         CHECK(fire_size.x > 0.0f);
         CHECK(note_size.x > 0.0f);
         CHECK(heart_bare.x > 0.0f);
-        // U+FE0F and U+200D add zero advance width (no gaps or boxes).
         CHECK(heart_vs16.x == heart_bare.x);
         CHECK(heart_on_fire.x == heart_and_fire.x);
 
@@ -171,7 +153,6 @@ TEST_CASE("emoji playlist and track names measure and draw cleanly", "[theme][fo
 
 namespace {
 
-// WCAG 2's contrast between two colors, 1 to 21.
 float luminance(ImVec4 c) {
     const auto channel = [](float v) {
         return v <= 0.03928f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
@@ -187,21 +168,20 @@ float contrast(ImVec4 a, ImVec4 b) {
 } // namespace
 
 TEST_CASE("text can be read in every theme (#470)", "[theme]") {
-    CHECK(contrast({0, 0, 0, 1}, {1, 1, 1, 1}) > 20.9f); // the sum itself
+    CHECK(contrast({0, 0, 0, 1}, {1, 1, 1, 1}) > 20.9f);
     for (const am::client::Theme& theme : am::client::kThemes) {
         CAPTURE(theme.key);
         const am::client::Palette& p = theme.colors;
-        // 4.5 to 1 is WCAG AA, what docs/release-checklist.md asks for.
+        // WCAG AA (docs/release-checklist.md).
         for (const ImVec4 behind : {p.background, p.surface, p.raised}) {
             CAPTURE(behind.x);
             CHECK(contrast(p.text, behind) >= 4.5f);
             CHECK(contrast(p.text_dim, behind) >= 4.5f);
-            // Progress bars aren't text: 3 to 1.
             CHECK(contrast(p.accent, behind) >= 3.0f);
         }
         CHECK(contrast(p.alert, p.background) >= 4.5f);
         CHECK(contrast(p.alert, p.surface) >= 4.5f);
-        CHECK(contrast(p.deep, p.text) >= 4.5f); // a lit chip
+        CHECK(contrast(p.deep, p.text) >= 4.5f);
     }
 }
 
@@ -224,7 +204,7 @@ TEST_CASE("a theme put on changes the colors the views and ImGui draw with (#470
     CHECK(am::client::palette::kText.x == paper.colors.text.x);
     CHECK(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x == paper.colors.background.x);
     CHECK(ImGui::GetStyle().Colors[ImGuiCol_InputTextCursor].x == paper.colors.text.x);
-    CHECK(ImGui::GetStyle().WindowPadding.x == padding); // only the colors
+    CHECK(ImGui::GetStyle().WindowPadding.x == padding);
     am::client::use_theme(am::client::kThemes[0].id);
     CHECK(am::client::palette::kText.x == am::client::kThemes[0].colors.text.x);
 }

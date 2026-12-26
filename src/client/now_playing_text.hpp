@@ -92,14 +92,35 @@ inline const char* playback_word(common::PlaybackState state) {
     return "Stopped";
 }
 
+// The window's title: "Get Lucky · Daft Punk - Scratter" while a song plays or is
+// paused, and otherwise `app` alone (#622). The song comes first, since a taskbar
+// cuts the end off.
+inline std::string title_with_song(const DaemonState& state, std::string_view app) {
+    if (state.status != LinkStatus::Connected || !state.has_playback || !state.has_track ||
+        state.playback == common::PlaybackState::Stopped || state.track_title.empty()) {
+        return std::string{app};
+    }
+    std::string title = state.track_title;
+    if (!state.track_artist.empty()) {
+        title += " \xC2\xB7 "; // ·
+        title += state.track_artist;
+    }
+    title += " - ";
+    title += app;
+    return title;
+}
+
 // The hidden browser the daemon built with this window plays songs in. When it
 // won't start, what the user can do about it differs.
 enum class SongBrowser : std::uint8_t {
     Cef,
-    WebView2, // Microsoft's, from the system: it can be missing or broken (#200)
+    WebView2,    // Microsoft's, from the system: it can be missing or broken (#200)
+    QtWebEngine, // the Linux system's, which the daemon is linked to (#426)
 };
 #ifdef AM_PLAYS_THROUGH_WEBVIEW2 // src/client/CMakeLists.txt
 inline constexpr SongBrowser kSongBrowser = SongBrowser::WebView2;
+#elifdef AM_PLAYS_THROUGH_QTWEBENGINE
+inline constexpr SongBrowser kSongBrowser = SongBrowser::QtWebEngine;
 #else
 inline constexpr SongBrowser kSongBrowser = SongBrowser::Cef;
 #endif
@@ -108,6 +129,22 @@ inline constexpr SongBrowser kSongBrowser = SongBrowser::Cef;
 // that it's missing, so this covers both. Setup puts a missing one back.
 inline constexpr std::string_view kWebView2Help =
     "Microsoft's WebView2 didn't start. If it's missing, installing the app again adds it.";
+inline constexpr std::string_view kQtWebEngineHelp =
+    "QtWebEngine didn't start. The daemon's log says why.";
+
+// What to do when `browser` didn't start; empty for CEF, whose messages say it
+// each in their own words.
+constexpr std::string_view browser_help(SongBrowser browser) {
+    switch (browser) {
+    case SongBrowser::WebView2:
+        return kWebView2Help;
+    case SongBrowser::QtWebEngine:
+        return kQtWebEngineHelp;
+    case SongBrowser::Cef:
+        break;
+    }
+    return {};
+}
 
 // "Couldn't pause: the daemon can't do that yet." for a command that didn't
 // work, or an empty string for one that did.
@@ -137,7 +174,17 @@ inline std::string command_failure_text(const CommandResult& result,
         verb = "play the queue";
         break;
     case Command::AppendQueue:
+    case Command::PlayNext:
         verb = "add to the queue";
+        break;
+    case Command::RemoveFromQueue:
+        verb = "remove it from the queue";
+        break;
+    case Command::MoveInQueue:
+        verb = "move it in the queue";
+        break;
+    case Command::PlayFromQueue:
+        verb = "play it";
         break;
     case Command::Seek:
         verb = "seek";
@@ -160,6 +207,12 @@ inline std::string command_failure_text(const CommandResult& result,
     case Command::SetRepeatMode:
         verb = "change repeat";
         break;
+    case Command::SetShuffle:
+        verb = "change shuffle";
+        break;
+    case Command::SetEqualizer:
+        verb = "set the equalizer";
+        break;
     case Command::GetQueue: // the link's own, never in last_result
         verb = "read the queue";
         break;
@@ -177,7 +230,9 @@ inline std::string command_failure_text(const CommandResult& result,
         why = result.command == Command::LoadTrack
                   ? "this daemon was built without CEF, so it can only play the tone"
               : result.command == Command::ReplaceQueue || result.command == Command::AppendQueue ||
-                      result.command == Command::Next || result.command == Command::Previous
+                      result.command == Command::PlayNext ||
+                      result.command == Command::PlayFromQueue || result.command == Command::Next ||
+                      result.command == Command::Previous
                   ? "this daemon was built without CEF, so it can't play Apple Music songs"
               : result.command == Command::Seek ? "the tone has no length to seek in"
               : result.command == Command::SignIn
@@ -191,19 +246,28 @@ inline std::string command_failure_text(const CommandResult& result,
         // only when the daemon can't start CEF. Next and Previous also fail
         // on an empty queue, which the window, asking only while something is
         // loaded, doesn't meet. (Next on the last item stops, #290.)
-        if (browser == SongBrowser::WebView2 &&
+        if (const std::string_view help = browser_help(browser);
+            !help.empty() &&
             (result.command == Command::LoadTrack || result.command == Command::ReplaceQueue ||
              result.command == Command::Next || result.command == Command::Previous)) {
-            return std::string{"Couldn't "} + verb + ": " + std::string{kWebView2Help};
+            return std::string{"Couldn't "} + verb + ": " + std::string{help};
         }
         why =
-            result.command == Command::AppendQueue
+            result.command == Command::AppendQueue || result.command == Command::PlayNext
                 // A full queue is the usual one. An empty one also starts the song,
                 // and that fails when the browser does.
                 ? "the queue is full, or the song couldn't start"
-                : result.command == Command::SignIn && browser == SongBrowser::WebView2
+                : result.command == Command::RemoveFromQueue ||
+                          result.command == Command::MoveInQueue
+                      ? "the queue had just changed"
+                  : result.command == Command::PlayFromQueue
+                      ? "the queue had just changed, or the song couldn't start"
+                  : result.command == Command::SignIn && browser == SongBrowser::WebView2
                       ? "the daemon is still reading the keyring, there's no keyring, or WebView2 "
                         "didn't start"
+                  : result.command == Command::SignIn && browser == SongBrowser::QtWebEngine
+                      ? "the daemon is still reading the keyring, there's no keyring, or "
+                        "QtWebEngine didn't start"
                   : result.command == Command::SignIn
                       ? "the daemon is still reading the keyring, there's no keyring, or CEF "
                         "didn't start"
@@ -236,8 +300,8 @@ inline std::string command_failure_text(const CommandResult& result, common::Aut
                                         SongBrowser browser = kSongBrowser) {
     if (result.command == Command::SignIn && result.outcome == CommandOutcome::Failed &&
         auth == common::AuthState::SignedOut) {
-        if (browser == SongBrowser::WebView2) {
-            return "Couldn't sign in: " + std::string{kWebView2Help};
+        if (const std::string_view help = browser_help(browser); !help.empty()) {
+            return "Couldn't sign in: " + std::string{help};
         }
         return "Couldn't sign in: the daemon couldn't start the browser that serves the sign-in "
                "page. Its log says why.";
@@ -387,7 +451,7 @@ inline const char* source_label(common::TrackSource source) {
         return "This build doesn't include Apple Music playback";
     case CommandOutcome::Failed:
         // Playing a song or a playlist fails only when the browser won't start.
-        return browser == SongBrowser::WebView2 ? kWebView2Help : "Couldn't start playback";
+        return browser == SongBrowser::Cef ? "Couldn't start playback" : browser_help(browser);
     case CommandOutcome::BadRequest:
         return "Couldn't read that playback request";
     case CommandOutcome::NotConnected:

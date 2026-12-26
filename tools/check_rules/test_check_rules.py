@@ -6,6 +6,7 @@ ones are put together from pieces so that no attribution line appears in this
 file or in the repo's history.
 """
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -127,7 +128,7 @@ class CommitAttribution(unittest.TestCase):
                 return subprocess.run(
                     ["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.com",
                      "-c", "commit.gpgsign=false", *args],
-                    check=True, capture_output=True, text=True).stdout.strip()
+                    check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
             git("init", "-q")
             bad = f"Old change\n\n{TRAILER}: Claude <noreply@anthropic.com>\n"
@@ -139,6 +140,43 @@ class CommitAttribution(unittest.TestCase):
             problems = check_rules.check_commits(base, head, repo)
         self.assertEqual(len(problems), 1)
         self.assertTrue(problems[0].startswith(f"commit {head[:12]}:"))
+
+    def test_flags_ai_identities(self):
+        for identity in ("Claude <noreply@anthropic.com>", "robbie <noreply@anthropic.com>",
+                         "Claude Code <me@example.com>",
+                         "claude[bot] <1+claude[bot]@users.noreply.github.com>",
+                         "copilot-swe-agent[bot] <1+Copilot@users.noreply.github.com>"):
+            with self.subTest(identity=identity):
+                self.assertTrue(check_rules.AI_IDENTITY.search(identity))
+        for identity in ("kero <kero@users.noreply.github.com>", "GitHub <noreply@github.com>",
+                         "Claude Dupont <claude@example.com>", "Claude <claude@example.com>",
+                         "Jane <jane.codex@example.com>", "Jean Copilot <jean@example.com>", "dependabot[bot] <support@github.com>"):
+            with self.subTest(identity=identity):
+                self.assertFalse(check_rules.AI_IDENTITY.search(identity))
+
+    def test_checks_author_and_committer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            person = {"NAME": "t", "EMAIL": "t@example.com"}
+            ai = {"NAME": "Claude", "EMAIL": "noreply@anthropic.com"}
+
+            def commit(author, committer):
+                env = {**os.environ,
+                       **{f"GIT_AUTHOR_{k}": v for k, v in author.items()},
+                       **{f"GIT_COMMITTER_{k}": v for k, v in committer.items()}}
+                subprocess.run(["git", "-C", tmp, "-c", "commit.gpgsign=false", "commit", "-q",
+                                "--allow-empty", "-m", "Add seek to amctl"], check=True, env=env)
+                return subprocess.run(["git", "-C", tmp, "rev-parse", "HEAD"], check=True,
+                                      capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            base = commit(ai, ai)
+            commit(person, person)
+            authored = commit(ai, person)
+            committed = commit(person, ai)
+            problems = check_rules.check_commits(base, committed, Path(tmp))
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(problems[0].startswith(f"commit {committed[:12]}: the committer"))
+        self.assertTrue(problems[1].startswith(f"commit {authored[:12]}: the author"))
 
     def test_own_sources_pass(self):
         # The patterns are built from pieces, so these files don't trip them.
@@ -442,9 +480,9 @@ class PullRequest(unittest.TestCase):
     def test_command_line(self):
         script = str(Path(check_rules.__file__))
         good = subprocess.run([sys.executable, "-I", script, "pr", "fix/x"], input="Closes #1",
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, encoding="utf-8")
         bad = subprocess.run([sys.executable, "-I", script, "pr", "x", "--no-issue"], input="",
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, encoding="utf-8")
         self.assertEqual((good.returncode, bad.returncode), (0, 1))
 
 
@@ -482,6 +520,29 @@ class CleanPullRequest(unittest.TestCase):
         run = subprocess.run([sys.executable, "-I", script, "clean-description"],
                              input=f"{self.MARKER}\r\nCaf\u00e9\r\n".encode(), capture_output=True)
         self.assertEqual((run.returncode, run.stdout), (0, "Caf\u00e9\r\n".encode()))
+
+
+class ProcReads(unittest.TestCase):
+    ITERATOR = "std::string s{std::istreambuf_iterator<char>(in), {}};"
+
+    def test_flags_the_iterator_only_where_proc_is_read(self):
+        self.assertEqual(check_rules.proc_reads_in(f'std::ifstream in("/proc/1/stat");\n{self.ITERATOR}'), [2])
+        self.assertEqual(check_rules.proc_reads_in(f'std::ifstream in("a.txt");\n{self.ITERATOR}'), [])
+        self.assertEqual(check_rules.proc_reads_in('open("/proc/1/stat"); // not istreambuf_iterator'), [])
+
+    def test_the_repo_has_none(self):
+        self.assertEqual(check_rules.check_proc_reads(check_rules.REPO), [])
+
+
+class TextEncoding(unittest.TestCase):
+    def test_flags_a_call_that_reads_text_without_an_encoding(self):
+        text = 'run(["gh"],\n    text=True)\nrun(["gh"], text=True, encoding="utf-8")\nrun(["gh"])\n'
+        self.assertEqual(check_rules.text_without_encoding_in(text), [1])
+        self.assertEqual(check_rules.text_without_encoding_in('subprocess.check_output(a, errors="replace")'), [1])
+        self.assertEqual(check_rules.text_without_encoding_in('label(text=True)'), [])
+
+    def test_the_repo_has_none(self):
+        self.assertEqual(check_rules.check_text_encoding(check_rules.REPO), [])
 
 
 class Banned(unittest.TestCase):

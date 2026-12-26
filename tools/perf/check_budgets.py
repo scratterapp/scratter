@@ -43,7 +43,7 @@ BENCH_RUNS = 3
 
 
 def load_footprint():
-    # Imported by path: under python -I the script's own folder isn't on sys.path.
+    # Imported by path: under python -I the script's folder isn't on sys.path.
     spec = importlib.util.spec_from_file_location("footprint", HERE / "footprint.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -56,7 +56,7 @@ def run_bench(build: Path, name: str, *args: str, missed_time_target: int | None
     path = build / "bench" / name
     if not path.is_file():
         sys.exit(f"can't find {path}; build first, or point --build at the right folder")
-    result = subprocess.run([str(path), *args], capture_output=True, text=True, timeout=300)
+    result = subprocess.run([str(path), *args], capture_output=True, text=True, encoding="utf-8", timeout=300)
     if result.returncode not in (0, missed_time_target):
         sys.exit(f"{name} failed (exit {result.returncode}):\n{result.stdout}{result.stderr}")
     return result.stdout
@@ -127,9 +127,7 @@ def main() -> int:
     measured = {}
     for name in runs[0]:
         values = [run[name] for run in runs]
-        # The fastest time is the one least disturbed by whatever else the
-        # runner was doing; memory and counts should be the same every run,
-        # so take the worst.
+        # The fastest time is the least disturbed; for memory and counts take the worst.
         measured[name] = min(values) if kinds.get(name) == "time" else max(values)
     measured |= measure_daemon(args.build)
 

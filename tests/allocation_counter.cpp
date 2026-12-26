@@ -1,7 +1,4 @@
-// Replaces the global operator new and delete with ones that count, for
-// allocation_counter.hpp. Every form of new goes through count_and_allocate();
-// every delete frees what it got. Aligned forms use _aligned_malloc on MSVC,
-// whose free() can't release aligned blocks.
+// Aligned blocks need _aligned_free on MSVC.
 
 #include "allocation_counter.hpp"
 
@@ -10,7 +7,7 @@
 #include <new>
 
 #if defined(_MSC_VER)
-#include <malloc.h> // _aligned_malloc, _aligned_free
+#include <malloc.h>
 #endif
 
 namespace {
@@ -22,10 +19,9 @@ void* count_and_allocate(std::size_t bytes) noexcept {
     if (counting) {
         ++allocations;
     }
-    // malloc(0) may return null; new must return a unique pointer.
     void* block = std::malloc(bytes == 0 ? 1 : bytes);
     if (block == nullptr) {
-        std::abort(); // exceptions are off, so there's no bad_alloc to throw
+        std::abort();
     }
     return block;
 }
@@ -35,7 +31,7 @@ void* count_and_allocate_aligned(std::size_t bytes, std::align_val_t align) noex
         ++allocations;
     }
     const auto alignment = static_cast<std::size_t>(align);
-    bytes = (bytes + alignment - 1) / alignment * alignment; // aligned_alloc wants a multiple
+    bytes = (bytes + alignment - 1) / alignment * alignment;
 #if defined(_MSC_VER)
     void* block = _aligned_malloc(bytes == 0 ? alignment : bytes, alignment);
 #else

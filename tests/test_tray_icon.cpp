@@ -1,7 +1,3 @@
-// Tests for the tray icon's contract (src/pal/interfaces/tray_icon.hpp): the
-// words every platform shows, the hover text and the menu labels. Putting an
-// icon in a real tray is up to each platform's own tests.
-
 #include "tray_icon.hpp"
 
 #include "common/app_name.hpp"
@@ -20,7 +16,6 @@ using am::pal::tray_menu_label;
 using am::pal::TrayAction;
 using am::pal::TrayIcon;
 
-// Move-only, like the other interfaces: one TrayIcon owns one icon.
 static_assert(!std::is_copy_constructible_v<TrayIcon>);
 static_assert(!std::is_copy_assignable_v<TrayIcon>);
 static_assert(std::is_nothrow_move_constructible_v<TrayIcon>);
@@ -42,7 +37,6 @@ TEST_CASE("the hover text says nothing is playing with nothing loaded", "[tray_i
     const TrackInfo blank;
     CHECK(tray_hover_text(&blank) == expected);
 
-    // The album and the cover art aren't shown, so they don't count.
     TrackInfo album_only;
     album_only.album = "Album";
     album_only.artwork_url = "https://example.com/cover.jpg";
@@ -74,7 +68,6 @@ TEST_CASE("the hover text passes UTF-8 through as it is", "[tray_icon]") {
 
 TEST_CASE("the play/pause item says what it will do", "[tray_icon]") {
     CHECK(tray_menu_label(TrayAction::PlayPause, PlaybackState::Playing) == "Pause");
-    // Buffering is playing as far as the desktop is concerned.
     CHECK(tray_menu_label(TrayAction::PlayPause, PlaybackState::Buffering) == "Pause");
     CHECK(tray_menu_label(TrayAction::PlayPause, PlaybackState::Paused) == "Play");
     CHECK(tray_menu_label(TrayAction::PlayPause, PlaybackState::Stopped) == "Play");

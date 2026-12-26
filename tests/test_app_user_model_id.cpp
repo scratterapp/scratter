@@ -1,6 +1,3 @@
-// Windows-only: the AppUserModelID both programs set (issue #353). Setting it
-// only names this test process; it doesn't register a media session.
-
 #include "pal/win32/app_user_model_id.hpp"
 
 #include "common/app_name.hpp"
