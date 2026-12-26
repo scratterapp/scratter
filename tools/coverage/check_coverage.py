@@ -66,8 +66,6 @@ NOT_BUILT_HERE = {
 UNREACHABLE_STUBS = {
     "src/pal/linux/web_view_none.cpp":
         "Linux has no web view: WebView::create() always fails, so its destructor and moves never run",
-    "src/pal/linux/daemon_launch_none.cpp":
-        "Linux can't start the daemon yet (#407): launch_daemon() always fails, so LaunchedDaemon's members never run",
 }
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")

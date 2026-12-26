@@ -109,7 +109,8 @@ set(AM_TESTS
 # reads /proc/net/tcp's lines and makes real loopback connections, and
 # test_loopback_listener_linux makes them to the sign-in page's server (#289).
 # test_cef_logs checks the file modes CEF's logs get, and test_profile_dir the
-# browser profile folder each daemon name gets.
+# browser profile folder each daemon name gets. test_daemon_launch starts /bin/sh
+# as if it were the daemon (#444).
 if(LINUX)
     list(APPEND AM_TESTS test_epoll_reactor test_pipewire_sink test_alsa_sink test_device_reservation
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
