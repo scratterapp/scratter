@@ -692,6 +692,12 @@ TEST_CASE("Next and Previous at the ends of the queue", "[playback][queue]") {
         CHECK(pressed.at_end);
         CHECK_FALSE(pressed.stopped);
     }
+    SECTION("what's loaded after Next stopped at the end stays stopped") {
+        CHECK(f.playback->press_next().stopped);
+        REQUIRE(f.playback->replace(list_of({tone(), tone()}, 0)) == CommandStatus::Ok);
+        f.finish();
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
     SECTION("Next pressed on the last item during a switch to it: the switch ends stopped") {
         REQUIRE(f.playback->replace(list_of({tone(), tone()}, 1)) == CommandStatus::Ok);
         REQUIRE(f.playback->switching());
