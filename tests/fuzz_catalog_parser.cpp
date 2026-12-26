@@ -77,6 +77,17 @@ std::size_t touch(const Playlist& playlist, std::size_t input_size) {
            touch(playlist.tracks_next) + touch(playlist.tracks, input_size);
 }
 
+std::size_t touch(const am::net::SearchResults& results, std::size_t input_size) {
+    std::size_t sum = touch(results.songs, input_size);
+    for (const Album& album : results.albums) {
+        sum += touch(album, input_size);
+    }
+    for (const Playlist& playlist : results.playlists) {
+        sum += touch(playlist, input_size);
+    }
+    return sum;
+}
+
 std::size_t touch(std::span<const HomeItem> items, std::size_t input_size) {
     if (items.size() > input_size) {
         std::abort();
@@ -117,13 +128,11 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     }
     arena().reset();
     if (const auto results = parser().parse_search(body, arena())) {
-        sum = sum + touch(results->songs, size);
-        for (const Album& album : results->albums) {
-            sum = sum + touch(album, size);
-        }
-        for (const Playlist& playlist : results->playlists) {
-            sum = sum + touch(playlist, size);
-        }
+        sum = sum + touch(*results, size);
+    }
+    arena().reset();
+    if (const auto results = parser().parse_charts(body, arena())) {
+        sum = sum + touch(*results, size);
     }
     arena().reset();
     if (const auto playlists = parser().parse_playlist_list(body, arena())) {

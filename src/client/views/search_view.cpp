@@ -107,10 +107,6 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         }
     }
 
-    if (box_empty) {
-        draw_recent(fonts);
-        return;
-    }
     if (item_newest_ && !player_->waiting()) {
         const std::string_view why = player_->problem().empty() ? problem : player_->problem();
         if (!why.empty()) {
@@ -125,23 +121,43 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         }
     }
 
-    if (!found.page) {
+    const bool signed_in = state.has_auth && state.auth == common::AuthState::SignedIn;
+    if (box_empty) {
+        draw_recent(fonts);
+        search_.load_charts();
+        const Charts charts = search_.charts();
+        if (charts.page) {
+            draw_page(*charts.page,
+                      {.songs = "TOP SONGS", .albums = "TOP ALBUMS", .playlists = "TOP PLAYLISTS"},
+                      fonts, signed_in, link, menu);
+        } else if (charts.failed) {
+            ImGui::Dummy({0.0f, em * 1.2f});
+            ImGui::TextColored(kTextDim, "Couldn't load Apple Music's charts");
+        }
         return;
     }
-    if (!found.page->results.songs.empty()) {
-        ImGui::Dummy({0.0f, em * 1.2f});
-        small_caps(fonts, "SONGS", kTextDim);
+    if (found.page) {
         // The page's search number, not the newest: the old page stays clickable while a new search
         // is out.
-        draw_songs(*found.page, link, menu);
+        draw_page(*found.page, {.songs = "SONGS", .albums = "ALBUMS", .playlists = "PLAYLISTS"},
+                  fonts, signed_in, link, menu);
     }
-    const bool signed_in = state.has_auth && state.auth == common::AuthState::SignedIn;
-    std::size_t which = 2;
-    if (!found.page->results.albums.empty()) {
+}
+
+void SearchView::draw_page(const SearchPage& page, const PageHeads& heads, const Fonts& fonts,
+                           bool signed_in, DaemonLink& link, SongMenu& menu) {
+    using namespace palette;
+    const float em = ImGui::GetFontSize();
+    if (!page.results.songs.empty()) {
         ImGui::Dummy({0.0f, em * 1.2f});
-        small_caps(fonts, "ALBUMS", kTextDim);
-        for (std::size_t i = 0; i < found.page->results.albums.size(); ++i) {
-            const net::Album& album = found.page->results.albums[i];
+        small_caps(fonts, heads.songs, kTextDim);
+        draw_songs(page, link, menu);
+    }
+    std::size_t which = 2;
+    if (!page.results.albums.empty()) {
+        ImGui::Dummy({0.0f, em * 1.2f});
+        small_caps(fonts, heads.albums, kTextDim);
+        for (const net::Album& album : page.results.albums) {
             draw_item({.id = album.id,
                        .href = album.href,
                        .name = album.title.empty() ? "Untitled album" : album.title,
@@ -151,10 +167,10 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
                       which++, signed_in, menu);
         }
     }
-    if (!found.page->results.playlists.empty()) {
+    if (!page.results.playlists.empty()) {
         ImGui::Dummy({0.0f, em * 1.2f});
-        small_caps(fonts, "PLAYLISTS", kTextDim);
-        for (const net::Playlist& playlist : found.page->results.playlists) {
+        small_caps(fonts, heads.playlists, kTextDim);
+        for (const net::Playlist& playlist : page.results.playlists) {
             draw_item({.id = playlist.id,
                        .href = playlist.href,
                        .name = playlist.name.empty() ? "Untitled playlist" : playlist.name,

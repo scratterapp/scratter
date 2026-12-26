@@ -835,6 +835,28 @@ std::expected<Playlist, ParseError> CatalogParser::parse_playlist(std::span<cons
     return playlists->front();
 }
 
+// The songs, albums or playlists (`kind`) of {"data": [...]}, into `results`.
+static Status read_group(std::string_view kind, od::value group, LinearArena& arena,
+                         SearchResults& results) {
+    return for_each_field(group, [&](std::string_view key, od::value v) -> Status {
+        if (key != "data") {
+            return {};
+        }
+        if (kind == "songs") {
+            return read_array<Song>(v, arena, results.songs,
+                                    [&](od::value e, Song& s) { return read_song(e, arena, s); });
+        }
+        if (kind == "albums") {
+            return read_array<Album>(v, arena, results.albums, [&](od::value e, Album& a) {
+                return read_album(e, arena, a);
+            });
+        }
+        return read_array<Playlist>(v, arena, results.playlists, [&](od::value e, Playlist& p) {
+            return read_playlist(e, arena, p);
+        });
+    });
+}
+
 std::expected<SearchResults, ParseError>
 CatalogParser::parse_search(std::span<const std::byte> body, LinearArena& arena) noexcept {
     if (Status status = impl_->open(body); !status) {
@@ -858,27 +880,67 @@ CatalogParser::parse_search(std::span<const std::byte> body, LinearArena& arena)
             if (kind != "songs" && kind != "albums" && kind != "playlists") {
                 return {};
             }
-            return for_each_field(group, [&](std::string_view group_key, od::value v) -> Status {
-                if (group_key != "data") {
-                    return {};
-                }
-                if (kind == "songs") {
-                    return read_array<Song>(v, arena, results.songs, [&](od::value e, Song& s) {
-                        return read_song(e, arena, s);
-                    });
-                }
-                if (kind == "albums") {
-                    return read_array<Album>(v, arena, results.albums, [&](od::value e, Album& a) {
-                        return read_album(e, arena, a);
-                    });
-                }
-                if (kind == "playlists") {
-                    return read_array<Playlist>(
-                        v, arena, results.playlists,
-                        [&](od::value e, Playlist& p) { return read_playlist(e, arena, p); });
-                }
+            return read_group(kind, group, arena, results);
+        });
+    });
+    if (!status) {
+        return std::unexpected(status.error());
+    }
+    if (!impl_->doc.at_end()) {
+        return std::unexpected(ParseError::NotJson);
+    }
+    if (!found) {
+        return std::unexpected(ParseError::NoResource);
+    }
+    return results;
+}
+
+std::expected<SearchResults, ParseError>
+CatalogParser::parse_charts(std::span<const std::byte> body, LinearArena& arena) noexcept {
+    if (Status status = impl_->open(body); !status) {
+        return std::unexpected(status.error());
+    }
+    od::object root;
+    if (Status status = root_object(impl_->doc, root); !status) {
+        return std::unexpected(status.error());
+    }
+    // {"results": {"songs": [{"chart": "most-played", "data": [...]}], "albums": [...], ...}}
+    SearchResults results;
+    bool found = false;
+    Status status = for_each_field(root, [&](std::string_view key, od::value field) -> Status {
+        if (key != "results") {
+            return {};
+        }
+        found = true;
+        return for_each_field(field, [&](std::string_view kind, od::value charts) -> Status {
+            if (kind != "songs" && kind != "albums" && kind != "playlists") {
                 return {};
-            });
+            }
+            const auto null = is_null(charts);
+            if (!null) {
+                return std::unexpected(null.error());
+            }
+            if (*null) {
+                return {};
+            }
+            od::array array;
+            if (const auto error = charts.get_array().get(array)) {
+                return fail(error);
+            }
+            bool first = true;
+            for (auto element : array) {
+                od::value chart;
+                if (const auto error = std::move(element).get(chart)) {
+                    return fail(error);
+                }
+                if (!std::exchange(first, false)) {
+                    continue;
+                }
+                if (Status read = read_group(kind, chart, arena, results); !read) {
+                    return read;
+                }
+            }
+            return {};
         });
     });
     if (!status) {

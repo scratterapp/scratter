@@ -68,6 +68,13 @@ inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
                                                  std::uint32_t limit,
                                                  std::string_view origin = kMusicApiOrigin);
 
+// GET /v1/catalog/{storefront}/charts for that store's most played songs, albums
+// and playlists, up to `limit` of each (clamped as for a search). The answer goes
+// to CatalogParser::parse_charts().
+[[nodiscard]] HttpRequest catalog_charts_request(std::string_view developer_token,
+                                                 std::string_view storefront, std::uint32_t limit,
+                                                 std::string_view origin = kMusicApiOrigin);
+
 // GET /v1/catalog/{storefront}/songs?ids=a,b,c for those songs' names, at most
 // kMaxSongIdsPerRequest of them (the rest of `ids` is left out). Ids Apple
 // doesn't know are missing from the answer, which goes to

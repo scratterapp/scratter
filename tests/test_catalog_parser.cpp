@@ -164,6 +164,35 @@ TEST_CASE("a search with no matches is empty, not an error", "[catalog]") {
     CHECK(results->playlists.empty());
 }
 
+TEST_CASE("charts give the first chart of each kind (#681)", "[catalog]") {
+    Fixture f;
+    const PaddedBody body(read_sample("charts.json"));
+    const auto results = f.parser.parse_charts(body.span(), f.arena);
+    REQUIRE(results.has_value());
+    REQUIRE(results->songs.size() == 2);
+    CHECK(results->songs[0].title == "Hallway Light");
+    CHECK(results->songs[1].title == "Stairwell");
+    REQUIRE(results->albums.size() == 1);
+    CHECK(results->albums[0].href == "/v1/catalog/us/albums/1440857781");
+    CHECK(results->playlists.empty());
+}
+
+TEST_CASE("charts that aren't what Apple sends are refused or empty", "[catalog]") {
+    Fixture f;
+    const auto charts = [&f](std::string_view json) {
+        const PaddedBody body{std::string{json}};
+        return f.parser.parse_charts(body.span(), f.arena);
+    };
+    const auto none = charts(R"({"results":{"songs":null,"albums":[],"music-videos":7}})");
+    REQUIRE(none.has_value());
+    CHECK(none->songs.empty());
+    CHECK(none->albums.empty());
+    CHECK(charts(R"({"errors":[]})").error() == ParseError::NoResource);
+    CHECK_FALSE(charts(R"({"results":{"songs":{"data":[]}}})").has_value()); // a search's shape
+    CHECK_FALSE(charts(R"({"results":{"songs":[{"data":[)").has_value());
+    CHECK_FALSE(charts("").has_value());
+}
+
 TEST_CASE("Apple's 404 answer has no resource in it", "[catalog]") {
     Fixture f;
     const PaddedBody body(read_sample("not-found.json"));

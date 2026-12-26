@@ -38,6 +38,12 @@ constexpr std::size_t kMaxAnswerBytes = std::size_t{1024} * 1024;
 // then 4 s, 8 s, ... never more than 60 s apart.
 constexpr std::chrono::seconds kRetryFirst{2};
 constexpr std::chrono::seconds kRetryMost{60};
+// How many songs, albums and playlists of the charts are asked for.
+constexpr std::uint32_t kChartsLimit = 10;
+// When the charts are asked for again: Apple changes them daily, and a try that
+// failed may do better soon.
+constexpr std::chrono::hours kChartsFresh{6};
+constexpr std::chrono::seconds kChartsRetry{60};
 // How often the search thread looks at its retries while any wait.
 constexpr std::chrono::milliseconds kRetryPoll{100};
 
@@ -173,6 +179,13 @@ struct CatalogSearch::Impl {
     net::RequestId current_request = 0; // 0 for none
     std::uint64_t current_search = 0;
     std::string current_term;
+    // The charts, the request out for them, and when to ask again (nothing: at
+    // once). `charts_wanted` waits for the search thread.
+    Charts charts;
+    bool charts_wanted = false;
+    net::RequestId charts_request = 0; // 0 for none
+    std::uint64_t charts_pages = 0;
+    std::optional<std::chrono::steady_clock::time_point> charts_due;
     // Song-name lookups: the ids waiting to be sent (and the same as a set),
     // every id ever asked, the ones this store didn't have, the requests out,
     // and the answers the window hasn't taken yet.
@@ -264,6 +277,19 @@ struct CatalogSearch::Impl {
         wake();
     }
 
+    // The charts didn't come, or can't be asked for.
+    void fail_charts() {
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping) {
+                return;
+            }
+            charts.failed = true;
+            charts_due = now() + kChartsRetry;
+        }
+        wake();
+    }
+
     // The search thread: takes the newest words, makes sure there's a token
     // and an HTTP client, and sends the request. True when it ends in the
     // middle of a token read (still counted in token_reads).
@@ -272,7 +298,7 @@ struct CatalogSearch::Impl {
         for (;;) {
             for (;;) {
                 promote_due_retries();
-                if (stopping || pending.has_value() || !lookup_wanted.empty()) {
+                if (stopping || pending.has_value() || charts_wanted || !lookup_wanted.empty()) {
                     break;
                 }
                 if (lookup_retries.empty()) {
@@ -287,6 +313,7 @@ struct CatalogSearch::Impl {
             std::optional<std::string> term = std::move(pending);
             pending.reset();
             const std::uint64_t search = state.searches;
+            const bool want_charts = std::exchange(charts_wanted, false);
 
             if (token.empty()) {
                 reading_token = true;
@@ -312,6 +339,9 @@ struct CatalogSearch::Impl {
                     if (term) {
                         fail(search, {SearchStatus::NoToken, read.error()});
                     }
+                    if (want_charts) {
+                        fail_charts();
+                    }
                     finish_lookups(dropped, {});
                     lock.lock();
                     continue;
@@ -333,6 +363,9 @@ struct CatalogSearch::Impl {
                     if (term) {
                         fail(search, *started);
                     }
+                    if (want_charts) {
+                        fail_charts();
+                    }
                     finish_lookups(dropped, {});
                     lock.lock();
                     continue;
@@ -346,6 +379,10 @@ struct CatalogSearch::Impl {
                 const net::RequestId id = http->get(
                     net::catalog_songs_request(token, store(), batch.ids, options.origin));
                 lookup_requests.emplace(id, std::move(batch));
+            }
+            if (want_charts) {
+                charts_request = http->get(
+                    net::catalog_charts_request(token, store(), kChartsLimit, options.origin));
             }
             // A newer search that came while the keyring was read is sent on
             // the next pass, so this one isn't.
@@ -434,8 +471,10 @@ struct CatalogSearch::Impl {
     // On the HTTP thread.
     void on_response(const net::HttpResponse& response) {
         Lookup lookup;
+        bool for_charts = false;
         {
             const std::scoped_lock lock(mutex);
+            for_charts = charts_request != 0 && response.id == charts_request;
             const auto asked = lookup_requests.find(response.id);
             if (asked != lookup_requests.end()) {
                 lookup = std::move(asked->second);
@@ -444,6 +483,10 @@ struct CatalogSearch::Impl {
         }
         if (!lookup.ids.empty()) {
             on_lookup_response(response, lookup);
+            return;
+        }
+        if (for_charts) {
+            on_charts_response(response);
             return;
         }
         if (!is_current(response.id)) {
@@ -477,6 +520,27 @@ struct CatalogSearch::Impl {
         wake();
     }
 
+    // On the HTTP thread.
+    void on_charts_response(const net::HttpResponse& response) {
+        std::expected<std::shared_ptr<SearchPage>, Failure> outcome = read(response, true);
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || response.id != charts_request) {
+                return; // the window is closing, or the store changed
+            }
+            charts_request = 0;
+            charts.failed = !outcome;
+            charts_due = now() + (outcome ? std::chrono::seconds{kChartsFresh} : kChartsRetry);
+            if (outcome) {
+                (*outcome)->search = kFirstCharts + charts_pages++;
+                charts.page = std::move(*outcome);
+            } else if (response.status == 401) {
+                net::wipe_secret(token); // read the keyring again next time
+            }
+        }
+        wake();
+    }
+
     // On the HTTP thread: the answer to a request for the names of `lookup`. Any
     // trouble that may pass (may_pass) holds them back to be asked again; any
     // other leaves them all not found (and isn't asked again).
@@ -504,7 +568,8 @@ struct CatalogSearch::Impl {
         finish_lookups(lookup, songs ? *songs : std::span<const net::Song>{});
     }
 
-    std::expected<std::shared_ptr<SearchPage>, Failure> read(const net::HttpResponse& response) {
+    std::expected<std::shared_ptr<SearchPage>, Failure> read(const net::HttpResponse& response,
+                                                             bool charts_page = false) {
         if (response.error != net::HttpError::None) {
             return std::unexpected(Failure{.message = "No answer from Apple (" +
                                                       std::string{to_string(response.error)} +
@@ -533,7 +598,8 @@ struct CatalogSearch::Impl {
         }
         auto page = std::make_shared<SearchPage>(
             SearchPage{.search = 0, .term = {}, .arena = std::move(*arena), .results = {}});
-        const auto results = parser->parse_search(response.body, page->arena);
+        const auto results = charts_page ? parser->parse_charts(response.body, page->arena)
+                                         : parser->parse_search(response.body, page->arena);
         if (!results) {
             return std::unexpected(Failure{.message = "Can't read Apple's answer (" +
                                                       std::string{to_string(results.error())} +
@@ -590,6 +656,13 @@ void CatalogSearch::set_storefront(std::string_view storefront) {
     if (impl_->store() == before) {
         return;
     }
+    // Another store's songs can't all be played here.
+    if (impl_->charts_request != 0) {
+        impl_->http->cancel(impl_->charts_request);
+        impl_->charts_request = 0;
+    }
+    impl_->charts = {};
+    impl_->charts_due.reset();
     // What the last store didn't have, this one may.
     ++impl_->store_changes;
     for (const std::uint64_t id : impl_->lookup_not_found) {
@@ -619,6 +692,26 @@ void CatalogSearch::search(std::string_view term) {
         start_thread();
     }
     impl_->work_changed.notify_one();
+}
+
+void CatalogSearch::load_charts() {
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        if (impl_->charts_wanted || impl_->charts_request != 0 ||
+            (impl_->charts_due && impl_->now() < *impl_->charts_due)) {
+            return;
+        }
+        impl_->charts_wanted = true;
+        // Not again while the search thread reads the keyring.
+        impl_->charts_due = impl_->now() + kChartsRetry;
+        start_thread();
+    }
+    impl_->work_changed.notify_one();
+}
+
+Charts CatalogSearch::charts() const {
+    const std::scoped_lock lock(impl_->mutex);
+    return impl_->charts;
 }
 
 // With the lock held.

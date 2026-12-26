@@ -61,6 +61,13 @@ class SearchView {
   private:
     void search_for(std::string_view term);
     void draw_recent(const Fonts& fonts);
+    struct PageHeads {
+        const char* songs;
+        const char* albums;
+        const char* playlists;
+    };
+    void draw_page(const SearchPage& page, const PageHeads& heads, const Fonts& fonts,
+                   bool signed_in, DaemonLink& link, SongMenu& menu);
     void draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu);
     struct Item {
         std::string_view id;

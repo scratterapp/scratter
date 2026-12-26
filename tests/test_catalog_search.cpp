@@ -553,6 +553,115 @@ bool wait_for_requests(const TestServer& server, int count) {
     return server.requests() == count;
 }
 
+// The charts once they're here or didn't come, or what there is after 5 s.
+am::client::Charts wait_for_charts(const CatalogSearch& search) {
+    for (int i = 0; i < 500; ++i) {
+        const am::client::Charts charts = search.charts();
+        if (charts.page || charts.failed) {
+            return charts;
+        }
+        std::this_thread::sleep_for(10ms);
+    }
+    return search.charts();
+}
+
+std::string charts_path(std::string_view storefront) {
+    return am::net::catalog_charts_request(kToken, storefront, 10, "").url;
+}
+
+TEST_CASE("the charts are fetched once, and again when they're old (#681)", "[search][charts]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(charts_path("us"), Answer{.body = read_sample("charts.json")});
+    Keyring keyring;
+    Wakes wakes;
+    TestClock clock;
+    CatalogSearch search{clock.options(server), keyring.source(), wakes.callback()};
+    CHECK_FALSE(search.charts().page);
+
+    search.load_charts();
+    search.load_charts();
+    const am::client::Charts charts = wait_for_charts(search);
+    REQUIRE(charts.page);
+    CHECK(charts.page->results.songs.size() == 2);
+    CHECK(charts.page->results.albums.size() == 1);
+    CHECK(charts.page->search == am::client::kFirstCharts);
+    CHECK(search.state().status == SearchStatus::Idle); // nothing was searched for
+
+    clock.advance(5h);
+    search.load_charts();
+    search.search("nothing"); // answered 404, after anything asked for before it
+    REQUIRE(wakes.wait_for(search, finished));
+    CHECK(server.requests() == 2);
+
+    clock.advance(2h);
+    search.load_charts();
+    REQUIRE(server.wait_for_requests(3, 5s));
+    CHECK(search.charts().page); // the old ones meanwhile
+    for (int i = 0; i < 500 && search.charts().page == charts.page; ++i) {
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(search.charts().page != charts.page);
+    CHECK(search.charts().page->search == am::client::kFirstCharts + 1);
+}
+
+TEST_CASE("charts that didn't come are asked for again after a minute", "[search][charts]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    TestClock clock;
+    bool asks = true;
+    SECTION("Apple's trouble") { server.answer(charts_path("us"), Answer{.status = 500}); }
+    SECTION("a token it refuses") { server.answer(charts_path("us"), Answer{.status = 401}); }
+    SECTION("not what was asked for") {
+        server.answer(charts_path("us"), Answer{.body = R"({"data":[]})"});
+    }
+    SECTION("no token") {
+        keyring.set_has_token(false);
+        asks = false;
+    }
+    CatalogSearch search{clock.options(server), keyring.source(), wakes.callback()};
+    search.load_charts();
+    CHECK(wait_for_charts(search).failed);
+    CHECK_FALSE(search.charts().page);
+    CHECK(server.requests() == (asks ? 1 : 0));
+
+    keyring.set_has_token(true);
+    server.answer(charts_path("us"), Answer{.body = read_sample("charts.json")});
+    clock.advance(59s);
+    search.load_charts();
+    CHECK(search.charts().failed);
+    clock.advance(2s);
+    search.load_charts();
+    for (int i = 0; i < 500 && !search.charts().page; ++i) {
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(search.charts().page);
+    CHECK_FALSE(search.charts().failed);
+    CHECK(server.requests() == (asks ? 2 : 1));
+}
+
+TEST_CASE("another store has its own charts", "[search][charts]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(charts_path("us"), Answer{.body = read_sample("charts.json")});
+    server.answer(charts_path("ca"), Answer{.body = R"({"results":{}})"});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    search.load_charts();
+    REQUIRE(wait_for_charts(search).page);
+    search.set_storefront("us"); // the one it was
+    CHECK(search.charts().page);
+    search.set_storefront("ca");
+    CHECK_FALSE(search.charts().page);
+    search.load_charts();
+    const am::client::Charts charts = wait_for_charts(search);
+    REQUIRE(charts.page);
+    CHECK(charts.page->results.songs.empty());
+}
+
 TEST_CASE("a lookup that failed for a lasting reason isn't retried and counts as not found",
           "[search][lookup]") {
     for (const int status : {400, 403, 404}) {
