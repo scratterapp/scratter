@@ -38,7 +38,7 @@ class Smoke:
 
     def run(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run([str(self.amctl), "--name", NAME, *args], env=self.env,
-                              capture_output=True, text=True, timeout=COMMAND_TIMEOUT_S)
+                              capture_output=True, text=True, encoding="utf-8", timeout=COMMAND_TIMEOUT_S)
 
     def check(self, what: str, ok: bool, detail: str = "") -> None:
         print(f"  {'ok  ' if ok else 'FAIL'} {what}" + ("" if ok else f": {detail}"))

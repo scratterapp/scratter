@@ -130,7 +130,7 @@ def summarize(runs: list[tuple[dict, list[dict]]], pulls: list[dict]) -> str:
 
 
 def gh_api(path: str) -> dict | list:
-    result = subprocess.run(["gh", "api", path], capture_output=True, text=True, check=False)
+    result = subprocess.run(["gh", "api", path], capture_output=True, text=True, encoding="utf-8", check=False)
     if result.returncode != 0:
         sys.exit(f"gh api {path} failed: {result.stderr.strip()}")
     return json.loads(result.stdout)
@@ -167,7 +167,8 @@ def fetch_runs(repo: str, since: datetime.datetime, until: datetime.datetime) ->
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         found = list(zip(runs, pool.map(lambda run: fetch_jobs(repo, run), runs)))
     return [(run, jobs) for run, jobs in found
-            if run["conclusion"] != "cancelled" or any(j["conclusion"] == "timed_out" for j in jobs)]
+            # A second try that was cancelled doesn't take back the first.
+            if run["conclusion"] != "cancelled" or run["run_attempt"] > 1 or any(j["conclusion"] == "timed_out" for j in jobs)]
 
 
 def fetch_merged_pulls(repo: str, since: datetime.datetime, until: datetime.datetime) -> list[dict]:
@@ -180,6 +181,8 @@ def fetch_merged_pulls(repo: str, since: datetime.datetime, until: datetime.date
         # A pull request is never updated before it's merged, so older pages have none.
         if len(pulls) < 100 or parse_time(pulls[-1]["updated_at"]) < since:
             break
+    else:
+        print(f"note: only the {100 * MAX_PAGES} pull requests updated last are counted", file=sys.stderr)
     return merged
 
 

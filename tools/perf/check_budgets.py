@@ -56,7 +56,7 @@ def run_bench(build: Path, name: str, *args: str, missed_time_target: int | None
     path = build / "bench" / name
     if not path.is_file():
         sys.exit(f"can't find {path}; build first, or point --build at the right folder")
-    result = subprocess.run([str(path), *args], capture_output=True, text=True, timeout=300)
+    result = subprocess.run([str(path), *args], capture_output=True, text=True, encoding="utf-8", timeout=300)
     if result.returncode not in (0, missed_time_target):
         sys.exit(f"{name} failed (exit {result.returncode}):\n{result.stdout}{result.stderr}")
     return result.stdout

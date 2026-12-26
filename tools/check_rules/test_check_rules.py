@@ -128,7 +128,7 @@ class CommitAttribution(unittest.TestCase):
                 return subprocess.run(
                     ["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.com",
                      "-c", "commit.gpgsign=false", *args],
-                    check=True, capture_output=True, text=True).stdout.strip()
+                    check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
             git("init", "-q")
             bad = f"Old change\n\n{TRAILER}: Claude <noreply@anthropic.com>\n"
@@ -166,7 +166,7 @@ class CommitAttribution(unittest.TestCase):
                 subprocess.run(["git", "-C", tmp, "-c", "commit.gpgsign=false", "commit", "-q",
                                 "--allow-empty", "-m", "Add seek to amctl"], check=True, env=env)
                 return subprocess.run(["git", "-C", tmp, "rev-parse", "HEAD"], check=True,
-                                      capture_output=True, text=True).stdout.strip()
+                                      capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
             subprocess.run(["git", "init", "-q", tmp], check=True)
             base = commit(ai, ai)
@@ -480,9 +480,9 @@ class PullRequest(unittest.TestCase):
     def test_command_line(self):
         script = str(Path(check_rules.__file__))
         good = subprocess.run([sys.executable, "-I", script, "pr", "fix/x"], input="Closes #1",
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, encoding="utf-8")
         bad = subprocess.run([sys.executable, "-I", script, "pr", "x", "--no-issue"], input="",
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, encoding="utf-8")
         self.assertEqual((good.returncode, bad.returncode), (0, 1))
 
 
@@ -520,6 +520,15 @@ class CleanPullRequest(unittest.TestCase):
         run = subprocess.run([sys.executable, "-I", script, "clean-description"],
                              input=f"{self.MARKER}\r\nCaf\u00e9\r\n".encode(), capture_output=True)
         self.assertEqual((run.returncode, run.stdout), (0, "Caf\u00e9\r\n".encode()))
+
+
+class TextEncoding(unittest.TestCase):
+    def test_flags_a_call_that_reads_text_without_an_encoding(self):
+        text = 'run(["gh"],\n    text=True)\nrun(["gh"], text=True, encoding="utf-8")\nrun(["gh"])\n'
+        self.assertEqual(check_rules.text_without_encoding_in(text), [1])
+
+    def test_the_repo_has_none(self):
+        self.assertEqual(check_rules.check_text_encoding(check_rules.REPO), [])
 
 
 class Banned(unittest.TestCase):

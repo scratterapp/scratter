@@ -2,7 +2,7 @@
 """Checks the repo rules that would otherwise rest on people and agents remembering them.
 
     tools/check_rules/check_rules.py all
-    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | doc-paths | app-name | banned
+    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | text-encoding | doc-paths | app-name | banned
     tools/check_rules/check_rules.py commits BASE HEAD
     tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
     tools/check_rules/check_rules.py clean-description < description
@@ -34,6 +34,10 @@ conflict-markers: no text file git tracks has a line a merge or rebase left
 behind: "<<<<<<< ", "||||||| ", ">>>>>>> ", or "=======" alone. The compiler
 catches those in C++, but nothing else does in Markdown, CMake, JS or YAML.
 A Markdown heading underlined with exactly seven = counts too; use # instead.
+
+text-encoding: every subprocess call in a Python file that asks for text says
+which encoding. Without one, Windows reads another program's UTF-8 as cp1252
+and crashes on the first character that has no meaning there.
 
 doc-paths: every repo path a Markdown file names in backticks or a relative
 link exists, so docs can't point at moved or deleted files.
@@ -86,6 +90,7 @@ and git, nothing else. Run the tests with
     python3 tools/check_rules/test_check_rules.py
 """
 
+import ast
 import re
 import subprocess
 import sys
@@ -378,6 +383,23 @@ def ignored_by_git(root: Path, path: str) -> bool:
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
 
+def text_without_encoding_in(text: str) -> list[int]:
+    """The lines of calls that pass text=True but no encoding."""
+    found = []
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Call):
+            given = {keyword.arg: getattr(keyword.value, "value", None) for keyword in node.keywords}
+            if (given.get("text") is True or given.get("universal_newlines") is True) and "encoding" not in given:
+                found.append(node.lineno)
+    return sorted(found)
+
+
+def check_text_encoding(root: Path) -> list[str]:
+    return [f'{path.relative_to(root).as_posix()}:{line}: text=True without encoding="utf-8" breaks on Windows; add it'
+            for path in sorted((root / "tools").rglob("*.py"))
+            for line in text_without_encoding_in(path.read_text(encoding="utf-8"))]
+
+
 def check_doc_paths(root: Path) -> list[str]:
     out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "*.md"], check=True,
                          stdout=subprocess.PIPE, encoding="utf-8").stdout
@@ -569,6 +591,7 @@ LOCAL_CHECKS = {
     "tests": (check_tests_registered, "test files missing from tests/CMakeLists.txt"),
     "tracked": (check_tracked, "files that must never be committed"),
     "conflict-markers": (check_conflict_markers, "leftover merge conflict markers"),
+    "text-encoding": (check_text_encoding, "subprocess calls that read text without an encoding"),
     "doc-paths": (check_doc_paths, "Markdown paths that don't exist"),
     "app-name": (check_app_name, "hard-coded app names"),
     "banned": (check_banned, "banned APIs"),
