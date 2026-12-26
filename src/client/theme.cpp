@@ -102,6 +102,7 @@ void use_theme(ThemeId id) {
 void apply_style(float scale) {
     using namespace palette;
     ImGuiStyle& style = ImGui::GetStyle();
+    style = ImGuiStyle{}; // or ScaleAllSizes would scale what an earlier call scaled
     ImGui::StyleColorsDark(&style);
 
     style.WindowPadding = {24.0f, 24.0f};

@@ -1,10 +1,12 @@
 #pragma once
 
-// What the window remembers for next time: the theme (#464), where it was
-// (#610), and how albums and playlists are sorted (#666). Lines of key=value in window.ini, in the
-// folder pal::settings_dir() gives, next to the daemon's settings.ini:
+// What the window remembers for next time: the theme (#464), the text size
+// (#683), where it was (#610), and how albums and playlists are sorted (#666).
+// Lines of key=value in window.ini, in the folder pal::settings_dir() gives, next
+// to the daemon's settings.ini:
 //
 //   theme=midnight
+//   text_size=large
 //   place=200,120,1024,600
 //   maximized=yes
 //   mini=1500,40,400,160
@@ -14,10 +16,11 @@
 // when it isn't by name.
 // `mini` is the mini player's, apart from the big
 // window's so that neither takes the other's.
+// `text_size` is only there when it isn't normal.
 //
 // A file of its own, since the window and the daemon run and save at the same
 // time. Someone may have edited it, or a newer window written it: a line it
-// doesn't know is skipped, and an unknown theme is the usual one.
+// doesn't know is skipped, and an unknown theme or text size is the usual one.
 
 #include "client/list_sort.hpp"
 #include "client/small_file.hpp"
@@ -66,6 +69,7 @@ struct WindowPlace {
 
 struct WindowSettings {
     ThemeId theme = kThemes[0].id;
+    TextSize text_size = TextSize::Normal;
     ListSort albums_sort = ListSort::Name;
     ListSort playlists_sort = ListSort::Name;             // never by artist
     std::optional<WindowPlace> place = std::nullopt;      // none before the first close
@@ -76,6 +80,13 @@ struct WindowSettings {
 
 [[nodiscard]] inline std::string window_settings_text(const WindowSettings& settings) {
     std::string text = std::string{"theme="} + theme_of(settings.theme).key + "\n";
+    for (const TextSizeChoice& size : kTextSizes) {
+        if (size.id == settings.text_size && size.id != TextSize::Normal) {
+            text += "text_size=";
+            text += size.key;
+            text += '\n';
+        }
+    }
     if (const auto& place = settings.place) {
         text += "place=" + std::to_string(place->x) + "," + std::to_string(place->y) + "," +
                 std::to_string(place->width) + "," + std::to_string(place->height) + "\n";
@@ -128,6 +139,7 @@ struct WindowSettings {
     constexpr std::string_view kAlbumsKey = "albums_sort=";
     constexpr std::string_view kPlaylistsKey = "playlists_sort=";
     constexpr std::string_view kMiniKey = "mini=";
+    constexpr std::string_view kTextSizeKey = "text_size=";
     WindowSettings settings;
     bool maximized = false;
     while (!text.empty()) {
@@ -148,6 +160,12 @@ struct WindowSettings {
             settings.playlists_sort = sort == ListSort::Added ? sort : ListSort::Name;
         } else if (line.starts_with(kMiniKey)) {
             settings.mini_place = read_window_place(line.substr(kMiniKey.size()));
+        } else if (line.starts_with(kTextSizeKey)) {
+            for (const TextSizeChoice& size : kTextSizes) {
+                if (line.substr(kTextSizeKey.size()) == size.key) {
+                    settings.text_size = size.id;
+                }
+            }
         }
         if (!line.starts_with(kThemeKey)) {
             continue;

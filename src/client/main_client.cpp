@@ -331,9 +331,9 @@ int run_window(int argc, char** argv) {
     if (scale <= 0.0f) {
         scale = 1.0f;
     }
-    // The theme picked last time (#470), and where the window was (#610). Without
-    // a settings folder it's the usual ones, and a change is only for this run. The
-    // same goes for a window with a --name of its own (#542).
+    // The theme (#470) and text size (#683) picked last time, and where the window
+    // was (#610). Without a settings folder it's the usual ones, and a change is
+    // only for this run. The same goes for a window with a --name of its own (#542).
     const auto settings_folder =
         am::client::window_settings_folder(options->daemon_name, am::pal::settings_dir);
     am::client::WindowSettings settings = settings_folder
@@ -392,7 +392,7 @@ int run_window(int argc, char** argv) {
     // second; a steady one needs none while nothing happens.
     io.ConfigInputTextCursorBlink = false;
     am::client::use_theme(settings.theme);
-    am::client::apply_style(scale);
+    am::client::apply_style(scale * am::client::text_factor(settings.text_size));
     const am::client::Fonts fonts = am::client::load_fonts();
     imgui.platform_backend_started =
         ImGui_ImplSDL3_InitForSDLRenderer(window.get(), renderer.get());
@@ -457,7 +457,8 @@ int run_window(int argc, char** argv) {
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
     library.set_queue(&queue_view);
-    am::client::SettingsView settings_view{settings.theme, AM_CLIENT_VERSION, AM_REPO_URL};
+    am::client::SettingsView settings_view{settings.theme, AM_CLIENT_VERSION, AM_REPO_URL,
+                                           settings.text_size};
     library.set_settings(&settings_view);
     am::client::Screen screen = am::client::kStartScreen;
     // The mini player is over whichever screen is open, and leaves it as it was.
@@ -586,14 +587,18 @@ int run_window(int argc, char** argv) {
             return;
         }
 
-        const bool theme_changed = settings_view.theme() != settings.theme;
-        if (theme_changed || albums_view.sort() != settings.albums_sort ||
+        // Here, between frames, where the style may change.
+        const bool look_changed = settings_view.theme() != settings.theme ||
+                                  settings_view.text_size() != settings.text_size;
+        if (look_changed || albums_view.sort() != settings.albums_sort ||
             library.playlist_sort() != settings.playlists_sort) {
             settings.theme = settings_view.theme();
+            settings.text_size = settings_view.text_size();
             settings.albums_sort = albums_view.sort();
             settings.playlists_sort = library.playlist_sort();
-            if (theme_changed) {
+            if (look_changed) {
                 am::client::use_theme(settings.theme);
+                am::client::apply_style(scale * am::client::text_factor(settings.text_size));
             }
             if (settings_folder) {
                 if (auto saved = am::client::save_window_settings(*settings_folder, settings);
