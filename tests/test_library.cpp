@@ -300,6 +300,7 @@ TEST_CASE("a sorted playlist plays in the order shown, from the song picked (#68
     const std::optional<std::vector<std::size_t>> sorted{{3, 1, 0, 2}};
     const auto ids = [](const am::client::PlaylistQueue& queue) {
         std::vector<std::uint64_t> found;
+        found.reserve(queue.items.size());
         for (const auto& item : queue.items) {
             found.push_back(item.catalog_id);
         }
