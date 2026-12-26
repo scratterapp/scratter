@@ -448,7 +448,8 @@ void SearchView::draw_item(const Item& item, std::size_t which, bool signed_in, 
                                                                   .name = item.name,
                                                                   .by = item.by,
                                                                   .artwork = item.artwork,
-                                                                  .href = item.href},
+                                                                  .href = item.href,
+                                                                  .added = {}},
                                                                  item.name, signed_in, *library_);
     ImGui::PopID();
     if (hovered || menu_open) {
