@@ -57,15 +57,19 @@ cmake --build --preset linux-debug
 ctest --preset linux-debug
 ```
 
-Start the daemon (`scratterd`, the background program that plays the sound) in one
-terminal. With `--tone` it plays a 440 Hz test tone, so
-turn your volume down first; without it the daemon starts stopped, and
-`amctl play` plays the tone. Then open the window or use the remote from a
-second terminal:
+Open the window. It starts the daemon (`scratterd`, the background program that
+plays the sound) if none is running, and the daemon keeps playing when you close it:
+
+```sh
+./build/linux-debug/am-ui
+```
+
+To see the daemon's messages, start it yourself first. With `--tone` it plays a
+440 Hz test tone, so turn your volume down. Then open the window or use the remote
+from a second terminal:
 
 ```sh
 ./build/linux-debug/scratterd --tone
-./build/linux-debug/am-ui
 ./build/linux-debug/amctl pause
 ./build/linux-debug/amctl volume 30
 ./build/linux-debug/amctl status
@@ -360,7 +364,7 @@ src/net/          Apple Music web API client: libcurl, the catalog parser, devel
 tools/            amctl, the 50-relaunch test, soak and performance tools
 tests/            Catch2 tests, one executable per file, plus fuzzers
 docs/             the full documentation (list below)
-packaging/        Linux launcher entry and icons, Windows icon and installer
+packaging/        Linux launcher entry, icons and Arch package, Windows icon and installer
 ```
 
 ## Working on it

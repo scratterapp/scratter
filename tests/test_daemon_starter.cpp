@@ -136,9 +136,7 @@ TEST_CASE("starting a daemon that isn't there fails, whatever its name", "[daemo
         const auto started =
             am::client::start_daemon(program, name, std::string{am::pal::kVaultService});
         REQUIRE_FALSE(started.has_value());
-        // Linux can't start one at all yet.
-        CHECK((started.error() == std::errc::no_such_file_or_directory ||
-               started.error() == std::errc::function_not_supported));
+        CHECK(started.error() == std::errc::no_such_file_or_directory);
     }
 }
 
