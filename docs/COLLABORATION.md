@@ -52,3 +52,7 @@ and `src/daemon/` with [Mull](https://github.com/mull-project/mull) and lists ea
 change the tests still pass on, in the run's summary. It never fails a PR; a
 surviving mutant is a line worth a test, or an issue saying why not.
 `tools/mutation/mull.yml` sets what it mutates.
+
+Another nightly job (`.github/workflows/soak.yml`) plays the test tone for an hour into
+a silent PipeWire output while `amctl` keeps sending commands, and fails if memory grows
+or the sound stops. `tools/soak/soak_silent.sh` is the same run on your machine.
