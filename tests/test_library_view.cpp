@@ -13,6 +13,7 @@
 #include "client/daemon_link.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
+#include "client/views/drawing.hpp"
 #include "client/views/equalizer_panel.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/now_playing_text.hpp"
@@ -63,7 +64,7 @@ constexpr std::string_view kPlaylistsJson =
 constexpr std::string_view kTracksP1Json =
     R"({"data":[)"
     R"({"id":"i.1","type":"library-songs","attributes":{"name":"Sodium Lights","artistName":"The Quiet Hours","albumName":"Overpass","durationInMillis":252000,"playParams":{"catalogId":"1001"}}},)"
-    R"({"id":"i.2","type":"library-songs","attributes":{"name":"A Song With a Title Long Enough That No Column Could Ever Hold All of It, Not Even on a Wide Screen","artistName":"The Band With an Equally Unreasonable Name","albumName":"Live at Somewhere Far Away","durationInMillis":754000,"playParams":{"catalogId":"1002"}}})"
+    R"({"id":"i.2","type":"library-songs","attributes":{"name":"A Song With a Title Long Enough That No Column Could Ever Hold All of It, Not Even on a Wide Screen","contentRating":"explicit","artistName":"The Band With an Equally Unreasonable Name","albumName":"Live at Somewhere Far Away","durationInMillis":754000,"playParams":{"catalogId":"1002"}}})"
     R"(]})";
 
 constexpr std::string_view kTracksP2Json =
@@ -427,6 +428,29 @@ TEST_CASE("the library view draws loaded playlists at the usual and smallest siz
         }
         CHECK(scene.screen != Screen::Library); // the player bar's title was clicked on the way
     }
+}
+
+TEST_CASE("an explicit song's title ends in a badge that stays in its column (#682)") {
+    const Headless imgui{{640.0f, 400.0f}};
+    ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    ImDrawList& draw = *ImGui::GetForegroundDrawList();
+    const ImVec2 at{10.0f, 10.0f};
+    constexpr float kWidth = 120.0f;
+    constexpr std::string_view kTitle = "A Song With a Title Much Too Long for Its Column";
+    // Draws the title, and says how many points that took.
+    const auto points = [&](bool explicit_words) {
+        const int before = draw.VtxBuffer.Size;
+        CHECK(am::client::draw_title(draw, at, kTitle, kWidth, IM_COL32_WHITE, explicit_words));
+        for (int i = before; i < draw.VtxBuffer.Size; ++i) {
+            CHECK(draw.VtxBuffer[i].pos.x <= at.x + kWidth + 1.0f); // the soft edge
+        }
+        return draw.VtxBuffer.Size - before;
+    };
+    const int plain = points(false);
+    CHECK(points(true) != plain);
+    CHECK_FALSE(am::client::draw_title(draw, at, "Short", kWidth, IM_COL32_WHITE, true));
+    ImGui::Render();
 }
 
 TEST_CASE("the window starts on the library (#376)") {

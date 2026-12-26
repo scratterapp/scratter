@@ -14,6 +14,7 @@
 #include <vector>
 
 using am::client::elide;
+using am::client::fit_title;
 using am::client::playlist_summary;
 using am::net::Song;
 
@@ -107,6 +108,21 @@ TEST_CASE("elide never cuts a letter in half") {
         CHECK((kept.size() == greek.size() ||
                (static_cast<unsigned char>(greek[kept.size()]) & 0xC0U) != 0x80U));
     }
+}
+
+TEST_CASE("a long title is cut so the badge after it still fits (#682)") {
+    const auto whole = fit_title("Northbound", 20.0f, 2.0f, 0.5f, letters);
+    CHECK(whole.shown == "Northbound");
+    CHECK(whole.badge_x == 10.5f);
+
+    const auto cut = fit_title("Last Gas Before Dawn", 11.5f, 2.0f, 0.5f, letters);
+    CHECK(cut.shown == "Last Gas\xE2\x80\xA6");
+    CHECK(cut.badge_x + 2.0f <= 11.5f);
+
+    // No room for any of the title: the badge is there all the same.
+    const auto none = fit_title("Northbound", 2.0f, 2.0f, 0.5f, letters);
+    CHECK(none.shown.empty());
+    CHECK(none.badge_x == 0.0f);
 }
 
 TEST_CASE("elide gives nothing when not even the ellipsis fits") {

@@ -58,6 +58,11 @@ bool draw_fitted(ImDrawList& draw, ImVec2 pos, std::string_view text, float widt
 // is the middle of its left edge.
 void draw_play_mark(ImDrawList& draw, ImVec2 at);
 
+// A song's title, as draw_fitted(), with a small "E" after it when the song has
+// explicit words.
+bool draw_title(ImDrawList& draw, ImVec2 pos, std::string_view title, float width, ImU32 color,
+                bool explicit_words);
+
 // How round a cover's corners are for a square `side` across, the same for
 // real covers and the stand-in.
 [[nodiscard]] float cover_rounding(float side);
