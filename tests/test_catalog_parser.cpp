@@ -734,6 +734,31 @@ TEST_CASE("stations come out in order, without anything else", "[catalog][home]"
     CHECK((*stations)[1].name == "First Mood");
 }
 
+TEST_CASE("what was played last keeps every kind it can show, in order (#680)", "[catalog][home]") {
+    Fixture f;
+    const PaddedBody body(R"({"data":[
+        {"id":"l.abc","type":"library-albums","href":"/v1/me/library/albums/l.abc",
+         "attributes":{"name":"Kept Album","artistName":"Someone"}},
+        {"id":"ra.1","type":"stations","attributes":{"name":"Radio"}},
+        {"id":"42","type":"songs"},
+        {"id":"pl.x","type":"playlists","attributes":{"name":"Mix","curatorName":"Apple"}}]})");
+    const auto items = f.parser.parse_recently_played(body.span(), f.arena);
+    REQUIRE(items.has_value());
+    REQUIRE(items->size() == 3);
+    CHECK((*items)[0].kind == am::net::HomeItemKind::Album);
+    CHECK((*items)[0].id == "l.abc");
+    CHECK((*items)[0].href == "/v1/me/library/albums/l.abc");
+    CHECK((*items)[0].by == "Someone");
+    CHECK((*items)[1].kind == am::net::HomeItemKind::Station);
+    CHECK((*items)[2].name == "Mix");
+
+    const PaddedBody empty(R"({"data":[]})");
+    CHECK(f.parser.parse_recently_played(empty.span(), f.arena).has_value());
+    const PaddedBody missing(R"({"errors":[]})");
+    CHECK(f.parser.parse_recently_played(missing.span(), f.arena).error() ==
+          ParseError::NoResource);
+}
+
 TEST_CASE("the Home page's answers: empty is fine, missing or wrong isn't", "[catalog][home]") {
     Fixture f;
     const PaddedBody empty(R"({"data":[]})");

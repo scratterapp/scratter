@@ -9,6 +9,7 @@
 #include "http_test_server.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -915,6 +916,14 @@ static std::string home_path() {
     return am::net::recommendations_request(kDevToken, kUserToken, "").url;
 }
 
+static std::string recent_path() {
+    return am::net::recently_played_request(kDevToken, kUserToken, "").url;
+}
+
+constexpr std::string_view kRecentJson =
+    R"({"data":[{"id":"l.r","type":"library-albums","href":"/v1/me/library/albums/l.r",)"
+    R"("attributes":{"name":"Last Played"}}]})";
+
 constexpr std::string_view kHomeJson =
     R"({"data":[{"id":"6-a","attributes":{"title":{"stringForDisplay":"Made for Sample"}},)"
     R"("relationships":{"contents":{"data":[{"id":"pl.a","type":"playlists",)"
@@ -930,7 +939,9 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
     Wakes wakes;
     UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
     const auto home_done = [](const LibraryState& s) {
-        return s.home.status == FetchStatus::Ready || s.home.status == FetchStatus::Failed;
+        // And what was played last, asked for with it: here there's none (#680).
+        return (s.home.status == FetchStatus::Ready || s.home.status == FetchStatus::Failed) &&
+               !s.home.recent_loading;
     };
     const auto songs_done = [](const LibraryState& s) {
         return s.item_songs.status == FetchStatus::Ready ||
@@ -946,7 +957,7 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
     REQUIRE(lib.state().home.page->groups.size() == 1);
     const auto page = lib.state().home.page;
     CHECK(page->groups[0].title == "Made for Sample");
-    CHECK(server.requests() == 1);
+    CHECK(server.requests() == 2);
 
     const std::uint64_t id = lib.fetch_item_songs(page->groups[0].items[0].href);
     REQUIRE(wakes.wait_for(lib, songs_done));
@@ -954,7 +965,7 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
     REQUIRE(lib.state().item_songs.songs);
     REQUIRE(lib.state().item_songs.songs->tracks.size() == 1);
     CHECK(lib.state().item_songs.songs->tracks[0].catalog_id == 1002);
-    CHECK(server.requests() == 2);
+    CHECK(server.requests() == 3);
     CHECK(keyring.reads() == 1);
     // The playlists weren't asked for.
     CHECK(lib.state().status == LibraryStatus::Idle);
@@ -962,13 +973,13 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
     SECTION("it's fetched again only when it's older than asked") {
         lib.refresh_home_older_than(1h);
         std::this_thread::sleep_for(50ms);
-        CHECK(server.requests() == 2);
+        CHECK(server.requests() == 3);
         lib.refresh_home_older_than(0s);
         lib.refresh_home_older_than(0s); // one is under way
         CHECK(lib.state().home.page == page);
         REQUIRE(wakes.wait_for(lib, home_done));
         CHECK(lib.state().home.page != page);
-        CHECK(server.requests() == 3);
+        CHECK(server.requests() == 5);
         lib.clear();
         lib.refresh_home_older_than(0s); // signed out
         CHECK(lib.state().home.status == FetchStatus::Idle);
@@ -992,7 +1003,7 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
         CHECK(next != id);
         CHECK(lib.state().item_songs.status == FetchStatus::Failed);
         std::this_thread::sleep_for(50ms);
-        CHECK(server.requests() == 2);
+        CHECK(server.requests() == 3);
     }
     SECTION("a refresh that fails keeps the page and says why") {
         server.answer(home_path(), Answer{.status = 500});
@@ -1006,12 +1017,68 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
     SECTION("signing out empties it, with a request under way too") {
         server.answer(home_path(), Answer{.body = std::string{kHomeJson}, .delay = 200ms});
         lib.refresh_home();
-        REQUIRE(server.wait_for_requests(3, 5s));
+        REQUIRE(server.wait_for_requests(5, 5s));
         lib.clear();
         std::this_thread::sleep_for(400ms);
         CHECK(lib.state().home.status == FetchStatus::Idle);
         CHECK_FALSE(lib.state().home.page);
         CHECK_FALSE(lib.state().item_songs.songs);
+    }
+}
+
+TEST_CASE("what was played last comes with the Home page, and never holds it up (#680)",
+          "[library][home]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(home_path(), Answer{.body = std::string{kHomeJson}});
+    server.answer(recent_path(), Answer{.body = std::string{kRecentJson}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    const auto both_done = [](const LibraryState& s) {
+        return s.home.status != FetchStatus::Loading && !s.home.recent_loading;
+    };
+    lib.load_home();
+    REQUIRE(wakes.wait_for(lib, both_done));
+    REQUIRE(lib.state().home.recent);
+    REQUIRE(lib.state().home.recent->items.size() == 1);
+    const auto recent = lib.state().home.recent;
+    CHECK(recent->items[0].name == "Last Played");
+    CHECK(server.requests() == 2);
+
+    SECTION("a refresh of Home fetches it again, and the old one stays until then") {
+        lib.refresh_home();
+        CHECK(lib.state().home.recent == recent);
+        REQUIRE(wakes.wait_for(lib, both_done));
+        CHECK(lib.state().home.recent != recent);
+        CHECK(server.requests() == 4);
+    }
+    SECTION("when it fails it's gone, and Home is as it would be") {
+        server.answer(recent_path(), Answer{.status = GENERATE(403, 500)});
+        lib.refresh_home();
+        REQUIRE(wakes.wait_for(lib, both_done));
+        CHECK(lib.state().home.status == FetchStatus::Ready);
+        CHECK(lib.state().home.page);
+        CHECK_FALSE(lib.state().home.recent);
+        CHECK(keyring.reads() == 1); // Home's own answer says when the sign-in is bad
+    }
+    SECTION("an answer that can't be read is gone too") {
+        server.answer(recent_path(), Answer{.body = "<html>"});
+        lib.refresh_home();
+        REQUIRE(wakes.wait_for(lib, both_done));
+        CHECK(lib.state().home.status == FetchStatus::Ready);
+        CHECK_FALSE(lib.state().home.recent);
+    }
+    SECTION("a slow one doesn't keep Home waiting, and signing out empties it") {
+        server.answer(recent_path(), Answer{.body = std::string{kRecentJson}, .delay = 300ms});
+        lib.refresh_home();
+        REQUIRE(wakes.wait_for(
+            lib, [](const LibraryState& s) { return s.home.status == FetchStatus::Ready; }));
+        CHECK(lib.state().home.recent_loading);
+        lib.clear();
+        std::this_thread::sleep_for(500ms);
+        CHECK_FALSE(lib.state().home.recent);
+        CHECK_FALSE(lib.state().home.recent_loading);
     }
 }
 
@@ -1048,7 +1115,9 @@ TEST_CASE("the Home page never loads with the last account's sign-in (#484)", "[
         return s.home.status == FetchStatus::Ready || s.item_songs.status == FetchStatus::Ready;
     }));
     CHECK(reads == 2);
-    CHECK(server.requests() == 1);
+    // Home asks for what was played last too, and both are the second account's.
+    REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) { return !s.home.recent_loading; }));
+    CHECK(server.requests() == (lib.state().home.page ? 2 : 1));
     CHECK(server.last_request().find("Music-User-Token: second-account") != std::string::npos);
 }
 

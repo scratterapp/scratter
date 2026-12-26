@@ -2680,6 +2680,53 @@ TEST_CASE("Home lists what Apple put together, and a click plays it (#484)", "[l
     }
 }
 
+TEST_CASE("Home shows what was played last first, and only once (#680)", "[library][home]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    const bool apple_has_it = GENERATE(false, true);
+    INFO(apple_has_it);
+    const std::string group = apple_has_it ? "Recently Played" : "Made for You";
+    scene.server.answer(
+        am::net::recommendations_request("dev", "usr", "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"6-a","attributes":{"title":{"stringForDisplay":")" + group +
+                R"("}},"relationships":{"contents":{"data":[{"id":"pl.a","type":"playlists","href":"/v1/catalog/ca/playlists/pl.a","attributes":{"name":"Sample Mix"}}]}}}]})"});
+    scene.server.answer(
+        am::net::recently_played_request("dev", "usr", "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"ra.1","type":"stations","href":"/v1/catalog/ca/stations/ra.1"},)"
+                R"({"id":"l.r","type":"library-albums","href":"/v1/me/library/albums/l.r","attributes":{"name":"Last Played"}}]})"});
+    scene.server.answer("/v1/me/library/albums/l.r/tracks?limit=100",
+                        {.body = std::string{kTracksP1Json}});
+    am::client::HomeView home{scene.library};
+    scene.view.set_home(&home);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.home_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.home_open());
+    for (int i = 0; i < 500; ++i) {
+        const auto state = scene.library.state().home;
+        if (state.page && !state.recent_loading) {
+            break;
+        }
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(scene.library.state().home.recent);
+    scene.frame();
+
+    // The first cover on the page.
+    for (int y = 130; y < 480 && home.asked_id().empty(); y += 12) {
+        scene.click({size.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+    }
+    CHECK(home.asked_id() == (apple_has_it ? "pl.a" : "l.r"));
+}
+
 TEST_CASE("a click on an album or a playlist in Search plays it (#502, #503)",
           "[library][search]") {
     using am::client::Command;

@@ -278,6 +278,15 @@ HttpRequest recent_stations_request(std::string_view developer_token, std::strin
     };
 }
 
+HttpRequest recently_played_request(std::string_view developer_token, std::string_view user_token,
+                                    std::string_view origin) {
+    return HttpRequest{
+        .url = std::string(origin) +
+               "/v1/me/recent/played?limit=" + std::to_string(kMaxRecentlyPlayed),
+        .headers = auth_headers(developer_token, user_token),
+    };
+}
+
 HttpRequest storefront_request(std::string_view developer_token, std::string_view user_token,
                                std::string_view origin) {
     return HttpRequest{
