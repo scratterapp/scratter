@@ -2497,7 +2497,8 @@ TEST_CASE("the settings list the keyboard shortcuts (#640)", "[library][settings
     ImGui::LogFinish();
     ImGui::End();
     ImGui::Render();
-    for (const char* keys : {"Space", "Left, Right", "Up, Down", "Mute", "Ctrl+F", "Tab", "Esc"}) {
+    for (const char* keys :
+         {"Space", "Left, Right", "Up, Down", "Mute", "Ctrl+F", "Ctrl+M", "Tab", "Esc"}) {
         CHECK(words.find(keys) != std::string::npos);
     }
 }
