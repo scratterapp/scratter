@@ -28,7 +28,7 @@ constexpr std::string_view kRecentTitle = "Recently played";
 // of the page, whose tiles must keep their ids.
 constexpr std::size_t kRecentTiles = 1000;
 
-// Apple's own recommendations may have the group already.
+// Apple's own recommendations may have the group too, further down.
 bool shows_recent(const net::Recommendation& group) {
     return plain_letters(group.title) == plain_letters(kRecentTitle) &&
            std::ranges::any_of(group.items, has_item_songs);
@@ -99,12 +99,20 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu
             column = (column + 1) % grid.columns;
         }
     };
-    if (home.recent && std::ranges::none_of(home.page->groups, shows_recent)) {
+    const bool recent_first =
+        home.recent && std::ranges::any_of(home.recent->items, has_item_songs);
+    if (recent_first) {
         std::size_t which = kRecentTiles;
         draw_group(kRecentTitle, home.recent->items, which);
     }
     std::size_t which = 0;
     for (const net::Recommendation& group : home.page->groups) {
+        if (recent_first && shows_recent(group)) {
+            // Its tiles still count: the ids after them must not change when
+            // the row above comes late.
+            which += static_cast<std::size_t>(std::ranges::count_if(group.items, has_item_songs));
+            continue;
+        }
         draw_group(group.title.empty() ? "For you" : group.title, group.items, which);
     }
     ImGui::Dummy({0.0f, em * 1.0f});
