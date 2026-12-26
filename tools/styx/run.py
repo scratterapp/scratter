@@ -26,6 +26,7 @@ couldn't finish, 2 when something is missing or couldn't be fetched or built.
 """
 
 import argparse
+import fcntl
 import hashlib
 import os
 import platform
@@ -165,6 +166,9 @@ def main() -> int:
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
                         help="how much to build at once (default one per core)")
     args = parser.parse_args()
+    # With none of either styx compares nothing and still passes.
+    if args.runs < 1 or args.max_ops < 1 or args.jobs < 1:
+        parser.error("--runs, --max-ops and --jobs must be at least 1")
     src = args.src.resolve()
     cache = args.cache.resolve()
 
@@ -174,6 +178,14 @@ def main() -> int:
             raise SetupError(f"{src} has no daemon/playback.cpp")
         check_tools()
         cache.mkdir(parents=True, exist_ok=True)
+        # One run at a time per cache: they build in the same folder, and one could test the
+        # other's code. The lock goes when this process ends.
+        lock = open(cache / "lock", "w", encoding="utf-8")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"another run is using {cache}; waiting for it", flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
         lean = fetch_lean(cache)
         source = fetch_styx(cache)
         env = {**os.environ, "PATH": f"{lean / 'bin'}:{os.environ['PATH']}",

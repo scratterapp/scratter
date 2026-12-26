@@ -458,18 +458,11 @@ def silent (s : State) (op : Op) : Bool :=
   let starts := stopped && !s.sure && match op with
     | .next | .previous | .load _ | .replace .. | .edit (.jump _) => true
     | _ => false
-  let where_ := stopped && match op with
-    -- Pause on a stopped song.
-    | .pause => true
-    -- Whether Stop forgets the position.
-    | .play => s.position > 0
-    | .previous => s.position > restartAfter
-    | _ => false
   -- A restart may or may not need the browser.
   let restart := !s.browserWorks && s.queue.size > 0 && match op with
     | .previous => s.previousTarget == s.queue.current
     | _ => false
-  starts || where_ || restart
+  starts || restart
 
 instance : SpecSilent State Op := ⟨silent⟩
 

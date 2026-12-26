@@ -113,6 +113,7 @@ class PlaybackAdapter {
                     if (playback_.state() == PlayState::Playing) {
                         audio_->set_position_frames(audio_->position_frames() +
                                                     elapse.ms * kFramesPerMs);
+                        page_ms_ += elapse.ms;
                     }
                     return Status::Ok;
                 },
@@ -132,6 +133,9 @@ class PlaybackAdapter {
                 settle();
             }
             settled_ = settle_now;
+            if (playback_.state() == PlayState::Stopped) {
+                page_ms_ = 0; // a stopped page starts its song over
+            }
             if (!picks) {
                 return std::nullopt;
             }
@@ -156,10 +160,16 @@ class PlaybackAdapter {
 
         // Whatever the spec allows, a settled daemon has no switch left over.
         [[nodiscard]] bool nothing_left_over() const {
-            return !settled_ || (!playback_.switching() && !playback_.seeking());
+            return !settled_ || (!playback_.switching() && !playback_.seeking() && page_follows());
         }
 
       private:
+        // The page plays from where the daemon says the song is, so a restart has to reach it.
+        [[nodiscard]] bool page_follows() const {
+            return playback_.state() != PlayState::Playing || page_song_ == 0 ||
+                   page_ms_ == static_cast<std::int64_t>(audio_->position_frames() / kFramesPerMs);
+        }
+
         daemon::PlaybackHooks hooks() {
             daemon::PlaybackHooks hooks;
             hooks.prepare_page = [this](common::TrackSource) {
@@ -169,6 +179,10 @@ class PlaybackAdapter {
                 page_song_ = id;
                 page_next_ = playback_.next_song_id();
                 page_answers_ = true;
+                page_ms_ = 0;
+            };
+            hooks.seek_page = [this](std::chrono::microseconds to) {
+                page_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(to).count();
             };
             hooks.next_song_changed = [this](std::uint64_t id) { page_next_ = id; };
             return hooks;
@@ -331,6 +345,7 @@ class PlaybackAdapter {
         std::uint32_t next_number_ = 1;
         std::uint64_t page_song_ = 0;
         std::uint64_t page_next_ = 0;
+        std::int64_t page_ms_ = 0;
         bool page_answers_ = false;
         std::unique_ptr<audio::AudioPath> audio_ = std::make_unique<audio::AudioPath>(kRate);
         audio::SineGenerator sine_{kRate};
