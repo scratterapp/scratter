@@ -60,6 +60,14 @@ class AlbumsView {
     // The albums shown, as indexes into the library's, in order.
     [[nodiscard]] const std::vector<std::size_t>& shown() const { return order_.last(); }
 
+    // Opens the page of an album or a playlist from Home or Search (#638), and
+    // starts fetching its songs. `back` is what its way back says.
+    void show(ShownItem item, const char* back);
+
+    // Whether a page is open, with its songs here or on their way: a sign-out
+    // drops them.
+    [[nodiscard]] bool page_open() const;
+
     // Whether the last frame put the covers back where they were, once: that
     // shows a frame later, and no event may come to draw it.
     [[nodiscard]] bool take_scrolled() { return std::exchange(scrolled_, false); }
@@ -70,23 +78,14 @@ class AlbumsView {
     }
 
   private:
-    // Copies: the list it was clicked in can be replaced by a refresh.
-    struct Album {
-        std::string id;
-        std::string name;
-        std::string by;
-        std::string href;
-        std::string artwork_url;
-        std::uint32_t artwork_width = 0;
-        std::size_t which = 0; // its place in the list, for the stand-in cover
-    };
+    static constexpr const char* kAllAlbums = "All albums";
 
     void draw_all(const Fonts& fonts, SongMenu& menu);
     // The box and the sort menu, beside Refresh.
     void draw_list_tools();
     [[nodiscard]] const std::vector<std::size_t>&
     order_of(const std::shared_ptr<const AlbumListPage>& page);
-    [[nodiscard]] std::optional<Play> draw_album(const Fonts& fonts, const Album& album,
+    [[nodiscard]] std::optional<Play> draw_album(const Fonts& fonts, const ShownItem& album,
                                                  const ItemSongs& songs, const DaemonState& state,
                                                  DaemonLink& link, SongMenu& menu,
                                                  std::string_view active_id,
@@ -97,7 +96,9 @@ class AlbumsView {
 
     UserLibrary& library_;
     CoverArt* covers_ = nullptr;
-    std::optional<Album> open_;
+    std::optional<ShownItem> open_;
+    std::size_t which_ = 0; // its place in the list, for the stand-in cover
+    const char* back_ = kAllAlbums;
     std::uint64_t asked_ = 0;           // UserLibrary::fetch_item_songs()'s id for its songs
     std::optional<std::size_t> picked_; // the song clicked last
     FindBox find_;
