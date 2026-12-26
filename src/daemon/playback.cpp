@@ -334,7 +334,9 @@ CommandStatus Playback::previous() {
     const std::size_t to = queue_.previous_index(position, repeat_ == common::RepeatMode::All);
     if (to == queue_.index() && !switching_ && !song_needs_reload_ && !stopped &&
         length() > microseconds{0}) {
-        return seek(microseconds{0});
+        // Failed when the browser can't start, as for every other item (#664).
+        const CommandStatus ready = ready_for(source_);
+        return ready == CommandStatus::Ok ? seek(microseconds{0}) : ready;
     }
     return play_item(to);
 }
