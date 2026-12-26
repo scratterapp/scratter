@@ -183,6 +183,11 @@ TEST_CASE("a song the daemon has no name for yet gets the queue's (#632)", "[que
     CHECK(state.track_title == "Played Before");
     CHECK(state.track_artist == "Someone");
     CHECK(state.track_duration_micros == 0);
+    // The queue learns from that state too, and keeps the length it had.
+    const std::uint64_t before = known.changes();
+    known.learn(state);
+    CHECK(known.find(41)->duration_micros == 180'000'000);
+    CHECK(known.changes() == before); // or the rows are built again every frame
 
     // One nobody has named, a source without names, and nothing heard yet.
     for (const auto& change : std::vector<void (*)(DaemonState&)>{
