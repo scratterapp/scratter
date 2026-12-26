@@ -2590,7 +2590,8 @@ TEST_CASE("Home shows what was played last first, and only once (#680)", "[libra
     const Headless imgui{size};
     Scene scene;
     const bool apple_has_it = GENERATE(false, true);
-    INFO(apple_has_it);
+    const bool ours_comes = GENERATE(false, true);
+    INFO(apple_has_it << ' ' << ours_comes);
     const std::string group = apple_has_it ? "Recently Played" : "Made for You";
     scene.server.answer(
         am::net::recommendations_request("dev", "usr", "").url,
@@ -2601,6 +2602,7 @@ TEST_CASE("Home shows what was played last first, and only once (#680)", "[libra
     scene.server.answer(
         am::net::recently_played_request("dev", "usr", "").url,
         am::test::Answer{
+            .status = ours_comes ? 200 : 500,
             .body =
                 R"({"data":[{"id":"ra.1","type":"stations","href":"/v1/catalog/ca/stations/ra.1"},)"
                 R"({"id":"l.r","type":"library-albums","href":"/v1/me/library/albums/l.r","attributes":{"name":"Last Played"}}]})"});
@@ -2622,14 +2624,23 @@ TEST_CASE("Home shows what was played last first, and only once (#680)", "[libra
         scene.frame();
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    REQUIRE(scene.library.state().home.recent);
+    REQUIRE((scene.library.state().home.recent != nullptr) == ours_comes);
     scene.frame();
 
     // The first cover on the page.
-    for (int y = 130; y < 480 && home.asked_id().empty(); y += 12) {
+    int y = 130;
+    const auto click = [&] {
         scene.click({size.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+    };
+    for (; y < 480 && home.asked_id().empty(); y += 12) {
+        click();
     }
-    CHECK(home.asked_id() == (apple_has_it ? "pl.a" : "l.r"));
+    CHECK(home.asked_id() == (ours_comes ? "l.r" : "pl.a"));
+    // Apple's own group isn't there a second time; any other one is.
+    for (; y < 480; y += 12) {
+        click();
+    }
+    CHECK(home.asked_id() == (ours_comes && apple_has_it ? "l.r" : "pl.a"));
 }
 
 TEST_CASE("a click on an album or a playlist in Search plays it (#502, #503)",
