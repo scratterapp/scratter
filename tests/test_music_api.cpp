@@ -317,4 +317,6 @@ TEST_CASE("library albums request asks for a page of the user's albums (#607)", 
     CHECK(request.headers[1].name == "Music-User-Token");
     CHECK(request.headers[1].value == "usr");
     CHECK(am::net::library_albums_request("d", "u", 0, "").url == "/v1/me/library/albums?limit=1");
+    CHECK(am::net::library_songs_request("d", "u", 250, "").url ==
+          "/v1/me/library/songs?limit=100");
 }

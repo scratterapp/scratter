@@ -501,9 +501,14 @@ struct UserLibrary::Impl {
             }
             if (do_tracks && tracks_gen == tr_gen && has_tokens(tokens)) {
                 cancel_request(tracks_request);
-                auto req = net::library_playlist_tracks_request(tokens.developer_token,
-                                                                tokens.user_token, *do_tracks,
-                                                                options.page_limit, options.origin);
+                auto req = *do_tracks == kLibrarySongsId
+                               ? std::expected<net::HttpRequest,
+                                               net::HttpError>{net::library_songs_request(
+                                     tokens.developer_token, tokens.user_token, options.page_limit,
+                                     options.origin)}
+                               : net::library_playlist_tracks_request(
+                                     tokens.developer_token, tokens.user_token, *do_tracks,
+                                     options.page_limit, options.origin);
                 if (!req) {
                     fail_tracks("Invalid playlist id");
                     lock.unlock();
@@ -1031,6 +1036,7 @@ struct UserLibrary::Impl {
         if (fetch.kind == FetchKind::Playlists) {
             publish_playlists(fetch);
         } else {
+            fetch.tracks_acc->cut_short = !next_path.empty();
             publish_tracks(fetch);
         }
     }
