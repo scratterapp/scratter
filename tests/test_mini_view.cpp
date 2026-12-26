@@ -70,12 +70,13 @@ struct Scene {
     [[nodiscard]] std::optional<ImVec2> find(const char* id) {
         frame();
         const ImGuiID wanted = ImGui::FindWindowByName("mini player")->GetID(id);
-        for (float y = 3.0f; y < size.y; y += 6.0f) {
-            for (float x = 3.0f; x < size.x; x += 6.0f) {
-                ImGui::GetIO().AddMousePosEvent(x, y);
+        for (int y = 3; y < static_cast<int>(size.y); y += 6) {
+            for (int x = 3; x < static_cast<int>(size.x); x += 6) {
+                const ImVec2 at{static_cast<float>(x), static_cast<float>(y)};
+                ImGui::GetIO().AddMousePosEvent(at.x, at.y);
                 frame();
                 if (ImGui::GetCurrentContext()->HoveredIdPreviousFrame == wanted) {
-                    return ImVec2{x, y};
+                    return at;
                 }
             }
         }
