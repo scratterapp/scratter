@@ -30,7 +30,7 @@ void text(std::string_view words, ImVec4 color) {
 void AlbumsView::draw_list_tools() {
     const float em = ImGui::GetFontSize();
     const float gap = em * 0.6f;
-    const float sort_width = em * 9.0f;
+    const float sort_width = em * 10.5f;
     ImGui::SameLine(0.0f, gap);
     find_box(
         "Find an album", find_, flags(ImGuiMod_Ctrl, ImGuiKey_F), "Ctrl+F",
