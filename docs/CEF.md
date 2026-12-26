@@ -415,7 +415,9 @@ borrows it:
 
 - `Playback::tick()` calls `amSimilar()` once for each load, as soon as the
   last song in the queue plays in full (signed in, repeat off). The next song
-  has to be there well before this one ends to follow it without a gap.
+  has to be there well before this one ends to follow it without a gap. If the
+  user queues a song before the answer, it's dropped, and asked for again if
+  that song goes.
 - Once the song is heard, the page turns `autoplayEnabled` on, reads which
   songs were added, and turns it off again at once, which takes them out. It
   names them in `am:similar`.

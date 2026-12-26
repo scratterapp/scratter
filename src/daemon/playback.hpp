@@ -228,6 +228,7 @@ class Playback {
     common::RepeatMode repeat_ = common::RepeatMode::Off;
     bool autoplay_ = false;
     std::uint64_t similar_asked_ = 0; // the load similar songs were last asked for
+    std::uint64_t similar_added_ = 0; // the load they were last added after
     // Until am:track arrives, `song_` is for another id or empty.
     std::uint64_t song_id_ = 0;
     std::uint64_t song_load_ = 0;

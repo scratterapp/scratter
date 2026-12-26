@@ -449,6 +449,9 @@ void Playback::tick() {
 // Early, as the page needs the next song well before this one ends to play on into it (#652). Once
 // for each load, so songs the user takes out again stay out. A preview means nobody has signed in.
 void Playback::find_similar_if_last() {
+    if (queue_.has_next() && similar_added_ != song_load_) {
+        similar_asked_ = 0; // an answer now is dropped, so ask again if that song goes
+    }
     if (!autoplay_ || repeat_ != common::RepeatMode::Off || source_ != TrackSource::Catalog ||
         queue_.has_next() || similar_asked_ == song_load_ || switching_ || seeking_ || settling_ ||
         song_needs_reload_ || !song_known() || song_.preview ||
@@ -469,6 +472,7 @@ bool Playback::set_autoplay(bool on) noexcept {
 }
 
 std::size_t Playback::add_similar(std::span<const std::uint64_t> songs) {
+    similar_added_ = song_load_;
     const auto queued = [this](std::uint64_t id) {
         return std::ranges::contains(queue_.items(), id, &common::QueueItem::catalog_id);
     };

@@ -3168,6 +3168,11 @@ TEST_CASE("autoplay only adds to a signed-in queue that would run out", "[playba
         f.hear();
         CHECK(f.playback->append(std::vector{song(5)}) == CommandStatus::Ok);
         CHECK(f.playback->judge(similar_of(f.playback->song_load(), {7})) == PageVerdict::Ignore);
+        f.playback->tick();
+        CHECK(f.similar_asked.size() == 1);
+        CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok); // and thought better of it
+        f.playback->tick();
+        CHECK(f.similar_asked.size() == 2);
     }
     SECTION("a tone") {
         AutoplayFixture f({tone()});
