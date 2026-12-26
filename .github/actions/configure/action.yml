@@ -24,8 +24,9 @@ runs:
         OPTIONS: ${{ inputs.options }}
       run: |
         {
-          echo "$OPTIONS $VCToolsVersion"
-          if command -v dpkg-query > /dev/null; then dpkg-query -W; else echo "$ImageVersion"; fi
+          # CMake comes with the runner's image, not from a package.
+          echo "$OPTIONS $VCToolsVersion $ImageVersion"
+          if command -v dpkg-query > /dev/null; then dpkg-query -W; fi
         } | sha256sum | cut -c1-16 | sed 's/^/id=/' >> "$GITHUB_OUTPUT"
     - id: checks
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
