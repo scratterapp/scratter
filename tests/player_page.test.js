@@ -591,7 +591,15 @@ async function seekWhilePlaying(seconds) {
     return { p, music };
 }
 
+// An audio element's `buffered`, from [start, end] pairs in seconds.
+const loadedRanges = (...ranges) => ({
+    length: ranges.length,
+    start: (i) => ranges[i][0],
+    end: (i) => ranges[i][1],
+});
+
 // A page playing song 1 through `elements`, with MusicKit's clock at 40 seconds.
+// All of the song has loaded, unless they say otherwise.
 async function playingThrough(...elements) {
     const p = openPage();
     const music = await configure(p);
@@ -599,6 +607,7 @@ async function playingThrough(...elements) {
     await load(music);
     music.currentPlaybackTime = 40;
     music.played = 0;
+    for (const element of elements) element.buffered ??= loadedRanges([0, 200]);
     p.elements.push(...elements);
     return { p, music };
 }
@@ -620,10 +629,52 @@ test('a seek moves the audio element itself, and play after it doesn\'t wait (#5
     assert.deepEqual(music.seeks, []);
 });
 
+test('a seek to where the song hasn\'t loaded goes through MusicKit, which loads it (#627)', async () => {
+    for (const to of [30, 160, 199]) {
+        const element = {
+            readyState: 4, currentTime: 40, duration: Infinity,
+            buffered: loadedRanges([35, 100], [120, 160]),
+        };
+        const { p, music } = await playingThrough(element);
+        music.seeking = deferred();
+        p.page.amPause();
+        p.page.amSeek(to);
+        p.page.amPlay();
+        assert.equal(element.currentTime, 40);
+        assert.deepEqual(music.seeks, [to]);
+        assert.equal(music.played, 0);
+        music.seeking.resolve();
+        await settle();
+        assert.equal(music.played, 1);
+        // Back where it has loaded, it's the element again.
+        p.page.amSeek(150);
+        assert.equal(element.currentTime, 150);
+        assert.deepEqual(music.seeks, [to]);
+    }
+});
+
+test('a seek during one MusicKit hasn\'t finished is MusicKit\'s too, so the last one wins (#627)', async () => {
+    const element = {
+        readyState: 4, currentTime: 40, duration: Infinity, buffered: loadedRanges([0, 100]),
+    };
+    const { p, music } = await playingThrough(element);
+    music.seeking = deferred();
+    p.page.amSeek(160);
+    p.page.amSeek(50);
+    assert.equal(element.currentTime, 40);
+    assert.deepEqual(music.seeks, [160, 50]);
+    music.seeking.resolve();
+    await settle();
+    p.page.amSeek(60);
+    assert.equal(element.currentTime, 60);
+    assert.deepEqual(music.seeks, [160, 50]);
+});
+
 // An audio element `seconds` long, which has ended once it's at its end.
 const elementLasting = (seconds) => ({
     readyState: 4,
     currentTime: 40,
+    duration: seconds,
     get ended() { return this.currentTime >= seconds; },
 });
 
