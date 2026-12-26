@@ -1,10 +1,4 @@
-// Tests for amapi (tools/amapi/), run as its own process: exit codes, and
-// what it says when it's given the wrong thing. Everything here stops before
-// amapi opens the keyring, so no test touches the real one; saving and
-// reading a token is CredentialVault's job and test_credential_vault's.
-//
-// Linux only for now: it starts amapi with posix_spawn, like test_daemon
-// starts amctl.
+// Everything here stops before amapi opens the keyring, so no test touches the real one.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -28,7 +22,7 @@ namespace fs = std::filesystem;
 
 struct Run {
     int exit_code = -1;
-    std::string output; // stdout and stderr together
+    std::string output;
 };
 
 fs::path scratch_dir() {
@@ -47,7 +41,6 @@ void write_text(const fs::path& path, std::string_view text) {
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
 }
 
-// Runs amapi with `args`, `input` on its stdin, and returns what it printed.
 Run run_amapi(std::vector<std::string> args, std::string_view input = {}) {
     const fs::path dir = scratch_dir();
     const fs::path in_path = dir / "stdin";
@@ -82,10 +75,9 @@ Run run_amapi(std::vector<std::string> args, std::string_view input = {}) {
     return run;
 }
 
-// A token with a made-up signature, shaped the way Apple's are. base64url of
-// {"alg":"ES256","kid":"ABC123DEFG"} and {"iss":"TEAM456XYZ","iat":...,"exp":...}.
+// base64url of {"alg":"ES256","kid":"ABC123DEFG"} and {"iss":"TEAM456XYZ","iat":...,"exp":...},
+// with a made-up signature.
 constexpr std::string_view kHeader = "eyJhbGciOiJFUzI1NiIsImtpZCI6IkFCQzEyM0RFRkcifQ";
-// iat 1000000000, exp 1010000000: long expired.
 constexpr std::string_view kExpiredPayload =
     "eyJpc3MiOiJURUFNNDU2WFlaIiwiaWF0IjoxMDAwMDAwMDAwLCJleHAiOjEwMTAwMDAwMDB9";
 
@@ -121,7 +113,6 @@ TEST_CASE("amapi won't take the token as a file name, and doesn't print it", "[a
     CHECK(run.output.find(kHeader) == std::string::npos);
     CHECK(run.output.find("stdin") != std::string::npos);
 
-    // Anything starting like a JWT header counts, even cut short.
     const Run partial = run_amapi({"token", "import", "eyJhbGciOiJFUzI1"});
     CHECK(partial.exit_code == 1);
     CHECK(partial.output.find("eyJhbGciOiJFUzI1") == std::string::npos);

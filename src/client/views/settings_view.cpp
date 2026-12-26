@@ -94,17 +94,14 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     dim_text("An unofficial player for Apple Music. Not made by or connected with Apple.");
     if (!repo_url_.empty()) {
         ImGui::Dummy({0.0f, em * 0.3f});
-        // Open in the browser; hovering one shows its address.
         ImGui::TextLinkOpenURL("Privacy", (repo_url_ + "/blob/main/PRIVACY.md").c_str());
         ImGui::SameLine(0.0f, em * 1.2f);
         ImGui::TextLinkOpenURL("License", (repo_url_ + "/blob/main/LICENSE").c_str());
     }
 
-    confirm_sign_out(state, link, new_connection); // last: its shade goes over the rest
+    confirm_sign_out(state, link, new_connection);
 }
 
-// The same words as in the full-screen player: a sign-out the keyring refused,
-// which the daemon says after its answer, and a no to the chip.
 void SettingsView::draw_auth_problems(const DaemonState& state) const {
     std::string problem;
     if (state.auth_problem != common::AuthProblem::None &&
@@ -148,7 +145,6 @@ void SettingsView::draw_themes() {
         if (picked || ImGui::IsItemHovered()) {
             draw.AddRectFilled(at, far, to_u32(picked ? kRaised : kSurface), em * 0.5f);
         }
-        // A small picture of it: its background, with its text and its accent.
         const Palette& colors = theme.colors;
         const ImVec2 card{at.x + em * 0.7f, at.y + em * 0.6f};
         const ImVec2 card_far{card.x + em * 3.0f, far.y - em * 0.6f};
@@ -160,7 +156,6 @@ void SettingsView::draw_themes() {
         draw.AddRectFilled({card.x + em * 0.5f, middle + em * 0.15f},
                            {card.x + em * 2.5f, middle + em * 0.35f}, to_u32(colors.accent));
 
-        // Up to the tick, picked or not, so a name isn't cut by a click.
         const float name_x = card_far.x + em * 0.9f;
         draw_fitted(draw, {name_x, at.y + (row.y - em) * 0.5f}, theme.name,
                     far.x - em * 2.2f - name_x, to_u32(kText));

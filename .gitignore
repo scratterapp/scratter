@@ -1,4 +1,3 @@
-# Build and IDE output
 build/
 soak-results/
 relaunch-results/
@@ -10,21 +9,17 @@ compile_commands.json
 .vscode/
 *.user
 
-# Bundled/proprietary runtime assets
 third_party/cef/*
 cef_binary_*
 [Ww]idevine[Cc]dm/
 *widevinecdm*
 
-# Credentials
 *.token
 *.key
 *.p8
 *.pem
 .env*
 
-# Compiler and linker output
-# Prerequisites
 *.d
 *.slo
 *.lo

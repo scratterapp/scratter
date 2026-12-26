@@ -1,14 +1,6 @@
 #pragma once
 
-// A keyring for tests, played with sd-bus on a PrivateBus (private_bus.hpp):
-// the Secret Service API's org.freedesktop.secrets, on a thread of its own.
-// It either answers every call with one D-Bus error, for the vault's error
-// paths (test_secret_vault.cpp), or holds one secret in memory, so a test
-// can hand the daemon a developer token or a sign-in without the real keyring
-// (test_daemon.cpp). It answers whatever item is asked for with that secret,
-// unless KeyringBehavior::only_name says which item holds it.
-//
-// Needs libsystemd's sd-bus, and dbus-daemon for the PrivateBus.
+// A fake Secret Service on a PrivateBus: it answers every call with one error, or holds one secret.
 
 #include "private_bus.hpp"
 
@@ -24,30 +16,16 @@
 
 namespace am::test {
 
-// How the simulated keyring answers when it isn't rejecting every call with
-// one error.
 struct KeyringBehavior {
     bool dismiss_create = false;
     std::optional<std::string> secret;
     std::string search_error;
-    // How long a read of the secret takes, like a keyring waiting on its
-    // unlock prompt.
     std::chrono::milliseconds secret_delay{0};
-    // When set, only the item with this "name" attribute holds the secret
-    // (pal::kDeveloperTokenSecret, say); a search for any other finds nothing.
     std::string only_name;
-    // With only_name, the secret every other item holds (a sign-in's
-    // Music-User-Token beside the developer token, say). Without it, a
-    // search for another item finds nothing.
     std::optional<std::string> other_secret;
-    // When set, deleting the item (a sign-out) fails with this D-Bus error,
-    // like a keyring whose unlock prompt was dismissed; reads still work.
     std::string delete_error;
 };
 
-// Plays a keyring on `bus`, on its own thread. Either answers every call with
-// the D-Bus error `error_name`, or speaks enough of the Secret Service API to
-// store, look up and dismiss prompts according to `behavior`.
 class TestKeyring {
   public:
     TestKeyring(const PrivateBus& bus, std::string error_name)
@@ -71,10 +49,8 @@ class TestKeyring {
 
     [[nodiscard]] bool running() const { return bus_ != nullptr; }
 
-    // How many times a client has read the secret (GetSecrets).
     [[nodiscard]] int secret_reads() const { return secret_reads_.load(); }
 
-    // How many times a client has asked to delete the item, refused or not.
     [[nodiscard]] int deletes() const { return deletes_.load(); }
 
   private:
@@ -91,7 +67,7 @@ class TestKeyring {
                 if (sd_bus_process(bus_, nullptr) > 0) {
                     continue;
                 }
-                sd_bus_wait(bus_, 50'000); // microseconds, so stop_ is seen soon
+                sd_bus_wait(bus_, 50'000);
             }
         });
     }
@@ -99,7 +75,7 @@ class TestKeyring {
     static int answer(sd_bus_message* m, void* data, sd_bus_error* /*error*/) {
         auto* self = static_cast<TestKeyring*>(data);
         if (!sd_bus_message_is_method_call(m, nullptr, nullptr)) {
-            return 0; // signals from the bus itself, such as NameAcquired
+            return 0;
         }
         if (self->error_name_.empty()) {
             return self->simulate(m);
@@ -108,7 +84,6 @@ class TestKeyring {
         return 1;
     }
 
-    // The "name" attribute a SearchItems call asks for, or "".
     static std::string searched_name(sd_bus_message* m) {
         std::string name;
         if (sd_bus_message_enter_container(m, SD_BUS_TYPE_ARRAY, "{ss}") <= 0) {
@@ -125,7 +100,6 @@ class TestKeyring {
         return name;
     }
 
-    // The first item a GetSecrets call asks for, or "".
     static std::string asked_item(sd_bus_message* m) {
         std::string item;
         if (sd_bus_message_enter_container(m, SD_BUS_TYPE_ARRAY, "o") <= 0) {
@@ -138,14 +112,11 @@ class TestKeyring {
         return item;
     }
 
-    // Minimal Secret Service implementation in "plain" session mode: handles
-    // OpenSession, CreateItem (either saving the secret or answering with a
-    // prompt that gets dismissed), Prompt, SearchItems, GetSecrets and Delete.
     int simulate(sd_bus_message* m) {
         const std::string_view member = sd_bus_message_get_member(m);
         if (member == "OpenSession") {
-            // Only accept "plain" so the secret travels as-is on the test bus;
-            // libsecret tries DH first and falls back to "plain" on NotSupported.
+            // Only "plain", so the secret travels as-is; libsecret falls back to it on
+            // NotSupported.
             const char* algorithm = nullptr;
             if (sd_bus_message_read(m, "s", &algorithm) >= 0 && algorithm != nullptr &&
                 std::string_view(algorithm) != "plain") {
@@ -210,7 +181,6 @@ class TestKeyring {
                 sd_bus_message_unref(reply);
             }
         } else if (member == "Delete") {
-            // Item.Delete: "/" for no prompt. After it, searches find nothing.
             deletes_.fetch_add(1);
             if (!behavior_.delete_error.empty()) {
                 sd_bus_reply_method_errorf(m, behavior_.delete_error.c_str(),

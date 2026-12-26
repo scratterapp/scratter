@@ -1,11 +1,5 @@
-// Child process for test_run_child.cpp.
-//
-//   run_child_probe [arg...]
-//
-// Exits with how many arguments it got, as long as they are the first ones
-// of kProbeArgs (run_child_probe.hpp), byte for byte. Exits with
-// kProbeWrongArg if one isn't, or if there are more than kProbeArgs holds,
-// so a test can tell an argument that was split, joined or changed on the way.
+// run_child_probe [arg...]: exits with the argument count, or kProbeWrongArg if they aren't the
+// first of kProbeArgs byte for byte.
 
 #include "run_child_probe.hpp"
 

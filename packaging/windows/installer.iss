@@ -1,13 +1,5 @@
-; The Windows installer (#409), an Inno Setup 6 script. The `installer` target
-; in CMakeLists.txt next to this file builds it and passes in every name with
-; /D, so the app's name is written down once, in the root CMakeLists.txt.
-;
-; It installs for the current user, into the folder `cmake --install` uses, and
-; needs no admin rights. Installing over an older version replaces it.
-;
-; It ships no WebView2 runtime, no Widevine and no tokens. Windows 11 comes with
-; WebView2 and most Windows 10 PCs have it; where it's missing, setup downloads
-; Microsoft's own installer for it and runs that.
+; Per-user install (#409). Ships no WebView2 runtime, Widevine or tokens; downloads Microsoft's
+; WebView2 installer where it's missing.
 
 #if !Defined(AppName) || !Defined(AppVersion) || !Defined(AppUserModelId) || !Defined(DataName)
   #error Build this with the "installer" target, which passes the names in
@@ -24,8 +16,6 @@ AppPublisher={#AppName}
 AppPublisherURL=https://github.com/scratterapp/scratter
 PrivilegesRequired=lowest
 DefaultDirName={userpf}\{#AppName}
-; One screen with an Install button, then the progress bar, then the app opens.
-; /DIR=<folder> on the command line still installs somewhere else.
 DisableWelcomePage=yes
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -33,8 +23,7 @@ DisableFinishedPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-; An upgrade can't replace programs that are running. Setup lists them and asks
-; first; "force" because the daemon has no window to send a close message to.
+; "force" because the daemon has no window to send a close message to.
 CloseApplications=force
 RestartApplications=no
 SetupIconFile={#IconFile}
@@ -54,8 +43,6 @@ Source: "{#SourceDir}\LEGAL.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#NoticesFile}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-; The AppUserModelID is how Windows finds the name and icon for the media
-; flyout, as in make-shortcut.ps1.
 Name: "{userprograms}\{#AppName}"; Filename: "{app}\{#UiName}"; WorkingDir: "{app}"; Comment: "{#AppName}, an Apple Music player"; AppUserModelID: "{#AppUserModelId}"
 
 [Run]

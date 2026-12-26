@@ -92,7 +92,13 @@ inline constexpr std::string_view kOfflineSwitch = "--proxy-server=http://127.0.
 // test films need CEF.
 [[nodiscard]] inline std::optional<std::string> web_view_page(std::string_view url) {
     if (url == kPlayerUrl) {
-        return std::string(kPlayerPage);
+        std::string page(kPlayerPage);
+#ifdef AM_WEB_VIEW_ASKS_LATE // src/pal/CMakeLists.txt
+        // Before the page's first script, or it wouldn't cover that.
+        page.insert(page.find('\n') + 1, "<meta http-equiv=\"Content-Security-Policy\" content=\"" +
+                                             std::string(kPlayerSitesPolicy) + "\">\n");
+#endif
+        return page;
     }
     return std::nullopt;
 }
@@ -223,19 +229,20 @@ class WebViewInbox {
     return options;
 }
 
-// What start() says when the web view can't be created, for the user.
+// What start() says when the web view can't be created, for the user. Only
+// WebView2 can be missing: on Linux the daemon is linked to its web view.
 [[nodiscard]] inline std::string web_view_start_error(std::error_code error) {
     if (error == std::errc::no_such_file_or_directory) {
         return "the WebView2 runtime isn't installed. Install Microsoft's Evergreen WebView2 "
                "Runtime (Edge's), which plays the songs";
     }
     if (error == std::errc::timed_out) {
-        return "the WebView2 browser didn't start in time";
+        return "the web view didn't start in time";
     }
     if (error == std::errc::function_not_supported) {
         return "this platform has no web view";
     }
-    return "the WebView2 browser didn't start: " + error.message();
+    return "the web view didn't start: " + error.message();
 }
 
 template <typename View> class WebViewPage {

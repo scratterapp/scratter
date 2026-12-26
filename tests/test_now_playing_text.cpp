@@ -218,6 +218,29 @@ TEST_CASE("a song that can't play without WebView2 says what to do", "[now_playi
           song_answer_line(CommandOutcome::TimedOut, SongBrowser::Cef));
 }
 
+// On Linux they can play in the system's QtWebEngine (#426). The daemon is linked
+// to it, so it's never missing here: the log has the reason.
+TEST_CASE("a song that can't play without QtWebEngine names it, not CEF", "[now_playing]") {
+    using am::client::CommandResult;
+    using am::common::AuthState;
+    constexpr auto kQt = SongBrowser::QtWebEngine;
+    const std::string help{kQtWebEngineHelp};
+    const auto failed = [](Command command) {
+        return CommandResult{.id = 1, .command = command, .outcome = CommandOutcome::Failed};
+    };
+    CHECK(command_failure_text(failed(Command::LoadTrack), kQt) ==
+          "Couldn't switch sources: " + help);
+    CHECK(command_failure_text(failed(Command::Next), kQt) == "Couldn't skip ahead: " + help);
+    CHECK(song_answer_line(CommandOutcome::Failed, kQt) == help);
+    CHECK(command_failure_text(failed(Command::SignIn), AuthState::SignedOut, kQt) ==
+          "Couldn't sign in: " + help);
+    CHECK(command_failure_text(failed(Command::SignIn), AuthState::Checking, kQt) ==
+          "Couldn't sign in: the daemon is still reading the keyring, there's no keyring, or "
+          "QtWebEngine didn't start.");
+    CHECK(command_failure_text(failed(Command::Seek), kQt) ==
+          command_failure_text(failed(Command::Seek), SongBrowser::Cef));
+}
+
 TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_playing]") {
     using am::common::AuthState;
     CHECK(command_failure_text(

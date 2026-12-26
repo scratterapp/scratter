@@ -1,14 +1,5 @@
-// Child process for the two-process test in test_shm_mapping.cpp.
-//
-//   shm_reader_child <region name>
-//
-// Opens the region read-only, treats it as a TelemetryPage, and reads it in a
-// loop while the parent process writes. Exit codes:
-//   0  saw kWantDistinct different snapshots, none of them torn
-//   1  bad arguments
-//   2  couldn't open the region
-//   3  read a torn snapshot
-//   4  timed out before seeing enough different snapshots
+// shm_reader_child <region name>: reads the page while the parent writes it. Exit codes: 0 saw
+// kWantDistinct untorn snapshots, 1 bad arguments, 2 couldn't open, 3 torn read, 4 timed out.
 
 #include "common/telemetry_shm.hpp"
 #include "shm_mapping.hpp"
@@ -30,8 +21,6 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    // The parent constructed a TelemetryPage at the start of the region. This
-    // process only ever reads it, through a const pointer.
     const auto* page = reinterpret_cast<const am::common::TelemetryPage*>(mapping->bytes().data());
 
     constexpr std::uint64_t kWantDistinct = 1'000;

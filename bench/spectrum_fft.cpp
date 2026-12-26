@@ -1,13 +1,4 @@
-// How much CPU the spectrum costs the daemon (#40): one SpectrumAnalyzer
-// update, the way the tick does it while a window is connected. That's a push()
-// of 30 ms of new audio, then analyze(): the Hann window, the 2048-point FFT
-// and the 64 bands. It runs many updates as fast as it can and says how long
-// one takes, and what share of one core 33 a second would take.
-//
-//   ./build/linux-release/bench/spectrum_fft [updates]
-//
-// As with audio_render, compare a debug build with an optimized one; the
-// numbers are in docs/BENCHMARKS.md.
+// CPU cost of one spectrum update (#40): spectrum_fft [updates]
 
 #include "bench_args.hpp"
 #include "daemon/audio_engine/spectrum.hpp"
@@ -39,7 +30,6 @@ int main(int argc, char** argv) {
     }
     const long updates = *arg;
 
-    // The tone, in mono, so the FFT has something other than zeros to chew on.
     am::audio::SineGenerator sine(kSampleRate);
     std::vector<float> stereo(kNewSamples * 2);
     sine.fill(stereo);
@@ -49,8 +39,7 @@ int main(int argc, char** argv) {
     }
 
     const auto analyzer = std::make_unique<SpectrumAnalyzer>(kSampleRate);
-    // The sum of every band, printed at the end, so the compiler can't decide
-    // the work is never used and skip it.
+    // Printed, so the work isn't optimized away.
     double checksum = 0.0;
     const auto started = Clock::now();
     for (long u = 0; u < updates; ++u) {

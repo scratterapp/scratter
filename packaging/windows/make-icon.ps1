@@ -1,9 +1,5 @@
-# Builds scratter.ico from docs/assets/scratter-logo.png: one PNG image per
-# size Windows asks for (taskbar, title bar, Explorer at each scale), so it
-# never has to shrink the 256 px one itself. Run it again after changing the
-# logo:
-#
-#   powershell -ExecutionPolicy Bypass -File packaging\windows\make-icon.ps1
+# Builds scratter.ico from the logo: powershell -ExecutionPolicy Bypass -File
+# packaging\windows\make-icon.ps1
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing

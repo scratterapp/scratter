@@ -62,8 +62,7 @@ class Smoke:
             return {}
 
     def expect_status(self, what: str, **wanted) -> None:
-        # The daemon answers a command before every client has seen its result,
-        # so give the state a moment to land.
+        # A client can see the result a moment after the command is answered.
         deadline = time.monotonic() + 2
         while True:
             status = self.status()

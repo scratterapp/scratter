@@ -1,5 +1,3 @@
-// run_child() on Linux (run_child.hpp): posix_spawn, then waitpid.
-
 #include "run_child.hpp"
 
 #include <spawn.h>
@@ -13,7 +11,6 @@
 namespace am::test {
 
 std::optional<int> run_child(const std::string& program, std::span<const std::string> args) {
-    // posix_spawn takes argv as char* const*, so it gets copies of its own.
     std::vector<std::string> words;
     words.reserve(args.size() + 1);
     words.push_back(program);
