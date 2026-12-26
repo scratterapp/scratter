@@ -1,5 +1,6 @@
 #include "client/views/home_view.hpp"
 
+#include "client/song_filter.hpp"
 #include "client/views/cover_tile.hpp"
 #include "client/views/drawing.hpp"
 
@@ -20,6 +21,17 @@ void text(std::string_view words, ImVec4 color) {
     ImGui::TextUnformatted(words.data(), words.data() + words.size());
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
+}
+
+constexpr std::string_view kRecentTitle = "Recently played";
+// Where the tiles of what was played last count from. It may come after the rest
+// of the page, whose tiles must keep their ids.
+constexpr std::size_t kRecentTiles = 1000;
+
+// Apple's own recommendations may have the group too, further down.
+bool shows_recent(const net::Recommendation& group) {
+    return plain_letters(group.title) == plain_letters(kRecentTitle) &&
+           std::ranges::any_of(group.items, has_item_songs);
 }
 
 } // namespace
@@ -61,20 +73,19 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu
 
     const CoverGrid grid = CoverGrid::fit();
     bool any = false;
-    std::size_t which = 0;
-    for (const net::Recommendation& group : home.page->groups) {
-        if (std::ranges::none_of(group.items, has_item_songs)) {
-            continue;
+    const auto draw_group = [&](std::string_view title, std::span<const net::HomeItem> items,
+                                std::size_t& which) {
+        if (std::ranges::none_of(items, has_item_songs)) {
+            return;
         }
         any = true;
         ImGui::Dummy({0.0f, em * 1.0f});
         ImGui::PushFont(fonts.body_bold, kBodySize * 1.15f);
-        const std::string_view title = group.title.empty() ? "For you" : group.title;
         ImGui::TextUnformatted(title.data(), title.data() + title.size());
         ImGui::PopFont();
         ImGui::Dummy({0.0f, em * 0.2f});
         int column = 0;
-        for (const net::HomeItem& item : group.items) {
+        for (const net::HomeItem& item : items) {
             if (!has_item_songs(item)) {
                 continue;
             }
@@ -87,6 +98,22 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu
             }
             column = (column + 1) % grid.columns;
         }
+    };
+    const bool recent_first =
+        home.recent && std::ranges::any_of(home.recent->items, has_item_songs);
+    if (recent_first) {
+        std::size_t which = kRecentTiles;
+        draw_group(kRecentTitle, home.recent->items, which);
+    }
+    std::size_t which = 0;
+    for (const net::Recommendation& group : home.page->groups) {
+        if (recent_first && shows_recent(group)) {
+            // Its tiles still count: the ids after them must not change when
+            // the row above comes late.
+            which += static_cast<std::size_t>(std::ranges::count_if(group.items, has_item_songs));
+            continue;
+        }
+        draw_group(group.title.empty() ? "For you" : group.title, group.items, which);
     }
     ImGui::Dummy({0.0f, em * 1.0f});
     text(any ? "Stations aren't shown yet." : "Nothing to show yet.", kTextDim);
