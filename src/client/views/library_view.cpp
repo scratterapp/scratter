@@ -61,6 +61,20 @@ bool side_bar_item(std::string_view label, bool open) {
 
 } // namespace
 
+void LibraryView::open_screen(LibraryScreen screen) {
+    if (screen == LibraryScreen::Home && home_ != nullptr) {
+        home_open_ = true;
+    } else if (screen == LibraryScreen::Search && search_ != nullptr) {
+        // The box doesn't take the keyboard: space still plays and pauses.
+        search_open_ = true;
+    } else if (screen == LibraryScreen::Albums && albums_ != nullptr) {
+        albums_open_ = true;
+    } else {
+        return;
+    }
+    remembered_ = screen;
+}
+
 void LibraryView::follow(const DaemonState& state) {
     song_menu_.follow(state);
     // A new daemon connection: any queue feedback from before it no longer applies.
@@ -202,8 +216,11 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
             open_id_ = std::string{playlists[0].id};
             picked_.reset();
         }
+        // Not for songs that aren't shown, as when the window opens on another
+        // screen (#684).
+        const bool shown = !home_open_ && !search_open_ && !albums_open_ && !settings_open_;
         const bool need_tracks =
-            lib.open_playlist_id != open_id_ || lib.tracks_status == TracksStatus::Idle;
+            shown && (lib.open_playlist_id != open_id_ || lib.tracks_status == TracksStatus::Idle);
         if (need_tracks) {
             library_.open_playlist(open_id_);
             lib = library_.state();
@@ -246,6 +263,12 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::BeginChild("##side", {side_width - gap, upper_height},
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     draw_side_bar(fonts, state, lib);
+    if (!settings_open_) {
+        remembered_ = home_open_     ? LibraryScreen::Home
+                      : search_open_ ? LibraryScreen::Search
+                      : albums_open_ ? LibraryScreen::Albums
+                                     : LibraryScreen::Playlists;
+    }
     ImGui::EndChild();
     ImGui::PopStyleVar();
 
