@@ -988,9 +988,8 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     const std::vector<std::size_t>* const only = find_.rows     ? &*find_.rows
                                                  : find_.sorted ? &*find_.sorted
                                                                 : nullptr;
-    if (const auto row =
-            draw_song_rows(tracks, SongTable::Playlist, picked_, playing_song(state), song_menu_,
-                           link, only)) {
+    if (const auto row = draw_song_rows(tracks, SongTable::Playlist, picked_, playing_song(state),
+                                        song_menu_, link, only)) {
         const std::string_view title = tracks[*row].title;
         queue_and_play(queue_in_order(tracks, find_.sorted, row),
                        title.empty() ? std::string_view{name} : title, open_id_, name, state, link);

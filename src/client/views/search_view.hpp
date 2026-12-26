@@ -82,6 +82,13 @@ class SearchView {
                           DaemonLink& link, SongMenu& menu, std::string_view problem);
     // The line that says why the item clicked last didn't play, or empty.
     [[nodiscard]] std::string item_problem(std::string_view refused) const;
+    struct PageHeads {
+        const char* songs;
+        const char* albums;
+        const char* playlists;
+    };
+    void draw_page(const SearchPage& page, const PageHeads& heads, const Fonts& fonts,
+                   bool signed_in, DaemonLink& link, SongMenu& menu);
     void draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu);
     struct Item {
         net::HomeItemKind kind;

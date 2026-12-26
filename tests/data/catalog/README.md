@@ -14,6 +14,8 @@ are made up.
 - `artist.json`: GET /v1/catalog/us/artists/{id}?views=top-songs&include=albums, two
   top songs and two albums.
 - `search-empty.json`: a search with no matches.
+- `charts.json`: GET /v1/catalog/us/charts?types=songs,albums,playlists, with two
+  charts of songs and none of playlists.
 - `recommendations.json`: GET /v1/me/recommendations, a group of playlists, a
   mixed one, one with only music videos and one with nothing in it.
 - `not-found.json`: what Apple sends with a 404.

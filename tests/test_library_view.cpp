@@ -964,6 +964,45 @@ TEST_CASE("double-clicking a recent search doesn't play what it finds", "[librar
     CHECK(searched > 3);
 }
 
+TEST_CASE("before anything is typed, Search shows the charts and plays from them (#681)") {
+    const Headless imgui{{960.0f, 900.0f}};
+    SearchScene s;
+    s.server.answer(am::net::catalog_charts_request("token", "us", 10, "").url,
+                    am::test::Answer{.body = am::test::read_sample("charts.json")});
+    s.open_search();
+    for (int i = 0; i < 500 && !s.search.charts().page; ++i) {
+        s.scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(s.search.charts().page);
+    CHECK(s.search.state().searches == 0);
+    for (int y = 100; y < 700 && !s.search_view.asked_for(); y += 8) {
+        s.scene.click({600.0f, static_cast<float>(y)});
+        s.scene.frame(1.0f); // the next click isn't a double-click
+    }
+    CHECK(s.search_view.asked_for() == 1440857786);
+
+    // Typed over, they make way for what's found.
+    s.search_view.focus_box();
+    s.scene.frame();
+    s.type_and_enter("hallway");
+    REQUIRE(s.wait_until_done());
+    CHECK(s.search.state().page->results.songs.size() == 1);
+    CHECK(s.server.requests() == 2);
+}
+
+TEST_CASE("Search without charts says so") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s; // the server has none
+    s.open_search();
+    for (int i = 0; i < 500 && !s.search.charts().failed; ++i) {
+        s.scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(s.search.charts().failed);
+    s.scene.frame();
+}
+
 TEST_CASE("signing out clears the recent searches, and so does starting signed out") {
     am::test::TestServer server;
     am::client::CatalogSearch search{
