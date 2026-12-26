@@ -522,6 +522,18 @@ class CleanPullRequest(unittest.TestCase):
         self.assertEqual((run.returncode, run.stdout), (0, "Caf\u00e9\r\n".encode()))
 
 
+class ProcReads(unittest.TestCase):
+    ITERATOR = "std::string s{std::istreambuf_iterator<char>(in), {}};"
+
+    def test_flags_the_iterator_only_where_proc_is_read(self):
+        self.assertEqual(check_rules.proc_reads_in(f'std::ifstream in("/proc/1/stat");\n{self.ITERATOR}'), [2])
+        self.assertEqual(check_rules.proc_reads_in(f'std::ifstream in("a.txt");\n{self.ITERATOR}'), [])
+        self.assertEqual(check_rules.proc_reads_in('open("/proc/1/stat"); // not istreambuf_iterator'), [])
+
+    def test_the_repo_has_none(self):
+        self.assertEqual(check_rules.check_proc_reads(check_rules.REPO), [])
+
+
 class TextEncoding(unittest.TestCase):
     def test_flags_a_call_that_reads_text_without_an_encoding(self):
         text = 'run(["gh"],\n    text=True)\nrun(["gh"], text=True, encoding="utf-8")\nrun(["gh"])\n'
