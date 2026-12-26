@@ -2610,6 +2610,74 @@ TEST_CASE("repeat can be set with nothing loaded", "[playback][repeat]") {
     CHECK(f.playback->repeat() == RepeatMode::All);
 }
 
+TEST_CASE("a song that ends goes on to the one the page has ready without stopping (#652)",
+          "[playback]") {
+    SongFixture f({song(1), song(2), song(3)});
+    f.playback->take_song(track_of(1, f.playback->song_load()).track);
+    f.move_to(200s);
+    const std::uint64_t before = f.playback->song_load();
+
+    SECTION("the audio plays on, and the page is asked for the new song at once") {
+        f.playback->song_ended();
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.audio->state() == PlaybackState::Playing);
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.playback->song_load() == before + 1);
+        CHECK(f.playback->next_song_id() == 3);
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{2, false}});
+        CHECK(f.calls == std::vector<std::string>{"request_song", "switched"});
+        CHECK(f.playback->current_track().queue_index == 1);
+        CHECK(f.playback->queue().index() == 1);
+        CHECK(f.position() == 0us);
+        CHECK(f.playback->length() == 0us); // until its am:track
+        CHECK(f.playback->judge(ended_of(before)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(track_of(2, before + 1)) == PageVerdict::TakeTrack);
+    }
+    SECTION("what the page sends meanwhile isn't lost") {
+        const std::array<float, 480> loud = [] {
+            std::array<float, 480> samples{};
+            samples.fill(0.5f);
+            return samples;
+        }();
+        const std::array<const float*, 2> both{loud.data(), loud.data()};
+        REQUIRE(f.audio->write_planar(both, loud.size()) == loud.size());
+        f.playback->song_ended();
+        CHECK(f.audio->write_planar(both, loud.size()) == loud.size());
+    }
+    SECTION("the next one after an edit of the queue counts") {
+        REQUIRE(f.playback->remove(1, f.playback->queue().revision()) == CommandStatus::Ok);
+        f.playback->song_ended();
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.playback->song_id() == 3);
+    }
+    SECTION("during a seek it's a switch") {
+        REQUIRE(f.playback->seek(10s) == CommandStatus::Ok);
+        f.playback->song_ended();
+        CHECK(f.playback->switching());
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+    }
+    SECTION("repeat One is a switch: the page has the next song ready, not this one") {
+        REQUIRE(f.playback->set_repeat(RepeatMode::One));
+        f.playback->song_ended();
+        CHECK(f.playback->switching());
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+    }
+    SECTION("a skipped song is a switch") {
+        f.playback->next_or_stop();
+        CHECK(f.playback->switching());
+    }
+}
+
+TEST_CASE("a song that ends before something other than a song is a switch (#652)", "[playback]") {
+    SongFixture f({song(1), tone()});
+    f.playback->song_ended();
+    CHECK(f.playback->switching());
+    f.playback->tick();
+    CHECK(f.playback->source() == TrackSource::Tone);
+}
+
 TEST_CASE("repeat Off: a song ending on the last item stops, a one-item queue too",
           "[playback][repeat]") {
     SECTION("the last of two") {
