@@ -16,7 +16,11 @@
 namespace {
 
 using am::client::kTextSizes;
+
+using am::client::kLibraryScreens;
 using am::client::kThemes;
+using am::client::LibraryScreen;
+using am::client::LibraryScreenKey;
 using am::client::load_window_settings;
 using am::client::read_window_settings_text;
 using am::client::save_window_settings;
@@ -192,4 +196,25 @@ TEST_CASE("an unknown text size is the normal one (#683)", "[window_settings]") 
         CHECK(read_window_settings_text(bad) == WindowSettings{});
     }
     CHECK(read_window_settings_text("text_size=small\r\n").text_size == TextSize::Small);
+}
+
+TEST_CASE("the screen survives being saved and read (#684)", "[window_settings]") {
+    const Folder folder;
+    for (const LibraryScreenKey& screen : kLibraryScreens) {
+        CAPTURE(screen.key);
+        CHECK(save_window_settings(folder.path(), {.screen = screen.id}).has_value());
+        CHECK(load_window_settings(folder.path()).screen == screen.id);
+    }
+    CHECK(window_settings_text({.screen = LibraryScreen::Albums}) ==
+          "theme=green\nscreen=albums\n");
+    CHECK(window_settings_text({.screen = LibraryScreen::Playlists}) == "theme=green\n");
+}
+
+TEST_CASE("an unknown screen is the usual one (#684)", "[window_settings]") {
+    for (const char* bad :
+         {"screen=", "screen=settings", "screen=Albums", "screen", "screen=albums "}) {
+        CAPTURE(bad);
+        CHECK(read_window_settings_text(bad) == WindowSettings{});
+    }
+    CHECK(read_window_settings_text("screen=home\r\n").screen == LibraryScreen::Home);
 }

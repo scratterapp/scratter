@@ -331,9 +331,10 @@ int run_window(int argc, char** argv) {
     if (scale <= 0.0f) {
         scale = 1.0f;
     }
-    // The theme (#470) and text size (#683) picked last time, and where the window
-    // was (#610). Without a settings folder it's the usual ones, and a change is
-    // only for this run. The same goes for a window with a --name of its own (#542).
+    // The theme (#470) and text size (#683) picked last time, where the window was
+    // (#610) and on which screen (#684). Without a settings folder it's the usual
+    // ones, and a change is only for this run. The same goes for a window with a
+    // --name of its own (#542).
     const auto settings_folder =
         am::client::window_settings_folder(options->daemon_name, am::pal::settings_dir);
     am::client::WindowSettings settings = settings_folder
@@ -460,6 +461,7 @@ int run_window(int argc, char** argv) {
     am::client::SettingsView settings_view{settings.theme, AM_CLIENT_VERSION, AM_REPO_URL,
                                            settings.text_size};
     library.set_settings(&settings_view);
+    library.open_screen(settings.screen);
     am::client::Screen screen = am::client::kStartScreen;
     // The mini player is over whichever screen is open, and leaves it as it was.
     am::client::MiniWindow mini_window{settings.mini_place, scale};
@@ -730,16 +732,19 @@ int run_window(int argc, char** argv) {
     }
     mini_window.follow(window.get(), place);
     // Not after --frames, which is a measurement and not someone's window.
+    const am::client::LibraryScreen last_screen = library.screen_to_remember();
     if (settings_folder && !options->frame_limit &&
-        (place != settings.place || mini_window.place() != settings.mini_place)) {
+        (place != settings.place || mini_window.place() != settings.mini_place ||
+         last_screen != settings.screen)) {
         // Read again: another window may have saved a theme meanwhile.
         settings = am::client::load_window_settings(*settings_folder);
         settings.place = place;
+        settings.screen = last_screen;
         if (mini_window.place()) {
             settings.mini_place = mini_window.place();
         }
         if (auto saved = am::client::save_window_settings(*settings_folder, settings); !saved) {
-            std::fprintf(stderr, "am-ui: couldn't save where the window is: %s\n",
+            std::fprintf(stderr, "am-ui: couldn't save where the window was: %s\n",
                          saved.error().message().c_str());
         }
     }

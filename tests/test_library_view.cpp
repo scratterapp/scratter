@@ -4892,3 +4892,66 @@ TEST_CASE("the largest text fits the smallest window (#683)", "[library][view]")
     ImGui::Render();
     CHECK(ImGui::GetStyle().FontScaleMain == 1.0f);
 }
+
+TEST_CASE("the library opens on the remembered screen and fetches only its data (#684)",
+          "[library][view]") {
+    using am::client::LibraryScreen;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    am::client::AlbumsView albums{scene.library};
+    scene.view.set_albums(&albums);
+    scene.view.open_screen(LibraryScreen::Albums);
+    CHECK(scene.view.albums_open());
+    CHECK(scene.view.screen_to_remember() == LibraryScreen::Albums);
+
+    // The playlists are still listed in the side bar, without their songs.
+    for (int i = 0;
+         i < 500 && (scene.library.state().status != am::client::LibraryStatus::Ready ||
+                     scene.library.state().albums.status == am::client::FetchStatus::Loading);
+         ++i) {
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    scene.frame();
+    REQUIRE(scene.library.state().status == am::client::LibraryStatus::Ready);
+    CHECK(scene.library.state().tracks_status == am::client::TracksStatus::Idle);
+    CHECK(scene.library.state().open_playlist_id.empty());
+}
+
+TEST_CASE("a screen there's no view for leaves the playlists (#684)", "[library][view]") {
+    using am::client::LibraryScreen;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    for (const LibraryScreen gone :
+         {LibraryScreen::Home, LibraryScreen::Search, LibraryScreen::Albums}) {
+        scene.view.open_screen(gone);
+        CHECK(scene.view.screen_to_remember() == LibraryScreen::Playlists);
+    }
+    REQUIRE(scene.wait_until_loaded());
+    CHECK(scene.library.state().tracks_status == am::client::TracksStatus::Ready);
+}
+
+TEST_CASE("the screen to remember follows the side bar, but not to Settings (#684)",
+          "[library][view]") {
+    using am::client::LibraryScreen;
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    s.scene.view.set_settings(&settings);
+    CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Playlists);
+    s.open_search();
+    CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Search);
+    int settings_y = 0;
+    for (; settings_y < 300 && !s.scene.view.settings_open(); settings_y += 6) {
+        s.scene.click({80.0f, static_cast<float>(settings_y)});
+    }
+    REQUIRE(s.scene.view.settings_open());
+    CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Search);
+    // A playlist, below Settings.
+    for (int y = settings_y + 30; y < 400 && s.scene.view.settings_open(); y += 6) {
+        s.scene.click({80.0f, static_cast<float>(y)});
+        s.scene.screen = Screen::Library;
+    }
+    REQUIRE_FALSE(s.scene.view.settings_open());
+    CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Playlists);
+}

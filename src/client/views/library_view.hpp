@@ -60,6 +60,12 @@ class LibraryView {
     // must outlive the view.
     void set_albums(AlbumsView* albums) { albums_ = albums; }
 
+    // Opens on `screen`, before the first frame (#684). Call after the setters;
+    // a screen there's no view for leaves the playlists.
+    void open_screen(LibraryScreen screen);
+    // The one to remember: Settings leaves the one before it.
+    [[nodiscard]] LibraryScreen screen_to_remember() const { return remembered_; }
+
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
     // How the side bar's playlists are sorted (#666).
     [[nodiscard]] ListSort playlist_sort() const { return playlist_sort_; }
@@ -152,6 +158,7 @@ class LibraryView {
     bool scrolled_ = false;
     bool queue_open_ = false;
     bool mini_asked_ = false;
+    LibraryScreen remembered_ = LibraryScreen::Playlists;
     std::optional<SentQueueEdit> last_queue_edit_;
     std::size_t open_ = 0;
     std::string open_id_;
