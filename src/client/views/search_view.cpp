@@ -237,7 +237,8 @@ void SearchView::draw_open_artist(const Fonts& fonts, const DaemonState& state, 
             .id = id, .name = artist.name, .queue = build_playlist_queue(songs, click.song)};
     } else if (click.album) {
         const net::HomeItem& album = artist.page->page.albums[*click.album];
-        ask_for_item({.id = album.id,
+        ask_for_item({.kind = album.kind,
+                      .id = album.id,
                       .href = album.href,
                       .name = item_name(album),
                       .by = album.by,
