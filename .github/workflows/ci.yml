@@ -582,6 +582,17 @@ jobs:
             -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
             -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
             -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+      - name: Try the kept answers
+        shell: bash
+        run: |
+          mv build/windows-msvc-debug ../first
+          cat .checks.cmake | head -5; grep -c "$(printf '\r')" .checks.cmake || true
+          time cmake --preset windows-msvc-debug -C .checks.cmake -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+          cmp ../first/build.ninja build/windows-msvc-debug/build.ninja && echo "same build.ninja"
+          for f in ../first build/windows-msvc-debug; do
+            (cd "$f" && find . -name "*config*.h" -not -path "*/CMakeFiles/*" | sort | xargs sha256sum) > "../$(basename "$f").sums"
+          done
+          wc -l ../first.sums; diff ../first.sums ../windows-msvc-debug.sums && echo "same config headers"
       - name: Build
         run: cmake --build --preset windows-msvc-debug
       - name: Save ccache
