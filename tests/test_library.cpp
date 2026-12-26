@@ -1,12 +1,14 @@
 #include "client/list_order.hpp"
 #include "client/library.hpp"
 #include "client/song_filter.hpp"
+#include "client/song_order.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -14,6 +16,7 @@
 #include <vector>
 
 using am::client::elide;
+using am::client::fit_title;
 using am::client::playlist_summary;
 using am::net::Song;
 
@@ -107,6 +110,21 @@ TEST_CASE("elide never cuts a letter in half") {
         CHECK((kept.size() == greek.size() ||
                (static_cast<unsigned char>(greek[kept.size()]) & 0xC0U) != 0x80U));
     }
+}
+
+TEST_CASE("a long title is cut so the badge after it still fits (#682)") {
+    const auto whole = fit_title("Northbound", 20.0f, 2.0f, 0.5f, letters);
+    CHECK(whole.shown == "Northbound");
+    CHECK(whole.badge_x == 10.5f);
+
+    const auto cut = fit_title("Last Gas Before Dawn", 11.5f, 2.0f, 0.5f, letters);
+    CHECK(cut.shown == "Last Gas\xE2\x80\xA6");
+    CHECK(cut.badge_x + 2.0f <= 11.5f);
+
+    // No room for any of the title: the badge is there all the same.
+    const auto none = fit_title("Northbound", 2.0f, 2.0f, 0.5f, letters);
+    CHECK(none.shown.empty());
+    CHECK(none.badge_x == 0.0f);
 }
 
 TEST_CASE("elide gives nothing when not even the ellipsis fits") {
@@ -293,4 +311,76 @@ TEST_CASE("the order is only worked out again for other items, words or sort (#6
     items = std::make_shared<const int>(2);
     CHECK(order.rows(items, "a", ListSort::Added, names).size() == 1);
     CHECK(asked == 4);
+}
+
+TEST_CASE("a playlist's songs sort by title, album and time (#685)", "[library][sort]") {
+    using am::client::rows_in_order;
+    using am::client::SongColumn;
+    using Rows = std::vector<std::size_t>;
+    const auto song = [](std::string_view title, std::string_view album, std::uint32_t disc,
+                         std::uint32_t track, std::uint64_t seconds) {
+        Song made;
+        made.title = title;
+        made.album = album;
+        made.disc_number = disc;
+        made.track_number = track;
+        made.duration_micros = seconds * 1'000'000;
+        return made;
+    };
+    const std::array songs{
+        song("beta", "Two", 1, 2, 30),
+        song("\xC3\x89toile", "One", 2, 1, 10),
+        song("Alpha", "two", 1, 1, 30),
+        song("Beta", "One", 1, 9, 20),
+    };
+    CHECK(rows_in_order(songs, {}) == Rows{0, 1, 2, 3});
+    CHECK(rows_in_order(songs, {.by = SongColumn::Title}) == Rows{2, 0, 3, 1});
+    // The two that are the same stay in the playlist's order both ways.
+    CHECK(rows_in_order(songs, {.by = SongColumn::Title, .backwards = true}) == Rows{1, 0, 3, 2});
+    CHECK(rows_in_order(songs, {.by = SongColumn::Album}) == Rows{3, 1, 2, 0});
+    CHECK(rows_in_order(songs, {.by = SongColumn::Album, .backwards = true}) == Rows{2, 0, 3, 1});
+    CHECK(rows_in_order(songs, {.by = SongColumn::Time}) == Rows{1, 3, 0, 2});
+    CHECK(rows_in_order(songs, {.by = SongColumn::Time, .backwards = true}) == Rows{0, 2, 3, 1});
+    CHECK(rows_in_order({}, {.by = SongColumn::Time}).empty());
+}
+
+TEST_CASE("a click on a head sorts, another turns it around, and # undoes it (#685)",
+          "[library][sort]") {
+    using am::client::order_after_click;
+    using am::client::SongColumn;
+    using am::client::SongOrder;
+    const SongOrder title = order_after_click({}, SongColumn::Title);
+    CHECK(title == SongOrder{.by = SongColumn::Title, .backwards = false});
+    const SongOrder turned = order_after_click(title, SongColumn::Title);
+    CHECK(turned == SongOrder{.by = SongColumn::Title, .backwards = true});
+    CHECK(order_after_click(turned, SongColumn::Title) == title);
+    CHECK(order_after_click(turned, SongColumn::Time) ==
+          SongOrder{.by = SongColumn::Time, .backwards = false});
+    CHECK(order_after_click(turned, SongColumn::Number) == SongOrder{});
+    CHECK(order_after_click({}, SongColumn::Number) == SongOrder{});
+}
+
+TEST_CASE("a sorted playlist plays in the order shown, from the song picked (#685)",
+          "[library][sort]") {
+    using am::client::queue_in_order;
+    const std::array songs{song_with_id(11), song_with_id(0), song_with_id(13), song_with_id(14)};
+    const std::optional<std::vector<std::size_t>> sorted{{3, 1, 0, 2}};
+    const auto ids = [](const am::client::PlaylistQueue& queue) {
+        std::vector<std::uint64_t> found;
+        found.reserve(queue.items.size());
+        for (const auto& item : queue.items) {
+            found.push_back(item.catalog_id);
+        }
+        return found;
+    };
+    using Ids = std::vector<std::uint64_t>;
+    const auto whole = queue_in_order(songs, sorted, std::nullopt);
+    CHECK(ids(whole) == Ids{14, 11, 13}); // one that can't play is left out
+    CHECK(whole.start_index == 0);
+    CHECK(queue_in_order(songs, sorted, 2).start_index == 2);
+    CHECK(queue_in_order(songs, sorted, 0).start_index == 1);
+    CHECK(queue_in_order(songs, sorted, 1).items.empty()); // it can't play
+    const auto unsorted = queue_in_order(songs, std::nullopt, 2);
+    CHECK(ids(unsorted) == Ids{11, 13, 14});
+    CHECK(unsorted.start_index == 1);
 }

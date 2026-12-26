@@ -338,6 +338,12 @@ Status read_song_attributes(od::value value, LinearArena& arena, Song& song,
         if (key == "discNumber") {
             return read_u32(field, song.disc_number);
         }
+        if (key == "contentRating") {
+            std::string_view rating;
+            Status peeked = peek_string(field, rating);
+            song.explicit_words = rating == "explicit";
+            return peeked;
+        }
         if (key == "artwork") {
             return read_artwork(field, arena, song.artwork);
         }
@@ -1051,6 +1057,20 @@ CatalogParser::parse_stations(std::span<const std::byte> body, LinearArena& aren
         return std::unexpected(status.error());
     }
     const auto page = read_items(impl_->doc, arena, HomeItemKind::Station);
+    if (!page) {
+        return std::unexpected(page.error());
+    }
+    return page->items;
+}
+
+std::expected<std::span<const HomeItem>, ParseError>
+CatalogParser::parse_recently_played(std::span<const std::byte> body, LinearArena& arena) noexcept {
+    if (Status status = impl_->open(body); !status) {
+        return std::unexpected(status.error());
+    }
+    const auto page = read_page<HomeItem>(impl_->doc, arena, [&](od::value v, HomeItem& item) {
+        return read_home_item(v, arena, item);
+    });
     if (!page) {
         return std::unexpected(page.error());
     }

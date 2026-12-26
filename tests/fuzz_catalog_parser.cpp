@@ -168,5 +168,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     if (const auto stations = parser().parse_stations(body, arena())) {
         sum = sum + touch(*stations, size);
     }
+    arena().reset();
+    if (const auto recent = parser().parse_recently_played(body, arena())) {
+        sum = sum + touch(*recent, size);
+    }
     return 0;
 }

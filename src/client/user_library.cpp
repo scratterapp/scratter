@@ -253,6 +253,7 @@ struct UserLibrary::Impl {
     // An answer counts only for these; there's one of each at a time.
     net::RequestId home_request = 0;
     std::chrono::steady_clock::time_point home_asked_at; // by the last refresh_home()
+    net::RequestId recent_request = 0;
     net::RequestId storefront_request = 0;
     // When load_storefront() may ask (again); nothing while it needn't.
     std::optional<std::chrono::steady_clock::time_point> storefront_due{
@@ -524,9 +525,14 @@ struct UserLibrary::Impl {
             }
             if (do_tracks && tracks_gen == tr_gen && has_tokens(tokens)) {
                 cancel_request(tracks_request);
-                auto req = net::library_playlist_tracks_request(tokens.developer_token,
-                                                                tokens.user_token, *do_tracks,
-                                                                options.page_limit, options.origin);
+                auto req = *do_tracks == kLibrarySongsId
+                               ? std::expected<net::HttpRequest,
+                                               net::HttpError>{net::library_songs_request(
+                                     tokens.developer_token, tokens.user_token, options.page_limit,
+                                     options.origin)}
+                               : net::library_playlist_tracks_request(
+                                     tokens.developer_token, tokens.user_token, *do_tracks,
+                                     options.page_limit, options.origin);
                 if (!req) {
                     fail_tracks("Invalid playlist id");
                     lock.unlock();
@@ -556,6 +562,8 @@ struct UserLibrary::Impl {
         if (std::exchange(want_home, false)) {
             state.home.status = FetchStatus::Failed;
             state.home.message = why;
+            state.home.recent_loading = false;
+            state.home.recent.reset();
         }
         if (std::exchange(want_albums, false)) {
             state.albums.status = FetchStatus::Failed;
@@ -581,6 +589,8 @@ struct UserLibrary::Impl {
         }
         if (std::exchange(want_home, false)) {
             home_request = http->get(net::recommendations_request(
+                tokens.developer_token, tokens.user_token, options.origin));
+            recent_request = http->get(net::recently_played_request(
                 tokens.developer_token, tokens.user_token, options.origin));
         }
         if (std::exchange(want_albums, false)) {
@@ -672,6 +682,50 @@ struct UserLibrary::Impl {
         }
         wake();
         return true;
+    }
+
+    // On the HTTP thread. True when `response` is what was played last. A
+    // failure only leaves it out; the tokens are for the Home page's own answer
+    // to judge.
+    bool on_recent_response(const net::HttpResponse& response) {
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || response.id == 0 || response.id != recent_request) {
+                return false;
+            }
+        }
+        std::shared_ptr<const RecentPage> page;
+        if (!check_http_status(response)) {
+            page = parse_recent(response.body);
+        }
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || response.id != recent_request) {
+                return true; // cleared or asked for again while it was being read
+            }
+            recent_request = 0;
+            state.home.recent = std::move(page);
+            state.home.recent_loading = false;
+        }
+        wake();
+        return true;
+    }
+
+    // Nothing when it can't be read.
+    static std::shared_ptr<const RecentPage> parse_recent(std::span<const std::byte> body) {
+        auto parser = net::CatalogParser::create_for(body.size());
+        auto arena = common::LinearArena::create(arena_bytes_for(body.size(), kMaxHomeArenaBytes));
+        if (!parser || !arena) {
+            return nullptr;
+        }
+        const auto parsed = parser->parse_recently_played(body, *arena);
+        if (!parsed) {
+            return nullptr;
+        }
+        auto page = std::make_shared<RecentPage>();
+        page->items = *parsed;
+        page->arenas.push_back(std::move(*arena));
+        return page;
     }
 
     // On the HTTP thread. True when `response` was for the library's albums.
@@ -907,7 +961,8 @@ struct UserLibrary::Impl {
     // On the HTTP thread.
     void on_response(const net::HttpResponse& response) {
         if (on_add_response(response) || on_storefront_response(response) ||
-            on_home_response(response) || on_albums_response(response)) {
+            on_home_response(response) || on_recent_response(response) ||
+            on_albums_response(response)) {
             return;
         }
         PendingFetch fetch;
@@ -1025,6 +1080,7 @@ struct UserLibrary::Impl {
         if (fetch.kind == FetchKind::Playlists) {
             publish_playlists(fetch);
         } else {
+            fetch.tracks_acc->cut_short = !next_path.empty();
             publish_tracks(fetch);
         }
     }
@@ -1347,6 +1403,8 @@ void UserLibrary::refresh_home() {
     {
         const std::scoped_lock lock(impl_->mutex);
         impl_->cancel_request(impl_->home_request);
+        impl_->cancel_request(impl_->recent_request);
+        impl_->state.home.recent_loading = true;
         impl_->state.home.status = FetchStatus::Loading;
         impl_->state.home.message.clear();
         impl_->want_home = true;
@@ -1420,6 +1478,7 @@ void UserLibrary::clear() {
         impl_->cancel_request(impl_->playlists_request);
         impl_->cancel_request(impl_->tracks_request);
         impl_->cancel_request(impl_->home_request);
+        impl_->cancel_request(impl_->recent_request);
         impl_->cancel_request(impl_->albums_request);
         for (Impl::ItemFetch& item : impl_->items) {
             impl_->cancel_request(item.request);

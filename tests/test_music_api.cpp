@@ -255,7 +255,9 @@ TEST_CASE("the Home page's requests carry both tokens", "[music-api]") {
     CHECK(home.url == "https://api.music.apple.com/v1/me/recommendations?limit=30");
     const auto stations = am::net::recent_stations_request("dev-tok", "user-tok");
     CHECK(stations.url == "https://api.music.apple.com/v1/me/recent/radio-stations?limit=10");
-    for (const auto& request : {home, stations}) {
+    const auto recent = am::net::recently_played_request("dev-tok", "user-tok");
+    CHECK(recent.url == "https://api.music.apple.com/v1/me/recent/played?limit=10");
+    for (const auto& request : {home, stations, recent}) {
         REQUIRE(request.headers.size() == 2);
         CHECK(request.headers[0].value == "Bearer dev-tok");
         CHECK(request.headers[1].name == "Music-User-Token");
@@ -324,6 +326,8 @@ TEST_CASE("library albums request asks for a page of the user's albums (#607)", 
     CHECK(request.headers[1].name == "Music-User-Token");
     CHECK(request.headers[1].value == "usr");
     CHECK(am::net::library_albums_request("d", "u", 0, "").url == "/v1/me/library/albums?limit=1");
+    CHECK(am::net::library_songs_request("d", "u", 250, "").url ==
+          "/v1/me/library/songs?limit=100");
 }
 
 TEST_CASE("saving to the library or favorites posts the id with both tokens (#674)",

@@ -60,12 +60,17 @@ struct PlaylistListPage {
     std::vector<net::Playlist> playlists;
 };
 
+// What open_playlist() takes for all the songs in the library (#679), as if they
+// were a playlist. Apple's own playlist ids start with "p.".
+inline constexpr std::string_view kLibrarySongsId = "library-songs";
+
 // Immutable snapshot of one playlist's tracks across all fetched pages.
 // `arenas` is declared before `tracks` for the same lifetime guarantee.
 struct PlaylistTracksPage {
     std::string playlist_id;
     std::vector<common::LinearArena> arenas;
     std::vector<net::Song> tracks;
+    bool cut_short = false; // there are more than UserLibraryOptions::max_pages
 };
 
 enum class LibraryStatus : std::uint8_t {
@@ -105,6 +110,12 @@ struct HomePage {
     std::span<const net::Recommendation> groups;
 };
 
+// Immutable snapshot of what the user played last, the latest first (#680).
+struct RecentPage {
+    std::vector<common::LinearArena> arenas;
+    std::span<const net::HomeItem> items;
+};
+
 enum class FetchStatus : std::uint8_t {
     Idle,    // not asked for yet, or cleared after sign-out
     Loading, // on its way
@@ -116,6 +127,9 @@ struct HomeState {
     FetchStatus status = FetchStatus::Idle;
     std::string message; // for Failed: one line for the window
     std::shared_ptr<const HomePage> page;
+    // Fetched along with the page, but on its own: nothing when it failed.
+    std::shared_ptr<const RecentPage> recent;
+    bool recent_loading = false;
 };
 
 // Immutable snapshot of the albums in the user's library (#607).
@@ -220,7 +234,8 @@ class UserLibrary {
 
     // Selects `playlist_id` and ensures its tracks are loaded: served at once
     // from cache when already fetched, otherwise fetched on demand (cancelling
-    // any older track fetch). Empty id is ignored.
+    // any older track fetch). kLibrarySongsId is all the library's songs. Empty
+    // id is ignored.
     void open_playlist(std::string_view playlist_id);
 
     // Asks Apple which country's store the user has, once. If that fails it's

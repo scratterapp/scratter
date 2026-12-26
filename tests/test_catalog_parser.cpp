@@ -91,6 +91,8 @@ TEST_CASE("an album comes out with its tracks", "[catalog]") {
     // Escapes come out as the characters they stand for.
     CHECK(album->tracks[1].title == "\"Quoted\" Stairs");
     CHECK(album->tracks[1].artist == "The Sample Quartet feat. José Niño");
+    CHECK(album->tracks[1].explicit_words);
+    CHECK_FALSE(first.explicit_words);
 
     // A track with no artwork, on the second disc, with a title in UTF-8.
     const Song& last = album->tracks[2];
@@ -300,6 +302,22 @@ TEST_CASE("null counts as missing", "[catalog]") {
     CHECK(songs_error(R"({"data":null})") == ParseError::NoResource);
 }
 
+TEST_CASE("only an explicit content rating marks a song (#682)", "[catalog]") {
+    Fixture f;
+    const auto list = songs(f, R"({"data":[{"id":"1","attributes":{"contentRating":"explicit"}},
+                            {"id":"2","attributes":{"contentRating":"clean"}},
+                            {"id":"3","attributes":{"contentRating":null}},
+                            {"id":"4","attributes":{"contentRating":"something new"}},
+                            {"id":"5","attributes":{}}]})");
+    REQUIRE(list.has_value());
+    REQUIRE(list->size() == 5);
+    CHECK((*list)[0].explicit_words);
+    for (std::size_t i = 1; i < list->size(); ++i) {
+        INFO(i);
+        CHECK_FALSE((*list)[i].explicit_words);
+    }
+}
+
 TEST_CASE("an id that isn't a number has catalog_id 0", "[catalog]") {
     Fixture f;
     const auto list = songs(f, R"({"data":[{"id":"i.abcDEF123"},{"id":"99999999999999999999"},
@@ -327,6 +345,7 @@ TEST_CASE("a field with the wrong type is an error", "[catalog]") {
              R"({"data":[{"id":"1","attributes":[]}]})",
              R"({"data":[{"id":"1","attributes":{"name":5}}]})",
              R"({"data":[{"id":"1","attributes":{"artistName":true}}]})",
+             R"({"data":[{"id":"1","attributes":{"contentRating":true}}]})",
              R"({"data":[{"id":"1","attributes":{"durationInMillis":"215347"}}]})",
              R"({"data":[{"id":"1","attributes":{"durationInMillis":-1}}]})",
              R"({"data":[{"id":"1","attributes":{"durationInMillis":1.5}}]})",
@@ -713,6 +732,31 @@ TEST_CASE("stations come out in order, without anything else", "[catalog][home]"
     REQUIRE(stations->size() == 2);
     CHECK((*stations)[0].id == "ra.2");
     CHECK((*stations)[1].name == "First Mood");
+}
+
+TEST_CASE("what was played last keeps every kind it can show, in order (#680)", "[catalog][home]") {
+    Fixture f;
+    const PaddedBody body(R"({"data":[
+        {"id":"l.abc","type":"library-albums","href":"/v1/me/library/albums/l.abc",
+         "attributes":{"name":"Kept Album","artistName":"Someone"}},
+        {"id":"ra.1","type":"stations","attributes":{"name":"Radio"}},
+        {"id":"42","type":"songs"},
+        {"id":"pl.x","type":"playlists","attributes":{"name":"Mix","curatorName":"Apple"}}]})");
+    const auto items = f.parser.parse_recently_played(body.span(), f.arena);
+    REQUIRE(items.has_value());
+    REQUIRE(items->size() == 3);
+    CHECK((*items)[0].kind == am::net::HomeItemKind::Album);
+    CHECK((*items)[0].id == "l.abc");
+    CHECK((*items)[0].href == "/v1/me/library/albums/l.abc");
+    CHECK((*items)[0].by == "Someone");
+    CHECK((*items)[1].kind == am::net::HomeItemKind::Station);
+    CHECK((*items)[2].name == "Mix");
+
+    const PaddedBody empty(R"({"data":[]})");
+    CHECK(f.parser.parse_recently_played(empty.span(), f.arena).has_value());
+    const PaddedBody missing(R"({"errors":[]})");
+    CHECK(f.parser.parse_recently_played(missing.span(), f.arena).error() ==
+          ParseError::NoResource);
 }
 
 TEST_CASE("the Home page's answers: empty is fine, missing or wrong isn't", "[catalog][home]") {

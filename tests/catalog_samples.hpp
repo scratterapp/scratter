@@ -57,7 +57,8 @@ inline std::string make_playlist_json(std::size_t tracks) {
             n,
             R"(/source/{w}x{h}bb.jpg","width":3000},)"
             R"("composerName":"Composer )",
-            n, R"(","discNumber":1,"durationInMillis":)", std::to_string(180000 + i),
+            n, R"(","contentRating":"explicit","discNumber":1,"durationInMillis":)",
+            std::to_string(180000 + i),
             R"(,"genreNames":["Pop","Music"],"hasLyrics":true,"hasTimeSyncedLyrics":true,)"
             R"("isAppleDigitalMaster":true,"isMasteredForItunes":true,"audioLocale":"en-US",)"
             R"("audioTraits":["atmos","lossless","lossy-stereo","spatial"],)"

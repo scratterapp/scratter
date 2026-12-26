@@ -3,6 +3,7 @@
 #include "client/daemon_link.hpp"
 #include "client/library.hpp"
 #include "client/list_order.hpp"
+#include "client/song_order.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
@@ -60,6 +61,12 @@ class LibraryView {
     // must outlive the view.
     void set_albums(AlbumsView* albums) { albums_ = albums; }
 
+    // Opens on `screen`, before the first frame (#684). Call after the setters;
+    // a screen there's no view for leaves the playlists.
+    void open_screen(LibraryScreen screen);
+    // The one to remember: Settings leaves the one before it.
+    [[nodiscard]] LibraryScreen screen_to_remember() const { return remembered_; }
+
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
     // How the side bar's playlists are sorted (#666).
     [[nodiscard]] ListSort playlist_sort() const { return playlist_sort_; }
@@ -73,6 +80,7 @@ class LibraryView {
     [[nodiscard]] const std::optional<std::vector<std::size_t>>& found() const {
         return find_.rows;
     }
+    [[nodiscard]] SongOrder song_order() const { return find_.order; }
     [[nodiscard]] bool search_open() const { return search_open_; }
     [[nodiscard]] bool settings_open() const { return settings_open_; }
     [[nodiscard]] bool home_open() const { return home_open_; }
@@ -83,6 +91,8 @@ class LibraryView {
     // Whether the last frame scrolled a pane back to where it was, once: that
     // shows a frame later, and no event may come to draw it.
     [[nodiscard]] bool take_scrolled() { return std::exchange(scrolled_, false); }
+    // All the library's songs (#679), rather than a playlist's.
+    [[nodiscard]] bool songs_open() const { return open_id_ == kLibrarySongsId; }
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
     [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
     [[nodiscard]] const SongMenu& song_menu() const { return song_menu_; }
@@ -127,6 +137,7 @@ class LibraryView {
                         std::string_view playlist_name, const DaemonState& state, DaemonLink& link);
     void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);
     void close_panes();
+    void open_songs_of(std::string_view playlist_id, LibraryState& lib);
     void forget_clicks();
     void clear_asked_queue();
     void follow_active_playlist(const DaemonState& state);
@@ -152,6 +163,7 @@ class LibraryView {
     bool scrolled_ = false;
     bool queue_open_ = false;
     bool mini_asked_ = false;
+    LibraryScreen remembered_ = LibraryScreen::Playlists;
     std::optional<SentQueueEdit> last_queue_edit_;
     std::size_t open_ = 0;
     std::string open_id_;
@@ -162,6 +174,10 @@ class LibraryView {
         std::string words;                              // `rows` is for these...
         std::weak_ptr<const PlaylistTracksPage> tracks; // ...in these songs
         std::optional<std::vector<std::size_t>> rows;   // none while the box is empty
+        SongOrder order;                                // from a click on a head (#685)
+        SongOrder sorted_by;                            // `sorted` and `rows` are for this
+        // Every row in that order, or none in the playlist's own.
+        std::optional<std::vector<std::size_t>> sorted;
     };
     Find find_;
     FindBox playlist_find_;

@@ -657,8 +657,12 @@ struct Coverage {
     case Opcode::SetEqualizerReq:
         return {Kind::Command, "equalizer"};
 
-    // The audio mode: not in the daemon yet.
+    // The audio mode, autoplay (#469), stations (#484) and clearing the queue
+    // (#677): not in the daemon yet.
     case Opcode::SetAudioModeReq:
+    case Opcode::SetAutoplayReq:
+    case Opcode::PlayStationReq:
+    case Opcode::QueueClearReq:
         return {Kind::NotYet, {}};
 
     case Opcode::HelloAck:
@@ -674,6 +678,7 @@ struct Coverage {
     case Opcode::QueueListEvent:
     case Opcode::SignInPageEvent:
     case Opcode::EqualizerEvent:
+    case Opcode::StationResultEvent:
         return {Kind::FromDaemon, {}};
     }
     return {Kind::FromDaemon, {}}; // not a listed opcode at all

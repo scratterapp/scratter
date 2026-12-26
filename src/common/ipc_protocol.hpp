@@ -51,6 +51,8 @@ enum class Opcode : std::uint8_t {
     PreviousTrackReq = 0x18,
     SetRepeatModeReq = 0x19,
     SetEqualizerReq = 0x1A,
+    SetAutoplayReq = 0x1B,
+    PlayStationReq = 0x1C,
 
     // Queue mutation (0x20 - 0x2F)
     QueueReplaceReq = 0x20,
@@ -61,6 +63,7 @@ enum class Opcode : std::uint8_t {
     QueuePlayNextReq = 0x25,
     QueueMoveReq = 0x26,
     QueuePlayItemReq = 0x27,
+    QueueClearReq = 0x28,
 
     // Asynchronous daemon events (0x80 - 0xFF)
     CommandAck = 0x80,
@@ -73,6 +76,7 @@ enum class Opcode : std::uint8_t {
     QueueListEvent = 0x87,
     SignInPageEvent = 0x88,
     EqualizerEvent = 0x89,
+    StationResultEvent = 0x8A,
 };
 
 [[nodiscard]] constexpr bool is_known_opcode(Opcode opcode) noexcept {
@@ -94,6 +98,8 @@ enum class Opcode : std::uint8_t {
     case Opcode::PreviousTrackReq:
     case Opcode::SetRepeatModeReq:
     case Opcode::SetEqualizerReq:
+    case Opcode::SetAutoplayReq:
+    case Opcode::PlayStationReq:
     case Opcode::QueueReplaceReq:
     case Opcode::QueueAppendReq:
     case Opcode::QueueRemoveReq:
@@ -102,6 +108,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::QueuePlayNextReq:
     case Opcode::QueueMoveReq:
     case Opcode::QueuePlayItemReq:
+    case Opcode::QueueClearReq:
     case Opcode::CommandAck:
     case Opcode::CommandNak:
     case Opcode::TrackChangedEvent:
@@ -112,6 +119,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::QueueListEvent:
     case Opcode::SignInPageEvent:
     case Opcode::EqualizerEvent:
+    case Opcode::StationResultEvent:
         return true;
     }
     return false;
