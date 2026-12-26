@@ -51,6 +51,21 @@ class Flaky(unittest.TestCase):
         self.assertEqual(ci_report.flaky_jobs(runs), ([("a", "x")], 3))
 
 
+    def test_a_job_that_timed_out_failed(self):
+        runs = [(run("a"), [job("x", 1, 30, "timed_out"), job("x", 31, 32, attempt=2)])]
+        self.assertEqual(ci_report.flaky_jobs(runs), ([("a", "x")], 1))
+
+
+class Steps(unittest.TestCase):
+    def test_only_the_first_try_of_a_run_that_built_counts(self):
+        step = {"name": "Build", "conclusion": "success", "started_at": "2026-12-20T10:01:00Z",
+                "completed_at": "2026-12-20T10:03:00Z"}
+        built = [job(ci_report.BUILD_JOB, 1, 4, steps=[step]), job(ci_report.BUILD_JOB, 5, 9, attempt=2, steps=[step])]
+        documentation = [job("CLAUDE.md rules", 1, 4, steps=[step])]
+        self.assertEqual(ci_report.step_times([(run(), built), (run(), documentation)]),
+                         {(ci_report.BUILD_JOB, "Build"): [2.0]})
+
+
 class Summary(unittest.TestCase):
     def test_says_whether_the_target_was_met(self):
         fast = [(run(), [FIRST, job(ci_report.BUILD_JOB, 2, 4)])]

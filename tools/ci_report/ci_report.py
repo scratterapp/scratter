@@ -12,7 +12,8 @@ Markdown. The two columns of times mean:
                    same run takes when every job gets a runner at once
 
 Only the first try of each run counts towards times, and runs that were cancelled
-or built nothing (documentation only) don't. A job is flaky when it failed and passed on
+or built nothing (documentation only) don't. Runs still going aren't counted, and those
+are the slow ones, so a period that ends now looks a little too fast. A job is flaky when it failed and passed on
 the same commit, so a failure nobody re-ran isn't in the flake rate.
 
 Exits 0 whatever the numbers are; it reports, it doesn't gate.
@@ -30,7 +31,8 @@ import sys
 FIRST_JOB = "Detect platform changes"
 BUILD_JOB = "Linux build (linux-debug)"
 TARGET_P90_MIN = 5.0
-FINISHED = ("success", "failure")
+FINISHED = ("success", "failure", "timed_out")
+MIN_RANKED = 5  # fewer runs than this say too little to call a job or step the slowest
 MAX_PAGES = 10  # GitHub lists at most 1000 runs per query
 
 
@@ -76,15 +78,19 @@ def flaky_jobs(runs: list[tuple[dict, list[dict]]]) -> tuple[list[tuple[str, str
     for run, jobs in runs:
         for job in jobs:
             if job["conclusion"] in FINISHED:
-                results[run["head_sha"], run["event"], job["name"]].add(job["conclusion"])
+                results[run["head_sha"], run["event"], job["name"]].add(job["conclusion"] == "success")
     flaky = [(sha, name) for (sha, _, name), seen in results.items() if len(seen) == 2]
     return sorted(flaky, key=lambda pair: pair[1]), len(results)
 
 
 def step_times(runs: list[tuple[dict, list[dict]]]) -> dict[tuple[str, str], list[float]]:
     times = collections.defaultdict(list)
-    for _, jobs in runs:
+    for run, jobs in runs:
+        if run_times(run, jobs) is None:
+            continue
         for job in jobs:
+            if job["run_attempt"] != 1:
+                continue
             for step in job.get("steps", []):
                 if step["conclusion"] == "success" and step["started_at"] and step["completed_at"]:
                     times[job["name"], step["name"]].append(minutes(step["started_at"], step["completed_at"]))
@@ -107,9 +113,9 @@ def summarize(runs: list[tuple[dict, list[dict]]], pulls: list[dict]) -> str:
             for time in times:
                 for name, length in time["jobs"].items():
                     jobs[name].append(length)
-            slowest = sorted(jobs.items(), key=lambda item: -percentile(item[1], 90))[:3]
+            slowest = sorted(((n, v) for n, v in jobs.items() if len(v) >= MIN_RANKED or len(times) < MIN_RANKED), key=lambda item: -percentile(item[1], 90))[:3]
             lines.append("- Slowest pull request jobs: " + "; ".join(f"{n} {p50_p90(v)}" for n, v in slowest))
-            steps = sorted(step_times(pull_runs).items(), key=lambda item: -percentile(item[1], 90))[:3]
+            steps = sorted(((k, v) for k, v in step_times(pull_runs).items() if len(v) >= MIN_RANKED or len(times) < MIN_RANKED), key=lambda item: -percentile(item[1], 90))[:3]
             lines.append("- Slowest pull request steps: " + "; ".join(f"{j}, {s} {p50_p90(v)}" for (j, s), v in steps))
     flaky, checked = flaky_jobs(runs)
     rate = 100 * len(flaky) / checked if checked else 0.0
@@ -137,6 +143,8 @@ def fetch_runs(repo: str, since: datetime.datetime, until: datetime.datetime) ->
             break
     if len(runs) < found["total_count"]:
         print(f"note: only the newest {len(runs)} of {found['total_count']} runs are counted", file=sys.stderr)
+    if going := sum(r["status"] != "completed" for r in runs):
+        print(f"{going} runs are still going and aren't counted.\n")
     runs = [r for r in runs if r["status"] == "completed" and r["conclusion"] != "cancelled"]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         jobs = pool.map(lambda r: gh_api(f"repos/{repo}/actions/runs/{r['id']}/jobs?filter=all&per_page=100")["jobs"], runs)
