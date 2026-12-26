@@ -116,10 +116,10 @@ enum class AddedBy : std::uint8_t {
 
 // Replaces the queue with this one item; the play state carries over.
 struct LoadTrackBody {
-    std::uint64_t catalog_id;
-    TrackSource source;
+    std::uint64_t catalog_id = 0;
+    TrackSource source = TrackSource::Tone;
     AddedBy added_by = AddedBy::User; // QueueListEvent only: the daemon ignores it in requests
-    std::array<std::uint8_t, 6> reserved;
+    std::array<std::uint8_t, 6> reserved{};
 };
 
 inline constexpr std::size_t kStationIdBytes = 64;
