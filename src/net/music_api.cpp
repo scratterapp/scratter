@@ -196,6 +196,11 @@ HttpRequest library_albums_request(std::string_view developer_token, std::string
     return library_list_request(developer_token, user_token, "albums", limit, origin);
 }
 
+HttpRequest library_songs_request(std::string_view developer_token, std::string_view user_token,
+                                  std::uint32_t limit, std::string_view origin) {
+    return library_list_request(developer_token, user_token, "songs", limit, origin);
+}
+
 std::expected<HttpRequest, HttpError>
 library_playlist_tracks_request(std::string_view developer_token, std::string_view user_token,
                                 std::string_view playlist_id, std::uint32_t limit,
@@ -259,6 +264,15 @@ HttpRequest recent_stations_request(std::string_view developer_token, std::strin
     return HttpRequest{
         .url = std::string(origin) +
                "/v1/me/recent/radio-stations?limit=" + std::to_string(kMaxRecentStations),
+        .headers = auth_headers(developer_token, user_token),
+    };
+}
+
+HttpRequest recently_played_request(std::string_view developer_token, std::string_view user_token,
+                                    std::string_view origin) {
+    return HttpRequest{
+        .url = std::string(origin) +
+               "/v1/me/recent/played?limit=" + std::to_string(kMaxRecentlyPlayed),
         .headers = auth_headers(developer_token, user_token),
     };
 }

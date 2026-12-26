@@ -114,7 +114,8 @@ class Playback {
     [[nodiscard]] CommandStatus play_next(std::span<const common::QueueItem> items);
     // Removing the item that plays goes to the next one as press_next() does,
     // or stops on the new last item. Removing the only one leaves nothing
-    // loaded (TrackSource::None), as at start.
+    // loaded (TrackSource::None), as at start. Nobody asked for either stop, so
+    // what's loaded next plays (#663).
     [[nodiscard]] CommandStatus remove(std::size_t index, std::uint32_t revision);
     [[nodiscard]] CommandStatus move_item(std::size_t from, std::size_t to, std::uint32_t revision);
     // Plays that item with the queue as it is, as press_next() does the next one.

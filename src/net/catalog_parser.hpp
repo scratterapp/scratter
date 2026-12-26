@@ -74,6 +74,7 @@ struct Song {
     std::uint64_t duration_micros = 0; // the same unit as TrackChangedBody
     std::uint32_t track_number = 0;
     std::uint32_t disc_number = 0;
+    bool explicit_words = false; // Apple's "contentRating" says "explicit"
     Artwork artwork;
 };
 
@@ -239,6 +240,11 @@ class CatalogParser {
     // be empty).
     [[nodiscard]] std::expected<std::span<const HomeItem>, ParseError>
     parse_stations(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
+
+    // GET /v1/me/recent/played: albums, playlists and stations, the last played
+    // first (may be empty). Other kinds are left out.
+    [[nodiscard]] std::expected<std::span<const HomeItem>, ParseError>
+    parse_recently_played(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
 
     // GET /v1/me/storefront: the store's two letters ("ca"), or NoResource.
     [[nodiscard]] std::expected<std::string_view, ParseError>

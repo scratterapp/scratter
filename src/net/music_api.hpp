@@ -39,6 +39,7 @@ inline constexpr std::uint32_t kMaxLibraryLimit = 100;
 // most this many.
 inline constexpr std::uint32_t kMaxRecommendations = 30;
 inline constexpr std::uint32_t kMaxRecentStations = 10;
+inline constexpr std::uint32_t kMaxRecentlyPlayed = 10; // Apple's most per page
 // Apple answers /songs?ids= for at most this many ids at once.
 inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
 
@@ -93,6 +94,13 @@ inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
                                                  std::uint32_t limit = kMaxLibraryLimit,
                                                  std::string_view origin = kMusicApiOrigin);
 
+// GET /v1/me/library/songs for all the songs in the signed-in user's library, as
+// library_albums_request(). The answer goes to CatalogParser::parse_song_list().
+[[nodiscard]] HttpRequest library_songs_request(std::string_view developer_token,
+                                                std::string_view user_token,
+                                                std::uint32_t limit = kMaxLibraryLimit,
+                                                std::string_view origin = kMusicApiOrigin);
+
 // GET /v1/me/library/playlists/{playlist_id}/tracks, up to `limit` per page
 // (1 to kMaxLibraryLimit; clamped). Needs both tokens. Refuses
 // (HttpError::BadRequest) an empty, "." or ".." playlist_id. The answer goes
@@ -121,6 +129,13 @@ library_next_request(std::string_view developer_token, std::string_view user_tok
 // mood ones (Feel Good) too. Needs both tokens. The answer goes to
 // CatalogParser::parse_stations().
 [[nodiscard]] HttpRequest recent_stations_request(std::string_view developer_token,
+                                                  std::string_view user_token,
+                                                  std::string_view origin = kMusicApiOrigin);
+
+// GET /v1/me/recent/played: the albums, playlists and stations the user played
+// last. Needs both tokens. The answer goes to
+// CatalogParser::parse_recently_played().
+[[nodiscard]] HttpRequest recently_played_request(std::string_view developer_token,
                                                   std::string_view user_token,
                                                   std::string_view origin = kMusicApiOrigin);
 

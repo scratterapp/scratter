@@ -138,16 +138,28 @@ float settled_drift_ppm(bool paced, double producer_ppm, int callbacks, int seco
 
 } // namespace
 
-// [slow]: the mutation job (one run per mutant) skips it; test_resampler_drift covers the
-// controller.
+// [slow]: the mutation job (one run per mutant) skips these; test_resampler_drift covers the
+// controller. One case each, so ctest runs them side by side: under ASan each takes about 20 s.
 TEST_CASE("a tone written by the clock lets the drift controller settle (#85)",
           "[audio_path][slow]") {
-    for (const int callbacks : {1, 4}) {
-        CAPTURE(callbacks);
-        CHECK(std::abs(settled_drift_ppm(true, 0.0, callbacks, 120)) < 20.0f);
-        CHECK(std::abs(settled_drift_ppm(true, -100.0, callbacks, 120) + 100.0f) < 20.0f);
-    }
-    // The old way (#85): the fill stays under target and the integral runs to the clamp.
+    CHECK(std::abs(settled_drift_ppm(true, 0.0, 1, 120)) < 20.0f);
+}
+
+TEST_CASE("it settles with four callbacks to a period too (#85)", "[audio_path][slow]") {
+    CHECK(std::abs(settled_drift_ppm(true, 0.0, 4, 120)) < 20.0f);
+}
+
+TEST_CASE("a clock 100 ppm slow settles at -100 ppm (#85)", "[audio_path][slow]") {
+    CHECK(std::abs(settled_drift_ppm(true, -100.0, 1, 120) + 100.0f) < 20.0f);
+}
+
+TEST_CASE("a clock 100 ppm slow settles with four callbacks to a period too (#85)",
+          "[audio_path][slow]") {
+    CHECK(std::abs(settled_drift_ppm(true, -100.0, 4, 120) + 100.0f) < 20.0f);
+}
+
+TEST_CASE("topping the ring up instead runs the drift to its clamp (#85)", "[audio_path][slow]") {
+    // The old way: the fill stays under target and the integral runs to the clamp.
     CHECK(settled_drift_ppm(false, 0.0, 4, 120) < -500.0f);
 }
 
