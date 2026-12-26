@@ -1358,3 +1358,124 @@ TEST_CASE("an album's songs can be shown while others play and are queued (#607)
     CHECK(lib.state().shown_songs.status == FetchStatus::Idle);
     CHECK(lib.fetch_item_songs("/v1/me/library/albums/l.1", ItemUse::Show) == shown + 1);
 }
+
+TEST_CASE("save() posts once, takes a 202 and never sends twice (#674)", "[library][save]") {
+    using am::net::SaveTo;
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    const am::net::CatalogRef song{.kind = am::net::CatalogKind::Song, .id = "1234"};
+    CHECK(lib.save(SaveTo::Library, {.kind = am::net::CatalogKind::Song, .id = "i.1"}) == 0);
+
+    struct Case {
+        SaveTo to;
+        std::string path;
+        Answer answer;
+        SongAddStatus status;
+        std::string_view message;
+    };
+    const std::string add = "/v1/me/library?ids[songs]=1234";
+    const std::string favorite = "/v1/me/favorites?ids[songs]=1234";
+    const Case cases[] = {
+        {SaveTo::Library, add, {.status = 202}, SongAddStatus::Added, ""},
+        {SaveTo::Favorites, favorite, {.status = 202}, SongAddStatus::Added, ""},
+        {SaveTo::Library,
+         add,
+         {.status = 401},
+         SongAddStatus::NotAdded,
+         "Apple refused the developer token (401)"},
+        {SaveTo::Library,
+         add,
+         {.status = 403},
+         SongAddStatus::NotAdded,
+         "Apple didn't allow it (403)"},
+        {SaveTo::Favorites,
+         favorite,
+         {.status = 404},
+         SongAddStatus::NotAdded,
+         "Apple can't find it (404)"},
+        {SaveTo::Favorites,
+         favorite,
+         {.status = 429},
+         SongAddStatus::NotAdded,
+         "too many requests (429), wait a moment"},
+        {SaveTo::Library, add, {.status = 500}, SongAddStatus::Unknown, ""},
+        {SaveTo::Favorites, favorite, {.hang_up = true}, SongAddStatus::Unknown, ""},
+    };
+    int sent = 0;
+    for (const Case& c : cases) {
+        INFO(c.path << ' ' << c.answer.status);
+        server.answer(c.path, c.answer);
+        const std::uint64_t id = lib.save(c.to, song);
+        REQUIRE(id != 0);
+        ++sent;
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.id == id);
+        CHECK(lib.state().add.status == c.status);
+        CHECK(lib.state().add.message == c.message);
+        CHECK(server.last_request().starts_with("POST " + c.path + " HTTP/1.1\r\n"));
+        CHECK(server.last_request().ends_with("\r\n\r\n")); // no body
+        std::this_thread::sleep_for(50ms);                  // a retry would come at once
+        CHECK(server.requests() == sent);                   // and no list is asked for
+    }
+    CHECK(keyring.reads() == 3); // again after the 401 and after the 403
+}
+
+TEST_CASE("one save or add at a time (#674)", "[library][save]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/v1/me/favorites?ids[albums]=55", Answer{.status = 202, .delay = 200ms});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    const am::net::CatalogRef album{.kind = am::net::CatalogKind::Album, .id = "55"};
+    REQUIRE(lib.save(am::net::SaveTo::Favorites, album) != 0);
+    CHECK(lib.save(am::net::SaveTo::Library, album) == 0);
+    CHECK(lib.add_song("p.1", 1234) == 0);
+    REQUIRE(wakes.wait_for(lib, add_done));
+    CHECK(lib.state().add.status == SongAddStatus::Added);
+    CHECK(server.requests() == 1);
+}
+
+TEST_CASE("an album or a playlist added to the library has its list fetched again (#674)",
+          "[library][save]") {
+    using am::net::CatalogKind;
+    using am::net::SaveTo;
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(playlists_path(), Answer{.body = std::string{kPlaylistsPage2}});
+    server.answer(std::string{kAlbumsPath}, Answer{.body = std::string{kAlbumsPage2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    lib.load();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    lib.load_albums();
+    REQUIRE(wakes.wait_for(lib, albums_done));
+
+    SECTION("an album") {
+        server.answer("/v1/me/library?ids[albums]=55", Answer{.status = 202});
+        server.answer(std::string{kAlbumsPath}, Answer{.body = R"({"data":[]})"});
+        REQUIRE(lib.save(SaveTo::Library, {.kind = CatalogKind::Album, .id = "55"}) != 0);
+        REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) {
+            return s.albums.page && s.albums.page->albums.empty();
+        }));
+        CHECK(server.requests() == 4);
+    }
+    SECTION("a playlist") {
+        server.answer("/v1/me/library?ids[playlists]=pl.a", Answer{.status = 202});
+        server.answer(playlists_path(), Answer{.body = std::string{kBothPlaylists}});
+        REQUIRE(lib.save(SaveTo::Library, {.kind = CatalogKind::Playlist, .id = "pl.a"}) != 0);
+        REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) { return playlist_count(s) == 2; }));
+        CHECK(server.requests() == 4);
+    }
+    SECTION("a favorite changes neither") {
+        server.answer("/v1/me/favorites?ids[albums]=55", Answer{.status = 202});
+        REQUIRE(lib.save(SaveTo::Favorites, {.kind = CatalogKind::Album, .id = "55"}) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        std::this_thread::sleep_for(100ms);
+        CHECK(server.requests() == 3);
+    }
+}

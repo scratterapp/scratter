@@ -2,8 +2,8 @@
 
 // Requests to the Apple Music API (https://api.music.apple.com), ready for
 // HttpClient: catalog search, the signed-in user's library playlists and tracks,
-// and what's on their Home page (get()), and adding tracks to a playlist or
-// making a new one (post()).
+// and what's on their Home page (get()), and adding tracks to a playlist, making
+// a new one, or saving something to their library or favorites (post()).
 //
 //   const auto token = read_developer_token(*saved);  // developer_token.hpp
 //   http->get(catalog_search_request(token->text, "us", "daft punk", 5));
@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -197,5 +198,31 @@ create_playlist_request(std::string_view developer_token, std::string_view user_
 
 // What an add_playlist_tracks_request() or a create_playlist_request() came to.
 [[nodiscard]] AddTracksResult add_tracks_result(const HttpResponse& response) noexcept;
+
+// What of the catalog can go into the user's library or favorites.
+enum class CatalogKind : std::uint8_t { Song, Album, Playlist };
+enum class SaveTo : std::uint8_t { Library, Favorites };
+
+struct CatalogRef {
+    CatalogKind kind = CatalogKind::Song;
+    std::string_view id;
+};
+
+// Whether `id` is a catalog id of that kind: digits for a song or an album,
+// "pl.<...>" for a playlist. A library's ids ("i.", "l.", "p.") are neither.
+[[nodiscard]] bool valid_catalog_id(CatalogKind kind, std::string_view id) noexcept;
+
+// The album or playlist at `href` when it's one in a store's catalog
+// ("/v1/catalog/ca/albums/1"); nothing for a library's, a station, or anything
+// else. The id points into `href`.
+[[nodiscard]] std::optional<CatalogRef> catalog_ref_from_href(std::string_view href) noexcept;
+
+// POST /v1/me/library?ids[songs]=ID or /v1/me/favorites?ids[songs]=ID (also
+// albums and playlists), with no body. Needs both tokens. Sent and read like
+// add_playlist_tracks_request(); Apple answers 202. Neither can be undone
+// through the API. Refuses (HttpError::BadRequest) what valid_catalog_id() does.
+[[nodiscard]] std::expected<HttpRequest, HttpError>
+save_request(std::string_view developer_token, std::string_view user_token, SaveTo to,
+             CatalogRef item, std::string_view origin = kMusicApiOrigin);
 
 } // namespace am::net

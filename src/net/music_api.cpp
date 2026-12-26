@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -377,6 +378,60 @@ std::expected<HttpRequest, HttpError> create_playlist_request(std::string_view d
     append_tracks(body, tracks);
     body += "}}";
     return json_post(std::move(url), std::move(body), developer_token, user_token);
+}
+
+bool valid_catalog_id(CatalogKind kind, std::string_view id) noexcept {
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    if (kind != CatalogKind::Playlist) {
+        return !id.empty() && std::ranges::all_of(id, digit);
+    }
+    constexpr std::string_view kPrefix = "pl.";
+    return id.size() > kPrefix.size() && id.starts_with(kPrefix) &&
+           std::ranges::all_of(id.substr(kPrefix.size()), [&](char c) {
+               return digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' ||
+                      c == '-' || c == '_';
+           });
+}
+
+std::optional<CatalogRef> catalog_ref_from_href(std::string_view href) noexcept {
+    if (!href.starts_with("/v1/catalog/") || !valid_item_href(href)) {
+        return std::nullopt;
+    }
+    const std::size_t slash = href.rfind('/');
+    const CatalogRef item{.kind = href.substr(0, slash).ends_with("/albums")
+                                      ? CatalogKind::Album
+                                      : CatalogKind::Playlist,
+                          .id = href.substr(slash + 1)};
+    if (!valid_catalog_id(item.kind, item.id)) {
+        return std::nullopt;
+    }
+    return item;
+}
+
+std::expected<HttpRequest, HttpError> save_request(std::string_view developer_token,
+                                                   std::string_view user_token, SaveTo to,
+                                                   CatalogRef item, std::string_view origin) {
+    if (!valid_catalog_id(item.kind, item.id)) {
+        return std::unexpected(HttpError::BadRequest);
+    }
+    std::string url(origin);
+    url += to == SaveTo::Library ? "/v1/me/library" : "/v1/me/favorites";
+    switch (item.kind) {
+    case CatalogKind::Song:
+        url += "?ids[songs]=";
+        break;
+    case CatalogKind::Album:
+        url += "?ids[albums]=";
+        break;
+    case CatalogKind::Playlist:
+        url += "?ids[playlists]=";
+        break;
+    }
+    url += item.id;
+    return HttpRequest{
+        .url = std::move(url),
+        .headers = auth_headers(developer_token, user_token),
+    };
 }
 
 AddTracksResult add_tracks_result(const HttpResponse& response) noexcept {
