@@ -54,6 +54,7 @@ amctl() {
 }
 rounds=0
 failed=0
+error=
 while sleep 1 && kill -0 "$soak" 2>/dev/null; do
     if error=$(amctl ping && amctl status --json && amctl equalizer on && amctl volume 40 &&
         amctl queue add tone && amctl queue remove 2 && amctl equalizer off); then
@@ -68,5 +69,12 @@ done
 status=0
 wait "$soak" || status=$?
 echo "$rounds rounds of amctl commands went through, $failed failed"
+if [ "$rounds" -eq 0 ]; then echo "the last error: $error"; fi
 if [ "$rounds" -eq 0 ] || [ "$failed" -gt 0 ]; then status=1; fi
+if [ "$status" -ne 0 ]; then
+    for log in pipewire wireplumber; do
+        echo "--- $log.log"
+        tail -n 50 "$dir/$log.log"
+    done
+fi
 exit "$status"
