@@ -361,7 +361,7 @@ src/pal/          platform layer: interfaces/, linux/, win32/
 src/daemon/       scratterd: audio engine, hidden browser (cef_host/, browser_host/), commands
 src/client/       am-ui: the window (library, search, now playing) and its link to the daemon
 src/net/          Apple Music web API client: libcurl, the catalog parser, developer token
-tools/            amctl, the 50-relaunch test, soak and performance tools
+tools/            amctl, a script that drives the window, the 50-relaunch test, soak and performance tools
 tests/            Catch2 tests, one executable per file, plus fuzzers
 docs/             the full documentation (list below)
 packaging/        Linux launcher entry, icons and Arch package, Windows icon and installer

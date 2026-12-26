@@ -490,6 +490,22 @@ if(LINUX)
                          -- --no-audio --tone)
         set_tests_properties(relaunch_smoke PROPERTIES
                              ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
+
+        # The real window on a hidden X screen (tools/try_window/try_window.py),
+        # where its programs are installed.
+        find_program(AM_XVFB Xvfb)
+        find_program(AM_XDOTOOL xdotool)
+        find_program(AM_IMAGEMAGICK_IMPORT import)
+        if(AM_XVFB AND AM_XDOTOOL AND AM_IMAGEMAGICK_IMPORT)
+            add_test(NAME try_window
+                     COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/try_window/try_window.py"
+                             --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>"
+                             --out "${CMAKE_CURRENT_BINARY_DIR}/try_window"
+                             "key space" "shot paused")
+            set_tests_properties(try_window PROPERTIES LABELS smoke TIMEOUT 120
+                                 PASS_REGULAR_EXPRESSION "state: +paused"
+                                 FAIL_REGULAR_EXPRESSION "FAIL")
+        endif()
     endif()
 endif()
 
