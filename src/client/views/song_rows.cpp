@@ -45,25 +45,54 @@ Columns columns_of(SongTable table) {
 
 } // namespace
 
-void draw_song_heads(const Fonts& fonts, SongTable table, float y) {
+void draw_song_heads(const Fonts& fonts, SongTable table, float y, SongOrder* order) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     const Columns at_x = columns_of(table);
-    const auto head = [&](float x, const char* text) {
+    ImDrawList& draw = *ImGui::GetWindowDrawList();
+    const auto head = [&](float x, const char* text, SongColumn column) {
+        const bool sorted = order != nullptr && order->by == column && column != SongColumn::Number;
+        bool hovered = false;
+        ImGui::PushFont(fonts.body_bold, kBodySize * 0.72f);
+        const float width = ImGui::CalcTextSize(text).x;
+        ImGui::PopFont();
+        const float arrow = em * 0.8f; // room for it, next to the word
+        // The last column's words end at the edge, so its arrow goes before.
+        const bool arrow_first = column == SongColumn::Time;
+        if (order != nullptr) {
+            ImGui::SetCursorScreenPos({arrow_first ? x - arrow : x, y - em * 0.3f});
+            if (ImGui::InvisibleButton(text, {width + arrow, em * 1.4f},
+                                       ImGuiButtonFlags_EnableNav)) {
+                *order = order_after_click(*order, column);
+            }
+            hovered = ImGui::IsItemHovered();
+            ImGui::SetItemTooltip("%s", column == SongColumn::Number ? "The playlist's own order"
+                                                                     : "Sort by this");
+        }
+        const ImVec4 color = sorted || hovered ? kText : kTextDim;
+        if (sorted) {
+            const float middle = arrow_first ? x - arrow * 0.6f : x + width + arrow * 0.6f;
+            const float up = y + em * 0.24f;
+            const float down = y + em * 0.52f;
+            const float tip = order->backwards ? down : up;
+            const float base = order->backwards ? up : down;
+            draw.AddTriangleFilled({middle, tip}, {middle - em * 0.2f, base},
+                                   {middle + em * 0.2f, base}, to_u32(color));
+        }
         ImGui::SetCursorScreenPos({x, y});
-        small_caps(fonts, text, kTextDim);
+        small_caps(fonts, text, color);
     };
-    head(at_x.left, "#");
-    head(at_x.title_x, "TITLE");
+    head(at_x.left, "#", SongColumn::Number);
+    head(at_x.title_x, "TITLE", SongColumn::Title);
     if (at_x.album_shown) {
-        head(at_x.album_x, "ALBUM");
+        head(at_x.album_x, "ALBUM", SongColumn::Album);
     }
     ImGui::PushFont(fonts.body_bold, kBodySize * 0.72f);
     const float time_head_width = ImGui::CalcTextSize("TIME").x;
     ImGui::PopFont();
-    head(at_x.right - time_head_width, "TIME");
+    head(at_x.right - time_head_width, "TIME", SongColumn::Time);
     const float rule_y = y + em * 1.3f;
-    ImGui::GetWindowDrawList()->AddLine({at_x.left, rule_y}, {at_x.right, rule_y}, to_u32(kRaised));
+    draw.AddLine({at_x.left, rule_y}, {at_x.right, rule_y}, to_u32(kRaised));
     ImGui::SetCursorScreenPos({at_x.left, rule_y + em * 0.5f});
 }
 
