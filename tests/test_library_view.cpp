@@ -686,6 +686,27 @@ TEST_CASE("the box above a playlist's songs finds the ones with those words (#62
         REQUIRE(scene.wait_until_loaded());
         CHECK_FALSE(scene.view.found());
     }
+
+    SECTION("and still does when the library comes back before the next frame") {
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        scene.state.auth = am::common::AuthState::SignedIn;
+        scene.library.load();
+        for (int i = 0; i < 500 && scene.library.state().status != am::client::LibraryStatus::Ready;
+             ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        scene.library.open_playlist("p.1");
+        for (int i = 0;
+             i < 500 && scene.library.state().tracks_status != am::client::TracksStatus::Ready;
+             ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        REQUIRE(scene.library.state().tracks_status == am::client::TracksStatus::Ready);
+        scene.frame();
+        scene.frame();
+        CHECK_FALSE(scene.view.found());
+    }
 }
 
 TEST_CASE("the player bar's title goes back to now playing") {

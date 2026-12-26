@@ -72,13 +72,13 @@ class Report(unittest.TestCase):
     def test_command_line_writes_the_summary_and_fails_on_no_results(self):
         script = str(HERE / "mutation_report.py")
         empty = subprocess.run([sys.executable, "-I", script, str(self.dir)],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(empty.returncode, 1)
 
         write_report(self.dir / "test_x.sqlite", [("/r/src/common/a.hpp", 1, 1, "cxx_eq_to_ne", "!=", PASSED)])
         summary = self.dir / "summary.md"
         result = subprocess.run([sys.executable, "-I", script, str(self.dir), "--summary", str(summary)],
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0)
         self.assertIn("0 of 1 mutants caught", result.stdout)
         self.assertTrue(summary.read_text(encoding="utf-8").startswith("## Mutation testing\n"))
