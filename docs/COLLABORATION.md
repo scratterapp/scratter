@@ -1,8 +1,7 @@
 # Collaboration guide
 
-`@cocoa55` and `@kerelosgayed` work in parallel behind `src/pal/`. The daemon
-and client consume platform-neutral interfaces and never contain platform
-conditionals.
+`@cocoa55` and `@kerelosgayed` work in parallel behind `src/pal/`, whose
+interfaces are all the daemon and client see of a platform.
 
 ## Platform mapping
 
@@ -27,7 +26,7 @@ conditionals.
 5. Connect the module through `am_pal`, then run daemon/client smoke tests on both
    platforms.
 6. Integrate cross-platform behavior only after both implementations pass their
-   local tests; keep UI and daemon code free of platform branches.
+   local tests.
 
 CI builds both platforms for every pull request, except one that changes only
 documentation. On `main`, merges that land while a run is going share the next run.
@@ -37,12 +36,9 @@ documentation. On `main`, merges that land while a run is going share the next r
 1. Pick an issue from the pinned roadmap whose "blocked by" items are all closed.
    Shared items (`src/common/`, `src/pal/interfaces/`) come before the platform items
    that build on them.
-2. Branch from `main` with a plain name: `feature/crc32c`, `fix/ipc-frame`.
-3. Write the test first when you can. Every `tests/test_*.cpp` is its own executable
-   listed in `AM_TESTS` in `tests/CMakeLists.txt`; `ctest` fails if one is missing.
-4. Build and test with `linux-debug` (or `windows-msvc-debug`), then run the sanitizer
-   that matters for the change: `linux-tsan` for anything with threads, `linux-asan`
-   for anything that parses bytes or does pointer math.
+2. Branch from `main`: `feature/crc32c`, `fix/ipc-frame`.
+3. Write the test first when you can.
+4. Build and test as `CLAUDE.md` says (on Windows with `windows-msvc-debug`).
 5. Open a PR. When it touches a shared contract or Windows code, CODEOWNERS asks
    both robbie and kero, and it can't merge without the other one's approval.
    Anywhere else, ask for a review yourself.
