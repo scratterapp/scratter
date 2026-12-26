@@ -212,6 +212,7 @@ CommandStatus Playback::remove(std::size_t index, std::uint32_t revision) {
         switching_->resume = PlaybackState::Stopped;
     }
     switching_->stopped_itself = stopped_itself;
+    started_quiet_ = !stopped && *removal == QueueRemoval::Stop; // as after Emptied
     return CommandStatus::Ok;
 }
 
@@ -334,7 +335,9 @@ CommandStatus Playback::previous() {
     const std::size_t to = queue_.previous_index(position, repeat_ == common::RepeatMode::All);
     if (to == queue_.index() && !switching_ && !song_needs_reload_ && !stopped &&
         length() > microseconds{0}) {
-        return seek(microseconds{0});
+        // Failed when the browser can't start, as for every other item (#664).
+        const CommandStatus ready = ready_for(source_);
+        return ready == CommandStatus::Ok ? seek(microseconds{0}) : ready;
     }
     return play_item(to);
 }
@@ -625,7 +628,11 @@ CommandStatus Playback::on_signed_in() {
     if (song_known() && !song_.preview) {
         return CommandStatus::Ok;
     }
-    return play_item(queue_.index());
+    // Not something the user asked for, so a quiet stop lasts.
+    const bool quiet = std::exchange(started_quiet_, false);
+    const CommandStatus status = play_item(queue_.index());
+    started_quiet_ = quiet;
+    return status;
 }
 
 bool Playback::on_signed_out() {
