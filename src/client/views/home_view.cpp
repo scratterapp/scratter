@@ -50,8 +50,6 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu
         }
         ImGui::EndDisabled();
     }
-    // At the top, where it's seen: the page is long, and only what was clicked
-    // last matters.
     if (const std::string_view why = player_.problem().empty() ? problem : player_.problem();
         !why.empty()) {
         ImGui::Dummy({0.0f, em * 0.3f});

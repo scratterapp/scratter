@@ -1,10 +1,5 @@
-// Tests for the Linux side of browser_files.hpp, including the sandbox check
-// (browser_sandbox.cpp).
-//
-// browser_profile_dir() puts the profile in $XDG_RUNTIME_DIR when that's a
-// private tmpfs, else under $XDG_CACHE_HOME or $HOME, so each test points them
-// at fresh folders (the runtime one under /dev/shm, a tmpfs) and puts the old
-// values back after. None touches the real ones.
+// Each test points the runtime, cache and home folders at fresh ones (runtime under /dev/shm, a
+// tmpfs), so none touches the real ones.
 
 #include "browser_files.hpp"
 #include "pal/linux/browser_files_internal.hpp"
@@ -40,8 +35,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// Sets (or, given nullopt, unsets) an environment variable for as long as it
-// lives, then puts the old value back.
 class ScopedEnv {
   public:
     ScopedEnv(const char* name, const std::optional<std::string>& value) : name_(name) {
@@ -69,8 +62,6 @@ class ScopedEnv {
     std::optional<std::string> old_;
 };
 
-// Sets XDG_CACHE_HOME to an empty temporary folder for as long as it lives,
-// then deletes the folder and restores the variable.
 class TempCacheHome {
   public:
     TempCacheHome()
@@ -100,12 +91,9 @@ class TempCacheHome {
   private:
     fs::path root_;
     std::optional<std::string> old_;
-    // Without a runtime folder the profile stays under the cache folder, and
-    // nothing goes in the real one.
     ScopedEnv no_runtime_{"XDG_RUNTIME_DIR", std::nullopt};
 };
 
-// The permission bits of `path`, as in `ls -l` (0700 is rwx------).
 fs::perms mode_of(const fs::path& path) { return fs::status(path).permissions() & fs::perms::mask; }
 
 } // namespace
@@ -138,8 +126,6 @@ TEST_CASE("a profile left readable by an older build is made private") {
     CHECK(mode_of(*dir) == fs::perms::owner_all);
 }
 
-// The app's cache folder holds the profile, and whatever else goes there
-// (a launcher's log, say), so it's the owner's alone too (#294).
 TEST_CASE("only its owner can open the app's cache folder") {
     TempCacheHome home;
     auto dir = am::pal::browser_profile_dir();
@@ -163,7 +149,7 @@ TEST_CASE("an app cache folder others could open is made private, and what's in 
 }
 
 TEST_CASE("without XDG_CACHE_HOME the browser profile goes under ~/.cache") {
-    TempCacheHome home; // only for its folder, and to restore XDG_CACHE_HOME
+    TempCacheHome home;
     const ScopedEnv no_xdg("XDG_CACHE_HOME", std::nullopt);
     const ScopedEnv fake_home("HOME", home.root().string());
 
@@ -204,22 +190,15 @@ TEST_CASE("a cache folder that's really a file is reported") {
     CHECK(dir.error());
 }
 
-// The profile in memory (#266): which $XDG_RUNTIME_DIR it accepts, and what
-// it deletes of the profile older builds kept under the cache folder
-// (browser_files_internal.hpp).
-
 namespace {
 
 namespace profile = am::pal::linux_profile;
 
-// A private folder on /dev/shm (a tmpfs) as $XDG_RUNTIME_DIR, and a fresh
-// cache folder, for as long as it lives. `usable` is false on a machine whose
-// /dev/shm isn't a tmpfs; the tests that need it skip there.
 class TempRuntimeDir {
   public:
     TempRuntimeDir() {
         std::string name = "/dev/shm/am_test_runtime.XXXXXX";
-        if (::mkdtemp(name.data()) != nullptr) { // 0700, ours
+        if (::mkdtemp(name.data()) != nullptr) {
             root_ = name;
             const auto facts = profile::folder_facts(root_);
             usable_ = facts && facts->tmpfs;
@@ -237,7 +216,7 @@ class TempRuntimeDir {
     [[nodiscard]] bool usable() const { return usable_; }
 
   private:
-    TempCacheHome cache_; // also unsets XDG_RUNTIME_DIR, so it comes first
+    TempCacheHome cache_;
     fs::path root_;
     bool usable_ = false;
     std::optional<ScopedEnv> runtime_;
@@ -263,9 +242,6 @@ bool exists_as_link_or_file(const fs::path& path) {
     return fs::symlink_status(path, error).type() != fs::file_type::not_found;
 }
 
-// A profile like the ones builds before #266 left under the cache folder:
-// cookies and local storage in Default/, a Chromium temporary file, and what
-// a profile on disk keeps between starts.
 fs::path plant_old_profile(const fs::path& cache) {
     const auto old = cache / am::common::kAppName / "browser";
     REQUIRE(fs::create_directories(old / "Default" / "Local Storage" / "leveldb"));
@@ -284,14 +260,12 @@ std::string this_host() {
     return host.data();
 }
 
-// A SingletonLock in `profile` pointing at `target`, as Chromium makes it.
 void lock_profile(const fs::path& profile, const std::string& target) {
     std::error_code error;
     fs::create_symlink(target, profile / "SingletonLock", error);
     REQUIRE_FALSE(error);
 }
 
-// The pid of a process that has exited and been reaped.
 pid_t gone_pid() {
     const pid_t child = ::fork();
     if (child == 0) {
@@ -302,8 +276,6 @@ pid_t gone_pid() {
     return child;
 }
 
-// A child process, killed and reaped at the end. `input`, if given, is our end
-// of what it reads from, closed after.
 class ChildProcess {
   public:
     explicit ChildProcess(pid_t pid, int input = -1) : pid_(pid), input_(input) {}
@@ -326,10 +298,8 @@ class ChildProcess {
     int input_;
 };
 
-// Starts `cat`, a program that isn't ours, with `open_file` open if given.
-// posix_spawnp() returns while the kernel is still switching the child to its
-// new program, when /proc/<pid>/exe can still name this one (#536). So this
-// sends `cat` a byte and waits for it to come back, which only `cat` does.
+// Waits for `cat` to echo a byte: posix_spawnp() can return while /proc/<pid>/exe still names this
+// program (#536).
 ChildProcess start_other_program(const std::optional<fs::path>& open_file = std::nullopt) {
     std::array<int, 2> ends{};
     REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends.data()) == 0);
@@ -354,9 +324,7 @@ ChildProcess start_other_program(const std::optional<fs::path>& open_file = std:
     return ChildProcess(pid, ends[0]);
 }
 
-// Starts another process of this test program, as another daemon would be.
-// `hidden` keeps others from reading its /proc/<pid>/exe and fd, and `name`
-// renames it.
+// `hidden` keeps others from reading its /proc/<pid>/exe and fd.
 pid_t start_own_program(bool hidden = false, const char* name = nullptr) {
     std::array<int, 2> ready{};
     REQUIRE(::pipe(ready.data()) == 0);
@@ -377,13 +345,12 @@ pid_t start_own_program(bool hidden = false, const char* name = nullptr) {
     }
     ::close(ready[1]);
     char byte = 0;
-    CHECK(::read(ready[0], &byte, 1) == 0); // the end of the pipe: the child is set up
+    CHECK(::read(ready[0], &byte, 1) == 0);
     ::close(ready[0]);
     REQUIRE(pid > 0);
     return pid;
 }
 
-// Facts for usable_runtime_dir(), without a real folder.
 template <bool Directory, bool Tmpfs, bool Ours, bool Private>
 std::expected<profile::FolderFacts, std::error_code> facts_of(const fs::path& /*dir*/) {
     return profile::FolderFacts{
@@ -439,8 +406,6 @@ TEST_CASE("the facts about a real folder on /dev/shm say tmpfs, ours, private") 
 }
 
 TEST_CASE("the facts about a folder on disk don't say tmpfs") {
-    // The build folder this test runs in, which is on disk on any machine
-    // that builds; skipped where it isn't.
     const auto facts = profile::folder_facts(fs::current_path());
     REQUIRE(facts.has_value());
     if (facts->tmpfs) {
@@ -461,7 +426,6 @@ TEST_CASE("with a private tmpfs runtime folder the profile goes there, private")
     CHECK(fs::is_directory(*dir));
     CHECK(mode_of(*dir) == fs::perms::owner_all);
     CHECK(mode_of(dir->parent_path()) == fs::perms::owner_all);
-    // Nothing made under the cache folder.
     const char* cache = std::getenv("XDG_CACHE_HOME");
     REQUIRE(cache != nullptr);
     CHECK_FALSE(fs::exists(fs::path(cache) / am::common::kAppName));
@@ -488,7 +452,6 @@ TEST_CASE("with the profile in memory the old one under the cache folder goes en
     const char* cache = std::getenv("XDG_CACHE_HOME");
     REQUIRE(cache != nullptr);
     const auto old = plant_old_profile(cache);
-    // A link out of the old profile: deleted as a link, never followed.
     REQUIRE(fs::create_directories(runtime.root() / "elsewhere"));
     write_file(runtime.root() / "elsewhere" / "keep.txt", "keep");
     fs::create_directory_symlink(runtime.root() / "elsewhere", old / "Default" / "link");
@@ -514,7 +477,6 @@ TEST_CASE("an old profile a running browser has open is kept until the next star
     REQUIRE(am::pal::browser_profile_dir().has_value());
     CHECK(fs::is_regular_file(old / "Default" / "Cookies"));
 
-    // Once that browser has gone, the next start deletes it.
     fs::remove(old / "SingletonLock");
     lock_profile(old, this_host() + "-" + std::to_string(gone_pid()));
     REQUIRE(am::pal::browser_profile_dir().has_value());
@@ -535,7 +497,6 @@ TEST_CASE("with the profile on disk each start deletes its cookies and storage")
 }
 
 TEST_CASE("with the profile on disk and a browser using it, nothing is deleted") {
-    // Another daemon (another --name) shares the profile.
     const TempCacheHome home;
     const auto old = plant_old_profile(home.root());
     const ChildProcess browser(start_own_program());
@@ -561,12 +522,10 @@ TEST_CASE("a SingletonLock says whether a browser still has the profile open") {
     CHECK(profile::profile_lock(dir) == profile::ProfileLock::dead);
     fs::remove(dir / "SingletonLock");
 
-    // Another machine's browser (a profile on a shared home): can't tell.
     lock_profile(dir, "not-" + this_host() + "-1");
     CHECK(profile::profile_lock(dir) == profile::ProfileLock::live);
     fs::remove(dir / "SingletonLock");
 
-    // A link we can't make sense of.
     const std::array<std::string, 4> unreadable = {"garbage", "-", this_host() + "-",
                                                    this_host() + "-12x"};
     for (const auto& target : unreadable) {
@@ -640,7 +599,6 @@ TEST_CASE("a SingletonLock naming a browser that exited but wasn't reaped is sta
     }
     REQUIRE(child > 0);
     siginfo_t info{};
-    // WNOWAIT leaves it a zombie.
     const int waited = ::waitid(P_PID, static_cast<id_t>(child), &info, WEXITED | WNOWAIT);
     lock_profile(home.root(), this_host() + "-" + std::to_string(child));
     CHECK(waited == 0);
@@ -730,8 +688,6 @@ TEST_CASE("the executable's folder is the one this test program is in") {
 }
 
 TEST_CASE("the Widevine CDM is found where a browser put it, or reported missing") {
-    // Which one depends on this machine: a desktop with Chromium or Chrome has
-    // it, a CI runner usually doesn't.
     auto cdm = am::pal::find_widevine_cdm();
     if (cdm) {
         CHECK(fs::is_regular_file(*cdm / "manifest.json"));
@@ -740,13 +696,8 @@ TEST_CASE("the Widevine CDM is found where a browser put it, or reported missing
     }
 }
 
-// check_browser_sandbox() and its steps (browser_sandbox_internal.hpp). This
-// machine's kernel decides whether user namespaces work, so the steps after
-// that are tested on their own, with helpers made up in a temporary folder.
-
 namespace {
 
-// An empty folder under the system temp folder while it lives.
 class TempDir {
   public:
     explicit TempDir(std::string_view tag)
@@ -769,8 +720,6 @@ class TempDir {
     fs::path root_;
 };
 
-// A chrome-sandbox the way our build leaves it: owned by whoever built it,
-// mode 0755, no setuid bit.
 fs::path make_unprivileged_helper(const fs::path& dir) {
     const auto helper = dir / "chrome-sandbox";
     std::ofstream(helper) << "#!/bin/sh\n";
@@ -779,8 +728,6 @@ fs::path make_unprivileged_helper(const fs::path& dir) {
     return helper;
 }
 
-// A program on this machine owned by root with the setuid bit and mode 4755,
-// like a chrome-sandbox set up right. Empty if there's none.
 fs::path system_setuid_program() {
     for (const char* candidate : {"/usr/bin/passwd", "/usr/bin/su", "/usr/bin/chsh", "/bin/su"}) {
         struct stat st{};
@@ -796,7 +743,6 @@ bool contains(const std::string& text, std::string_view part) {
     return text.find(part) != std::string::npos;
 }
 
-// "0" in a /proc/sys file that turns user namespaces off, if it's there.
 bool sysctl_off(const char* path) {
     std::ifstream in(path);
     std::string value;
@@ -821,7 +767,7 @@ TEST_CASE("without user namespaces or a chrome-sandbox, the sandbox can't start"
 }
 
 TEST_CASE("a chrome-sandbox that isn't root's with mode 4755 is refused, and named") {
-    // The CI failure in #144: our build's own chrome-sandbox, as it comes.
+    // The CI failure in #144.
     const TempDir dir("unprivileged");
     const auto helper = make_unprivileged_helper(dir.path());
     const auto checked = am::pal::linux_sandbox::check(false, helper);
@@ -855,8 +801,6 @@ TEST_CASE("the chrome-sandbox next to the program comes before CHROME_DEVEL_SAND
 }
 
 TEST_CASE("without one next to the program, CHROME_DEVEL_SANDBOX names the chrome-sandbox") {
-    // Chromium only reads it for a program its user owns, as this test
-    // usually is: not when someone else built it.
     struct stat self{};
     if (::stat("/proc/self/exe", &self) != 0 || self.st_uid != ::getuid()) {
         std::puts("AM_TEST_SKIPPED: this test program belongs to another user");
@@ -874,16 +818,12 @@ TEST_CASE("without one next to the program, CHROME_DEVEL_SANDBOX names the chrom
 
 TEST_CASE("the sandbox check follows this machine's user namespaces") {
     const bool namespaces = am::pal::linux_sandbox::user_namespaces_work();
-    // Kernels that turn them off for normal users say so here; with either
-    // set to 0 the check must find out.
     if (sysctl_off("/proc/sys/kernel/unprivileged_userns_clone") ||
         sysctl_off("/proc/sys/user/max_user_namespaces")) {
         CHECK_FALSE(namespaces);
     }
-    // No chrome-sandbox in an empty folder, so it all comes down to them.
     const TempDir dir("machine");
     const ScopedEnv no_devel("CHROME_DEVEL_SANDBOX", std::nullopt);
     CHECK(am::pal::check_browser_sandbox(dir.path()).has_value() == namespaces);
-    // Asking doesn't leave a child behind.
     CHECK(::waitpid(-1, nullptr, WNOHANG | __WALL) == -1);
 }

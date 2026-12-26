@@ -48,22 +48,16 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 
-# The first part of a run doesn't count towards the memory verdict: Chromium
-# fills its caches and the page loads the film, so memory rises for a while
-# before it settles. 15 minutes, or a quarter of a short run.
+# Memory rises while caches fill, so the start doesn't count towards the verdict.
 WARM_UP_SECONDS = 15 * 60
 
-# A slope worked out from less than this, after the warm-up, says more about
-# noise than about leaks, so the summary says "too short to judge" instead.
+# A shorter slope is mostly noise.
 MIN_JUDGED_SECONDS = 30 * 60
 
-# A line counts as "the sound stopped" when the daemon played less than this
-# share of the time since the previous line.
+# "Sound stopped": less than this share of the time was played.
 MIN_PLAYED_SHARE = 0.9
 
-# Process kinds, in the order they appear in memory.csv. "daemon" is the daemon
-# itself (which is also CEF's browser process); the rest are CEF's helpers,
-# named after their --type= argument (see docs/CEF.md).
+# "daemon" is also CEF's browser process; the rest are CEF's helpers, by --type=.
 KINDS = ["daemon", "renderer", "gpu", "utility", "zygote", "other"]
 
 
@@ -99,7 +93,7 @@ def parse_arguments():
         default=None,
         help="folder for the results (default soak-results/<date-time>)",
     )
-    # Splitting at -- by hand keeps argparse from reading the daemon's flags.
+    # Split at -- by hand, or argparse reads the daemon's flags.
     argv = sys.argv[1:]
     daemon_args = ["--test-film"]
     if "--" in argv:
@@ -119,8 +113,6 @@ def find_program(build: Path, name: str) -> Path:
     return path
 
 
-# ---- Memory ------------------------------------------------------------------
-
 
 def descendants(root_pid: int) -> list[int]:
     """The pids of every process started by root_pid, its children's children too."""
@@ -131,10 +123,8 @@ def descendants(root_pid: int) -> list[int]:
         try:
             stat = Path(f"/proc/{entry}/stat").read_text()
         except OSError:
-            continue  # it quit while we looked
-        # The second field is the program name in parentheses, which can hold
-        # spaces, so count fields from the last ")". The parent pid is the
-        # second field after it.
+            continue
+        # The name in parentheses can hold spaces, so count fields from the last ")".
         ppid = int(stat[stat.rindex(")") + 2 :].split()[1])
         children.setdefault(ppid, []).append(int(entry))
     found = []
@@ -175,8 +165,7 @@ def memory_kb(pid: int) -> tuple[int, int, int, int] | None:
 
 
 def process_kind(pid: int) -> str:
-    # Chromium rewrites its processes' command lines to one string with spaces
-    # (like a renamed process title), so search the whole thing.
+    # Chromium rewrites command lines into one string with spaces, so search all of it.
     try:
         cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
     except OSError:
@@ -215,8 +204,6 @@ def measure(daemon_pid: int) -> dict:
     return row
 
 
-# ---- Playback ----------------------------------------------------------------
-
 
 def playback_status(amctl: Path, name: str | None) -> dict | None:
     """What `amctl status --json` says, or None if it couldn't tell."""
@@ -227,8 +214,6 @@ def playback_status(amctl: Path, name: str | None) -> dict | None:
     except (subprocess.TimeoutExpired, json.JSONDecodeError):
         return None
 
-
-# ---- Summary -----------------------------------------------------------------
 
 
 def slope_per_hour(times: list[float], values: list[float]) -> float:
@@ -260,7 +245,6 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
     elapsed = rows[-1]["elapsed_s"] if rows else 0
     lines.append(f"ran for {elapsed / 3600:.2f} hours, {len(rows)} lines in memory.csv")
 
-    # Memory, after the warm-up.
     warm_up = min(WARM_UP_SECONDS, elapsed / 4)
     judged = [r for r in rows if r["elapsed_s"] >= warm_up]
     if len(judged) >= 2:
@@ -271,14 +255,13 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
         for column in columns:
             values = [r[column] for r in judged]
             if max(values) == 0:
-                continue  # no process of that kind ran
+                continue
             growth = slope_per_hour(times, values)
             lines.append(
                 f"  {column[:-3]:<11} {values[0]:8.1f} -> {values[-1]:8.1f} MB, "
                 f"{growth:+7.2f} MB/hour"
             )
-        # The verdict goes by memory a leak can live in: anonymous plus shared,
-        # and what was swapped out, or a leak on a busy PC would look flat.
+        # Count only memory a leak can live in, including swap, or a busy PC hides one.
         leakable = [r["total_anon_mb"] + r["total_shmem_mb"] + r["total_swap_mb"] for r in judged]
         growth = slope_per_hour(times, leakable)
         if times[-1] - times[0] < MIN_JUDGED_SECONDS:
@@ -294,11 +277,8 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
     else:
         lines.append("memory: too short to judge")
 
-    # Playback. A daemon with no audio output doesn't move its play position,
-    # so there's nothing to check then.
     with_sound = [r for r in rows if r["sample_rate_hz"] not in ("", 0)]
-    # A reload near the end of one line's minute can leave its gap in the next
-    # line, so a reload excuses both.
+    # A reload near a minute's end can leave its gap in the next line.
     excused = set()
     for i, r in enumerate(rows):
         if r["reloads"]:
@@ -329,7 +309,6 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
             "(paused or stopped by hand?)"
         )
 
-    # What the daemon said when it quit.
     if shutdown.get("crashed"):
         fail(f"the daemon quit by itself with exit code {shutdown['exit_code']}; see daemon.log")
     elif shutdown.get("late") is None:
@@ -342,8 +321,7 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
             f"stopped cleanly: {shutdown['late']} late audio buffers, "
             f"{shutdown['dropped']} frames dropped"
         )
-        # A few late buffers at the start, while the film loads, are normal.
-        # Dropped frames mean the ring buffer overflowed.
+        # A few late buffers at start are normal. Dropped frames mean the ring overflowed.
 
     if not passed:
         lines.append("FAILED")
@@ -353,8 +331,6 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
         lines.append("PASSED")
     return "\n".join(lines) + "\n", passed
 
-
-# ---- The run -----------------------------------------------------------------
 
 # What the test page prints when the license server cut the film off.
 RELOAD_LINE = "page: reloading the film"
@@ -398,8 +374,7 @@ def main() -> int:
     columns += ["reloads"]
 
     rows = []
-    # Ctrl-C here should end the run early, not kill the script before it
-    # stops the daemon and writes the summary.
+    # Ctrl-C ends the run early but still stops the daemon and writes the summary.
     interrupted = False
 
     def on_ctrl_c(_signum, _frame):
@@ -407,8 +382,7 @@ def main() -> int:
         interrupted = True
 
     with open(log_path, "w") as log, open(csv_path, "w", newline="") as csv_file:
-        # start_new_session: Ctrl-C in this terminal reaches only the script,
-        # which then stops the daemon itself.
+        # Its own session, so Ctrl-C reaches only this script, which stops the daemon.
         daemon = subprocess.Popen(
             command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
         )
@@ -418,8 +392,8 @@ def main() -> int:
 
         start = time.monotonic()
         end = start + args.hours * 3600
-        last = None  # the previous row, to see how far playback moved since
-        log_read = 0  # how much of daemon.log the reload count has looked at
+        last = None
+        log_read = 0
         next_line = start + args.interval
         while not interrupted and daemon.poll() is None:
             now = time.monotonic()
@@ -436,24 +410,19 @@ def main() -> int:
             row["position_s"] = round(status.get("position_micros", 0) / 1e6, 1)
             row["ring_fill"] = status.get("ring_buffer_fill", "")
             row["sample_rate_hz"] = status.get("sample_rate_hz", "")
-            # Seconds of audio played since the last line. The position goes
-            # back to 0 on stop, so a smaller number than last time isn't a
-            # stall, just a stop. The films loop, and their position goes round
-            # to 0 at the end too: add one length back for that.
+            # A lower position means a stop, not a stall. The films loop, so add a length back at 0.
             played = row["position_s"] - last["position_s"] if last else None
             duration_s = status.get("duration_micros", 0) / 1e6
             if played is not None and played < 0 and row["state"] == "playing" and duration_s > 0:
                 played += duration_s
             row["played_s"] = round(played, 1) if played is not None else ""
             span = row["elapsed_s"] - last["elapsed_s"] if last else 0
-            # Only a daemon with sound output moves its play position.
             row["stalled"] = (
                 row["state"] == "playing"
                 and row["sample_rate_hz"] not in ("", 0)
                 and played is not None
                 and 0 <= played < MIN_PLAYED_SHARE * span
             )
-            # Reloads since the last line: the new part of daemon.log.
             with open(log_path, errors="replace") as daemon_log:
                 daemon_log.seek(log_read)
                 new_output = daemon_log.read()

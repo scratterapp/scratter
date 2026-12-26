@@ -1,6 +1,7 @@
 #include "client/views/library_view.hpp"
 
 #include "client/now_playing_text.hpp"
+#include "client/song_filter.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/drawing.hpp"
 #include "client/views/volume_input.hpp"
@@ -210,6 +211,11 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         }
     } else {
         open_ = 0;
+    }
+
+    if (find_.playlist != open_id_) {
+        find_ = {};
+        find_.playlist = open_id_;
     }
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -628,6 +634,32 @@ void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
                        state);
 }
 
+void LibraryView::draw_find_box(std::span<const net::Song> tracks) {
+    const float em = ImGui::GetFontSize();
+    if (ImGui::IsKeyChordPressed(flags(ImGuiMod_Ctrl, ImGuiKey_F)) &&
+        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
+        ImGui::SetKeyboardFocusHere();
+    }
+    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, em * 16.0f));
+    ImGui::InputTextWithHint("##find", "Find in this playlist", find_.box.data(), find_.box.size(),
+                             ImGuiInputTextFlags_EscapeClearsAll);
+    // Ctrl+F shows ImGui's focus, which keeps the player's keys from it: done
+    // here, they're the player's again (player_takes_keys()).
+    if (ImGui::IsItemDeactivated() &&
+        (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+         ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {
+        ImGui::SetNavCursorVisible(false);
+    }
+    ImGui::SetItemTooltip("Ctrl+F");
+    if (find_.rows) {
+        ImGui::SameLine(0.0f, em * 0.8f);
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushStyleColor(ImGuiCol_Text, palette::kTextDim);
+        ImGui::Text("%zu of %zu", find_.rows->size(), tracks.size());
+        ImGui::PopStyleColor();
+    }
+}
+
 void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
                                 const LibraryState& lib, DaemonLink& link) {
     using namespace palette;
@@ -798,7 +830,24 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     ImGui::EndGroup();
     const float header_bottom = std::max(cover_at.y + cover, ImGui::GetItemRectMax().y);
 
-    draw_song_heads(fonts, SongTable::Playlist, header_bottom + em * 1.8f);
+    // The box keeps its place while the songs load, so they don't jump.
+    const float find_y = header_bottom + em * 1.2f;
+    ImGui::SetCursorScreenPos({left, find_y});
+    if (!tracks.empty()) {
+        draw_find_box(tracks);
+        // Only worked out again for other words or songs, not every frame.
+        const std::string_view words{find_.box.data()};
+        if (words != find_.words || find_.tracks.lock() != lib.tracks) {
+            find_.words = words;
+            find_.tracks = lib.tracks;
+            find_.rows.reset();
+            if (words.find_first_not_of(' ') != std::string_view::npos) {
+                find_.rows = rows_with(tracks, words);
+            }
+        }
+    }
+
+    draw_song_heads(fonts, SongTable::Playlist, find_y + ImGui::GetFrameHeight() + em * 1.2f);
 
     if (tracks_loading) {
         ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
@@ -825,7 +874,16 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         return;
     }
 
-    if (const auto row = draw_song_rows(tracks, SongTable::Playlist, picked_, song_menu_, link)) {
+    if (find_.rows && find_.rows->empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
+        ImGui::TextUnformatted("No song here has those words");
+        ImGui::PopStyleColor();
+        return;
+    }
+
+    // A song that was found plays the whole playlist from there.
+    if (const auto row = draw_song_rows(tracks, SongTable::Playlist, picked_, song_menu_, link,
+                                        find_.rows ? &*find_.rows : nullptr)) {
         const std::string_view title = tracks[*row].title;
         queue_and_play(build_playlist_queue(tracks, row),
                        title.empty() ? std::string_view{name} : title, open_id_, name, state, link);

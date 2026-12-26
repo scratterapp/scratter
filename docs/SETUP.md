@@ -73,6 +73,17 @@ cmake --build --preset linux-debug
 ctest --preset linux-debug
 ```
 
+To see the window without a desktop, or let a script click through it,
+`tools/try_window/try_window.py` opens it on a hidden screen and saves screenshots:
+
+```sh
+sudo pacman -S --needed xorg-server-xvfb xdotool imagemagick
+tools/try_window/try_window.py "key space" "shot paused"
+```
+
+On Ubuntu the packages are `xvfb xdotool imagemagick`. ctest runs it too when they're
+installed.
+
 To use it like a normal desktop app (launcher entry, taskbar icon, clicking
 the player in the media widget opens the window), install it into your home
 folder:
@@ -81,11 +92,20 @@ folder:
 cmake --install build/linux-debug --prefix ~/.local
 ```
 
-That puts `scratterd` and `am-ui` in `~/.local/bin`, `scratter.desktop` in
+That puts `scratterd`, `am-ui` and `amctl` in `~/.local/bin`, `scratter.desktop` in
 `~/.local/share/applications` and the icon under `~/.local/share/icons/hicolor`
 (`packaging/linux/`). Delete those to uninstall. A daemon built with CEF needs its
 CEF files next to it, which the install doesn't copy yet, so install a build
 without CEF, or run the CEF one from its build folder.
+
+On Arch, `packaging/linux/PKGBUILD` makes a package instead, with playback through the
+system's QtWebEngine. It builds the release tag it names (`pkgver`), so it works once that
+tag is on GitHub. Run it from a copy, since makepkg writes its files next to it:
+
+```sh
+mkdir -p build/arch && cp packaging/linux/PKGBUILD build/arch/ && cd build/arch
+makepkg -si
+```
 
 Swap `linux-debug` for `linux-asan` (AddressSanitizer + UBSan) or `linux-tsan`
 (ThreadSanitizer) to run the same tests under a sanitizer. `linux-fuzz` also
@@ -95,6 +115,22 @@ clang 18, which can't compile `std::expected`, so add
 `-DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20` to the configure step
 there (CI does). Set the C compiler too whenever you pick a C++ one: SDL3 is C, and
 under a sanitizer its code and ours must come from the same compiler.
+
+## Playing without CEF on Linux
+
+`AM_WITH_QTWEBENGINE` builds the daemon on the system's QtWebEngine (6.7 or newer)
+instead of CEF, so there's no browser to build (#426). It's new, so it's off by
+default. It uses the system's FFmpeg for AAC and the Widevine already installed on
+the system; without Widevine only previews play. On Arch:
+
+```sh
+sudo pacman -S --needed qt6-webengine
+cmake --preset linux-release -B build/qt -DAM_WITH_QTWEBENGINE=ON
+cmake --build build/qt
+build/qt/scratterd
+```
+
+The Widevine test films still need CEF.
 
 ## The Apple Music developer token
 

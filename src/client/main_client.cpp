@@ -9,7 +9,7 @@
 // Linux, Direct3D on Windows), so there is no platform code here.
 //
 //   am-ui              open the window, and start the daemon next to it if none
-//                      is running (daemon_starter.hpp; Windows only so far)
+//                      is running (daemon_starter.hpp)
 //   am-ui --frames N   draw N frames as fast as possible, then quit. The tests
 //                      use it to check that start-up and shutdown are clean,
 //                      so it never starts a daemon.

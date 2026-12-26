@@ -1,11 +1,3 @@
-// Tests for the IPC message bodies (src/common/ipc_messages.hpp).
-//
-// Sizes and field offsets are checked at compile time in the header. These
-// tests check that every body survives encode_message() and decode_body(),
-// that the bytes land where spec 3.2.1 says, and that wrong sizes and
-// out-of-range values are refused. fuzz_ipc_framing.cpp throws random
-// payloads at the same decoders.
-
 #include "common/ipc_messages.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -25,7 +17,6 @@ namespace {
 using namespace am::common;
 
 FrameHeader header_for(Opcode opcode) {
-    // encode_header() fills in magic, version and the checksum.
     return FrameHeader{.magic = 0,
                        .payload_bytes = 0,
                        .seq_id = 42,
@@ -36,8 +27,6 @@ FrameHeader header_for(Opcode opcode) {
                        .header_crc32c = 0};
 }
 
-// Encodes `body` into a frame, validates the frame like a receiver would, and
-// decodes the payload again.
 template <WireBody Body>
 std::expected<Body, BodyError> round_trip(Opcode opcode, const Body& body) {
     const auto frame = encode_message(header_for(opcode), body);
@@ -48,13 +37,11 @@ std::expected<Body, BodyError> round_trip(Opcode opcode, const Body& body) {
     return decode_body<Body>(std::span(frame).subspan(kFrameHeaderBytes));
 }
 
-// Bodies are compared byte for byte; none of them has an operator==.
 template <WireBody Body> bool same_bytes(const Body& a, const Body& b) {
     return std::bit_cast<std::array<std::byte, sizeof(Body)>>(a) ==
            std::bit_cast<std::array<std::byte, sizeof(Body)>>(b);
 }
 
-// A TrackChangedBody that only sets the title.
 TrackChangedBody titled(std::string_view title) {
     return {
         .catalog_id = 0,
@@ -85,7 +72,6 @@ TEST_CASE("peer names are zero-padded, and cut at 32 bytes", "[ipc][messages]") 
     CHECK(short_name[5] == '\0');
     CHECK(short_name[31] == '\0');
 
-    // A name that fills the whole field has no terminating zero.
     const std::string_view long_name = "a-client-name-that-is-longer-than-32-bytes";
     const HelloBody body{.name = make_peer_name(long_name)};
     CHECK(peer_name(body) == long_name.substr(0, kPeerNameBytes));
@@ -225,7 +211,6 @@ TEST_CASE("PlaybackStateBody carries the repeat mode at offset 10 and refuses un
         CHECK(received->repeat_mode == mode);
     }
 
-    // An older daemon sends zero here, which reads as Off.
     std::array<std::byte, sizeof(PlaybackStateBody)> payload{};
     const auto old_daemon = decode_body<PlaybackStateBody>(payload);
     REQUIRE(old_daemon.has_value());
@@ -287,7 +272,6 @@ TEST_CASE("SeekBody refuses a position that doesn't fit a signed 64-bit count", 
               std::bit_cast<std::array<std::byte, 8>>(SeekBody{.position_micros = kMaxSeekMicros}))
               .has_value());
 
-    // One past the top: as std::chrono::microseconds this would be negative.
     std::array<std::byte, sizeof(SeekBody)> payload{};
     payload[7] = std::byte{0x80};
     CHECK(decode_body<SeekBody>(payload).error() == BodyError::BadValue);
@@ -328,17 +312,15 @@ TEST_CASE("LoadTrackBody refuses an unknown source, or a catalog id on the wrong
         CHECK(decode_body<LoadTrackBody>(payload).has_value() == test_source);
     }
 
-    // A test source with a catalog id means something this build doesn't know.
     payload[8] = std::byte{0}; // Tone
     payload[0] = std::byte{1};
     CHECK(decode_body<LoadTrackBody>(payload).error() == BodyError::BadValue);
 
-    // A catalog song needs one: with it, it decodes; without it, it doesn't.
     payload[8] = std::byte{3}; // Catalog
     CHECK(decode_body<LoadTrackBody>(payload).has_value());
     payload.fill(std::byte{0xFF});
     payload[8] = std::byte{3};
-    CHECK(decode_body<LoadTrackBody>(payload).has_value()); // the biggest id is still an id
+    CHECK(decode_body<LoadTrackBody>(payload).has_value());
     payload[0] = payload[1] = payload[2] = payload[3] = payload[4] = payload[5] = payload[6] =
         payload[7] = std::byte{0};
     CHECK(decode_body<LoadTrackBody>(payload).error() == BodyError::BadValue);
@@ -415,7 +397,6 @@ TEST_CASE("TrackChangedBody carries TrackSource::None when nothing is loaded", "
     const auto good = std::bit_cast<std::array<std::byte, sizeof(TrackChangedBody)>>(none);
     CHECK(good[16] == std::byte{4}); // None
 
-    // None has no catalog id, no duration and no queue index.
     auto bad = good;
     bad[0] = std::byte{1}; // catalog_id
     CHECK(decode_body<TrackChangedBody>(bad).error() == BodyError::BadValue);
@@ -428,7 +409,6 @@ TEST_CASE("TrackChangedBody carries TrackSource::None when nothing is loaded", "
     bad[20] = bad[21] = bad[22] = bad[23] = std::byte{0}; // queue_index 0 instead of kNoQueueIndex
     CHECK(decode_body<TrackChangedBody>(bad).error() == BodyError::BadValue);
 
-    // Nor any text (#253): the daemon sends all four fields empty.
     for (const std::size_t offset : {24U, 280U, 536U, 792U}) { // title, artist, album, artwork_url
         INFO("text field at byte " << offset);
         bad = good;
@@ -445,18 +425,14 @@ TEST_CASE("track titles are zero-padded, and cut whole characters at 256 bytes",
     CHECK(short_title[4] == '\0');
     CHECK(short_title[kTrackTitleBytes - 1] == '\0');
 
-    // Exactly 256 bytes fits, with no terminating zero.
     const std::string exact(kTrackTitleBytes, 'a');
     const TrackChangedBody full = titled(exact);
     CHECK(track_title(full) == exact);
 
-    // 255 ASCII bytes, then a 2-byte character: only its first byte would
-    // fit, so the cut drops the whole character.
     const std::string split = std::string(255, 'a') + "\xC3\xA9"; // e with an acute accent
     const TrackChangedBody cut = titled(split);
     CHECK(track_title(cut) == std::string(255, 'a'));
 
-    // A 4-byte character starting at byte 254: the cut backs up to byte 254.
     const std::string note = std::string(254, 'a') + "\xF0\x9F\x8E\xB5"; // a musical note emoji
     const TrackChangedBody backed = titled(note);
     CHECK(track_title(backed) == std::string(254, 'a'));
@@ -492,8 +468,6 @@ TEST_CASE("AuthEscalationBody refuses an unknown action", "[ipc][messages]") {
         const bool known = action <= static_cast<int>(AuthAction::SignOut);
         CHECK(decode_body<AuthEscalationBody>(payload).has_value() == known);
     }
-    // The reserved bytes are for later: a later client may set them, and
-    // they're ignored.
     payload.fill(std::byte{0xFF});
     payload[0] = std::byte{1};
     const auto later = decode_body<AuthEscalationBody>(payload);
@@ -538,13 +512,11 @@ TEST_CASE("AuthStatusBody takes a problem and reserved bytes from a later daemon
     const auto later = decode_body<AuthStatusBody>(payload);
     REQUIRE(later.has_value());
     CHECK(later->state == AuthState::SignedOut);
-    CHECK(static_cast<int>(later->problem) == 0xEE); // unknown to this build, still taken
+    CHECK(static_cast<int>(later->problem) == 0xEE);
 }
 
 namespace {
 
-// A sign-in page address put straight into a payload, without
-// make_sign_in_page()'s checks, the way a broken or hostile daemon could send it.
 std::array<std::byte, sizeof(SignInPageBody)> raw_page(std::string_view url) {
     std::array<std::byte, sizeof(SignInPageBody)> payload{};
     REQUIRE(url.size() <= payload.size());
@@ -562,7 +534,6 @@ TEST_CASE("SignInPageBody round-trips a loopback address", "[ipc][messages][sign
     REQUIRE(received.has_value());
     CHECK(sign_in_page_url(*received) == url);
 
-    // The address, then zero bytes to the end.
     const auto bytes = std::bit_cast<std::array<std::byte, sizeof(SignInPageBody)>>(*body);
     CHECK(bytes[0] == std::byte{'h'});
     CHECK(std::ranges::all_of(std::span(bytes).subspan(url.size()),
@@ -571,8 +542,7 @@ TEST_CASE("SignInPageBody round-trips a loopback address", "[ipc][messages][sign
 
 TEST_CASE("SignInPageBody takes ports 1025 to 65535 and an address that fills the field",
           "[ipc][messages][sign-in]") {
-    // `//` and `..` are allowed on purpose: the host is fixed, so to a browser
-    // they're only path.
+    // `//` and `..` are allowed: the host is fixed, so they're only path.
     for (const std::string_view url :
          {"http://127.0.0.1:1025/", "http://127.0.0.1:65535/", "http://127.0.0.1:41917/a/b/",
           "http://127.0.0.1:41917//evil.example/", "http://127.0.0.1:41917/../"}) {
@@ -586,50 +556,45 @@ TEST_CASE("SignInPageBody takes ports 1025 to 65535 and an address that fills th
     const std::string full = prefix + std::string(kSignInPageUrlBytes - prefix.size(), 'a');
     const auto body = make_sign_in_page(full);
     REQUIRE(body.has_value());
-    CHECK(sign_in_page_url(*body) == full); // no terminating zero, like the other text fields
+    CHECK(sign_in_page_url(*body) == full);
     CHECK(decode_body<SignInPageBody>(raw_page(full)).has_value());
 
-    // One byte more doesn't fit, and a cut address points somewhere else.
     CHECK(make_sign_in_page(full + "a").error() == BodyError::BadValue);
 }
 
-// What a client opens comes from another process, so anything but a plain
-// http page on 127.0.0.1 is refused: no other scheme or host, nothing that
-// changes where the address points (@, %, \), no query or fragment.
 TEST_CASE("SignInPageBody refuses anything but http on 127.0.0.1", "[ipc][messages][sign-in]") {
     for (const std::string_view url : {
              "",
-             "http://127.0.0.1:41917",               // no path
-             "https://127.0.0.1:41917/",             // the page is plain http
-             "HTTP://127.0.0.1:41917/",              // spelled one way only
-             "file:///etc/passwd",                   // another scheme
-             "http://localhost:41917/",              // a name, which could resolve elsewhere
-             "http://127.0.0.2:41917/",              // another loopback address
-             "http://[::1]:41917/",                  // IPv6 loopback: the daemon listens on IPv4
-             "http://127.0.0.1/",                    // no port
-             "http://127.0.0.1:/",                   // an empty port
-             "http://127.0.0.1:0/",                  // port 0
-             "http://127.0.0.1:631/",                // a reserved port (CUPS)
-             "http://127.0.0.1:1024/",               // the last reserved one
-             "http://127.0.0.1:041917/",             // a leading zero
-             "http://127.0.0.1:65536/",              // past the last port
-             "http://127.0.0.1:999999/",             // six digits
-             "http://127.0.0.1:41917x/",             // junk after the port
-             "http://127.0.0.1:41917@evil.example/", // a user name, then another host
-             "http://127.0.0.1:41917/a?b",           // a query
-             "http://127.0.0.1:41917/a#b",           // a fragment
-             "http://127.0.0.1:41917/a%2F",          // percent-encoding
-             "http://127.0.0.1:41917/a\\b",          // a backslash, which browsers read as /
-             "http://127.0.0.1:41917/a b",           // a space
-             "http://127.0.0.1:41917/a\nb",          // a control character
-             "http://127.0.0.1:41917/\xC3\xA9",      // non-ASCII
+             "http://127.0.0.1:41917",
+             "https://127.0.0.1:41917/",
+             "HTTP://127.0.0.1:41917/",
+             "file:///etc/passwd",
+             "http://localhost:41917/", // a name could resolve elsewhere
+             "http://127.0.0.2:41917/",
+             "http://[::1]:41917/", // the daemon listens on IPv4
+             "http://127.0.0.1/",
+             "http://127.0.0.1:/",
+             "http://127.0.0.1:0/",
+             "http://127.0.0.1:631/",
+             "http://127.0.0.1:1024/",
+             "http://127.0.0.1:041917/",
+             "http://127.0.0.1:65536/",
+             "http://127.0.0.1:999999/",
+             "http://127.0.0.1:41917x/",
+             "http://127.0.0.1:41917@evil.example/",
+             "http://127.0.0.1:41917/a?b",
+             "http://127.0.0.1:41917/a#b",
+             "http://127.0.0.1:41917/a%2F",
+             "http://127.0.0.1:41917/a\\b", // browsers read a backslash as /
+             "http://127.0.0.1:41917/a b",
+             "http://127.0.0.1:41917/a\nb",
+             "http://127.0.0.1:41917/\xC3\xA9",
          }) {
         INFO("address \"" << url << '"');
         CHECK(make_sign_in_page(url).error() == BodyError::BadValue);
         CHECK(decode_body<SignInPageBody>(raw_page(url)).error() == BodyError::BadValue);
     }
 
-    // A zero byte inside the text would hide the rest of it from a client.
     using std::string_view_literals::operator""sv;
     CHECK(make_sign_in_page("http://127.0.0.1:41917/a\0b"sv).error() == BodyError::BadValue);
 }
@@ -639,8 +604,6 @@ TEST_CASE("SignInPageBody refuses bytes after the address", "[ipc][messages][sig
     auto payload = raw_page(url);
     REQUIRE(decode_body<SignInPageBody>(payload).has_value());
 
-    // Text hidden after the zero would never be opened, but a body that has
-    // it wasn't made by make_sign_in_page().
     payload[url.size() + 1] = std::byte{'x'};
     CHECK(decode_body<SignInPageBody>(payload).error() == BodyError::BadValue);
     payload = raw_page(url);
@@ -649,7 +612,7 @@ TEST_CASE("SignInPageBody refuses bytes after the address", "[ipc][messages][sig
 }
 
 TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages]") {
-    const std::vector<std::byte> bytes(sizeof(TrackChangedBody) + 1); // the biggest body plus one
+    const std::vector<std::byte> bytes(sizeof(TrackChangedBody) + 1);
     const auto check_sizes = [&]<WireBody Body>(std::type_identity<Body>) {
         INFO("body size " << sizeof(Body));
         CHECK(decode_body<Body>(std::span(bytes).first(sizeof(Body))).has_value());
@@ -676,8 +639,7 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     check_sizes(std::type_identity<AuthEscalationBody>{});
     check_sizes(std::type_identity<AuthStatusBody>{});
 
-    // All zero bytes is an empty address, which SignInPageBody refuses, so it
-    // gets a real one.
+    // SignInPageBody refuses an empty address, so give it a real one.
     std::vector<std::byte> page(sizeof(SignInPageBody) + 1);
     std::ranges::copy(raw_page("http://127.0.0.1:41917/"), page.begin());
     CHECK(decode_body<SignInPageBody>(std::span(page).first(sizeof(SignInPageBody))).has_value());
@@ -708,8 +670,6 @@ QueueItem song(std::uint64_t catalog_id) {
     return {.catalog_id = catalog_id, .source = TrackSource::Catalog, .reserved = {}};
 }
 
-// Encodes a queue list into a frame, validates the frame like a receiver
-// would, and returns its payload.
 std::vector<std::byte> queue_payload(Opcode opcode, std::size_t current_index,
                                      std::span<const QueueItem> items, std::uint32_t revision = 0) {
     const auto frame = encode_queue_message(header_for(opcode), current_index, items, revision);
@@ -727,7 +687,7 @@ TEST_CASE("a queue list round-trips for all four queue list opcodes", "[ipc][mes
     const std::array items{
         song(1440833098),
         QueueItem{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}},
-        song(1440833098), // the same song twice is fine
+        song(1440833098),
     };
     for (const Opcode opcode : {Opcode::QueueReplaceReq, Opcode::QueueAppendReq,
                                 Opcode::QueuePlayNextReq, Opcode::QueueListEvent}) {
@@ -797,7 +757,6 @@ TEST_CASE("QueueStatusBody says how long the queue is and its revision", "[ipc][
     CHECK(bytes[4] == std::byte{0x04}); // revision
     CHECK(bytes[7] == std::byte{0x01});
 
-    // An empty queue (nothing loaded yet) is valid; past the limit isn't.
     const QueueStatusBody empty{.count = 0, .revision = 0, .reserved = {}};
     const auto empty_received = round_trip(Opcode::QueueChangedEvent, empty);
     REQUIRE(empty_received.has_value());
@@ -906,7 +865,7 @@ TEST_CASE("encode_queue_message refuses a list the receiver would", "[ipc][messa
     CHECK(encode_queue_message(header_for(Opcode::QueueListEvent), 0, std::span<const QueueItem>{})
               .error() == BodyError::BadValue);
     CHECK(encode_queue_message(header, 2, items).error() == BodyError::BadValue);
-    const std::array no_id{song(0)}; // Catalog needs a catalog id
+    const std::array no_id{song(0)};
     CHECK(encode_queue_message(header, 0, no_id).error() == BodyError::BadValue);
     const std::array none_item{
         QueueItem{.catalog_id = 0, .source = TrackSource::None, .reserved = {}}};

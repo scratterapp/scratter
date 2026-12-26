@@ -1,7 +1,3 @@
-// Tests for the HTTP client (src/net/http_client.hpp, issue #104), against a
-// small HTTP/1.1 server on 127.0.0.1 (http_test_server.hpp). It answers each
-// path the way a test told it to: a status, a body, a delay, extra headers.
-
 #include "net/http_client.hpp"
 #include "net/curl_features.hpp"
 #include "net/music_api.hpp"
@@ -35,8 +31,6 @@ using am::net::kBodyPadding;
 using am::net::RequestId;
 using am::test::Answer;
 using am::test::TestServer;
-
-// ---- What the client's callback saw -------------------------------------------
 
 struct Seen {
     RequestId id = 0;
@@ -77,8 +71,6 @@ class Recorder {
         };
     }
 
-    // Everything seen so far, once there are at least `count`; nothing if
-    // they don't arrive in time.
     std::optional<std::vector<Seen>> wait_for(std::size_t count,
                                               std::chrono::milliseconds timeout = 10s) {
         std::unique_lock lock(mutex_);
@@ -109,8 +101,7 @@ TEST_CASE("only https://, or plain http:// to this machine", "[http]") {
     CHECK(HttpClient::allowed_url("http://[::1]:80/"));
 
     CHECK_FALSE(HttpClient::allowed_url("http://api.music.apple.com/"));
-    CHECK_FALSE(
-        HttpClient::allowed_url("http://127.0.0.1@example.com/")); // the host is example.com
+    CHECK_FALSE(HttpClient::allowed_url("http://127.0.0.1@example.com/"));
     CHECK_FALSE(HttpClient::allowed_url("http://localhost.example.com/"));
     CHECK_FALSE(HttpClient::allowed_url("ftp://127.0.0.1/"));
     CHECK_FALSE(HttpClient::allowed_url("file:///etc/passwd"));
@@ -140,14 +131,13 @@ TEST_CASE("a 200 comes back with its body, padded, and the headers asked for", "
     CHECK(r.id == id);
     CHECK(r.error == HttpError::None);
     CHECK(r.status == 200);
-    CHECK(r.http_version == 1); // plain http:// is always HTTP/1.1
+    CHECK(r.http_version == 1);
     CHECK(r.body == R"({"data":[{"id":"1440857781"}]})");
     CHECK(r.padded);
-    REQUIRE(r.headers.size() == 1); // X-Missing wasn't in the answer
+    REQUIRE(r.headers.size() == 1);
     CHECK(r.headers[0].name == "content-type");
     CHECK(r.headers[0].value == "application/json");
 
-    // The headers went out as given.
     const std::string request = server.last_request();
     CHECK(request.starts_with("GET /album HTTP/1.1\r\n"));
     CHECK(request.find("\r\nAuthorization: Bearer test-token\r\n") != std::string::npos);
@@ -155,9 +145,7 @@ TEST_CASE("a 200 comes back with its body, padded, and the headers asked for", "
 }
 
 TEST_CASE("each request sends its own token, after the last one's were wiped", "[http]") {
-    // Token-sized values, far past any short-string buffer, one request after
-    // another on the same reused handle: wiping one request's headers must
-    // never touch what the next one sends.
+    // Token-sized headers on a reused handle: wiping one request's must not touch the next one's.
     TestServer server;
     REQUIRE(server.ok());
     server.answer("/token", {.body = "ok"});
@@ -237,7 +225,7 @@ TEST_CASE("a body over the limit stops, with or without a length up front", "[ht
         } else {
             CHECK(r.id == fits);
             CHECK(r.error == HttpError::None);
-            CHECK(r.body.size() == 1000); // exactly the limit is fine
+            CHECK(r.body.size() == 1000);
         }
     }
 }
@@ -251,7 +239,7 @@ TEST_CASE("a request can be cancelled while it's in flight", "[http]") {
     REQUIRE(http.has_value());
 
     const RequestId id = (*http)->get({.url = server.url("/slow")});
-    REQUIRE(server.wait_for_requests(1, 5s)); // it's on the server now
+    REQUIRE(server.wait_for_requests(1, 5s));
     const auto cancelled_at = std::chrono::steady_clock::now();
     (*http)->cancel(id);
     const auto done = seen.wait_for(1);
@@ -260,7 +248,6 @@ TEST_CASE("a request can be cancelled while it's in flight", "[http]") {
     CHECK(done->front().error == HttpError::Cancelled);
     CHECK(std::chrono::steady_clock::now() - cancelled_at < 2s);
 
-    // Cancelling again, or an id that's long finished, does nothing.
     (*http)->cancel(id);
     (*http)->cancel(id + 100);
     std::this_thread::sleep_for(100ms);
@@ -382,7 +369,7 @@ TEST_CASE("nobody listening is a network error", "[http]") {
     {
         TestServer gone;
         REQUIRE(gone.ok());
-        url = gone.url("/"); // a port that was free a moment ago, and is again
+        url = gone.url("/");
     }
     Recorder seen;
     auto http = HttpClient::create(seen.callback());
@@ -392,29 +379,21 @@ TEST_CASE("nobody listening is a network error", "[http]") {
     const auto done = seen.wait_for(1, 15s);
     REQUIRE(done.has_value());
     CHECK(done->front().error == HttpError::Network);
-    CHECK(done->front().http_version == 0); // no answer, so no version
+    CHECK(done->front().http_version == 0);
     CHECK_FALSE(done->front().detail.empty());
 }
 
-// HTTP/2 shares one connection between the requests to a host, which matters
-// once a view asks for many covers at once. Linux's system libcurl has it,
-// and the Windows build adds nghttp2 for it (#113), so this fails if either
-// loses it.
+// Linux's libcurl has it and the Windows build adds nghttp2 (#113); this fails if either loses it.
 TEST_CASE("this libcurl speaks HTTP/2", "[http]") { CHECK(HttpClient::speaks_http2()); }
 
-// curl's feature bits (curl_version_info()->features, CURL_VERSION_HTTP2 is
-// 1 << 16), read the way speaks_http2() reads them.
 static_assert(am::net::has_curl_feature(0x10000, 0x10000));
 static_assert(am::net::has_curl_feature(0x10000 + 0x4, 0x10000));
 static_assert(!am::net::has_curl_feature(0x4, 0x10000));
 static_assert(!am::net::has_curl_feature(0, 0x10000));
-// Bit 31 makes the int negative; it's still just a bit.
 static_assert(am::net::has_curl_feature(-1, 0x10000));
 static_assert(!am::net::has_curl_feature(0x7FFF'FFFF - 0x10000, 0x10000));
 
-// Real TLS, so it needs the internet: hidden from ctest ([.]), run it by hand
-// with `test_http_client [network]`. badssl.com serves broken certificates on
-// purpose; each of them has to be refused.
+// Needs the internet, so hidden: run with `test_http_client [network]`.
 TEST_CASE("certificates are checked (needs the internet)", "[.][network]") {
     Recorder seen;
     auto http = HttpClient::create(seen.callback());
@@ -438,8 +417,6 @@ TEST_CASE("certificates are checked (needs the internet)", "[.][network]") {
     }
 }
 
-// Needs the internet, like the test above. Apple's servers speak HTTP/2, and
-// curl asks for it over TLS, so the answer has to come back over it.
 TEST_CASE("an https answer comes over HTTP/2 (needs the internet)", "[.][network]") {
     Recorder seen;
     auto http = HttpClient::create(seen.callback());
@@ -454,9 +431,7 @@ TEST_CASE("an https answer comes over HTTP/2 (needs the internet)", "[.][network
     CHECK(r.http_version == 2);
 }
 
-// ---- POST (#467) ---------------------------------------------------------------
-// A POST changes something on the server, so it goes out once: never again by
-// itself, however it ends.
+// ---- POST (#467): sent once, never retried ----
 
 TEST_CASE("a POST sends its body and headers, and a 204 comes back", "[http][post]") {
     TestServer server;
@@ -531,8 +506,7 @@ TEST_CASE("a POST that fails makes exactly one request", "[http][post]") {
 }
 
 TEST_CASE("a POST never reuses a connection, so curl can't send it again", "[http][post]") {
-    // On a kept-alive connection that dies before answering, curl sends the
-    // request again on a new one by itself.
+    // On a kept-alive connection that dies before answering, curl resends by itself.
     TestServer server;
     REQUIRE(server.ok());
     server.answer("/keep", {.body = "ok", .keep_alive = true});
@@ -548,7 +522,7 @@ TEST_CASE("a POST never reuses a connection, so curl can't send it again", "[htt
     REQUIRE(done.has_value());
     CHECK(done->back().error == HttpError::Network);
     CHECK(done->back().maybe_sent);
-    CHECK(server.requests() == 2); // the GET and one POST
+    CHECK(server.requests() == 2);
 }
 
 TEST_CASE("a POST that never left says it wasn't sent", "[http][post]") {

@@ -1,6 +1,3 @@
-// Tests for the spectrum analyzer (src/daemon/audio_engine/spectrum.hpp): the
-// FFT on its own, then the 64 bands the window draws, fed known signals.
-
 #include "daemon/audio_engine/spectrum.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -31,7 +28,6 @@ std::vector<float> sine(double hz, float amplitude, std::size_t samples) {
     return out;
 }
 
-// A frequency in the middle of `band`, on an FFT bin so it doesn't smear.
 double center_of(const SpectrumAnalyzer& analyzer, std::size_t band) {
     const double bin_hz =
         static_cast<double>(kRate) / static_cast<double>(SpectrumAnalyzer::kFftSize);
@@ -56,7 +52,6 @@ TEST_CASE("the FFT finds a single cosine in its own bin", "[spectrum]") {
     const auto twiddles = am::audio::fft_twiddles<kN>();
     am::audio::fft<kN>(std::span<std::complex<float>, kN>(data.data(), kN), twiddles);
 
-    // A cosine of amplitude 1 puts N/2 in bin 10 and its mirror, nothing elsewhere.
     constexpr auto kHalf = static_cast<float>(kN) / 2.0f;
     CHECK(std::abs(std::abs(data[10]) - kHalf) < 0.02f * kHalf);
     CHECK(std::abs(std::abs(data[kN - 10]) - kHalf) < 0.02f * kHalf);
@@ -93,16 +88,13 @@ TEST_CASE("silence is the floor in every band", "[spectrum]") {
 
 TEST_CASE("a sine peaks in the band that holds its frequency", "[spectrum]") {
     auto analyzer = std::make_unique<SpectrumAnalyzer>(kRate);
-    // Low, middle and high, so the band edges are right all along. Below
-    // about band 28 (450 Hz) a band is narrower than an FFT bin, and
-    // neighbours share one, so a sine there lights a few bands alike.
+    // Below about band 28 a band is narrower than an FFT bin, so these start at 30.
     for (const std::size_t band : {std::size_t{30}, std::size_t{45}, std::size_t{60}}) {
         const double hz = center_of(*analyzer, band);
         INFO("band " << band << " at " << hz << " Hz");
         analyzer->push(sine(hz, 0.5f, SpectrumAnalyzer::kFftSize));
         analyzer->analyze();
         CHECK(loudest_band(*analyzer) == band);
-        // Bands well away from it stay near the floor.
         CHECK(analyzer->bands()[band > 40 ? band - 20 : band + 20] < -60.0f);
     }
 }
@@ -114,7 +106,7 @@ TEST_CASE("a full-scale sine reads about 0 dB, and half of it about -6 dB", "[sp
     analyzer->analyze();
     CHECK(std::abs(analyzer->bands()[40]) < 0.5f);
 
-    analyzer = std::make_unique<SpectrumAnalyzer>(kRate); // no fall-back from the first
+    analyzer = std::make_unique<SpectrumAnalyzer>(kRate);
     analyzer->push(sine(hz, 0.5f, SpectrumAnalyzer::kFftSize));
     analyzer->analyze();
     CHECK(std::abs(analyzer->bands()[40] + 6.02f) < 0.5f);
@@ -123,10 +115,9 @@ TEST_CASE("a full-scale sine reads about 0 dB, and half of it about -6 dB", "[sp
 TEST_CASE("only the newest kFftSize samples count", "[spectrum]") {
     auto analyzer = std::make_unique<SpectrumAnalyzer>(kRate);
     const double hz = center_of(*analyzer, 30);
-    analyzer->push(sine(hz, 0.5f, SpectrumAnalyzer::kFftSize)); // old, pushed out below
+    analyzer->push(sine(hz, 0.5f, SpectrumAnalyzer::kFftSize));
     analyzer->push(std::vector<float>(SpectrumAnalyzer::kFftSize, 0.0f));
-    // Let the bands fall to the floor first, so what analyze() finds next is
-    // only what's in the history now: silence.
+    // Let the bands fall first, so analyze() sees only the history (silence).
     for (int i = 0; i < 100; ++i) {
         analyzer->fall();
     }
@@ -142,13 +133,11 @@ TEST_CASE("a band jumps up at once and falls back slowly", "[spectrum]") {
     const float loud = analyzer->bands()[30];
     CHECK(loud > -10.0f);
 
-    // Silence: the band falls by kFallDb per update, not straight to the floor.
     analyzer->push(std::vector<float>(SpectrumAnalyzer::kFftSize, 0.0f));
     analyzer->analyze();
     CHECK(std::abs(analyzer->bands()[30] - (loud - SpectrumAnalyzer::kFallDb)) < 1e-4f);
     CHECK_FALSE(analyzer->at_floor());
 
-    // fall() is the same step, for when no audio arrived at all.
     analyzer->fall();
     CHECK(std::abs(analyzer->bands()[30] - (loud - 2 * SpectrumAnalyzer::kFallDb)) < 1e-4f);
 

@@ -1,23 +1,7 @@
 #pragma once
 
-// What the daemon remembers across restarts (#385): the volume, the repeat
-// mode, shuffle and the equalizer. They're lines of key=value in settings.ini, in the folder
-// pal::settings_dir() gives:
-//
-//   volume=35
-//   repeat=all
-//   shuffle=on
-//   equalizer=on
-//   equalizer_gains=40,25,0,0,0,0,0,0,-15,-20    tenths of a dB, the lowest band first
-//
-//   SettingsKeeper keeper(folder);          // nullopt: remembers nothing
-//   const Settings settings = keeper.load();
-//   keeper.update(current, now);            // often, from the event loop
-//   keeper.flush();                         // before quitting
-//
-// Someone may have edited the file, or an older or newer daemon written it, so
-// nothing in it stops the daemon: a line it doesn't know is skipped, and a
-// value that makes no sense leaves that setting at its default.
+// Volume, repeat, shuffle and equalizer across restarts (#385). The file may be edited or from
+// another version, so bad lines are skipped.
 
 #include "common/ipc_messages.hpp"
 #include "common/telemetry_shm.hpp"
@@ -50,7 +34,6 @@ struct Settings {
     friend bool operator==(const Settings&, const Settings&) = default;
 };
 
-// Ours is a few short lines; anything bigger isn't ours.
 inline constexpr std::size_t kMaxSettingsBytes = 4096;
 
 inline constexpr std::array<std::pair<std::string_view, common::RepeatMode>, 3> kRepeatNames{{
@@ -105,7 +88,7 @@ read_gains(std::string_view text) {
         const std::size_t end = std::min(text.find('\n'), text.size());
         std::string_view line = text.substr(0, end);
         text.remove_prefix(std::min(end + 1, text.size()));
-        if (line.ends_with('\r')) { // edited on Windows
+        if (line.ends_with('\r')) {
             line.remove_suffix(1);
         }
         const std::size_t equals = line.find('=');
@@ -146,7 +129,6 @@ read_gains(std::string_view text) {
     return folder / "settings.ini";
 }
 
-// The settings in `folder`, or the defaults if there's no file yet.
 [[nodiscard]] inline std::expected<Settings, std::error_code>
 load_settings(const std::filesystem::path& folder) {
     const std::filesystem::path file = settings_file(folder);
@@ -170,8 +152,7 @@ load_settings(const std::filesystem::path& folder) {
     return read_settings_text(text);
 }
 
-// Writes a new file and puts it in the old one's place, so a crash halfway
-// leaves the old settings, not half a file.
+// A crash halfway leaves the old file.
 [[nodiscard]] inline std::expected<void, std::error_code>
 save_settings(const std::filesystem::path& folder, const Settings& settings) {
     const std::filesystem::path file = settings_file(folder);
@@ -197,15 +178,12 @@ save_settings(const std::filesystem::path& folder, const Settings& settings) {
     return {};
 }
 
-// Loads the settings once and saves them when they change. Not at every
-// change: dragging the volume slider makes dozens, so it waits until they've
-// stayed the same for kSettle. One thread.
+// Saves once unchanged for kSettle: dragging the volume makes dozens of changes.
 class SettingsKeeper {
   public:
     using Clock = std::chrono::steady_clock;
     static constexpr std::chrono::milliseconds kSettle{1000};
 
-    // Without a folder it remembers nothing.
     explicit SettingsKeeper(std::optional<std::filesystem::path> folder)
         : folder_(std::move(folder)) {}
 
@@ -214,7 +192,6 @@ class SettingsKeeper {
             if (const auto loaded = load_settings(*folder_)) {
                 saved_ = *loaded;
             } else {
-                // Saving would replace what couldn't be read with the defaults.
                 std::fprintf(stderr,
                              "couldn't read the settings (%s); using the defaults, and saving "
                              "nothing until the next start\n",
@@ -236,14 +213,13 @@ class SettingsKeeper {
         }
     }
 
-    // Saves what update() saw last, if it isn't saved yet. After a save that
-    // failed, update() leaves it at that until the next change, rather than try
-    // four times a second; calling this, as quitting does, tries again.
+    // A failed save isn't retried until the next change; calling this, as quitting does, tries
+    // again.
     void flush() {
         if (!folder_) {
             return;
         }
-        tried_ = latest_; // also when it's saved already: the last try may have been another
+        tried_ = latest_;
         if (latest_ == saved_) {
             return;
         }
@@ -257,8 +233,8 @@ class SettingsKeeper {
 
   private:
     std::optional<std::filesystem::path> folder_;
-    Settings saved_; // what the file has
-    Settings tried_; // what the last save was given, whether it worked or not
+    Settings saved_;
+    Settings tried_;
     Settings latest_;
     Clock::time_point changed_at_{};
 };

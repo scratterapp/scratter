@@ -1,13 +1,6 @@
 name: Mutation testing
 
-# Mull (https://github.com/mull-project/mull) changes the code in src/common/
-# and src/daemon/ one small way at a time (a + to a -, a < to a <=, a call
-# dropped) and runs the tests against each change. A change the tests still
-# pass on is a "surviving mutant": a line no test really checks. Report-only:
-# the summary lists the survivors, nothing fails on them, and the job isn't a
-# required check. Nightly because it runs each test binary once per mutant;
-# also on a pull request that changes the job itself, so a change to it is
-# tried before it merges. tools/mutation/mull.yml says what gets mutated.
+# Mutation testing, report-only and nightly: it runs each test binary once per mutant.
 on:
   schedule:
     - cron: "23 4 * * *"
@@ -36,9 +29,7 @@ jobs:
           sudo apt-get install --no-install-recommends -y clang-20 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev dbus
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
       - name: Install Mull
-        # Pinned by version and checksum. Mull-20 is the compiler plugin for
-        # LLVM 20.1.2, which is Ubuntu 24.04's clang-20; the other package is
-        # mull-runner and mull-reporter.
+        # Mull-20 is built for LLVM 20.1.2, Ubuntu 24.04's clang-20.
         run: |
           base=https://github.com/mull-project/mull/releases/download/$MULL_VERSION
           curl -fsSLO "$base/Mull-$MULL_VERSION-ubuntu-amd64-24.04.deb"
@@ -50,25 +41,17 @@ jobs:
           sudo apt-get install --no-install-recommends -y ./Mull-*.deb
           rm Mull-*.deb
       - name: Configure
-        # No coverage build (-fprofile-instr-generate): mull-runner would use
-        # it to skip mutants on lines no test reaches, but test_daemon and
-        # test_daemon_link run that code in processes they start, whose
-        # coverage doesn't reach the report, so all their mutants were skipped.
+        # No coverage build: mull-runner would skip the code that tests run in child processes.
         run: >-
           cmake --preset linux-debug -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
           "-DCMAKE_CXX_FLAGS=-fpass-plugin=/usr/lib/mull-ir-frontend-20 -grecord-command-line"
       - name: Build
         run: cmake --build --preset linux-debug
       - name: Run the mutants
-        # About two hours on GitHub's runner, most of it test_audio_path. If it
-        # runs out of time, the report still covers the binaries that finished.
+        # About two hours. If it times out, the report covers the binaries that finished.
         timeout-minutes: 200
-        # One report per test binary. --timeout covers the first, unmutated
-        # run of the slowest binaries; each mutant then gets ten times the
-        # binary's own time before it counts as a hang (and so as caught).
-        # Each binary runs once per mutant, so "~[slow]" leaves out the test
-        # cases tagged [slow]: ones that take most of a binary's time and whose
-        # code another, quicker test covers too.
+        # "~[slow]" skips slow cases that quicker tests also cover. Each mutant gets ten times the
+        # binary's own time.
         run: |
           mkdir -p mutation
           for test in build/linux-debug/tests/test_*; do

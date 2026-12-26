@@ -30,6 +30,15 @@ threads, `linux-rtsan` for audio-thread code (mark it `AM_NONBLOCKING`, from
 `src/common/nonblocking.hpp`). If a check blocks you and the fix isn't clear, stop
 and say so; don't silence it.
 
+After changing the window or playback controls, look at it: `tools/try_window/try_window.py`
+opens the real window on a hidden screen, clicks and types what you ask, and saves
+screenshots (Linux; `--help` lists the steps). It isn't signed in and makes no sound, so
+say in the PR what still needs a person with an Apple ID or ears. To check only the
+daemon, use `tools/smoke/smoke.py`.
+
+When a mistake repeats, add a check that fails on it. Add a line here only if no check
+can catch it.
+
 ## What no check catches
 
 - **Ownership.** robbie (`@cocoa55`) owns `src/pal/linux/`, kero (`@kerelosgayed`)

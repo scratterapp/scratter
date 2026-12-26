@@ -1,7 +1,3 @@
-// Hosts of https:// addresses and Apple's cover links (src/common/https_url.hpp).
-// The host rules are also tested through the browser's lists, in
-// test_page_policy.cpp.
-
 #include "common/https_url.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -21,7 +17,7 @@ TEST_CASE("cover art links go only to Apple's covers", "[url]") {
     for (const char* url : {
              "",
              "https://",
-             "https://apple.com/x.jpg", // the browser may load it, but it isn't a cover
+             "https://apple.com/x.jpg",
              "https://storage.googleapis.com/bucket/x.jpg",
              "https://player.invalid/x.jpg",
              "http://a.mzstatic.com/x.jpg",

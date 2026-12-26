@@ -1,7 +1,3 @@
-// loopback_peer_is_this_user() on Windows (src/pal/win32/loopback_peer.cpp):
-// finding a connection's owner in Windows's TCP tables, with rows written here
-// for what a test can't make, and on real connections this test opens.
-
 #include "loopback_peer.hpp"
 #include "pal/win32/loopback_peer_internal.hpp"
 
@@ -49,7 +45,6 @@ MIB_TCP6ROW_OWNER_PID row6(const char* local, std::uint16_t local_port, const ch
     return out;
 }
 
-// Winsock, for as long as this lives.
 class Winsock {
   public:
     Winsock() {
@@ -71,7 +66,6 @@ class Winsock {
     bool ok_ = false;
 };
 
-// A socket, closed when it goes.
 class Socket {
   public:
     explicit Socket(SOCKET socket) : socket_(socket) {}
@@ -94,7 +88,7 @@ class Socket {
 };
 
 std::uint16_t local_port(const Socket& socket) {
-    sockaddr_in6 address{}; // room for either family; the port is in the same place
+    sockaddr_in6 address{};
     int length = sizeof(address);
     if (::getsockname(socket.get(), reinterpret_cast<sockaddr*>(&address), &length) != 0) {
         return 0;
@@ -102,7 +96,6 @@ std::uint16_t local_port(const Socket& socket) {
     return ntohs(address.sin6_port);
 }
 
-// A server listening on 127.0.0.1, on a port Windows picks.
 Socket listen_on_loopback() {
     Socket server(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     sockaddr_in address{};
@@ -115,8 +108,6 @@ Socket listen_on_loopback() {
     return server;
 }
 
-// A client on an IPv4 socket, or an IPv6 one reaching 127.0.0.1 as
-// ::ffff:127.0.0.1, connected to the server on `port`. Closed if it can't be.
 Socket connect_to(std::uint16_t port, bool ipv6) {
     if (!ipv6) {
         Socket client(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
@@ -131,7 +122,7 @@ Socket connect_to(std::uint16_t port, bool ipv6) {
         return client;
     }
     Socket client(::socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP));
-    const DWORD v6_only = 0; // on by default on Windows
+    const DWORD v6_only = 0;
     sockaddr_in6 address{};
     address.sin6_family = AF_INET6;
     address.sin6_port = htons(port);
@@ -170,20 +161,19 @@ TEST_CASE("an IPv6 client is found by the mapped address only", "[loopback_peer]
 
 TEST_CASE("only an established connection between those ports counts", "[loopback_peer]") {
     const DWORD lo = ipv4(127, 0, 0, 1);
-    // Rows that look close.
     const std::array rows{
         row(lo, 50000, lo, 8080, MIB_TCP_STATE_TIME_WAIT, 1),
-        row(lo, 50000, lo, 8081, MIB_TCP_STATE_ESTAB, 2),                   // another server
-        row(lo, 50001, lo, 8080, MIB_TCP_STATE_ESTAB, 3),                   // another client
-        row(ipv4(127, 0, 0, 2), 50000, lo, 8080, MIB_TCP_STATE_ESTAB, 4),   // not from 127.0.0.1
-        row(lo, 50000, ipv4(192, 168, 0, 1), 8080, MIB_TCP_STATE_ESTAB, 5), // not to it
+        row(lo, 50000, lo, 8081, MIB_TCP_STATE_ESTAB, 2),
+        row(lo, 50001, lo, 8080, MIB_TCP_STATE_ESTAB, 3),
+        row(ipv4(127, 0, 0, 2), 50000, lo, 8080, MIB_TCP_STATE_ESTAB, 4),
+        row(lo, 50000, ipv4(192, 168, 0, 1), 8080, MIB_TCP_STATE_ESTAB, 5),
     };
     CHECK_FALSE(connection_owner(rows, 50000, 8080));
 }
 
 TEST_CASE("only the port's own bits are read", "[loopback_peer]") {
     const DWORD lo = ipv4(127, 0, 0, 1);
-    // Windows says the upper 16 bits may hold uninitialized data.
+    // Windows says the upper 16 bits may be uninitialized.
     auto dirty = row(lo, 50000, lo, 8080, MIB_TCP_STATE_ESTAB, kClientPid);
     dirty.dwLocalPort |= 0xABCD0000U;
     dirty.dwRemotePort |= 0x12340000U;
@@ -202,7 +192,6 @@ TEST_CASE("a real connection from this user is ours, over IPv4 and IPv6", "[loop
         CAPTURE(ipv6);
         const Socket client = connect_to(server_port, ipv6);
         if (!client.valid()) {
-            // Windows with IPv6 turned off can't make the second socket.
             CHECK(ipv6);
             continue;
         }
@@ -214,7 +203,6 @@ TEST_CASE("a real connection from this user is ours, over IPv4 and IPv6", "[loop
         REQUIRE(ours);
         CHECK(*ours);
 
-        // No connection comes from port 0.
         const auto nobody = am::pal::loopback_peer_is_this_user(server_port, 0);
         REQUIRE(nobody);
         CHECK_FALSE(*nobody);
