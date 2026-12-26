@@ -2,7 +2,7 @@
 """Checks the repo rules that would otherwise rest on people and agents remembering them.
 
     tools/check_rules/check_rules.py all
-    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | doc-paths | app-name | banned
+    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | doc-paths | app-name | banned | proc-reads
     tools/check_rules/check_rules.py commits BASE HEAD
     tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
     tools/check_rules/check_rules.py clean-description < description
@@ -49,6 +49,10 @@ banned: no name from BANNED in the folders it's banned from, each ban with
 its reason. Only code counts, not comments or string literals; an #include
 of a banned header counts. An exception goes on the line or the line above:
 // check_rules: allow(<name>) <why>, the name as BANNED spells it.
+
+proc-reads: no std::istreambuf_iterator in a C++ file that reads /proc. When the
+process quits between open and read, libstdc++ throws through the iterator, and
+without exceptions that ends the program. operator<< catches it itself.
 
 os-conditionals: no OS checks in preprocessor conditionals outside src/pal/.
 It reads the C and C++ files under the folders CLAUDE.md names (src/daemon,
@@ -505,6 +509,22 @@ BANNED = (
      r"|counting_semaphore|binary_semaphore|latch|barrier)\b", HOT,
      "this code is lock-free on purpose: the audio thread reads it and must never wait"),
 )
+ITERATOR_READ = re.compile(r"\bistreambuf_iterator\b")
+
+
+def proc_reads_in(text: str) -> list[int]:
+    if '"/proc' not in text:
+        return []
+    return [number for number, line in enumerate(code_only(text).split("\n"), 1) if ITERATOR_READ.search(line)]
+
+
+def check_proc_reads(root: Path) -> list[str]:
+    return [f"{path.relative_to(root).as_posix()}:{number}: std::istreambuf_iterator throws if a file in /proc "
+            "goes away while it's read; use `text << file.rdbuf()` with a std::ostringstream"
+            for folder in APP_NAME_DIRS for path in source_files(root, folder)
+            for number in proc_reads_in(path.read_text(encoding="utf-8", errors="replace"))]
+
+
 ALLOW = re.compile(r"//\s*check_rules:\s*allow\(([^)]+)\)\s*(\S.*)?$")
 
 
@@ -572,6 +592,7 @@ LOCAL_CHECKS = {
     "doc-paths": (check_doc_paths, "Markdown paths that don't exist"),
     "app-name": (check_app_name, "hard-coded app names"),
     "banned": (check_banned, "banned APIs"),
+    "proc-reads": (check_proc_reads, "reads of /proc that can throw"),
 }
 
 
