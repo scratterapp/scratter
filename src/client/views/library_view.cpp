@@ -700,8 +700,13 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
 
     // All the library's songs look and play like one more playlist.
     const bool all_songs = songs_open();
-    const net::Playlist playlist = all_songs ? net::Playlist{.id = kLibrarySongsId, .name = "Songs"}
-                                             : lib.playlists->playlists[open_];
+    net::Playlist playlist;
+    if (all_songs) {
+        playlist.id = kLibrarySongsId;
+        playlist.name = "Songs";
+    } else {
+        playlist = lib.playlists->playlists[open_];
+    }
     const bool for_this_playlist = lib.open_playlist_id == playlist.id;
     const bool tracks_loading = for_this_playlist && lib.tracks_status == TracksStatus::Loading;
     const bool tracks_failed = for_this_playlist && lib.tracks_status == TracksStatus::Failed;
