@@ -69,16 +69,17 @@ class Folder {
 
 TEST_CASE("settings read back as they were written", "[settings]") {
     CHECK(settings_text({.volume_percent = 35, .repeat = RepeatMode::All}) ==
-          "volume=35\nrepeat=all\nshuffle=off\nequalizer=off\n"
+          "volume=35\nrepeat=all\nshuffle=off\nautoplay=off\nequalizer=off\n"
           "equalizer_gains=0,0,0,0,0,0,0,0,0,0\n");
-    CHECK(
-        settings_text({.shuffle = true}) ==
-        "volume=100\nrepeat=off\nshuffle=on\nequalizer=off\nequalizer_gains=0,0,0,0,0,0,0,0,0,0\n");
+    CHECK(settings_text({.shuffle = true, .autoplay = true}) ==
+          "volume=100\nrepeat=off\nshuffle=on\nautoplay=on\nequalizer=off\n"
+          "equalizer_gains=0,0,0,0,0,0,0,0,0,0\n");
     for (const RepeatMode repeat : {RepeatMode::Off, RepeatMode::All, RepeatMode::One}) {
         for (const int volume : {0, 1, 35, 100}) {
             const Settings settings{.volume_percent = static_cast<std::uint8_t>(volume),
                                     .repeat = repeat,
-                                    .shuffle = volume == 35};
+                                    .shuffle = volume == 35,
+                                    .autoplay = volume == 100};
             CHECK(read_settings_text(settings_text(settings)) == settings);
         }
     }
@@ -104,6 +105,8 @@ TEST_CASE("a line that makes no sense leaves its setting alone", "[settings]") {
                              "shuffle=",
                              "shuffle=1",
                              "shuffle=ON",
+                             "autoplay=",
+                             "autoplay=1",
                              "[settings]",
                              "\x01\xFF=\x02",
                              "equalizer=rock"}) {

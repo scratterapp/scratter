@@ -672,6 +672,14 @@ int run_daemon(int argc, char** argv) {
                         cef->set_next_song(playback->song_id(), playback->song_load(), next);
                     }
                 },
+            .find_similar =
+                [&](std::uint64_t load) {
+                    if (cef) {
+                        std::fprintf(stderr, "autoplay: asking for songs like %llu\n",
+                                     static_cast<unsigned long long>(playback->song_id()));
+                        cef->find_similar(load);
+                    }
+                },
             .seek_page =
                 [&](microseconds to) {
                     if (cef) {
@@ -747,6 +755,7 @@ int run_daemon(int argc, char** argv) {
 
     (void)playback->set_repeat(settings.repeat);
     (void)playback->set_shuffle(settings.shuffle);
+    (void)playback->set_autoplay(settings.autoplay);
 
     // 5. Telemetry. The page is built in place at the start of the shared
     // region; readers map the same bytes read-only.
@@ -798,6 +807,8 @@ int run_daemon(int argc, char** argv) {
             .previous = [&] { return playback->press_previous(); },
             .set_repeat = [&](am::common::RepeatMode mode) { return playback->set_repeat(mode); },
             .repeat = [&] { return playback->repeat(); },
+            .set_autoplay = [&](bool on) { return playback->set_autoplay(on); },
+            .autoplay = [&] { return playback->autoplay(); },
             .set_shuffle = [&](bool on) { return playback->set_shuffle(on); },
             .shuffled = [&] { return playback->shuffled(); },
             .queue =
@@ -1203,6 +1214,12 @@ int run_daemon(int argc, char** argv) {
         case PageVerdict::Stop:
             playback->stop_song();
             return;
+        case PageVerdict::AddSimilar:
+            if (const std::size_t added = playback->add_similar(event.songs); added > 0) {
+                std::fprintf(stderr, "autoplay: added %zu songs to the queue\n", added);
+                server->broadcast_queue();
+            }
+            return;
         }
     };
     // They're picked up after every pass of the event loop rather than in
@@ -1274,6 +1291,7 @@ int run_daemon(int argc, char** argv) {
         return am::daemon::Settings{.volume_percent = audio->volume(),
                                     .repeat = playback->repeat(),
                                     .shuffle = playback->shuffled(),
+                                    .autoplay = playback->autoplay(),
                                     .equalizer_on = server->equalizer().on != 0,
                                     .equalizer_gains = server->equalizer().gains};
     };

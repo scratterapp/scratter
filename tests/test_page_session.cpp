@@ -141,6 +141,26 @@ TEST_CASE("a new next song goes to the page, and with the song when it loads aga
     CHECK(browser.take() == Strings{"run amLoad(1, 3)"});
 }
 
+TEST_CASE("similar songs are only asked of a page that has the song") {
+    FakeBrowser browser;
+    PageSession<FakeBrowser> session(browser);
+    const auto now = Clock::now();
+    CHECK(session.opening(kPlayerUrl) == kPlayer);
+    session.page_loaded(kPlayerUrl, now);
+    session.find_similar("amSimilar(1)"); // no song yet
+    CHECK(browser.take().empty());
+
+    session.load_song("amLoad(1)");
+    browser.take();
+    session.find_similar("amSimilar(1)");
+    CHECK(browser.take() == Strings{"run amSimilar(1)"});
+
+    session.reload_now();
+    browser.take();
+    session.find_similar("amSimilar(1)");
+    CHECK(browser.take().empty());
+}
+
 TEST_CASE("a page asked for before the browser is up is the one it opens") {
     FakeBrowser browser;
     PageSession<FakeBrowser> session(browser);

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <ranges>
 #include <utility>
 
 namespace am::daemon {
@@ -90,6 +91,25 @@ using Result = std::expected<PageEvent, std::string_view>;
     }
     PageEvent event = event_of(PageEventKind::Ended);
     event.load = *load;
+    return event;
+}
+
+// am:similar LOAD ID ID...
+[[nodiscard]] Result similar(std::string_view rest) {
+    const std::size_t load_end = rest.find(' ');
+    const auto load = load_number(rest.substr(0, load_end));
+    if (!load || load_end == std::string_view::npos) {
+        return bad("am:similar needs the amLoad's number, then catalog ids");
+    }
+    PageEvent event = event_of(PageEventKind::Similar);
+    event.load = *load;
+    for (const auto word : std::views::split(rest.substr(load_end + 1), ' ')) {
+        const auto id = catalog_id(std::string_view(word));
+        if (!id || event.songs.size() == kMaxSimilarSongs) {
+            return bad("am:similar has something that isn't a catalog id, or too many");
+        }
+        event.songs.push_back(*id);
+    }
     return event;
 }
 
@@ -338,6 +358,9 @@ std::expected<PageEvent, std::string_view> parse_page_event(std::string_view lin
     }
     if (name == "track") {
         return track(rest);
+    }
+    if (name == "similar") {
+        return similar(rest);
     }
     return bad("unknown event");
 }

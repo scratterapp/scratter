@@ -151,6 +151,13 @@ template <typename Browser> class PageSession {
         }
     }
 
+    // Not kept for a page that isn't up: only the song that plays now needs it.
+    void find_similar(const std::string& script) {
+        if (loaded_ && !song_script_.empty()) {
+            browser_.run(script);
+        }
+    }
+
     // Only the newest seek is kept, and only until it has run.
     void seek(std::string script) {
         seek_script_ = std::move(script);
