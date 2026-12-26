@@ -214,8 +214,10 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     }
 
     if (find_.playlist != open_id_) {
+        const int next_box = find_.box_id + 1;
         find_ = {};
         find_.playlist = open_id_;
+        find_.box_id = next_box;
     }
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -641,8 +643,10 @@ void LibraryView::draw_find_box(std::span<const net::Song> tracks) {
         ImGui::SetKeyboardFocusHere();
     }
     ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, em * 16.0f));
+    ImGui::PushID(find_.box_id);
     ImGui::InputTextWithHint("##find", "Find in this playlist", find_.box.data(), find_.box.size(),
                              ImGuiInputTextFlags_EscapeClearsAll);
+    ImGui::PopID();
     // Ctrl+F shows ImGui's focus, which keeps the player's keys from it: done
     // here, they're the player's again (player_takes_keys()).
     if (ImGui::IsItemDeactivated() &&
@@ -882,8 +886,8 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     }
 
     // A song that was found plays the whole playlist from there.
-    if (const auto row = draw_song_rows(tracks, SongTable::Playlist, picked_, song_menu_, link,
-                                        find_.rows ? &*find_.rows : nullptr)) {
+    if (const auto row = draw_song_rows(tracks, SongTable::Playlist, picked_, playing_song(state),
+                                        song_menu_, link, find_.rows ? &*find_.rows : nullptr)) {
         const std::string_view title = tracks[*row].title;
         queue_and_play(build_playlist_queue(tracks, row),
                        title.empty() ? std::string_view{name} : title, open_id_, name, state, link);

@@ -4,8 +4,8 @@
 // on an album or a playlist, in the search and on the Home page (#466), and the
 // short note that says how it went: Add to queue, Play next, and for a song Add
 // to playlist (#467) with the user's playlists that can be edited and, above
-// them, New playlist..., which asks for its name in a dialog. An album and a
-// playlist have Show songs instead (#638).
+// them, New playlist..., which asks for its name in a dialog, and Copy link
+// (#637). An album and a playlist have Show songs instead (#638).
 //
 // The library view owns it and hands it to the search and the Home page, so
 // there's one note wherever the click was.
@@ -25,6 +25,10 @@
 #include <vector>
 
 namespace am::client {
+
+// The song's page at Apple. Without a country in it, it opens in the store of
+// whoever follows it.
+[[nodiscard]] std::string song_link(std::uint64_t catalog_id);
 
 // An album or a playlist whose songs are to be shown. Copies: the page it was
 // on can be replaced meanwhile.

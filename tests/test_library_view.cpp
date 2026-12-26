@@ -686,6 +686,27 @@ TEST_CASE("the box above a playlist's songs finds the ones with those words (#62
         REQUIRE(scene.wait_until_loaded());
         CHECK_FALSE(scene.view.found());
     }
+
+    SECTION("and still does when the library comes back before the next frame") {
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        scene.state.auth = am::common::AuthState::SignedIn;
+        scene.library.load();
+        for (int i = 0; i < 500 && scene.library.state().status != am::client::LibraryStatus::Ready;
+             ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        scene.library.open_playlist("p.1");
+        for (int i = 0;
+             i < 500 && scene.library.state().tracks_status != am::client::TracksStatus::Ready;
+             ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        REQUIRE(scene.library.state().tracks_status == am::client::TracksStatus::Ready);
+        scene.frame();
+        scene.frame();
+        CHECK_FALSE(scene.view.found());
+    }
 }
 
 TEST_CASE("the player bar's title goes back to now playing") {
@@ -2431,6 +2452,29 @@ TEST_CASE("the settings sign in, and ask before signing out (#464)", "[library][
     }
 }
 
+TEST_CASE("the settings list the keyboard shortcuts (#640)", "[library][settings]") {
+    const Headless imgui{{960.0f, 700.0f}};
+    // ImGui's log of the words drawn ends up here, not on the real clipboard.
+    static std::string words;
+    words.clear();
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        words = text;
+    };
+    Scene scene;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize({900.0f, 2000.0f});
+    ImGui::Begin("settings");
+    ImGui::LogToClipboard();
+    settings.draw(scene.fonts, scene.state, *scene.link);
+    ImGui::LogFinish();
+    ImGui::End();
+    ImGui::Render();
+    for (const char* keys : {"Space", "Left, Right", "Up, Down", "Mute", "Ctrl+F", "Tab", "Esc"}) {
+        CHECK(words.find(keys) != std::string::npos);
+    }
+}
+
 TEST_CASE("the settings link to the privacy page and the license (#464)", "[library][settings]") {
     const ImVec2 size{960.0f, 700.0f};
     const Headless imgui{size};
@@ -2666,6 +2710,25 @@ TEST_CASE("a click on an album or a playlist in Search plays it (#502, #503)",
     }
 }
 
+TEST_CASE("the song that plays is marked in its playlist (#636)", "[library][view]") {
+    using am::common::PlaybackState;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    scene.state.track_source = am::common::TrackSource::Catalog;
+    // How much is drawn: a mark takes fewer points than the number it stands for.
+    const auto drawn = [&](std::uint64_t song, PlaybackState playback) {
+        scene.state.track_catalog_id = song;
+        scene.state.playback = playback;
+        scene.frame();
+        scene.frame();
+        return ImGui::GetDrawData()->TotalVtxCount;
+    };
+    CHECK(drawn(1001, PlaybackState::Playing) != drawn(9999, PlaybackState::Playing));
+    CHECK(drawn(1001, PlaybackState::Paused) != drawn(9999, PlaybackState::Paused));
+    CHECK(drawn(1001, PlaybackState::Stopped) == drawn(9999, PlaybackState::Stopped));
+}
+
 TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[library][queue]") {
     using am::client::Command;
     using am::client::CommandOutcome;
@@ -2705,6 +2768,28 @@ TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[libr
         scene.frame();
         CHECK(scene.view.song_menu().note().empty());
     }
+}
+
+TEST_CASE("Copy link on a song copies its page at Apple and says so (#637)", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    // Not the real clipboard.
+    static std::string copied;
+    copied.clear();
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        copied = text;
+    };
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    REQUIRE(scene.open_song_menu(500.0f, 200, 420));
+    const ImGuiWindow* menu = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+    const float em = ImGui::GetFontSize();
+    scene.click({menu->Pos.x + em * 1.5f, menu->Pos.y + menu->Size.y - em * 1.2f}); // the last one
+    CHECK(copied == "https://music.apple.com/song/1001");
+    CHECK(Scene::open_popups() == 0);
+    CHECK(scene.view.song_menu().note() ==
+          "Copied the link to \xE2\x80\x9CSodium Lights\xE2\x80\x9D");
+    CHECK_FALSE(scene.view.asked_queue_request());
+    CHECK(scene.view.song_menu().last_sent().empty());
 }
 
 TEST_CASE("the Menu key opens a song's menu, and Enter picks from it", "[library][queue]") {
