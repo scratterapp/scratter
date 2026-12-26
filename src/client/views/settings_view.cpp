@@ -37,6 +37,7 @@ constexpr std::array kShortcuts{
     Shortcut{.keys = "Left, Right", .what = "Previous or next song"},
     Shortcut{.keys = "Up, Down", .what = "Volume"},
     Shortcut{.keys = "M", .what = "Mute"},
+    Shortcut{.keys = "Ctrl+F", .what = "Find a song in the open playlist"},
     Shortcut{.keys = "Tab", .what = "Move between buttons, then Space presses one"},
     Shortcut{.keys = "Esc", .what = "Give the keys back to the player, or leave Now playing"},
 };
