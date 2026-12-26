@@ -295,7 +295,8 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& 
 
         const float middle_y = at.y + (row_height - em) * 0.5f;
         const float title_y = at.y + row_height * 0.5f - em * 1.0f;
-        bool cut = draw_fitted(draw, {title_x, title_y}, song.title, title_width, to_u32(kText));
+        bool cut = draw_title(draw, {title_x, title_y}, song.title, title_width, to_u32(kText),
+                              song.explicit_words);
         ImGui::PushFont(nullptr, kBodySize * 0.82f);
         cut = draw_fitted(draw, {title_x, title_y + em * 1.15f}, song.artist, title_width,
                           to_u32(kTextDim)) ||

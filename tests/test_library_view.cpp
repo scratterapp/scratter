@@ -13,6 +13,7 @@
 #include "client/daemon_link.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
+#include "client/views/drawing.hpp"
 #include "client/views/equalizer_panel.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/now_playing_text.hpp"
@@ -63,7 +64,7 @@ constexpr std::string_view kPlaylistsJson =
 constexpr std::string_view kTracksP1Json =
     R"({"data":[)"
     R"({"id":"i.1","type":"library-songs","attributes":{"name":"Sodium Lights","artistName":"The Quiet Hours","albumName":"Overpass","durationInMillis":252000,"playParams":{"catalogId":"1001"}}},)"
-    R"({"id":"i.2","type":"library-songs","attributes":{"name":"A Song With a Title Long Enough That No Column Could Ever Hold All of It, Not Even on a Wide Screen","artistName":"The Band With an Equally Unreasonable Name","albumName":"Live at Somewhere Far Away","durationInMillis":754000,"playParams":{"catalogId":"1002"}}})"
+    R"({"id":"i.2","type":"library-songs","attributes":{"name":"A Song With a Title Long Enough That No Column Could Ever Hold All of It, Not Even on a Wide Screen","contentRating":"explicit","artistName":"The Band With an Equally Unreasonable Name","albumName":"Live at Somewhere Far Away","durationInMillis":754000,"playParams":{"catalogId":"1002"}}})"
     R"(]})";
 
 constexpr std::string_view kTracksP2Json =
@@ -427,6 +428,29 @@ TEST_CASE("the library view draws loaded playlists at the usual and smallest siz
         }
         CHECK(scene.screen != Screen::Library); // the player bar's title was clicked on the way
     }
+}
+
+TEST_CASE("an explicit song's title ends in a badge that stays in its column (#682)") {
+    const Headless imgui{{640.0f, 400.0f}};
+    ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    ImDrawList& draw = *ImGui::GetForegroundDrawList();
+    const ImVec2 at{10.0f, 10.0f};
+    constexpr float kWidth = 120.0f;
+    constexpr std::string_view kTitle = "A Song With a Title Much Too Long for Its Column";
+    // Draws the title, and says how many points that took.
+    const auto points = [&](bool explicit_words) {
+        const int before = draw.VtxBuffer.Size;
+        CHECK(am::client::draw_title(draw, at, kTitle, kWidth, IM_COL32_WHITE, explicit_words));
+        for (int i = before; i < draw.VtxBuffer.Size; ++i) {
+            CHECK(draw.VtxBuffer[i].pos.x <= at.x + kWidth + 1.0f); // the soft edge
+        }
+        return draw.VtxBuffer.Size - before;
+    };
+    const int plain = points(false);
+    CHECK(points(true) != plain);
+    CHECK_FALSE(am::client::draw_title(draw, at, "Short", kWidth, IM_COL32_WHITE, true));
+    ImGui::Render();
 }
 
 TEST_CASE("the window starts on the library (#376)") {
@@ -1105,6 +1129,63 @@ TEST_CASE("left and right skip from the library view", "[library][view]") {
         const am::client::RequestId before = scene.link->stop();
         draw_with(scene, {.next_presses = 1, .previous_presses = 1});
         CHECK(scene.link->stop() == before + 1); // nothing asked in between
+    }
+}
+
+TEST_CASE("a click on a head sorts the playlist's songs (#685)", "[library][sort]") {
+    using am::client::SongColumn;
+    using am::client::SongOrder;
+    using Rows = std::vector<std::size_t>;
+    const Headless imgui{{960.0f, 700.0f}};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    CHECK(scene.view.song_order() == SongOrder{});
+    // Down the column at `x` until a head is found.
+    const auto click_head = [&](float x) -> std::optional<float> {
+        const SongOrder before = scene.view.song_order();
+        for (int y = 180; y < 360; y += 4) {
+            scene.click({x, static_cast<float>(y)});
+            if (scene.view.song_order() != before) {
+                return static_cast<float>(y);
+            }
+        }
+        return std::nullopt;
+    };
+    const float time_x = 960.0f - ImGui::GetFontSize() * 2.5f;
+    const auto y = click_head(time_x);
+    REQUIRE(y);
+    CHECK(scene.view.song_order() == SongOrder{.by = SongColumn::Time, .backwards = false});
+    scene.click({time_x, *y});
+    CHECK(scene.view.song_order() == SongOrder{.by = SongColumn::Time, .backwards = true});
+    CHECK_FALSE(scene.view.found());
+    CHECK_FALSE(scene.view.asked_queue_request());
+
+    SECTION("the first row is then another song, and playing it starts there") {
+        for (int row = static_cast<int>(*y) + 20; !scene.view.asked_queue_request() && row < 480;
+             row += 8) {
+            scene.double_click({500.0f, static_cast<float>(row)});
+        }
+        CHECK(scene.view.asked_queue_request());
+        CHECK(scene.view.picked_song() == 1); // the longer one
+    }
+
+    SECTION("what's found keeps the order") {
+        ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+        scene.press(ImGuiKey_F);
+        ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+        scene.frame();
+        scene.type("e");
+        REQUIRE(scene.view.found());
+        CHECK(*scene.view.found() == Rows{1, 0});
+    }
+
+    SECTION("another playlist has its own order") {
+        for (int at = 0; at < 400 && scene.view.open_playlist() != 1; at += 6) {
+            scene.click({80.0f, static_cast<float>(at)});
+        }
+        REQUIRE(scene.view.open_playlist() == 1);
+        REQUIRE(scene.wait_until_loaded());
+        CHECK(scene.view.song_order() == SongOrder{});
     }
 }
 
@@ -2656,6 +2737,64 @@ TEST_CASE("Home lists what Apple put together, and a click plays it (#484)", "[l
     }
 }
 
+TEST_CASE("Home shows what was played last first, and only once (#680)", "[library][home]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    const bool apple_has_it = GENERATE(false, true);
+    const bool ours_comes = GENERATE(false, true);
+    INFO(apple_has_it << ' ' << ours_comes);
+    const std::string group = apple_has_it ? "Recently Played" : "Made for You";
+    scene.server.answer(
+        am::net::recommendations_request("dev", "usr", "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"6-a","attributes":{"title":{"stringForDisplay":")" + group +
+                R"("}},"relationships":{"contents":{"data":[{"id":"pl.a","type":"playlists","href":"/v1/catalog/ca/playlists/pl.a","attributes":{"name":"Sample Mix"}}]}}}]})"});
+    scene.server.answer(
+        am::net::recently_played_request("dev", "usr", "").url,
+        am::test::Answer{
+            .status = ours_comes ? 200 : 500,
+            .body =
+                R"({"data":[{"id":"ra.1","type":"stations","href":"/v1/catalog/ca/stations/ra.1"},)"
+                R"({"id":"l.r","type":"library-albums","href":"/v1/me/library/albums/l.r","attributes":{"name":"Last Played"}}]})"});
+    scene.server.answer("/v1/me/library/albums/l.r/tracks?limit=100",
+                        {.body = std::string{kTracksP1Json}});
+    am::client::HomeView home{scene.library};
+    scene.view.set_home(&home);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.home_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.home_open());
+    for (int i = 0; i < 500; ++i) {
+        const auto state = scene.library.state().home;
+        if (state.page && !state.recent_loading) {
+            break;
+        }
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE((scene.library.state().home.recent != nullptr) == ours_comes);
+    scene.frame();
+
+    // The first cover on the page.
+    int y = 130;
+    const auto click = [&] {
+        scene.click({size.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+    };
+    for (; y < 480 && home.asked_id().empty(); y += 12) {
+        click();
+    }
+    CHECK(home.asked_id() == (ours_comes ? "l.r" : "pl.a"));
+    // Apple's own group isn't there a second time; any other one is.
+    for (; y < 480; y += 12) {
+        click();
+    }
+    CHECK(home.asked_id() == (ours_comes && apple_has_it ? "l.r" : "pl.a"));
+}
+
 TEST_CASE("a click on an album or a playlist in Search plays it (#502, #503)",
           "[library][search]") {
     using am::client::Command;
@@ -4085,4 +4224,71 @@ TEST_CASE("the player bar's volume mutes and follows the wheel (#612)", "[librar
     (void)scene.link->set_volume(10);
     (void)scene.link->set_volume(0);
     CHECK(scene.link->mute_or_unmute(0) == 25);
+}
+
+TEST_CASE("the library opens on the remembered screen and fetches only its data (#684)",
+          "[library][view]") {
+    using am::client::LibraryScreen;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    am::client::AlbumsView albums{scene.library};
+    scene.view.set_albums(&albums);
+    scene.view.open_screen(LibraryScreen::Albums);
+    CHECK(scene.view.albums_open());
+    CHECK(scene.view.screen_to_remember() == LibraryScreen::Albums);
+
+    // The playlists are still listed in the side bar, without their songs.
+    for (int i = 0;
+         i < 500 && (scene.library.state().status != am::client::LibraryStatus::Ready ||
+                     scene.library.state().albums.status == am::client::FetchStatus::Loading);
+         ++i) {
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    scene.frame();
+    REQUIRE(scene.library.state().status == am::client::LibraryStatus::Ready);
+    CHECK(scene.library.state().tracks_status == am::client::TracksStatus::Idle);
+    CHECK(scene.library.state().open_playlist_id.empty());
+}
+
+TEST_CASE("a screen there's no view for leaves the playlists (#684)", "[library][view]") {
+    using am::client::LibraryScreen;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    for (const LibraryScreen gone :
+         {LibraryScreen::Home, LibraryScreen::Search, LibraryScreen::Albums}) {
+        scene.view.open_screen(gone);
+        CHECK(scene.view.screen_to_remember() == LibraryScreen::Playlists);
+    }
+    REQUIRE(scene.wait_until_loaded());
+    CHECK(scene.library.state().tracks_status == am::client::TracksStatus::Ready);
+}
+
+TEST_CASE("the screen to remember follows the side bar, but not to Settings (#684)",
+          "[library][view]") {
+    using am::client::LibraryScreen;
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    s.scene.view.set_settings(&settings);
+    CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Playlists);
+    s.open_search();
+    CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Search);
+    int settings_y = 0;
+    for (; settings_y < 300 && !s.scene.view.settings_open(); settings_y += 6) {
+        s.scene.click({80.0f, static_cast<float>(settings_y)});
+    }
+    REQUIRE(s.scene.view.settings_open());
+    // Again from Search: the clicks may have opened what's above Settings.
+    s.open_search();
+    s.scene.click({80.0f, static_cast<float>(settings_y - 6)});
+    REQUIRE(s.scene.view.settings_open());
+    CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Search);
+    // A playlist, below Settings.
+    for (int y = settings_y + 30; y < 400 && s.scene.view.settings_open(); y += 6) {
+        s.scene.click({80.0f, static_cast<float>(y)});
+        s.scene.screen = Screen::Library;
+    }
+    REQUIRE_FALSE(s.scene.view.settings_open());
+    CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Playlists);
 }

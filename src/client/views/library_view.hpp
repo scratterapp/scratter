@@ -2,6 +2,7 @@
 
 #include "client/daemon_link.hpp"
 #include "client/library.hpp"
+#include "client/song_order.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
@@ -55,12 +56,19 @@ class LibraryView {
     // must outlive the view.
     void set_albums(AlbumsView* albums) { albums_ = albums; }
 
+    // Opens on `screen`, before the first frame (#684). Call after the setters;
+    // a screen there's no view for leaves the playlists.
+    void open_screen(LibraryScreen screen);
+    // The one to remember: Settings leaves the one before it.
+    [[nodiscard]] LibraryScreen screen_to_remember() const { return remembered_; }
+
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
     [[nodiscard]] std::optional<std::size_t> picked_song() const { return picked_; }
     // The rows the find box left, or none while it's empty.
     [[nodiscard]] const std::optional<std::vector<std::size_t>>& found() const {
         return find_.rows;
     }
+    [[nodiscard]] SongOrder song_order() const { return find_.order; }
     [[nodiscard]] bool search_open() const { return search_open_; }
     [[nodiscard]] bool settings_open() const { return settings_open_; }
     [[nodiscard]] bool home_open() const { return home_open_; }
@@ -136,6 +144,7 @@ class LibraryView {
     std::optional<float> back_to_scroll_;
     bool scrolled_ = false;
     bool queue_open_ = false;
+    LibraryScreen remembered_ = LibraryScreen::Playlists;
     std::optional<SentQueueEdit> last_queue_edit_;
     std::size_t open_ = 0;
     std::string open_id_;
@@ -147,6 +156,10 @@ class LibraryView {
         std::string words;                              // `rows` is for these...
         std::weak_ptr<const PlaylistTracksPage> tracks; // ...in these songs
         std::optional<std::vector<std::size_t>> rows;   // none while the box is empty
+        SongOrder order;                                // from a click on a head (#685)
+        SongOrder sorted_by;                            // `sorted` and `rows` are for this
+        // Every row in that order, or none in the playlist's own.
+        std::optional<std::vector<std::size_t>> sorted;
     };
     Find find_;
     bool scroll_to_top_ = false;
