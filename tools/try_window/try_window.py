@@ -98,7 +98,7 @@ class TryWindow:
 
     def run(self, *command: str, check: bool = True, stderr: int = subprocess.PIPE) -> str:
         result = subprocess.run(command, env=self.env, stdout=subprocess.PIPE, stderr=stderr,
-                                text=True, timeout=15)
+                                text=True, encoding="utf-8", timeout=15)
         if check and result.returncode != 0:
             raise RuntimeError(f"{shlex.join(command)} failed: {(result.stdout + (result.stderr or '')).strip()}")
         return result.stdout.strip()

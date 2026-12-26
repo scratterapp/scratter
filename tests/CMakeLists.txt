@@ -750,6 +750,9 @@ if(Python3_FOUND)
     # The report the nightly mutation job prints (tools/mutation/mutation_report.py).
     add_test(NAME mutation_report_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/mutation/test_mutation_report.py")
+    # The CI numbers (tools/ci_report/ci_report.py), on made-up runs.
+    add_test(NAME ci_report_tests
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/ci_report/test_ci_report.py")
     # What footprint.py and soak.py make of memory that's swapped out. Both read /proc.
     if(LINUX)
         add_test(NAME footprint_tests

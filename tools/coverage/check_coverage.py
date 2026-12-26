@@ -80,7 +80,7 @@ def changed_lines(base: str) -> dict[str, set[int]]:
     """Repo-relative path -> the line numbers the diff adds or changes."""
     diff = subprocess.run(
         ["git", "diff", "-U0", "--no-color", "--no-ext-diff", f"{base}...HEAD", "--", "src"],
-        cwd=REPO, capture_output=True, text=True, check=True).stdout
+        cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True).stdout
     lines: dict[str, set[int]] = {}
     path = None
     for line in diff.splitlines():
@@ -148,7 +148,7 @@ def line_counts(build: Path, gcov: list[str]) -> dict[str, dict[int, bool]]:
     # A few hundred at a time keeps the command line short.
     for start in range(0, len(notes), 200):
         result = subprocess.run([*gcov, "-t", *notes[start:start + 200]],
-                                cwd=build, capture_output=True, text=True)
+                                cwd=build, capture_output=True, text=True, encoding="utf-8")
         if result.returncode != 0 and not result.stdout:
             sys.exit(f"{' '.join(gcov)} failed:\n{result.stderr}")
         parse_gcov(result.stdout, counts)
