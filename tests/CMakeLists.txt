@@ -174,6 +174,10 @@ foreach(test ${AM_TESTS})
     if(test STREQUAL "test_wasapi_sink")
         list(APPEND extra_properties RESOURCE_LOCK sound_card)
     endif()
+    # The longest ones. ctest starts them first, so none is left running alone at the end.
+    if(test MATCHES "^test_(audio_path|resampler_drift|spsc_concurrency)$")
+        list(APPEND extra_properties COST 100)
+    endif()
     # Registers each TEST_CASE as its own ctest test. PRE_TEST lists them when
     # ctest runs instead of at build time. A test that can't run here (say, it
     # needs root) prints AM_TEST_SKIPPED and returns instead of calling Catch2's
@@ -475,6 +479,7 @@ if(LINUX)
                  COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/smoke/smoke.py"
                          --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>")
         set_tests_properties(smoke PROPERTIES LABELS smoke TIMEOUT 120)
+        set_tests_properties(soak_smoke PROPERTIES COST 50)
 
         # The window relaunch test (tools/relaunch/relaunch.py, the phase 5
         # gate) with 4 windows instead of 50, the tone with no sound card, and
@@ -489,6 +494,7 @@ if(LINUX)
                          --name relaunch --out "${relaunch_dir}/results" --no-time-limits
                          -- --no-audio --tone)
         set_tests_properties(relaunch_smoke PROPERTIES
+                             COST 50
                              ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
 
         # The real window on a hidden X screen (tools/try_window/try_window.py),
@@ -750,6 +756,9 @@ if(Python3_FOUND)
     # The report the nightly mutation job prints (tools/mutation/mutation_report.py).
     add_test(NAME mutation_report_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/mutation/test_mutation_report.py")
+    # Which files clang-tidy checks on a pull request (tools/tidy/affected.py).
+    add_test(NAME tidy_affected_tests
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/tidy/test_affected.py")
     # What footprint.py and soak.py make of memory that's swapped out. Both read /proc.
     if(LINUX)
         add_test(NAME footprint_tests

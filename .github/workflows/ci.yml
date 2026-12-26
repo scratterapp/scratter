@@ -165,7 +165,10 @@ jobs:
       - name: Configure
         # The C compiler too, for SDL3: sanitized C and C++ must come from the
         # same compiler. linux-debug also counts the lines the tests run.
-        run: cmake --preset ${{ env.PRESET }} -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 -DAM_ENABLE_COVERAGE=${{ env.PRESET == 'linux-debug' && 'ON' || 'OFF' }}
+        uses: ./.github/actions/configure
+        with:
+          preset: ${{ env.PRESET }}
+          options: -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 -DAM_ENABLE_COVERAGE=${{ env.PRESET == 'linux-debug' && 'ON' || 'OFF' }}
       - name: Build
         run: cmake --build --preset ${{ env.PRESET }}
       - name: Save ccache
@@ -253,7 +256,10 @@ jobs:
           sudo apt-get install --no-install-recommends -y clang-20 libclang-rt-20-dev ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
       - name: Configure
-        run: cmake --preset linux-fuzz -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
+        uses: ./.github/actions/configure
+        with:
+          preset: linux-fuzz
+          options: -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
       - name: Build
         run: cmake --build --preset linux-fuzz --target fuzz_ipc_framing fuzz_catalog_parser fuzz_page_events fuzz_sign_in_http fuzz_cover_image
       - name: Fuzz
@@ -278,6 +284,12 @@ jobs:
         # fuzz_cover_image decodes pictures from the internet (#320), starting
         # from the ones the tests use. A picture is slow to decode, so it gets 5
         # minutes, about what the catalog takes, and not a count.
+        #
+        # On a pull request the last four stop after 90 seconds. main fuzzes in full, with
+        # a new random seed each time, right after the merge.
+        env:
+          SECONDS_EACH: ${{ github.event_name == 'pull_request' && '90' || '900' }}
+          SECONDS_COVERS: ${{ github.event_name == 'pull_request' && '90' || '300' }}
         working-directory: build/linux-fuzz
         run: |
           mkdir -p catalog-corpus cover-corpus
@@ -287,10 +299,10 @@ jobs:
             pids[$1]=$!
           }
           fuzz fuzz_ipc_framing -runs=10000000 -max_len=65569
-          fuzz fuzz_catalog_parser -runs=1000000 -max_total_time=900 catalog-corpus ../../tests/data/catalog
-          fuzz fuzz_page_events -runs=1000000 -max_total_time=900 -dict=../../tests/data/page_events.dict
-          fuzz fuzz_sign_in_http -runs=1000000 -max_total_time=900 -max_len=24800 -dict=../../tests/data/sign_in_http.dict
-          fuzz fuzz_cover_image -max_total_time=300 cover-corpus ../../tests/data/covers
+          fuzz fuzz_catalog_parser -runs=1000000 -max_total_time="$SECONDS_EACH" catalog-corpus ../../tests/data/catalog
+          fuzz fuzz_page_events -runs=1000000 -max_total_time="$SECONDS_EACH" -dict=../../tests/data/page_events.dict
+          fuzz fuzz_sign_in_http -runs=1000000 -max_total_time="$SECONDS_EACH" -max_len=24800 -dict=../../tests/data/sign_in_http.dict
+          fuzz fuzz_cover_image -max_total_time="$SECONDS_COVERS" cover-corpus ../../tests/data/covers
           failed=0
           for name in "${!pids[@]}"; do
             status=0
@@ -334,20 +346,41 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the base, to see what changed
       - name: Install build tools
         run: |
           sudo install -d -m 0755 /etc/apt/keyrings
           curl -fsSL --retry 3 --retry-all-errors https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/apt.llvm.org.asc > /dev/null
           echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main" | sudo tee /etc/apt/sources.list.d/llvm-23.list
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y clang-20 clang-tidy-23 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev
+          sudo apt-get install --no-install-recommends -y clang-20 clang-tidy-23 clang-tools-23 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
       - name: Configure
-        run: cmake --preset linux-debug -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
+        uses: ./.github/actions/configure
+        with:
+          preset: linux-debug
+          options: -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
       - name: clang-tidy
         # Needs no build: the only files the build generates are .cpp files
         # (cmake/EmbedFile.cmake), which aren't in the folders checked here.
-        run: run-clang-tidy-23 -p build/linux-debug -quiet -j "$(nproc)" "$PWD/(src|tests|tools|bench)/"
+        # A pull request skips the files whose result it can't have changed. To know them,
+        # it configures the base commit too (tools/tidy/affected.py). HEAD is the merge
+        # into the base branch, so HEAD^ is the base.
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          files=("$PWD/(src|tests|tools|bench)/")
+          if [ "$EVENT" = pull_request ]; then
+            base=$RUNNER_TEMP/base
+            git worktree add --quiet "$base" HEAD^
+            (cd "$base" && cmake --preset linux-debug -C "$OLDPWD/.checks.cmake" -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 > "$RUNNER_TEMP/base.log") || { cat "$RUNNER_TEMP/base.log"; exit 1; }
+            python3 -I tools/tidy/affected.py --base "$base" --scan-deps clang-scan-deps-23 > "$RUNNER_TEMP/affected"
+            mapfile -t files < <(sed -E 's/[][().+*?^$|{}\\]/\\&/g; s/.*/^&$/' "$RUNNER_TEMP/affected")
+            echo "${#files[@]} files to check"
+            if [ "${#files[@]}" -eq 0 ]; then exit 0; fi
+          fi
+          run-clang-tidy-23 -p build/linux-debug -quiet -j "$(nproc)" "${files[@]}"
 
   # Fails a change that makes the player bigger than tools/perf/budgets.json
   # allows (#216): memory and counts from the benchmarks in bench/ and the
@@ -378,7 +411,10 @@ jobs:
           key: ccache-linux-release-${{ github.sha }}
           restore-keys: ccache-linux-release-
       - name: Configure
-        run: cmake --preset linux-release -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
+        uses: ./.github/actions/configure
+        with:
+          preset: linux-release
+          options: -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
       - name: Build
         run: cmake --build --preset linux-release
       - name: Save ccache
@@ -457,7 +493,10 @@ jobs:
           key: ccache-${{ env.PRESET }}-${{ github.sha }}
           restore-keys: ccache-${{ env.PRESET }}-
       - name: Configure
-        run: cmake --preset ${{ env.PRESET }} -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
+        uses: ./.github/actions/configure
+        with:
+          preset: ${{ env.PRESET }}
+          options: -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
       - name: Build
         run: cmake --build --preset ${{ env.PRESET }}
       - name: Save ccache
@@ -536,11 +575,13 @@ jobs:
         # ccache can't cache MSVC's defaults: debug info in a shared .pdb (/Zi)
         # and precompiled headers. The policy makes the dependencies follow the
         # debug info setting too.
-        run: >-
-          cmake --preset windows-msvc-debug
-          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
-          -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
-          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+        uses: ./.github/actions/configure
+        with:
+          preset: windows-msvc-debug
+          options: >-
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+            -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
+            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
       - name: Build
         run: cmake --build --preset windows-msvc-debug
       - name: Save ccache
@@ -595,11 +636,13 @@ jobs:
           restore-keys: ccache-windows-msvc-asan-
       - name: Configure
         # The flags are for ccache, as in windows-build.
-        run: >-
-          cmake --preset windows-msvc-asan
-          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
-          -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
-          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+        uses: ./.github/actions/configure
+        with:
+          preset: windows-msvc-asan
+          options: >-
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+            -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
+            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
       - name: Build
         run: cmake --build --preset windows-msvc-asan
       - name: Save ccache
