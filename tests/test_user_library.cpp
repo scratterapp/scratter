@@ -772,6 +772,145 @@ TEST_CASE("one add at a time, and signing out ends it (#467)", "[library][add]")
     }
 }
 
+// Where a new playlist is posted: the playlists' address, with no page limit.
+static std::string create_path() { return "/v1/me/library/playlists"; }
+
+constexpr std::string_view kMadeJson =
+    R"({"data":[{"id":"p.new","type":"library-playlists","attributes":{"name":"Road"}}]})";
+
+constexpr std::string_view kBothPlaylists =
+    R"({"data":[{"id":"p.2","type":"library-playlists","attributes":{"name":"Second"}},)"
+    R"({"id":"p.new","type":"library-playlists","attributes":{"name":"Road"}}]})";
+
+static std::size_t playlist_count(const LibraryState& s) {
+    return s.playlists ? s.playlists->playlists.size() : 0;
+}
+
+TEST_CASE("create_playlist() posts once and fetches the playlists again (#467)", "[library][add]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(playlists_path(), Answer{.body = std::string{kPlaylistsPage2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    lib.load();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    REQUIRE(playlist_count(lib.state()) == 1);
+
+    SECTION("made") {
+        server.answer(create_path(), Answer{.status = 201, .body = std::string{kMadeJson}});
+        server.answer(playlists_path(),
+                      Answer{.body = std::string{kBothPlaylists}, .delay = 200ms});
+        const std::uint64_t id = lib.create_playlist("Road", 1234);
+        REQUIRE(id != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.id == id);
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        // The list shown stays until the new one is here.
+        CHECK(lib.state().status == LibraryStatus::Ready);
+        CHECK(playlist_count(lib.state()) == 1);
+        CHECK(wakes.wait_for(lib, [](const LibraryState& s) { return playlist_count(s) == 2; }));
+        CHECK(server.requests() == 3); // the list, one POST, the list again
+    }
+    SECTION("the body has the name and the song") {
+        server.answer(create_path(), Answer{.status = 403});
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(server.last_request().starts_with("POST " + create_path() + " HTTP/1.1\r\n"));
+        CHECK(server.last_request().ends_with(
+            R"({"attributes":{"name":"Road"},"relationships":{"tracks":{"data":[)"
+            R"({"id":"1234","type":"songs"}]}}})"));
+    }
+    SECTION("made, but Apple doesn't show its songs yet: it isn't called empty") {
+        server.answer(create_path(), Answer{.status = 201, .body = std::string{kMadeJson}});
+        server.answer(tracks_path("p.new"), Answer{.status = 404});
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        lib.open_playlist("p.new");
+        REQUIRE(wakes.wait_for(lib, tracks_done));
+        CHECK(lib.state().tracks_status == TracksStatus::Failed);
+    }
+    SECTION("made, but the list can't be fetched again: the one shown stays") {
+        server.answer(create_path(), Answer{.status = 201, .body = std::string{kMadeJson}});
+        server.answer(playlists_path(), Answer{.status = 500});
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(server.wait_for_requests(3, 5s));
+        std::this_thread::sleep_for(100ms); // the answer to the third
+        CHECK(lib.state().status == LibraryStatus::Ready);
+        CHECK(playlist_count(lib.state()) == 1);
+    }
+}
+
+TEST_CASE("create_playlist() reports a refusal or an unclear answer and never sends twice (#467)",
+          "[library][add]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    struct Case {
+        Answer answer;
+        SongAddStatus status;
+        std::string_view message;
+    };
+    const Case cases[] = {
+        {{.status = 403}, SongAddStatus::NotAdded, "Apple didn't allow it (403)"},
+        {{.status = 404}, SongAddStatus::NotAdded, "Apple can't find the song (404)"},
+        {{.status = 429}, SongAddStatus::NotAdded, "too many requests (429), wait a moment"},
+        {{.status = 500}, SongAddStatus::Unknown, ""},
+        {{.hang_up = true}, SongAddStatus::Unknown, ""},
+    };
+    int sent = 0;
+    for (const Case& c : cases) {
+        INFO(c.answer.status);
+        server.answer(create_path(), c.answer);
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        ++sent;
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.status == c.status);
+        CHECK(lib.state().add.message == c.message);
+        std::this_thread::sleep_for(50ms); // a retry would come at once
+        // The list was never asked for, so there's none to fetch again.
+        CHECK(server.requests() == sent);
+    }
+}
+
+TEST_CASE("a new playlist counts as the one add under way (#467)", "[library][add]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(create_path(), Answer{.status = 201, .delay = 1s});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    CHECK(lib.create_playlist("", 1234) == 0);
+    CHECK(lib.create_playlist("   ", 1234) == 0);
+    CHECK(lib.create_playlist("Road", 0) == 0);
+
+    SECTION("nothing else goes meanwhile, and quitting waits for it") {
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        CHECK(lib.create_playlist("Road", 1234) == 0);
+        CHECK(lib.add_song("p.1", 1234) == 0);
+        CHECK_FALSE(lib.wait_for_add(20ms));
+        CHECK(lib.wait_for_add(5s));
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        CHECK(server.requests() == 1);
+    }
+    SECTION("signing out once it's sent: it may still have happened") {
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(server.wait_for_requests(1, 5s));
+        lib.clear();
+        CHECK(lib.state().add.status == SongAddStatus::Unknown);
+    }
+    SECTION("no sign-in") {
+        keyring.set_has_tokens(false);
+        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.status == SongAddStatus::NotAdded);
+        CHECK(server.requests() == 0);
+    }
+}
+
 static std::string home_path() {
     return am::net::recommendations_request(kDevToken, kUserToken, "").url;
 }
@@ -1082,4 +1221,140 @@ TEST_CASE("a big answer is read, and one too big to read says so (#187)", "[libr
         CHECK(lib.state().tracks_status == TracksStatus::Failed);
         CHECK(lib.state().tracks_message == kTooLarge);
     }
+}
+
+namespace {
+
+constexpr std::string_view kAlbumsPath = "/v1/me/library/albums?limit=100";
+constexpr std::string_view kAlbumsPage1 =
+    R"({"data":[{"id":"l.1","type":"library-albums","href":"/v1/me/library/albums/l.1",)"
+    R"("attributes":{"name":"First","artistName":"Someone"}}],)"
+    R"("next":"/v1/me/library/albums?offset=1"})";
+constexpr std::string_view kAlbumsPage2 =
+    R"({"data":[{"id":"l.2","type":"library-albums","attributes":{"name":"Second"}}]})";
+
+bool albums_done(const LibraryState& s) {
+    return s.albums.status == FetchStatus::Ready || s.albums.status == FetchStatus::Failed;
+}
+
+} // namespace
+
+TEST_CASE("the library's albums come with all their pages, once (#607)", "[library][albums]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(std::string{kAlbumsPath}, Answer{.body = std::string{kAlbumsPage1}});
+    server.answer("/v1/me/library/albums?offset=1&limit=100",
+                  Answer{.body = std::string{kAlbumsPage2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    CHECK(lib.state().albums.status == FetchStatus::Idle);
+
+    lib.load_albums();
+    lib.load_albums(); // already on its way
+    REQUIRE(wakes.wait_for(lib, albums_done));
+    const LibraryState s = lib.state();
+    REQUIRE(s.albums.status == FetchStatus::Ready);
+    REQUIRE(s.albums.page);
+    REQUIRE(s.albums.page->albums.size() == 2);
+    CHECK(s.albums.page->albums[0].name == "First");
+    CHECK(s.albums.page->albums[0].by == "Someone");
+    CHECK(s.albums.page->albums[1].id == "l.2");
+    CHECK(server.requests() == 2);
+    CHECK(s.status == LibraryStatus::Idle); // the playlists weren't asked for
+
+    lib.load_albums();
+    CHECK(server.requests() == 2);
+
+    // Asked for again, and refused: the ones shown stay.
+    server.answer(std::string{kAlbumsPath}, Answer{.status = 429, .body = ""});
+    lib.refresh_albums();
+    CHECK(lib.state().albums.page);
+    REQUIRE(wakes.wait_for(lib, albums_done));
+    CHECK(lib.state().albums.status == FetchStatus::Failed);
+    CHECK(lib.state().albums.message.find("429") != std::string::npos);
+    CHECK(lib.state().albums.page);
+
+    lib.clear();
+    CHECK(lib.state().albums.status == FetchStatus::Idle);
+    CHECK_FALSE(lib.state().albums.page);
+}
+
+TEST_CASE("albums that can't be had say why (#607)", "[library][albums]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    SECTION("nobody is signed in") {
+        keyring.set_has_tokens(false);
+        lib.load_albums();
+        REQUIRE(wakes.wait_for(lib, albums_done));
+        CHECK(lib.state().albums.status == FetchStatus::Failed);
+        CHECK(lib.state().albums.message.find("Sign in") != std::string::npos);
+        CHECK(server.requests() == 0);
+    }
+    SECTION("the sign-in was refused") {
+        server.answer(std::string{kAlbumsPath}, Answer{.status = 403, .body = ""});
+        lib.load_albums();
+        REQUIRE(wakes.wait_for(lib, albums_done));
+        CHECK(lib.state().albums.message.find("403") != std::string::npos);
+        // The tokens are read again next time.
+        server.answer(std::string{kAlbumsPath}, Answer{.body = R"({"data":[]})"});
+        lib.refresh_albums();
+        REQUIRE(wakes.wait_for(lib, albums_done));
+        CHECK(lib.state().albums.status == FetchStatus::Ready);
+        REQUIRE(lib.state().albums.page);
+        CHECK(lib.state().albums.page->albums.empty());
+        CHECK(keyring.reads() == 2);
+    }
+    SECTION("an answer that isn't one") {
+        server.answer(std::string{kAlbumsPath}, Answer{.body = "{bad"});
+        lib.load_albums();
+        REQUIRE(wakes.wait_for(lib, albums_done));
+        CHECK(lib.state().albums.message.starts_with("Can't read Apple's answer"));
+    }
+    SECTION("a next page somewhere else") {
+        server.answer(std::string{kAlbumsPath},
+                      Answer{.body = R"({"data":[],"next":"https://evil.example/x"})"});
+        lib.load_albums();
+        REQUIRE(wakes.wait_for(lib, albums_done));
+        CHECK(lib.state().albums.message.find("next link") != std::string::npos);
+        CHECK(server.requests() == 1);
+    }
+}
+
+TEST_CASE("an album's songs can be shown while others play and are queued (#607)",
+          "[library][albums]") {
+    using am::client::ItemUse;
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/v1/me/library/albums/l.1/tracks?limit=100",
+                  Answer{.body = std::string{kTracksP2}});
+    server.answer("/v1/me/library/albums/l.2/tracks?limit=100",
+                  Answer{.body = std::string{kTracksP1Page2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+
+    const std::uint64_t shown = lib.fetch_item_songs("/v1/me/library/albums/l.1", ItemUse::Show);
+    const std::uint64_t played = lib.fetch_item_songs("/v1/me/library/albums/l.2", ItemUse::Play);
+    REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) {
+        return s.shown_songs.status == FetchStatus::Ready &&
+               s.item_songs.status == FetchStatus::Ready;
+    }));
+    const LibraryState s = lib.state();
+    CHECK(s.shown_songs.id == shown);
+    CHECK(s.item_songs.id == played);
+    CHECK(s.queued_songs.status == FetchStatus::Idle);
+    REQUIRE(s.shown_songs.songs);
+    REQUIRE(s.shown_songs.songs->tracks.size() == 1);
+    CHECK(s.shown_songs.songs->tracks[0].title == "Track C");
+    REQUIRE(s.item_songs.songs);
+    CHECK(s.item_songs.songs->tracks[0].title == "Track B");
+
+    lib.clear();
+    CHECK(lib.state().shown_songs.status == FetchStatus::Idle);
+    CHECK(lib.fetch_item_songs("/v1/me/library/albums/l.1", ItemUse::Show) == shown + 1);
 }

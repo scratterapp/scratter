@@ -116,7 +116,13 @@ struct Host {
 } // namespace
 
 TEST_CASE("the web view serves only the player page, and keeps to page_policy.hpp") {
-    CHECK(am::daemon::web_view_page(kPlayerUrl) == std::string(am::daemon::kPlayerPage));
+    std::string player(am::daemon::kPlayerPage);
+#ifdef AM_WEB_VIEW_ASKS_LATE // QtWebEngine, whose redirects need the policy too
+    player.insert(std::string_view("<!doctype html>\n").size(),
+                  "<meta http-equiv=\"Content-Security-Policy\" content=\"" +
+                      std::string(am::daemon::kPlayerSitesPolicy) + "\">\n");
+#endif
+    CHECK(am::daemon::web_view_page(kPlayerUrl) == player);
     CHECK(!am::daemon::web_view_page("https://player.invalid/test-film.html"));
     CHECK(!am::daemon::web_view_page("https://player.invalid/other.html"));
 
@@ -153,10 +159,14 @@ TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
     CHECK(kPlayer.starts_with(view.page_origin));
     CHECK(view.user_data_dir == "profile");
     CHECK(view.sample_rate_hz == 44100);
-    CHECK(view.browser_arguments ==
-          Strings{"--disable-background-timer-throttling", "--disable-renderer-backgrounding",
-                  "--disable-backgrounding-occluded-windows", "--disable-gpu",
-                  "--disable-features=HardwareMediaKeyHandling"});
+    Strings switches{"--disable-background-timer-throttling",
+                     "--disable-renderer-backgrounding",
+                     "--disable-backgrounding-occluded-windows",
+                     "--disable-gpu",
+                     "--disable-features=HardwareMediaKeyHandling",
+                     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                     "--webrtc-ip-handling-policy=disable_non_proxied_udp"};
+    CHECK(view.browser_arguments == switches);
     REQUIRE(view.page);
     CHECK(view.page(kPlayerUrl).has_value());
     REQUIRE(view.allows);
@@ -196,8 +206,8 @@ TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
     // Offline (tests only) adds a switch that keeps it off the network.
     options.offline = true;
     auto offline = am::daemon::web_view_options(options, host.inbox, 8, *audio);
-    REQUIRE(offline.browser_arguments.size() == 6);
-    CHECK(offline.browser_arguments[5] == am::daemon::kOfflineSwitch);
+    switches.emplace_back(am::daemon::kOfflineSwitch);
+    CHECK(offline.browser_arguments == switches);
 }
 
 TEST_CASE("the web view's audio goes into the audio path, as CEF's does") {

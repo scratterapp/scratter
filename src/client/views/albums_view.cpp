@@ -1,0 +1,243 @@
+#include "client/views/albums_view.hpp"
+
+#include "client/library.hpp"
+#include "client/views/cover_art.hpp"
+#include "client/views/cover_tile.hpp"
+#include "client/views/drawing.hpp"
+#include "client/views/song_rows.hpp"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <span>
+
+namespace am::client {
+
+namespace {
+
+void text(std::string_view words, ImVec4 color) {
+    ImGui::PushStyleColor(ImGuiCol_Text, color);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(words.data(), words.data() + words.size());
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+}
+
+} // namespace
+
+void AlbumsView::open(const net::HomeItem& item, std::size_t which) {
+    open_ = Album{.id = std::string{item.id},
+                  .name = std::string{item_name(item)},
+                  .by = std::string{item.by},
+                  .href = std::string{item.href},
+                  .artwork_url = std::string{item.artwork.url_template},
+                  .artwork_width = item.artwork.width,
+                  .which = which};
+    asked_ = library_.fetch_item_songs(open_->href, ItemUse::Show);
+    picked_.reset();
+    covers_scroll_ = ImGui::GetScrollY();
+    ImGui::SetScrollY(0.0f);
+    swapped_ = true;
+}
+
+void AlbumsView::show_all() {
+    restore_scroll_ = open_.has_value();
+    open_.reset();
+    swapped_ = true;
+}
+
+// Whether this frame's press or release is a double-click's second, after the
+// first swapped the page under the mouse.
+bool AlbumsView::click_was_for_other_page() const {
+    return swapped_ &&
+           (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+            ImGui::IsMouseReleased(ImGuiMouseButton_Left)) &&
+           ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] > 1;
+}
+
+std::optional<AlbumsView::Play> AlbumsView::draw(const Fonts& fonts, const DaemonState& state,
+                                                 DaemonLink& link, SongMenu& menu,
+                                                 std::string_view active_id,
+                                                 std::string_view problem,
+                                                 std::string_view problem_label) {
+    if (ImGui::GetIO().MouseClickedCount[ImGuiMouseButton_Left] == 1) {
+        swapped_ = false;
+    }
+    if (open_) {
+        const ItemSongs songs = library_.state().shown_songs;
+        if (songs.id == asked_ && songs.status != FetchStatus::Idle) {
+            // A copy: Back closes the album while it's drawn.
+            return draw_album(fonts, Album{*open_}, songs, state, link, menu, active_id, problem,
+                              problem_label);
+        }
+        open_.reset(); // signed out since
+    }
+    draw_all(fonts, menu);
+    return std::nullopt;
+}
+
+void AlbumsView::draw_all(const Fonts& fonts, SongMenu& menu) {
+    using namespace palette;
+    library_.load_albums();
+    const AlbumsState albums = library_.state().albums;
+    const float em = ImGui::GetFontSize();
+    if (restore_scroll_) {
+        ImGui::SetScrollY(covers_scroll_);
+        scrolled_ = true;
+        restore_scroll_ = false;
+    }
+    ImGui::PushFont(fonts.display, kBodySize * 2.6f);
+    ImGui::TextUnformatted("Albums");
+    ImGui::PopFont();
+    ImGui::Dummy({0.0f, em * 0.4f});
+
+    if (albums.status == FetchStatus::Failed) {
+        text(albums.message, kAlert);
+        ImGui::Dummy({0.0f, em * 0.3f});
+        if (chip("Try again", true)) {
+            library_.refresh_albums();
+        }
+    } else if (!albums.page) {
+        text("Loading your albums\xE2\x80\xA6", kTextDim);
+    } else {
+        const bool loading = albums.status == FetchStatus::Loading;
+        ImGui::BeginDisabled(loading);
+        if (chip(loading ? "Refreshing###refresh" : "Refresh###refresh", false)) {
+            library_.refresh_albums();
+        }
+        ImGui::EndDisabled();
+    }
+    if (!albums.page) {
+        return;
+    }
+    ImGui::Dummy({0.0f, em * 1.0f});
+    const std::span<const net::HomeItem> items{albums.page->albums};
+    if (items.empty()) {
+        text("No albums in your library yet", kTextDim);
+        return;
+    }
+
+    // Only the rows on screen are laid out, so a library of thousands costs the
+    // same per frame as a small one.
+    const CoverGrid grid = CoverGrid::fit();
+    const auto columns = static_cast<std::size_t>(grid.columns);
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>((items.size() + columns - 1) / columns), grid.row_height());
+    while (clipper.Step()) {
+        for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+            const std::size_t first = static_cast<std::size_t>(row) * columns;
+            const std::size_t end = std::min(first + columns, items.size());
+            for (std::size_t i = first; i < end; ++i) {
+                if (i != first) {
+                    ImGui::SameLine(0.0f, grid.gap);
+                }
+                if (cover_tile(items[i], i, grid, false, covers_, menu, library_) &&
+                    !click_was_for_other_page()) {
+                    open(items[i], i);
+                }
+            }
+        }
+    }
+    ImGui::Dummy({0.0f, em});
+}
+
+std::optional<AlbumsView::Play> AlbumsView::draw_album(const Fonts& fonts, const Album& album,
+                                                       const ItemSongs& songs,
+                                                       const DaemonState& state, DaemonLink& link,
+                                                       SongMenu& menu, std::string_view active_id,
+                                                       std::string_view problem,
+                                                       std::string_view problem_label) {
+    using namespace palette;
+    using common::PlaybackState;
+    const float em = ImGui::GetFontSize();
+    ImDrawList& draw = *ImGui::GetWindowDrawList();
+    std::optional<Play> play;
+    const auto ask = [&](std::string_view label, std::optional<std::size_t> row) {
+        play = Play{.id = album.id,
+                    .name = album.name,
+                    .label = std::string{label},
+                    .songs = songs.songs,
+                    .row = row};
+    };
+
+    if (chip("All albums", false) && !click_was_for_other_page()) {
+        show_all();
+    }
+    ImGui::Dummy({0.0f, em * 0.6f});
+
+    const bool ready = songs.status == FetchStatus::Ready && songs.songs;
+    const std::span<const net::Song> tracks =
+        ready ? std::span<const net::Song>{songs.songs->tracks} : std::span<const net::Song>{};
+
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float cover = std::clamp(width * 0.22f, em * 5.0f, em * 9.0f);
+    const ImVec2 cover_at = ImGui::GetCursorScreenPos();
+    draw_cover(draw, cover_at, cover, album.which, covers_, album.artwork_url, album.artwork_width);
+    ImGui::Dummy({cover, cover});
+    ImGui::SameLine(0.0f, em * 1.6f);
+    ImGui::SetCursorScreenPos({ImGui::GetCursorScreenPos().x, cover_at.y + em * 0.4f});
+    ImGui::BeginGroup();
+    small_caps(fonts, "ALBUM", kTextDim);
+    const float room = cover_at.x + width - ImGui::GetCursorScreenPos().x;
+    ImGui::PushFont(fonts.display, kBodySize * 3.2f);
+    const bool long_name = ImGui::CalcTextSize(album.name.c_str()).x > room;
+    ImGui::PopFont();
+    ImGui::PushFont(fonts.display, kBodySize * (long_name ? 2.2f : 3.2f));
+    text(album.name, kText);
+    ImGui::PopFont();
+    std::string about = album.by;
+    if (ready && !tracks.empty()) {
+        about += (about.empty() ? "" : "  \xC2\xB7  ") + playlist_summary(tracks);
+    }
+    if (!about.empty()) {
+        ImGui::PushFont(fonts.display_italic, kBodySize * 1.3f);
+        text(about, kTextDim);
+        ImGui::PopFont();
+    }
+
+    // Play, or pause and carry on when it's what plays now, as on a playlist.
+    const bool active = !active_id.empty() && active_id == album.id;
+    const bool playing = active && (state.playback == PlaybackState::Playing ||
+                                    state.playback == PlaybackState::Buffering);
+    ImGui::Dummy({0.0f, em * 0.4f});
+    ImGui::BeginDisabled(!playing && !has_playable_tracks(tracks));
+    if (chip(playing ? "Playing###play" : "Play###play", true) && !click_was_for_other_page()) {
+        if (playing) {
+            link.pause();
+        } else if (active && state.playback == PlaybackState::Paused) {
+            link.play();
+        } else {
+            ask(album.name, std::nullopt);
+        }
+    }
+    if (playing) {
+        ImGui::SetItemTooltip("Click to pause");
+    }
+    ImGui::EndDisabled();
+    if (!problem.empty()) {
+        ImGui::Dummy({0.0f, em * 0.25f});
+        text("\xE2\x80\x9C" + std::string{problem_label} + "\xE2\x80\x9D: " + std::string{problem},
+             kAlert);
+    }
+    ImGui::EndGroup();
+    const float header_bottom = std::max(cover_at.y + cover, ImGui::GetItemRectMax().y);
+    draw_song_heads(fonts, SongTable::Album, header_bottom + em * 1.8f);
+
+    if (songs.status == FetchStatus::Loading) {
+        text("Loading songs\xE2\x80\xA6", kTextDim);
+    } else if (!ready) {
+        text(songs.message, kAlert);
+        ImGui::Dummy({0.0f, em * 0.4f});
+        if (chip("Try again", true)) {
+            asked_ = library_.fetch_item_songs(album.href, ItemUse::Show);
+        }
+    } else if (tracks.empty()) {
+        text("No songs on this album", kTextDim);
+    } else if (const auto row = draw_song_rows(tracks, SongTable::Album, picked_, menu, link);
+               row && !click_was_for_other_page()) {
+        ask(tracks[*row].title.empty() ? std::string_view{album.name} : tracks[*row].title, row);
+    }
+    return play;
+}
+
+} // namespace am::client

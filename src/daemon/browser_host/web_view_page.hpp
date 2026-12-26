@@ -68,10 +68,17 @@ inline constexpr std::string_view kWebViewPageOrigin = "https://player.invalid/"
 // Also --disable-features=HardwareMediaKeyHandling, which keeps the page's
 // playback out of Windows' media controls: the page isn't muted (#316), and
 // without it Chromium shows it there as a second player beside the daemon's own.
-inline constexpr std::array<std::string_view, 5> kWebViewSwitches{
-    "--disable-background-timer-throttling",       "--disable-renderer-backgrounding",
-    "--disable-backgrounding-occluded-windows",    "--disable-gpu",
+// And WebRTC, which no site list covers and nothing here uses, sends no UDP: a
+// script could reach any server with it (#531). WebView2 only takes the switch
+// without "force-", QtWebEngine only the one with it.
+inline constexpr std::array<std::string_view, 7> kWebViewSwitches{
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-gpu",
     "--disable-features=HardwareMediaKeyHandling",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
 };
 
 // For BrowserHostOptions::offline: everything goes through a proxy on a
@@ -85,7 +92,13 @@ inline constexpr std::string_view kOfflineSwitch = "--proxy-server=http://127.0.
 // test films need CEF.
 [[nodiscard]] inline std::optional<std::string> web_view_page(std::string_view url) {
     if (url == kPlayerUrl) {
-        return std::string(kPlayerPage);
+        std::string page(kPlayerPage);
+#ifdef AM_WEB_VIEW_ASKS_LATE // src/pal/CMakeLists.txt
+        // Before the page's first script, or it wouldn't cover that.
+        page.insert(page.find('\n') + 1, "<meta http-equiv=\"Content-Security-Policy\" content=\"" +
+                                             std::string(kPlayerSitesPolicy) + "\">\n");
+#endif
+        return page;
     }
     return std::nullopt;
 }
@@ -216,19 +229,20 @@ class WebViewInbox {
     return options;
 }
 
-// What start() says when the web view can't be created, for the user.
+// What start() says when the web view can't be created, for the user. Only
+// WebView2 can be missing: on Linux the daemon is linked to its web view.
 [[nodiscard]] inline std::string web_view_start_error(std::error_code error) {
     if (error == std::errc::no_such_file_or_directory) {
         return "the WebView2 runtime isn't installed. Install Microsoft's Evergreen WebView2 "
                "Runtime (Edge's), which plays the songs";
     }
     if (error == std::errc::timed_out) {
-        return "the WebView2 browser didn't start in time";
+        return "the web view didn't start in time";
     }
     if (error == std::errc::function_not_supported) {
         return "this platform has no web view";
     }
-    return "the WebView2 browser didn't start: " + error.message();
+    return "the web view didn't start: " + error.message();
 }
 
 template <typename View> class WebViewPage {
@@ -266,6 +280,9 @@ template <typename View> class WebViewPage {
     void show_player() { session_.show_player(); }
     void reload_now() { session_.reload_now(); }
     void load_song(std::string script) { session_.load_song(std::move(script)); }
+    void set_next_song(std::string song_script, const std::string& next_script) {
+        session_.set_next_song(std::move(song_script), next_script);
+    }
     void seek(std::string script) { session_.seek(std::move(script)); }
 
     // Takes the web view's news and acts on it, then on any deadline that has

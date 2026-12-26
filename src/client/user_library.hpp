@@ -8,9 +8,11 @@
 //   library.load();                             // returns at once
 //   library.open_playlist(playlist.id);         // fetches tracks on demand, then caches
 //   library.add_song(playlist.id, song.catalog_id); // to the end of it (#467)
+//   library.create_playlist("Road trip", song.catalog_id); // a new one, with it
 //   LibraryState s = library.state();           // once per frame: a cheap copy
 //
-// Nothing starts until the first load(), open_playlist(), add_song() or load_home(), so opening
+// Nothing starts until the first load(), open_playlist(), add_song(), create_playlist() or
+// load_home(), so opening
 // am-ui to Now Playing costs nothing (no keyring, no curl, no thread; #89). On first use it starts
 // two threads:
 //
@@ -89,9 +91,9 @@ enum class SongAddStatus : std::uint8_t {
     Unknown,  // sent, but no clear answer: it may be in the playlist
 };
 
-// The newest add_song().
+// The newest add_song() or create_playlist().
 struct SongAdd {
-    std::uint64_t id = 0; // what add_song() returned
+    std::uint64_t id = 0; // what it returned
     SongAddStatus status = SongAddStatus::None;
     std::string message; // for NotAdded: a few words
 };
@@ -116,10 +118,22 @@ struct HomeState {
     std::shared_ptr<const HomePage> page;
 };
 
-// What a playlist's or an album's songs are fetched for. Each use has its own
-// fetch, so adding one to the queue and clicking another to play it don't call
-// each other off.
-enum class ItemUse : std::uint8_t { Play, Queue };
+// Immutable snapshot of the albums in the user's library (#607).
+struct AlbumListPage {
+    std::vector<common::LinearArena> arenas;
+    std::vector<net::HomeItem> albums;
+};
+
+struct AlbumsState {
+    FetchStatus status = FetchStatus::Idle;
+    std::string message; // for Failed: one line for the window
+    std::shared_ptr<const AlbumListPage> page;
+};
+
+// What a playlist's or an album's songs are fetched for: to play them, to add
+// them to the queue, or to show them. Each use has its own fetch, so adding one
+// to the queue and clicking another to play it don't call each other off.
+enum class ItemUse : std::uint8_t { Play, Queue, Show };
 
 // The songs of the playlist or album fetch_item_songs() asked for last, for one use.
 struct ItemSongs {
@@ -144,6 +158,8 @@ struct LibraryState {
     HomeState home;
     ItemSongs item_songs;   // ItemUse::Play
     ItemSongs queued_songs; // ItemUse::Queue
+    ItemSongs shown_songs;  // ItemUse::Show
+    AlbumsState albums;
 
     // The user's store ("ca"), once load_storefront() has it.
     std::string storefront;
@@ -220,6 +236,13 @@ class UserLibrary {
     // when nothing was started: an add is still under way, or an empty id.
     [[nodiscard]] std::uint64_t add_song(std::string_view playlist_id, std::uint64_t catalog_id);
 
+    // Makes a new playlist called `name` with the catalog song in it, and
+    // returns at once. As add_song() in every way (state().add, sent at most
+    // once, one of either at a time); once it's made, or may have been, the
+    // playlists are fetched again, and the ones shown stay until the new ones
+    // are here. Returns 0 also for a name net::valid_playlist_name() refuses.
+    [[nodiscard]] std::uint64_t create_playlist(std::string_view name, std::uint64_t catalog_id);
+
     // Waits until no add is under way, `most` at the longest; false when one
     // still is. For quitting, so a song just added isn't dropped on the way.
     [[nodiscard]] bool wait_for_add(std::chrono::milliseconds most) const;
@@ -232,15 +255,22 @@ class UserLibrary {
     // Does nothing before the first load_home() or after clear().
     void refresh_home_older_than(std::chrono::steady_clock::duration age);
 
+    // Fetches the albums in the user's library if they're Idle. Safe to call
+    // each frame.
+    void load_albums();
+    // Fetches them again. The ones shown stay until then.
+    void refresh_albums();
+
     // Fetches the songs (max_pages of them) of a playlist or an album on the
-    // Home page, by its net::HomeItem::href. They come out together, at the end. Returns at once,
-    // with the id state().item_songs (or queued_songs, for ItemUse::Queue) has
-    // for it. A newer one for the same use replaces it.
+    // Home page or in the library, by its net::HomeItem::href. They come out
+    // together, at the end. Returns at once, with the id state().item_songs
+    // (queued_songs for ItemUse::Queue, shown_songs for ItemUse::Show) has for it. A newer one for
+    // the same use replaces it.
     std::uint64_t fetch_item_songs(std::string_view href, ItemUse use = ItemUse::Play);
 
-    // Drops cached playlists, tracks, the Home page, and in-memory tokens and cancels any
-    // requests in flight (used when the user signs out). An add that was
-    // already sent may still happen, and ends as Unknown.
+    // Drops cached playlists, tracks, the Home page, the albums, and in-memory tokens and cancels
+    // any requests in flight (used when the user signs out). An add that was already sent may still
+    // happen, and ends as Unknown.
     void clear();
 
     [[nodiscard]] LibraryState state() const;

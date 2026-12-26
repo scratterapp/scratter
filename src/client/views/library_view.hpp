@@ -3,8 +3,9 @@
 // The library view: the signed-in user's Apple Music playlists down the side
 // (user_library.hpp, #257), the open one's songs in the middle, and a slim
 // player bar along the bottom with what the daemon plays now. At the top of the
-// side bar, "Home" puts the user's Home page (views/home_view.hpp) and "Search"
-// the catalog search (views/search_view.hpp) in the middle instead. It's the window's main screen
+// side bar, "Home" puts the user's Home page (views/home_view.hpp), "Search" the
+// catalog search (views/search_view.hpp) and "Albums" the albums in the library
+// (views/albums_view.hpp) in the middle instead. It's the window's main screen
 // (#376). On the right of the player bar are two toggles: the queue button opens the daemon's play
 // queue (views/queue_view.hpp) as a panel down the right of the window, beside whatever is in the
 // middle, and the full-screen button shows the now-playing view (Screen::NowPlaying).
@@ -18,10 +19,12 @@
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
+#include "client/views/albums_view.hpp"
 #include "client/views/home_view.hpp"
 #include "client/views/now_playing.hpp"
 #include "client/views/queue_view.hpp"
 #include "client/views/repeat_button.hpp"
+#include "client/views/shuffle_button.hpp"
 #include "client/views/screen.hpp"
 #include "client/views/seek_bar.hpp"
 #include "client/views/search_view.hpp"
@@ -71,6 +74,9 @@ class LibraryView {
     // Adds Home to the side bar, which opens `home` in the middle. `home` must
     // outlive the view.
     void set_home(HomeView* home) { home_ = home; }
+    // Adds Albums to the side bar, which opens `albums` in the middle. `albums`
+    // must outlive the view.
+    void set_albums(AlbumsView* albums) { albums_ = albums; }
 
     // Which playlist is open (its index in the loaded list), for the tests.
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
@@ -80,8 +86,12 @@ class LibraryView {
     [[nodiscard]] bool settings_open() const { return settings_open_; }
     // True while the Home page is.
     [[nodiscard]] bool home_open() const { return home_open_; }
+    // True while the albums are.
+    [[nodiscard]] bool albums_open() const { return albums_open_; }
     // The mode the player bar's repeat button shows, for the tests.
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+    // Whether its shuffle button is lit, for the tests.
+    [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
     // The menu on a song, for the tests.
     [[nodiscard]] const SongMenu& song_menu() const { return song_menu_; }
 
@@ -90,20 +100,22 @@ class LibraryView {
     [[nodiscard]] bool note_shown() const { return !song_menu_.note().empty(); }
     // True while the queue panel is open on the right.
     [[nodiscard]] bool queue_open() const { return queue_open_; }
+    // `request` changes the queue but not what it came from: when the daemon
+    // has done it, the playlist that plays now is still the one named.
+    void keep_active_playlist(RequestId request, const DaemonState& state);
     // How wide the player bar's volume slider was last frame, 0 if it didn't fit.
     [[nodiscard]] float volume_width() const { return volume_width_; }
     // The space between the repeat button and the volume's label last frame,
     // for the tests; 0 if the volume didn't fit.
     [[nodiscard]] float volume_gap() const { return volume_gap_; }
-    // The newest "play this queue row now" sent from the queue panel, for the
-    // tests: its ReplaceQueue request, the row, and how many items it carried.
-    struct QueueJump {
+    // The newest change or jump sent from the queue panel and its request, for
+    // the tests.
+    struct SentQueueEdit {
         RequestId request = 0;
-        std::size_t index = 0;
-        std::size_t items = 0;
+        QueueEdit edit;
     };
-    [[nodiscard]] const std::optional<QueueJump>& last_queue_jump() const {
-        return last_queue_jump_;
+    [[nodiscard]] const std::optional<SentQueueEdit>& last_queue_edit() const {
+        return last_queue_edit_;
     }
     // The newest ReplaceQueue request sent from this view (if still tracked),
     // for the tests.
@@ -134,15 +146,12 @@ class LibraryView {
     // `playlist_name` are the playlist (or Home's album) the queue comes from.
     void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_id,
                         std::string_view playlist_name, const DaemonState& state, DaemonLink& link);
-    // Plays row `index` of the queue shown now: ReplaceQueue with the same
-    // items, that row as current. The daemon moves the queue's revision
-    // (QueueChangedEvent), the link fetches the list again, and the playlist
-    // the queue came from stays the one "Playing from" names.
-    void jump_to_queue_row(std::size_t index, const DaemonState& state, DaemonLink& link);
-    // `request` changes the queue but not what it came from: when the daemon
-    // has done it, the playlist that plays now is still the one named.
-    void keep_active_playlist(RequestId request, const DaemonState& state);
-    // Back to the open playlist from Home, the search or the settings.
+    // Asks the daemon to play, remove or move a row of the queue shown now. It
+    // names the queue's revision, so the daemon refuses a change to a list that
+    // has moved on. The playlist the queue came from stays the one "Playing
+    // from" names, unless its last song goes.
+    void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);
+    // Back to the open playlist from Home, the search, the albums or the settings.
     void close_panes();
     // Something else plays: what was clicked on the Home page or in the search
     // and still waits for its songs is off.
@@ -159,15 +168,17 @@ class LibraryView {
     UserLibrary& library_;
     SearchView* search_ = nullptr;
     HomeView* home_ = nullptr;
+    AlbumsView* albums_ = nullptr;
     CoverArt* covers_ = nullptr;
     QueueView* queue_ = nullptr;
     SettingsView* settings_ = nullptr;
     // What is in the middle instead of a playlist; never two of these.
     bool home_open_ = false;
     bool search_open_ = false;
+    bool albums_open_ = false;
     bool settings_open_ = false;
     bool queue_open_ = false; // the queue panel is open on the right
-    std::optional<QueueJump> last_queue_jump_;
+    std::optional<SentQueueEdit> last_queue_edit_;
     std::size_t open_ = 0;              // index of the playlist shown
     std::string open_id_;               // id of the playlist shown, preserved across refresh
     std::optional<std::size_t> picked_; // the song row clicked last, in that playlist
@@ -200,6 +211,7 @@ class LibraryView {
 
     // The volume slider's value while it's dragged, as in NowPlayingView.
     int slider_volume_ = 0;
+    float wheel_turned_ = 0.0f; // the part of a step the wheel has turned over it
     bool slider_held_ = false;
 
     // The menu on a song, here and in the search (#466).
@@ -207,6 +219,7 @@ class LibraryView {
 
     // The player bar's repeat button, as in NowPlayingView.
     RepeatButton repeat_;
+    ShuffleButton shuffle_;
 
     // The player bar's position bar, as in NowPlayingView.
     SeekBar seek_;

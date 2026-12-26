@@ -32,6 +32,11 @@ TEST_CASE("amLoad gets the catalog id and the load's number as strings", "[page]
           "amLoad(\"18446744073709551615\", \"18446744073709551615\")");
 }
 
+TEST_CASE("amNext gets the next song's catalog id, or nothing", "[page]") {
+    CHECK(am::daemon::next_song_script(617154367) == "amNext(\"617154367\")");
+    CHECK(am::daemon::next_song_script(0) == "amNext()");
+}
+
 TEST_CASE("amLoad gets the next song's catalog id too, when there is one (#329)", "[page]") {
     CHECK(load_song_script(617154366, 1, 617154367) ==
           "amLoad(\"617154366\", \"1\", \"617154367\")");

@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstdint>
 #include <initializer_list>
 #include <string>
@@ -116,8 +117,13 @@ TEST_CASE("every request amctl claims to send has a command that parses", "[amct
                       : c.command == "queue"      ? parse({c.command, "tone"})
                       : c.command == "queue add"  ? parse({"queue", "add", "tone"})
                       : c.command == "queue show" ? parse({"queue"})
-                      : c.command == "repeat"     ? parse({c.command, "all"})
-                                                  : parse({c.command});
+                      : c.command == "queue next" ? parse({"queue", "next", "tone"})
+                      : c.command == "queue move" ? parse({"queue", "move", "1", "2"})
+                      : c.command == "queue remove" || c.command == "queue play"
+                          ? parse({"queue", c.command.substr(6), "1"})
+                      : c.command == "shuffle" ? parse({c.command, "on"})
+                      : c.command == "repeat"  ? parse({c.command, "all"})
+                                               : parse({c.command});
         CHECK(parsed.has_value());
     }
 }
@@ -175,7 +181,7 @@ TEST_CASE("a refused load or queue says what CEF has to do with it", "[amctl]") 
         CHECK(answer_text(command, CommandStatus::NotSupported) ==
               "this daemon was built without CEF, so it can only play the tone");
         CHECK(answer_text(command, CommandStatus::Failed) ==
-              "the daemon couldn't start its browser (CEF)");
+              "the daemon couldn't start its browser");
         CHECK(answer_text(command, CommandStatus::Ok) == "ok");
         CHECK(answer_text(command, CommandStatus::BadRequest) ==
               "the daemon didn't understand the request");
@@ -188,20 +194,28 @@ TEST_CASE("other refusals keep their words", "[amctl]") {
     CHECK(answer_text(Command::Seek, CommandStatus::NotSupported) ==
           "nothing is loaded, or what plays has no length to seek in");
     CHECK(answer_text(Command::Next, CommandStatus::Failed) ==
-          "nothing is loaded, or the daemon couldn't start its browser (CEF)");
+          "nothing is loaded, or the daemon couldn't start its browser");
     CHECK(answer_text(Command::Previous, CommandStatus::Failed) ==
-          "nothing is loaded, or the daemon couldn't start its browser (CEF)");
+          "nothing is loaded, or the daemon couldn't start its browser");
     CHECK(answer_text(Command::AppendToQueue, CommandStatus::Failed) ==
-          "the queue would be too long, or the daemon couldn't start its browser (CEF)");
+          "the queue would be too long, or the daemon couldn't start its browser");
     CHECK(answer_text(Command::AppendToQueue, CommandStatus::NotSupported) ==
           "this daemon was built without CEF, so it can only play the tone");
+    CHECK(answer_text(Command::QueueNext, CommandStatus::Failed) ==
+          "the queue would be too long, or the daemon couldn't start its browser");
+    for (const Command command : {Command::QueueRemove, Command::QueueMove, Command::QueuePlay}) {
+        CHECK(answer_text(command, CommandStatus::Failed) ==
+              "the queue has just changed, or the daemon couldn't start its browser");
+        CHECK(answer_text(command, CommandStatus::BadRequest) == "the queue has no such item");
+        CHECK(answer_text(command, CommandStatus::Ok) == "ok");
+    }
     CHECK(answer_text(Command::Pause, CommandStatus::NotSupported) ==
           "the daemon can't do that yet");
     CHECK(answer_text(Command::Volume, CommandStatus::Failed) == "the daemon tried and failed");
 }
 
 static_assert(am::amctl::answer_text(Command::Load, am::common::CommandStatus::Failed) ==
-              "the daemon couldn't start its browser (CEF)");
+              "the daemon couldn't start its browser");
 static_assert(am::amctl::answer_text(Command::Play, am::common::CommandStatus::Failed) ==
               am::amctl::status_name(am::common::CommandStatus::Failed));
 
@@ -270,6 +284,78 @@ TEST_CASE("queue takes test sources and songs, several ids after one song", "[am
     CHECK(parse({"queue"})->queue_items.empty());
 }
 
+TEST_CASE("queue's edits take items, or places counted from 1 (#466)", "[amctl][queue]") {
+    const auto next = parse({"queue", "next", "song", "7", "8"});
+    REQUIRE(next.has_value());
+    CHECK(next->command == Command::QueueNext);
+    REQUIRE(next->queue_items.size() == 2);
+    CHECK(next->queue_items[1].catalog_id == 8);
+
+    const auto play = parse({"queue", "play", "1"});
+    REQUIRE(play.has_value());
+    CHECK(play->command == Command::QueuePlay);
+    CHECK(play->queue_index == 0);
+    const auto removed = parse({"queue", "remove", "4095"});
+    REQUIRE(removed.has_value());
+    CHECK(removed->command == Command::QueueRemove);
+    CHECK(removed->queue_index == 4094);
+    const auto moved = parse({"queue", "move", "5", "2"});
+    REQUIRE(moved.has_value());
+    CHECK(moved->command == Command::QueueMove);
+    CHECK(moved->queue_index == 4);
+    CHECK(moved->move_to == 1);
+
+    CHECK_FALSE(parse({"queue", "next"}).has_value());
+    for (const std::string_view place : {"", "0", "-1", "4096", "2x", "99999999999"}) {
+        CHECK_FALSE(parse({"queue", "play", place}).has_value());
+        CHECK_FALSE(parse({"queue", "remove", place}).has_value());
+        CHECK_FALSE(parse({"queue", "move", "1", place}).has_value());
+        CHECK_FALSE(parse({"queue", "move", place, "1"}).has_value());
+    }
+    CHECK_FALSE(parse({"queue", "remove"}).has_value());
+    CHECK_FALSE(parse({"queue", "remove", "1", "2"}).has_value());
+    CHECK_FALSE(parse({"queue", "move", "1"}).has_value());
+    CHECK_FALSE(parse({"queue", "move", "1", "2", "3"}).has_value());
+}
+
+TEST_CASE("shuffle takes on or off (#468)", "[amctl]") {
+    CHECK(parse({"shuffle", "on"})->command == Command::Shuffle);
+    CHECK(parse({"shuffle", "on"})->shuffle);
+    CHECK_FALSE(parse({"shuffle", "off"})->shuffle);
+    CHECK_FALSE(parse({"shuffle"}).has_value());
+    CHECK_FALSE(parse({"shuffle", "yes"}).has_value());
+    CHECK_FALSE(parse({"shuffle", "on", "off"}).has_value());
+}
+
+TEST_CASE("equalizer shows, turns on or off, or takes ten gains (#422)", "[amctl]") {
+    const auto show = parse({"equalizer"});
+    REQUIRE(show);
+    CHECK(show->command == Command::Equalizer);
+    CHECK_FALSE(show->equalizer_on);
+
+    const auto off = parse({"equalizer", "off"});
+    REQUIRE(off);
+    CHECK(off->equalizer_on == false);
+    CHECK_FALSE(off->equalizer_gains); // it keeps the ones it has
+
+    const auto set =
+        parse({"equalizer", "+6", "3.5", "0", "-0.4", "-12", "12", "1", "2", "3", "-3.25"});
+    REQUIRE(set);
+    CHECK(set->equalizer_on == true);
+    REQUIRE(set->equalizer_gains);
+    const std::array<std::int16_t, 10> tenths{60, 35, 0, -4, -120, 120, 10, 20, 30, -33};
+    CHECK(*set->equalizer_gains == tenths);
+
+    CHECK_FALSE(parse({"equalizer", "loud"}));
+    CHECK_FALSE(parse({"equalizer", "on", "off"}));
+    CHECK_FALSE(parse({"equalizer", "1", "2", "3", "4", "5", "6", "7", "8", "9"}));
+    CHECK_FALSE(parse({"equalizer", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}));
+    for (const std::string_view bad : {"12.1", "-13", "nan", "inf", "1dB", "", "+", "+-6", "1e9"}) {
+        INFO(bad);
+        CHECK_FALSE(parse({"equalizer", "0", "0", "0", "0", "0", "0", "0", "0", "0", bad}));
+    }
+}
+
 TEST_CASE("queue refuses what isn't an item", "[amctl][queue]") {
     CHECK_FALSE(parse({"queue", "add"}).has_value());       // nothing to add
     CHECK_FALSE(parse({"queue", "song"}).has_value());      // no id
@@ -326,4 +412,44 @@ TEST_CASE("auth asks where sign-in stands, or signs in or out", "[amctl]") {
     CHECK_FALSE(parse({"auth", "Sign-in"}).has_value());
     CHECK_FALSE(parse({"auth", ""}).has_value());
     CHECK_FALSE(parse({"auth", "sign-out", "now"}).has_value());
+}
+
+TEST_CASE("a refused sign-in or sign-out says the one reason for it (#189)", "[amctl]") {
+    using am::amctl::auth_refusal_text;
+    using am::common::AuthAction;
+    using am::common::AuthProblem;
+    using am::common::AuthState;
+    using am::common::AuthStatusBody;
+    using am::common::CommandStatus;
+    const auto refused = [](AuthAction action, AuthState state,
+                            AuthProblem problem = AuthProblem::None) {
+        return auth_refusal_text(
+            action, CommandStatus::Failed,
+            AuthStatusBody{.state = state, .problem = problem, .reserved = {}});
+    };
+    for (const AuthAction action : {AuthAction::SignIn, AuthAction::SignOut}) {
+        CHECK(refused(action, AuthState::Checking) == "the daemon is still reading the keyring");
+        CHECK(refused(action, AuthState::Unavailable).starts_with("there's no keyring"));
+        CHECK(refused(action, AuthState::Unavailable, AuthProblem::VaultRefused)
+                  .starts_with("the keyring wouldn't hand over the sign-in"));
+    }
+    CHECK(refused(AuthAction::SignIn, AuthState::SignedOut)
+              .starts_with("the daemon couldn't start the browser"));
+    CHECK(refused(AuthAction::SignOut, AuthState::SignedIn) == "the daemon tried and failed");
+
+    // The other answers don't depend on where sign-in stands.
+    const AuthStatusBody checking{.state = AuthState::Checking, .problem = {}, .reserved = {}};
+    CHECK(auth_refusal_text(AuthAction::SignIn, CommandStatus::NotSupported, checking) ==
+          "this daemon was built without CEF, so it can't serve the sign-in page");
+    CHECK(auth_refusal_text(AuthAction::SignOut, CommandStatus::BadRequest, checking) ==
+          "the daemon didn't understand the request");
+}
+
+TEST_CASE("amctl words every sign-in state", "[amctl]") {
+    using am::amctl::auth_state_text;
+    using am::common::AuthProblem;
+    using am::common::AuthState;
+    CHECK(auth_state_text(AuthState::SignedOut, AuthProblem::None).starts_with("signed out"));
+    CHECK(auth_state_text(AuthState::SigningIn, AuthProblem::None) == "signing in");
+    CHECK(auth_state_text(AuthState::SignedIn, AuthProblem::None).starts_with("signed in"));
 }

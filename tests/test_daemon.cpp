@@ -40,6 +40,7 @@
 
 #include <csignal>
 #include <spawn.h>
+#include <sys/inotify.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -48,6 +49,7 @@
 #include <fcntl.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -491,15 +493,15 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
     }
 
     SECTION("requests it can't handle yet get NotSupported") {
-        auto seq = client.send(Opcode::QueueShuffleReq);
+        auto seq = client.send(Opcode::SetAudioModeReq);
         auto nak = client.wait_for_result(Opcode::CommandNak, seq);
         REQUIRE(nak.has_value());
         CHECK(nak->status == CommandStatus::NotSupported);
 
-        // An Apple Music song plays through CEF, so a daemon without it
-        // refuses one, as it does the films. Nothing changes: the tone is
+        // An Apple Music song plays in a browser, so a daemon without one
+        // refuses it, as it does the films. Nothing changes: the tone is
         // still what plays.
-        if (!AM_DAEMON_HAS_CEF) {
+        if (!AM_DAEMON_PLAYS_SONGS) {
             seq = client.send(Opcode::LoadTrackReq, LoadTrackBody{.catalog_id = 1440833098,
                                                                   .source = TrackSource::Catalog,
                                                                   .reserved = {}});
@@ -800,6 +802,44 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
 
 // $XDG_RUNTIME_DIR has to be private: anyone who can write to it could swap
 // the socket for their own. The daemon must refuse to start rather than use it.
+// Otherwise a daemon that starts in between has its page's name removed.
+TEST_CASE("a daemon that quits removes its telemetry page before it gives up its name (#621)",
+          "[daemon]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-quit-order";
+    Daemon daemon(name);
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+
+    // One inotify queue for both folders, so the events are in order.
+    const int watch = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    REQUIRE(watch >= 0);
+    REQUIRE(::inotify_add_watch(watch, "/dev/shm", IN_DELETE) >= 0);
+    REQUIRE(::inotify_add_watch(watch, dir.path.c_str(), IN_DELETE) >= 0);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+
+    const std::string page = daemon.telemetry.substr(1); // without shm_open()'s '/'
+    const std::string socket = name + ".sock";
+    std::vector<std::string> removed;
+    alignas(inotify_event) std::array<char, 4096> buffer{};
+    for (ssize_t got = 0; (got = ::read(watch, buffer.data(), buffer.size())) > 0;) {
+        for (std::size_t at = 0; at < static_cast<std::size_t>(got);) {
+            const auto* event = reinterpret_cast<const inotify_event*>(&buffer.at(at));
+            const std::string file = event->len > 0 ? event->name : "";
+            if (file == page || file == socket) {
+                removed.push_back(file);
+            }
+            at += sizeof(inotify_event) + event->len;
+        }
+    }
+    ::close(watch);
+    CHECK(removed == std::vector{page, socket});
+}
+
 TEST_CASE("the daemon refuses a runtime dir other users can open", "[daemon]") {
     RuntimeDir dir;
     REQUIRE(::chmod(dir.path.c_str(), 0755) == 0);
@@ -1019,6 +1059,47 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
                                    ">    2  tone\n"
                                    "     3  tone\n"
                                    "     4  tone\n");
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+// Editing the queue (#466) and shuffle (#468) through amctl, down to an empty
+// queue. What the daemon answers in each case is in test_control_server.cpp.
+TEST_CASE("amctl edits the daemon's queue", "[daemon][queue][amctl]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-edits";
+    Daemon daemon(name, {"--tone-length", "60"});
+    const auto shm = open_telemetry(name);
+    REQUIRE(shm.has_value());
+    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
+
+    const auto queue_file = dir.path / "queue.txt";
+    auto shown = [&] {
+        CHECK(wait_for_amctl(start_amctl({"--name", name, "queue"}, queue_file)) == 0);
+        return read_file(queue_file);
+    };
+    CHECK(run_amctl({"--name", name, "queue", "next", "tone", "tone"}) == 0);
+    CHECK(run_amctl({"--name", name, "queue", "play", "2"}) == 0);
+    CHECK(shown() == "queue     3 items\n     1  tone\n>    2  tone\n     3  tone\n");
+    CHECK(run_amctl({"--name", name, "queue", "move", "2", "3"}) == 0);
+    CHECK(shown() == "queue     3 items\n     1  tone\n     2  tone\n>    3  tone\n");
+    CHECK(run_amctl({"--name", name, "queue", "remove", "4"}) == 1);
+    CHECK(run_amctl({"--name", name, "shuffle", "on"}) == 0);
+    CHECK(page.read().shuffle == 1);
+
+    // What plays, and the last: the daemon stops on the new last one.
+    CHECK(run_amctl({"--name", name, "queue", "remove", "3"}) == 0);
+    CHECK(page.read().playback_state == PlaybackState::Stopped);
+    CHECK(shown() == "queue     2 items\n     1  tone\n>    2  tone\n");
+    CHECK(run_amctl({"--name", name, "queue", "remove", "1"}) == 0);
+    CHECK(run_amctl({"--name", name, "queue", "remove", "1"}) == 0);
+    CHECK(shown() == "queue     0 items\n");
+
+    // As at start: what's queued next plays.
+    CHECK(run_amctl({"--name", name, "queue", "next", "tone"}) == 0);
+    CHECK(telemetry_shows(page, PlaybackState::Playing));
+    CHECK(page.read().shuffle == 1);
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
@@ -1689,6 +1770,10 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(run_amctl({"--name", name, "repeat", "one"}) == 0);
     CHECK(page.read().repeat_mode == RepeatMode::One);
     CHECK(run_amctl({"--name", name, "repeat", "sometimes"}) == 2);
+    CHECK(run_amctl({"--name", name, "shuffle", "on"}) == 0);
+    CHECK(page.read().shuffle == 1);
+    CHECK(run_amctl({"--name", name, "shuffle", "off"}) == 0);
+    CHECK(page.read().shuffle == 0);
 
     // toggle plays when stopped or paused, and pauses when playing.
     CHECK(run_amctl({"--name", name, "toggle"}) == 0);
@@ -1703,8 +1788,8 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     if (!AM_DAEMON_HAS_CEF) {
         CHECK(run_amctl({"--name", name, "load", "clear-film"}) == 1);
     }
-    if (!AM_DAEMON_HAS_CEF) {
-        // A song needs CEF, and amctl says that's why.
+    if (!AM_DAEMON_PLAYS_SONGS) {
+        // A song needs a browser, and amctl says that's why.
         const auto out = dir.path / "load-song.txt";
         CHECK(wait_for_amctl(start_amctl({"--name", name, "load", "song", "1440833098"}, out)) ==
               1);
@@ -1718,7 +1803,7 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     const std::string json = read_file(json_file);
     CHECK(json.starts_with("{\"state\":\"paused\","));
     CHECK(json.find("\"volume_percent\":30,") != std::string::npos);
-    CHECK(json.find("\"repeat\":\"one\",") != std::string::npos);
+    CHECK(json.find("\"repeat\":\"one\",\"shuffle\":false,") != std::string::npos);
 
     // Bad arguments never reach the daemon.
     CHECK(run_amctl({"--name", name, "volume", "101"}) == 2);
@@ -1743,7 +1828,7 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(wait_for_amctl(watcher) == 0);
     const std::string watched = read_file(watch_file);
     CHECK(watched.starts_with("{\"state\":\"paused\","));
-    CHECK(watched.find("\"repeat\":\"one\"}") != std::string::npos);
+    CHECK(watched.find("\"repeat\":\"one\",\"shuffle\":false}") != std::string::npos);
     CHECK(watched.find("{\"state\":\"playing\",") != std::string::npos);
     // And the track, with its metadata (#106).
     CHECK(watched.find("{\"track\":{\"source\":\"tone\",\"catalog_id\":0,") != std::string::npos);
@@ -1751,9 +1836,9 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
                        "\",\"album\":\"\",\"artwork_url\":\"\",") != std::string::npos);
     // And the queue (#129): the track says which item it is.
     CHECK(watched.find(",\"queue_index\":0}}") != std::string::npos);
-    // (Its revision is 1: the `load tone` above changed it once.)
+    // (Its revision is 3: shuffle on, shuffle off and `load tone` above.)
     CHECK(watched.find(
-              "{\"queue\":{\"current_index\":0,\"revision\":1,\"items\":[{\"source\":\"tone\","
+              "{\"queue\":{\"current_index\":0,\"revision\":3,\"items\":[{\"source\":\"tone\","
               "\"catalog_id\":0}]}}") != std::string::npos);
 }
 
@@ -1801,12 +1886,13 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     CHECK(next_auth_state(client) == settled);
 
-    // Signing in needs CEF to serve the sign-in page, which a daemon without
-    // CEF can't; with no keyring there'd be nowhere to keep it anyway. A
-    // daemon with CEF would start CEF and read the keyring for the developer
-    // token, so it isn't asked.
+    // Signing in needs a browser to serve the sign-in page, which a daemon
+    // without one can't; with no keyring there'd be nowhere to keep it anyway.
+    // A daemon with one would start it and read the keyring for the developer
+    // token, so it isn't asked, here or through amctl below.
+    const bool refuses_sign_in = !AM_DAEMON_PLAYS_SONGS || settled != AuthState::SignedOut;
     std::optional<CommandResultBody> nak;
-    if (!AM_DAEMON_HAS_CEF || settled != AuthState::SignedOut) {
+    if (refuses_sign_in) {
         seq = client.send(Opcode::AuthEscalationReq,
                           AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}});
         nak = client.wait_for_result(Opcode::CommandNak, seq);
@@ -1836,7 +1922,9 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
 
     // The same through amctl.
     CHECK(run_amctl({"--name", name, "auth"}) == 0);
-    CHECK(run_amctl({"--name", name, "auth", "sign-in"}) == 1);
+    if (refuses_sign_in) {
+        CHECK(run_amctl({"--name", name, "auth", "sign-in"}) == 1);
+    }
     CHECK(run_amctl({"--name", name, "auth", "sign-out"}) ==
           (settled == AuthState::SignedOut ? 0 : 1));
     CHECK(run_amctl({"--name", name, "auth", "now"}) == 2);
@@ -1942,22 +2030,29 @@ AuthStatusBody settled_auth_status(Client& client) {
 
 } // namespace
 
-TEST_CASE("a daemon with --crash-dumps leaves the system's crash dumps on (#299)", "[daemon]") {
+TEST_CASE("a release build turns crash dumps off, unless it's told not to (#299)", "[daemon]") {
     rlimit ours{};
     REQUIRE(::getrlimit(RLIMIT_CORE, &ours) == 0);
+#ifdef NDEBUG
+    const rlim_t usual = 1; // none (src/pal/linux/crash_dumps.cpp)
+#else
+    const rlim_t usual = ours.rlim_cur;
+#endif
+    const auto limit_of = [](const std::string& name, const std::vector<std::string>& extra) {
+        Daemon daemon(name, extra);
+        auto reactor = Reactor::create();
+        REQUIRE(reactor.has_value());
+        Client client(std::move(*reactor));
+        REQUIRE(client.connect(name)); // so it's past its start
+        rlimit limit{};
+        REQUIRE(::prlimit(daemon.pid, RLIMIT_CORE, nullptr, &limit) == 0);
+        REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+        CHECK(daemon.wait_for_exit(10s) == 0);
+        return limit.rlim_cur;
+    };
     RuntimeDir dir;
-    const std::string name = unique_name() + "-dumps-kept";
-    Daemon daemon(name, {"--crash-dumps"});
-    auto reactor = Reactor::create();
-    REQUIRE(reactor.has_value());
-    Client client(std::move(*reactor));
-    REQUIRE(client.connect(name)); // so it's past its start
-    rlimit limit{};
-    REQUIRE(::prlimit(daemon.pid, RLIMIT_CORE, nullptr, &limit) == 0);
-    CHECK(limit.rlim_cur == ours.rlim_cur);
-
-    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
-    CHECK(daemon.wait_for_exit(10s) == 0);
+    CHECK(limit_of(unique_name() + "-dumps-usual", {}) == usual);
+    CHECK(limit_of(unique_name() + "-dumps-kept", {"--crash-dumps"}) == ours.rlim_cur);
 }
 
 TEST_CASE("a signed-in daemon signs out, and only asks the keyring once", "[daemon][auth]") {

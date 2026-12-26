@@ -186,9 +186,12 @@ am_embed_file(am_client_theme ${CMAKE_CURRENT_SOURCE_DIR}/fonts/TwemojiMozilla.t
 
 add_executable(am-ui
     main_client.cpp
+    views/albums_view.cpp
     views/cover_art.cpp
+    views/cover_tile.cpp
     views/auth_chip.cpp
     views/drawing.cpp
+    views/equalizer_panel.cpp
     views/home_view.cpp
     views/library_view.cpp
     views/now_playing.cpp
@@ -197,8 +200,11 @@ add_executable(am-ui
     views/search_view.cpp
     views/seek_bar.cpp
     views/settings_view.cpp
+    views/shuffle_button.cpp
     views/song_menu.cpp
+    views/song_rows.cpp
     views/spectrum.cpp
+    views/volume_input.cpp
     views/waiting_view.cpp
 )
 target_link_libraries(am-ui PRIVATE am_client_core am_client_search am_client_library
@@ -218,6 +224,9 @@ set_target_properties(am-ui PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINAR
 if(WIN32 AND NOT AM_WITH_CEF)
     # The daemon plays through WebView2 (#200), so its messages name that.
     target_compile_definitions(am-ui PRIVATE AM_PLAYS_THROUGH_WEBVIEW2)
+elseif(AM_WITH_QTWEBENGINE)
+    # The same for the Linux system's QtWebEngine (#426).
+    target_compile_definitions(am-ui PRIVATE AM_PLAYS_THROUGH_QTWEBENGINE)
 endif()
 
 # On Windows: the icon and version resource, and in Release a GUI program

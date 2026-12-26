@@ -27,6 +27,8 @@ enum class Icon : std::uint8_t {
     RepeatOff,
     RepeatAll,
     RepeatOne,
+    ShuffleOff,
+    ShuffleOn,
     Queue,
     Expand
 };
@@ -37,6 +39,11 @@ enum class Icon : std::uint8_t {
 // `primary` fills it with the text color. Returns true when clicked.
 bool round_button(const char* id, const char* tooltip, Icon icon, float radius, bool primary,
                   bool enabled);
+
+// The shade behind a modal question called `popup`: the window's background
+// two thirds covering, drawn at full strength at once. Call it before the
+// question's BeginPopupModal(), with ImGuiCol_ModalWindowDimBg transparent.
+void shade_behind(const char* popup);
 
 // A pill-shaped button, filled with the text color when `lit`.
 bool chip(const char* label, bool lit);

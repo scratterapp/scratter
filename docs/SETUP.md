@@ -96,6 +96,22 @@ clang 18, which can't compile `std::expected`, so add
 there (CI does). Set the C compiler too whenever you pick a C++ one: SDL3 is C, and
 under a sanitizer its code and ours must come from the same compiler.
 
+## Playing without CEF on Linux
+
+`AM_WITH_QTWEBENGINE` builds the daemon on the system's QtWebEngine (6.7 or newer)
+instead of CEF, so there's no browser to build (#426). It's new, so it's off by
+default. It uses the system's FFmpeg for AAC and the Widevine already installed on
+the system; without Widevine only previews play. On Arch:
+
+```sh
+sudo pacman -S --needed qt6-webengine
+cmake --preset linux-release -B build/qt -DAM_WITH_QTWEBENGINE=ON
+cmake --build build/qt
+build/qt/scratterd
+```
+
+The Widevine test films still need CEF.
+
 ## The Apple Music developer token
 
 Anything that talks to the Apple Music API needs a developer token: a long

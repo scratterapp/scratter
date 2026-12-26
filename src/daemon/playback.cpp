@@ -23,6 +23,10 @@ void call(const std::function<void(Params...)>& hook, Args&&... args) {
     }
 }
 
+CommandStatus status_of(QueueEditError error) noexcept {
+    return error == QueueEditError::Stale ? CommandStatus::Failed : CommandStatus::BadRequest;
+}
+
 } // namespace
 
 Playback::Playback(audio::AudioPath& audio, audio::SineGenerator& sine, const PlaybackSetup& setup,
@@ -35,6 +39,7 @@ Playback::Playback(audio::AudioPath& audio, audio::SineGenerator& sine, const Pl
                        common::QueueItem{.catalog_id = 0, .source = setup.first, .reserved = {}})),
       playing_index_(setup.first == TrackSource::None ? std::nullopt
                                                       : std::optional<std::size_t>{0}),
+      shuffle_rng_(setup.shuffle_seed),
       started_quiet_(setup.first == TrackSource::None || setup.state == PlaybackState::Stopped) {
     set_audio_length();
     audio_.set_state(source_ == TrackSource::None ? PlaybackState::Stopped : setup.state);
@@ -107,7 +112,7 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
     // A song that stopped by itself (it ended, or the page couldn't play it)
     // wasn't stopped by anyone, and neither was a switch that a sign-out
     // stopped or a daemon that started quiet: whatever comes next plays.
-    const bool switch_stopped_itself = switching_ && switching_->stopped_on_sign_out;
+    const bool switch_stopped_itself = switching_ && switching_->stopped_itself;
     if ((song_stopped_itself_ || switch_stopped_itself || started_quiet_) &&
         resume == PlaybackState::Stopped) {
         resume = PlaybackState::Playing;
@@ -152,9 +157,9 @@ CommandStatus Playback::replace(const common::QueueList& list) {
     if (const CommandStatus ready = ready_for(item.source); ready != CommandStatus::Ok) {
         return ready;
     }
-    queue_.replace(list.items, list.current_index);
+    queue_.replace(list.items, list.current_index, shuffle_rng_);
     playing_index_.reset(); // until the switch is done
-    start_switch(item, list.current_index);
+    start_switch(queue_.current(), queue_.index());
     return CommandStatus::Ok;
 }
 
@@ -175,7 +180,111 @@ CommandStatus Playback::append(std::span<const common::QueueItem> items) {
         start_switch(items[0], 0);
         return CommandStatus::Ok;
     }
-    return queue_.append(items) ? CommandStatus::Ok : CommandStatus::Failed;
+    if (!queue_.append(items)) {
+        return CommandStatus::Failed;
+    }
+    refresh_next_song();
+    return CommandStatus::Ok;
+}
+
+CommandStatus Playback::play_next(std::span<const common::QueueItem> items) {
+    if (queue_.empty()) {
+        return append(items);
+    }
+    if (!queue_.insert_next(items)) {
+        return CommandStatus::Failed;
+    }
+    queue_edited();
+    return CommandStatus::Ok;
+}
+
+CommandStatus Playback::remove(std::size_t index, std::uint32_t revision) {
+    // The item that plays instead has to be able to, before anything changes.
+    if (revision == queue_.revision() && index == queue_.index() && queue_.size() > 1) {
+        const auto& instead = queue_.at(queue_.has_next() ? index + 1 : index - 1);
+        if (const CommandStatus ready = ready_for(instead.source); ready != CommandStatus::Ok) {
+            return ready;
+        }
+    }
+    const auto removal = queue_.remove(index, revision);
+    if (!removal) {
+        return status_of(removal.error());
+    }
+    if (*removal == QueueRemoval::KeepPlaying) {
+        queue_edited();
+        return CommandStatus::Ok;
+    }
+    playing_index_.reset(); // what still plays has left the queue
+    if (*removal == QueueRemoval::Emptied) {
+        start_switch({.catalog_id = 0, .source = TrackSource::None, .reserved = {}}, 0);
+        switching_->resume = PlaybackState::Stopped;
+        started_quiet_ = true; // so what's loaded next plays, as at start
+        return CommandStatus::Ok;
+    }
+    // Unlike Next, this doesn't ask for a song: what's stopped stays stopped.
+    // If nobody had asked for that Stop, what's loaded next still plays.
+    const bool stopped = state() == PlaybackState::Stopped;
+    const bool stopped_itself = stopped && (song_stopped_itself_ || started_quiet_ ||
+                                            (switching_ && switching_->stopped_itself));
+    settle_next_ = note_press(); // removing one song after another skips like Next does
+    start_switch(queue_.current(), queue_.index());
+    settle_next_ = false;
+    if (stopped || *removal == QueueRemoval::Stop) {
+        switching_->resume = PlaybackState::Stopped;
+    }
+    switching_->stopped_itself = stopped_itself;
+    return CommandStatus::Ok;
+}
+
+CommandStatus Playback::move_item(std::size_t from, std::size_t to, std::uint32_t revision) {
+    if (const auto moved = queue_.move_item(from, to, revision); !moved) {
+        return status_of(moved.error());
+    }
+    queue_edited();
+    return CommandStatus::Ok;
+}
+
+CommandStatus Playback::play_from_queue(std::size_t index, std::uint32_t revision) {
+    if (revision != queue_.revision()) {
+        return CommandStatus::Failed;
+    }
+    if (index >= queue_.size()) {
+        return CommandStatus::BadRequest;
+    }
+    settle_next_ = note_press();
+    const CommandStatus status = play_item(index);
+    settle_next_ = false;
+    return status;
+}
+
+bool Playback::set_shuffle(bool on) {
+    if (!queue_.set_shuffle(on, shuffle_rng_)) {
+        return false;
+    }
+    queue_edited();
+    return true;
+}
+
+// The queue changed around the item that plays, or that a switch is going to.
+void Playback::queue_edited() {
+    if (switching_) {
+        switching_->queue_index = queue_.index();
+        playing_index_.reset(); // the item on its way out may have moved too
+    } else if (!queue_.empty()) {
+        playing_index_ = queue_.index();
+    }
+    refresh_next_song();
+}
+
+// Tells the page when the song it got ready (#329) isn't next any more. A song
+// that's still to be asked for takes the next one along.
+void Playback::refresh_next_song() {
+    if (source_ != TrackSource::Catalog || switching_ || settling_ || song_needs_reload_ ||
+        next_song_id() == page_next_) {
+        return;
+    }
+    page_next_ = next_song_id();
+    call(hooks_.next_song_changed, page_next_);
 }
 
 // Next, Previous, and the queue moving on by itself.
@@ -341,7 +450,7 @@ PlaybackState Playback::state() const noexcept {
 // The audio path stays held until then: the old source stopped, or the seek
 // paused.
 bool Playback::set_state(PlaybackState wanted) noexcept {
-    if (source_ == TrackSource::None && !switching_) {
+    if (heading_to() == TrackSource::None) {
         return false; // nothing loaded: Play, Pause and Stop are no-ops (#181)
     }
     if (state() == wanted) {
@@ -350,7 +459,7 @@ bool Playback::set_state(PlaybackState wanted) noexcept {
     song_stopped_itself_ = false; // someone asked for this state, a Stop too
     if (switching_) {
         switching_->resume = wanted;
-        switching_->stopped_on_sign_out = false;
+        switching_->stopped_itself = false;
     } else if (seeking_) {
         seeking_->resume = wanted;
     } else {
@@ -373,6 +482,7 @@ void Playback::tick() {
         hooks_.now() - *last_press_ >= kSettleTime) {
         settling_ = false;
         audio_.let_page_write(true);
+        page_next_ = next_song_id();
         call(hooks_.request_song, song_id_, song_load_, false);
         call(hooks_.sync_outputs); // the page plays the song, if it's to play
     }
@@ -439,7 +549,8 @@ void Playback::finish_switch() {
     const Switch done = *switching_;
     switching_.reset();
     source_ = done.to;
-    playing_index_ = done.queue_index;
+    playing_index_ = done.to == TrackSource::None ? std::nullopt : std::optional{done.queue_index};
+    song_stopped_itself_ = done.stopped_itself;
     if (done.to == TrackSource::Catalog) {
         song_id_ = done.catalog_id;
         song_ = {}; // until the page says what it is
@@ -447,8 +558,7 @@ void Playback::finish_switch() {
         // Off the film page now, before the play state is sent below:
         // otherwise the film would play on while the keyring is read.
         call(hooks_.show_page, done.to);
-        if (done.stopped_on_sign_out) {
-            song_stopped_itself_ = true;
+        if (done.stopped_itself) {
             song_needs_reload_ = true;
             silent_since_.reset();
         } else if (done.settle) {
@@ -515,6 +625,7 @@ std::uint64_t Playback::next_song_id() const noexcept {
 void Playback::request_song(bool again) {
     ++song_load_;
     set_audio_length();
+    page_next_ = next_song_id();
     call(hooks_.request_song, song_id_, song_load_, again);
 }
 
@@ -602,7 +713,7 @@ bool Playback::on_signed_out() {
         if (switching_->to == TrackSource::Catalog &&
             switching_->resume != PlaybackState::Stopped) {
             switching_->resume = PlaybackState::Stopped;
-            switching_->stopped_on_sign_out = true;
+            switching_->stopped_itself = true;
             return true;
         }
         return false;

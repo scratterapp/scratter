@@ -53,6 +53,8 @@ NOT_BUILT_HERE = {
     "src/pal/win32/": "Windows-only; the Windows CI job builds and tests it",
     "src/daemon/cef_host/": "needs CEF, which the coverage build doesn't download",
     "src/pal/linux/cef_main_args.cpp": "needs CEF, which the coverage build doesn't download",
+    "src/pal/linux/qt_web_view.cpp": "needs QtWebEngine 6.7 (#426), newer than CI's Ubuntu 24.04 has; "
+    "only a local build with AM_WITH_QTWEBENGINE tests it",
     "src/daemon/browser_host/web_view_host.cpp": "Windows-only (the WebView2 host, #200); the "
     "Windows CI job builds it",
 }
@@ -64,8 +66,6 @@ NOT_BUILT_HERE = {
 UNREACHABLE_STUBS = {
     "src/pal/linux/web_view_none.cpp":
         "Linux has no web view: WebView::create() always fails, so its destructor and moves never run",
-    "src/pal/linux/loopback_listener_none.cpp":
-        "Linux can't listen on 127.0.0.1 without CEF yet (#289): LoopbackListener::open() always fails, so no other member ever runs",
 }
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
