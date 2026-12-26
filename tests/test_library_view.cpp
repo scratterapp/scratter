@@ -212,7 +212,7 @@ struct Scene {
             }
             const float em = ImGui::GetFontSize();
             const std::size_t before = open_popups();
-            for (int tenths = 16; tenths < 50 && open_popups() == before; tenths += 4) {
+            for (int tenths = 16; tenths < 80 && open_popups() == before; tenths += 4) {
                 const float down = static_cast<float>(tenths) * 0.1f;
                 ImGui::GetIO().AddMousePosEvent(x + em * 1.5f, y + em * down);
                 for (int i = 0; i < 30; ++i) {
@@ -3874,4 +3874,142 @@ TEST_CASE("the player bar's volume mutes and follows the wheel (#612)", "[librar
     (void)scene.link->set_volume(10);
     (void)scene.link->set_volume(0);
     CHECK(scene.link->mute_or_unmute(0) == 25);
+}
+
+namespace {
+
+// Clicks a row of the open menu, under Add to queue and Play next: Add to library
+// is 2, Favorite 3.
+void pick_row(Scene& scene, int row) {
+    const ImGuiWindow* menu = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+    REQUIRE(menu != nullptr);
+    const float em = ImGui::GetFontSize();
+    scene.click(
+        {menu->Pos.x + em * 1.5f, menu->Pos.y + em * (1.2f + 1.6f * static_cast<float>(row))});
+}
+
+[[nodiscard]] float open_menu_height() {
+    return ImGui::GetCurrentContext()->OpenPopupStack.back().Window->Size.y;
+}
+
+std::string wait_for_saved_note(Scene& scene) {
+    for (int i = 0; i < 500 && scene.view.song_menu().note().empty(); ++i) {
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return scene.view.song_menu().note();
+}
+
+} // namespace
+
+TEST_CASE("Add to library and Favorite on a song send it once and say how it went (#674)",
+          "[library][save]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const int before = scene.server.requests();
+    const std::string add = "/v1/me/library?ids[songs]=1001";
+    const std::string favorite = "/v1/me/favorites?ids[songs]=1001";
+    int row = 3; // Favorite
+    std::string path;
+    std::string said;
+
+    SECTION("added to the library") {
+        row = 2;
+        path = add;
+        scene.server.answer(path, {.status = 202});
+        said = "Added \xE2\x80\x9CSodium Lights\xE2\x80\x9D to your library";
+    }
+    SECTION("made a favorite") {
+        path = favorite;
+        scene.server.answer(path, {.status = 202});
+        said = "\xE2\x80\x9CSodium Lights\xE2\x80\x9D is a favorite now";
+    }
+    SECTION("not added") {
+        row = 2;
+        path = add;
+        scene.server.answer(path, {.status = 429});
+        said = "Didn't add \xE2\x80\x9CSodium Lights\xE2\x80\x9D to your library: "
+               "too many requests (429), wait a moment";
+    }
+    SECTION("not made a favorite") {
+        path = favorite;
+        scene.server.answer(path, {.status = 403});
+        said = "Didn't make \xE2\x80\x9CSodium Lights\xE2\x80\x9D a favorite: "
+               "Apple didn't allow it (403)";
+    }
+    SECTION("no clear answer") {
+        path = favorite;
+        scene.server.answer(path, {.hang_up = true});
+        said = "No clear answer from Apple. Look in your favorites for "
+               "\xE2\x80\x9CSodium Lights\xE2\x80\x9D before trying again";
+    }
+    REQUIRE(scene.open_song_menu(500.0f, 200, 420));
+    pick_row(scene, row);
+    CHECK(wait_for_saved_note(scene) == said);
+    CHECK(scene.server.requests() == before + 1);
+    CHECK(scene.server.last_request().starts_with("POST " + path + " HTTP/1.1\r\n"));
+    CHECK_FALSE(scene.view.asked_queue_request());
+}
+
+TEST_CASE("an album and a playlist from the catalog can be saved (#674)", "[library][save]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ItemSearchScene s;
+    s.server.answer(
+        am::net::catalog_search_request("token", "us", "items", 25, "").url,
+        am::test::Answer{
+            .body =
+                R"({"results":{"albums":{"data":[{"id":"55","type":"albums","href":"/v1/catalog/us/albums/55","attributes":{"name":"Sampler"}}]},)"
+                R"("playlists":{"data":[{"id":"pl.66","type":"playlists","href":"/v1/catalog/us/playlists/pl.66","attributes":{"name":"Road Mix"}}]}}})"});
+    s.show_items();
+    const ImVec2 album = s.open_album_menu();
+
+    SECTION("the album") {
+        s.scene.server.answer("/v1/me/library?ids[albums]=55", {.status = 202});
+        pick_row(s.scene, 2);
+        CHECK(wait_for_saved_note(s.scene) ==
+              "Added \xE2\x80\x9CSampler\xE2\x80\x9D to your library");
+    }
+    SECTION("the playlist") {
+        s.scene.server.answer("/v1/me/favorites?ids[playlists]=pl.66", {.status = 202});
+        s.scene.click({900.0f, 20.0f}); // closes the album's menu
+        (void)s.open_playlist_menu(album);
+        pick_row(s.scene, 3);
+        CHECK(wait_for_saved_note(s.scene) == "\xE2\x80\x9CRoad Mix\xE2\x80\x9D is a favorite now");
+    }
+}
+
+TEST_CASE("what can't be saved has no entries for it (#674)", "[library][save]") {
+    const Headless imgui{{960.0f, 600.0f}};
+
+    SECTION("an album that's in the library already") {
+        ItemSearchScene s;
+        s.server.answer(
+            am::net::catalog_search_request("token", "us", "items", 25, "").url,
+            am::test::Answer{
+                .body =
+                    R"({"results":{"albums":{"data":[{"id":"55","type":"albums","href":"/v1/catalog/us/albums/55","attributes":{"name":"Sampler"}},)"
+                    R"({"id":"l.5","type":"library-albums","href":"/v1/me/library/albums/l.5","attributes":{"name":"Mine"}}]}}})"});
+        s.show_items();
+        const ImVec2 catalog = s.open_album_menu();
+        const float in_catalog = open_menu_height();
+        s.scene.click({900.0f, 20.0f});
+        (void)s.open_playlist_menu(catalog); // the row under it: the library's album
+        // Two entries fewer.
+        CHECK(open_menu_height() < in_catalog - ImGui::GetFontSize() * 2.0f);
+    }
+    SECTION("signed out, a song's menu is as it was") {
+        Scene scene;
+        REQUIRE(scene.wait_until_loaded());
+        REQUIRE(scene.open_song_menu(500.0f, 200, 420));
+        const float signed_in = open_menu_height();
+        scene.click({900.0f, 20.0f});
+        SearchScene s;
+        s.open_search();
+        s.type_and_enter("hallway");
+        REQUIRE(s.wait_until_done());
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        REQUIRE(s.scene.open_song_menu(960.0f * 0.6f, 100, 520));
+        CHECK(open_menu_height() < signed_in - ImGui::GetFontSize() * 2.0f);
+    }
 }
