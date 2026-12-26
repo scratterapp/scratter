@@ -67,7 +67,7 @@ TEST_CASE("am:track carries the catalog id the daemon asked for", "[player_page]
     CHECK(page_has("id: songId,"));
     CHECK_FALSE(page_has("id: item"));
     CHECK_FALSE(page_has("id: now"));
-    CHECK(page_has("now.id !== item.id) sayEnded();"));
+    CHECK(page_has("now.id !== item.id || (queued && "));
 }
 
 TEST_CASE("a preview loaded while paused still gets an am:track", "[player_page]") {
