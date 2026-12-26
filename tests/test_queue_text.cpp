@@ -1,7 +1,3 @@
-// What the queue view says (src/client/queue_text.hpp, #359): the names it
-// knows for the catalog ids in the daemon's queue, which row plays, and the
-// line under the heading. The view itself is drawn by test_queue_view.cpp.
-
 #include "client/queue_text.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -41,7 +37,6 @@ QueueItem catalog(std::uint64_t id) {
 
 QueueItem tone() { return QueueItem{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}}; }
 
-// A queue of `count` catalog songs, at `revision`, playing `current`.
 QueueList queue_of(std::size_t count, std::uint32_t current, std::uint32_t revision) {
     QueueList list;
     list.current_index = current;
@@ -52,7 +47,6 @@ QueueList queue_of(std::size_t count, std::uint32_t current, std::uint32_t revis
     return list;
 }
 
-// Connected, with the queue's newest revision and the track's queue index.
 DaemonState state_at(std::uint32_t revision, std::uint32_t queue_index) {
     DaemonState s;
     s.status = LinkStatus::Connected;
@@ -90,7 +84,7 @@ TEST_CASE("known songs keep their own copies of the words", "[queue]") {
         s.catalog_id = 5;
         s.title = title;
         known.remember(std::vector<Song>{s});
-        title.assign(title.size(), 'x'); // the page the view pointed into is gone
+        title.assign(title.size(), 'x');
     }
     REQUIRE(known.find(5) != nullptr);
     CHECK(known.find(5)->title == "Short-lived");
@@ -139,8 +133,6 @@ TEST_CASE("known songs learn from the open playlist and the search, once per pag
     REQUIRE(known.find(31) != nullptr);
     CHECK(known.find(31)->title == "Found");
 
-    // The same pages again add nothing new, and nothing breaks when there's
-    // no page at all (signed out, nothing searched).
     known.learn(library);
     known.learn(search);
     known.learn(LibraryState{});
@@ -160,7 +152,6 @@ TEST_CASE("known songs learn what plays from the daemon's TrackChangedEvent", "[
     CHECK(known.find(41)->title == "Playing Now");
     CHECK(known.find(41)->duration_micros == 180'000'000);
 
-    // Not a catalog song, or no title (not known yet): nothing.
     DaemonState tone_state = s;
     tone_state.track_source = TrackSource::Tone;
     tone_state.track_catalog_id = 0;
@@ -224,13 +215,12 @@ TEST_CASE("a queue row shows the known name, or a placeholder, never the id", "[
 
     const QueueRowText unknown = queue_row_text(catalog(1440833099), known);
     CHECK_FALSE(unknown.known);
-    CHECK(unknown.title == "\xE2\x80\xA6"); // on its way: "…"
+    CHECK(unknown.title == "\xE2\x80\xA6");
     CHECK(unknown.artist.empty());
     CHECK(unknown.duration_micros == 0);
     CHECK(needs_name_lookup(catalog(1440833099), known));
     CHECK_FALSE(needs_name_lookup(catalog(1440833098), known));
 
-    // The daemon's test sources, which the tests and amctl queue.
     const QueueRowText test_source = queue_row_text(tone(), known);
     CHECK(test_source.known);
     CHECK(test_source.title == "Tone");
@@ -255,16 +245,13 @@ TEST_CASE("looked-up songs fill rows, and ones the catalog lacks say Unknown son
     const QueueRowText missing = queue_row_text(catalog(8), known);
     CHECK_FALSE(missing.known);
     CHECK(missing.title == "Unknown song");
-    CHECK_FALSE(needs_name_lookup(catalog(8), known)); // asked once
+    CHECK_FALSE(needs_name_lookup(catalog(8), known));
     CHECK_FALSE(needs_name_lookup(catalog(7), known));
 
-    // An id of 0 can't be looked up, and isn't shown either.
     CHECK(queue_row_text(catalog(0), known).title == "Unknown song");
     CHECK_FALSE(needs_name_lookup(catalog(0), known));
-    // The daemon's test sources keep their names and need nothing.
     CHECK_FALSE(needs_name_lookup(tone(), known));
 
-    // A name seen later (the playlist opens) beats "unknown".
     known.remember(std::vector<Song>{song(8, "Late", "Them")});
     CHECK(queue_row_text(catalog(8), known).title == "Late");
 }
@@ -272,13 +259,11 @@ TEST_CASE("looked-up songs fill rows, and ones the catalog lacks say Unknown son
 TEST_CASE("the row that plays follows the track's queue index", "[queue]") {
     const QueueList list = queue_of(5, 1, 8);
     CHECK(current_queue_row(list, state_at(8, 3)) == std::optional<std::size_t>{3});
-    // Moved on with Next: the queue didn't change, the index did.
     CHECK(current_queue_row(list, state_at(8, 4)) == std::optional<std::size_t>{4});
 }
 
 TEST_CASE("without a usable track index the list's own index counts", "[queue]") {
     const QueueList list = queue_of(5, 1, 8);
-    // Switching (kNoQueueIndex), an index past the end, or no track yet.
     CHECK(current_queue_row(list, state_at(8, kNoQueueIndex)) == std::optional<std::size_t>{1});
     CHECK(current_queue_row(list, state_at(8, 5)) == std::optional<std::size_t>{1});
     DaemonState no_track = state_at(8, 3);
@@ -287,20 +272,17 @@ TEST_CASE("without a usable track index the list's own index counts", "[queue]")
 }
 
 TEST_CASE("a track index for a newer queue than the list isn't used on it", "[queue]") {
-    // The queue was replaced (revision 9) and its list is still on its way:
-    // index 3 belongs to the new queue, not to this one.
+    // The queue was replaced and its list is still coming: index 3 belongs to the new queue.
     const QueueList list = queue_of(5, 1, 8);
     CHECK(current_queue_row(list, state_at(9, 3)) == std::optional<std::size_t>{1});
 }
 
 TEST_CASE("a list that beats the new track's event isn't lit by the old index", "[queue]") {
-    // After a Replace the list (revision 9) can arrive before the
-    // TrackChangedEvent: the index still seen is from revision 8's queue.
+    // The list can arrive before the TrackChangedEvent, so the index is still the old queue's.
     const QueueList list = queue_of(5, 1, 9);
     DaemonState state = state_at(9, 3);
     state.track_queue_revision = 8;
     CHECK(current_queue_row(list, state) == std::optional<std::size_t>{1});
-    // Once the track's event arrives with the new revision, it is followed.
     state.track_queue_revision = 9;
     CHECK(current_queue_row(list, state) == std::optional<std::size_t>{3});
 }

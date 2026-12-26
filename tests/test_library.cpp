@@ -1,7 +1,5 @@
-// What the library view says about playlists and how it cuts long names short
-// (src/client/library.hpp).
-
 #include "client/library.hpp"
+#include "client/song_filter.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -32,7 +30,6 @@ Song song_of(std::uint64_t micros) {
     return song;
 }
 
-// One unit of width per letter (not per byte), like a fixed-width font.
 float letters(std::string_view text) {
     float width = 0.0f;
     for (const char c : text) {
@@ -87,19 +84,15 @@ TEST_CASE("elide leaves text that fits alone") {
 }
 
 TEST_CASE("elide cuts text that doesn't fit and ends it with an ellipsis") {
-    // Nine letters of room: eight of the title and the "…".
     CHECK(elide("Last Gas Before Dawn", 9.0f, letters) == "Last Gas\xE2\x80\xA6");
     CHECK(letters(elide("Last Gas Before Dawn", 9.0f, letters)) <= 9.0f);
 }
 
 TEST_CASE("elide drops the spaces it would leave before the ellipsis") {
-    // Six letters of room would be "Last " and "…"; the space goes.
     CHECK(elide("Last Gas Before Dawn", 6.0f, letters) == "Last\xE2\x80\xA6");
 }
 
 TEST_CASE("elide never cuts a letter in half") {
-    // Each Greek letter is two bytes. Any cut must land between letters, so
-    // the result is whole letters plus the "…", never a stray byte.
     const std::string_view greek = "Νυχτερινό τρένο";
     for (int letter = 1; static_cast<float>(letter) < letters(greek); ++letter) {
         const auto width = static_cast<float>(letter);
@@ -150,13 +143,11 @@ TEST_CASE("build_playlist_queue filters unplayable tracks and maps start_row", "
     CHECK(ordered.items[1].catalog_id == 202);
     CHECK(ordered.items[2].catalog_id == 303);
 
-    // Starting on row 3 (catalog_id 202) skips the two unplayable rows before it.
     const auto from_middle = build_playlist_queue(mixed, 3);
     REQUIRE(from_middle.items.size() == 3);
     CHECK(from_middle.start_index == 1);
     CHECK(from_middle.items[from_middle.start_index].catalog_id == 202);
 
-    // Starting on an unplayable or out-of-range row produces an empty queue.
     CHECK(build_playlist_queue(mixed, 0).items.empty());
     CHECK(build_playlist_queue(mixed, 2).items.empty());
     CHECK(build_playlist_queue(mixed, mixed.size()).items.empty());
@@ -178,8 +169,6 @@ TEST_CASE("build_playlist_queue caps giant playlists at kMaxQueueItems while kee
     CHECK(from_top.start_index == 10);
     CHECK(from_top.items[from_top.start_index].catalog_id == 11);
 
-    // Near the kMaxQueueItems boundary: centered window keeps tracks both
-    // before and after the chosen track.
     const std::size_t at_boundary = kMaxQueueItems - 1;
     const auto from_boundary = build_playlist_queue(huge, at_boundary);
     REQUIRE(from_boundary.items.size() == kMaxQueueItems);
@@ -210,4 +199,47 @@ TEST_CASE("random_playable_row picks any of the playable tracks, and only those"
     CHECK_FALSE(random_playable_row({}, rng).has_value());
     const std::vector<Song> none{song_with_id(0)};
     CHECK_FALSE(random_playable_row(none, rng).has_value());
+}
+
+TEST_CASE("finding songs doesn't mind capitals, accents or curly apostrophes (#623)", "[library]") {
+    using am::client::plain_letters;
+    CHECK(plain_letters("Beyonc\xC3\xA9 & JAY-Z") == "beyonce & jay-z");
+    CHECK(plain_letters("\xC3\x89toile, \xC3\x86ther, S\xC3\xB8rensen") ==
+          "etoile, aether, sorensen");
+    CHECK(plain_letters("Don\xE2\x80\x99t") == "don't");
+    CHECK(plain_letters("\xC3\x9E"
+                        "orn \xC3\xBE") == "thorn th");
+    // Not letters with an accent, and letters it doesn't know, stay as they are.
+    CHECK(plain_letters("2 \xC3\x97 2, Stra\xC3\x9F"
+                        "e") == "2 \xC3\x97 2, stra\xC3\x9F"
+                                "e");
+    CHECK(plain_letters("\xE6\x98\x9F") == "\xE6\x98\x9F");
+    CHECK(plain_letters("cut off \xC3") == "cut off \xC3");
+    CHECK(plain_letters("").empty());
+}
+
+TEST_CASE("a song is found by words from its title, artist and album (#623)", "[library]") {
+    using am::client::rows_with;
+    using Rows = std::vector<std::size_t>;
+    const auto song = [](std::string_view title, std::string_view artist, std::string_view album) {
+        Song made;
+        made.title = title;
+        made.artist = artist;
+        made.album = album;
+        return made;
+    };
+    const std::array songs{
+        song("Halo", "Beyonc\xC3\xA9", "I Am"),
+        song("Get Lucky", "Daft Punk", "Random Access Memories"),
+        song("One More Time", "Daft Punk", "Discovery"),
+    };
+    CHECK(rows_with(songs, "beyonce") == Rows{0});
+    CHECK(rows_with(songs, "daft") == Rows{1, 2});
+    CHECK(rows_with(songs, "  PUNK  disco ") == Rows{2}); // each word can be in another place
+    CHECK(rows_with(songs, "luck") == Rows{1});           // part of a word is enough
+    CHECK(rows_with(songs, "daft halo").empty());
+    CHECK(rows_with(songs, "haloi").empty()); // not across the title's end into the artist
+    CHECK(rows_with(songs, "") == Rows{0, 1, 2});
+    CHECK(rows_with(songs, "   ") == Rows{0, 1, 2});
+    CHECK(rows_with({}, "daft").empty());
 }

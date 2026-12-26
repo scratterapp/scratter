@@ -1,11 +1,3 @@
-// Tests for the IPC frame header (src/common/ipc_protocol.hpp).
-//
-// The struct layout itself is checked at compile time by the static_asserts in
-// the header. These tests check the bytes: that encode_header() writes exactly
-// the layout in spec 3.2.1, that every known opcode survives a round trip, and
-// that validate_frame() rejects each kind of bad frame. The fuzzer in
-// fuzz_ipc_framing.cpp then throws random bytes at the same functions.
-
 #include "common/ipc_protocol.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -32,7 +24,6 @@ using am::common::validate_frame;
 using am::common::validate_header;
 
 FrameHeader sample_header(Opcode opcode = Opcode::Ping, std::uint32_t payload_bytes = 0) {
-    // encode_header() fills in magic, version and the checksum.
     return FrameHeader{.magic = 0,
                        .payload_bytes = payload_bytes,
                        .seq_id = 0x0102030405060708,
@@ -43,7 +34,6 @@ FrameHeader sample_header(Opcode opcode = Opcode::Ping, std::uint32_t payload_by
                        .header_crc32c = 0};
 }
 
-// A whole frame: the encoded header plus `payload_bytes` zero bytes.
 std::vector<std::byte> frame_of(const FrameHeader& header) {
     const FrameHeaderBytes encoded = encode_header(header);
     std::vector<std::byte> frame(encoded.begin(), encoded.end());
@@ -51,9 +41,7 @@ std::vector<std::byte> frame_of(const FrameHeader& header) {
     return frame;
 }
 
-// encode_header() always writes the right magic and version, so to test that
-// validate rejects wrong ones we have to edit the bytes ourselves and then fix
-// up the checksum, or the CRC check would catch the edit first.
+// Edit the bytes, then fix up the checksum so the CRC check doesn't catch it first.
 FrameHeaderBytes with_fixed_checksum(FrameHeader header) {
     header.header_crc32c = am::common::header_checksum(std::bit_cast<FrameHeaderBytes>(header));
     return std::bit_cast<FrameHeaderBytes>(header);
@@ -117,7 +105,7 @@ TEST_CASE("every known opcode round-trips and every other byte is rejected", "[i
             CHECK(result.error() == FrameError::UnknownOpcode);
         }
     }
-    CHECK(known == 35); // the number of opcodes in spec 3.2.1
+    CHECK(known == 35);
 }
 
 TEST_CASE("payload length limits", "[ipc]") {
@@ -202,8 +190,7 @@ TEST_CASE("wrong version is rejected", "[ipc]") {
 }
 
 TEST_CASE("a version 2 header is rejected", "[ipc]") {
-    // Version 3 (#252) gave an empty queue a meaning version 2 didn't have
-    // (#249), so a peer built before it has to be turned away.
+    // Version 3 gave an empty queue a new meaning (#249, #252), so older peers are turned away.
     FrameHeader header = sample_header();
     header.magic = am::common::kProtocolMagic;
     header.version = 2;
@@ -225,17 +212,12 @@ TEST_CASE("any single flipped bit is rejected", "[ipc]") {
             INFO("byte " << i << " bit " << bit);
             const auto result = validate_header(damaged);
             REQUIRE_FALSE(result.has_value());
-            // A flip in the magic is caught as bad magic; anywhere else, including
-            // the checksum field itself, the checksum no longer matches.
             CHECK(result.error() == (i < 4 ? FrameError::BadMagic : FrameError::BadChecksum));
         }
     }
 }
 
 TEST_CASE("validate_header doesn't need aligned input", "[ipc]") {
-    // A receive buffer may hand us the header at any address. validate copies
-    // it out with memcpy, so an odd offset must work (ASan/UBSan would catch an
-    // unaligned load if it didn't).
     const FrameHeaderBytes encoded = encode_header(sample_header());
     std::array<std::byte, kFrameHeaderBytes + 1> buffer{};
     std::memcpy(buffer.data() + 1, encoded.data(), encoded.size());

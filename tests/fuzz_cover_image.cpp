@@ -1,18 +1,3 @@
-// libFuzzer target for what a fetched cover goes through before am-ui shows
-// it (#320): the header checks in client/cover_image.hpp, then, for what
-// passes them, SDL_image's decoder as views/cover_art.hpp calls it. The bytes
-// come from the network, so nothing here may crash, read out of bounds or
-// decode to a size the header didn't say.
-//
-// Only built with Clang and -DAM_BUILD_FUZZERS=ON (the linux-fuzz preset):
-//
-//   cmake --preset linux-fuzz
-//   cmake --build --preset linux-fuzz
-//   ./build/linux-fuzz/tests/fuzz_cover_image -runs=10000000 tests/data/covers
-//
-// ctest --preset linux-fuzz runs a short smoke version, starting from the
-// pictures in tests/data/covers/. CI runs it for 5 minutes.
-
 #include "client/cover_image.hpp"
 #include "client/views/cover_art.hpp"
 

@@ -1,10 +1,3 @@
-// Tests for LockFreeSpscAudioBuffer (src/common/spsc_ring_buffer.hpp).
-//
-// The single-threaded tests pin down the edge cases: empty, full, partial
-// reservations and wrap-around. The stress test runs a real producer thread and
-// consumer thread and checks every sample arrives bit-for-bit in order. Run it
-// under linux-tsan to prove there are no data races (spec Phase 1 gate).
-
 #include "common/spsc_ring_buffer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -22,10 +15,8 @@ namespace {
 
 using am::common::LockFreeSpscAudioBuffer;
 
-// 8 stereo frames: small enough to reason about by hand.
 using SmallBuffer = LockFreeSpscAudioBuffer<float, 8, 2>;
 
-// Writes `frames` frames whose samples are base, base+1, base+2, ...
 std::size_t write_sequence(SmallBuffer& buf, std::size_t frames, float base) {
     auto w = buf.reserve_write(frames);
     float value = base;
@@ -39,8 +30,6 @@ std::size_t write_sequence(SmallBuffer& buf, std::size_t frames, float base) {
     return w.frames_reserved;
 }
 
-// The sample that frame `frame`, channel `channel` should hold in the stress test.
-// Samples are built from the bit pattern so the check is bitwise, not approximate.
 float stress_sample(std::uint64_t frame, std::size_t channel) {
     const auto bits = static_cast<std::uint32_t>(frame * 2 + channel);
     return std::bit_cast<float>(bits);
@@ -60,7 +49,7 @@ TEST_CASE("reservations are limited by free space", "[spsc]") {
     SECTION("asking for more than the capacity gets the capacity") {
         auto w = buf->reserve_write(100);
         CHECK(w.frames_reserved == 8);
-        CHECK(w.first.size() == 16); // 8 frames x 2 channels
+        CHECK(w.first.size() == 16);
         CHECK(w.second.empty());
     }
 
@@ -85,7 +74,7 @@ TEST_CASE("nothing is visible before commit_write", "[spsc]") {
     REQUIRE(w.frames_reserved == 4);
     CHECK(buf->available_read_frames() == 0);
 
-    buf->commit_write(2); // committing less than reserved is allowed
+    buf->commit_write(2);
     CHECK(buf->available_read_frames() == 2);
 }
 
@@ -106,15 +95,13 @@ TEST_CASE("reads return frames in the order they were written", "[spsc]") {
 TEST_CASE("a reservation that crosses the end is split into two spans", "[spsc]") {
     auto buf = std::make_unique<SmallBuffer>();
 
-    // Move both indices to frame 6, two frames before the end of storage.
     REQUIRE(write_sequence(*buf, 6, 0.0f) == 6);
     buf->commit_read(buf->reserve_read(6).frames_reserved);
 
-    // 5 frames starting at frame 6: frames 6-7 at the end, then 0-2 at the start.
     auto w = buf->reserve_write(5);
     REQUIRE(w.frames_reserved == 5);
-    CHECK(w.first.size() == 4);  // 2 frames
-    CHECK(w.second.size() == 6); // 3 frames
+    CHECK(w.first.size() == 4);
+    CHECK(w.second.size() == 6);
     CHECK(w.first.data() != w.second.data());
 
     float value = 100.0f;
@@ -145,7 +132,6 @@ TEST_CASE("the buffer keeps working after many laps", "[spsc]") {
     float next_write = 0.0f;
     float next_read = 0.0f;
 
-    // Uneven chunk sizes so the split point lands somewhere different each lap.
     for (int lap = 0; lap < 1000; ++lap) {
         const std::size_t chunk = static_cast<std::size_t>(lap % 7) + 1;
         const std::size_t written = write_sequence(*buf, chunk, next_write);
@@ -164,8 +150,6 @@ TEST_CASE("the buffer keeps working after many laps", "[spsc]") {
 }
 
 TEST_CASE("100M frames cross two threads bit-for-bit", "[spsc][stress]") {
-    // Small capacity so the indices wrap around storage hundreds of thousands
-    // of times and the two threads keep bumping into full and empty.
     using StressBuffer = LockFreeSpscAudioBuffer<float, 1024, 2>;
     constexpr std::uint64_t kTotalFrames = 100'000'000;
 
@@ -189,12 +173,11 @@ TEST_CASE("100M frames cross two threads bit-for-bit", "[spsc][stress]") {
                 }
             }
             buf->commit_write(w.frames_reserved);
-            chunk = chunk % 509 + 1; // varies 1..509, never lines up with 1024
+            chunk = chunk % 509 + 1;
         }
     });
 
-    // Catch2 assertions aren't thread-safe, so the consumer runs here on the
-    // test thread and only counts mismatches.
+    // Catch2 assertions aren't thread-safe, so the consumer runs on the test thread.
     std::uint64_t frame = 0;
     std::uint64_t mismatches = 0;
     std::size_t chunk = 1;

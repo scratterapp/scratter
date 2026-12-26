@@ -1,6 +1,3 @@
-// What the player page is told about the Apple ID sign-in, and what ends one
-// (src/daemon/sign_in_sync.hpp, #203), with a made-up vault and no browser.
-
 #include "daemon/sign_in_sync.hpp"
 
 #include "reactor.hpp"
@@ -32,14 +29,13 @@ using am::daemon::UserToken;
 using Action = am::daemon::PageAuthStep::PlaybackAction;
 using Tokens = std::vector<std::string>;
 
-// What the vault was asked to do. The mutex is for the UserToken's thread.
 struct VaultCalls {
     std::mutex mutex;
     Tokens saved;
     int removes = 0;
     bool refuse_remove = false;
     bool refuse_save = false;
-    Tokens order; // "save <token>" and "remove", as they happened
+    Tokens order;
 };
 
 UserToken::Vault vault(AuthState found, const std::shared_ptr<VaultCalls>& calls) {
@@ -70,7 +66,6 @@ UserToken::Vault vault(AuthState found, const std::shared_ptr<VaultCalls>& calls
             }};
 }
 
-// Runs the reactor until `user_token` has finished a vault call, or 5 s.
 bool wait_for_finish(am::pal::Reactor& reactor, UserToken& user_token) {
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (std::chrono::steady_clock::now() < deadline) {
@@ -84,8 +79,6 @@ bool wait_for_finish(am::pal::Reactor& reactor, UserToken& user_token) {
     return false;
 }
 
-// Runs the reactor until `user_token` has no vault call left, or 5 s. How
-// often it had something for the clients; nothing if it never finished.
 std::optional<int> wait_until_idle(am::pal::Reactor& reactor, UserToken& user_token) {
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     int news = 0;
@@ -103,14 +96,13 @@ std::optional<int> wait_until_idle(am::pal::Reactor& reactor, UserToken& user_to
     return std::nullopt;
 }
 
-// What the daemon would have done.
 struct Page {
     bool there = true;
     bool takes_tokens = true;
-    Tokens given; // every token handed to the page, "" for signed out
+    Tokens given;
     int cancels = 0;
     int forgets = 0;
-    std::vector<bool> saved; // what the sign-in page was told
+    std::vector<bool> saved;
 
     SignInHooks hooks() {
         return {.has_page = [this] { return there; },
@@ -132,7 +124,6 @@ struct Fixture {
     std::unique_ptr<UserToken> user_token;
     std::unique_ptr<SignInSync> sign_in;
 
-    // Starts with the vault still unread.
     explicit Fixture(AuthState found) {
         REQUIRE(reactor.has_value());
         user_token = std::make_unique<UserToken>(*reactor, vault(found, calls));
@@ -146,7 +137,6 @@ struct Fixture {
 
     void finish() { REQUIRE(wait_for_finish(*reactor, *user_token)); }
 
-    // Signed out, the page told so, and a sign-in open.
     void open_sign_in() {
         read();
         CHECK(sign_in->sync() == Action::None);
@@ -181,7 +171,7 @@ TEST_CASE("the page hears nothing until the keyring has been read", "[sign-in-sy
     f.read();
     CHECK(f.sign_in->sync() == Action::SignedIn);
     CHECK(f.page.given == Tokens{"user-token"});
-    CHECK(f.sign_in->sync() == Action::None); // up to date
+    CHECK(f.sign_in->sync() == Action::None);
     CHECK(f.page.given.size() == 1);
 }
 
@@ -204,9 +194,9 @@ TEST_CASE("with no browser nothing is handed over, and a new one is told", "[sig
     f.page.there = true;
     f.sign_in->new_page();
     CHECK(f.page.given == Tokens{"user-token"});
-    CHECK(f.sign_in->sync() == Action::None); // no song to load again
+    CHECK(f.sign_in->sync() == Action::None);
 
-    f.sign_in->new_page(); // another new page is told again
+    f.sign_in->new_page();
     CHECK(f.page.given == Tokens{"user-token", "user-token"});
 }
 
@@ -228,7 +218,7 @@ TEST_CASE("a sign-in is saved, then handed to the page", "[sign-in-sync]") {
     f.sign_in->answered(event);
     CHECK(event.user_token.empty());
     CHECK(f.page.forgets == 1);
-    CHECK(f.sign_in->sync() == Action::None); // still being saved
+    CHECK(f.sign_in->sync() == Action::None);
     CHECK(f.page.given == Tokens{""});
 
     f.finish();
@@ -266,7 +256,7 @@ TEST_CASE("the sign-in page hears whether the keyring kept the token, once", "[s
         PageEvent event = answer(PageSignIn::SignedIn, "new-token");
         f.sign_in->answered(event);
         (void)f.sign_in->sync();
-        CHECK(f.page.saved.empty()); // not before the keyring has answered
+        CHECK(f.page.saved.empty());
         f.finish();
         (void)f.sign_in->sync();
         (void)f.sign_in->sync();
@@ -303,7 +293,7 @@ TEST_CASE("a sign-out the keyring refuses leaves the page signed in", "[sign-in-
 
 TEST_CASE("a sign-out with nobody signed in, or nothing read yet", "[sign-in-sync]") {
     Fixture f(AuthState::SignedOut);
-    auto answered = f.sign_in->sign_out(); // still Checking
+    auto answered = f.sign_in->sign_out();
     CHECK(answered.status == CommandStatus::Failed);
     CHECK_FALSE(answered.answer_now);
 
@@ -325,21 +315,21 @@ TEST_CASE("a sign-out during a sign-in closes it, and late answers change nothin
     CHECK_FALSE(signed_out.answer_now);
     CHECK(f.page.cancels == 1);
     CHECK(f.page.forgets == 1);
-    CHECK_FALSE(f.user_token->awaiting_sign_in()); // so a late failure isn't logged
+    CHECK_FALSE(f.user_token->awaiting_sign_in());
 
     PageEvent late = answer(PageSignIn::SignedIn, "late-token");
     f.sign_in->answered(late);
     CHECK(late.user_token.empty());
     PageEvent failed = answer(PageSignIn::Failed, {}, "too late");
     f.sign_in->answered(failed);
-    CHECK(f.page.forgets == 3); // a late answer still forgets whoever is waiting
+    CHECK(f.page.forgets == 3);
 
     CHECK(f.user_token->state() == AuthState::SignedOut);
     CHECK(f.user_token->problem() == AuthProblem::None);
     CHECK(f.sign_in->sync() == Action::None);
-    CHECK(f.page.given == Tokens{""}); // it never had the late token
+    CHECK(f.page.given == Tokens{""});
     CHECK(f.calls->saved.empty());
-    CHECK(f.page.saved == std::vector<bool>{false}); // the late token isn't kept
+    CHECK(f.page.saved == std::vector<bool>{false});
 }
 
 TEST_CASE("a sign-out while the token is being saved takes it out again", "[sign-in-sync]") {
@@ -350,10 +340,10 @@ TEST_CASE("a sign-out while the token is being saved takes it out again", "[sign
     CHECK_FALSE(f.user_token->awaiting_sign_in());
 
     CHECK(f.sign_in->sign_out().status == CommandStatus::Ok);
-    CHECK(f.page.cancels == 0); // the page stays up to hear how it went (#512)
+    CHECK(f.page.cancels == 0);
     CHECK(f.sign_in->sync() == Action::None);
     CHECK(f.page.saved.empty());
-    f.finish(); // the save, then the remove it starts
+    f.finish();
 
     CHECK(f.user_token->state() == AuthState::SignedOut);
     CHECK(f.calls->removes == 1);
@@ -374,7 +364,6 @@ TEST_CASE("a sign-out the keyring refuses after a save says it's signed in", "[s
     CHECK(f.sign_in->sign_out().status == CommandStatus::Ok);
     f.finish();
 
-    // The token is still in the keyring, and the page says what the app does.
     CHECK(f.user_token->state() == AuthState::SignedIn);
     (void)f.sign_in->sync();
     CHECK(f.page.saved == std::vector<bool>{true});
@@ -390,12 +379,11 @@ TEST_CASE("a renewed token goes into the keyring and to the host (#300)", "[sign
     CHECK(event.user_token.empty());
     CHECK(f.user_token->token() == "renewed-token");
     CHECK(f.page.given == Tokens{"user-token", "renewed-token"});
-    // Where sign-in stands didn't change: clients hear nothing, the song plays on.
     CHECK(wait_until_idle(*f.reactor, *f.user_token) == 0);
     CHECK(f.calls->saved == Tokens{"renewed-token"});
     CHECK(f.sign_in->sync() == Action::None);
     CHECK(f.page.given.size() == 2);
-    f.sign_in->new_page(); // and a new page gets the new one
+    f.sign_in->new_page();
     CHECK(f.page.given.back() == "renewed-token");
 
     PageEvent same = renewal("renewed-token");
@@ -439,7 +427,6 @@ TEST_CASE("a renewed token doesn't undo a sign-out (#300)", "[sign-in-sync]") {
         CHECK_FALSE(signed_out.answer_now);
         PageEvent late = renewal("renewed-again");
         f.sign_in->renewed(late);
-        // Clients hear once: how the sign-out went.
         CHECK(wait_until_idle(*f.reactor, *f.user_token) == 1);
         CHECK(f.calls->order == Tokens{"save renewed-token", "remove"});
     }

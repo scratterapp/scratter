@@ -1,17 +1,4 @@
-// Tests for the Windows media controls (src/pal/win32/smtc_controls.cpp) from
-// the desktop's side, the direction test_media_controls.cpp can't check.
-//
-// Windows lists every program's media controls through
-// GlobalSystemMediaTransportControlsSessionManager, the API behind the media
-// flyout. The test finds its own session there by the title it set, checks
-// what the flyout would show, and then asks that one session to play, pause,
-// seek and skip, which is what clicking the flyout's buttons does. It never touches
-// another program's session, so a music player running on the same machine is
-// left alone.
-//
-// Where there's no session manager or the session never shows up (a CI runner
-// with no desktop, for example), the test prints AM_TEST_SKIPPED and ctest
-// counts it as skipped, because Catch2's SKIP() needs exceptions.
+// Finds this test's own session by its title and drives only that one, as the media flyout would.
 
 #include "media_controls.hpp"
 #include "reactor.hpp"
@@ -51,12 +38,9 @@ using namespace std::chrono_literals;
 constexpr auto kPaused = control::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Paused;
 constexpr auto kPlaying = control::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Playing;
 
-// How long each wait below gives the desktop. A wait ends as soon as what it
-// waits for is there, so this only costs time when the test fails. It's long
-// because a busy CI runner under AddressSanitizer is slow (#296).
+// Long because a busy CI runner under ASan is slow (#296).
 constexpr auto kPatience = 10s;
 
-// WinRT for this thread, ended after everything declared below it is gone.
 struct WinRt {
     WinRt() : ok(SUCCEEDED(::RoInitialize(RO_INIT_MULTITHREADED))) {}
     ~WinRt() {
@@ -74,8 +58,6 @@ void skip(const char* why) {
     WARN(why);
 }
 
-// Waits for a WinRT async operation to finish and returns its result. Polls
-// instead of registering a completion handler, which is plenty for a test.
 template <typename Operation, typename Result> bool wait_for(Operation* operation, Result* result) {
     ComPtr<foundation::IAsyncInfo> info;
     if (FAILED(operation->QueryInterface(IID_PPV_ARGS(&info)))) {
@@ -96,7 +78,6 @@ std::wstring text_of(HSTRING text) {
     return std::wstring(raw, length);
 }
 
-// Our session in the session manager: the one whose title is `title`.
 ComPtr<control::IGlobalSystemMediaTransportControlsSession>
 find_session(control::IGlobalSystemMediaTransportControlsSessionManager* manager,
              const std::wstring& title) {
@@ -128,8 +109,6 @@ find_session(control::IGlobalSystemMediaTransportControlsSessionManager* manager
     return nullptr;
 }
 
-// The status the desktop sees for `session`, once it's `wanted` or after
-// kPatience. Changes reach it a moment after set_playback_state().
 control::GlobalSystemMediaTransportControlsSessionPlaybackStatus
 wait_for_status(control::IGlobalSystemMediaTransportControlsSession* session,
                 control::GlobalSystemMediaTransportControlsSessionPlaybackStatus wanted) {
@@ -148,8 +127,6 @@ wait_for_status(control::IGlobalSystemMediaTransportControlsSession* session,
     return status;
 }
 
-// The track's end the desktop sees for `session`, in SMTC's 100 ns ticks,
-// once it's `wanted` or after kPatience. It can arrive after the status.
 std::int64_t wait_for_end(control::IGlobalSystemMediaTransportControlsSession* session,
                           std::int64_t wanted) {
     foundation::TimeSpan end{};
@@ -167,7 +144,6 @@ std::int64_t wait_for_end(control::IGlobalSystemMediaTransportControlsSession* s
     return end.Duration;
 }
 
-// Runs the reactor until a request arrives, for up to kPatience.
 std::optional<MediaRequest> next_request(Reactor& reactor, std::vector<MediaRequest>& requests) {
     const auto deadline = std::chrono::steady_clock::now() + kPatience;
     while (requests.empty() && std::chrono::steady_clock::now() < deadline) {
@@ -204,19 +180,15 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
         return;
     }
 
-    // A title nobody else has, to find our session by.
     const std::string title = "SMTC test " + std::to_string(::GetCurrentProcessId());
     controls->set_track({.title = title,
                          .artist = "Test Artist",
                          .album = "Test Album",
-                         // Windows leaves the thumbnail out when the image won't
-                         // load. A file that isn't there rather than a web
-                         // address: an image still downloading when the test
-                         // ends likely hangs its exit now and then (#296).
+                         // A missing file, not a web address: an image still downloading at exit
+                         // can hang (#296).
                          .artwork_url = "file:///C:/nonexistent/cover.jpg",
                          .length = 3min});
-    // Right after the track, before the desktop has our session. Windows can
-    // miss these, so the controls send them again a moment later (#323).
+    // Windows can miss these before it has the session, so they're sent again (#323).
     controls->set_position(30s);
     controls->set_playback_state(PlaybackState::Paused);
 
@@ -235,7 +207,6 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
         return;
     }
 
-    // The window thread shows the track a moment after set_track().
     const std::wstring wide_title(title.begin(), title.end());
     ComPtr<control::IGlobalSystemMediaTransportControlsSession> session;
     const auto deadline = std::chrono::steady_clock::now() + kPatience;
@@ -249,11 +220,9 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
     }
 
     CHECK(wait_for_status(session.Get(), kPaused) == kPaused);
-    // 3 minutes, in SMTC's 100 ns ticks.
     constexpr std::int64_t kThreeMinutes = 1'800'000'000;
     CHECK(wait_for_end(session.Get(), kThreeMinutes) == kThreeMinutes);
     {
-        // The artist and album lines (#106). The title already matched above.
         ComPtr<foundation::IAsyncOperation<
             control::GlobalSystemMediaTransportControlsSessionMediaProperties*>>
             fetching;
@@ -271,7 +240,6 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
         ::WindowsDeleteString(album);
     }
 
-    // Each Try*Async call is a click on the flyout's button.
     boolean accepted = false;
     ComPtr<foundation::IAsyncOperation<bool>> asking;
 
@@ -280,8 +248,7 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
     auto request = next_request(*reactor, requests);
     REQUIRE(request.has_value());
     CHECK(request->kind == MediaRequest::Kind::Play);
-    // What the daemon does next. Windows won't pass on a pause to a session
-    // that says it's paused already.
+    // Windows won't pass a pause to a session that's already paused.
     controls->set_playback_state(PlaybackState::Playing);
     CHECK(wait_for_status(session.Get(), kPlaying) == kPlaying);
 
@@ -291,7 +258,6 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
     REQUIRE(request.has_value());
     CHECK(request->kind == MediaRequest::Kind::Pause);
 
-    // 90 s, in SMTC's 100 ns ticks.
     REQUIRE(SUCCEEDED(session->TryChangePlaybackPositionAsync(900'000'000, &asking)));
     CHECK(wait_for(asking.Get(), &accepted));
     request = next_request(*reactor, requests);
@@ -299,8 +265,6 @@ TEST_CASE("the desktop sees the track and its buttons reach the reactor thread",
     CHECK(request->kind == MediaRequest::Kind::Seek);
     CHECK(request->position == 90s);
 
-    // Next and Previous are switched on (#290), so the flyout shows them and
-    // the keyboard's keys reach the daemon.
     {
         ComPtr<control::IGlobalSystemMediaTransportControlsSessionPlaybackInfo> info;
         ComPtr<control::IGlobalSystemMediaTransportControlsSessionPlaybackControls> buttons;

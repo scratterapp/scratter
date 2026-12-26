@@ -55,6 +55,18 @@ inline constexpr std::string_view kOwnPagesHost = "player.invalid";
 // "js-cdn.music.apple.com" and "apple.com" itself).
 inline constexpr std::array<std::string_view, 2> kPlayerDomains{"apple.com", "mzstatic.com"};
 
+// The player page's sites again, as a content security policy for the page.
+// For QtWebEngine (#426), which sends a redirect on its way and only then asks
+// whether it may, cancelling it if not, so a refused one could still reach its
+// server. The page's own process checks this policy before a redirect is
+// followed. It covers what the page asks for itself, not what a frame of
+// Apple's does: that frame has its own policy, and never the developer token.
+// Nor does it stop <link rel=preconnect> or WebRTC, which don't ask allows()
+// either: a hostile script in the page could still reach another server.
+inline constexpr std::string_view kPlayerSitesPolicy =
+    "default-src blob: data: 'unsafe-inline' 'unsafe-eval' https://apple.com https://*.apple.com "
+    "https://mzstatic.com https://*.mzstatic.com";
+
 // The sign-in window's sites, with every name under them.
 inline constexpr std::array<std::string_view, 3> kSignInDomains{"apple.com", "mzstatic.com",
                                                                 "cdn-apple.com"};

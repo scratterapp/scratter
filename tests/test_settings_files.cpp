@@ -1,6 +1,4 @@
-// Tests for the settings folder on Linux (src/pal/linux/settings_files.cpp,
-// #385). Each points $XDG_STATE_HOME and $HOME at a fresh temporary folder, so
-// none touches the real one. Windows has test_settings_files_win32.cpp.
+// Each test uses fresh temporary folders, so none touches the real one.
 
 #include "common/app_name.hpp"
 #include "settings_files.hpp"
@@ -20,8 +18,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// Sets (or, given nullopt, unsets) an environment variable for as long as it
-// lives, then puts the old value back.
 class ScopedEnv {
   public:
     ScopedEnv(const char* name, const std::optional<std::string>& value) : name_(name) {
@@ -47,7 +43,6 @@ class ScopedEnv {
     std::optional<std::string> old_;
 };
 
-// An empty temporary folder, deleted at the end.
 class TempFolder {
   public:
     TempFolder()
@@ -70,7 +65,6 @@ class TempFolder {
     fs::path root_;
 };
 
-// The permission bits of `path`, as in `ls -l` (0700 is rwx------).
 fs::perms mode_of(const fs::path& path) {
     std::error_code error;
     return fs::status(path, error).permissions() & fs::perms::mask;
@@ -116,7 +110,6 @@ TEST_CASE("without a usable XDG_STATE_HOME the settings go under ~/.local/state"
           "[settings_files]") {
     const TempFolder temp;
     const ScopedEnv home("HOME", temp.root().string());
-    // Unset, empty, and relative, which the XDG spec says to ignore.
     for (const std::optional<std::string>& value :
          {std::optional<std::string>{}, std::optional<std::string>{""},
           std::optional<std::string>{"relative/state"}}) {

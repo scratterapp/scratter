@@ -15,8 +15,6 @@ struct Message {
     std::string detail;
 };
 
-// What to say for each state of the connection. The link retries by itself in
-// every case.
 Message message_for(const DaemonState& state, const DaemonStarter& starter) {
     const std::string daemon{am::common::kDaemonName};
     const StartStatus& start = starter.status();
@@ -25,7 +23,7 @@ Message message_for(const DaemonState& state, const DaemonStarter& starter) {
                                      "by itself.";
     switch (state.status) {
     case LinkStatus::Connecting:
-    case LinkStatus::Connected: // connected, but its state hasn't arrived yet
+    case LinkStatus::Connected:
         return {"Saying hello to " + daemon, "It's there; waiting for its answer."};
     case LinkStatus::Failed:
         return {"Can't reach " + daemon,
@@ -72,8 +70,6 @@ void draw_waiting_view(const Fonts& fonts, const DaemonState& state, DaemonStart
 
     const ImVec2 size = ImGui::GetWindowSize();
 
-    // Text sits on the left, a little above the middle. Sizes are in units of
-    // the body font, so they grow with it on a high-DPI screen.
     const float em = ImGui::GetFontSize();
     const float margin = em * 3.0f;
     ImGui::SetCursorPos({margin, size.y * 0.30f});
@@ -86,7 +82,6 @@ void draw_waiting_view(const Fonts& fonts, const DaemonState& state, DaemonStart
 
     const Message message = message_for(state, starter);
 
-    // A hollow dot: not connected.
     ImGui::SetCursorPosX(margin);
     ImGui::PushFont(fonts.display_italic, kBodySize * 1.6f);
     const ImVec2 line = ImGui::GetCursorScreenPos();

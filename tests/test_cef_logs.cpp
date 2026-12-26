@@ -1,7 +1,3 @@
-// CEF's log files, created owner-only before CEF opens them
-// (pal::make_owner_only(), #294 and #312). The daemon test checks the logs
-// after a real CEF start ("[daemon][cef]" in test_daemon.cpp).
-
 #include "browser_files.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -21,7 +17,6 @@ namespace fs = std::filesystem;
 
 using am::pal::make_owner_only;
 
-// A folder of its own under the system temp folder, deleted at the end.
 class TempDir {
   public:
     explicit TempDir(const std::string& tag)
@@ -44,7 +39,6 @@ class TempDir {
     fs::path path_;
 };
 
-// The file's permission bits, as stat() gives them.
 mode_t mode_of(const fs::path& file) {
     struct stat info{};
     REQUIRE(::stat(file.c_str(), &info) == 0);

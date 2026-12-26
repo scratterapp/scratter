@@ -58,7 +58,7 @@ TICKS_PER_SECOND = os.sysconf("SC_CLK_TCK")
 TARGET_HEADLESS_MB = 115
 TARGET_DAEMON_CPU_PERCENT = 0.5
 
-# With more than this swapped out, the memory total says little (see the top).
+# With more than this swapped out, the memory total says little.
 MAX_SWAP_MB = 5
 
 
@@ -79,8 +79,6 @@ def parse_arguments():
         parser.error("--threads can't be below 0")
     return args
 
-
-# ---- Finding the processes ----------------------------------------------------
 
 
 def stat_fields(pid: int) -> list[str] | None:
@@ -137,14 +135,12 @@ def process_kind(pid: int, daemon_pid: int) -> str:
         return "?"
     kind = re.search(r"--type=([\w-]+)", cmdline)
     if not kind:
-        return cmdline.split(" ")[0].rsplit("/", 1)[-1] or "?"  # not Chromium's
+        return cmdline.split(" ")[0].rsplit("/", 1)[-1] or "?"
     # Utility processes say which service they run, like
     # --utility-sub-type=audio.mojom.AudioService.
     service = re.search(r"--utility-sub-type=(\w+)\.", cmdline)
     return f"{kind[1]}: {service[1]}" if service else kind[1]
 
-
-# ---- Reading one process ------------------------------------------------------
 
 
 def kb_fields(path: str) -> dict[str, int] | None:
@@ -182,7 +178,7 @@ def thread_cpu_ticks(pid: int) -> dict[str, tuple[str, int]]:
         try:
             stat = Path(f"/proc/{pid}/task/{tid}/stat").read_text()
         except OSError:
-            continue  # it ended just now
+            continue
         name = stat[stat.index("(") + 1 : stat.rindex(")")]
         fields = stat[stat.rindex(")") + 2 :].split()
         threads[tid] = (name, int(fields[11]) + int(fields[12]))
@@ -233,7 +229,7 @@ def busiest_threads(pid: int, before: dict[str, int], after: dict[str, int], ela
         try:
             name = Path(f"/proc/{pid}/task/{tid}/comm").read_text().strip()
         except OSError:
-            continue  # it ended just now
+            continue
         by_name[name] = by_name.get(name, 0) + n - before.get(tid, 0)
     busiest = sorted(by_name.items(), key=lambda item: item[1], reverse=True)[:count]
     return [(name, n / elapsed) for name, n in busiest if n > 0]
@@ -265,8 +261,6 @@ def gpu_use(pid: int) -> tuple[bool, int] | None:
         vram_kb += info.get("drm-total-vram", info.get("drm-memory-vram", 0))
     return opened, vram_kb
 
-
-# ---- Printing -----------------------------------------------------------------
 
 
 def mb(kb: int | None) -> str:
@@ -320,7 +314,7 @@ def main():
         ticks = cpu_ticks(pid)
         switches = context_switches(pid)
         if status is None or ticks is None or ticks_before[pid] is None:
-            continue  # it quit while we watched
+            continue
         kind = process_kind(pid, daemon_pid)
         rss = status.get("VmRSS", 0)
         own = status.get("RssAnon", 0) + status.get("RssShmem", 0)
@@ -330,8 +324,7 @@ def main():
         cpu = 100 * (ticks - ticks_before[pid]) / TICKS_PER_SECOND / elapsed
         wakeups = None
         if switches is not None and switches_before[pid] is not None:
-            # Threads that ended while we watched aren't counted; ones that
-            # started count from 0.
+            # Threads that ended meanwhile aren't counted; new ones count from 0.
             before = switches_before[pid]
             wakeups = sum(n - before.get(tid, 0) for tid, n in switches.items()) / elapsed
         gpu = gpu_use(pid)
@@ -370,7 +363,6 @@ def main():
           f"{mb(totals['own']):>8} {totals['cpu']:>6.1f} {totals['wakeups']:>10.0f}")
     print()
 
-    # Threads that started while we watched count from 0, like wake-ups.
     busiest = []
     for tid, (name, ticks) in thread_cpu_ticks(daemon_pid).items():
         cpu = 100 * (ticks - threads_before.get(tid, (name, 0))[1]) / TICKS_PER_SECOND / elapsed
@@ -383,7 +375,6 @@ def main():
             print(f"  {cpu:>6.1f}  {name:<16} {thread_note(name, main_thread)}")
     print()
 
-    # Against the goals in the spec (section 1) and docs/RATIONALE.md.
     print(memory_line(totals["pss"], totals["swap"], pss_complete))
     verdict = "meets" if totals["cpu"] < TARGET_DAEMON_CPU_PERCENT else "over"
     print(f"CPU: {totals['cpu']:.1f}% of one core, all processes together, goal under "
