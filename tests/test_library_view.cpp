@@ -682,6 +682,7 @@ TEST_CASE("the box above a playlist's songs finds the ones with those words (#62
     SECTION("signing out empties it too") {
         scene.state.auth = am::common::AuthState::SignedOut;
         scene.frame();
+        scene.frame(); // ImGui gives a box that comes right back its old words
         scene.state.auth = am::common::AuthState::SignedIn;
         REQUIRE(scene.wait_until_loaded());
         CHECK_FALSE(scene.view.found());
