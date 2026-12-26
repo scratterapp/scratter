@@ -1,6 +1,3 @@
-// What the library view says about playlists and how it cuts long names short
-// (src/client/library.hpp).
-
 #include "client/library.hpp"
 #include "client/song_filter.hpp"
 
@@ -33,7 +30,6 @@ Song song_of(std::uint64_t micros) {
     return song;
 }
 
-// One unit of width per letter (not per byte), like a fixed-width font.
 float letters(std::string_view text) {
     float width = 0.0f;
     for (const char c : text) {
@@ -88,19 +84,15 @@ TEST_CASE("elide leaves text that fits alone") {
 }
 
 TEST_CASE("elide cuts text that doesn't fit and ends it with an ellipsis") {
-    // Nine letters of room: eight of the title and the "…".
     CHECK(elide("Last Gas Before Dawn", 9.0f, letters) == "Last Gas\xE2\x80\xA6");
     CHECK(letters(elide("Last Gas Before Dawn", 9.0f, letters)) <= 9.0f);
 }
 
 TEST_CASE("elide drops the spaces it would leave before the ellipsis") {
-    // Six letters of room would be "Last " and "…"; the space goes.
     CHECK(elide("Last Gas Before Dawn", 6.0f, letters) == "Last\xE2\x80\xA6");
 }
 
 TEST_CASE("elide never cuts a letter in half") {
-    // Each Greek letter is two bytes. Any cut must land between letters, so
-    // the result is whole letters plus the "…", never a stray byte.
     const std::string_view greek = "Νυχτερινό τρένο";
     for (int letter = 1; static_cast<float>(letter) < letters(greek); ++letter) {
         const auto width = static_cast<float>(letter);
@@ -151,13 +143,11 @@ TEST_CASE("build_playlist_queue filters unplayable tracks and maps start_row", "
     CHECK(ordered.items[1].catalog_id == 202);
     CHECK(ordered.items[2].catalog_id == 303);
 
-    // Starting on row 3 (catalog_id 202) skips the two unplayable rows before it.
     const auto from_middle = build_playlist_queue(mixed, 3);
     REQUIRE(from_middle.items.size() == 3);
     CHECK(from_middle.start_index == 1);
     CHECK(from_middle.items[from_middle.start_index].catalog_id == 202);
 
-    // Starting on an unplayable or out-of-range row produces an empty queue.
     CHECK(build_playlist_queue(mixed, 0).items.empty());
     CHECK(build_playlist_queue(mixed, 2).items.empty());
     CHECK(build_playlist_queue(mixed, mixed.size()).items.empty());
@@ -179,8 +169,6 @@ TEST_CASE("build_playlist_queue caps giant playlists at kMaxQueueItems while kee
     CHECK(from_top.start_index == 10);
     CHECK(from_top.items[from_top.start_index].catalog_id == 11);
 
-    // Near the kMaxQueueItems boundary: centered window keeps tracks both
-    // before and after the chosen track.
     const std::size_t at_boundary = kMaxQueueItems - 1;
     const auto from_boundary = build_playlist_queue(huge, at_boundary);
     REQUIRE(from_boundary.items.size() == kMaxQueueItems);

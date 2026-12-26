@@ -1,21 +1,5 @@
-// Tests for what the Linux keyring vault (src/pal/linux/secret_vault.cpp) does
-// when there's no keyring, or the keyring answers with an error.
-//
-// test_credential_vault.cpp checks the vault against a real keyring, but a real
-// keyring can't safely be made to fail: locking the login keyring from a test
-// would lock it for the person at the desktop too. So each test here starts its
-// own private D-Bus bus (a dbus-daemon that can't start any services), points
-// this process at it, and plays a broken keyring on it with sd-bus: every call
-// gets the same error back.
-//
-// GLib connects to the session bus once and keeps that connection for the life
-// of the process, so only the first of these tests in a process gets the bus it
-// asked for. ctest runs each test case in a process of its own, which is how
-// they're meant to run. Running the program by hand, the second and later ones
-// print AM_TEST_SKIPPED and pass; give it one test's name to run that one.
-//
-// They also need dbus-daemon (the `dbus` package). Without it they skip the
-// same way.
+// Each test plays a broken keyring on a private bus. GLib keeps one session bus connection per
+// process, so run by hand only the first test runs; ctest gives each its own process.
 
 #include "credential_vault.hpp"
 #include "private_bus.hpp"
@@ -40,8 +24,6 @@ using am::test::TestKeyring;
 
 namespace {
 
-// False, after saying so, if an earlier test in this process already picked
-// the session bus (see the top of the file).
 bool first_bus_test() {
     static bool used = false;
     if (used) {
@@ -53,9 +35,7 @@ bool first_bus_test() {
     return true;
 }
 
-// Drops libsecret's hold on the bus at the end of a test, before the bus goes
-// away: GLib ends the process when the session bus closes a connection it
-// still uses. Declare it after the PrivateBus, so it runs first.
+// GLib ends the process when a bus it still uses closes, so declare this after the PrivateBus.
 struct ForgetSecretService {
     ForgetSecretService() = default;
     ~ForgetSecretService() { secret_service_disconnect(); }
@@ -63,7 +43,6 @@ struct ForgetSecretService {
     ForgetSecretService& operator=(const ForgetSecretService&) = delete;
 };
 
-// Whether the private bus started, or says why this test can't run here.
 bool bus_or_skip(const PrivateBus& bus) {
     if (!bus.running()) {
         WARN("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
@@ -72,8 +51,6 @@ bool bus_or_skip(const PrivateBus& bus) {
     return true;
 }
 
-// Opens a vault against a keyring that answers every call with `error_name`,
-// and checks that store, load and remove all report `expected`.
 void check_every_call_fails_with(std::string_view test, const char* error_name,
                                  std::errc expected) {
     if (!first_bus_test()) {
@@ -88,7 +65,7 @@ void check_every_call_fails_with(std::string_view test, const char* error_name,
     const ForgetSecretService forget;
 
     auto vault = CredentialVault::open("am-vault-test");
-    REQUIRE(vault.has_value()); // something owns the name, so open() is happy
+    REQUIRE(vault.has_value()); // something owns the name, so open() succeeds
 
     auto stored = vault->store(kMusicUserTokenSecret, "token");
     REQUIRE_FALSE(stored.has_value());
@@ -158,9 +135,8 @@ TEST_CASE("a keyring that left the bus is reported as no vault", "[vault]") {
 }
 
 TEST_CASE("a cancelled call is reported as cancelled", "[vault]") {
-    // GDBus sends a GError with no D-Bus name of its own under a name built
-    // from its domain and code, and turns that name back into the same GError
-    // on arrival. Code 19 is G_IO_ERROR_CANCELLED.
+    // GDBus turns a GError without a D-Bus name into one built from domain and code, and back
+    // again. 19 is G_IO_ERROR_CANCELLED.
     static_assert(G_IO_ERROR_CANCELLED == 19);
     check_every_call_fails_with("cancelled",
                                 "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code19",
@@ -172,10 +148,6 @@ TEST_CASE("any other keyring error is an I/O error", "[vault]") {
 }
 
 TEST_CASE("storing past a dismissed prompt is permission denied", "[vault]") {
-    // When the keyring needs the user's OK (to unlock, or to create the login
-    // keyring) and they close the prompt, libsecret 0.21.4 still reports
-    // success though nothing was saved (#111). The vault must detect that and
-    // report permission_denied.
     if (!first_bus_test()) {
         return;
     }
@@ -196,9 +168,6 @@ TEST_CASE("storing past a dismissed prompt is permission denied", "[vault]") {
 }
 
 TEST_CASE("overwriting past a dismissed prompt is permission denied", "[vault]") {
-    // If an earlier secret is already saved, a dismissed prompt leaves the old
-    // value in place. Reading it back must see that the new secret didn't land
-    // rather than treating any non-empty read-back as success.
     if (!first_bus_test()) {
         return;
     }

@@ -1,7 +1,3 @@
-// Tests for what the daemon says about its test sources (src/daemon/test_sources.hpp,
-// issue #106): the same title, artist, album and artwork go to the desktop's
-// media widget and, in a TrackChangedEvent, to am-ui and amctl.
-
 #include "daemon/song_info.hpp"
 #include "daemon/test_sources.hpp"
 
@@ -32,7 +28,6 @@ TEST_CASE("the films carry the film's own metadata", "[track-metadata]") {
         CHECK(info.artwork_url == am::daemon::kTestFilmPoster);
         CHECK(info.artwork_url.starts_with("https://"));
     }
-    // The album line tells the two films apart.
     CHECK(source_info(TrackSource::ClearFilm).album !=
           source_info(TrackSource::WidevineFilm).album);
 }
@@ -73,7 +68,7 @@ TEST_CASE("the desktop and the TrackChangedEvent hear the same thing", "[track-m
         CHECK(am::common::track_artist(event) == desktop.artist);
         CHECK(am::common::track_album(event) == desktop.album);
         CHECK(am::common::track_artwork_url(event) == desktop.artwork_url);
-        CHECK(am::common::is_valid(event)); // what decode_body() will check on arrival
+        CHECK(am::common::is_valid(event));
     }
 }
 
@@ -101,7 +96,6 @@ TEST_CASE("a song is its catalog id until the page says more", "[track-metadata]
     CHECK(info.title == "Get Lucky");
     CHECK(info.length == 369'629'000us);
 
-    // Details for another song (the one before, say) aren't this one's.
     const auto unknown = am::daemon::song_changed(1, details);
     CHECK(unknown.catalog_id == 1);
     CHECK(unknown.duration_micros == 0);
@@ -115,8 +109,6 @@ TEST_CASE("a preview is no longer than Apple's 30 seconds, whatever the page say
           "[track-metadata]") {
     using am::daemon::PageTrack;
     using am::daemon::song_length;
-    // The length is how far a seek goes, so a full song's duration on a
-    // preview would let one go past what the page can play.
     PageTrack details;
     details.catalog_id = 617154366;
     details.duration = std::chrono::milliseconds{369629};
@@ -125,11 +117,9 @@ TEST_CASE("a preview is no longer than Apple's 30 seconds, whatever the page say
     CHECK(am::daemon::song_changed(617154366, details).duration_micros == 30'000'000);
     CHECK(am::daemon::song_info(617154366, details).length == 30s);
 
-    // A preview of a song shorter than that is the whole song.
     details.duration = std::chrono::milliseconds{12345};
     CHECK(song_length(details) == 12'345'000us);
 
-    // Signed in, the song plays to its end.
     details.duration = std::chrono::milliseconds{369629};
     details.preview = false;
     CHECK(song_length(details) == 369'629'000us);

@@ -1,6 +1,3 @@
-// run_child() on Windows (run_child.hpp): CreateProcessW, then
-// WaitForSingleObject and GetExitCodeProcess.
-
 #include "run_child.hpp"
 
 #include <windows.h>
@@ -12,7 +9,6 @@ namespace am::test {
 
 namespace {
 
-// UTF-8 to UTF-16, or nothing if `text` isn't UTF-8.
 std::optional<std::wstring> widen(std::string_view text) {
     if (text.empty()) {
         return std::wstring();
@@ -30,14 +26,9 @@ std::optional<std::wstring> widen(std::string_view text) {
     return wide;
 }
 
-// Appends `arg` in quotes so the child's C runtime (CommandLineToArgvW's
-// rules) splits it back out unchanged, spaces, quotes and all. In quotes,
-// backslashes are only special right before a quote: 2n backslashes and a
-// quote are n backslashes and the end of the quoted part, 2n+1 and a quote
-// are n backslashes and a literal quote. So each quote in the argument gets
-// its backslashes doubled plus one more, and the backslashes before the
-// closing quote get doubled. src/pal/win32/process_launch.cpp quotes the
-// same way for the window it starts.
+// Quotes `arg` by CommandLineToArgvW's rules: backslashes are special only before a quote, so
+// double those before each quote and before the closing one. Same as
+// src/pal/win32/process_launch.cpp.
 void append_quoted(std::wstring& line, std::wstring_view arg) {
     line += L'"';
     std::size_t backslashes = 0;
@@ -65,7 +56,6 @@ std::optional<int> run_child(const std::string& program, std::span<const std::st
     if (!wide_program) {
         return std::nullopt;
     }
-    // The program goes first on the command line too, as argv[0].
     std::wstring line;
     append_quoted(line, *wide_program);
     for (const std::string& arg : args) {
@@ -77,10 +67,7 @@ std::optional<int> run_child(const std::string& program, std::span<const std::st
         append_quoted(line, *wide);
     }
 
-    // lpApplicationName is the full path, so Windows doesn't search for the
-    // program. Handles are inherited, as std::system's child got them, so the
-    // child's standard output and error go where the test's go. CreateProcessW
-    // may write to the command line, so it gets our own string.
+    // The full path, so Windows doesn't search. CreateProcessW may write to the command line.
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION started{};

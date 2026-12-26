@@ -1,6 +1,3 @@
-// DaemonStarter (src/client/daemon_starter.hpp, #407): when the window starts
-// a daemon, and what it says when that goes wrong. The launch is a stand-in.
-
 #include "client/daemon_starter.hpp"
 #include "client/start_daemon.hpp"
 #include "credential_vault.hpp"
@@ -54,7 +51,7 @@ DaemonState connected() {
 
 TEST_CASE("the window starts a daemon once when there is none", "[daemon_starter]") {
     Fake fake;
-    fake.starter.follow(DaemonState{}); // hasn't looked for one yet
+    fake.starter.follow(DaemonState{});
     CHECK(fake.launches == 0);
     fake.starter.follow(not_running());
     fake.starter.follow(not_running());
@@ -113,7 +110,7 @@ TEST_CASE("a daemon that stops straight away is reported and not retried", "[dae
     CHECK(fake.launches == 1);
 
     fake.exit_code.reset();
-    fake.starter.start(); // the button
+    fake.starter.start();
     CHECK(fake.launches == 2);
     CHECK(fake.starter.status().phase == Phase::Starting);
 }

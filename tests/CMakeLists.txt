@@ -509,7 +509,8 @@ set_target_properties(play_sine PROPERTIES RUNTIME_OUTPUT_DIRECTORY manual)
 # libFuzzer targets. libFuzzer ships with Clang and supplies its own main(), so
 # these can't be Catch2 tests. Use the linux-fuzz preset, which turns this on
 # together with ASan/UBSan. ctest only runs a short smoke run of each; the long
-# run is a separate command (see the comment at the top of each fuzz_*.cpp).
+# run is a separate command (see the top of fuzz_ipc_framing.cpp and
+# fuzz_catalog_parser.cpp).
 if(AM_BUILD_FUZZERS)
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         message(FATAL_ERROR "AM_BUILD_FUZZERS needs Clang (libFuzzer is part of it)")

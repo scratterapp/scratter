@@ -1,7 +1,3 @@
-// launch_daemon() on Linux (src/pal/linux/daemon_launch.cpp), with /bin/sh as
-// the daemon and $XDG_STATE_HOME in a temporary folder, so it never touches a
-// real daemon or its log. Windows has test_daemon_launch_win32.cpp.
-
 #include "daemon_launch.hpp"
 
 #include "common/app_name.hpp"
@@ -29,7 +25,6 @@ using namespace std::chrono_literals;
 using am::pal::LaunchedDaemon;
 namespace fs = std::filesystem;
 
-// Move-only, like the other interfaces: one LaunchedDaemon watches one process.
 static_assert(!std::is_copy_constructible_v<LaunchedDaemon>);
 static_assert(!std::is_copy_assignable_v<LaunchedDaemon>);
 static_assert(std::is_nothrow_move_constructible_v<LaunchedDaemon>);

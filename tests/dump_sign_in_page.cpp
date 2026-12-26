@@ -1,7 +1,3 @@
-// Prints the browser sign-in page (sign_in_page_html(),
-// src/daemon/cef_host/sign_in_server.hpp) as the daemon serves it, with a
-// made-up developer token, for sign_in_page.test.js to run its scripts.
-
 #include "daemon/cef_host/sign_in_server.hpp"
 
 #include <cstdio>
