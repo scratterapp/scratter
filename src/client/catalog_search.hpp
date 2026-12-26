@@ -48,6 +48,21 @@ struct SearchState {
     std::shared_ptr<const SearchPage> page;
 };
 
+// `arena` is declared first so it outlives `page`.
+struct LoadedArtist {
+    common::LinearArena arena;
+    net::ArtistPage page;
+};
+
+// The artist opened last. `page` is there once `status` is Done.
+struct ArtistState {
+    std::uint64_t id = 0; // 0: none yet
+    std::string name;
+    SearchStatus status = SearchStatus::Idle;
+    std::string message;
+    std::shared_ptr<const LoadedArtist> page;
+};
+
 // A failure that may pass isn't reported: that id is asked again later.
 struct LookedUpSong {
     std::uint64_t catalog_id = 0;
@@ -89,6 +104,11 @@ class CatalogSearch {
     CatalogSearch& operator=(CatalogSearch&&) = delete;
 
     void search(std::string_view term);
+
+    // Fetches the artist's songs and albums, again if it's the one open. `name` is what to
+    // call them until then.
+    void open_artist(std::uint64_t id, std::string_view name);
+    [[nodiscard]] ArtistState artist() const;
 
     // Empty or invalid means the options' storefront.
     void set_storefront(std::string_view storefront);

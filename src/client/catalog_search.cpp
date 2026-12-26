@@ -23,8 +23,8 @@ namespace am::client {
 
 namespace {
 
-// Room for what a search copies out of Apple's answer: 25 songs, albums and
-// playlists come to about 40 KB of strings and structs.
+// Room for what a search copies out of Apple's answer: 25 songs, albums,
+// playlists and artists come to about 40 KB of strings and structs.
 constexpr std::size_t kPageArenaBytes = std::size_t{512} * 1024;
 
 // The biggest answer the parser takes; simdjson holds about 5.7 times the
@@ -131,7 +131,7 @@ std::string search_status_line(const SearchState& state) {
         return "Searching for " + quoted + "\xE2\x80\xA6"; // …
     case SearchStatus::Done:
         if (state.page && state.page->results.songs.empty() && state.page->results.albums.empty() &&
-            state.page->results.playlists.empty()) {
+            state.page->results.playlists.empty() && state.page->results.artists.empty()) {
             return "Nothing found for " + quoted;
         }
         return {};
@@ -173,6 +173,11 @@ struct CatalogSearch::Impl {
     net::RequestId current_request = 0; // 0 for none
     std::uint64_t current_search = 0;
     std::string current_term;
+    // The same for the artist opened last.
+    ArtistState artist;
+    std::uint64_t pending_artist = 0; // 0 for none
+    net::RequestId artist_request = 0;
+    std::uint64_t requested_artist = 0;
     // Song-name lookups: the ids waiting to be sent (and the same as a set),
     // every id ever asked, the ones this store didn't have, the requests out,
     // and the answers the window hasn't taken yet.
@@ -264,6 +269,19 @@ struct CatalogSearch::Impl {
         wake();
     }
 
+    // The same for an artist, unless another one was opened since. 0 is none.
+    void fail_artist(std::uint64_t id, Failure failure) {
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || id == 0 || id != artist.id) {
+                return;
+            }
+            artist.status = failure.status;
+            artist.message = std::move(failure.message);
+        }
+        wake();
+    }
+
     // The search thread: takes the newest words, makes sure there's a token
     // and an HTTP client, and sends the request. True when it ends in the
     // middle of a token read (still counted in token_reads).
@@ -272,7 +290,8 @@ struct CatalogSearch::Impl {
         for (;;) {
             for (;;) {
                 promote_due_retries();
-                if (stopping || pending.has_value() || !lookup_wanted.empty()) {
+                if (stopping || pending.has_value() || pending_artist != 0 ||
+                    !lookup_wanted.empty()) {
                     break;
                 }
                 if (lookup_retries.empty()) {
@@ -287,6 +306,7 @@ struct CatalogSearch::Impl {
             std::optional<std::string> term = std::move(pending);
             pending.reset();
             const std::uint64_t search = state.searches;
+            const std::uint64_t artist_id = std::exchange(pending_artist, 0);
 
             if (token.empty()) {
                 reading_token = true;
@@ -312,6 +332,7 @@ struct CatalogSearch::Impl {
                     if (term) {
                         fail(search, {SearchStatus::NoToken, read.error()});
                     }
+                    fail_artist(artist_id, {SearchStatus::NoToken, read.error()});
                     finish_lookups(dropped, {});
                     lock.lock();
                     continue;
@@ -333,6 +354,7 @@ struct CatalogSearch::Impl {
                     if (term) {
                         fail(search, *started);
                     }
+                    fail_artist(artist_id, *started);
                     finish_lookups(dropped, {});
                     lock.lock();
                     continue;
@@ -357,6 +379,14 @@ struct CatalogSearch::Impl {
                     token, store(), *term, options.limit, options.origin));
                 current_search = search;
                 current_term = *term;
+            }
+            if (artist_id != 0 && artist_id == artist.id) {
+                if (artist_request != 0) {
+                    http->cancel(artist_request);
+                }
+                artist_request = http->get(
+                    net::catalog_artist_request(token, store(), artist_id, options.origin));
+                requested_artist = artist_id;
             }
         }
     }
@@ -431,6 +461,11 @@ struct CatalogSearch::Impl {
         return !stopping && id == current_request;
     }
 
+    [[nodiscard]] bool is_artist(net::RequestId id) const {
+        const std::scoped_lock lock(mutex);
+        return !stopping && id == artist_request;
+    }
+
     // On the HTTP thread.
     void on_response(const net::HttpResponse& response) {
         Lookup lookup;
@@ -444,6 +479,10 @@ struct CatalogSearch::Impl {
         }
         if (!lookup.ids.empty()) {
             on_lookup_response(response, lookup);
+            return;
+        }
+        if (is_artist(response.id)) {
+            on_artist_response(response);
             return;
         }
         if (!is_current(response.id)) {
@@ -477,6 +516,33 @@ struct CatalogSearch::Impl {
         wake();
     }
 
+    // On the HTTP thread: the answer to a request for an artist's page.
+    void on_artist_response(const net::HttpResponse& response) {
+        std::expected<std::shared_ptr<LoadedArtist>, Failure> outcome = read_artist(response);
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || response.id != artist_request) {
+                return;
+            }
+            artist_request = 0;
+            if (response.status == 401) {
+                net::wipe_secret(token); // read the keyring again next time
+            }
+            if (requested_artist != artist.id) {
+                return; // another one is on its way to the HTTP client
+            }
+            if (outcome) {
+                artist.status = SearchStatus::Done;
+                artist.message.clear();
+                artist.page = std::move(*outcome);
+            } else {
+                artist.status = outcome.error().status;
+                artist.message = std::move(outcome.error().message);
+            }
+        }
+        wake();
+    }
+
     // On the HTTP thread: the answer to a request for the names of `lookup`. Any
     // trouble that may pass (may_pass) holds them back to be asked again; any
     // other leaves them all not found (and isn't asked again).
@@ -504,27 +570,52 @@ struct CatalogSearch::Impl {
         finish_lookups(lookup, songs ? *songs : std::span<const net::Song>{});
     }
 
-    std::expected<std::shared_ptr<SearchPage>, Failure> read(const net::HttpResponse& response) {
+    // Why `response` isn't one to read; nothing when it is.
+    static std::optional<Failure> refusal(const net::HttpResponse& response) {
         if (response.error != net::HttpError::None) {
-            return std::unexpected(Failure{.message = "No answer from Apple (" +
-                                                      std::string{to_string(response.error)} +
-                                                      ")"});
+            return Failure{.message = "No answer from Apple (" +
+                                      std::string{to_string(response.error)} + ")"};
         }
         if (response.status == 401) {
-            return std::unexpected(
-                Failure{SearchStatus::NoToken,
-                        "Apple refused the developer token (401): it's expired, revoked, or "
-                        "wasn't signed by a MusicKit key. Save a new one with " +
-                            std::string{kImportHint}});
+            return Failure{SearchStatus::NoToken,
+                           "Apple refused the developer token (401): it's expired, revoked, or "
+                           "wasn't signed by a MusicKit key. Save a new one with " +
+                               std::string{kImportHint}};
         }
         if (response.status == 429) {
-            return std::unexpected(
-                Failure{.message = "Apple says too many searches (429). Wait a moment and "
-                                   "try again"});
+            return Failure{.message = "Apple says too many searches (429). Wait a moment and "
+                                      "try again"};
         }
         if (response.status != 200) {
-            return std::unexpected(
-                Failure{.message = "Apple answered HTTP " + std::to_string(response.status)});
+            return Failure{.message = "Apple answered HTTP " + std::to_string(response.status)};
+        }
+        return std::nullopt;
+    }
+
+    static std::expected<std::shared_ptr<LoadedArtist>, Failure>
+    read_artist(const net::HttpResponse& response) {
+        if (std::optional<Failure> refused = refusal(response)) {
+            return std::unexpected(std::move(*refused));
+        }
+        auto parser = net::CatalogParser::create_for(response.body.size(), kMaxAnswerBytes);
+        auto arena = common::LinearArena::create(kPageArenaBytes);
+        if (!parser || !arena) {
+            return std::unexpected(Failure{.message = "Out of memory for the artist"});
+        }
+        auto loaded =
+            std::make_shared<LoadedArtist>(LoadedArtist{.arena = std::move(*arena), .page = {}});
+        const auto page = parser->parse_artist(response.body, loaded->arena);
+        if (!page) {
+            return std::unexpected(Failure{.message = "Can't read Apple's answer (" +
+                                                      std::string{to_string(page.error())} + ")"});
+        }
+        loaded->page = *page;
+        return loaded;
+    }
+
+    std::expected<std::shared_ptr<SearchPage>, Failure> read(const net::HttpResponse& response) {
+        if (std::optional<Failure> refused = refusal(response)) {
+            return std::unexpected(std::move(*refused));
         }
         auto parser = net::CatalogParser::create_for(response.body.size(), kMaxAnswerBytes);
         auto arena = common::LinearArena::create(kPageArenaBytes);
@@ -619,6 +710,28 @@ void CatalogSearch::search(std::string_view term) {
         start_thread();
     }
     impl_->work_changed.notify_one();
+}
+
+void CatalogSearch::open_artist(std::uint64_t id, std::string_view name) {
+    if (id == 0) {
+        return;
+    }
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        impl_->artist = ArtistState{.id = id,
+                                    .name = std::string{name},
+                                    .status = SearchStatus::Searching,
+                                    .message = {},
+                                    .page = nullptr};
+        impl_->pending_artist = id;
+        start_thread();
+    }
+    impl_->work_changed.notify_one();
+}
+
+ArtistState CatalogSearch::artist() const {
+    const std::scoped_lock lock(impl_->mutex);
+    return impl_->artist;
 }
 
 // With the lock held.
