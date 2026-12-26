@@ -255,6 +255,10 @@ void print_results(const am::net::SearchResults& results) {
         std::printf("  %.*s (%.*s)\n", static_cast<int>(playlist.name.size()), playlist.name.data(),
                     static_cast<int>(playlist.curator.size()), playlist.curator.data());
     }
+    std::printf("Artists:\n");
+    for (const auto& artist : results.artists) {
+        std::printf("  %.*s\n", static_cast<int>(artist.name.size()), artist.name.data());
+    }
 }
 
 struct SearchOutcome {
