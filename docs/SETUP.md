@@ -81,11 +81,20 @@ folder:
 cmake --install build/linux-debug --prefix ~/.local
 ```
 
-That puts `scratterd` and `am-ui` in `~/.local/bin`, `scratter.desktop` in
+That puts `scratterd`, `am-ui` and `amctl` in `~/.local/bin`, `scratter.desktop` in
 `~/.local/share/applications` and the icon under `~/.local/share/icons/hicolor`
 (`packaging/linux/`). Delete those to uninstall. A daemon built with CEF needs its
 CEF files next to it, which the install doesn't copy yet, so install a build
 without CEF, or run the CEF one from its build folder.
+
+On Arch, `packaging/linux/PKGBUILD` makes a package instead, with playback through the
+system's QtWebEngine. It builds the release tag it names (`pkgver`), so it works once that
+tag is on GitHub. Run it from a copy, since makepkg writes its files next to it:
+
+```sh
+mkdir -p build/arch && cp packaging/linux/PKGBUILD build/arch/ && cd build/arch
+makepkg -si
+```
 
 Swap `linux-debug` for `linux-asan` (AddressSanitizer + UBSan) or `linux-tsan`
 (ThreadSanitizer) to run the same tests under a sanitizer. `linux-fuzz` also
