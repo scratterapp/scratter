@@ -151,7 +151,7 @@ SongMenu::Menu SongMenu::menu(bool song) {
     if (result.open) {
         if (ImGui::IsWindowAppearing()) {
             opened_id_ = 0;
-            opened_href_.clear();
+            opened_item_ = {};
             opened_title_.clear();
         }
         if (ImGui::MenuItem("Add to queue")) {
@@ -165,6 +165,9 @@ SongMenu::Menu SongMenu::menu(bool song) {
         }
         if (song) {
             draw_playlists();
+        } else if (ImGui::MenuItem("Show songs")) {
+            picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+            result.show = true;
         }
         ImGui::EndPopup();
     }
@@ -178,7 +181,7 @@ bool SongMenu::draw(const net::Song& song, DaemonLink& link) {
         return false;
     }
     const Menu shown = menu(true);
-    if (shown.open && opened_id_ == 0 && opened_href_.empty()) {
+    if (shown.open && opened_id_ == 0 && opened_item_.href.empty()) {
         opened_id_ = song.catalog_id;
         opened_title_ = std::string{song.title};
     }
@@ -197,12 +200,31 @@ bool SongMenu::draw(const net::Song& song, DaemonLink& link) {
     return shown.open && opened_id_ == song.catalog_id;
 }
 
-bool SongMenu::draw_item(std::string_view href, std::string_view name, bool signed_in,
+ShownItem ShownItem::of(const net::HomeItem& item, std::string_view name) {
+    return {.kind = item.kind,
+            .id = std::string{item.id},
+            .name = std::string{name},
+            .by = std::string{item.by},
+            .href = std::string{item.href},
+            .artwork_url = std::string{item.artwork.url_template},
+            .artwork_width = item.artwork.width};
+}
+
+bool SongMenu::draw_item(const net::HomeItem& item, std::string_view name, bool signed_in,
                          UserLibrary& library) {
     const Menu shown = menu(false);
-    if (shown.open && opened_id_ == 0 && opened_href_.empty()) {
-        opened_href_ = std::string{href};
-        opened_title_ = std::string{name};
+    if (shown.open && opened_id_ == 0 && opened_item_.href.empty()) {
+        opened_item_ = ShownItem::of(item, name);
+        opened_title_ = opened_item_.name;
+    }
+    if (shown.show) {
+        note_failed_ = false;
+        note_.clear();
+        if (signed_in) {
+            shown_ = opened_item_;
+        } else {
+            say("Sign in to see the songs of albums and playlists", true);
+        }
     }
     if (shown.picked) {
         note_failed_ = false;
@@ -211,16 +233,16 @@ bool SongMenu::draw_item(std::string_view href, std::string_view name, bool sign
             say("Sign in to add whole albums and playlists", true);
         } else {
             waiting_.push_back(
-                {.song = 0, .href = opened_href_, .name = opened_title_, .next = shown.next});
+                {.song = 0, .href = opened_item_.href, .name = opened_title_, .next = shown.next});
             if (waiting_.size() == 1) {
                 // At once, so a sign-out before the next send_ready() is seen.
-                fetching_ = library.fetch_item_songs(opened_href_, ItemUse::Queue);
+                fetching_ = library.fetch_item_songs(opened_item_.href, ItemUse::Queue);
                 say("Adding \xE2\x80\x9C" + opened_title_ + "\xE2\x80\x9D\xE2\x80\xA6", false,
                     60.0);
             }
         }
     }
-    return shown.open && opened_href_ == href;
+    return shown.open && opened_item_.href == item.href;
 }
 
 void SongMenu::add_song(std::uint64_t catalog_id, std::string name, bool next, DaemonLink& link) {

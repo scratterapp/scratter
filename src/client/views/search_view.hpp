@@ -63,6 +63,7 @@ class SearchView {
     void draw_recent(const Fonts& fonts);
     void draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu);
     struct Item {
+        net::HomeItemKind kind;
         std::string_view id;
         std::string_view href;
         std::string_view name;

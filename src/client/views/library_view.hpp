@@ -26,6 +26,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace am::client {
@@ -64,6 +65,12 @@ class LibraryView {
     [[nodiscard]] bool settings_open() const { return settings_open_; }
     [[nodiscard]] bool home_open() const { return home_open_; }
     [[nodiscard]] bool albums_open() const { return albums_open_; }
+    // True while the page of an album or a playlist from Home or Search is, over
+    // that pane.
+    [[nodiscard]] bool item_page_open() const { return item_page_; }
+    // Whether the last frame scrolled a pane back to where it was, once: that
+    // shows a frame later, and no event may come to draw it.
+    [[nodiscard]] bool take_scrolled() { return std::exchange(scrolled_, false); }
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
     [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
     [[nodiscard]] const SongMenu& song_menu() const { return song_menu_; }
@@ -95,6 +102,7 @@ class LibraryView {
     void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib);
     void draw_playlist(const Fonts& fonts, const DaemonState& state, const LibraryState& lib,
                        DaemonLink& link);
+    void follow_item_page();
     // The box above a playlist's songs (#623), and how many it found.
     void draw_find_box(std::span<const net::Song> tracks);
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
@@ -123,6 +131,10 @@ class LibraryView {
     bool search_open_ = false;
     bool albums_open_ = false;
     bool settings_open_ = false;
+    bool item_page_ = false;      // the albums view shows a page over one of them
+    float covered_scroll_ = 0.0f; // where the pane under it was scrolled to
+    std::optional<float> back_to_scroll_;
+    bool scrolled_ = false;
     bool queue_open_ = false;
     std::optional<SentQueueEdit> last_queue_edit_;
     std::size_t open_ = 0;

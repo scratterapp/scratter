@@ -3677,6 +3677,105 @@ TEST_CASE("an album plays from Play and from a double-clicked song (#607)", "[li
     }
 }
 
+namespace {
+
+// The last item in the menu that's open: Show songs, on an album or a playlist.
+ImVec2 last_in_menu() {
+    const ImGuiWindow* menu = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+    const float em = ImGui::GetFontSize();
+    return {menu->Pos.x + em * 1.5f, menu->Pos.y + menu->Size.y - em * 1.2f};
+}
+
+} // namespace
+
+TEST_CASE("Show songs in Search opens an album's or a playlist's page (#638)",
+          "[library][albums]") {
+    using am::client::Command;
+    using am::client::FetchStatus;
+    const Headless imgui{{960.0f, 600.0f}};
+    ItemSearchScene s;
+    am::client::AlbumsView albums{s.scene.library};
+    s.scene.view.set_albums(&albums);
+    s.songs_at("albums", "55", kTracksP1Json);
+    s.songs_at("playlists", "66", kTracksP2Json);
+    s.show_items();
+    const auto wait = [&](const auto& done) {
+        for (int i = 0; i < 500 && !done(); ++i) {
+            s.scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        REQUIRE(done());
+        s.scene.frame();
+        s.scene.frame();
+    };
+    const auto songs_here = [&] {
+        return s.scene.library.state().shown_songs.status == FetchStatus::Ready;
+    };
+    const ImVec2 album = s.open_album_menu();
+
+    SECTION("the playlist") {
+        s.scene.click({900.0f, 20.0f}); // closes the album's menu
+        (void)s.open_playlist_menu(album);
+        s.scene.click(last_in_menu());
+        wait(songs_here);
+        CHECK(albums.open_id() == "66");
+        CHECK(s.scene.library.state().shown_songs.songs->tracks.size() == 1);
+    }
+    SECTION("the album") {
+        s.scene.click(last_in_menu());
+        CHECK(s.scene.view.item_page_open());
+        CHECK(albums.open_id() == "55");
+        CHECK(s.scene.view.search_open()); // still where the side bar says it is
+        CHECK_FALSE(s.scene.view.albums_open());
+        wait(songs_here);
+        // Nothing plays or is added by it.
+        CHECK_FALSE(s.scene.view.asked_queue_request());
+        CHECK(s.scene.view.song_menu().last_sent().empty());
+
+        // A song on it plays the album from there.
+        for (int y = 200; y < 460 && !s.scene.view.asked_queue_request(); y += 12) {
+            s.scene.double_click({760.0f, static_cast<float>(y)});
+        }
+        CHECK(s.scene.view.asked_queue_request());
+
+        SECTION("and Back goes to the search") {
+            const float left = 960.0f * 0.24f + ImGui::GetFontSize() * 2.6f;
+            for (int y = 20; y < 120 && s.scene.view.item_page_open(); y += 6) {
+                s.scene.click({left, static_cast<float>(y)});
+            }
+            CHECK_FALSE(s.scene.view.item_page_open());
+            CHECK(s.scene.view.search_open());
+            CHECK(s.search.state().term == "items");
+            s.scene.frame();
+            CHECK(s.scene.view.take_scrolled());
+            CHECK_FALSE(s.scene.view.take_scrolled());
+        }
+        SECTION("and so does Search in the side bar") {
+            for (int y = 0; y < 200 && s.scene.view.item_page_open(); y += 6) {
+                s.scene.click({80.0f, static_cast<float>(y)});
+                s.scene.screen = Screen::Library;
+            }
+            CHECK_FALSE(s.scene.view.item_page_open());
+        }
+        SECTION("and signing out closes it") {
+            s.scene.state.auth = am::common::AuthState::SignedOut;
+            s.scene.frame();
+            CHECK_FALSE(s.scene.view.item_page_open());
+            s.scene.state.auth = am::common::AuthState::SignedIn;
+            s.scene.frame();
+            CHECK_FALSE(s.scene.view.item_page_open());
+        }
+    }
+    SECTION("signed out it only says to sign in") {
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        s.scene.frame();
+        s.scene.click(last_in_menu());
+        CHECK_FALSE(s.scene.view.item_page_open());
+        CHECK(s.scene.view.song_menu().note() ==
+              "Sign in to see the songs of albums and playlists");
+    }
+}
+
 TEST_CASE("albums that can't be shown say why and can be tried again (#607)", "[library][albums]") {
     using am::client::FetchStatus;
     AlbumsScene s;
