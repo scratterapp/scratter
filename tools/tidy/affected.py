@@ -7,7 +7,7 @@
 build/linux-debug configured. clang-tidy's result for a .cpp file depends on how it's
 compiled, the files it includes and the .clang-tidy files. This prints the files where any
 of those differs between the two checkouts, dependencies' headers included, and every file
-if the .clang-tidy files or the CI job do. CI uses it on pull requests; main always checks
+if a header is gone or the .clang-tidy files or the CI job differ. CI uses it on pull requests; main always checks
 every file.
 
 Exits 1 when it can't tell, so a check built on it fails instead of checking less.
@@ -63,10 +63,17 @@ def shared_files(root: Path) -> set[str]:
             if not path.is_relative_to(root / "build")}
 
 
+def headers(root: Path) -> set[str]:
+    return {str(path.relative_to(root)) for folder in CHECKED for path in (root / folder).rglob("*.h*")}
+
+
 def affected(deps: dict[str, set[str]], head: Path, base: Path) -> list[str]:
     now, before = commands(head), commands(base)
     ours = [file for file in now if is_ours(file)]
     if any(not same(name, head, base) for name in shared_files(head) | shared_files(base)):
+        return sorted(ours)
+    # A file that included a header that's gone may find another one by the same name.
+    if headers(base) - headers(head):
         return sorted(ours)
 
     known = {}

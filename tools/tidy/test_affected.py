@@ -57,6 +57,10 @@ class Affected(unittest.TestCase):
         self.write(self.head, "src/only b.hpp", "new")
         self.assertEqual(self.affected(), ["tests/b.cpp"])
 
+    def test_a_header_that_is_gone_brings_everything(self):
+        self.write(self.base, "src/gone.hpp", "old")
+        self.assertEqual(self.affected(), ["src/a.cpp", "tests/b.cpp"])
+
     def test_a_dependency_that_changed_brings_what_includes_it(self):
         self.write(self.head, "build/linux-debug/_deps/lib/lib.hpp", "new version")
         self.assertEqual(self.affected(), ["src/a.cpp"])
