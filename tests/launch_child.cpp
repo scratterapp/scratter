@@ -1,16 +1,3 @@
-// Child process for test_process_launch.cpp: what launch_ui() started on
-// Windows, seen from inside.
-//
-// Writes a report to the file named by AM_LAUNCH_CHILD_OUT, one line each:
-//
-//   arg <n> <UTF-8 bytes in hex>   for each argument after its own name
-//   stdin <bytes it could read>    0: standard input reads NUL
-//   done
-//
-// Hex, so spaces, quotes and backslashes in an argument can't blur the
-// report. It's written to a side file and renamed into place, so the test
-// never reads half of it.
-
 #include <windows.h>
 
 #include <cstddef>
@@ -26,7 +13,7 @@ std::string narrow(const wchar_t* text) {
     }
     std::string out(static_cast<std::size_t>(size), '\0');
     WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), size, nullptr, nullptr);
-    out.pop_back(); // the terminating zero
+    out.pop_back();
     return out;
 }
 

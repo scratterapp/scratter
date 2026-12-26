@@ -1,8 +1,3 @@
-// The hot paths allocate nothing in their steady state: IPC framing, the
-// telemetry page, the page events the player sends while a song plays, and
-// the audio ring buffer. allocation_counter.cpp counts every operator new in
-// this program. RealtimeSanitizer (#214) covers the audio callback itself.
-
 #include "allocation_counter.hpp"
 #include "common/ipc_messages.hpp"
 #include "common/spsc_ring_buffer.hpp"
@@ -39,12 +34,12 @@ FrameHeader header_for(Opcode opcode) {
 } // namespace
 
 TEST_CASE("the counter sees an allocation, and only inside the call", "[allocations]") {
-    // A direct call: the optimizer may drop a new-expression whose memory it
-    // can see is unused, but not a call to operator new.
+    // A direct call: the optimizer may drop an unused new-expression but not a call to operator
+    // new.
     void* block = nullptr;
     CHECK(allocations_during([&] { block = ::operator new(16); }) == 1);
     ::operator delete(block);
-    const std::string outside(100, 'x'); // allocates, but outside any call
+    const std::string outside(100, 'x');
     CHECK(allocations_during([] {}) == 0);
     std::string copy;
     CHECK(allocations_during([&] { copy = outside; }) == 1);
@@ -79,11 +74,8 @@ TEST_CASE("publishing and reading telemetry allocates nothing", "[allocations]")
 }
 
 TEST_CASE("the page events of a playing song parse without allocating", "[allocations]") {
-    // am:track carries the song's text and allocates for it; it comes once a
-    // song. These come while one plays.
 #if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
-    // MSVC's checked containers allocate a proxy for every std::string, even an
-    // empty one, and a PageEvent holds six. The release build has none.
+    // MSVC's checked containers allocate for every std::string, even an empty one.
     std::puts("AM_TEST_SKIPPED: checked iterators allocate for empty strings");
 #else
     for (const char* line : {"am:state playing", "am:state paused", "am:ended 3", "am:ready"}) {

@@ -27,7 +27,6 @@ def main() -> int:
     if len(sys.argv) < 2:
         print(__doc__.strip(), file=sys.stderr)
         return 2
-    # mkdtemp makes the folder 0700.
     with tempfile.TemporaryDirectory(prefix="am-") as runtime:
         env = dict(os.environ, XDG_RUNTIME_DIR=runtime,
                    XDG_STATE_HOME=os.path.join(runtime, "state"))

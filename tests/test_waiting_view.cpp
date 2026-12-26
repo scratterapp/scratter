@@ -1,7 +1,3 @@
-// The waiting view (src/client/views/waiting_view.cpp) drawn without a window,
-// the way tests/test_queue_view.cpp draws the queue: what it says for each
-// state of the connection and of starting the daemon (#407), and its button.
-
 #include "client/daemon_starter.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
@@ -23,7 +19,6 @@ using am::client::LinkStatus;
 
 namespace {
 
-// An ImGui context for one test, drawing nothing.
 class Headless {
   public:
     Headless() {
@@ -42,8 +37,6 @@ class Headless {
 struct Scene {
     Scene() { state.looked = true; }
 
-    // One frame; returns the words on it, with wrapped lines joined. ImGui
-    // logs what it draws to a "clipboard" of the test's.
     std::string frame() {
         std::string text;
         ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
@@ -71,7 +64,7 @@ struct Scene {
     int launches = 0;
     std::optional<int> exit_code;
     std::error_code error;
-    am::client::Fonts fonts; // all null: the built-in font at each size
+    am::client::Fonts fonts;
     am::client::DaemonState state;
     DaemonStarter starter{[this] -> std::expected<DaemonStarter::Started, std::error_code> {
         ++launches;
@@ -141,7 +134,6 @@ TEST_CASE("the waiting view's button starts a daemon that stopped", "[waiting_vi
     CHECK_FALSE(says(stopped, "Start it in a terminal"));
     REQUIRE(says(stopped, kButton));
 
-    // Tab to the view's only button and press it, as from the keyboard.
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
     for (const ImGuiKey key : {ImGuiKey_Tab, ImGuiKey_Space}) {

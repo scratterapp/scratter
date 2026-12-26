@@ -1,6 +1,3 @@
-// The HTTP the browser sign-in page needs (src/daemon/cef_host/sign_in_http.hpp,
-// #289): what it takes, what it refuses, and the bytes it answers with.
-
 #include "daemon/cef_host/sign_in_http.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -25,8 +22,6 @@ namespace {
 
 constexpr std::string_view kGet = "GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n";
 
-// The status `bytes` are refused with, or 0 if they aren't. The same however
-// they arrive, so it reads them whole and byte by byte.
 int refused(std::string_view bytes) {
     SignInHttpReader whole;
     whole.take(bytes);
@@ -42,7 +37,6 @@ int refused(std::string_view bytes) {
     return status(whole);
 }
 
-// A GET with these header lines, each ending in "\r\n", after its Host.
 std::string get_with(std::string_view headers) {
     return "GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n" + std::string(headers) + "\r\n";
 }
@@ -89,7 +83,6 @@ TEST_CASE("a POST's body is read, whatever is in it", "[sign_in_http]") {
                               "content-length: 13\r\n"
                               "\r\n" +
                               body;
-    // Split at every place: in the headers, between them and the body, in it.
     for (std::size_t split = 0; split <= bytes.size(); ++split) {
         SignInHttpReader reader;
         reader.take(std::string_view(bytes).substr(0, split));
@@ -134,17 +127,16 @@ TEST_CASE("a request line that isn't GET or POST over HTTP/1.1 is refused", "[si
     CHECK(with("GET /a b HTTP/1.1") == 400);
     CHECK(with("GET /\x01 HTTP/1.1") == 400);
     CHECK(with("GET /\xC3\xA9 HTTP/1.1") == 400);
-    // A proxy's kinds of address.
     CHECK(with("GET http://127.0.0.1:8080/ HTTP/1.1") == 400);
     CHECK(with("GET * HTTP/1.1") == 400);
 }
 
 TEST_CASE("headers that could be read two ways are refused", "[sign_in_http]") {
-    CHECK(refused("GET / HTTP/1.1\r\n\r\n") == 400); // no Host
+    CHECK(refused("GET / HTTP/1.1\r\n\r\n") == 400);
     CHECK(refused(get_with("HOST: 127.0.0.1:8080\r\n")) == 400);
     CHECK(refused(get_with("Cookie: a=1\r\nCookie: b=2\r\n")) == 400);
     CHECK(refused(get_with("Origin: a\r\nOrigin: a\r\n")) == 400);
-    CHECK(refused(get_with("Accept: a\r\nAccept: b\r\n")) == 0); // not one it reads
+    CHECK(refused(get_with("Accept: a\r\nAccept: b\r\n")) == 0);
     CHECK(refused(get_with("Cookie: a=1\r\n folded\r\n")) == 400);
     CHECK(refused(get_with("Cookie : a=1\r\n")) == 400);
     CHECK(refused(get_with("no colon\r\n")) == 400);
@@ -163,7 +155,7 @@ TEST_CASE("a body's length has to be one plain number", "[sign_in_http]") {
         CAPTURE(length);
         CHECK(refused(post_of(length, "abc")) == 400);
     }
-    CHECK(refused("POST /token HTTP/1.1\r\nHost: a\r\n\r\n") == 400); // no length
+    CHECK(refused("POST /token HTTP/1.1\r\nHost: a\r\n\r\n") == 400);
     CHECK(refused("POST /token HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n"
                   "Content-Length: 3\r\n\r\nabc") == 400);
     CHECK(refused("POST /token HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n") == 400);
@@ -180,7 +172,6 @@ TEST_CASE("anything after the request is refused", "[sign_in_http]") {
 }
 
 TEST_CASE("a request up to the limits is read, and one over them refused", "[sign_in_http]") {
-    // A GET whose headers take `size` bytes in all.
     const auto head_of = [](std::size_t size) {
         const std::size_t rest = get_with("X: \r\n").size();
         return get_with("X: " + std::string(size - rest, 'a') + "\r\n");
@@ -188,7 +179,7 @@ TEST_CASE("a request up to the limits is read, and one over them refused", "[sig
     REQUIRE(head_of(kSignInHeadBytes).size() == kSignInHeadBytes);
     CHECK(refused(head_of(kSignInHeadBytes)) == 0);
     CHECK(refused(head_of(kSignInHeadBytes + 1)) == 413);
-    CHECK(refused(std::string(kSignInHeadBytes - 1, 'a')) == 0); // still reading
+    CHECK(refused(std::string(kSignInHeadBytes - 1, 'a')) == 0);
     CHECK(refused(std::string(kSignInHeadBytes, 'a')) == 413);
 
     const std::string most(kSignInBodyBytes, 'a');
@@ -196,7 +187,6 @@ TEST_CASE("a request up to the limits is read, and one over them refused", "[sig
     CHECK(refused(post_of(std::to_string(kSignInBodyBytes + 1), "")) == 413);
     CHECK(refused(post_of("99999999999999999999999999", "")) == 413);
 
-    // The largest headers and body together.
     std::string both =
         "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: " + std::to_string(kSignInBodyBytes) +
         "\r\nX: ";

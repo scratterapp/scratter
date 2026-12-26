@@ -2,6 +2,8 @@
 
 #include "net/music_api.hpp"
 
+#include <simdjson.h>
+
 #include <algorithm>
 #include <array>
 #include <string>
@@ -77,6 +79,38 @@ void append_json_escaped(std::string& out, std::string_view text) {
             out += c;
         }
     }
+}
+
+bool valid_tracks(std::span<const TrackRef> tracks) noexcept {
+    return !tracks.empty() &&
+           std::ranges::none_of(tracks, [](const TrackRef& track) { return track.id.empty(); });
+}
+
+// `tracks` as a JSON object: {"data":[{"id":"1","type":"songs"}]}.
+void append_tracks(std::string& out, std::span<const TrackRef> tracks) {
+    out += R"({"data":[)";
+    for (const TrackRef& track : tracks) {
+        if (out.back() == '}') {
+            out += ',';
+        }
+        out += R"({"id":")";
+        append_json_escaped(out, track.id);
+        out += R"(","type":")";
+        out += track.kind == TrackKind::LibrarySong ? "library-songs" : "songs";
+        out += R"("})";
+    }
+    out += "]}";
+}
+
+HttpRequest json_post(std::string url, std::string body, std::string_view developer_token,
+                      std::string_view user_token) {
+    std::vector<HttpHeader> headers = auth_headers(developer_token, user_token, 1);
+    headers.push_back({.name = "Content-Type", .value = "application/json"});
+    return HttpRequest{
+        .url = std::move(url),
+        .headers = std::move(headers),
+        .body = std::move(body),
+    };
 }
 
 } // namespace
@@ -306,8 +340,7 @@ std::expected<HttpRequest, HttpError> add_playlist_tracks_request(std::string_vi
                                                                   std::string_view playlist_id,
                                                                   std::span<const TrackRef> tracks,
                                                                   std::string_view origin) {
-    if (playlist_id.empty() || playlist_id == "." || playlist_id == ".." || tracks.empty() ||
-        std::ranges::any_of(tracks, [](const TrackRef& track) { return track.id.empty(); })) {
+    if (playlist_id.empty() || playlist_id == "." || playlist_id == ".." || !valid_tracks(tracks)) {
         return std::unexpected(HttpError::BadRequest);
     }
     std::string url(origin);
@@ -315,26 +348,35 @@ std::expected<HttpRequest, HttpError> add_playlist_tracks_request(std::string_vi
     url += percent_escape(playlist_id, false);
     url += "/tracks";
 
-    std::string body = R"({"data":[)";
-    for (const TrackRef& track : tracks) {
-        if (body.back() == '}') {
-            body += ',';
-        }
-        body += R"({"id":")";
-        append_json_escaped(body, track.id);
-        body += R"(","type":")";
-        body += track.kind == TrackKind::LibrarySong ? "library-songs" : "songs";
-        body += R"("})";
-    }
-    body += "]}";
+    std::string body;
+    append_tracks(body, tracks);
+    return json_post(std::move(url), std::move(body), developer_token, user_token);
+}
 
-    std::vector<HttpHeader> headers = auth_headers(developer_token, user_token, 1);
-    headers.push_back({.name = "Content-Type", .value = "application/json"});
-    return HttpRequest{
-        .url = std::move(url),
-        .headers = std::move(headers),
-        .body = std::move(body),
-    };
+bool valid_playlist_name(std::string_view name) noexcept {
+    return name.size() <= kMaxPlaylistNameBytes &&
+           std::ranges::any_of(name,
+                               [](char c) { return static_cast<unsigned char>(c) > 0x20U; }) &&
+           simdjson::validate_utf8(name.data(), name.size());
+}
+
+std::expected<HttpRequest, HttpError> create_playlist_request(std::string_view developer_token,
+                                                              std::string_view user_token,
+                                                              std::string_view name,
+                                                              std::span<const TrackRef> tracks,
+                                                              std::string_view origin) {
+    if (!valid_playlist_name(name) || !valid_tracks(tracks)) {
+        return std::unexpected(HttpError::BadRequest);
+    }
+    std::string url(origin);
+    url += "/v1/me/library/playlists";
+
+    std::string body = R"({"attributes":{"name":")";
+    append_json_escaped(body, name);
+    body += R"("},"relationships":{"tracks":)";
+    append_tracks(body, tracks);
+    body += "}}";
+    return json_post(std::move(url), std::move(body), developer_token, user_token);
 }
 
 AddTracksResult add_tracks_result(const HttpResponse& response) noexcept {

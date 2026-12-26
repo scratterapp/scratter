@@ -2,7 +2,7 @@
 """Checks the repo rules that would otherwise rest on people and agents remembering them.
 
     tools/check_rules/check_rules.py all
-    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | doc-paths | app-name | banned
+    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | text-encoding | doc-paths | app-name | banned
     tools/check_rules/check_rules.py commits BASE HEAD
     tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
     tools/check_rules/check_rules.py clean-description < description
@@ -35,6 +35,10 @@ behind: "<<<<<<< ", "||||||| ", ">>>>>>> ", or "=======" alone. The compiler
 catches those in C++, but nothing else does in Markdown, CMake, JS or YAML.
 A Markdown heading underlined with exactly seven = counts too; use # instead.
 
+text-encoding: every subprocess call in a Python file that asks for text says
+which encoding. Without one, Windows reads another program's UTF-8 as cp1252
+and crashes on the first character that has no meaning there.
+
 doc-paths: every repo path a Markdown file names in backticks or a relative
 link exists, so docs can't point at moved or deleted files.
 
@@ -51,7 +55,7 @@ of a banned header counts. An exception goes on the line or the line above:
 // check_rules: allow(<name>) <why>, the name as BANNED spells it.
 
 os-conditionals: no OS checks in preprocessor conditionals outside src/pal/.
-It reads the C and C++ files under the folders CLAUDE.md names (src/daemon,
+It reads the C and C++ files under the shared folders (src/daemon,
 src/client, src/common, src/net and tools) and fails on any #if, #ifdef,
 #ifndef or #elif line that tests an OS macro such as _WIN32 or __linux__.
 Architecture and compiler checks (__x86_64__, _MSC_VER, __ARM_FEATURE_*)
@@ -62,7 +66,9 @@ a multi-line /* */ comment still counts, so reword such a comment.
 
 commits: no AI attribution in the commit messages from BASE to HEAD (the
 commits in HEAD that BASE doesn't have): no co-author trailer naming an AI,
-no line saying an AI tool generated it, no link to a Claude session. CI
+no line saying an AI tool generated it, no link to a Claude session. Nor is
+an AI the author or committer, as in a cloud session that kept its own git
+identity. CI
 passes the pull request's base and head, or on a push the commit before and
 after it.
 
@@ -84,6 +90,7 @@ and git, nothing else. Run the tests with
     python3 tools/check_rules/test_check_rules.py
 """
 
+import ast
 import re
 import subprocess
 import sys
@@ -91,7 +98,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 
-# The folders CLAUDE.md's rule names, relative to the repo root.
+# The folders with no OS checks, relative to the repo root.
 SHARED_DIRS = ("src/daemon", "src/client", "src/common", "src/net", "tools")
 SOURCE_SUFFIXES = {".h", ".hh", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx", ".inl", ".ipp", ".mm"}
 
@@ -117,6 +124,9 @@ COAUTHOR = re.compile(r"^\s*co-" + r"authored-by:.*" + AI_NAMES, re.IGNORECASE)
 # Only a few marks between "with" or "by" and the name, as in "with [Name](link)",
 # so that a line that mentions a name later on doesn't count.
 GENERATED = re.compile(r"\bgener" + r"ated (?:with|by)\W{0,4}" + AI_NAMES, re.IGNORECASE)
+AI_IDENTITY = re.compile(
+    r"^claude code <|^(?:claude|codex|copilot|copilot-swe-agent)\[bot\] <|\+copilot@users\.noreply\.github\.com>"
+    r"|@(?:[\w-]+\.)*(?:anthropic|openai)\.com>", re.IGNORECASE)
 SESSION_LINK = re.compile(r"\bclaude" + r"\.ai/", re.IGNORECASE)
 
 # Only at the very start and the very end, so a description can still quote them.
@@ -149,7 +159,7 @@ def check_os_conditionals(root: Path) -> list[str]:
     for folder in SHARED_DIRS:
         if not (root / folder).is_dir():
             # A renamed folder would otherwise drop out of the check unseen.
-            problems.append(f"{folder}: missing; update SHARED_DIRS and CLAUDE.md")
+            problems.append(f"{folder}: missing; update SHARED_DIRS")
             continue
         for path in sorted((root / folder).rglob("*")):
             if path.suffix.lower() not in SOURCE_SUFFIXES or not path.is_file():
@@ -302,7 +312,7 @@ def check_tests_registered(root: Path) -> list[str]:
     problems = []
     for path in sorted((root / "tests").glob("test_*.cpp")):
         if not re.search(rf"\b{re.escape(path.stem)}\b", cmake):
-            problems.append(f"tests/{path.name}: not in tests/CMakeLists.txt, so it never builds or runs")
+            problems.append(f"tests/{path.name}: not in tests/CMakeLists.txt, so it never builds or runs; add it to AM_TESTS")
     return problems
 
 
@@ -371,6 +381,27 @@ def doc_paths_in(text: str) -> list[str]:
 def ignored_by_git(root: Path, path: str) -> bool:
     return subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--no-index", path],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+SUBPROCESS_CALLS = {"run", "Popen", "call", "check_call", "check_output"}
+
+
+def text_without_encoding_in(text: str) -> list[int]:
+    """The lines of subprocess calls that ask for text but name no encoding."""
+    found = []
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) in SUBPROCESS_CALLS:
+            given = {keyword.arg: getattr(keyword.value, "value", None) for keyword in node.keywords}
+            wants_text = given.get("text") is True or given.get("universal_newlines") is True or "errors" in given
+            if wants_text and "encoding" not in given:
+                found.append(node.lineno)
+    return sorted(found)
+
+
+def check_text_encoding(root: Path) -> list[str]:
+    return [f'{path.relative_to(root).as_posix()}:{line}: text=True without encoding="utf-8" breaks on Windows; add it'
+            for path in sorted((root / "tools").rglob("*.py"))
+            for line in text_without_encoding_in(path.read_text(encoding="utf-8"))]
 
 
 def check_doc_paths(root: Path) -> list[str]:
@@ -564,6 +595,7 @@ LOCAL_CHECKS = {
     "tests": (check_tests_registered, "test files missing from tests/CMakeLists.txt"),
     "tracked": (check_tracked, "files that must never be committed"),
     "conflict-markers": (check_conflict_markers, "leftover merge conflict markers"),
+    "text-encoding": (check_text_encoding, "subprocess calls that read text without an encoding"),
     "doc-paths": (check_doc_paths, "Markdown paths that don't exist"),
     "app-name": (check_app_name, "hard-coded app names"),
     "banned": (check_banned, "banned APIs"),
@@ -593,11 +625,25 @@ def commit_messages(base: str, head: str, repo: Path = REPO) -> list[tuple[str, 
     return [(parts[i].strip(), parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
 
 
+def commit_identities(base: str, head: str, repo: Path = REPO) -> list[tuple[str, str, str]]:
+    """Returns (hash, "author" or "committer", "name <email>") for each commit in base..head."""
+    out = subprocess.run(
+        ["git", "-C", str(repo), "log", "--format=%H%x00author%x00%an <%ae>%n%H%x00committer%x00%cn <%ce>",
+         f"{base}..{head}"],
+        check=True, stdout=subprocess.PIPE, encoding="utf-8", errors="replace",
+    ).stdout
+    return [tuple(line.split("\0")) for line in out.splitlines()]
+
+
 def check_commits(base: str, head: str, repo: Path = REPO) -> list[str]:
     problems = []
     for sha, message in commit_messages(base, head, repo):
         for line in attribution_in(message):
             problems.append(f"commit {sha[:12]}: AI attribution in the message: {line}")
+    for sha, role, identity in commit_identities(base, head, repo):
+        if AI_IDENTITY.search(identity):
+            problems.append(f"commit {sha[:12]}: the {role} is an AI: {identity}; set git's user.name and "
+                            "user.email to a person's, then git commit --amend --reset-author")
     return problems
 
 

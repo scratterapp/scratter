@@ -1,10 +1,5 @@
-// Windows-only: ShutdownSignal against a second console handler, the way CEF
-// adds one when it starts (console_shutdown.cpp explains why that matters).
-//
-// A real Ctrl-C goes to every process on the console, ctest included, so the
-// test runs itself again as a child with a console of its own and no window
-// (CREATE_NO_WINDOW). The child sends itself Ctrl-C and checks who got it; the
-// parent only checks the child passed.
+// A real Ctrl-C reaches every process on the console, ctest included, so the test reruns itself as
+// a child with its own console.
 
 #include "reactor.hpp"
 #include "shutdown_signal.hpp"
@@ -24,7 +19,6 @@ namespace {
 
 constexpr const wchar_t* kChildVariable = L"AM_CONSOLE_SHUTDOWN_CHILD";
 
-// Stands in for Chromium's handler: takes every event and says it's handled.
 std::atomic<int> g_foreign_calls{0};
 
 BOOL WINAPI foreign_handler(DWORD) {
@@ -37,8 +31,6 @@ bool is_child() {
     return ::GetEnvironmentVariableW(kChildVariable, value, 2) == 1 && value[0] == L'1';
 }
 
-// Runs this test executable again with only `test_name`, in a console of its
-// own, and returns its exit code (-1 if it couldn't start or didn't finish).
 int run_child(const wchar_t* test_name) {
     wchar_t exe[MAX_PATH] = {};
     if (::GetModuleFileNameW(nullptr, exe, MAX_PATH) == 0) {
@@ -46,7 +38,6 @@ int run_child(const wchar_t* test_name) {
     }
     std::wstring command = L"\"" + std::wstring{exe} + L"\" \"" + test_name + L"\"";
 
-    // Shares this process's output, so the child's failures show in the log.
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES;
@@ -92,8 +83,7 @@ TEST_CASE("reclaim puts the daemon's Ctrl-C handler back in front") {
         return;
     }
 
-    // In the child, with a console nobody else is on. A parent that ignores
-    // Ctrl-C passes that on, so turn it back on.
+    // A parent that ignores Ctrl-C passes that on, so turn it back on.
     REQUIRE(::SetConsoleCtrlHandler(nullptr, FALSE) != 0);
 
     auto reactor = am::pal::Reactor::create();
@@ -102,23 +92,18 @@ TEST_CASE("reclaim puts the daemon's Ctrl-C handler back in front") {
     auto shutdown = am::pal::ShutdownSignal::watch(*reactor, [&] { ours.fetch_add(1); });
     REQUIRE(shutdown);
 
-    // Like CEF starting: a newer handler that takes everything.
     REQUIRE(::SetConsoleCtrlHandler(foreign_handler, TRUE) != 0);
 
-    // Without reclaim(), Ctrl-C never reaches the daemon.
     REQUIRE(::GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != 0);
     CHECK(wait_for([] { return g_foreign_calls.load() == 1; }, *reactor));
     (void)reactor->run_once(std::chrono::milliseconds(200));
     CHECK(ours.load() == 0);
 
-    // After it, the daemon's handler is asked first, and the other one not at all.
     REQUIRE(shutdown->reclaim());
     REQUIRE(::GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != 0);
     CHECK(wait_for([&] { return ours.load() == 1; }, *reactor));
     CHECK(g_foreign_calls.load() == 1);
 
-    // Once the ShutdownSignal is gone it takes nothing, the reclaimed copy
-    // included: Ctrl-C reaches the other handler again.
     shutdown = std::unexpected(std::error_code{});
     REQUIRE(::GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != 0);
     CHECK(wait_for([] { return g_foreign_calls.load() == 2; }, *reactor));

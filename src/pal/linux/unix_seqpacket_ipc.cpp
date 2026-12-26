@@ -1,29 +1,5 @@
-// Linux implementation of am::pal::IpcChannel and IpcListener
-// (src/pal/interfaces/ipc_channel.hpp).
-//
-// Both are an AF_UNIX socket of type SOCK_SEQPACKET: like UDP, the kernel keeps
-// each send() as one separate message, but like TCP it's a reliable, ordered
-// connection with a listen/accept/connect handshake. The socket file lives at
-// $XDG_RUNTIME_DIR/<endpoint>.sock with mode 0600.
-//
-// Only the same user gets in, checked three ways (see "Security" in the
-// interface header):
-//
-//   - listen() and connect() refuse a $XDG_RUNTIME_DIR that isn't a directory
-//     we own with no access for anyone else (check_runtime_dir).
-//   - accept() asks the kernel which user is on the other end (SO_PEERCRED)
-//     and turns away anyone who isn't us.
-//   - connect() asks the same about the listener, so a socket another user
-//     created can't pose as the daemon.
-//
-// Every socket is non-blocking. The reactor watches it (level-triggered epoll)
-// and this file turns what epoll reports into the channel's callbacks:
-//
-//   readable or hung up  ->  readable callback (receive() then sees the data,
-//                            or PeerClosed)
-//   writable             ->  writable callback, but only after a send() hit a
-//                            full socket. Otherwise the socket is writable
-//                            nearly all the time and we don't ask epoll about it.
+// AF_UNIX SOCK_SEQPACKET at $XDG_RUNTIME_DIR/<endpoint>.sock. Only the same user gets in: a private
+// runtime dir, and SO_PEERCRED checked by both ends.
 
 #include "ipc_channel.hpp"
 #include "pal/linux/flag_bits.hpp"
@@ -54,8 +30,6 @@ std::unexpected<std::error_code> fail(std::errc code) {
     return std::unexpected(std::make_error_code(code));
 }
 
-// A file descriptor that closes itself, for the setup steps that can fail
-// halfway. release() hands it over once setup has succeeded.
 class UniqueFd {
   public:
     explicit UniqueFd(int fd) noexcept : fd_(fd) {}
@@ -94,14 +68,7 @@ bool is_valid_endpoint(std::string_view endpoint) {
     return true;
 }
 
-// $XDG_RUNTIME_DIR has to be a directory that we own and that nobody else can
-// read, write or enter (logind makes it 0700). Anyone with write access to it
-// could delete our socket file and put their own in its place, and the socket
-// file's own 0600 wouldn't help. A misconfigured system (say XDG_RUNTIME_DIR
-// pointing at /tmp) is refused rather than quietly used.
-//
-// stat() follows a symlink, so a link to a private directory is fine: what
-// matters is the directory the socket ends up in.
+// Anyone with write access to the directory could swap our socket, so it must be ours alone.
 std::error_code check_runtime_dir(const char* dir) {
     struct stat info{};
     if (::stat(dir, &info) < 0) {
@@ -118,9 +85,6 @@ std::error_code check_runtime_dir(const char* dir) {
     return {};
 }
 
-// Which user is on the other end of a connected socket. The kernel wrote it
-// down when that process called connect() (for a client) or listen() (for the
-// daemon), so the other side can't lie about it.
 bool peer_is_same_user(int fd) {
     ucred peer{};
     socklen_t size = sizeof(peer);
@@ -130,8 +94,6 @@ bool peer_is_same_user(int fd) {
     return peer.uid == ::geteuid();
 }
 
-// Where the socket file for `endpoint` lives, as a socket address, and the lock
-// file next to it.
 struct SocketPath {
     sockaddr_un address;
     std::string path;
@@ -143,9 +105,7 @@ std::expected<SocketPath, std::error_code> socket_path(std::string_view endpoint
         return fail(std::errc::invalid_argument);
     }
 
-    // $XDG_RUNTIME_DIR is a per-user directory (usually /run/user/<uid>, mode
-    // 0700) that systemd-logind creates at login. Without it there's no safe
-    // place to put the socket, so refuse rather than fall back to /tmp.
+    // No runtime dir means no safe place; don't fall back to /tmp.
     const char* runtime_dir = std::getenv("XDG_RUNTIME_DIR");
     if (runtime_dir == nullptr || *runtime_dir == '\0') {
         return fail(std::errc::no_such_file_or_directory);
@@ -158,7 +118,6 @@ std::expected<SocketPath, std::error_code> socket_path(std::string_view endpoint
     result.path = std::string(runtime_dir) + "/" + std::string(endpoint) + ".sock";
     result.lock_path = std::string(runtime_dir) + "/" + std::string(endpoint) + ".lock";
 
-    // sun_path is a fixed 108-byte array that needs room for the final '\0'.
     if (result.path.size() >= sizeof(result.address.sun_path)) {
         return fail(std::errc::filename_too_long);
     }
@@ -179,8 +138,6 @@ NativeHandle handle_of(int fd) { return NativeHandle{fd}; }
 
 } // namespace
 
-// --- IpcChannel ------------------------------------------------------------
-
 struct IpcChannel::Impl {
     Reactor* reactor;
     int fd;
@@ -188,8 +145,7 @@ struct IpcChannel::Impl {
     bool peer_closed = false;
     bool waiting_for_writable = false;
 
-    // Callbacks sit behind a shared_ptr so on_event() can keep the one it's
-    // calling alive, even if that callback destroys the channel (and this Impl).
+    // shared_ptr so a callback can destroy the channel while running.
     std::shared_ptr<Callback> on_readable;
     std::shared_ptr<Callback> on_writable;
 
@@ -202,10 +158,9 @@ struct IpcChannel::Impl {
         ::close(fd);
     }
 
-    // Wraps an already connected socket. Used by connect() and accept().
     static std::expected<IpcChannel, std::error_code> open(Reactor& reactor, UniqueFd fd) {
         auto impl = std::make_unique<Impl>(reactor, fd.release());
-        Impl* self = impl.get(); // stays put: the Impl never moves, only the unique_ptr does
+        Impl* self = impl.get();
         auto watched = reactor.watch(handle_of(self->fd), Interest{.readable = true},
                                      [self](const IoEvent& event) { self->on_event(event); });
         if (!watched) {
@@ -215,9 +170,7 @@ struct IpcChannel::Impl {
         return IpcChannel(std::move(impl));
     }
 
-    // Runs at most one user callback and then returns without touching `this`
-    // again, because the callback may have destroyed the channel. epoll is
-    // level-triggered, so anything not handled now is reported again next loop.
+    // Run at most one callback, then don't touch `this`: it may be destroyed.
     void on_event(const IoEvent& event) {
         if (waiting_for_writable && event.writable) {
             waiting_for_writable = false;
@@ -227,11 +180,8 @@ struct IpcChannel::Impl {
             return;
         }
         if (event.hangup && !(on_readable && *on_readable)) {
-            // No callback to tell, and epoll would keep reporting the hang-up
-            // every loop, so stop watching. Don't mark the peer closed yet:
-            // messages it sent just before closing are still queued, and a
-            // caller that polls receive() itself (like amctl) must get them
-            // first. receive() says PeerClosed once the queue is empty.
+            // Stop watching, or the hang-up repeats forever. Don't mark it closed yet: queued
+            // messages must still be received.
             stop_watching();
             return;
         }
@@ -241,8 +191,7 @@ struct IpcChannel::Impl {
     }
 
     static void call(const std::shared_ptr<Callback>& stored) {
-        // A copy on purpose: the callback may close this channel and drop
-        // `stored`, and this reference keeps it alive until it returns.
+        // A copy on purpose: the callback may close this channel and drop `stored`.
         // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
         const std::shared_ptr<Callback> callback = stored;
         if (callback && *callback) {
@@ -250,8 +199,6 @@ struct IpcChannel::Impl {
         }
     }
 
-    // Once the peer is gone, epoll would report the hang-up on every loop
-    // forever, so stop watching. send() and receive() keep saying PeerClosed.
     IoStatus mark_peer_closed() {
         peer_closed = true;
         stop_watching();
@@ -282,14 +229,10 @@ std::expected<IpcChannel, std::error_code> IpcChannel::connect(Reactor& reactor,
     if (fd.get() < 0) {
         return std::unexpected(errno_code());
     }
-    // On a Unix socket connect() completes straight away, even non-blocking:
-    // the listener's kernel queue either takes us or it doesn't. ENOENT means
-    // no socket file, ECONNREFUSED means a file but no daemon behind it.
     if (connect_to(fd.get(), where->address) < 0) {
         return std::unexpected(errno_code());
     }
-    // The directory is ours, so only we (or root) could have made the socket.
-    // Checking who is listening costs one call and doesn't lean on that.
+    // Doesn't rely on the directory's permissions.
     if (!peer_is_same_user(fd.get())) {
         return fail(std::errc::permission_denied);
     }
@@ -307,19 +250,16 @@ std::expected<IoStatus, std::error_code> IpcChannel::send(std::span<const std::b
         return IoStatus::PeerClosed;
     }
 
-    // MSG_NOSIGNAL: without it, sending to a closed socket kills the whole
-    // process with SIGPIPE instead of returning EPIPE.
+    // Otherwise a closed peer kills us with SIGPIPE.
     ssize_t sent = 0;
     do {
         sent = ::send(impl_->fd, message.data(), message.size(), MSG_NOSIGNAL);
     } while (sent < 0 && errno == EINTR);
 
     if (sent >= 0) {
-        // SOCK_SEQPACKET sends all of a message or none of it.
         return IoStatus::Done;
     }
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
-        // The socket's send buffer is full. Ask epoll to tell us when it isn't.
         if (!impl_->waiting_for_writable) {
             auto modified = impl_->reactor->modify(handle_of(impl_->fd),
                                                    Interest{.readable = true, .writable = true});
@@ -341,8 +281,6 @@ std::expected<ReceiveResult, std::error_code> IpcChannel::receive(std::span<std:
         return ReceiveResult{IoStatus::PeerClosed, 0};
     }
 
-    // recvmsg() instead of recv() only to get msg_flags back, which says
-    // whether the message was too big for `buffer` (MSG_TRUNC).
     iovec chunk{buffer.data(), buffer.size()};
     msghdr header{};
     header.msg_iov = &chunk;
@@ -363,13 +301,9 @@ std::expected<ReceiveResult, std::error_code> IpcChannel::receive(std::span<std:
         return std::unexpected(errno_code());
     }
     if (received == 0) {
-        // The peer closed its end. (It can't be an empty message: send()
-        // refuses those on both sides.)
         return ReceiveResult{impl_->mark_peer_closed(), 0};
     }
     if (has_any_flag(header.msg_flags, MSG_TRUNC)) {
-        // The kernel already dropped the rest of the message; the next
-        // receive() gets the next message.
         return fail(std::errc::message_size);
     }
     return ReceiveResult{IoStatus::Done, static_cast<std::size_t>(received)};
@@ -382,8 +316,6 @@ void IpcChannel::set_readable_callback(Callback callback) {
 void IpcChannel::set_writable_callback(Callback callback) {
     impl_->on_writable = std::make_shared<Callback>(std::move(callback));
 }
-
-// --- IpcListener -----------------------------------------------------------
 
 struct IpcListener::Impl {
     UniqueFd lock; // released after ~Impl has removed the socket file
@@ -401,13 +333,12 @@ struct IpcListener::Impl {
     ~Impl() {
         [[maybe_unused]] auto ignored = reactor->unwatch(handle_of(fd));
         ::close(fd);
-        // The file would otherwise stay behind and look like a crashed daemon.
         ::unlink(path.c_str());
     }
 
     void on_event(const IoEvent& event) const {
         if (event.readable) {
-            const std::shared_ptr<Callback> callback = on_accept; // see IpcChannel::Impl::call
+            const std::shared_ptr<Callback> callback = on_accept;
             if (callback && *callback) {
                 (*callback)();
             }
@@ -417,9 +348,8 @@ struct IpcListener::Impl {
 
 namespace {
 
-// Only one daemon at a time gets past this for an endpoint. The kernel drops the
-// lock when the daemon exits or crashes. The file itself stays: deleting it would
-// let one daemon lock the old file and another a new one.
+// Held for the daemon's life. The file stays: deleting it would let two daemons lock different
+// files.
 std::expected<UniqueFd, std::error_code> lock_endpoint(const std::string& lock_path) {
     UniqueFd lock(
         ::open(lock_path.c_str(), O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR));
@@ -435,9 +365,7 @@ std::expected<UniqueFd, std::error_code> lock_endpoint(const std::string& lock_p
     return lock;
 }
 
-// bind() failed with EADDRINUSE: the socket file exists. Either a daemon is
-// listening on it, or one crashed and left the file behind. Connecting tells
-// the two apart: a stale file refuses the connection.
+// A crashed daemon's leftover file refuses the connection.
 bool is_stale_socket_file(const sockaddr_un& address) {
     const UniqueFd probe = open_socket();
     if (probe.get() < 0) {
@@ -475,7 +403,7 @@ std::expected<IpcListener, std::error_code> IpcListener::listen(Reactor& reactor
             return std::unexpected(errno_code());
         }
         if (!is_stale_socket_file(where->address)) {
-            return fail(std::errc::address_in_use); // another daemon is running
+            return fail(std::errc::address_in_use);
         }
         ::unlink(where->path.c_str());
         if (bind_to(fd.get(), where->address) < 0) {
@@ -483,8 +411,7 @@ std::expected<IpcListener, std::error_code> IpcListener::listen(Reactor& reactor
         }
     }
 
-    // Owner read/write only. Nobody can connect between bind() and this,
-    // because connecting needs listen(), which comes after.
+    // Nobody can connect before listen().
     if (::chmod(where->path.c_str(), S_IRUSR | S_IWUSR) < 0 || ::listen(fd.get(), SOMAXCONN) < 0) {
         const std::error_code error = errno_code();
         ::unlink(where->path.c_str());
@@ -497,8 +424,6 @@ std::expected<IpcListener, std::error_code> IpcListener::listen(Reactor& reactor
     auto watched = reactor.watch(handle_of(self->fd), Interest{.readable = true},
                                  [self](const IoEvent& event) { self->on_event(event); });
     if (!watched) {
-        // ~Impl would unwatch a handle that was never watched; that just fails
-        // quietly, then it closes the socket and removes the file.
         return std::unexpected(watched.error());
     }
     return IpcListener(std::move(impl));
@@ -508,10 +433,7 @@ std::expected<std::optional<IpcChannel>, std::error_code> IpcListener::accept() 
     for (;;) {
         UniqueFd client(::accept4(impl_->fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
         if (client.get() >= 0) {
-            // The socket file's 0600 should already keep other users out;
-            // this holds even if someone loosens it. Returning (rather than
-            // trying the next client) lets the daemon log it. `client` closes
-            // here, so the other side sees a hang-up.
+            // Holds even if someone loosens the socket's mode.
             if (!peer_is_same_user(client.get())) {
                 return fail(std::errc::permission_denied);
             }
@@ -524,8 +446,6 @@ std::expected<std::optional<IpcChannel>, std::error_code> IpcListener::accept() 
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             return std::nullopt;
         }
-        // A client that gave up while still in the queue, or a signal. Neither
-        // is a problem with the listener, so try the next one.
         if (errno != ECONNABORTED && errno != EINTR) {
             return std::unexpected(errno_code());
         }

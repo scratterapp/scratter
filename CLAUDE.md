@@ -17,18 +17,22 @@ run-clang-tidy -p build/linux-debug -quiet "$PWD/(src|tests|tools|bench)/"
 clang-format -i <files you changed>
 ```
 
-`ctest` includes `check_rules` (`tools/check_rules/check_rules.py`): no OS checks or
-platform headers outside `src/pal/`, no CEF headers in what `am-ui` links, includes
-follow its `LAYERS` table, NOLINTs name their checks and say why, every
-`tests/test_*.cpp` is registered, no secrets or CEF/Widevine files tracked, doc paths
-exist, no app name in a string literal (use `am::common::kAppName`), nothing from its
-`BANNED` list. Warnings are errors, exceptions and RTTI are off, and clang-tidy fails
-on an ignored `std::expected`. Also build with Clang (`-DCMAKE_CXX_COMPILER=clang++`,
-as CI does): it warns on sign conversions GCC doesn't.
+`ctest` includes `check_rules`; `tools/check_rules/check_rules.py` starts with the list of
+the repo's own rules. Exceptions and RTTI are off. Also build with Clang
+(`-DCMAKE_CXX_COMPILER=clang++`, as CI does): it warns on sign conversions GCC doesn't.
 Use `linux-asan` for code that parses bytes or does pointer math, `linux-tsan` for
 threads, `linux-rtsan` for audio-thread code (mark it `AM_NONBLOCKING`, from
 `src/common/nonblocking.hpp`). If a check blocks you and the fix isn't clear, stop
 and say so; don't silence it.
+
+After changing the window or playback controls, look at it: `tools/try_window/try_window.py`
+opens the real window on a hidden screen, clicks and types what you ask, and saves
+screenshots (Linux; `--help` lists the steps). It isn't signed in and makes no sound, so
+say in the PR what still needs a person with an Apple ID or ears. To check only the
+daemon, use `tools/smoke/smoke.py`.
+
+When a mistake repeats, add a check that fails on it. Add a line here only if no check
+can catch it.
 
 ## What no check catches
 
@@ -44,6 +48,8 @@ and say so; don't silence it.
   this only in the functions marked `AM_NONBLOCKING` and only on the paths tests run.
 - **Keep it a player.** No recording, saving or exporting decrypted audio, no DRM
   bypass, never ship the Widevine CDM.
+- **Secrets.** Never commit a token or key. `check_rules` goes by file names, so it
+  misses one pasted into an ordinary file.
 - **Code:** RAII for every resource; errors as `std::expected` or an error code, marked
   `[[nodiscard]]`; `const`, `constexpr` and `static_assert` where they fit. Plain beats
   clever; no abstraction until a second user needs it. Match the code and tests around

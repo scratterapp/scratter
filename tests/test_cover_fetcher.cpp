@@ -1,7 +1,3 @@
-// Fetching covers for am-ui (src/client/cover_fetcher.hpp, #320), against
-// the local HTTP server in http_test_server.hpp, which serves the pictures
-// in tests/data/covers/.
-
 #include "client/cover_fetcher.hpp"
 
 #include "http_test_server.hpp"
@@ -36,7 +32,6 @@ std::string read_cover(std::string_view name) {
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
-// The test server's addresses, as well as Apple's, may be fetched.
 bool local_or_apple(std::string_view url) {
     return url.starts_with("http://127.0.0.1:") || am::client::may_fetch_cover(url);
 }
@@ -45,7 +40,6 @@ CoverFetcherOptions local_options(std::size_t in_flight = 4) {
     return {.max_in_flight = in_flight, .allowed = &local_or_apple};
 }
 
-// Waits for `count` fetches to finish, or 10 s.
 std::vector<FetchedCover> wait_for(CoverFetcher& fetcher, std::size_t count) {
     std::vector<FetchedCover> done;
     const auto deadline = std::chrono::steady_clock::now() + 10s;
@@ -92,7 +86,7 @@ TEST_CASE("a cover is fetched without any of our tokens, checked and handed over
 
 TEST_CASE("only allowed addresses are fetched", "[cover][fetch]") {
     std::atomic<int> wakes{0};
-    CoverFetcher fetcher{{}, [&] { ++wakes; }}; // Apple's covers only
+    CoverFetcher fetcher{{}, [&] { ++wakes; }};
     CHECK_FALSE(fetcher.fetch("http://127.0.0.1:1/x.jpg"));
     CHECK_FALSE(fetcher.fetch("https://example.invalid/x.jpg"));
     CHECK_FALSE(fetcher.fetch("https://a.mzstatic.com@evil.example/x.jpg"));

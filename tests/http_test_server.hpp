@@ -1,12 +1,6 @@
 #pragma once
 
-// A small HTTP/1.1 server on 127.0.0.1 for the tests of the HTTP client
-// (test_http_client.cpp) and of what uses it (test_catalog_search.cpp). It
-// answers each path the way a test told it to: a status, a body, a delay,
-// extra headers. Anything else gets a 404.
-//
-// The server is plain sockets. Winsock and BSD sockets differ in a few names,
-// so it has the only platform #ifdefs in the tests; src/ has none.
+// Winsock and BSD sockets differ, hence the #ifdefs.
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -45,8 +39,6 @@ namespace am::test {
 
 using namespace std::chrono_literals;
 
-// ---- Sockets, both ways ------------------------------------------------------
-
 #ifdef _WIN32
 using Socket = SOCKET;
 constexpr Socket kNoSocket = INVALID_SOCKET;
@@ -61,7 +53,7 @@ inline void set_receive_timeout(Socket s, std::chrono::milliseconds timeout) {
                  sizeof(millis));
 }
 constexpr int kSendFlags = 0;
-using IoLength = int; // send() and recv() take an int length here
+using IoLength = int;
 struct SocketLibrary {
     SocketLibrary() {
         WSADATA data{};
@@ -89,7 +81,7 @@ inline void set_receive_timeout(Socket s, std::chrono::milliseconds timeout) {
                      .tv_usec = static_cast<suseconds_t>((timeout.count() % 1000) * 1000)};
     ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 }
-constexpr int kSendFlags = MSG_NOSIGNAL; // a client that hung up is an error, not SIGPIPE
+constexpr int kSendFlags = MSG_NOSIGNAL;
 using IoLength = std::size_t;
 struct SocketLibrary {
     bool ok = true;
@@ -108,16 +100,14 @@ inline bool send_all(Socket s, std::string_view data) {
     return true;
 }
 
-// ---- The server --------------------------------------------------------------
-
 struct Answer {
     int status = 200;
     std::string body{};
-    std::chrono::milliseconds delay{0}; // before answering
+    std::chrono::milliseconds delay{0};
     std::vector<std::pair<std::string, std::string>> headers{};
-    bool send_length = true; // false: no Content-Length, the end of the body is the hang-up
-    bool hang_up = false;    // read the request, then close without a word
-    bool keep_alive = false; // leave the connection open for the client's next request
+    bool send_length = true;
+    bool hang_up = false;
+    bool keep_alive = false; // keep the connection open for the next request
 };
 
 class TestServer {
@@ -133,7 +123,7 @@ class TestServer {
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        address.sin_port = 0; // any free port
+        address.sin_port = 0;
         socklen_t length = sizeof(address);
         if (::bind(listener_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
             ::listen(listener_, 128) != 0 ||
@@ -174,7 +164,6 @@ class TestServer {
         answers_[path] = std::move(how);
     }
 
-    // How many requests have arrived, and the newest one, body and all.
     [[nodiscard]] int requests() const {
         const std::lock_guard lock(mutex_);
         return requests_;
@@ -184,7 +173,6 @@ class TestServer {
         return last_request_;
     }
 
-    // Waits until `count` requests have arrived.
     [[nodiscard]] bool wait_for_requests(int count, std::chrono::milliseconds timeout) const {
         std::unique_lock lock(mutex_);
         return arrived_.wait_for(lock, timeout, [&] { return requests_ >= count; });
@@ -219,7 +207,6 @@ class TestServer {
         }
     }
 
-    // Reads more of a request onto `request`; false when the client hung up.
     static bool read_more(Socket connection, std::string& request) {
         std::array<char, 4096> chunk{};
         const auto got = ::recv(connection, chunk.data(), static_cast<IoLength>(chunk.size()), 0);
@@ -230,8 +217,6 @@ class TestServer {
         return true;
     }
 
-    // One request and its answer. True to wait for another on the same
-    // connection.
     bool serve_one(Socket connection) {
         std::string request;
         std::size_t head_end = std::string::npos;
@@ -250,7 +235,6 @@ class TestServer {
                 return false;
             }
         }
-        // "GET /path HTTP/1.1"
         const std::size_t path_start = request.find(' ') + 1;
         const std::string path =
             request.substr(path_start, request.find(' ', path_start) - path_start);
@@ -269,7 +253,7 @@ class TestServer {
         if (how.delay > 0ms) {
             std::unique_lock lock(mutex_);
             if (woken_.wait_for(lock, how.delay, [&] { return stopping_; })) {
-                return false; // shutting down
+                return false;
             }
         }
         if (how.hang_up) {
@@ -300,7 +284,7 @@ class TestServer {
     int requests_ = 0;
     std::string last_request_;
     std::thread accepting_;
-    std::vector<std::thread> connections_; // only the accept thread adds to it
+    std::vector<std::thread> connections_;
 };
 
 } // namespace am::test

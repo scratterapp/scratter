@@ -1,12 +1,5 @@
-// Tests for the Linux ShutdownSignal (src/pal/linux/signalfd_shutdown.cpp).
-//
-// The signals are sent with raise(), which sends them to this thread. While a
-// ShutdownSignal exists they're blocked, so they wait in the signalfd until the
-// reactor reads them instead of ending the test. Every test reads all it sent
-// before the ShutdownSignal goes away: one still pending then would end the
-// test program, the default reaction coming back with the old signal mask.
-//
-// test_daemon.cpp checks the same from outside, with `kill` on the daemon.
+// raise() signals this thread, where they're blocked. Each test must read all it sent: a pending
+// signal would end the program when the old mask returns.
 
 #include "reactor.hpp"
 #include "shutdown_signal.hpp"
@@ -25,7 +18,6 @@ using namespace std::chrono_literals;
 
 namespace {
 
-// Whether `signal` is blocked on this thread right now.
 bool blocked(int signal) {
     sigset_t current;
     sigemptyset(&current);
@@ -33,8 +25,7 @@ bool blocked(int signal) {
     return sigismember(&current, signal) == 1;
 }
 
-// Moves `from` into `to`, through references so the compiler doesn't see a
-// self-move when the test means one.
+// Through references, so the compiler doesn't see the intended self-move.
 void move_into(ShutdownSignal& to, ShutdownSignal& from) { to = std::move(from); }
 
 } // namespace
@@ -53,18 +44,14 @@ TEST_CASE("SIGINT and SIGTERM reach the callback on the reactor thread", "[shutd
         REQUIRE(reactor->run_once(1s));
         CHECK(calls == 1);
 
-        // Two at once are one call: the daemon only needs to hear "quit" once
-        // per wakeup.
         REQUIRE(raise(SIGINT) == 0);
         REQUIRE(raise(SIGTERM) == 0);
         REQUIRE(reactor->run_once(1s));
         CHECK(calls == 2);
 
-        // Nothing left over.
         REQUIRE(reactor->run_once(10ms));
         CHECK(calls == 2);
     }
-    // The old mask is back once it's gone.
     CHECK_FALSE(blocked(SIGINT));
     CHECK_FALSE(blocked(SIGTERM));
 }
@@ -92,15 +79,12 @@ TEST_CASE("a moved ShutdownSignal keeps watching, and the moved-from one does no
         REQUIRE(reactor->run_once(1s));
         CHECK(calls == 1);
 
-        // Back into the moved-from one, then onto itself, which changes nothing.
         move_into(*first, second);
         move_into(*first, *first);
         REQUIRE(raise(SIGTERM) == 0);
         REQUIRE(reactor->run_once(1s));
         CHECK(calls == 2);
         CHECK(blocked(SIGTERM));
-        // `second` is moved from now; destroying it first must leave the
-        // signals with `first`.
     }
     CHECK_FALSE(blocked(SIGTERM));
 }
@@ -111,6 +95,6 @@ TEST_CASE("a callback that's empty is never called", "[shutdown]") {
     auto shutdown = ShutdownSignal::watch(*reactor, ShutdownSignal::Callback{});
     REQUIRE(shutdown);
     REQUIRE(raise(SIGTERM) == 0);
-    REQUIRE(reactor->run_once(1s)); // reads the signal and doesn't crash
+    REQUIRE(reactor->run_once(1s));
     REQUIRE(reactor->run_once(10ms));
 }

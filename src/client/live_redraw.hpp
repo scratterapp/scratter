@@ -1,21 +1,8 @@
 #pragma once
 
-// Redraws the window while its edge or title bar is being dragged on Windows
-// (#411). Windows runs a message loop of its own until the mouse button is let
-// go, so SDL_WaitEventTimeout doesn't return and the main loop can't draw.
-// SDL sends SDL_EVENT_WINDOW_EXPOSED with data1 set to 1 every few
-// milliseconds meanwhile, and only an event watcher sees it in time. Linux
-// has no such loop and never sends it.
-//
-// SDL sends that event on the main thread, from inside its event calls, so
-// the callback can draw. A watcher is also called for events other threads
-// push (the daemon connection's wake event); those are ignored.
-//
-// Register LiveRedraw before any worker thread can call SDL_PushEvent(), and
-// destroy it only after they have stopped (#421): SDL_DispatchEventWatchList()
-// checks the watcher count outside its lock, so adding or removing a watcher
-// concurrently with SDL_PushEvent() is a data race. Use arm() to bind the
-// redraw callback only for the event loop's scope.
+// Redraws while the window is dragged on Windows (#411), which SDL only reports to an event
+// watcher. Register before any thread can call SDL_PushEvent() and destroy after they stop (#421):
+// SDL changes its watcher list without enough locking.
 
 #include <SDL3/SDL.h>
 
@@ -42,15 +29,12 @@ class LiveRedraw {
 
     LiveRedraw() : LiveRedraw(std::function<void()>{}) {}
     explicit LiveRedraw(std::function<void()> redraw) : redraw_(std::move(redraw)) {
-        // Failing (no memory) only means the window doesn't redraw while
-        // dragged.
         SDL_AddEventWatch(&LiveRedraw::on_event, this);
     }
     LiveRedraw(const LiveRedraw&) = delete;
     LiveRedraw& operator=(const LiveRedraw&) = delete;
     ~LiveRedraw() { SDL_RemoveEventWatch(&LiveRedraw::on_event, this); }
 
-    // Binds `redraw` until the returned guard is destroyed, on the main thread.
     [[nodiscard]] Armed arm(std::function<void()> redraw) noexcept {
         return Armed{*this, std::move(redraw)};
     }
@@ -60,12 +44,11 @@ class LiveRedraw {
         if (event->type == SDL_EVENT_WINDOW_EXPOSED && event->window.data1 == 1) {
             static_cast<LiveRedraw*>(self)->redraw();
         }
-        return true; // SDL ignores a watcher's answer
+        return true;
     }
 
     void redraw() {
-        // Drawing can make SDL send events, which mustn't start a frame
-        // inside a frame.
+        // Drawing can make SDL send events, which mustn't start a frame inside a frame.
         if (drawing_ || !redraw_) {
             return;
         }

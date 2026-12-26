@@ -1,9 +1,3 @@
-// Tests for what the tray icon's menu does in the daemon
-// (src/daemon/tray_actions.hpp, #319): the same requests as the media keys,
-// and Quit, which isn't one of them. Then the daemon's wiring of the icon,
-// driven with a fake tray, media widget and playback, since the real tray
-// only opens on Windows.
-
 #include "daemon/tray_actions.hpp"
 
 #include "common/ipc_messages.hpp"
@@ -46,17 +40,14 @@ TEST_CASE("quitting from the tray is no media key request", "[tray_actions]") {
     CHECK(media_request_for(TrayAction::Quit) == std::nullopt);
 }
 
-// It's constexpr, so the daemon's switch can't drift from it unnoticed.
 static_assert(media_request_for(TrayAction::Open) == Kind::Raise);
 
 namespace {
 
-// What a fake tray icon or media widget was told, in order.
 struct Shown {
     std::vector<std::string> calls;
 };
 
-// Stands in for am::pal::TrayIcon.
 struct FakeTray {
     Shown* shown;
     void set_track(const TrackInfo& track) const {
@@ -69,7 +60,6 @@ struct FakeTray {
     }
 };
 
-// Stands in for am::pal::MediaControls.
 struct FakeMedia {
     Shown* shown;
     void set_track(const TrackInfo& track) const {
@@ -78,7 +68,6 @@ struct FakeMedia {
     void clear_track() const { shown->calls.emplace_back("media clear"); }
 };
 
-// Stands in for am::daemon::Playback, counting how often the track is worked out.
 struct FakePlayback {
     TrackSource source_now = TrackSource::Catalog;
     mutable int tracks_made = 0;

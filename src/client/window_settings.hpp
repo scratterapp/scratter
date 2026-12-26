@@ -1,10 +1,15 @@
 #pragma once
 
-// What the window remembers for next time (#464): the theme. One line of
-// key=value in window.ini, in the folder pal::settings_dir() gives, next to the
-// daemon's settings.ini:
+// What the window remembers for next time: the theme (#464), and where it was
+// (#610). Lines of key=value in window.ini, in the folder pal::settings_dir()
+// gives, next to the daemon's settings.ini:
 //
 //   theme=midnight
+//   place=200,120,1024,600
+//   maximized=yes
+//
+// `place` is x, y, width and height, as SDL counts them, and `maximized` is only
+// there for a window that was.
 //
 // A file of its own, since the window and the daemon run and save at the same
 // time. Someone may have edited it, or a newer window written it: a line it
@@ -15,6 +20,8 @@
 #include "common/app_name.hpp"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cstddef>
 #include <expected>
 #include <filesystem>
@@ -41,25 +48,78 @@ window_settings_folder(std::string_view daemon_name, Find find) {
     return folder ? std::optional{*std::move(folder)} : std::nullopt;
 }
 
+// Where a window is when it isn't maximized, and whether it is.
+struct WindowPlace {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    bool maximized = false;
+
+    friend bool operator==(const WindowPlace&, const WindowPlace&) = default;
+};
+
 struct WindowSettings {
     ThemeId theme = kThemes[0].id;
+    std::optional<WindowPlace> place = std::nullopt; // none before the first close
 
     friend bool operator==(const WindowSettings&, const WindowSettings&) = default;
 };
 
 [[nodiscard]] inline std::string window_settings_text(const WindowSettings& settings) {
-    return std::string{"theme="} + theme_of(settings.theme).key + "\n";
+    std::string text = std::string{"theme="} + theme_of(settings.theme).key + "\n";
+    if (const auto& place = settings.place) {
+        text += "place=" + std::to_string(place->x) + "," + std::to_string(place->y) + "," +
+                std::to_string(place->width) + "," + std::to_string(place->height) + "\n";
+        if (place->maximized) {
+            text += "maximized=yes\n";
+        }
+    }
+    return text;
+}
+
+// "200,120,1024,600", or nothing for anything else or a size no screen has.
+[[nodiscard]] inline std::optional<WindowPlace> read_window_place(std::string_view text) {
+    constexpr int kFarthest = 100'000; // far past any screen, and safe to add up
+    std::array<int, 4> numbers{};
+    const char* at = text.data();
+    const char* const end = at + text.size();
+    for (std::size_t i = 0; i < numbers.size(); ++i) {
+        if (i != 0) {
+            if (at == end || *at != ',') {
+                return std::nullopt;
+            }
+            ++at;
+        }
+        const auto [next, error] = std::from_chars(at, end, numbers[i]);
+        if (error != std::errc{} || numbers[i] < -kFarthest || numbers[i] > kFarthest) {
+            return std::nullopt;
+        }
+        at = next;
+    }
+    const auto [x, y, width, height] = numbers;
+    if (at != end || width <= 0 || height <= 0) {
+        return std::nullopt;
+    }
+    return WindowPlace{.x = x, .y = y, .width = width, .height = height};
 }
 
 [[nodiscard]] inline WindowSettings read_window_settings_text(std::string_view text) {
     constexpr std::string_view kThemeKey = "theme=";
+    constexpr std::string_view kPlaceKey = "place=";
     WindowSettings settings;
+    bool maximized = false;
     while (!text.empty()) {
         const std::size_t end = std::min(text.find('\n'), text.size());
         std::string_view line = text.substr(0, end);
         text.remove_prefix(std::min(end + 1, text.size()));
         if (line.ends_with('\r')) { // edited on Windows
             line.remove_suffix(1);
+        }
+        if (line == "maximized=yes") {
+            maximized = true;
+        } else if (line.starts_with(kPlaceKey)) {
+            settings.place = read_window_place(line.substr(kPlaceKey.size()));
         }
         if (!line.starts_with(kThemeKey)) {
             continue;
@@ -70,6 +130,9 @@ struct WindowSettings {
             }
         }
     }
+    if (settings.place) {
+        settings.place->maximized = maximized;
+    }
     return settings;
 }
 
@@ -79,7 +142,7 @@ window_settings_file(const std::filesystem::path& folder) {
 }
 
 // What's saved in `folder`, or the defaults when there's nothing to read. Only
-// the first 4 KiB count: ours is one line.
+// the first 4 KiB count: ours is a few lines.
 [[nodiscard]] inline WindowSettings load_window_settings(const std::filesystem::path& folder) {
     return read_window_settings_text(read_small_file(window_settings_file(folder), 4096));
 }

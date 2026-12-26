@@ -1,18 +1,3 @@
-// Tests for MediaControls (src/pal/interfaces/media_controls.hpp).
-//
-// These are the contract both platforms have to meet: Linux's MPRIS version
-// (#56) and Windows' SMTC version (#9). They can only check the daemon's side:
-// that open() and the setters behave, and that nothing arrives at the callback
-// unasked. Pressing a media key needs something outside the process (playerctl
-// on Linux), so #56 and #9 add their own tests for that direction.
-//
-// Each test registers under a throwaway name, "<product>_test_<test>", so it
-// never clashes with a daemon that's running on the same machine.
-//
-// Until a platform's version is written, open() says "not supported" and the
-// tests stop there. The same happens on a machine with no media control
-// service, like a CI runner with no D-Bus session bus.
-
 #include "media_controls.hpp"
 #include "reactor.hpp"
 
@@ -37,7 +22,6 @@ std::string test_name(std::string_view test) {
     return std::string(am::common::kAppName) + "_test_" + std::string(test);
 }
 
-// A reactor, or nullopt on a platform that doesn't have one yet.
 std::optional<Reactor> create_or_skip_reactor() {
     auto reactor = Reactor::create();
     if (!reactor) {
@@ -47,13 +31,10 @@ std::optional<Reactor> create_or_skip_reactor() {
     return std::move(*reactor);
 }
 
-// Media controls under this test's own name, counting the requests that
-// arrive in `requests`. nullopt if this machine has no media control service.
 std::optional<MediaControls> open_or_skip(Reactor& reactor, std::string_view test, int& requests) {
     auto controls = MediaControls::open(
         reactor, [&requests](const MediaRequest&) { ++requests; }, test_name(test));
     if (!controls) {
-        // Anything else means the service is there but broken.
         CHECK(controls.error() == std::errc::function_not_supported);
         WARN("no media controls here (" << controls.error().message() << "), skipping");
         return std::nullopt;
@@ -61,7 +42,6 @@ std::optional<MediaControls> open_or_skip(Reactor& reactor, std::string_view tes
     return std::move(*controls);
 }
 
-// Lets the reactor deliver whatever the desktop sent, without waiting.
 void run_pending(Reactor& reactor) {
     for (int i = 0; i < 10; ++i) {
         CHECK(reactor.run_once(0ms).has_value());
@@ -77,8 +57,6 @@ TEST_CASE("an empty name is rejected", "[media]") {
     }
     auto controls = MediaControls::open(*reactor, [](const MediaRequest&) {}, "");
     REQUIRE_FALSE(controls.has_value());
-    // A platform that isn't written yet can't check anything, so it may say
-    // "not supported" instead.
     CHECK((controls.error() == std::errc::invalid_argument ||
            controls.error() == std::errc::function_not_supported));
 }
@@ -99,9 +77,8 @@ TEST_CASE("the setters take a whole track's life without sending requests", "[me
         .title = "Test Track",
         .artist = "Test Artist",
         .album = "Test Album",
-        // A file that isn't there rather than a web address. On Windows an
-        // image still downloading when the test ends likely hangs its exit
-        // now and then (#296).
+        // A missing file, not a web address: on Windows an image still downloading at exit can hang
+        // (#296).
         .artwork_url = "file:///C:/nonexistent/cover.jpg",
         .length = 3min,
     });
@@ -121,7 +98,6 @@ TEST_CASE("the setters take a whole track's life without sending requests", "[me
     controls->clear_track();
     run_pending(*reactor);
 
-    // Nobody pressed anything, so nothing should have arrived.
     CHECK(requests == 0);
 }
 
@@ -136,11 +112,9 @@ TEST_CASE("odd track info is accepted", "[media]") {
         return;
     }
 
-    // Nothing known at all.
     controls->set_track({});
     run_pending(*reactor);
 
-    // Non-ASCII text, a long title, no artwork, no length.
     controls->set_track({
         .title = std::string(1000, 'x'),
         .artist = "Sigur R\xc3\xb3s",
@@ -150,7 +124,6 @@ TEST_CASE("odd track info is accepted", "[media]") {
     });
     run_pending(*reactor);
 
-    // A position past the end, and clearing twice.
     controls->set_position(10min);
     controls->clear_track();
     controls->clear_track();
@@ -176,7 +149,6 @@ TEST_CASE("media controls can be moved, closed and opened again", "[media]") {
     }
     run_pending(*reactor);
 
-    // The same name is free again once the first one is gone.
     auto again = open_or_skip(*reactor, "reopen", requests);
     REQUIRE(again.has_value());
     again->set_playback_state(PlaybackState::Paused);

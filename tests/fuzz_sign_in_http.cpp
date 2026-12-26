@@ -1,7 +1,3 @@
-// libFuzzer target for the sign-in page's HTTP reader
-// (src/daemon/cef_host/sign_in_http.hpp, #289), which reads whatever connects
-// to 127.0.0.1. Built like fuzz_ipc_framing.cpp, which says how to run it.
-
 #include "daemon/cef_host/sign_in_http.hpp"
 
 #include <cstddef>
@@ -17,8 +13,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     if (size == 0) {
         return 0;
     }
-    // The first byte says how big the pieces are, so what it makes of a
-    // request can't depend on how the network cut it up.
+    // The first byte picks the piece size, so results can't depend on how the network split the
+    // input.
     const std::size_t piece = std::size_t{data[0]} + 1;
     const std::string input(data + 1, data + size);
     const std::string_view bytes = input;

@@ -1,6 +1,3 @@
-// Tests for the handover from one thread to another
-// (src/daemon/audio_engine/latest_value.hpp). linux-tsan checks its memory order.
-
 #include "daemon/audio_engine/latest_value.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -28,7 +25,6 @@ TEST_CASE("the reader gets each value once, and only the newest", "[latest_value
     got = latest.take();
     REQUIRE(got != nullptr);
     CHECK(*got == 6);
-    // The writer leaves the one just taken alone, however much it writes.
     latest.put(7);
     latest.put(8);
     latest.put(9);
@@ -68,5 +64,5 @@ TEST_CASE("a value is never half of one and half of another", "[latest_value]") 
     writer.join();
     CHECK(whole);
     CHECK(forwards);
-    CHECK(seen == kLast); // the last one always arrives
+    CHECK(seen == kLast);
 }

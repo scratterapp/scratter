@@ -1,10 +1,5 @@
-// Runs the browser sign-in page's scripts (sign_in_page_html(),
-// src/daemon/cef_host/sign_in_server.hpp) under Node with a fake MusicKit and
-// fetch(). test_sign_in_server.cpp checks the page's text and the server's
-// answers; this checks what the page does with them (#297). Nothing here
-// reaches Apple or the daemon.
-//
-//   node sign_in_page.test.js <dump_sign_in_page>
+// node sign_in_page.test.js <dump_sign_in_page>. Runs the sign-in page's scripts with a fake
+// MusicKit and fetch() (#297).
 
 'use strict';
 
@@ -15,7 +10,6 @@ const vm = require('node:vm');
 
 const html = execFileSync(process.argv[2], { encoding: 'utf8' });
 const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-// The storage stand-in, before MusicKit JS, then the page's own script.
 assert.equal(inline.length, 2, 'the page has two inline scripts');
 assert.ok(inline[0].index < html.indexOf('musickit.js'), 'the stand-in comes before MusicKit JS');
 assert.ok(inline[1].index > html.indexOf('musickit.js'), 'the page\'s script comes after it');
@@ -24,13 +18,10 @@ const pageScript = new vm.Script(inline[1][1], { filename: 'sign_in_server.hpp (
 
 const kUserToken = 'user-token';
 
-// Lets every promise the page is waiting on run as far as it can.
 async function settle() {
     for (let i = 0; i < 5; ++i) await new Promise((done) => setImmediate(done));
 }
 
-// A window whose storage is the browser's: anything written there would
-// reach the profile on disk, so it's recorded in `written`.
 function browserWindow() {
     const written = [];
     const browserStorage = (name) => ({
@@ -47,7 +38,6 @@ function browserWindow() {
     return { context, written };
 }
 
-// The stand-in on its own.
 function storageWindow() {
     const { context, written } = browserWindow();
     vm.createContext(context);
@@ -55,9 +45,6 @@ function storageWindow() {
     return { page: context, written };
 }
 
-// The whole page, as a browser runs it. MusicKit's authorize() stores the
-// token in the page's storage, as the real one does, and answers with
-// `authorize`'s result; fetch() answers with `sent`, or fails without one.
 function openPage({ configures = true, authorize = () => kUserToken, sent = { ok: true } } = {}) {
     const { context, written } = browserWindow();
     const elements = {
@@ -110,7 +97,7 @@ test('the stand-ins do what Storage does', () => {
     assert.equal(storage.key(0), null);
     storage.setItem('a', 1);
     storage.setItem('b', 'two');
-    assert.equal(storage.getItem('a'), '1'); // values become strings, as in Storage
+    assert.equal(storage.getItem('a'), '1');
     assert.equal(storage.length, 2);
     assert.deepEqual([storage.key(0), storage.key(1), storage.key(2)], ['a', 'b', null]);
     storage.setItem('a', 'one');
@@ -120,7 +107,6 @@ test('the stand-ins do what Storage does', () => {
     assert.equal(storage.length, 1);
     storage.clear();
     assert.equal(storage.length, 0);
-    // Separate stores, like the real two.
     page.sessionStorage.setItem('s', 'x');
     assert.equal(page.localStorage.getItem('s'), null);
 });
@@ -129,7 +115,7 @@ test('the stand-ins can\'t be swapped back for the browser\'s storage', () => {
     const { page } = storageWindow();
     const memory = page.localStorage;
     assert.throws(() => Object.defineProperty(page, 'localStorage', { value: {} }));
-    assert.throws(() => { page.localStorage = {}; }); // read-only (this file is strict)
+    assert.throws(() => { page.localStorage = {}; });
     assert.equal(page.localStorage, memory);
 });
 
@@ -161,9 +147,6 @@ test('a token the daemon refuses stays on the page, to try again', async () => {
     assert.equal(p.page.sessionStorage.length, 0);
 });
 
-// After the daemon's ten minutes the server answers 404 for a moment, then is
-// gone, so trying again can't work (#301). With no answer at all the page
-// can't tell whether the token arrived, and doesn't pretend to (#512).
 for (const [what, sent, says] of [
     ['has ended', { ok: false, status: 404 }, /has ended\. Start it again from the app/],
     ['doesn\'t answer', null, /didn't answer\. Check there whether you're signed in/],

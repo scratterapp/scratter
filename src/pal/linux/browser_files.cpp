@@ -1,5 +1,3 @@
-// Linux implementation of src/pal/interfaces/browser_files.hpp.
-
 #include "browser_files.hpp"
 
 #include "common/app_name.hpp"
@@ -28,18 +26,14 @@ namespace am::pal {
 
 namespace {
 
-// Where browsers put the Widevine CDM on Linux. Each folder holds
-// manifest.json and _platform_specific/linux_x64/libwidevinecdm.so.
 constexpr std::array<std::string_view, 3> kWidevineDirs = {
-    "/usr/lib/chromium/WidevineCdm",         // Arch: chromium + chromium-widevine
-    "/opt/google/chrome/WidevineCdm",        // Google Chrome
-    "/usr/lib/chromium-browser/WidevineCdm", // Debian/Ubuntu-style chromium
+    "/usr/lib/chromium/WidevineCdm",
+    "/opt/google/chrome/WidevineCdm",
+    "/usr/lib/chromium-browser/WidevineCdm",
 };
 
 std::error_code errno_code() { return {errno, std::generic_category()}; }
 
-// The cache folder: $XDG_CACHE_HOME if it's absolute (the XDG spec says to
-// ignore it otherwise), else ~/.cache. Empty with neither.
 std::filesystem::path cache_dir() {
     if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg != nullptr && *xdg == '/') {
         return xdg;
@@ -50,10 +44,7 @@ std::filesystem::path cache_dir() {
     return {};
 }
 
-// Makes `dir` and the folders above it if they're missing, then makes it
-// 0700. create_directories() leaves it readable by every user (0755 with the
-// usual umask), and a folder made by an older build keeps that, so this runs
-// every time.
+// Runs every time: older builds left it 0755.
 std::error_code make_private_dir(const std::filesystem::path& dir) {
     std::error_code error;
     std::filesystem::create_directories(dir, error);
@@ -72,12 +63,9 @@ void warn_failures(const std::vector<linux_profile::CleanupFailure>& failures) {
     }
 }
 
-// Whether the process at `proc` (/proc/<pid>) has a file open in `profile`, as
-// any browser using it does (its databases and their locks), whatever the
-// browser is called. True too when that can't be found out.
+// Open files mean some browser uses the profile. True when unknown.
 bool has_files_open_in(const std::filesystem::path& proc, const std::filesystem::path& profile) {
     std::error_code error;
-    // /proc names open files by their real path.
     const auto real = std::filesystem::canonical(profile, error);
     if (error) {
         return true;
@@ -88,7 +76,7 @@ bool has_files_open_in(const std::filesystem::path& proc, const std::filesystem:
         return true;
     }
     for (const std::filesystem::directory_iterator end; it != end; it.increment(error)) {
-        std::error_code closed; // closed since it was listed: not open any more
+        std::error_code closed;
         const auto file = std::filesystem::read_symlink(it->path(), closed);
         if (!closed && file.native().starts_with(inside)) {
             return true;
@@ -97,8 +85,7 @@ bool has_files_open_in(const std::filesystem::path& proc, const std::filesystem:
     return static_cast<bool>(error);
 }
 
-// Whether the process at `proc` has our name. Any process's `comm` can be
-// read, even when its `exe` can't. True too when that can't be found out.
+// `comm` is readable even when `exe` isn't. True when unknown.
 bool has_our_name(const std::filesystem::path& proc) {
     std::string theirs;
     std::string ours;
@@ -110,19 +97,17 @@ bool has_our_name(const std::filesystem::path& proc) {
     return theirs == ours;
 }
 
-// What the SingletonLock in `profile`, naming `pid` on this machine, says. A
-// crash or a reboot leaves the lock behind, and its pid can be any process's by
-// now (#311). `dead` lets the profile be deleted, so any doubt is `live`.
+// A leftover lock's pid may now be any process (#311). `dead` allows deleting, so any doubt is
+// `live`.
 linux_profile::ProfileLock lock_from_process(const std::filesystem::path& profile, pid_t pid) {
     using linux_profile::ProfileLock;
     if (pid == ::getpid()) {
-        return ProfileLock::dead; // this runs before we start a browser: not our lock
+        return ProfileLock::dead; // Our browser hasn't started yet, so it isn't our lock.
     }
     if (::kill(pid, 0) < 0) {
         if (errno != EPERM) {
             return ProfileLock::dead;
         }
-        // Another user's process: it can't have made a lock that's ours.
         struct stat info{};
         const auto lock = profile / "SingletonLock";
         return ::lstat(lock.c_str(), &info) == 0 && info.st_uid == ::geteuid() ? ProfileLock::dead
@@ -131,16 +116,15 @@ linux_profile::ProfileLock lock_from_process(const std::filesystem::path& profil
     std::error_code error;
     const auto own_exe = std::filesystem::read_symlink("/proc/self/exe", error);
     if (error) {
-        return ProfileLock::live; // no /proc to ask
+        return ProfileLock::live;
     }
     const auto proc = std::filesystem::path("/proc") / std::to_string(pid);
     const auto exe = std::filesystem::read_symlink(proc / "exe", error);
     if (error == std::errc::no_such_file_or_directory || error == std::errc::no_such_process) {
-        return ProfileLock::dead; // gone since, or exited and not reaped: no files open
+        return ProfileLock::dead;
     }
     if (error) {
-        // A process that keeps its memory private (ssh-agent, a sandboxed
-        // renderer) hides its files too. Browsers don't, but a daemon might.
+        // A process with private memory hides its files; browsers don't, but a daemon might.
         return has_our_name(proc) ? ProfileLock::live : ProfileLock::dead;
     }
     return linux_profile::same_program(exe.native(), own_exe.native()) ||
@@ -202,7 +186,6 @@ ProfileLock profile_lock(const std::filesystem::path& profile) {
         return error == std::errc::no_such_file_or_directory ? ProfileLock::none
                                                              : ProfileLock::live;
     }
-    // "<hostname>-<pid>"; a hostname can have dashes of its own, the pid can't.
     const std::string text = target.string();
     const auto dash = text.rfind('-');
     if (dash == std::string::npos || dash == 0) {
@@ -233,8 +216,7 @@ std::vector<CleanupFailure> remove_stale_entries(const std::filesystem::path& pr
         }
         return failures;
     }
-    // Collected first: deleting while iterating leaves what the iterator sees
-    // next unspecified.
+    // Collected first: deleting while iterating is unspecified.
     std::vector<std::filesystem::path> stale;
     for (const std::filesystem::directory_iterator end; it != end; it.increment(error)) {
         if (is_stale_profile_entry(it->path().filename().string())) {
@@ -245,8 +227,7 @@ std::vector<CleanupFailure> remove_stale_entries(const std::filesystem::path& pr
         failures.push_back({.path = profile, .error = error});
     }
     for (const auto& path : stale) {
-        // remove_all() deletes a symlink itself and doesn't follow links
-        // inside the folders it deletes.
+        // remove_all() never follows symlinks.
         std::filesystem::remove_all(path, error);
         if (error) {
             failures.push_back({.path = path, .error = error});
@@ -258,7 +239,6 @@ std::vector<CleanupFailure> remove_stale_entries(const std::filesystem::path& pr
 std::vector<CleanupFailure> remove_profile(const std::filesystem::path& profile) {
     std::vector<CleanupFailure> failures;
     std::error_code error;
-    // Deletes a symlink itself, and doesn't follow links inside.
     std::filesystem::remove_all(profile, error);
     if (error) {
         failures.push_back({.path = profile, .error = error});
@@ -299,10 +279,8 @@ std::expected<std::filesystem::path, std::error_code> executable_dir() {
     return exe.parent_path();
 }
 
-// The profile holds the browser's cookies and MusicKit's local storage, Apple
-// Music's login among them (#266). In a private tmpfs it never reaches the
-// disk; without one it goes under the cache folder, with a warning. Either
-// way only its owner may look inside (0700).
+// The profile holds Apple Music's login (#266): in a tmpfs when possible, else under the cache
+// folder, owner-only.
 std::expected<std::filesystem::path, std::error_code> browser_profile_dir() {
     const std::filesystem::path cache = cache_dir();
     std::filesystem::path on_disk =
@@ -310,7 +288,6 @@ std::expected<std::filesystem::path, std::error_code> browser_profile_dir() {
 
     const auto runtime = linux_profile::usable_runtime_dir(std::getenv("XDG_RUNTIME_DIR"));
     if (runtime) {
-        // The app's folder is 0700 too: it's ours alone, whatever goes in it.
         auto dir = *runtime / common::kAppName / "browser";
         std::error_code error = make_private_dir(dir.parent_path());
         if (!error) {
@@ -337,7 +314,6 @@ std::expected<std::filesystem::path, std::error_code> browser_profile_dir() {
     if (const std::error_code error = make_private_dir(on_disk)) {
         return std::unexpected(error);
     }
-    // The app's folder above it is ours alone too, whatever else goes in it (#294).
     if (const std::error_code error = make_private_dir(on_disk.parent_path())) {
         return std::unexpected(error);
     }
@@ -367,8 +343,7 @@ std::expected<void, std::error_code> make_owner_only(const std::filesystem::path
             }
         }
     };
-    // Read-only is enough for fchmod(). O_NONBLOCK so a FIFO there can't hold
-    // the daemon up; O_NOFOLLOW fails with ELOOP on a symlink.
+    // O_NONBLOCK so a FIFO can't hang the daemon; O_NOFOLLOW fails on a symlink.
     const OwnedFd owned{
         ::open(file.c_str(),
                join_flags<int>(O_RDONLY, O_CREAT, O_NOFOLLOW, O_CLOEXEC, O_NONBLOCK, O_NOCTTY),
@@ -389,8 +364,7 @@ std::expected<void, std::error_code> make_owner_only(const std::filesystem::path
     if (info.st_nlink > 1) {
         return std::unexpected(std::make_error_code(std::errc::too_many_links));
     }
-    // Always: an older file may be looser, and the umask may have taken bits
-    // from a new one.
+    // Always: an older file may be looser, and umask may have taken bits from a new one.
     if (::fchmod(owned.fd, S_IRUSR | S_IWUSR) < 0) {
         return std::unexpected(errno_code());
     }

@@ -42,6 +42,14 @@ using am::client::upload_cover;
 using am::test::Answer;
 using am::test::TestServer;
 
+// ThreadSanitizer aborts on every longjmp() with glibc 2.44 or newer. Clang 24
+// fixes that (llvm/llvm-project#216558); no GCC release does yet (#452).
+#if AM_WITH_TSAN && defined(__GLIBC__) && (!defined(__clang__) || __clang_major__ < 24)
+constexpr bool kLongjmpAborts = __GLIBC__ > 2 || __GLIBC_MINOR__ >= 44;
+#else
+constexpr bool kLongjmpAborts = false;
+#endif
+
 std::string read_cover(std::string_view name) {
     const std::string path = std::string(AM_COVER_SAMPLES) + "/" + std::string(name);
     std::ifstream file(path, std::ios::binary);
@@ -206,6 +214,15 @@ TEST_CASE("a picture that isn't what its header says isn't shown", "[cover]") {
     CoverBytes lying = checked(jpeg);
     lying.info.width = 8;
     CHECK(upload_cover(*soft.renderer, lying).error() == CoverRefusal::Undecodable);
+}
+
+TEST_CASE("a broken PNG isn't shown", "[cover]") {
+    if (kLongjmpAborts) {
+        WARN("AM_TEST_SKIPPED: longjmp() aborts with this ThreadSanitizer, and libpng uses it");
+        return;
+    }
+    SoftwareRenderer soft;
+    REQUIRE(soft.renderer);
 
     // A PNG header followed by nothing a decoder can use.
     std::string png = read_cover("rgb_3x4.png").substr(0, 33);

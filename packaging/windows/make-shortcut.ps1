@@ -1,20 +1,5 @@
-# Creates a Start Menu shortcut. `cmake --install` runs it on Windows (see
-# CMakeLists.txt next to this file); it isn't meant to be run by hand, though it
-# can be:
-#
-#   powershell -NoProfile -ExecutionPolicy Bypass -File make-shortcut.ps1 `
-#       -Shortcut "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scratter.lnk" `
-#       -Target "$env:LOCALAPPDATA\Programs\Scratter\am-ui.exe" -Description "..." `
-#       -AppUserModelId "scratter.app"
-#
-# The icon is the target's own (am-ui.rc puts it in am-ui.exe), and the program
-# starts in its own folder.
-#
-# -AppUserModelId is written into the shortcut as System.AppUserModel.ID. The
-# programs set the same ID on themselves (src/pal/win32/app_user_model_id.hpp),
-# and Windows names and draws a program with the shortcut that has its ID: the
-# media flyout shows "Scratter" and its icon instead of "Unknown app", and the
-# taskbar groups the window with the shortcut. The ID must match that header's.
+# Creates a Start Menu shortcut. -AppUserModelId must match src/pal/win32/app_user_model_id.hpp, or
+# the media flyout shows "Unknown app".
 
 param(
     [Parameter(Mandatory)] [string] $Shortcut,

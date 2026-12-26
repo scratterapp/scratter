@@ -2,9 +2,9 @@
 
 // The menu a right-click opens on a song, in a playlist and in the search, and
 // on an album or a playlist, in the search and on the Home page (#466), and the
-// short note that says how it went: Add to queue, and for a song Add to
-// playlist (#467) with the user's playlists that can be edited. Playing a song
-// next needs a message the daemon doesn't have.
+// short note that says how it went: Add to queue, Play next, and for a song Add
+// to playlist (#467) with the user's playlists that can be edited and, above
+// them, New playlist..., which asks for its name in a dialog.
 //
 // The library view owns it and hands it to the search and the Home page, so
 // there's one note wherever the click was.
@@ -14,6 +14,7 @@
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <optional>
@@ -44,6 +45,10 @@ class SongMenu {
     bool draw_item(std::string_view href, std::string_view name, bool signed_in,
                    UserLibrary& library);
 
+    // Says so in the note if `request`, a change to the queue sent elsewhere,
+    // fails.
+    void watch(RequestId request) { watched_ = request; }
+
     // Fetches the songs of what was picked, one album or playlist after the
     // other, and adds them to the queue in the order they were picked. Signed
     // out, everything still waiting is dropped. Call every time round the
@@ -55,16 +60,24 @@ class SongMenu {
     // under it: nothing else should take it.
     [[nodiscard]] bool eats_click() const { return eats_click_; }
 
+    // The dialog New playlist... asks for the name in, while it's wanted. Call
+    // once a frame, in the window the menus are in.
+    void draw_dialog();
+
+    // Something was picked from a menu drawn elsewhere (a queue row's): its
+    // second click is eaten the same way.
+    void picked_elsewhere();
+
     // The note, in a small box whose middle is `center_x` and whose lower edge
     // is `bottom`, at most `max_width` wide. Gone a few seconds after it was
     // first drawn: an answer that comes while another view is up waits there.
     void draw_note(float center_x, float bottom, float max_width);
 
-    // The request Add to queue sent in draw() or send_ready(), once: the library
+    // The request Add to queue or Play next sent in draw() or send_ready(), once: the library
     // view keeps naming the playlist that plays when something is added to it.
     [[nodiscard]] std::optional<RequestId> take_added();
 
-    // The catalog ids of the newest append sent, in order, for the tests.
+    // The catalog ids of the newest songs sent, in order, for the tests.
     [[nodiscard]] const std::vector<std::uint64_t>& last_sent() const { return last_sent_; }
 
     // What the note says now, or empty.
@@ -74,27 +87,37 @@ class SongMenu {
     UserLibrary& library_;
     std::string adding_title_;    // the song going into a playlist
     std::string adding_playlist_; // that playlist's name
-    std::uint64_t adding_ = 0;    // UserLibrary::add_song()'s id; 0: none to wait for
+    std::uint64_t adding_ = 0;    // UserLibrary's id for it; 0: none to wait for
+    bool making_ = false;         // that playlist is a new one
+    // The dialog: the song the new playlist is for (0: no dialog), its title,
+    // and the name typed.
+    std::uint64_t naming_song_ = 0;
+    std::string naming_title_;
+    bool open_naming_ = false;
+    std::array<char, net::kMaxPlaylistNameBytes + 1> name_box_{};
     // Picked and not sent yet: a song, or an album or playlist whose songs
     // still have to be fetched.
     struct Waiting {
         std::uint64_t song = 0; // 0: an album or a playlist, at `href`
         std::string href;
         std::string name;
+        bool next = false; // Play next, not Add to queue
     };
 
-    // Whether one item's menu is up, with Add to queue picked or not.
+    // Whether one item's menu is up, and what was picked in it.
     struct Menu {
         bool open = false;
         bool picked = false;
+        bool next = false; // it was Play next
     };
     // Only a `song` can go into a playlist.
     [[nodiscard]] Menu menu(bool song);
     void draw_playlists();
     // Says how the request sent last went, once the daemon answered it.
     void read_answer(const DaemonState& state);
-    void add_song(std::uint64_t catalog_id, std::string name, DaemonLink& link);
-    void append(std::vector<common::QueueItem> items, std::string name, DaemonLink& link);
+    void add_song(std::uint64_t catalog_id, std::string name, bool next, DaemonLink& link);
+    void append(std::vector<common::QueueItem> items, std::string name, bool next,
+                DaemonLink& link);
     // The note, for `seconds` from when it's first drawn, or the usual time.
     void say(std::string text, bool failed);
     void say(std::string text, bool failed, double seconds);
@@ -111,7 +134,9 @@ class SongMenu {
     bool picked_ = false; // the last click was on the menu
     bool eats_click_ = false;
     std::string asked_title_;
+    bool asked_next_ = false;     // it was Play next
     RequestId asked_request_ = 0; // 0: no answer to wait for
+    RequestId watched_ = 0;       // watch()'s, the same
     std::optional<RequestId> added_;
     std::uint64_t seen_connection_ = 0;
     std::string note_;

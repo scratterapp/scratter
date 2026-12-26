@@ -49,20 +49,7 @@ void auth_chip(const DaemonState& state, DaemonLink& link) {
 
 void confirm_sign_out(const DaemonState& state, DaemonLink& link, bool new_connection) {
     using namespace palette;
-    // The shade behind the question, the background's color two thirds
-    // covering, drawn at full strength at once. ImGui's
-    // own (ModalWindowDimBg) fades in over about ten frames, and FramePacer
-    // draws only two after the click, so it would stop part way until the
-    // next event.
-    if (ImGui::IsPopupOpen(kConfirmSignOut)) {
-        const ImGuiViewport* viewport = ImGui::GetMainViewport();
-        ImDrawList& behind = *ImGui::GetWindowDrawList();
-        behind.PushClipRectFullScreen();
-        behind.AddRectFilled(
-            viewport->Pos, {viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y},
-            to_u32(kBackground, 0.65f));
-        behind.PopClipRect();
-    }
+    shade_behind(kConfirmSignOut);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
     constexpr ImGuiWindowFlags kQuestionFlags =
         flags(ImGuiWindowFlags_NoTitleBar, ImGuiWindowFlags_AlwaysAutoResize,

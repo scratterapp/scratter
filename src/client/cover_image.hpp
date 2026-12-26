@@ -1,14 +1,7 @@
 #pragma once
 
-// The checks a cover picture passes before am-ui decodes it (#320), and the
-// address it's fetched from. Nothing here touches SDL, so the tests and the
-// fuzzer (tests/fuzz_cover_image.cpp) run it alone, and it's constexpr, so
-// the tests check it at compile time too.
-//
-// A cover comes from the network, so it's read as hostile: at most
-// kMaxCoverBytes, a JPEG or PNG by its first bytes, and no more than
-// kMaxCoverSide pixels a side, read from the file's own header before the
-// decoder allocates anything for it.
+// Checks on a cover before it's decoded (#320). It comes from the network, so it's treated as
+// hostile.
 
 #include "common/https_url.hpp"
 
@@ -23,17 +16,11 @@
 
 namespace am::client {
 
-// Apple's 600 x 600 covers are 50 to 150 KB, but the picture someone gave their
-// own playlist comes as they uploaded it (#460): 1904 x 3374 and 3.9 MB, for
-// one.
+// People's own playlist pictures come as uploaded (#460), 3.9 MB for one.
 inline constexpr std::size_t kMaxCoverBytes = std::size_t{10} * 1024 * 1024;
-// A side of a cover, as fetched. One this big each way takes about
-// 130 MB for the moment it's decoded and shrunk; the texture kept is much smaller (kMaxTextureSide,
-// cover_art.hpp).
+// Decoding one this big takes about 130 MB for a moment.
 inline constexpr std::uint32_t kMaxCoverSide = 4096;
-// A progressive JPEG draws the whole picture again for each scan, so a small
-// file with thousands of them keeps the decoder, and the window, busy for
-// minutes. Ordinary ones have about ten.
+// Thousands of progressive scans can keep the decoder busy for minutes.
 inline constexpr std::size_t kMaxJpegScans = 100;
 
 enum class ImageFormat : std::uint8_t { Jpeg, Png };
@@ -44,15 +31,14 @@ struct ImageInfo {
     std::uint32_t height = 0;
 };
 
-// Why a cover isn't shown; am-ui draws the stand-in instead.
 enum class CoverRefusal : std::uint8_t {
-    NoAnswer,     // no answer, or "later" (408, 429, 5xx): worth another try
-    NotFetched,   // any other answer that wasn't 200 OK, such as a 404
-    TooManyBytes, // over kMaxCoverBytes
-    NotAnImage,   // not a JPEG or PNG we can read the size of
-    BadSize,      // a side of 0 or over kMaxCoverSide
-    TooManyScans, // a JPEG with more than kMaxJpegScans, slow to decode
-    Undecodable,  // the header was fine, the decoder still said no
+    NoAnswer, // Worth another try (no answer, 408, 429, 5xx).
+    NotFetched,
+    TooManyBytes,
+    NotAnImage,
+    BadSize,
+    TooManyScans,
+    Undecodable,
 };
 
 namespace cover_detail {
@@ -72,8 +58,6 @@ namespace cover_detail {
     return (big_endian_16(bytes, at) << 16U) | big_endian_16(bytes, at + 2);
 }
 
-// A PNG starts with its signature, then the IHDR chunk: its length (13), its
-// name, the width and the height, both 4 bytes big-endian.
 [[nodiscard]] constexpr std::optional<ImageInfo>
 read_png_info(std::span<const std::byte> bytes) noexcept {
     constexpr std::array<std::uint32_t, 16> kStart{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
@@ -89,11 +73,8 @@ read_png_info(std::span<const std::byte> bytes) noexcept {
     return ImageInfo{ImageFormat::Png, big_endian_32(bytes, 16), big_endian_32(bytes, 20)};
 }
 
-// A JPEG is FF D8, then segments, each a marker (FF and a code, maybe after
-// more FF fill bytes) and, for most, a 2-byte length that counts itself. The
-// size is in the first start-of-frame segment (C0 to CF, apart from C4, C8
-// and CC, which are other things): precision, height, width. Scan data (DA)
-// or the end (D9) before one means there's no size to read.
+// Scan data (DA) or the end (D9) before a start-of-frame means there's no size. C4, C8 and CC
+// aren't start-of-frame.
 [[nodiscard]] constexpr std::optional<ImageInfo>
 read_jpeg_info(std::span<const std::byte> bytes) noexcept {
     if (bytes.size() < 4 || byte_at(bytes, 0) != 0xFF || byte_at(bytes, 1) != 0xD8) {
@@ -113,7 +94,7 @@ read_jpeg_info(std::span<const std::byte> bytes) noexcept {
         const std::uint32_t marker = byte_at(bytes, at);
         ++at;
         if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
-            continue; // stand alone, no length
+            continue;
         }
         if (marker == 0x00 || marker == 0xD8 || marker == 0xD9 || marker == 0xDA) {
             return std::nullopt;
@@ -128,7 +109,7 @@ read_jpeg_info(std::span<const std::byte> bytes) noexcept {
         const bool frame =
             marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
         if (frame) {
-            if (length < 8) { // length, precision, height, width, components
+            if (length < 8) {
                 return std::nullopt;
             }
             return ImageInfo{ImageFormat::Jpeg, big_endian_16(bytes, at + 5),
@@ -141,8 +122,6 @@ read_jpeg_info(std::span<const std::byte> bytes) noexcept {
 
 } // namespace cover_detail
 
-// The format and size a JPEG or PNG says it has, or nullopt for anything
-// else, a header cut short included. Reads only the header.
 [[nodiscard]] constexpr std::optional<ImageInfo>
 read_image_info(std::span<const std::byte> bytes) noexcept {
     if (auto png = cover_detail::read_png_info(bytes)) {
@@ -151,9 +130,7 @@ read_image_info(std::span<const std::byte> bytes) noexcept {
     return cover_detail::read_jpeg_info(bytes);
 }
 
-// How often a JPEG says a scan starts (the SOS marker, FF DA). The picture's own
-// data can't hold that pair; a thumbnail or other extra in the file can, so this
-// may count a few too many, never too few.
+// May count a few too many (a thumbnail has its own), never too few.
 [[nodiscard]] constexpr std::size_t count_jpeg_scans(std::span<const std::byte> bytes) noexcept {
     std::size_t scans = 0;
     for (std::size_t i = 1; i < bytes.size(); ++i) {
@@ -164,7 +141,6 @@ read_image_info(std::span<const std::byte> bytes) noexcept {
     return scans;
 }
 
-// Whether a fetched body may go to the decoder, and what it says it is.
 [[nodiscard]] constexpr std::expected<ImageInfo, CoverRefusal>
 check_cover_bytes(std::span<const std::byte> bytes) noexcept {
     if (bytes.size() > kMaxCoverBytes) {
@@ -184,13 +160,9 @@ check_cover_bytes(std::span<const std::byte> bytes) noexcept {
     return *info;
 }
 
-// Whether the window may fetch a cover from `url`: Apple's covers
-// (common::is_cover_art_url), and the pictures people gave their own playlists,
-// which Apple keeps on numbered servers under blobstore.apple.com (#460).
-//
-// Only the window: such a link works for anyone who has it, so it isn't in the
-// common list, which decides what the daemon hands to the desktop's media
-// widget and so to other programs.
+// Also allows people's own playlist pictures on blobstore.apple.com (#460). Only for the window:
+// such a link works for anyone who has it, so it isn't in the common list the daemon shares with
+// other programs.
 [[nodiscard]] constexpr bool may_fetch_cover(std::string_view url) noexcept {
     if (common::is_cover_art_url(url)) {
         return true;
@@ -205,12 +177,9 @@ check_cover_bytes(std::span<const std::byte> bytes) noexcept {
     return host.has_value() && common::is_under(*host, "blobstore.apple.com");
 }
 
-// The sizes covers are fetched at, so a window being resized asks for a few
-// pictures, not one per pixel of width. Rows are about 35 px, 70 on a 2x
-// screen; the playlist header is 80 to 150, twice that on a 2x screen.
+// Fixed sizes, so resizing the window asks for a few pictures, not one per pixel of width.
 inline constexpr std::array<std::uint32_t, 4> kCoverSizes{96, 192, 320, 640};
 
-// The smallest of kCoverSizes at least `pixels` wide, or the biggest.
 [[nodiscard]] constexpr std::uint32_t cover_pixels(float pixels) noexcept {
     for (const std::uint32_t size : kCoverSizes) {
         if (pixels <= static_cast<float>(size)) {
@@ -220,11 +189,8 @@ inline constexpr std::array<std::uint32_t, 4> kCoverSizes{96, 192, 320, 640};
     return kCoverSizes.back();
 }
 
-// Apple's artwork address with the size filled in: {w} and {h} become
-// `pixels`, and {c} and {f}, which some templates have, become "bb" (the
-// plain square crop) and "jpg". `pixels` is cut down to the original's size
-// when that's known (`width`, 0 if not), as Apple asks. nullopt when the
-// result isn't an address may_fetch_cover() allows or still has a brace in it.
+// `pixels` is cut down to the original's `width` (0 if unknown), as Apple asks. nullopt unless
+// may_fetch_cover() allows the result.
 [[nodiscard]] constexpr std::optional<std::string>
 artwork_url(std::string_view url_template, std::uint32_t pixels, std::uint32_t width = 0) {
     if (width != 0 && width < pixels) {

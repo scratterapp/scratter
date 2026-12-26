@@ -1,11 +1,7 @@
 #pragma once
 
-// A private D-Bus session bus for one test: a dbus-daemon of its own, with no
-// services it can start, that this process uses as its session bus while the
-// PrivateBus lives. test_secret_vault.cpp plays a broken keyring on it, and
-// test_mpris_controls.cpp takes it away under the media controls.
-//
-// Needs dbus-daemon (the `dbus` package). running() is false without it.
+// A private D-Bus session bus, with no services it can start, for one test. Needs dbus-daemon;
+// running() is false without it.
 
 #include <chrono>
 #include <csignal>
@@ -22,14 +18,12 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
-#include <unistd.h> // environ
+#include <unistd.h>
 
 namespace am::test {
 
 namespace fs = std::filesystem;
 
-// Sets an environment variable for as long as it lives, then puts the old
-// value back.
 class ScopedEnv {
   public:
     ScopedEnv(const char* name, const std::string& value) : name_(name) {
@@ -53,7 +47,6 @@ class ScopedEnv {
     std::optional<std::string> old_;
 };
 
-// A folder of its own under the system temp folder, deleted at the end.
 class TempDir {
   public:
     explicit TempDir(std::string_view test)
@@ -76,10 +69,6 @@ class TempDir {
     fs::path path_;
 };
 
-// A private session bus with nothing on it, which this process uses as its
-// session bus while the object lives. It has no service files, so nothing
-// starts when a client asks for a name nobody has, such as
-// org.freedesktop.secrets.
 class PrivateBus {
   public:
     explicit PrivateBus(std::string_view test) : dir_(test) {
@@ -112,9 +101,7 @@ class PrivateBus {
             pid_ = -1;
             return;
         }
-        // It's ready once it accepts a connection. The socket file shows up
-        // a moment before that (bind() makes it, listen() opens it), and a
-        // test that connects in between is refused.
+        // Wait until it accepts a connection: the socket file appears a moment before listen().
         bool ready = false;
         for (int i = 0; i < 500 && !ready; ++i) {
             ready = accepts_connections(socket);
@@ -136,8 +123,6 @@ class PrivateBus {
     [[nodiscard]] bool running() const { return pid_ > 0; }
     [[nodiscard]] const std::string& address() const { return address_; }
 
-    // Ends the bus now, which closes every connection to it, and points
-    // DBUS_SESSION_BUS_ADDRESS back where it was.
     void stop() {
         env_.reset();
         stop_daemon();

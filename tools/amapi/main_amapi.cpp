@@ -1,21 +1,5 @@
-// amapi: the Apple Music API from the command line, for setting up the
-// developer token and trying the catalog by hand before the window's library
-// views use it.
-//
-//   amapi token import <file>   checks a signed developer token and saves it
-//                               in the keyring ("-" reads it from stdin)
-//   amapi token status          when the saved token runs out
-//   amapi token remove          deletes the saved token
-//   amapi search <words...>     searches the catalog with the saved token
-//        [--storefront us] [--limit 5]
-//
-// The token is a secret: amapi never prints it, and import takes it from a
-// file or stdin, never from the command line (which other programs on the
-// machine can read, and the shell keeps in its history). See
-// developer_token.hpp for what a token is and where it comes from.
-//
-// Exit codes: 0 when it worked, 1 when it didn't (no token, the keyring
-// said no, Apple said no), 2 for bad arguments.
+// amapi: token import|status|remove and search. The token is never printed, and is read from a file
+// or stdin, never the command line. Exit codes: 0 ok, 1 failed, 2 bad arguments.
 
 #include "credential_vault.hpp"
 #include "common/arena_allocator.hpp"
@@ -66,7 +50,6 @@ int bad_arguments(std::string_view why) {
     return kExitBadArguments;
 }
 
-// "2027-05-28", in UTC.
 std::string date_of(std::chrono::sys_seconds time) {
     const std::chrono::year_month_day day{std::chrono::floor<std::chrono::days>(time)};
     char text[16] = {};
@@ -79,9 +62,6 @@ std::chrono::sys_seconds now() {
     return std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
 }
 
-// Says when the token runs out, after `lead` ("A developer token is saved.").
-// Each line goes whole to one stream: the facts to stdout, and a warning or
-// an expired token to stderr.
 void print_expiry(const DeveloperToken& token, std::string_view lead) {
     const auto left = std::chrono::floor<std::chrono::days>(token.expires_at - now());
     const std::string date = date_of(token.expires_at);
@@ -110,8 +90,6 @@ void print_expiry(const DeveloperToken& token, std::string_view lead) {
     }
 }
 
-// Reads up to kMaxTokenFileBytes from `in`, or nullopt (and says why) if
-// there's more.
 std::optional<std::string> read_all(std::istream& in, std::string_view path) {
     std::string text(kMaxTokenFileBytes + 1, '\0');
     in.read(text.data(), static_cast<std::streamsize>(text.size()));
@@ -126,9 +104,7 @@ std::optional<std::string> read_all(std::istream& in, std::string_view path) {
     return text;
 }
 
-// True when `path` is the token itself rather than a file name: someone typed
-// `amapi token import eyJ...`. It's already in their shell history then, but
-// we don't print it again.
+// The token passed as a file name. Don't print it again.
 bool looks_like_token(std::string_view path) {
     return path.starts_with("eyJ") || am::net::read_developer_token(path).has_value();
 }
@@ -163,7 +139,6 @@ std::optional<CredentialVault> open_vault() {
     return std::move(*vault);
 }
 
-// The saved token, checked. Says why on stderr when there isn't a usable one.
 std::optional<DeveloperToken> load_token(CredentialVault& vault) {
     auto saved = vault.load(am::pal::kDeveloperTokenSecret);
     if (!saved) {
@@ -176,7 +151,7 @@ std::optional<DeveloperToken> load_token(CredentialVault& vault) {
         return std::nullopt;
     }
     auto token = am::net::read_developer_token(**saved);
-    am::net::wipe_secret(**saved); // the token has its own copy now
+    am::net::wipe_secret(**saved);
     if (!token) {
         const auto why = am::net::to_string(token.error());
         std::fprintf(stderr, "amapi: the saved developer token is broken (%.*s); import it again\n",
@@ -186,7 +161,6 @@ std::optional<DeveloperToken> load_token(CredentialVault& vault) {
     return std::move(*token);
 }
 
-// Saves a checked token, unless it has already expired.
 int save_token(const DeveloperToken& token) {
     if (am::net::freshness(token.expires_at, now()) == Freshness::Expired) {
         print_expiry(token, "");
@@ -235,7 +209,7 @@ int token_status() {
     if (!token) {
         return kExitFailed;
     }
-    am::net::wipe_secret(token->text); // only its dates are wanted here
+    am::net::wipe_secret(token->text);
     print_expiry(*token, "A developer token is saved.");
     return am::net::freshness(token->expires_at, now()) == Freshness::Expired ? kExitFailed
                                                                               : kExitOk;
@@ -283,7 +257,6 @@ void print_results(const am::net::SearchResults& results) {
     }
 }
 
-// What happened to the search, filled in on the HTTP thread.
 struct SearchOutcome {
     std::mutex mutex;
     std::condition_variable done_changed;
@@ -291,7 +264,6 @@ struct SearchOutcome {
     int exit_code = kExitFailed;
 };
 
-// Prints what Apple answered. True only when results were printed.
 bool report_response(const am::net::HttpResponse& response, am::net::CatalogParser& parser,
                      am::common::LinearArena& arena) {
     if (response.error != am::net::HttpError::None) {
@@ -329,7 +301,6 @@ int search_catalog(std::string_view storefront, std::string_view term, std::uint
     if (!token) {
         return kExitFailed;
     }
-    // An expired token only gets a 401 from Apple, so say so and stop here.
     const Freshness freshness = am::net::freshness(token->expires_at, now());
     if (freshness != Freshness::Fresh) {
         print_expiry(*token, "Searching with the saved developer token.");
@@ -360,7 +331,6 @@ int search_catalog(std::string_view storefront, std::string_view term, std::uint
         am::net::wipe_secret(token->text);
         return kExitFailed;
     }
-    // The request carries its own copy of the token, which HttpClient wipes.
     (*http)->get(am::net::catalog_search_request(token->text, storefront, term, limit));
     am::net::wipe_secret(token->text);
 

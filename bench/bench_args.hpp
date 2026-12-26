@@ -1,8 +1,5 @@
 #pragma once
 
-// The one argument every benchmark takes: how much work to do, in its own
-// unit (seconds of audio, parses, round trips, updates).
-
 #include <charconv>
 #include <cmath>
 #include <optional>
@@ -12,9 +9,7 @@
 
 namespace am::bench {
 
-// argv[1] as a finite number above zero, or `fallback` when there's no
-// argv[1]. Nothing when argv[1] is anything else ("5x", "nan", "inf"), so the
-// caller can print its usage.
+// `fallback` without argv[1]; nothing if it isn't a number above zero.
 template <typename T>
 [[nodiscard]] std::optional<T> positive_arg_or(int argc, char** argv, T fallback) {
     if (argc < 2) {

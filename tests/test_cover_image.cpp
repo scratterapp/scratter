@@ -1,7 +1,3 @@
-// The checks a cover passes before am-ui decodes it, and its address
-// (src/client/cover_image.hpp, #320). The pictures in tests/data/covers/ are
-// real files from ImageMagick; the broken ones are made here, byte by byte.
-
 #include "client/cover_image.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -38,7 +34,6 @@ std::vector<std::byte> bytes_of(std::initializer_list<int> values) {
     return bytes;
 }
 
-// tests/data/covers/<name>; AM_COVER_SAMPLES is set by tests/CMakeLists.txt.
 std::vector<std::byte> read_cover(std::string_view name) {
     const std::string path = std::string(AM_COVER_SAMPLES) + "/" + std::string(name);
     std::ifstream file(path, std::ios::binary);
@@ -47,7 +42,6 @@ std::vector<std::byte> read_cover(std::string_view name) {
     return {bytes.begin(), bytes.end()};
 }
 
-// A PNG's signature and IHDR chunk saying `width` x `height`.
 std::vector<std::byte> png_header(std::uint32_t width, std::uint32_t height) {
     std::vector<std::byte> bytes =
         bytes_of({0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 'I', 'H', 'D', 'R'});
@@ -59,7 +53,6 @@ std::vector<std::byte> png_header(std::uint32_t width, std::uint32_t height) {
     return bytes;
 }
 
-// The smallest JPEG start with a size: SOI, then a baseline frame header.
 constexpr std::array kTinyJpeg{std::byte{0xFF}, std::byte{0xD8}, std::byte{0xFF}, std::byte{0xC0},
                                std::byte{0x00}, std::byte{0x08}, std::byte{0x08}, std::byte{0x00},
                                std::byte{0x02}, std::byte{0x00}, std::byte{0x03}, std::byte{0x01}};
@@ -105,7 +98,6 @@ TEST_CASE("the real pictures' sizes come from their headers", "[cover]") {
 }
 
 TEST_CASE("every JPEG header cut short is refused, not read past its end", "[cover]") {
-    // Cut anywhere before the frame header's width ends, there's no size.
     const std::vector<std::byte> jpeg = read_cover("baseline_4x3.jpg");
     REQUIRE(jpeg.size() > 32);
     std::size_t first_readable = 0;
@@ -134,7 +126,6 @@ TEST_CASE("JPEG segments are walked by their lengths", "[cover]") {
     CHECK(info->width == 200);
     CHECK(info->height == 300);
 
-    // A size inside a segment that isn't a frame header isn't taken for one.
     const auto hidden = bytes_of(
         {0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x0A, 0xFF, 0xC0, 0x00, 0x08, 0x08, 0x00, 0x02, 0x00});
     CHECK_FALSE(read_image_info(hidden).has_value());
@@ -191,20 +182,17 @@ TEST_CASE("a JPEG with too many scans is refused before it's decoded", "[cover]"
     add_scan();
     CHECK(check_cover_bytes(jpeg).error() == CoverRefusal::TooManyScans);
 
-    // Only a JPEG has scans: the same bytes in a PNG are just its data.
     std::vector<std::byte> png = read_cover("rgb_3x4.png");
     png.insert(png.end(), jpeg.begin(), jpeg.end());
     CHECK(check_cover_bytes(png).has_value());
 }
 
 TEST_CASE("a playlist's own picture may be fetched from Apple's store of them", "[cover]") {
-    // As Apple sends it (#460): signed, and one size only.
     constexpr std::string_view kOwn =
         "https://store-037.blobstore.apple.com/a/b/image?x-sig=AbC%2F1%3D&e=1766400000";
     CHECK(may_fetch_cover(kOwn));
     CHECK(artwork_url(kOwn, 96, 1200) == kOwn);
     CHECK(may_fetch_cover("https://is1-ssl.mzstatic.com/x.jpg"));
-    // The window only: the daemon doesn't hand it to other programs.
     CHECK_FALSE(am::common::is_cover_art_url(kOwn));
     for (const char* refused : {
              "",
@@ -227,10 +215,8 @@ TEST_CASE("artwork addresses get their size filled in, and only Apple's are kept
           "https://is1-ssl.mzstatic.com/image/thumb/x/192x192bb.jpg");
     CHECK(artwork_url("https://is1-ssl.mzstatic.com/image/thumb/x/{w}x{h}{c}.{f}", 320) ==
           "https://is1-ssl.mzstatic.com/image/thumb/x/320x320bb.jpg");
-    // No bigger than the original.
     CHECK(artwork_url("https://a.mzstatic.com/{w}x{h}bb.jpg", 640, 300) ==
           "https://a.mzstatic.com/300x300bb.jpg");
-    // Already filled in, as the daemon sends the playing track's.
     CHECK(artwork_url("https://a.mzstatic.com/600x600bb.jpg", 96) ==
           "https://a.mzstatic.com/600x600bb.jpg");
 

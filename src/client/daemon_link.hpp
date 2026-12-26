@@ -102,10 +102,28 @@ class DaemonLink {
     RequestId next();
     RequestId previous();
     RequestId set_volume(std::uint8_t percent); // 0 to 100; more gets BadRequest
+    // The volume to ask for to mute at `volume`, or, at 0, to go back to the one
+    // from before (#612). Only this window knows that one, so after a restart, or
+    // once the volume was turned down to 0 instead, it's a quiet one. For the window's thread, like
+    // sign_outs() below; here because both views share the link.
+    [[nodiscard]] std::uint8_t mute_or_unmute(std::uint8_t volume) {
+        if (volume == 0) {
+            return before_mute_;
+        }
+        before_mute_ = volume;
+        return 0;
+    }
     // What the play queue does at its end (#318): Off, All or One. Ok once the
     // daemon has it; DaemonState::repeat_mode follows. A daemon from before
     // repeat answers NotSupported.
     RequestId set_repeat_mode(common::RepeatMode mode);
+    // Shuffles what comes after the item playing, or goes back to the original
+    // order (#468). Ok once the daemon has it; DaemonState::shuffle follows.
+    RequestId set_shuffle(bool on);
+    // Sets all of the equalizer (#422). Ok once the daemon has it;
+    // DaemonState::equalizer follows. Only when has_equalizer: a daemon from
+    // before it drops the connection.
+    RequestId set_equalizer(const common::EqualizerBody& wanted);
     // Switches to the tone or a test film. Ok once the switch has started;
     // DaemonState's track_* fields change when it's done. A daemon built
     // without CEF answers the films with NotSupported.
@@ -131,6 +149,18 @@ class DaemonLink {
     // the first of them. Failed when the queue would grow past kMaxQueueItems,
     // and, on an empty queue, when the first can't be started.
     RequestId append_queue(std::vector<common::QueueItem> items);
+    // The same, but right after the item playing (QueuePlayNextReq, #466).
+    RequestId play_next(std::vector<common::QueueItem> items);
+    // Change or play one item of the queue, by its position in the list
+    // (DaemonState::queue_list) whose revision is `revision` (#466). Failed,
+    // with nothing changed, when the queue has changed since. Removing the item
+    // that plays goes on to the next one; moving it leaves it playing.
+    RequestId remove_from_queue(std::size_t index, std::uint32_t revision);
+    RequestId move_in_queue(std::size_t from, std::size_t to, std::uint32_t revision);
+    // Plays it, like next(): the queue and its order stay as they are. When the
+    // daemon answers Ok while not playing, the link asks it to play, as for
+    // replace_queue() with `play_if_paused`.
+    RequestId play_from_queue(std::size_t index, std::uint32_t revision);
     // Jumps to `position_micros` from the start of what plays. Ok once the
     // seek has started; the new position arrives in DaemonState (and the
     // telemetry page) when it's done. NotSupported when what plays has no
@@ -151,6 +181,8 @@ class DaemonLink {
 
   private:
     std::uint64_t sign_outs_ = 0;
+    static constexpr std::uint8_t kQuietVolume = 25;
+    std::uint8_t before_mute_ = kQuietVolume;
     struct Impl;
     explicit DaemonLink(std::unique_ptr<Impl> impl);
     RequestId ask(Command command, std::uint8_t volume_percent,

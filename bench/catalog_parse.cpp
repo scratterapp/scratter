@@ -1,19 +1,5 @@
-// The catalog parser's gate (spec section 6, phase 4; issue #105): a
-// 500-track playlist parses in under 1.5 ms with no heap allocation outside
-// the arena.
-//
-//   ./build/linux-release/bench/catalog_parse [parses]
-//
-// It makes the playlist (tests/catalog_samples.hpp, about 470 KB, each track
-// with the attributes a real response has), then parses it again and again
-// into one arena, resetting it between parses the way a view does. It prints
-// the median and the slowest parse, and how many times anything called
-// operator new during the parses: this file replaces the global operator new
-// to count, and simdjson and the arena both allocate through it.
-//
-// The gate is for an optimized build (linux-release): a debug build is
-// several times slower and prints a FAIL that means nothing. It exits with 1
-// if the median is over budget or anything allocated.
+// A 500-track playlist must parse in under 1.5 ms without allocating outside the arena (#105). Only
+// meaningful in an optimized build.
 
 #include "bench_args.hpp"
 #include "net/catalog_parser.hpp"
@@ -33,8 +19,6 @@
 
 namespace {
 
-// Counts every operator new while `counting` is on. Plain globals, no locks:
-// the benchmark has one thread.
 std::atomic<bool> counting{false};
 std::atomic<long> allocations{0};
 
@@ -51,9 +35,6 @@ constexpr double kBudgetMillis = 1.5;
 
 } // namespace
 
-// The replaced allocation functions. Exceptions are off, so the throwing
-// forms can't throw either; they abort if there's no memory, as libstdc++'s
-// do with -fno-exceptions.
 void* operator new(std::size_t size) {
     void* p = counted_new(size);
     if (p == nullptr) {
@@ -92,7 +73,6 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // One parse first, so nothing measured below is a first-time cost.
     const auto first = parser->parse_playlist(body.span(), *arena);
     if (!first || first->tracks.size() != kTracks) {
         std::fprintf(stderr, "the playlist didn't parse\n");

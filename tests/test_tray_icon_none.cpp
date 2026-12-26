@@ -1,7 +1,3 @@
-// Tests for the Linux TrayIcon (src/pal/linux/tray_icon_none.cpp): there's no
-// tray on Linux yet (#319), so open() has to say so and the daemon carries on
-// without an icon. The Windows icon is checked by its own tests.
-
 #include "reactor.hpp"
 #include "tray_icon.hpp"
 

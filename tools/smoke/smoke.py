@@ -38,7 +38,7 @@ class Smoke:
 
     def run(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run([str(self.amctl), "--name", NAME, *args], env=self.env,
-                              capture_output=True, text=True, timeout=COMMAND_TIMEOUT_S)
+                              capture_output=True, text=True, encoding="utf-8", timeout=COMMAND_TIMEOUT_S)
 
     def check(self, what: str, ok: bool, detail: str = "") -> None:
         print(f"  {'ok  ' if ok else 'FAIL'} {what}" + ("" if ok else f": {detail}"))
@@ -62,8 +62,7 @@ class Smoke:
             return {}
 
     def expect_status(self, what: str, **wanted) -> None:
-        # The daemon answers a command before every client has seen its result,
-        # so give the state a moment to land.
+        # A client can see the result a moment after the command is answered.
         deadline = time.monotonic() + 2
         while True:
             status = self.status()

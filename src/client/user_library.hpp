@@ -8,9 +8,11 @@
 //   library.load();                             // returns at once
 //   library.open_playlist(playlist.id);         // fetches tracks on demand, then caches
 //   library.add_song(playlist.id, song.catalog_id); // to the end of it (#467)
+//   library.create_playlist("Road trip", song.catalog_id); // a new one, with it
 //   LibraryState s = library.state();           // once per frame: a cheap copy
 //
-// Nothing starts until the first load(), open_playlist(), add_song() or load_home(), so opening
+// Nothing starts until the first load(), open_playlist(), add_song(), create_playlist() or
+// load_home(), so opening
 // am-ui to Now Playing costs nothing (no keyring, no curl, no thread; #89). On first use it starts
 // two threads:
 //
@@ -89,9 +91,9 @@ enum class SongAddStatus : std::uint8_t {
     Unknown,  // sent, but no clear answer: it may be in the playlist
 };
 
-// The newest add_song().
+// The newest add_song() or create_playlist().
 struct SongAdd {
-    std::uint64_t id = 0; // what add_song() returned
+    std::uint64_t id = 0; // what it returned
     SongAddStatus status = SongAddStatus::None;
     std::string message; // for NotAdded: a few words
 };
@@ -233,6 +235,13 @@ class UserLibrary {
     // ones shown stay until the new ones are here. Returns the add's id, or 0
     // when nothing was started: an add is still under way, or an empty id.
     [[nodiscard]] std::uint64_t add_song(std::string_view playlist_id, std::uint64_t catalog_id);
+
+    // Makes a new playlist called `name` with the catalog song in it, and
+    // returns at once. As add_song() in every way (state().add, sent at most
+    // once, one of either at a time); once it's made, or may have been, the
+    // playlists are fetched again, and the ones shown stay until the new ones
+    // are here. Returns 0 also for a name net::valid_playlist_name() refuses.
+    [[nodiscard]] std::uint64_t create_playlist(std::string_view name, std::uint64_t catalog_id);
 
     // Waits until no add is under way, `most` at the longest; false when one
     // still is. For quitting, so a song just added isn't dropped on the way.

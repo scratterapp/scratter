@@ -31,8 +31,6 @@ using Result = std::expected<PageEvent, std::string_view>;
     return event;
 }
 
-// am:ready is the word alone: anything after it, even one space, means the
-// page meant something else.
 [[nodiscard]] Result simple(PageEventKind kind, bool more) {
     if (more) {
         return bad("unexpected words after the event");
@@ -57,7 +55,6 @@ using Result = std::expected<PageEvent, std::string_view>;
     return bad("am:state needs playing, paused, stopped or buffering");
 }
 
-// "1440833098" as a number. Apple sends catalog ids as strings of digits.
 [[nodiscard]] std::optional<std::uint64_t> catalog_id(std::string_view text) {
     std::uint64_t value = 0;
     const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
@@ -68,7 +65,6 @@ using Result = std::expected<PageEvent, std::string_view>;
     return value;
 }
 
-// "12": the number the daemon gave an amLoad(), from 1.
 [[nodiscard]] std::optional<std::uint64_t> load_number(std::string_view text) {
     std::uint64_t value = 0;
     const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
@@ -78,8 +74,6 @@ using Result = std::expected<PageEvent, std::string_view>;
     return value;
 }
 
-// am:token TOKEN. The token goes back into scripts, so it's held to the same
-// shape as the one from the sign-in.
 [[nodiscard]] Result renewed_token(std::string_view rest) {
     if (!is_user_token_text(rest)) {
         return bad("am:token needs a Music-User-Token");
@@ -89,7 +83,6 @@ using Result = std::expected<PageEvent, std::string_view>;
     return event;
 }
 
-// am:ended LOAD: the song amLoad() number LOAD loaded is over.
 [[nodiscard]] Result ended(std::string_view rest) {
     const auto load = load_number(rest);
     if (!load) {
@@ -100,8 +93,6 @@ using Result = std::expected<PageEvent, std::string_view>;
     return event;
 }
 
-// am:error LOAD KIND text. LOAD is the amLoad() the error is about, or "-"
-// for none.
 [[nodiscard]] Result error(std::string_view rest) {
     const std::size_t load_end = rest.find(' ');
     if (load_end == std::string_view::npos) {
@@ -130,15 +121,13 @@ using Result = std::expected<PageEvent, std::string_view>;
     if (!known) {
         return bad("am:error needs a known KIND word");
     }
-    // The text goes to the daemon's log, so nothing in it may move the
-    // terminal's cursor or change its colours.
     const std::string_view text =
         space == std::string_view::npos ? std::string_view{} : rest.substr(space + 1);
     event.text = printable_text(text, kMaxErrorTextBytes);
     return event;
 }
 
-// am:track LOAD {...}: what amLoad() number LOAD loaded.
+// am:track LOAD {...}
 [[nodiscard]] Result track(std::string_view rest) {
     const std::size_t load_end = rest.find(' ');
     const auto load = load_number(rest.substr(0, load_end));
@@ -146,16 +135,12 @@ using Result = std::expected<PageEvent, std::string_view>;
         return bad("am:track needs the amLoad's number, then its JSON");
     }
     const std::string_view json = rest.substr(load_end + 1);
-    // One space only, as after am:error's number.
     if (!json.starts_with('{')) {
         return bad("am:track needs a JSON object");
     }
-    // simdjson reads a little past the end of what it's given, so the line
-    // goes into a padded copy first.
+    // simdjson reads past the end, so parse a padded copy.
     const simdjson::padded_string padded(json);
-    // The on-demand parser below only checks what it reads, and it skips the
-    // fields it doesn't know without fully checking them. So the whole line
-    // is checked first, to refuse "genre":[1 2 tru] as well.
+    // On-demand parsing only checks what it reads, so validate the whole line first.
     simdjson::dom::parser checker;
     if (checker.parse(padded).error() != simdjson::SUCCESS) {
         return bad("am:track's JSON doesn't parse");
@@ -173,7 +158,7 @@ using Result = std::expected<PageEvent, std::string_view>;
     PageEvent event = event_of(PageEventKind::Track);
     event.load = *load;
     PageTrack& song = event.track;
-    // Which of the seven fields have been seen: each exactly once.
+    // Each of the seven fields exactly once.
     enum Field : unsigned { Id, Title, Artist, Album, Artwork, Duration, Preview, kFields };
     unsigned seen = 0;
     const auto first_time = [&seen](Field field) {
@@ -182,8 +167,6 @@ using Result = std::expected<PageEvent, std::string_view>;
         seen |= bit;
         return first;
     };
-    // The titles reach MPRIS, SMTC, the window and the log, so they're
-    // cleaned of control characters the same way as am:error's text.
     const auto read_string = [](od::value value, std::string& out) {
         std::string_view text;
         if (value.get_string().get(text) != simdjson::SUCCESS) {
@@ -242,7 +225,7 @@ using Result = std::expected<PageEvent, std::string_view>;
                                         value.get_bool().get(song.preview) != simdjson::SUCCESS)) {
             return bad("am:track needs one preview, true or false");
         }
-        // Any other field is for a later daemon; skipped.
+        // Other fields are for a later daemon.
     }
     if (!doc.at_end()) {
         return bad("am:track has something after its JSON object");
@@ -250,19 +233,13 @@ using Result = std::expected<PageEvent, std::string_view>;
     if (seen != (1U << kFields) - 1) {
         return bad("am:track is missing a field");
     }
-    // Only a real link to Apple's covers reaches the desktop's media widget;
-    // anything else (javascript:, file:, another site, a bare "https://",
-    // spaces) is left out.
+    // Only links to Apple's covers reach the desktop's media widget.
     if (!common::is_cover_art_url(song.artwork_url)) {
         song.artwork_url.clear();
     }
     return event;
 }
 
-// The length of the UTF-8 character that starts `text`, or 0 if it doesn't
-// start with a valid one (a stray continuation byte, a cut-off sequence, an
-// overlong form, a surrogate or a value past U+10FFFF). `code_point` gets its
-// value.
 [[nodiscard]] std::size_t utf8_char(std::string_view text, char32_t& code_point) {
     const auto byte = [&text](std::size_t i) { return static_cast<unsigned char>(text[i]); };
     const unsigned char lead = byte(0);
@@ -322,7 +299,7 @@ std::string printable_text(std::string_view text, std::size_t max_bytes) {
             continue;
         }
         if (out.size() + length > max_bytes) {
-            break; // a character that doesn't fit whole is left out
+            break;
         }
         out += text.substr(0, length);
         text.remove_prefix(length);
@@ -337,7 +314,7 @@ std::expected<PageEvent, std::string_view> parse_page_event(std::string_view lin
     if (line.size() > kMaxPageEventBytes) {
         return bad("the line is too long");
     }
-    line.remove_prefix(3); // "am:"
+    line.remove_prefix(3);
     const std::size_t space = line.find(' ');
     const std::string_view name = line.substr(0, space);
     const std::string_view rest =

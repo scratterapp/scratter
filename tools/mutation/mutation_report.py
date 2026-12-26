@@ -23,9 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
-# Mull's ExecutionStatus values (mull-runner's SQLite reporter): the tests
-# passed with the mutant in, i.e. it survived. Every other status (failed,
-# timed out, crashed, ...) means the tests noticed the change.
+# Mull's ExecutionStatus: the tests passed with the mutant in. Any other status means they noticed.
 PASSED = 2
 
 

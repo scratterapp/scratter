@@ -1,20 +1,4 @@
-// Linux implementation of am::pal::Reactor (src/pal/interfaces/reactor.hpp).
-//
-// One epoll instance watches three kinds of file descriptor:
-//
-//   - wake_fd, an eventfd. wake() writes to it from any thread, which makes it
-//     readable and wakes epoll_wait().
-//   - timer_fd, a timerfd on CLOCK_MONOTONIC. It becomes readable when the
-//     timer expires.
-//   - whatever fds the IPC code passes to watch().
-//
-// Everything is level-triggered (no EPOLLET): epoll keeps reporting an fd for
-// as long as it's readable, so a callback that doesn't drain it all gets called
-// again on the next loop instead of being forgotten.
-//
-// post() doesn't involve epoll. Its events wait in a queue that the loop drains
-// after each epoll_wait(), and epoll_wait() gets a zero timeout while the queue
-// isn't empty.
+// epoll reactor: level-triggered, so a callback that doesn't drain its fd is called again.
 
 #include "reactor.hpp"
 
@@ -52,7 +36,6 @@ std::uint32_t to_epoll_events(Interest interest) {
     if (interest.writable) {
         events |= EPOLLOUT;
     }
-    // EPOLLHUP and EPOLLERR are always reported, whether asked for or not.
     return events;
 }
 
@@ -64,12 +47,8 @@ IoEvent to_io_event(std::uint32_t events) {
     return event;
 }
 
-// What we store in epoll_event.data for each fd: the fd in the low 32 bits and
-// a "generation" number in the high 32. Every watch() gets a new generation.
-// If a callback closes fd 7 and a later callback in the same batch opens a new
-// fd that the kernel also numbers 7, the batch still holds an event for the
-// old fd 7. Its generation won't match the new watch, so it's dropped instead
-// of being delivered to the wrong watcher.
+// The fd and a per-watch generation, so a stale event for a closed fd can't reach a new watch that
+// reused the number.
 std::uint64_t make_tag(int fd, std::uint32_t generation) {
     return (std::uint64_t{generation} << 32U) | static_cast<std::uint32_t>(fd);
 }
@@ -91,23 +70,18 @@ struct Reactor::Impl {
 
     std::atomic<bool> stop_requested{false};
 
-    // The callback sits behind a shared_ptr so the loop can hold its own
-    // reference while calling it. That way a callback can unwatch its own fd
-    // (destroying the map's copy) without destroying the function that is
-    // still running.
+    // shared_ptr so a callback can unwatch its own fd while running.
     struct Watch {
         std::uint32_t generation = 0;
         std::shared_ptr<IoCallback> callback;
     };
     std::unordered_map<int, Watch> watches;
-    // Generation 0 is the wake and timer fds; watches start at 1.
+    // Generation 0 is the wake and timer fds.
     std::uint32_t next_generation = 1;
 
     Callback wake_callback;
     Callback timer_callback;
 
-    // Events from post(), waiting for the next dispatch. Like an epoll event they
-    // name the watch by fd and generation, so one for an unwatched fd is dropped.
     struct Posted {
         int fd;
         std::uint32_t generation;
@@ -125,15 +99,13 @@ struct Reactor::Impl {
         close_if_open(epoll_fd);
     }
 
-    // One epoll_wait() and the callbacks for whatever it returned.
     std::expected<void, std::error_code> wait_and_dispatch(int timeout_ms) {
         std::array<epoll_event, 64> events{};
-        // Posted events are ready now, so don't wait for the OS to report anything.
         const int wait_ms = posted.empty() ? timeout_ms : 0;
         const int count =
             ::epoll_wait(epoll_fd, events.data(), static_cast<int>(events.size()), wait_ms);
         if (count < 0) {
-            // A signal interrupted the wait. Nothing happened, so it's not an error.
+            // interrupted by a signal
             if (errno == EINTR) {
                 return {};
             }
@@ -157,8 +129,7 @@ struct Reactor::Impl {
     }
 
     void dispatch_wake() {
-        // Reading an eventfd returns the sum of every write since the last read
-        // and resets it to zero, so ten wake() calls become one callback.
+        // Reading an eventfd resets it, so many wake() calls become one callback.
         std::uint64_t pending = 0;
         [[maybe_unused]] const ssize_t n = ::read(wake_fd, &pending, sizeof(pending));
         if (wake_callback) {
@@ -167,15 +138,13 @@ struct Reactor::Impl {
     }
 
     void dispatch_timer() {
-        // The read fails with EAGAIN if an earlier callback in this same batch
-        // re-armed or cancelled the timer after it expired. Then this expiry is
-        // stale and must not run anything.
+        // EAGAIN: an earlier callback in this batch re-armed or cancelled the timer, so this expiry
+        // is stale.
         std::uint64_t expirations = 0;
         if (::read(timer_fd, &expirations, sizeof(expirations)) < 0) {
             return;
         }
-        // Move the callback out before calling it, so it can set a new timer
-        // (replacing timer_callback) without destroying itself mid-call.
+        // Moved out so it can set a new timer without destroying itself.
         Callback callback = std::move(timer_callback);
         timer_callback = nullptr;
         if (callback) {
@@ -187,10 +156,6 @@ struct Reactor::Impl {
         deliver(fd, generation, to_io_event(epoll_events));
     }
 
-    // Runs the callback of the watch that `fd` and `generation` name, if it still
-    // exists. An earlier callback in this batch may have unwatched this fd, or
-    // unwatched it and then watched a new fd that got the same number; the
-    // generation tells the two apart.
     void deliver(int fd, std::uint32_t generation, const IoEvent& event) {
         const auto it = watches.find(fd);
         if (it == watches.end() || it->second.generation != generation) {
@@ -200,9 +165,7 @@ struct Reactor::Impl {
         (*callback)(event);
     }
 
-    // Delivers the events post() queued before this call. One that a callback
-    // posts meanwhile waits for the next dispatch, so a callback that keeps
-    // posting can't keep the loop from ever returning.
+    // Events posted by these callbacks wait for the next pass, so the loop always returns.
     void deliver_posted() {
         if (posted.empty()) {
             return;
@@ -251,14 +214,11 @@ Reactor::Reactor(Reactor&&) noexcept = default;
 Reactor& Reactor::operator=(Reactor&&) noexcept = default;
 
 std::expected<void, std::error_code> Reactor::run_once(std::chrono::milliseconds timeout) {
-    // epoll_wait takes an int of milliseconds, where -1 means forever.
     const auto ms = std::clamp<std::chrono::milliseconds::rep>(timeout.count(), 0, INT_MAX);
     return impl_->wait_and_dispatch(static_cast<int>(ms));
 }
 
 std::expected<void, std::error_code> Reactor::run() {
-    // exchange() both checks and clears the flag, so run() can be called again
-    // after it returns.
     while (!impl_->stop_requested.exchange(false, std::memory_order_acquire)) {
         if (auto result = impl_->wait_and_dispatch(-1); !result) {
             return result;
@@ -277,12 +237,11 @@ std::expected<void, std::error_code> Reactor::watch(NativeHandle handle, Interes
     const int fd = static_cast<int>(handle.value);
     const std::uint32_t generation = impl_->next_generation++;
     if (impl_->next_generation == 0) {
-        impl_->next_generation = 1; // after 4 billion watches, skip 0 on wraparound
+        impl_->next_generation = 1; // skip 0 on wraparound
     }
     epoll_event event{};
     event.events = to_epoll_events(interest);
     event.data.u64 = make_tag(fd, generation);
-    // Fails with EEXIST if the fd is already watched.
     if (::epoll_ctl(impl_->epoll_fd, EPOLL_CTL_ADD, fd, &event) < 0) {
         return last_error();
     }
@@ -332,8 +291,6 @@ std::expected<void, std::error_code> Reactor::post(NativeHandle handle, const Io
 void Reactor::set_wake_callback(Callback callback) { impl_->wake_callback = std::move(callback); }
 
 void Reactor::wake() noexcept {
-    // Adds 1 to the eventfd's counter. The only failure is EAGAIN when the
-    // counter is nearly 2^64, which means a wakeup is already pending anyway.
     const std::uint64_t one = 1;
     [[maybe_unused]] const ssize_t n = ::write(impl_->wake_fd, &one, sizeof(one));
 }
@@ -342,15 +299,14 @@ std::expected<void, std::error_code> Reactor::set_timer(std::chrono::millisecond
                                                         Callback callback) {
     using namespace std::chrono;
 
-    itimerspec spec{}; // it_interval stays zero: fire once, don't repeat
+    itimerspec spec{};
     if (delay > milliseconds::zero()) {
         const auto whole_seconds = duration_cast<seconds>(delay);
         spec.it_value.tv_sec = static_cast<std::time_t>(whole_seconds.count());
         spec.it_value.tv_nsec =
             static_cast<long>(duration_cast<nanoseconds>(delay - whole_seconds).count());
     } else {
-        // An all-zero it_value disarms a timerfd instead of firing it, so
-        // "now" becomes the shortest delay there is.
+        // An all-zero it_value disarms instead of firing.
         spec.it_value.tv_nsec = 1;
     }
 

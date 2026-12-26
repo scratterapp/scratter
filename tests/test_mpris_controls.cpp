@@ -1,18 +1,5 @@
-// Tests for the Linux MediaControls (src/pal/linux/mpris_controls.cpp), issue
-// #56, from the desktop's side: a second D-Bus connection plays the part of
-// playerctl or the media widget, calls MPRIS methods and reads properties,
-// and the test checks what reaches the callback and what the client sees.
-//
-// test_media_controls.cpp covers the daemon's side, on both platforms.
-//
-// The client runs on its own thread with blocking sd-bus calls, because each
-// call waits for an answer that only comes once the reactor (on the test's
-// thread) has handled it. Each thread only touches its own connection. Catch2's
-// CHECK isn't safe to call from two threads, so the client only records what
-// it saw, and the checks run after it's done.
-//
-// These need a D-Bus session bus. CI runs ctest under `dbus-run-session`,
-// which starts a private one; with no bus, they skip.
+// Needs a D-Bus session bus. Catch2's CHECK isn't thread-safe, so the client thread only records
+// and the checks run afterwards.
 
 #include "media_controls.hpp"
 #include "private_bus.hpp"
@@ -53,7 +40,6 @@ std::string test_name(std::string_view test) {
     return std::string(am::common::kAppName) + "_mpris_test_" + std::string(test);
 }
 
-// The client's end: its own connection to the session bus.
 struct Client {
     explicit Client(std::string name) : bus_name("org.mpris.MediaPlayer2." + std::move(name)) {
         if (sd_bus_open_user(&bus) < 0) {
@@ -64,8 +50,6 @@ struct Client {
     Client(const Client&) = delete;
     Client& operator=(const Client&) = delete;
 
-    // Calls a Player method with no arguments. True if it answered without
-    // an error.
     bool call(const char* method) const {
         return sd_bus_call_method(bus, bus_name.c_str(), kPath, kPlayer, method, nullptr, nullptr,
                                   "") >= 0;
@@ -78,7 +62,7 @@ struct Client {
             return "(error)";
         }
         std::string result = value;
-        free(value); // sd-bus hands back malloc'd memory
+        free(value);
         return result;
     }
 
@@ -91,9 +75,6 @@ struct Client {
         return value;
     }
 
-    // One text entry of Metadata: a string (xesam:title, mpris:artUrl), or the
-    // only item of a list of strings (xesam:artist, which is a list because
-    // songs can have several). "(none)" if it isn't there.
     [[nodiscard]] std::string metadata(std::string_view wanted) const {
         sd_bus_message* reply = nullptr;
         if (sd_bus_get_property(bus, bus_name.c_str(), kPath, kPlayer, "Metadata", nullptr, &reply,
@@ -105,7 +86,6 @@ struct Client {
         while (sd_bus_message_enter_container(reply, 'e', "sv") > 0) {
             const char* key = nullptr;
             sd_bus_message_read(reply, "s", &key);
-            // For a variant, peek_type gives what's inside it: "s" or "as".
             const char* inside = nullptr;
             if (std::string_view(key) == wanted &&
                 sd_bus_message_peek_type(reply, nullptr, &inside) >= 0 && inside != nullptr) {
@@ -135,9 +115,6 @@ struct Client {
     std::string bus_name;
 };
 
-// Opens media controls for `test` and runs `client_side` on a thread of its
-// own while the reactor runs here, until it's done. The callback records
-// every request; the daemon-like `on_request` (optional) runs on each one too.
 struct Harness {
     explicit Harness(std::string_view test) : name(test_name(test)) {
         auto created = Reactor::create();
@@ -159,7 +136,6 @@ struct Harness {
         controls.emplace(std::move(*opened));
     }
 
-    // Returns false if the client couldn't connect.
     bool run_client(const std::function<void(const Client&)>& client_side) {
         std::atomic<bool> done{false};
         bool connected = false;
@@ -209,8 +185,6 @@ TEST_CASE("MPRIS method calls reach the callback", "[mpris]") {
     }
 }
 
-// Raise() is on the root interface, not the player's. Clicking the player in
-// the media widget calls it (issue #41).
 TEST_CASE("MPRIS Raise reaches the callback, and the desktop knows our .desktop file", "[mpris]") {
     Harness h("raise");
     if (!h.controls) {
@@ -232,12 +206,11 @@ TEST_CASE("MPRIS Raise reaches the callback, and the desktop knows our .desktop 
         if (sd_bus_get_property_string(c.bus, bus, kPath, kRoot, "DesktopEntry", nullptr, &entry) >=
             0) {
             desktop_entry = entry;
-            free(entry); // sd-bus hands back malloc'd memory
+            free(entry);
         }
     }));
     CHECK(answered);
     CHECK(can_raise == 1);
-    // The installed file is <app>.desktop whatever name the player runs under.
     CHECK(desktop_entry == am::common::kAppName);
     REQUIRE(h.requests.size() == 1);
     CHECK(h.requests[0].kind == Kind::Raise);
@@ -249,7 +222,6 @@ TEST_CASE("MPRIS clients see what the daemon sets", "[mpris]") {
         return;
     }
 
-    // Nothing loaded yet.
     std::string status;
     std::string title;
     std::optional<int> can_seek;
@@ -265,8 +237,6 @@ TEST_CASE("MPRIS clients see what the daemon sets", "[mpris]") {
     CHECK(status == "Stopped");
     CHECK(title == "(none)");
     CHECK(can_seek == 0);
-    // Always on (#309), as on Windows: the daemon decides what a press does
-    // when there's nothing to move to.
     CHECK(can_go_next == 1);
     CHECK(can_go_previous == 1);
 
@@ -300,10 +270,9 @@ TEST_CASE("MPRIS clients see what the daemon sets", "[mpris]") {
     CHECK(album == "Widevine test film");
     CHECK(art_url == "https://example.com/poster.png");
     CHECK(volume == 0.4);
-    CHECK(position == 12'000'000); // microseconds
+    CHECK(position == 12'000'000);
     CHECK(can_seek == 1);
 
-    // MPRIS has no "buffering"; it shows as playing.
     h.controls->set_playback_state(PlaybackState::Buffering);
     REQUIRE(h.run_client([&](const Client& c) { status = c.get_string("PlaybackStatus"); }));
     CHECK(status == "Playing");
@@ -326,7 +295,6 @@ TEST_CASE("a PlayPause from the desktop shows up as a PropertiesChanged", "[mpri
         return;
     }
     h.controls->set_playback_state(PlaybackState::Playing);
-    // Act like the daemon: play/pause while playing pauses.
     h.on_request = [&h](const MediaRequest& request) {
         if (request.kind == Kind::PlayPause) {
             h.controls->set_playback_state(PlaybackState::Paused);
@@ -338,8 +306,6 @@ TEST_CASE("a PlayPause from the desktop shows up as a PropertiesChanged", "[mpri
     bool heard = false;
     std::string status;
     REQUIRE(h.run_client([&](const Client& c) {
-        // Listen for PropertiesChanged from the player, the way the desktop
-        // widget does, then press play/pause.
         sd_bus_slot* slot = nullptr;
         matched = sd_bus_match_signal(
             c.bus, &slot, nullptr, kPath, "org.freedesktop.DBus.Properties", "PropertiesChanged",
@@ -353,8 +319,7 @@ TEST_CASE("a PlayPause from the desktop shows up as a PropertiesChanged", "[mpri
             },
             &heard);
         answered = c.call("PlayPause");
-        // The signal went out before the answer, so it has already arrived;
-        // this hands it to the match above.
+        // The signal went out before the answer; this hands it to the match above.
         while (sd_bus_process(c.bus, nullptr) > 0) {
         }
         status = c.get_string("PlaybackStatus");
@@ -391,14 +356,11 @@ TEST_CASE("Seek, SetPosition and Volume turn into the header's requests", "[mpri
             answered.push_back(sd_bus_set_property(c.bus, bus, kPath, kPlayer, "Volume", nullptr,
                                                    "d", volume) >= 0);
         };
-        seek(-5'000'000);  // 5 s back from 10 s
-        seek(-20'000'000); // 20 s back stops at 0
-        // Go to 1:00 on the current track. Then a stale track id and a spot
-        // past the end, which MPRIS says to ignore.
+        seek(-5'000'000);
+        seek(-20'000'000);
         set_position("/CurrentTrack", 60'000'000);
         set_position("/SomeOtherTrack", 60'000'000);
         set_position("/CurrentTrack", 600'000'000);
-        // 0.0 to 1.0 on D-Bus, 0 to 100 here. Too loud stops at 100.
         set_volume(0.25);
         set_volume(7.0);
     }));
@@ -434,7 +396,7 @@ TEST_CASE("a Seek by the largest or smallest offset doesn't overflow", "[mpris]"
     }));
     CHECK(answered == std::vector<bool>(2, true));
 
-    // linux-asan's UndefinedBehaviorSanitizer aborts here if the sum overflows.
+    // linux-asan's UBSan aborts here if the sum overflows.
     REQUIRE(h.requests.size() == 2);
     CHECK(h.requests[0].position == std::chrono::microseconds::max());
     CHECK(h.requests[1].position == 0s);
@@ -466,7 +428,7 @@ TEST_CASE("Quit, OpenUri and the fixed properties answer the way MPRIS says", "[
     REQUIRE(h.run_client([&](const Client& c) {
         const char* bus = c.bus_name.c_str();
         quit = sd_bus_call_method(c.bus, bus, kPath, kRoot, "Quit", nullptr, nullptr, "") >= 0;
-        sd_bus_error error{}; // SD_BUS_ERROR_NULL, without the C99 compound literal
+        sd_bus_error error{};
         open_uri_refused = sd_bus_call_method(c.bus, bus, kPath, kPlayer, "OpenUri", &error,
                                               nullptr, "s", "file:///song.m4a") < 0 &&
                            sd_bus_error_has_name(&error, SD_BUS_ERROR_NOT_SUPPORTED);
@@ -474,16 +436,15 @@ TEST_CASE("Quit, OpenUri and the fixed properties answer the way MPRIS says", "[
         char* text = nullptr;
         if (sd_bus_get_property_string(c.bus, bus, kPath, kRoot, "Identity", nullptr, &text) >= 0) {
             identity = text;
-            free(text); // sd-bus hands back malloc'd memory
+            free(text);
         }
         rate = c.get<double>("Rate", 'd');
-        // GetAll reads every property of an interface, so every getter runs.
         got_all_root = sd_bus_call_method(c.bus, bus, kPath, kProperties, "GetAll", nullptr,
                                           nullptr, "s", kRoot) >= 0;
         got_all_player = sd_bus_call_method(c.bus, bus, kPath, kProperties, "GetAll", nullptr,
                                             nullptr, "s", kPlayer) >= 0;
     }));
-    CHECK(quit); // answers, and does nothing: CanQuit is false
+    CHECK(quit);
     CHECK(open_uri_refused);
     CHECK(identity == h.name);
     CHECK(rate == 1.0);
@@ -521,7 +482,6 @@ TEST_CASE("an empty name, or one D-Bus doesn't allow, is refused", "[mpris]") {
 
     auto bad = MediaControls::open(*reactor, [](const MediaRequest&) {}, "not a name!");
     REQUIRE_FALSE(bad);
-    // invalid_argument from D-Bus, or not supported with no session bus here.
     CHECK((bad.error() == std::errc::invalid_argument ||
            bad.error() == std::errc::function_not_supported));
 }
@@ -542,8 +502,6 @@ TEST_CASE("moved media controls keep answering under their own name", "[mpris]")
     if (!h.controls) {
         return;
     }
-    // A second player, moved over the first: the first one's name goes away
-    // and the second keeps its own.
     const std::string other = test_name("moved-from");
     std::vector<Kind> seen;
     auto second = MediaControls::open(
@@ -569,7 +527,7 @@ TEST_CASE("moved media controls keep answering under their own name", "[mpris]")
     client.join();
     CHECK(answered);
     CHECK(seen == std::vector<Kind>{Kind::Play});
-    CHECK(old_status == "(error)"); // nobody has that name any more
+    CHECK(old_status == "(error)");
 }
 
 TEST_CASE("losing the session bus turns the media controls off, quietly", "[mpris]") {
@@ -583,14 +541,11 @@ TEST_CASE("losing the session bus turns the media controls off, quietly", "[mpri
     auto controls = MediaControls::open(*reactor, [](const MediaRequest&) {}, test_name("lost"));
     REQUIRE(controls);
 
-    // The bus goes away, as when the desktop session ends under the daemon.
-    // The reactor sees the connection close, and the controls stop using it.
     bus.stop();
     for (int i = 0; i < 10; ++i) {
         REQUIRE(reactor->run_once(20ms));
     }
 
-    // Nothing to send to any more, so these do nothing, and nothing crashes.
     controls->set_track(
         {.title = "t", .artist = "", .album = "", .artwork_url = "", .length = 3min});
     controls->set_playback_state(PlaybackState::Playing);
