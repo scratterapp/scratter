@@ -128,6 +128,9 @@ elseif(WIN32 OR AM_WITH_QTWEBENGINE)
     # It plays the player page, without audio (step 4) or sign-in (#289) yet;
     # the test films need CEF.
     target_sources(${AM_DAEMON_TARGET} PRIVATE src/daemon/browser_host/web_view_host.cpp)
+    if(AM_WITH_QTWEBENGINE)
+        target_link_libraries(${AM_DAEMON_TARGET} PRIVATE am_pal_qt)
+    endif()
 else()
     # Stands in for the CEF host and says how to turn CEF on.
     target_sources(${AM_DAEMON_TARGET} PRIVATE src/daemon/cef_host/cef_host_off.cpp)

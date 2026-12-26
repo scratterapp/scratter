@@ -106,7 +106,8 @@ set(AM_TESTS
 # the ways /dev/shm can refuse a mapping, and test_launch_ui what test_daemon's
 # MPRIS Raise doesn't reach in launch_ui(). test_flag_bits checks how the
 # Linux code tests and joins POSIX and PipeWire flags. test_loopback_peer_linux
-# reads /proc/net/tcp's lines and makes real loopback connections.
+# reads /proc/net/tcp's lines and makes real loopback connections, and
+# test_loopback_listener_linux makes them to the sign-in page's server (#289).
 # test_cef_logs checks the file modes CEF's logs get, and test_profile_dir the
 # browser profile folder each daemon name gets.
 if(LINUX)
@@ -114,7 +115,7 @@ if(LINUX)
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
          test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
-         test_loopback_listener test_settings_files test_crash_dumps_linux test_alsa_recovery)
+         test_loopback_listener_linux test_settings_files test_crash_dumps_linux test_alsa_recovery)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -137,6 +138,12 @@ if(WIN32)
          test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id
          test_notify_icon test_daemon_launch_win32 test_loopback_peer_win32
          test_loopback_listener_win32 test_settings_files_win32 test_crash_dumps_win32)
+endif()
+
+# The Linux web view on the system's QtWebEngine (#426), driven for real, and
+# the daemon's host on it.
+if(AM_WITH_QTWEBENGINE)
+    list(APPEND AM_TESTS test_qt_web_view test_web_view_host)
 endif()
 
 
@@ -173,6 +180,27 @@ foreach(test ${AM_TESTS})
     catch_discover_tests(${test} DISCOVERY_MODE PRE_TEST
                          PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED" ${extra_properties})
 endforeach()
+
+if(AM_WITH_QTWEBENGINE)
+    target_link_libraries(test_web_view PRIVATE am_pal_qt)
+    target_link_libraries(test_qt_web_view PRIVATE am_pal_qt)
+    target_link_libraries(test_web_view_host PRIVATE am_pal_qt)
+    # Only the daemon loads QtWebEngine: am-ui and amctl start without it.
+    foreach(program am-ui amctl)
+        if(TARGET ${program})
+            add_test(NAME ${program}_loads_no_qt
+                     COMMAND "${CMAKE_READELF}" -d "$<TARGET_FILE:${program}>")
+            set_tests_properties(${program}_loads_no_qt PROPERTIES
+                FAIL_REGULAR_EXPRESSION "libQt")
+        endif()
+    endforeach()
+    # Again, with what a user may have set for their other Qt browsers.
+    add_test(NAME qt_web_view_ignores_environment
+             COMMAND test_qt_web_view "the environment can't change the browser's switches,the browser gets the switches it was asked for")
+    set_tests_properties(qt_web_view_ignores_environment PROPERTIES
+        ENVIRONMENT "QTWEBENGINE_CHROMIUM_FLAGS=--mute-audio;QTWEBENGINE_DISABLE_SANDBOX=1;QTWEBENGINE_REMOTE_DEBUGGING=0"
+        SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
+endif()
 
 if(LINUX)
     # Plays the desktop's side of D-Bus with sd-bus directly.
@@ -252,8 +280,11 @@ target_link_libraries(test_page_log PRIVATE am_page_events)
 # WebView2 host's part of it on a fake view (web_view_page.hpp).
 target_link_libraries(test_page_session PRIVATE am_page_events)
 target_link_libraries(test_web_view_page PRIVATE am_page_events)
-if(WIN32)
-    # The WebView2 host itself, built the way the daemon builds it.
+if(AM_WITH_QTWEBENGINE)
+    target_link_libraries(test_web_view_page PRIVATE am_pal_qt) # for its AM_WEB_VIEW_ASKS_LATE
+endif()
+if(TARGET test_web_view_host)
+    # The web view host itself, built the way the daemon builds it.
     target_sources(test_web_view_host PRIVATE
                    "${PROJECT_SOURCE_DIR}/src/daemon/browser_host/web_view_host.cpp")
     target_link_libraries(test_web_view_host PRIVATE am_page_events am_net)
@@ -393,7 +424,9 @@ if(LINUX)
         AM_DAEMON_PATH="$<TARGET_FILE:${AM_DAEMON_TARGET}>"
         AM_AMCTL_PATH="$<TARGET_FILE:amctl>"
         # 1 when the daemon has CEF and can play the films, 0 when it refuses them.
-        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>)
+        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>
+        # 1 when it has a browser (CEF or QtWebEngine) for songs and sign-in.
+        AM_DAEMON_PLAYS_SONGS=$<OR:$<BOOL:${AM_WITH_CEF}>,$<BOOL:${AM_WITH_QTWEBENGINE}>>)
     add_dependencies(test_daemon ${AM_DAEMON_TARGET} amctl)
     target_include_directories(test_daemon PRIVATE "${PROJECT_SOURCE_DIR}/tools")
     am_enable_warnings(test_daemon)
@@ -407,7 +440,9 @@ if(LINUX)
     target_link_libraries(test_daemon_link PRIVATE am_client_core Catch2::Catch2WithMain)
     target_compile_definitions(test_daemon_link PRIVATE
         AM_DAEMON_PATH="$<TARGET_FILE:${AM_DAEMON_TARGET}>"
-        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>)
+        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>
+        # 1 when it has a browser (CEF or QtWebEngine) for songs and sign-in.
+        AM_DAEMON_PLAYS_SONGS=$<OR:$<BOOL:${AM_WITH_CEF}>,$<BOOL:${AM_WITH_QTWEBENGINE}>>)
     add_dependencies(test_daemon_link ${AM_DAEMON_TARGET})
     am_enable_warnings(test_daemon_link)
     catch_discover_tests(test_daemon_link DISCOVERY_MODE PRE_TEST)
@@ -550,6 +585,8 @@ endif()
 # needs ImGui but not SDL's video. Built from the view's own sources: am-ui is
 # a program, not a library.
 add_executable(test_library_view test_library_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/albums_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/cover_tile.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/home_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
@@ -565,6 +602,7 @@ add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/equalizer_panel.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/settings_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/song_menu.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/song_rows.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_client_library
                                                 am_client_covers am_imgui SDL3_image::SDL3_image
@@ -585,12 +623,13 @@ add_executable(test_cover_art test_cover_art.cpp
 target_link_libraries(test_cover_art PRIVATE am_client_covers am_imgui SDL3_image::SDL3_image
                                              Catch2::Catch2WithMain)
 target_compile_definitions(test_cover_art PRIVATE
-    AM_COVER_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/covers")
+    AM_COVER_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/covers"
+    AM_WITH_TSAN=$<BOOL:${AM_ENABLE_TSAN}>)
 if(WIN32)
     target_link_libraries(test_cover_art PRIVATE ws2_32)
 endif()
 am_enable_warnings(test_cover_art)
-catch_discover_tests(test_cover_art)
+catch_discover_tests(test_cover_art PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
 
 # The position bar on its own.
 add_executable(test_seek_bar test_seek_bar.cpp

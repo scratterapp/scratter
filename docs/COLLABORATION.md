@@ -29,8 +29,8 @@ conditionals.
 6. Integrate cross-platform behavior only after both implementations pass their
    local tests; keep UI and daemon code free of platform branches.
 
-Platform-only changes should use the matching CI path filter. Changes to contracts,
-top-level CMake, or `cmake/` intentionally run both platform builds.
+CI builds both platforms for every pull request, except one that changes only
+documentation. On `main`, merges that land while a run is going share the next run.
 
 ## How to work an issue
 

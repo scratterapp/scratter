@@ -63,6 +63,11 @@ class KnownSongs {
             item_songs_seen_ = library.item_songs.songs;
             remember(library.item_songs.songs->tracks);
         }
+        // And the album whose page is open.
+        if (library.shown_songs.songs && library.shown_songs.songs != shown_songs_seen_) {
+            shown_songs_seen_ = library.shown_songs.songs;
+            remember(library.shown_songs.songs->tracks);
+        }
     }
 
     // The newest search's songs, the same way.
@@ -130,6 +135,7 @@ class KnownSongs {
     // made where a freed one was can't be mistaken for it.
     std::shared_ptr<const PlaylistTracksPage> tracks_seen_;
     std::shared_ptr<const PlaylistTracksPage> item_songs_seen_;
+    std::shared_ptr<const PlaylistTracksPage> shown_songs_seen_;
     std::shared_ptr<const SearchPage> search_seen_;
 };
 
