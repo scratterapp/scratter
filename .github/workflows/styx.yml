@@ -1,0 +1,38 @@
+name: Play queue spec
+
+# Checks the play queue against its written spec (tools/styx/run.py says how): new
+# made-up runs every night, and always the same ones on a pull request that touches
+# the queue. Nothing is cached: styx and Lean take about 3 GB, which would push the
+# compile caches out of the repo's 10 GB, and fetching and building them takes 2 minutes.
+on:
+  schedule:
+    - cron: "11 8 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/styx.yml"
+      - "tools/styx/**"
+      - "src/daemon/playback*"
+      - "src/daemon/play_queue*"
+      - "src/common/ipc_messages.hpp"
+
+permissions:
+  contents: read
+
+jobs:
+  styx:
+    name: Play queue spec
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang-20 clang-tidy-20 llvm-20 libclang-rt-20-dev cmake ninja-build zstd
+      - name: Check the queue
+        # The seed is printed with the result; --seed with the same number repeats a run.
+        env:
+          SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_number }}
+          RUNS: ${{ github.event_name == 'pull_request' && '5000' || '30000' }}
+        run: python3 -I tools/styx/run.py --cache "$RUNNER_TEMP/styx" --seed "$SEED" --runs "$RUNS"
