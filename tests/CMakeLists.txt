@@ -604,6 +604,7 @@ endif()
 # a program, not a library.
 add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/albums_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/artist_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_tile.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/home_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp

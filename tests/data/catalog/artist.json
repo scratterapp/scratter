@@ -1,0 +1,89 @@
+{
+  "data": [
+    {
+      "id": "1000000001",
+      "type": "artists",
+      "href": "/v1/catalog/us/artists/1000000001",
+      "attributes": {
+        "artwork": {
+          "bgColor": "1d1f21",
+          "height": 2400,
+          "url": "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/00/00/00/artist/source/{w}x{h}bb.jpg",
+          "width": 2400
+        },
+        "genreNames": ["Alternative"],
+        "name": "The Sample Quartet",
+        "url": "https://music.apple.com/us/artist/the-sample-quartet/1000000001"
+      },
+      "relationships": {
+        "albums": {
+          "href": "/v1/catalog/us/artists/1000000001/albums",
+          "next": "/v1/catalog/us/artists/1000000001/albums?offset=25",
+          "data": [
+            {
+              "id": "1440857781",
+              "type": "albums",
+              "href": "/v1/catalog/us/albums/1440857781",
+              "attributes": {
+                "artistName": "The Sample Quartet",
+                "artwork": {
+                  "height": 3000,
+                  "url": "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/00/00/00/sample/source/{w}x{h}bb.jpg",
+                  "width": 3000
+                },
+                "name": "Rooms Without Doors",
+                "releaseDate": "2019-05-24",
+                "trackCount": 3
+              }
+            },
+            {
+              "id": "1440857900",
+              "type": "albums",
+              "href": "/v1/catalog/us/albums/1440857900",
+              "attributes": {
+                "artistName": "The Sample Quartet",
+                "name": "Stairwell Sessions",
+                "releaseDate": "2021"
+              }
+            }
+          ]
+        }
+      },
+      "views": {
+        "top-songs": {
+          "href": "/v1/catalog/us/artists/1000000001/view/top-songs",
+          "next": "/v1/catalog/us/artists/1000000001/view/top-songs?offset=10",
+          "attributes": { "title": "Top Songs" },
+          "data": [
+            {
+              "id": "1440857786",
+              "type": "songs",
+              "href": "/v1/catalog/us/songs/1440857786",
+              "attributes": {
+                "albumName": "Rooms Without Doors",
+                "artistName": "The Sample Quartet",
+                "durationInMillis": 214000,
+                "name": "Hallway Light",
+                "playParams": { "id": "1440857786", "kind": "song" },
+                "trackNumber": 1
+              }
+            },
+            {
+              "id": "1440857903",
+              "type": "songs",
+              "href": "/v1/catalog/us/songs/1440857903",
+              "attributes": {
+                "albumName": "Stairwell Sessions",
+                "artistName": "The Sample Quartet",
+                "durationInMillis": 187500,
+                "name": "Second Landing",
+                "playParams": { "id": "1440857903", "kind": "song" },
+                "trackNumber": 3
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

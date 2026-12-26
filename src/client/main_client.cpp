@@ -629,6 +629,9 @@ int run_window(int argc, char** argv) {
         if (albums_view.take_scrolled()) {
             pacer.on_event(); // ImGui only scrolls in the frame after it's asked to
         }
+        if (search_view.take_scrolled()) {
+            pacer.on_event(); // the same
+        }
         // A cover that got no answer is asked for again by a frame drawn once its
         // wait is over, and with nothing playing no other frame may come (#544).
         std::optional<std::uint64_t> retry_at;

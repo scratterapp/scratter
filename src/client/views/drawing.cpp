@@ -236,4 +236,9 @@ void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which) 
     }
 }
 
+bool ends_double_click() {
+    return ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+           ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] > 1;
+}
+
 } // namespace am::client

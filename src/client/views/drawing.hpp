@@ -62,6 +62,9 @@ bool draw_fitted(ImDrawList& draw, ImVec2 pos, std::string_view text, float widt
 // each `which`, so playlists and search results are told apart at a glance.
 void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which);
 
+// Whether the mouse was just let go for a double-click's second time.
+[[nodiscard]] bool ends_double_click();
+
 // A word in small bold capitals, like the "VOL" label beside the volume.
 void small_caps(const Fonts& fonts, const char* text, ImVec4 color);
 

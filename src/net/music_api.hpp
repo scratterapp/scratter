@@ -59,7 +59,7 @@ inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
 // "..", backslashes or fragments), and contains only visible ASCII.
 [[nodiscard]] bool valid_library_next(std::string_view path) noexcept;
 
-// GET /v1/catalog/{storefront}/search for songs, albums and playlists
+// GET /v1/catalog/{storefront}/search for songs, albums, playlists and artists
 // matching `term`, up to `limit` of each (1 to kMaxSearchLimit; anything else
 // is clamped). The answer goes to CatalogParser::parse_search(). `origin` is
 // Apple's unless a test points it at a server of its own on this machine.
@@ -76,6 +76,13 @@ inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
                                                 std::string_view storefront,
                                                 std::span<const std::uint64_t> ids,
                                                 std::string_view origin = kMusicApiOrigin);
+
+// GET /v1/catalog/{storefront}/artists/{artist_id} with the artist's top songs
+// and first albums. The answer goes to CatalogParser::parse_artist().
+[[nodiscard]] HttpRequest catalog_artist_request(std::string_view developer_token,
+                                                 std::string_view storefront,
+                                                 std::uint64_t artist_id,
+                                                 std::string_view origin = kMusicApiOrigin);
 
 // GET /v1/me/library/playlists for the signed-in user's playlists, up to
 // `limit` per page (1 to kMaxLibraryLimit; clamped). Needs both tokens. The

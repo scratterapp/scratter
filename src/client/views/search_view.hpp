@@ -43,7 +43,23 @@ class SearchView {
 
     void forget_play();
 
-    void focus_box() { focus_box_ = true; }
+    // Search was opened: its box takes the keyboard, and an artist's page closes.
+    void focus_box() {
+        focus_box_ = true;
+        artist_open_ = false;
+    }
+
+    // Whether an artist's page is up instead of the results.
+    [[nodiscard]] bool artist_open() const { return artist_open_; }
+
+    // A song clicked on an artist's page, once: their top songs, from that one.
+    [[nodiscard]] std::optional<ItemPlayer::Play> take_artist_play() {
+        return std::exchange(artist_play_, std::nullopt);
+    }
+
+    // Whether the last frame put the results back where they were, once: that
+    // shows a frame later, and no event may come to draw it.
+    [[nodiscard]] bool take_scrolled() { return std::exchange(scrolled_, false); }
 
     void set_recent(RecentSearches recent) { recent_ = std::move(recent); }
     [[nodiscard]] const RecentSearches& recent() const { return recent_; }
@@ -61,6 +77,11 @@ class SearchView {
   private:
     void search_for(std::string_view term);
     void draw_recent(const Fonts& fonts);
+    void draw_artists(const Fonts& fonts, const SearchPage& page);
+    void draw_open_artist(const Fonts& fonts, bool signed_in, DaemonLink& link, SongMenu& menu,
+                          std::string_view problem);
+    // The line that says why the item clicked last didn't play, or empty.
+    [[nodiscard]] std::string item_problem(std::string_view refused) const;
     void draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu);
     struct Item {
         std::string_view id;
@@ -90,6 +111,12 @@ class SearchView {
     UserLibrary* library_ = nullptr;
     std::optional<ItemPlayer> player_;
     bool item_newest_ = false;
+
+    bool artist_open_ = false;
+    std::optional<ItemPlayer::Play> artist_play_;
+    float results_scroll_ = 0.0f; // where the results were when it was opened
+    bool restore_scroll_ = false;
+    bool scrolled_ = false;
 };
 
 } // namespace am::client

@@ -53,7 +53,7 @@ std::optional<ParseError> songs_error(std::string_view json) {
 
 TEST_CASE("the samples are there", "[catalog]") {
     for (const char* name : {"album.json", "playlist.json", "songs.json", "search.json",
-                             "search-empty.json", "not-found.json"}) {
+                             "search-empty.json", "artist.json", "not-found.json"}) {
         INFO(name);
         CHECK_FALSE(read_sample(name).empty());
     }
@@ -152,6 +152,84 @@ TEST_CASE("a search gives songs, albums and playlists", "[catalog]") {
     REQUIRE(results->playlists.size() == 1);
     CHECK(results->playlists[0].name == "Late Night Sample");
     CHECK(results->playlists[0].description == "Quiet songs for late nights."); // only a short one
+}
+
+TEST_CASE("a search gives artists, apart from ones without a page to ask for", "[catalog]") {
+    Fixture f;
+    const PaddedBody body(R"({"results":{"artists":{"data":[
+        {"id":"1000000001","type":"artists","attributes":{"name":"The Sample Quartet",
+         "artwork":{"url":"https://example.invalid/{w}x{h}.jpg","width":800,"height":800}},
+         "relationships":{"albums":{"data":[{"id":"7","type":"albums"}]}}},
+        {"id":"r.12","type":"artists","attributes":{"name":"A Library One"}},
+        {"id":"12","type":"curators","attributes":{"name":"A Radio Show"}},
+        {"id":"1000000002"}
+    ]}}})");
+    const auto results = f.parser.parse_search(body.span(), f.arena);
+    REQUIRE(results.has_value());
+    REQUIRE(results->artists.size() == 2);
+    CHECK(results->artists[0].id == 1000000001);
+    CHECK(results->artists[0].name == "The Sample Quartet");
+    CHECK(results->artists[0].artwork.url_template == "https://example.invalid/{w}x{h}.jpg");
+    CHECK(results->artists[0].artwork.width == 800);
+    CHECK(results->artists[1].id == 1000000002);
+    CHECK(results->artists[1].name.empty());
+
+    const PaddedBody no_id(R"({"results":{"artists":{"data":[{"type":"artists"}]}}})");
+    CHECK(f.parser.parse_search(no_id.span(), f.arena).error() == ParseError::NoResource);
+}
+
+TEST_CASE("an artist comes with their top songs and albums", "[catalog]") {
+    Fixture f;
+    const PaddedBody body(read_sample("artist.json"));
+    const auto page = f.parser.parse_artist(body.span(), f.arena);
+    REQUIRE(page.has_value());
+    CHECK(page->artist.id == 1000000001);
+    CHECK(page->artist.name == "The Sample Quartet");
+    CHECK(page->artist.artwork.width == 2400);
+    REQUIRE(page->top_songs.size() == 2);
+    CHECK(page->top_songs[0].title == "Hallway Light");
+    CHECK(page->top_songs[0].catalog_id == 1440857786);
+    CHECK(page->top_songs[0].duration_micros == 214'000'000);
+    CHECK(page->top_songs[1].album == "Stairwell Sessions");
+    REQUIRE(page->albums.size() == 2);
+    CHECK(page->albums[0].kind == am::net::HomeItemKind::Album);
+    CHECK(page->albums[0].name == "Rooms Without Doors");
+    CHECK(page->albums[0].href == "/v1/catalog/us/albums/1440857781");
+    CHECK(page->albums[1].id == "1440857900");
+}
+
+TEST_CASE("an artist without songs or albums is still one", "[catalog]") {
+    Fixture f;
+    for (const std::string_view json : {
+             R"({"data":[{"id":"5","type":"artists","attributes":{"name":"New"}}]})",
+             R"({"data":[{"id":"5","attributes":{"name":"New"},"views":null,"relationships":{}}]})",
+             R"({"data":[{"id":"5","attributes":{"name":"New"},"views":{"top-songs":{"data":[]}},
+                 "relationships":{"albums":{"data":null}}}]})",
+         }) {
+        INFO(json);
+        const PaddedBody body(json);
+        const auto page = f.parser.parse_artist(body.span(), f.arena);
+        REQUIRE(page.has_value());
+        CHECK(page->artist.name == "New");
+        CHECK(page->top_songs.empty());
+        CHECK(page->albums.empty());
+    }
+}
+
+TEST_CASE("an artist answer that can't be read is an error", "[catalog]") {
+    Fixture f;
+    const auto error = [&](std::string_view json) {
+        const PaddedBody body(json);
+        return f.parser.parse_artist(body.span(), f.arena).error();
+    };
+    CHECK(error(read_sample("not-found.json")) == ParseError::NoResource);
+    CHECK(error(R"({"data":[]})") == ParseError::NoResource);
+    CHECK(error(R"({"data":[{"id":"5","type":"albums"}]})") == ParseError::NoResource);
+    CHECK(error(R"({"data":[{"id":"5","attributes":{"name":3}}]})") == ParseError::WrongType);
+    CHECK(error(R"({"data":[{"id":"5","views":{"top-songs":{"data":7}}}]})") ==
+          ParseError::WrongType);
+    const std::string whole = read_sample("artist.json");
+    CHECK(error(whole.substr(0, whole.size() / 2)) == ParseError::NotJson);
 }
 
 TEST_CASE("a search with no matches is empty, not an error", "[catalog]") {
@@ -297,7 +375,8 @@ TEST_CASE("something that isn't JSON is an error", "[catalog]") {
 
 TEST_CASE("every cut-short sample is an error, never a crash", "[catalog]") {
     Fixture f;
-    for (const char* name : {"album.json", "playlist.json", "songs.json", "search.json"}) {
+    for (const char* name :
+         {"album.json", "playlist.json", "songs.json", "search.json", "artist.json"}) {
         const std::string json = read_sample(name);
         // Trailing whitespace can go without changing the document.
         const std::size_t end = json.find_last_not_of(" \n") + 1;
@@ -309,6 +388,7 @@ TEST_CASE("every cut-short sample is an error, never a crash", "[catalog]") {
             CHECK_FALSE(f.parser.parse_playlist(body.span(), f.arena).has_value());
             CHECK_FALSE(f.parser.parse_songs(body.span(), f.arena).has_value());
             CHECK_FALSE(f.parser.parse_search(body.span(), f.arena).has_value());
+            CHECK_FALSE(f.parser.parse_artist(body.span(), f.arena).has_value());
         }
     }
 }

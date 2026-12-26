@@ -141,7 +141,7 @@ HttpRequest catalog_search_request(std::string_view developer_token, std::string
     std::string url(origin);
     url += "/v1/catalog/";
     url += query_escape(storefront);
-    url += "/search?types=songs,albums,playlists&limit=";
+    url += "/search?types=songs,albums,playlists,artists&limit=";
     url += std::to_string(clamped);
     url += "&term=";
     url += query_escape(term);
@@ -164,6 +164,20 @@ HttpRequest catalog_songs_request(std::string_view developer_token, std::string_
         }
         url += std::to_string(ids[i]);
     }
+    return HttpRequest{
+        .url = std::move(url),
+        .headers = auth_headers(developer_token),
+    };
+}
+
+HttpRequest catalog_artist_request(std::string_view developer_token, std::string_view storefront,
+                                   std::uint64_t artist_id, std::string_view origin) {
+    std::string url(origin);
+    url += "/v1/catalog/";
+    url += query_escape(storefront);
+    url += "/artists/";
+    url += std::to_string(artist_id);
+    url += "?views=top-songs&include=albums";
     return HttpRequest{
         .url = std::move(url),
         .headers = auth_headers(developer_token),
