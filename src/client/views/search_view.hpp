@@ -84,6 +84,7 @@ class SearchView {
     [[nodiscard]] std::string item_problem(std::string_view refused) const;
     void draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu);
     struct Item {
+        net::HomeItemKind kind;
         std::string_view id;
         std::string_view href;
         std::string_view name;

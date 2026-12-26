@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace am::client {
 
@@ -274,9 +275,11 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
                    ? song_answer_line(asked_outcome_)
                    : std::string_view{};
     };
-    if (home_open_ && home_ != nullptr && signed_in) {
+    // Over the pane it was opened from, which stays lit in the side bar.
+    item_page_ = item_page_ && signed_in && albums_ != nullptr && albums_->page_open();
+    if (home_open_ && !item_page_ && home_ != nullptr && signed_in) {
         home_->draw(fonts, refused(home_->asked_id()), song_menu_);
-    } else if (albums_open_ && albums_ != nullptr && signed_in) {
+    } else if ((albums_open_ || item_page_) && albums_ != nullptr && signed_in) {
         if (const auto play = albums_->draw(fonts, state, link, song_menu_, active_playlist_id_,
                                             refused(albums_->open_id()), asked_label_)) {
             // Its Play starts with any song while shuffled, as a playlist's does.
@@ -300,6 +303,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     } else {
         draw_playlist(fonts, state, lib, link);
     }
+    follow_item_page();
     ImGui::EndChild();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
@@ -334,6 +338,30 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::End();
 }
 
+// Opens the page Show songs asked for, and puts the pane it covered back where it
+// was scrolled to once that page is closed. In the middle's window.
+void LibraryView::follow_item_page() {
+    if (back_to_scroll_) {
+        ImGui::SetScrollY(*back_to_scroll_);
+        back_to_scroll_.reset();
+        scrolled_ = true;
+    }
+    if (std::optional<ShownItem> item = song_menu_.take_shown(); item && albums_ != nullptr) {
+        covered_scroll_ = ImGui::GetScrollY();
+        const bool artist = search_open_ && search_->artist_open();
+        albums_->show(std::move(*item), home_open_     ? "Back to Home"
+                                        : artist       ? "Back to the artist"
+                                        : search_open_ ? "Back to Search"
+                                                       : "All albums");
+        item_page_ = true;
+        scroll_to_top_ = true;
+    } else if (item_page_ && !albums_->page_open()) {
+        item_page_ = false;
+        back_to_scroll_ = covered_scroll_;
+        song_menu_.picked_elsewhere(); // a double-click's second isn't for what's under it
+    }
+}
+
 void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
@@ -343,7 +371,7 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
 
     if (home_ != nullptr) {
         ImGui::PushID("home");
-        if (side_bar_item("Home", home_open_) && !home_open_) {
+        if (side_bar_item("Home", home_open_) && (!home_open_ || item_page_)) {
             close_panes();
             home_open_ = true;
             home_->opened();
@@ -352,7 +380,8 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     }
     if (search_ != nullptr) {
         ImGui::PushID("search");
-        if (side_bar_item("Search", search_open_) && (!search_open_ || search_->artist_open())) {
+        if (side_bar_item("Search", search_open_) &&
+            (!search_open_ || item_page_ || search_->artist_open())) {
             close_panes();
             search_open_ = true;
             search_->focus_box();
@@ -363,7 +392,7 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
         ImGui::PushID("albums");
         if (side_bar_item("Albums", albums_open_)) {
             albums_->show_all(); // from an album's page too
-            if (!albums_open_) {
+            if (!albums_open_ || item_page_) {
                 close_panes();
                 albums_open_ = true;
             }
@@ -560,6 +589,8 @@ void LibraryView::close_panes() {
     search_open_ = false;
     albums_open_ = false;
     settings_open_ = false;
+    item_page_ = false;
+    back_to_scroll_.reset();
     scroll_to_top_ = true;
 }
 
