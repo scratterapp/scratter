@@ -1,19 +1,20 @@
 #pragma once
 
-// What the window remembers for next time: the theme (#464), and where it was
-// (#610). Lines of key=value in window.ini, in the folder pal::settings_dir()
-// gives, next to the daemon's settings.ini:
+// What the window remembers for next time: the theme (#464), the text size
+// (#683) and where it was (#610). Lines of key=value in window.ini, in the folder
+// pal::settings_dir() gives, next to the daemon's settings.ini:
 //
 //   theme=midnight
+//   text_size=large
 //   place=200,120,1024,600
 //   maximized=yes
 //
 // `place` is x, y, width and height, as SDL counts them, and `maximized` is only
-// there for a window that was.
+// there for a window that was. `text_size` is only there when it isn't normal.
 //
 // A file of its own, since the window and the daemon run and save at the same
 // time. Someone may have edited it, or a newer window written it: a line it
-// doesn't know is skipped, and an unknown theme is the usual one.
+// doesn't know is skipped, and an unknown theme or text size is the usual one.
 
 #include "client/small_file.hpp"
 #include "client/theme.hpp"
@@ -61,6 +62,7 @@ struct WindowPlace {
 
 struct WindowSettings {
     ThemeId theme = kThemes[0].id;
+    TextSize text_size = TextSize::Normal;
     std::optional<WindowPlace> place = std::nullopt; // none before the first close
 
     friend bool operator==(const WindowSettings&, const WindowSettings&) = default;
@@ -68,6 +70,13 @@ struct WindowSettings {
 
 [[nodiscard]] inline std::string window_settings_text(const WindowSettings& settings) {
     std::string text = std::string{"theme="} + theme_of(settings.theme).key + "\n";
+    for (const TextSizeChoice& size : kTextSizes) {
+        if (size.id == settings.text_size && size.id != TextSize::Normal) {
+            text += "text_size=";
+            text += size.key;
+            text += '\n';
+        }
+    }
     if (const auto& place = settings.place) {
         text += "place=" + std::to_string(place->x) + "," + std::to_string(place->y) + "," +
                 std::to_string(place->width) + "," + std::to_string(place->height) + "\n";
@@ -107,6 +116,7 @@ struct WindowSettings {
 [[nodiscard]] inline WindowSettings read_window_settings_text(std::string_view text) {
     constexpr std::string_view kThemeKey = "theme=";
     constexpr std::string_view kPlaceKey = "place=";
+    constexpr std::string_view kTextSizeKey = "text_size=";
     WindowSettings settings;
     bool maximized = false;
     while (!text.empty()) {
@@ -120,6 +130,12 @@ struct WindowSettings {
             maximized = true;
         } else if (line.starts_with(kPlaceKey)) {
             settings.place = read_window_place(line.substr(kPlaceKey.size()));
+        } else if (line.starts_with(kTextSizeKey)) {
+            for (const TextSizeChoice& size : kTextSizes) {
+                if (line.substr(kTextSizeKey.size()) == size.key) {
+                    settings.text_size = size.id;
+                }
+            }
         }
         if (!line.starts_with(kThemeKey)) {
             continue;

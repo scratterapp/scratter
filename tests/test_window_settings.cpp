@@ -15,10 +15,13 @@
 
 namespace {
 
+using am::client::kTextSizes;
 using am::client::kThemes;
 using am::client::load_window_settings;
 using am::client::read_window_settings_text;
 using am::client::save_window_settings;
+using am::client::TextSize;
+using am::client::TextSizeChoice;
 using am::client::Theme;
 using am::client::ThemeId;
 using am::client::window_settings_file;
@@ -133,4 +136,24 @@ TEST_CASE("a place that makes no sense is no place (#610)", "[window_settings]")
         CHECK(read_window_settings_text("theme=rose\nmaximized=yes\nplace=" + std::string{bad}) ==
               WindowSettings{.theme = ThemeId::Rose});
     }
+}
+
+TEST_CASE("the text size survives being saved and read (#683)", "[window_settings]") {
+    const Folder folder;
+    for (const TextSizeChoice& size : kTextSizes) {
+        CAPTURE(size.key);
+        CHECK(save_window_settings(folder.path(), {.text_size = size.id}).has_value());
+        CHECK(load_window_settings(folder.path()).text_size == size.id);
+    }
+    CHECK(window_settings_text({.text_size = TextSize::Large}) == "theme=green\ntext_size=large\n");
+    CHECK(window_settings_text({.text_size = TextSize::Normal}) == "theme=green\n");
+}
+
+TEST_CASE("an unknown text size is the normal one (#683)", "[window_settings]") {
+    for (const char* bad :
+         {"text_size=", "text_size=huge", "text_size=Large", "text_size", "text_size=large "}) {
+        CAPTURE(bad);
+        CHECK(read_window_settings_text(bad) == WindowSettings{});
+    }
+    CHECK(read_window_settings_text("text_size=small\r\n").text_size == TextSize::Small);
 }
