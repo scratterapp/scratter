@@ -36,6 +36,10 @@ std::string_view trimmed(std::string_view text) {
 
 } // namespace
 
+std::string song_link(std::uint64_t catalog_id) {
+    return "https://music.apple.com/song/" + std::to_string(catalog_id);
+}
+
 void SongMenu::picked_elsewhere() { picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left); }
 
 void SongMenu::follow(const DaemonState& state) {
@@ -165,6 +169,13 @@ SongMenu::Menu SongMenu::menu(bool song) {
         }
         if (song) {
             draw_playlists();
+            if (ImGui::MenuItem("Copy link")) {
+                picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+                note_failed_ = false;
+                note_.clear();
+                ImGui::SetClipboardText(song_link(opened_id_).c_str());
+                say("Copied the link to " + in_quotes(opened_title_), false);
+            }
         }
         ImGui::EndPopup();
     }

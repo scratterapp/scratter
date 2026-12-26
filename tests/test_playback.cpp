@@ -1939,6 +1939,47 @@ TEST_CASE("removing the last song while it plays stops on the new last one",
     }
 }
 
+TEST_CASE("what's loaded after removing the last song while it played plays (#663)",
+          "[playback][queue][edit]") {
+    SongFixture f({song(1), song(2)}, 1);
+    SECTION("while it plays") {}
+    SECTION("while it's paused") { f.command(PlaybackState::Paused); }
+    CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    SECTION("at once") {}
+    SECTION("after a sign-in, which doesn't start it itself") {
+        CHECK(f.playback->on_signed_in() == CommandStatus::Ok);
+        CHECK(f.playback->switching());
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
+    CHECK(f.playback->load(song(3)) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 3);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+}
+
+TEST_CASE("what's loaded after removing the last song of a stopped queue stays stopped",
+          "[playback][queue][edit]") {
+    SongFixture f({song(1), song(2)}, 1);
+    SECTION("stopped before") { f.command(PlaybackState::Stopped); }
+    SECTION("played and stopped after") {
+        CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+        f.playback->tick();
+        f.command(PlaybackState::Playing);
+        f.command(PlaybackState::Stopped);
+    }
+    if (f.playback->queue().size() == 2) {
+        CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+        f.playback->tick();
+    }
+    CHECK(f.playback->load(song(3)) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+}
+
 TEST_CASE("removing the only song leaves nothing loaded", "[playback][queue][edit]") {
     SongFixture f({song(1)});
     CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok);
@@ -1993,6 +2034,24 @@ TEST_CASE("a browser that won't start keeps the song from being removed",
 
     CHECK(f.playback->remove(1, now) == CommandStatus::Ok);
     CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok); // to nothing: no browser
+}
+
+TEST_CASE("Previous fails when the browser won't start, for a restart too (#664)",
+          "[playback][queue]") {
+    SongFixture f({song(1), song(2)}, 1);
+    f.page_answer = CommandStatus::Failed;
+    SECTION("to the song before") {}
+    SECTION("to the start of a song whose length is known") {
+        f.playback->take_song(track_of(2).track);
+        f.move_to(10s);
+    }
+    const std::uint32_t now = revision(f);
+    CHECK(f.playback->press_previous() == CommandStatus::Failed);
+    CHECK_FALSE(f.playback->seeking());
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.playback->queue().index() == 1);
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    CHECK(revision(f) == now);
 }
 
 TEST_CASE("an edit during a switch moves where it's going", "[playback][queue][edit][switch]") {

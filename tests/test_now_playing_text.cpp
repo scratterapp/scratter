@@ -357,3 +357,21 @@ TEST_CASE("the window's title names the song while there is one", "[now_playing]
     back.has_track = false;
     CHECK(title_with_song(back, "App") == "App");
 }
+
+TEST_CASE("only a song that plays or is paused is marked in the lists (#636)", "[now_playing]") {
+    using am::client::playing_song;
+    using am::common::PlaybackState;
+    DaemonState state;
+    CHECK(playing_song(state) == 0);
+    state.has_track = true;
+    state.track_source = am::common::TrackSource::Catalog;
+    state.track_catalog_id = 41;
+    CHECK(playing_song(state) == 0); // stopped
+    for (const auto playback :
+         {PlaybackState::Playing, PlaybackState::Buffering, PlaybackState::Paused}) {
+        state.playback = playback;
+        CHECK(playing_song(state) == 41);
+    }
+    state.track_source = am::common::TrackSource::Tone;
+    CHECK(playing_song(state) == 0);
+}
