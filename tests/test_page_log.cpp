@@ -1,6 +1,3 @@
-// What the hidden browser says, made safe for the daemon's log
-// (src/daemon/cef_host/page_log.hpp).
-
 #include "daemon/cef_host/page_log.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -17,7 +14,7 @@ TEST_CASE("a page line can't steer the terminal, and a long one is cut", "[page]
     CHECK(loggable(std::string(1000, '!')) == std::string(512, '!'));
     CHECK(loggable("abcdef", 3) == "abc");
     CHECK(loggable("").empty());
-    CHECK(loggable("Sigur Rós") == "Sigur Rós"); // UTF-8 stays
+    CHECK(loggable("Sigur Rós") == "Sigur Rós");
     CHECK(loggable("a\xC2\x9B"
                    "31mb\xFF") == "a?31mb?"); // C1 CSI, and a byte that isn't UTF-8
 }
@@ -45,7 +42,7 @@ TEST_CASE("only the origin of an address reaches the log", "[page]") {
     CHECK(origin_for_log("https://api.music.apple.com/v1/me?x=1") == "https://api.music.apple.com");
     CHECK(origin_for_log("https://evil.example?token=secret") == "https://evil.example");
     CHECK(origin_for_log("https://evil.example#token=secret") == "https://evil.example");
-    // A backslash ends the host too, as it does in Chromium for https.
+    // As in Chromium, a backslash ends an https host too.
     CHECK(origin_for_log("https://evil.example\\?token=secret") == "https://evil.example");
     CHECK(origin_for_log("https://user:secret@evil.example/x") == "https://evil.example");
     CHECK(origin_for_log("https://evil.example") == "https://evil.example");
@@ -53,14 +50,11 @@ TEST_CASE("only the origin of an address reaches the log", "[page]") {
     CHECK(origin_for_log("https://evil\x1b[31m.example/") == "https://evil?[31m.example");
     CHECK(origin_for_log("https://" + std::string(500, 'a') + ".example/") == "https:(hidden)");
 
-    // No scheme://host to show: nothing of it at all.
     CHECK(origin_for_log("javascript:alert(document.cookie)") == "(an address)");
     CHECK(origin_for_log("data:text/html,<script>") == "(an address)");
     CHECK(origin_for_log("") == "(an address)");
     CHECK(origin_for_log("://x") == "(an address)");
 
-    // The scheme ends at the first ':', so a "://" later in the address
-    // doesn't make the rest of it look like a scheme.
     CHECK(origin_for_log("javascript:fetch('/x?token=eyJhbGciOi&u=https://evil.example')") ==
           "(an address)");
     CHECK(origin_for_log("data:text/plain,eyJhbGciOi://x") == "(an address)");

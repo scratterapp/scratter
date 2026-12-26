@@ -1,11 +1,3 @@
-// Tests for the Linux ALSA AudioSink backend (src/pal/linux/alsa_sink.cpp)
-// and PipeWire -> ALSA fallback dispatch.
-//
-// Unit tests cover sample conversion, format validation, and exclusive hw:
-// device selection with no audio hardware required. Integration tests open
-// ALSA's built-in "null" PCM plugin and skip cleanly (AM_TEST_SKIPPED) if
-// unavailable in the environment.
-
 #include "audio_sink.hpp"
 #include "pal/linux/alsa_sink_internal.hpp"
 
@@ -198,7 +190,6 @@ TEST_CASE("convert_float_to_pcm handles S24_LE low-3-byte container with clampin
     CHECK(read_le32(&out[20]) == -8388607);
     CHECK(read_le32(&out[24]) == 0);
 
-    // Check explicit ALSA S24_LE byte layout (low 3 bytes + sign-extended MSB).
     CHECK(std::to_integer<unsigned>(out[4]) == 0xFFU);
     CHECK(std::to_integer<unsigned>(out[5]) == 0xFFU);
     CHECK(std::to_integer<unsigned>(out[6]) == 0x7FU);
@@ -218,7 +209,6 @@ TEST_CASE("convert_float_to_pcm handles S24_3LE packed 3-byte format with clampi
 
     convert_float_to_pcm(input, SampleFormat::S24_3Le, out);
 
-    // 0.0f -> 00 00 00
     CHECK(std::to_integer<unsigned>(out[0]) == 0x00U);
     CHECK(std::to_integer<unsigned>(out[1]) == 0x00U);
     CHECK(std::to_integer<unsigned>(out[2]) == 0x00U);
@@ -233,7 +223,6 @@ TEST_CASE("convert_float_to_pcm handles S24_3LE packed 3-byte format with clampi
     CHECK(std::to_integer<unsigned>(out[7]) == 0x00U);
     CHECK(std::to_integer<unsigned>(out[8]) == 0x80U);
 
-    // Clamped +1.25f -> FF FF 7F
     CHECK(std::to_integer<unsigned>(out[9]) == 0xFFU);
     CHECK(std::to_integer<unsigned>(out[10]) == 0xFFU);
     CHECK(std::to_integer<unsigned>(out[11]) == 0x7FU);
@@ -243,7 +232,6 @@ TEST_CASE("convert_float_to_pcm handles S24_3LE packed 3-byte format with clampi
     CHECK(std::to_integer<unsigned>(out[13]) == 0x00U);
     CHECK(std::to_integer<unsigned>(out[14]) == 0x80U);
 
-    // NaN -> 00 00 00
     CHECK(std::to_integer<unsigned>(out[15]) == 0x00U);
     CHECK(std::to_integer<unsigned>(out[16]) == 0x00U);
     CHECK(std::to_integer<unsigned>(out[17]) == 0x00U);
@@ -266,7 +254,6 @@ TEST_CASE("convert_float_to_pcm handles S16_LE with clamping and NaN", "[audio][
 }
 
 TEST_CASE("convert_float_to_pcm preserves multi-channel interleaved order", "[audio][alsa]") {
-    // 2 frames of 4-channel audio: [FL, FR, RL, RR] x 2.
     const std::array<float, 8> input = {1.0f, -1.0f, 0.5f, -0.5f, 0.0f, 0.25f, -0.25f, 1.0f};
 
     std::array<std::byte, input.size() * 2> s16_out{};
@@ -280,7 +267,6 @@ TEST_CASE("convert_float_to_pcm preserves multi-channel interleaved order", "[au
     CHECK(read_le16(&s16_out[12]) == -8192);
     CHECK(read_le16(&s16_out[14]) == 32767);
 
-    // Truncated output buffer stops cleanly without overflowing.
     std::array<std::byte, 4> short_out{};
     convert_float_to_pcm(input, SampleFormat::S16Le, short_out);
     CHECK(read_le16(&short_out[0]) == 32767);
@@ -307,8 +293,6 @@ TEST_CASE("ALSA device selection helpers filter exclusive hw: hints and resolve 
     CHECK(selected[1] == "hw:CARD=DAC,DEV=0");
     CHECK(selected[2] == "hw:0,1");
 
-    // HDMI and DisplayPort outputs go after the card's other outputs, even
-    // when ALSA lists them first.
     const std::array<DeviceHint, 3> with_display = {{
         {.name = "hw:CARD=PCH,DEV=3", .ioid = "Output", .desc = "HDA Intel PCH, HDMI 0"},
         {.name = "hw:CARD=NVidia,DEV=7", .ioid = "", .desc = "HDA NVidia, DisplayPort 1"},
@@ -322,7 +306,6 @@ TEST_CASE("ALSA device selection helpers filter exclusive hw: hints and resolve 
     CHECK(is_display_audio("HDA Intel PCH, HDMI 0\nHDMI Audio Output"));
     CHECK_FALSE(is_display_audio("USB Audio DAC"));
 
-    // A busy card stops the search; a card that can't do the format doesn't.
     CHECK_FALSE(
         try_next_exclusive_candidate(std::make_error_code(std::errc::device_or_resource_busy)));
     CHECK(try_next_exclusive_candidate(std::make_error_code(std::errc::not_supported)));
@@ -398,19 +381,15 @@ TEST_CASE("ALSA shared sink plays, stops, restarts and cleans up on null PCM", "
     CHECK(sink->format().sample_rate_hz == 48000);
     CHECK(sink->format().channels == 2);
 
-    // Inactive before start().
     std::this_thread::sleep_for(50ms);
     CHECK(counters.calls.load() == 0);
 
-    // Harmless stop() before start().
     CHECK(sink->stop());
 
     REQUIRE(sink->start());
-    // Repeated start() is harmless.
     CHECK(sink->start());
     REQUIRE(wait_for_calls(counters, 3));
     REQUIRE(sink->stop());
-    // Repeated stop() is harmless.
     CHECK(sink->stop());
 
     const int calls = counters.calls.load();
@@ -419,11 +398,9 @@ TEST_CASE("ALSA shared sink plays, stops, restarts and cleans up on null PCM", "
     CHECK(counters.largest.load() % 2 == 0);
     CHECK(counters.thread.load() != std::this_thread::get_id());
 
-    // Once stop() returns, render() does not run again.
     std::this_thread::sleep_for(60ms);
     CHECK(counters.calls.load() == calls);
 
-    // Restart after stop.
     REQUIRE(sink->start());
     REQUIRE(wait_for_calls(counters, calls + 3));
     REQUIRE(sink->stop());
@@ -527,11 +504,8 @@ TEST_CASE("moving an ALSA sink over another stops the replaced one cleanly", "[a
 
 TEST_CASE("exclusive mode fails on a device it can't open instead of falling back",
           "[audio][alsa]") {
-    // Even if a PipeWire daemon is running, an invalid exclusive device fails
-    // instead of silently falling back to Shared mode. (Exclusive tests always
-    // name a device: with none, they'd list the machine's real cards and ask
-    // PipeWire to hand each one over, cutting off whatever the developer is
-    // listening to while the tests run.)
+    // Exclusive tests must name a device: with none they'd take the machine's real cards from
+    // PipeWire, cutting off the developer's audio.
     const ScopedEnv bad_alsa("SCRATTER_ALSA_DEVICE", "am-test-no-such-exclusive-device");
     auto bad = AudioSink::open(
         {.sample_rate_hz = 48000, .channels = 2}, [](std::span<float>) noexcept {},

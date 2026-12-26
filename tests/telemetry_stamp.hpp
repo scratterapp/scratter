@@ -1,9 +1,5 @@
 #pragma once
 
-// Test helper: a TelemetrySnapshot where every field is derived from one
-// number, so a reader can tell whether all of it came from the same write.
-// Floats are built from bit patterns so the check is bitwise, not approximate.
-
 #include "common/telemetry_shm.hpp"
 
 #include <array>
@@ -36,7 +32,6 @@ inline common::TelemetrySnapshot stamped(std::uint64_t n) {
     return s;
 }
 
-// True if every field of `s` agrees with track_catalog_id.
 inline bool is_consistent(const common::TelemetrySnapshot& s) {
     using Bytes = std::array<std::byte, sizeof(common::TelemetrySnapshot)>;
     return std::bit_cast<Bytes>(s) == std::bit_cast<Bytes>(stamped(s.track_catalog_id));

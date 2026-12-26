@@ -1,8 +1,5 @@
 #pragma once
 
-// Plays a whole playlist or album from a click on it (Home, Search): asks
-// UserLibrary for its songs, and hands over the queue once they're here.
-
 #include "client/library.hpp"
 #include "client/user_library.hpp"
 
@@ -27,7 +24,6 @@ class ItemPlayer {
         PlaylistQueue queue;
     };
 
-    // `href` is its address from Apple (net::HomeItem::href).
     void ask(std::string_view href, std::string_view id, std::string_view name) {
         id_ = std::string{id};
         name_ = std::string{name};
@@ -35,7 +31,6 @@ class ItemPlayer {
         asked_ = library_.fetch_item_songs(href);
     }
 
-    // `name` was clicked but can't be asked for; `why` says so.
     void refuse(std::string_view name, std::string_view why) {
         asked_ = 0;
         id_.clear();
@@ -43,8 +38,7 @@ class ItemPlayer {
         problem_ = std::string{why};
     }
 
-    // What was asked for last, once its songs are here. Comes out once. With
-    // `shuffle` it starts with any of them: the daemon shuffles only the rest.
+    // With `shuffle` it starts at any song: the daemon shuffles only the ones after it.
     [[nodiscard]] std::optional<Play> take(std::mt19937_64* shuffle) {
         if (asked_ == 0) {
             return std::nullopt;
@@ -53,7 +47,7 @@ class ItemPlayer {
         if (songs.id == asked_ && songs.status == FetchStatus::Loading) {
             return std::nullopt;
         }
-        const bool ours = songs.id == asked_; // not cleared or replaced meanwhile
+        const bool ours = songs.id == asked_;
         asked_ = 0;
         if (!ours || songs.status == FetchStatus::Idle) {
             return std::nullopt;
@@ -72,20 +66,17 @@ class ItemPlayer {
         return Play{.id = id_, .name = name_, .queue = std::move(queue)};
     }
 
-    // Something else was played: one still waiting for its songs is off.
     void forget() { asked_ = 0; }
 
     [[nodiscard]] bool waiting() const { return asked_ != 0; }
     [[nodiscard]] bool waiting_for(std::string_view id) const { return asked_ != 0 && id_ == id; }
-    // The id of the one asked for last, or empty.
     [[nodiscard]] const std::string& id() const { return id_; }
-    // The name of the one asked for last, and why its songs didn't come.
     [[nodiscard]] const std::string& name() const { return name_; }
     [[nodiscard]] const std::string& problem() const { return problem_; }
 
   private:
     UserLibrary& library_;
-    std::uint64_t asked_ = 0; // UserLibrary::fetch_item_songs()'s id; 0: nothing to wait for
+    std::uint64_t asked_ = 0;
     std::string id_;
     std::string name_;
     std::string problem_;

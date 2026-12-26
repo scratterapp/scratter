@@ -1,19 +1,5 @@
-// Plays a 440 Hz sine through the ring buffer and the platform AudioSink, and
-// counts late buffers (underruns). This is the Phase 2 "does it actually make
-// sound" check (issues #19 and #14). It's not run by ctest because it needs speakers and ears.
-//
-//   ./build/linux-debug/tests/manual/play_sine [seconds]
-//   .\build\windows-msvc-debug\tests\manual\play_sine.exe [seconds]
-//
-// To check the audio thread makes no syscalls once it's running:
-//
-//   strace -f -tt -o trace.txt ./build/linux-debug/tests/manual/play_sine 5
-//
-// then find PipeWire's data thread in trace.txt (its id shows up once the
-// stream starts) and check that nothing from it appears while the sine plays.
-//
-// The main thread plays CEF's part: it keeps the ring buffer topped up
-// to the spec's 4096-frame target, 512 frames at a time.
+// Plays a sine through the ring and sink and counts underruns (#19, #14); needs speakers, so not in
+// ctest.
 
 #include "audio_sink.hpp"
 #include "common/spsc_ring_buffer.hpp"
@@ -35,16 +21,15 @@
 
 namespace {
 
-constexpr std::size_t kCapacityFrames = 16384; // spec 3.1.4: ~341 ms at 48 kHz
-constexpr std::size_t kTargetFrames = 4096;    // ~85 ms
-constexpr std::size_t kPacketFrames = 512;     // what CEF delivers per packet
+constexpr std::size_t kCapacityFrames = 16384;
+constexpr std::size_t kTargetFrames = 4096;
+constexpr std::size_t kPacketFrames = 512;
 constexpr std::uint32_t kSampleRate = 48000;
 constexpr float kFrequency = 440.0f;
-constexpr float kVolume = 0.2f; // quiet: this goes straight to your speakers
+constexpr float kVolume = 0.2f;
 
 using RingBuffer = am::common::LockFreeSpscAudioBuffer<float, kCapacityFrames, 2>;
 
-// Writes the next stretch of the sine into `out` (interleaved stereo).
 struct SineGenerator {
     float phase = 0.0f;
     float step = 2.0f * std::numbers::pi_v<float> * kFrequency / static_cast<float>(kSampleRate);
@@ -52,8 +37,8 @@ struct SineGenerator {
     void fill(std::span<float> out) {
         for (std::size_t i = 0; i + 1 < out.size(); i += 2) {
             const float sample = kVolume * std::sin(phase);
-            out[i] = sample;     // left
-            out[i + 1] = sample; // right
+            out[i] = sample;
+            out[i + 1] = sample;
             phase += step;
             if (phase >= 2.0f * std::numbers::pi_v<float>) {
                 phase -= 2.0f * std::numbers::pi_v<float>;
@@ -62,10 +47,7 @@ struct SineGenerator {
     }
 };
 
-// Tops the buffer up to the target. Returns how many frames it wrote.
 std::size_t top_up(RingBuffer& ring, SineGenerator& sine) {
-    // reserve_write(capacity) reports all the free space; we then commit only
-    // what's needed to reach the target.
     auto space = ring.reserve_write(kCapacityFrames);
     const std::size_t filled = kCapacityFrames - space.frames_reserved;
     if (filled >= kTargetFrames) {
@@ -100,13 +82,10 @@ int main(int argc, char** argv) {
                     locked.error().message().c_str());
     }
 
-    // Pre-fill to the target before any audio is pulled.
     SineGenerator sine;
     while (top_up(*ring, sine) > 0) {
     }
 
-    // "buffers" counts every time the sink asked us for audio; "late" counts the
-    // times the ring buffer didn't have enough ready (an underrun).
     std::atomic<std::size_t> late{0};
     std::atomic<std::size_t> buffers{0};
 
@@ -119,7 +98,6 @@ int main(int argc, char** argv) {
                               out.begin() + static_cast<std::ptrdiff_t>(in.first.size()));
             ring->commit_read(in.frames_reserved);
             if (in.frames_reserved < wanted) {
-                // Ran dry: pad with silence and count it.
                 std::ranges::fill(out.subspan(in.frames_reserved * 2), 0.0f);
                 late.fetch_add(1, std::memory_order_relaxed);
             }

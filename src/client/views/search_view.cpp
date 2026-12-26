@@ -12,8 +12,6 @@ namespace am::client {
 
 namespace {
 
-// Whether the click that ends in this frame is a double-click's second. The
-// first may have been on a recent search, which put these results under it.
 bool ends_double_click() {
     return ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
            ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] > 1;
@@ -51,8 +49,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     ImGui::PopFont();
     ImGui::Dummy({0.0f, em * 0.3f});
 
-    // The box, and a button beside it for those who reach for the mouse.
-    const float button_width = ImGui::CalcTextSize("Search").x + em * 1.8f; // chip()'s padding
+    const float button_width = ImGui::CalcTextSize("Search").x + em * 1.8f;
     ImGui::SetNextItemWidth(std::max(em * 6.0f, right - left - button_width - em * 0.7f));
     if (focus_box_) {
         ImGui::SetKeyboardFocusHere();
@@ -63,9 +60,6 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
                                  box_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine(0.0f, em * 0.7f);
     const bool pressed = chip("Search", true);
-    // Enter deactivates the box; keep the keyboard in it so typing goes on.
-    // Escape or a click elsewhere still leaves it, and then the player has
-    // its keys back (player_takes_keys()).
     if (entered) {
         focus_box_ = true;
     }
@@ -88,11 +82,8 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         ImGui::PopStyleColor();
     }
 
-    // The daemon's answer to the song clicked last. Only the newest command's
-    // answer is in the state, so it's kept here once seen. Request ids only go
-    // up and the daemon answers in order, so a newer answer means the song's
-    // went by unseen (another command finished before this pane drew again):
-    // then there's no answer to wait for, and the line goes.
+    // Request ids only go up and answers come in order, so a newer one means this song's went by
+    // unseen.
     if (asked_song_ && !asked_outcome_ && state.last_result) {
         if (state.last_result->id == asked_request_) {
             asked_outcome_ = state.last_result->outcome;
@@ -140,13 +131,12 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     if (!found.page->results.songs.empty()) {
         ImGui::Dummy({0.0f, em * 1.2f});
         small_caps(fonts, "SONGS", kTextDim);
-        // The page's own search number, not the newest search's: while a new
-        // search is out the old page is still shown, and a click on it
-        // belongs to it.
+        // The page's search number, not the newest: the old page stays clickable while a new search
+        // is out.
         draw_songs(*found.page, link, menu);
     }
     const bool signed_in = state.has_auth && state.auth == common::AuthState::SignedIn;
-    std::size_t which = 2; // not the first songs' stand-in covers again
+    std::size_t which = 2;
     if (!found.page->results.albums.empty()) {
         ImGui::Dummy({0.0f, em * 1.2f});
         small_caps(fonts, "ALBUMS", kTextDim);
@@ -156,7 +146,6 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
                        .href = album.href,
                        .name = album.title.empty() ? "Untitled album" : album.title,
                        .by = album.artist,
-                       // Release dates are "2019-05-24", or just "1971".
                        .year = album.release_date.substr(0, 4),
                        .artwork = album.artwork},
                       which++, signed_in, menu);
@@ -188,7 +177,6 @@ void SearchView::draw_recent(const Fonts& fonts) {
     ImGui::Dummy({0.0f, em * 1.2f});
     const float left = ImGui::GetCursorScreenPos().x;
     const float right = left + ImGui::GetContentRegionAvail().x;
-    // The heading level with the middle of the taller button beside it.
     const float top = ImGui::GetCursorPosY();
     ImGui::SetCursorPosY(top + em * 0.65f);
     small_caps(fonts, "RECENT SEARCHES", kTextDim);
@@ -204,7 +192,7 @@ void SearchView::draw_recent(const Fonts& fonts) {
     for (std::size_t index = 0; index < recent_.terms().size(); ++index) {
         const std::string& term = recent_.terms()[index];
         const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float cross_x = right - row_height; // a square at the row's end
+        const float cross_x = right - row_height;
         ImGui::PushID(static_cast<int>(index));
         if (ImGui::InvisibleButton("##search again", {std::max(em, cross_x - left), row_height},
                                    ImGuiButtonFlags_EnableNav)) {
@@ -239,7 +227,6 @@ void SearchView::draw_recent(const Fonts& fonts) {
     ImGui::PopStyleVar();
     ImGui::Dummy({0.0f, em});
 
-    // After the loop, which walks the list.
     if (clear) {
         recent_.clear();
     } else if (removed) {
@@ -287,7 +274,6 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& 
             forget_play();
         }
         const bool hovered = ImGui::IsItemHovered();
-        // What SetItemTooltip() waits for: the hover held a moment.
         const bool held = ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip);
         const bool menu_open = menu.draw(song, link);
         ImGui::PopID();
@@ -313,9 +299,6 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& 
                 draw_fitted(draw, {album_x, middle_y}, song.album, album_width, to_u32(kTextDim)) ||
                 cut;
         }
-        // One tooltip a row: the words cut short, at once, and why a song
-        // without a catalog id can't be clicked (on its own, after the usual
-        // tooltip wait).
         constexpr const char* kNoId = "This song has no catalog id, so it can't be asked for";
         if (cut && hovered) {
             ImGui::SetTooltip("%.*s\n%.*s  \xC2\xB7  %.*s%s%s", static_cast<int>(song.title.size()),
@@ -372,15 +355,13 @@ void SearchView::draw_item(const Item& item, std::size_t which, bool signed_in, 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     const ImVec2 at = ImGui::GetCursorScreenPos();
     ImGui::PushID(static_cast<int>(which));
-    // Not at a double-click's second click: the first may have been on what was
-    // there before these results.
+    // Not on a double-click's second click: the first may have been on what was there before.
     if (ImGui::InvisibleButton("##item", {right - left, row_height}, ImGuiButtonFlags_EnableNav) &&
         !ends_double_click()) {
         ask_for_item(item, signed_in);
     }
     const bool hovered = ImGui::IsItemHovered();
     const bool waiting = player_ && player_->waiting_for(item.id);
-    // Without a library there are no songs to fetch, so no menu either.
     const bool menu_open =
         library_ != nullptr && menu.draw_item(item.href, item.name, signed_in, *library_);
     ImGui::PopID();

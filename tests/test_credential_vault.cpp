@@ -1,18 +1,5 @@
-// Tests for CredentialVault (src/pal/interfaces/credential_vault.hpp).
-//
-// These are the contract both platforms have to meet: Linux's keyring vault
-// (#53) and Windows' Credential Manager vault (#10). Each test uses its own
-// throwaway service name, "<product>-test-<test>", so it never touches the real
-// saved logins.
-//
-// Each test deletes its secrets at the end, and again at the start. The second
-// one matters because a failed REQUIRE ends the whole test program (exceptions
-// are off), so the cleanup at the end never runs; with a fixed name per test,
-// the next run removes whatever the crashed one left in the keyring.
-//
-// Until a platform's vault is written, open() says "not supported" and the
-// tests stop there. The same happens on a machine with no password store at
-// all, like a CI runner with no keyring daemon.
+// Each test uses its own service name, so it never touches real logins. Secrets are removed at the
+// start too, because a failed REQUIRE skips the cleanup at the end.
 
 #include "credential_vault.hpp"
 
@@ -28,20 +15,16 @@ using am::pal::CredentialVault;
 
 namespace {
 
-// Deletes both secrets the tests use.
 void remove_test_secrets(CredentialVault& vault) {
     CHECK(vault.remove(am::pal::kDeveloperTokenSecret).has_value());
     CHECK(vault.remove(am::pal::kMusicUserTokenSecret).has_value());
 }
 
-// A vault for this test's own service, emptied of anything an earlier run left
-// behind. nullopt if this machine has nowhere to keep secrets.
 std::optional<CredentialVault> open_or_skip(std::string_view test_name) {
     const std::string service =
         std::string(am::pal::kVaultService) + "-test-" + std::string(test_name);
     auto vault = CredentialVault::open(service);
     if (!vault) {
-        // Anything else means the store is there but broken.
         CHECK(vault.error() == std::errc::function_not_supported);
         WARN("no password store here (" << vault.error().message() << "), skipping");
         return std::nullopt;
@@ -64,7 +47,6 @@ TEST_CASE("a secret can be stored, loaded, replaced and removed", "[vault]") {
         return;
     }
 
-    // Nothing saved yet is an empty optional, not an error.
     auto empty = vault->load(am::pal::kMusicUserTokenSecret);
     REQUIRE(empty.has_value());
     CHECK_FALSE(empty->has_value());
@@ -74,13 +56,11 @@ TEST_CASE("a secret can be stored, loaded, replaced and removed", "[vault]") {
     REQUIRE(loaded.has_value());
     CHECK(*loaded == "first-token");
 
-    // Storing again replaces it.
     REQUIRE(vault->store(am::pal::kMusicUserTokenSecret, "second-token").has_value());
     loaded = vault->load(am::pal::kMusicUserTokenSecret);
     REQUIRE(loaded.has_value());
     CHECK(*loaded == "second-token");
 
-    // The two names are separate secrets.
     auto other = vault->load(am::pal::kDeveloperTokenSecret);
     REQUIRE(other.has_value());
     CHECK_FALSE(other->has_value());
@@ -90,7 +70,6 @@ TEST_CASE("a secret can be stored, loaded, replaced and removed", "[vault]") {
     REQUIRE(loaded.has_value());
     CHECK_FALSE(loaded->has_value());
 
-    // Removing it again still succeeds.
     CHECK(vault->remove(am::pal::kMusicUserTokenSecret).has_value());
 
     remove_test_secrets(*vault);
@@ -139,6 +118,5 @@ TEST_CASE("bad names and secrets are rejected", "[vault]") {
     REQUIRE_FALSE(removed.has_value());
     CHECK(removed.error() == std::errc::invalid_argument);
 
-    // None of those should have saved anything, but if one did, don't leave it.
     remove_test_secrets(*vault);
 }

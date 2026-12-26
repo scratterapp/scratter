@@ -224,6 +224,9 @@ set_target_properties(am-ui PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINAR
 if(WIN32 AND NOT AM_WITH_CEF)
     # The daemon plays through WebView2 (#200), so its messages name that.
     target_compile_definitions(am-ui PRIVATE AM_PLAYS_THROUGH_WEBVIEW2)
+elseif(AM_WITH_QTWEBENGINE)
+    # The same for the Linux system's QtWebEngine (#426).
+    target_compile_definitions(am-ui PRIVATE AM_PLAYS_THROUGH_QTWEBENGINE)
 endif()
 
 # On Windows: the icon and version resource, and in Release a GUI program

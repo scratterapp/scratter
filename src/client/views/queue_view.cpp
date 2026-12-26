@@ -22,7 +22,7 @@ void QueueView::follow(const DaemonState& state) {
         if (const std::uint64_t changes = search_->store_changes(); changes != store_changes_) {
             store_changes_ = changes;
             known_.forget_unknown();
-            asked_list_.reset(); // ask for the names it hadn't
+            asked_list_.reset();
         }
         const std::vector<LookedUpSong> looked_up = search_->take_lookups();
         known_.learn(looked_up);
@@ -141,7 +141,6 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
         std::exchange(shown_list_, state.queue_list);
     const common::QueueList* list = shown_list_.get();
     if (list == nullptr) {
-        // Asked for straight after the hello; here in a moment.
         ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
         ImGui::TextUnformatted("Loading the queue\xE2\x80\xA6");
         ImGui::PopStyleColor();
@@ -180,7 +179,6 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
         return std::nullopt;
     }
 
-    // The column heads, as in a playlist.
     ImDrawList& draw = *ImGui::GetWindowDrawList();
     const float title_x = left + em * 2.4f;
     const float time_width = em * 3.2f;
@@ -199,11 +197,8 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
     draw.AddLine({left, rule_y}, {right, rule_y}, to_u32(kRaised));
     ImGui::SetCursorScreenPos({left, rule_y + em * 0.5f});
 
-    // Follow the song that plays: to it when the pane opens, and again when
-    // it moves on out of sight. One moving on to the next row in view leaves
-    // the list where the user put it, and so does an edit that only gives the
-    // same song another place. A list that moved under a dragged row would drop
-    // it somewhere else.
+    // A move to the next visible row, or an edit that only moves the same song, leaves the list
+    // where the user put it.
     const float row_height = std::round(em * 2.7f); // ImGui lays rows out in whole pixels
     if (current) {
         const bool same_song =
@@ -222,13 +217,11 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
     scroll_to_current_ = false;
     shown_current_ = current;
 
-    // A click on a song other than the one that plays asks to play it. Only
-    // on the newest list: one a revision behind (a replace the daemon is still
-    // answering) isn't the queue the daemon has now.
+    // Not on a list a revision behind: it isn't the queue the daemon has now.
     const bool can_edit = state.has_queue && list->revision == state.queue_revision;
     std::optional<QueueEdit> edit;
     const float rows_top = ImGui::GetCursorScreenPos().y;
-    std::vector<std::uint64_t> visible_unnamed; // the rows drawn that still need a name
+    std::vector<std::uint64_t> visible_unnamed;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     ImGuiListClipper clipper;
     clipper.Begin(static_cast<int>(list->items.size()), row_height);
@@ -282,14 +275,12 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
 
             const float middle_y = at.y + (row_height - em) * 0.5f;
             if (playing) {
-                // A small play mark where the number would be.
                 draw_play_mark(draw, {left, at.y + row_height * 0.5f});
             } else {
                 const std::string number = std::to_string(index + 1);
                 draw.AddText({left, middle_y}, to_u32(kTextDim), number.c_str());
             }
 
-            // Songs already played, and ones without a name, are dimmed.
             const ImVec4 title_color = playing || (!played && text.known) ? kText : kTextDim;
             bool cut = false;
             if (text.artist.empty()) {
@@ -321,11 +312,8 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
     draw_drag(left, right, rows_top, row_height, edit);
     ImGui::Dummy({0.0f, em});
 
-    // Ask the catalog for the names missing. A new list asks for all of its
-    // unnamed songs, the rest of the queue behind the rows on screen (the
-    // later call goes first); after that only the rows on screen are asked
-    // again, so one scrolled to before its turn is moved up. Each id goes out
-    // once (CatalogSearch::lookup_songs).
+    // A new list asks for all its unnamed songs (rows on screen last, so they go first); after that
+    // only rows on screen.
     if (search_ != nullptr) {
         if (state.queue_list != asked_list_) {
             asked_list_ = state.queue_list;

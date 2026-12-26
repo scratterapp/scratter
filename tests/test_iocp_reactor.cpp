@@ -1,14 +1,5 @@
-// Windows-only tests for the IOCP reactor (issue #14). test_reactor.cpp covers what
-// every platform shares (run loop, wake, stop, timer). This file covers the other
-// half: watching handles, which means real overlapped I/O on message-mode named
-// pipes, and the Windows specifics of the wakeup and the timer.
-//
-// Three rules keep the tests safe. Anything the kernel is still writing to (an
-// OVERLAPPED, a buffer) is declared before the pipe it reads from, so closing the
-// pipe finishes the operation before that memory goes away. Callbacks use CHECK,
-// never REQUIRE, because this project builds Catch2 without exceptions and a
-// failed REQUIRE ends the process. And timing is only ever checked from below
-// ("not before"), with seconds to spare for things that must happen.
+// Declare anything the kernel writes to (OVERLAPPED, buffer) before its pipe, so closing the pipe
+// finishes the operation first. Callbacks use CHECK, never REQUIRE.
 
 #include "reactor.hpp"
 
@@ -32,9 +23,7 @@
 
 namespace {
 
-// A failed REQUIRE ends the process (this project builds Catch2 without
-// exceptions), and the debug CRT answers with a modal "abort() has been called"
-// dialog that holds up ctest until somebody clicks it. Keep the abort, drop the dialog.
+// A failed REQUIRE aborts, and the debug CRT's modal dialog would hang ctest.
 [[maybe_unused]] const bool kQuietAbort = [] {
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -58,7 +47,6 @@ constexpr DWORD kWaitObject0 = WAIT_OBJECT_0;
 
 NativeHandle native(HANDLE h) { return NativeHandle{reinterpret_cast<std::intptr_t>(h)}; }
 
-// Calls run_once() until `done` returns true or `limit` passes.
 template <typename Done>
 bool run_until(Reactor& reactor, Done done, std::chrono::milliseconds limit = 2000ms) {
     const auto deadline = Clock::now() + limit;
@@ -73,9 +61,6 @@ bool run_until(Reactor& reactor, Done done, std::chrono::milliseconds limit = 20
     return true;
 }
 
-// A connected pair of named pipe ends in message mode.
-//   server: overlapped, the end the reactor watches
-//   client: synchronous, the end the tests write to
 struct PipePair {
     HANDLE server = INVALID_HANDLE_VALUE;
     HANDLE client = INVALID_HANDLE_VALUE;
@@ -107,8 +92,6 @@ std::wstring unique_pipe_name() {
     return L"\\\\.\\pipe\\am_iocp_test_" + std::to_wstring(rd()) + L"_" + std::to_wstring(rd());
 }
 
-// Creates both ends. The client has connected, but the server end hasn't called
-// ConnectNamedPipe yet.
 void open_pair(PipePair& pair) {
     const std::wstring name = unique_pipe_name();
     pair.server = ::CreateNamedPipeW(
@@ -124,8 +107,7 @@ void open_pair(PipePair& pair) {
 void connect_pair(PipePair& pair) {
     open_pair(pair);
 
-    // The client got in first, so this reports ERROR_PIPE_CONNECTED and queues
-    // no completion packet.
+    // ERROR_PIPE_CONNECTED, and no completion packet is queued.
     OVERLAPPED ov{};
     ov.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
     REQUIRE(ov.hEvent != nullptr);
@@ -135,7 +117,6 @@ void connect_pair(PipePair& pair) {
     REQUIRE(connected == 0);
     REQUIRE(err == kPipeConnected);
 }
-// Writes one message of `length` bytes to the client end.
 void send_message(HANDLE client, std::size_t length) {
     const std::string message(length, 'x');
     DWORD written = 0;
@@ -144,8 +125,6 @@ void send_message(HANDLE client, std::size_t length) {
     REQUIRE(written == message.size());
 }
 
-// One overlapped ReadFile: its OVERLAPPED, the buffer it fills, and an event that
-// is signalled when it finishes, whether or not a completion port hears about it.
 struct PendingRead {
     OVERLAPPED ov{};
     std::array<char, 256> buffer{};
@@ -161,8 +140,6 @@ struct PendingRead {
     }
 };
 
-// Starts an overlapped read of up to `length` bytes. It may finish before this
-// returns or stay pending; a completion follows either way.
 void start_read(HANDLE h, PendingRead& pending, DWORD length) {
     pending.ov = OVERLAPPED{};
     pending.ov.hEvent = pending.event;
@@ -175,7 +152,6 @@ void wait_for_completion(PendingRead& pending) {
     REQUIRE(::WaitForSingleObject(pending.event, 2000) == kWaitObject0);
 }
 
-// Watches `handle` and requires that to work.
 void watch_or_fail(Reactor& reactor, HANDLE handle, Reactor::IoCallback callback) {
     auto result = reactor.watch(native(handle), Interest{}, std::move(callback));
     REQUIRE(result.has_value());
@@ -186,7 +162,6 @@ struct Seen {
     IoEvent last{};
 };
 
-// A callback that records the latest event.
 auto recorder(Seen& seen) {
     return [&seen](const IoEvent& event) {
         ++seen.count;
@@ -228,13 +203,11 @@ TEST_CASE("a read that finishes at once is still reported", "[iocp][watch]") {
     connect_pair(pipe);
 
     Seen seen;
-    // Interest means nothing to a completion port, so asking for everything must
-    // behave the same as asking for nothing.
     auto watched = reactor->watch(native(pipe.server), Interest{true, true}, recorder(seen));
     REQUIRE(watched.has_value());
 
-    send_message(pipe.client, 7);          // the message is already waiting,
-    start_read(pipe.server, pending, 256); // so this read finishes before it returns
+    send_message(pipe.client, 7);
+    start_read(pipe.server, pending, 256);
 
     REQUIRE(run_until(*reactor, [&] { return seen.count > 0; }));
     CHECK(seen.count == 1);
@@ -329,12 +302,10 @@ TEST_CASE("a handle that another reactor already watches is refused", "[iocp][wa
     auto refused = second->watch(native(pipe.server), Interest{}, recorder(second_seen));
     CHECK_FALSE(refused.has_value());
 
-    // It was not left half-watched.
     auto unwatched = second->unwatch(native(pipe.server));
     REQUIRE_FALSE(unwatched.has_value());
     CHECK(unwatched.error() == std::errc::no_such_file_or_directory);
 
-    // The reactor that owns it still hears from it.
     start_read(pipe.server, pending, 256);
     send_message(pipe.client, 2);
     REQUIRE(run_until(*first, [&] { return first_seen.count > 0; }));
@@ -348,7 +319,6 @@ TEST_CASE("a handle that isn't overlapped is refused and left unwatched", "[iocp
     PipePair pipe;
     connect_pair(pipe);
 
-    // The client end was opened without FILE_FLAG_OVERLAPPED.
     auto refused = reactor->watch(native(pipe.client), Interest{}, [](const IoEvent&) {});
     CHECK_FALSE(refused.has_value());
 
@@ -389,14 +359,13 @@ TEST_CASE("a handle can be watched again after it is unwatched", "[iocp][watch]"
     CHECK(first.count == 0);
 }
 
-// Windows only lets a handle leave its completion port once no operation started
-// without an event is pending or waiting to be collected, so this is the order
-// the pipe code has to follow: cancel, collect the completion, then unwatch.
+// A handle can only leave its port once nothing on it is pending or uncollected: cancel, collect,
+// then unwatch.
 TEST_CASE("a handle whose cancelled read was collected can be watched again", "[iocp][watch]") {
     auto reactor = Reactor::create();
     REQUIRE(reactor);
     std::array<char, 64> buffer{};
-    OVERLAPPED cancelled{}; // no event, like the pipe code's reads
+    OVERLAPPED cancelled{};
     OVERLAPPED later{};
     PipePair pipe;
     connect_pair(pipe);
@@ -436,7 +405,6 @@ TEST_CASE("unwatch leaves the handle open and usable", "[iocp][watch]") {
     watch_or_fail(*reactor, pipe.server, [](const IoEvent&) {});
     REQUIRE(reactor->unwatch(native(pipe.server)).has_value());
 
-    // Plain overlapped I/O with an event still works on the handle.
     start_read(pipe.server, pending, 256);
     send_message(pipe.client, 3);
     wait_for_completion(pending);
@@ -458,15 +426,14 @@ TEST_CASE("destroying the reactor runs nothing and leaves watched handles open",
         REQUIRE(reactor);
         reactor->set_wake_callback([&] { ++wake_calls; });
         watch_or_fail(*reactor, pipe.server, [&](const IoEvent&) { ++io_calls; });
-        start_read(pipe.server, pending, 256); // still pending when the reactor goes
+        start_read(pipe.server, pending, 256);
         REQUIRE(reactor->set_timer(1ms, [&] { ++timer_calls; }));
-        reactor->wake(); // a wakeup nobody collected
+        reactor->wake();
     }
     CHECK(io_calls == 0);
     CHECK(wake_calls == 0);
     CHECK(timer_calls == 0);
 
-    // The handle is still open and the read still completes.
     send_message(pipe.client, 4);
     wait_for_completion(pending);
     DWORD transferred = 0;
@@ -549,7 +516,6 @@ TEST_CASE("a callback can unwatch its own handle", "[iocp][unwatch]") {
     send_message(pipe.client, 3);
     REQUIRE(run_until(*reactor, [&] { return calls > 0; }));
 
-    // Nothing is reported once it is unwatched.
     start_read(pipe.server, second_read, 256);
     send_message(pipe.client, 3);
     wait_for_completion(second_read);
@@ -583,7 +549,7 @@ TEST_CASE("handles that unwatch each other in one batch run only one callback", 
     start_read(a.server, read_a, 256);
     start_read(b.server, read_b, 256);
     send_message(a.client, 4);
-    send_message(b.client, 4); // both packets are queued before the reactor looks
+    send_message(b.client, 4);
 
     REQUIRE(reactor->run_once(1000ms).has_value());
     REQUIRE(reactor->run_once(50ms).has_value());
@@ -601,15 +567,14 @@ TEST_CASE("a packet queued before unwatch is dropped without touching its OVERLA
     int calls = 0;
     watch_or_fail(*reactor, pipe.server, [&](const IoEvent&) { ++calls; });
 
-    // The OVERLAPPED gets a page to itself, which is made inaccessible below. A
-    // reactor that looked at it after unwatch() would fault.
+    // The OVERLAPPED's page is made inaccessible below, so touching it after unwatch() would fault.
     void* page = ::VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     REQUIRE(page != nullptr);
     auto* ov = static_cast<OVERLAPPED*>(page);
     REQUIRE(::ReadFile(pipe.server, buffer.data(), static_cast<DWORD>(buffer.size()), nullptr,
                        ov) == 0);
     REQUIRE(::GetLastError() == kIoPending);
-    send_message(pipe.client, 6); // finishes the read: a packet for this watch is now queued
+    send_message(pipe.client, 6);
 
     REQUIRE(reactor->unwatch(native(pipe.server)).has_value());
 
@@ -634,7 +599,7 @@ TEST_CASE("a completion that is still in flight when its handle is unwatched is 
 
     start_read(pipe.server, pending, 256);
     REQUIRE(reactor->unwatch(native(pipe.server)).has_value());
-    send_message(pipe.client, 6); // the read finishes after the unwatch
+    send_message(pipe.client, 6);
     wait_for_completion(pending);
 
     REQUIRE(reactor->run_once(50ms).has_value());
@@ -660,7 +625,6 @@ TEST_CASE("a completion for a handle that stays associated after unwatch is drop
     REQUIRE(reactor->unwatch(native(pipe.server)).has_value());
     send_message(pipe.client, 6);
 
-    // The completion packet is still posted under the old key. It is dropped.
     REQUIRE(reactor->run_once(100ms).has_value());
     CHECK(calls == 0);
 }
@@ -684,8 +648,6 @@ TEST_CASE("a handle number that gets reused doesn't inherit the old watch's pack
 
     watch_or_fail(*reactor, first.server, [&](const IoEvent&) {
         ++first_calls;
-        // Throw `second` away (its packet is queued right behind this one) and
-        // open a new pipe, which usually gets the handle number that was just freed.
         (void)reactor->unwatch(native(second->server));
         second.reset();
         fresh = std::make_unique<PipePair>();
@@ -705,7 +667,6 @@ TEST_CASE("a handle number that gets reused doesn't inherit the old watch's pack
     CHECK(second_calls == 0);
     CHECK(fresh_calls == 0);
 
-    // The new watch works.
     REQUIRE(fresh != nullptr);
     start_read(fresh->server, fresh_read, 256);
     send_message(fresh->client, 3);
@@ -728,7 +689,6 @@ TEST_CASE("ten wake() calls before the loop looks run the callback once", "[iocp
     REQUIRE(reactor->run_once(30ms).has_value());
     CHECK(calls == 1);
 
-    // And the next wake() still gets through.
     reactor->wake();
     REQUIRE(reactor->run_once(1000ms).has_value());
     CHECK(calls == 2);
@@ -750,7 +710,7 @@ TEST_CASE("a timer cancelled after its deadline passed never runs", "[iocp][time
 
     bool fired = false;
     REQUIRE(reactor->set_timer(1ms, [&] { fired = true; }));
-    std::this_thread::sleep_for(40ms); // the deadline passes with nobody looking
+    std::this_thread::sleep_for(40ms);
     reactor->cancel_timer();
 
     REQUIRE(reactor->run_once(50ms).has_value());
@@ -827,12 +787,10 @@ TEST_CASE("run_once with the longest and the shortest timeouts", "[iocp][run]") 
     auto reactor = Reactor::create();
     REQUIRE(reactor);
 
-    // The shortest is negative, which means don't wait.
     const auto start = Clock::now();
     REQUIRE(reactor->run_once(std::chrono::milliseconds::min()).has_value());
     CHECK(Clock::now() - start < 1s);
 
-    // The longest is capped at what Windows accepts, and a wake still ends it.
     bool woken = false;
     reactor->set_wake_callback([&] { woken = true; });
     std::thread other([&] {
@@ -882,8 +840,6 @@ TEST_CASE("every callback runs on the thread that calls run_once", "[iocp][threa
     CHECK(wake_thread == me);
     CHECK(timer_thread == me);
 }
-
-// The cases below use a fixed seed, so a failure reproduces exactly.
 
 TEST_CASE("every read is reported once, with the length that was sent", "[iocp][random]") {
     auto reactor = Reactor::create();
@@ -966,7 +922,7 @@ TEST_CASE("watching, unwatching and doing I/O in any order is reported correctly
             const int before = calls[i];
             start_read(pipes[i].server, reads[i], 256);
             send_message(pipes[i].client, 1 + rng() % 100);
-            wait_for_completion(reads[i]); // the read is done, whoever hears about it
+            wait_for_completion(reads[i]);
             if (watched[i]) {
                 REQUIRE(run_until(*reactor, [&] { return calls[i] > before; }));
                 CHECK(calls[i] == before + 1);
@@ -977,8 +933,6 @@ TEST_CASE("watching, unwatching and doing I/O in any order is reported correctly
         }
     }
 }
-
-// --- post(): events the OS doesn't report ----------------------------------
 
 TEST_CASE("a posted event reaches the watch callback from the loop, not from post()",
           "[iocp][post]") {
@@ -996,7 +950,7 @@ TEST_CASE("a posted event reaches the watch callback from the loop, not from pos
     event.bytes = 7;
     event.error = kErrorPipeConnected;
     REQUIRE(reactor->post(native(pipe.server), event).has_value());
-    CHECK(seen.count == 0); // not inside post()
+    CHECK(seen.count == 0);
 
     REQUIRE(reactor->run_once(0ms).has_value());
     CHECK(seen.count == 1);
@@ -1088,7 +1042,7 @@ TEST_CASE("a posted event isn't delivered to a watch that reuses the handle numb
     watch_or_fail(*reactor, old_pipe->server, [&](const IoEvent&) { ++old_calls; });
     REQUIRE(reactor->post(native(old_pipe->server), IoEvent{}).has_value());
     REQUIRE(reactor->unwatch(native(old_pipe->server)).has_value());
-    old_pipe.reset(); // closes the handle, whose number Windows tends to hand out again
+    old_pipe.reset();
 
     PipePair replacement;
     connect_pair(replacement);
@@ -1099,9 +1053,8 @@ TEST_CASE("a posted event isn't delivered to a watch that reuses the handle numb
     CHECK(new_calls == 0);
 }
 
-// The case post() exists for. When the client gets to a pipe before the server
-// calls ConnectNamedPipe, the call reports ERROR_PIPE_CONNECTED and Windows
-// queues nothing, so the reactor would never hear that the pipe is connected.
+// A client that connects before ConnectNamedPipe queues no packet, so the reactor never hears of it
+// without post().
 TEST_CASE("ERROR_PIPE_CONNECTED queues no packet, and post() reports the connect instead",
           "[iocp][post]") {
     auto reactor = Reactor::create();
@@ -1117,7 +1070,7 @@ TEST_CASE("ERROR_PIPE_CONNECTED queues no packet, and post() reports the connect
     REQUIRE(::GetLastError() == kPipeConnected);
 
     REQUIRE(reactor->run_once(100ms).has_value());
-    CHECK(seen.count == 0); // Windows said nothing
+    CHECK(seen.count == 0);
 
     IoEvent event;
     event.overlapped = &connect_ov;

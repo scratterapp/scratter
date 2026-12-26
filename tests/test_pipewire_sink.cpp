@@ -1,9 +1,5 @@
-// Tests for the PipeWire AudioSink (src/pal/linux/pipewire_sink.cpp).
-//
-// These need a running PipeWire daemon. Without one (CI, for example) they
-// print a warning and pass, because Catch2's SKIP() needs exceptions, which
-// this project builds without. Run them on your desktop to exercise the real thing. For
-// listening to it, see tests/manual/play_sine.cpp.
+// Without a PipeWire daemon these warn and pass, since Catch2's SKIP() needs exceptions. Run them
+// on a desktop.
 
 #include "audio_sink.hpp"
 
@@ -25,7 +21,6 @@ namespace {
 using am::pal::AudioSink;
 using namespace std::chrono_literals;
 
-// Counts callbacks and remembers the largest buffer asked for.
 struct Counters {
     std::atomic<int> calls{0};
     std::atomic<std::size_t> largest{0};
@@ -58,7 +53,6 @@ TEST_CASE("the PipeWire sink calls the render callback between start and stop",
     CHECK(sink->format().sample_rate_hz == 48000);
     CHECK(sink->format().channels == 2);
 
-    // Inactive until start().
     std::this_thread::sleep_for(100ms);
     CHECK(counters.calls.load() == 0);
 
@@ -68,18 +62,14 @@ TEST_CASE("the PipeWire sink calls the render callback between start and stop",
 
     const int calls = counters.calls.load();
     if (calls == 0) {
-        // The stream connected but nothing pulled from it: no output device
-        // or session manager linked it. Not this code's fault.
         WARN("PipeWire never scheduled the stream (no output linked?), not checking further");
         return;
     }
-    CHECK(counters.largest.load() % 2 == 0); // whole stereo frames
+    CHECK(counters.largest.load() % 2 == 0);
 
-    // Nothing after stop() returns.
     std::this_thread::sleep_for(100ms);
     CHECK(counters.calls.load() == calls);
 
-    // And it starts again, the way the daemon restarts it after a pause.
     REQUIRE(sink->start());
     std::this_thread::sleep_for(300ms);
     REQUIRE(sink->stop());
@@ -97,7 +87,6 @@ TEST_CASE("bad formats are rejected before touching PipeWire", "[audio][pipewire
     REQUIRE_FALSE(zero_rate);
     CHECK(zero_rate.error() == std::errc::invalid_argument);
 
-    // More than PipeWire's SPA_AUDIO_MAX_CHANNELS (64).
     auto too_many = AudioSink::open({.sample_rate_hz = 48000, .channels = 65},
                                     [](std::span<float>) noexcept {});
     REQUIRE_FALSE(too_many);
@@ -127,8 +116,6 @@ TEST_CASE("a mono sink gets whole mono frames", "[audio][pipewire]") {
 }
 
 TEST_CASE("with no PipeWire daemon and no ALSA device, open fails", "[audio][pipewire]") {
-    // PIPEWIRE_REMOTE names the daemon's socket in $XDG_RUNTIME_DIR, and
-    // SCRATTER_ALSA_DEVICE overrides the ALSA fallback. Neither exists here.
     std::optional<std::string> old_pw;
     if (const char* remote = std::getenv("PIPEWIRE_REMOTE")) {
         old_pw = remote;
@@ -174,7 +161,6 @@ TEST_CASE("a sink moved over another keeps playing", "[audio][pipewire]") {
         WARN("no PipeWire daemon, not testing moving a sink");
         return;
     }
-    // The first stream closes; the second carries on in its place.
     *first = std::move(*second);
     REQUIRE(first->start());
     std::this_thread::sleep_for(200ms);
