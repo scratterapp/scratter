@@ -3875,3 +3875,324 @@ TEST_CASE("the player bar's volume mutes and follows the wheel (#612)", "[librar
     (void)scene.link->set_volume(0);
     CHECK(scene.link->mute_or_unmute(0) == 25);
 }
+
+namespace {
+
+// A search that finds artist 5, whose page is up to each test, and enough songs
+// under them to scroll.
+struct ArtistScene : SearchScene {
+    static constexpr ImVec2 kSize{960.0f, 600.0f};
+    static constexpr float kPaneLeft = kSize.x * 0.24f;
+
+    ArtistScene() {
+        std::string body =
+            R"({"results":{"artists":{"data":[{"id":"5","type":"artists","attributes":{"name":"Tessellate"}}]},"songs":{"data":[)";
+        for (int i = 0; i < 25; ++i) {
+            body += (i == 0 ? "" : ",") + std::string{R"({"id":")"} + std::to_string(3001 + i) +
+                    R"(","type":"songs","attributes":{"name":"Found"}})";
+        }
+        server.answer(am::net::catalog_search_request("token", "us", "tess", 25, "").url,
+                      {.body = body + "]}}}"});
+        scene.state.has_queue = true;
+        scene.state.queue_revision = 4;
+    }
+
+    void artist_is(std::string_view rest, std::chrono::milliseconds delay = {}) {
+        server.answer(am::net::catalog_artist_request("token", "us", 5, "").url,
+                      {.body = R"({"data":[{"id":"5","type":"artists","attributes":)"
+                               R"({"name":"Tessellate"})" +
+                               std::string{rest} + "}]}",
+                       .delay = delay});
+    }
+
+    static constexpr std::string_view kSongs =
+        R"(,"views":{"top-songs":{"data":[)"
+        R"({"id":"2001","type":"songs","attributes":{"name":"Grid Paper"}},)"
+        R"({"id":"2002","type":"songs","attributes":{"name":"Hexagon"}},)"
+        R"({"id":"2003","type":"songs","attributes":{"name":"Tile"}}]}})";
+    static constexpr std::string_view kAlbums =
+        R"(,"relationships":{"albums":{"data":[{"id":"55","type":"albums",)"
+        R"("href":"/v1/catalog/us/albums/55","attributes":{"name":"Graph"}}]}})";
+
+    void find_artist() {
+        open_search();
+        type_and_enter("tess");
+        REQUIRE(wait_until_done());
+    }
+
+    // Longer than a double-click's time.
+    void settle() {
+        for (int i = 0; i < 60; ++i) {
+            scene.frame();
+        }
+    }
+
+    // Clicks down over the artist's tile until their page is open.
+    void click_artist() {
+        for (int y = 130; y < 480 && !search_view.artist_open(); y += 12) {
+            tile = {kPaneLeft + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)};
+            scene.click(tile);
+        }
+        REQUIRE(search_view.artist_open());
+        CHECK_FALSE(search_view.asked_for()); // no song under it was clicked
+    }
+
+    void open_artist() {
+        find_artist();
+        click_artist();
+        wait_for_artist();
+        settle();
+    }
+
+    void wait_for_artist() {
+        for (int i = 0; i < 500 && search.artist().status == am::client::SearchStatus::Searching;
+             ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(search.artist().status != am::client::SearchStatus::Searching);
+        scene.frame();
+        scene.frame();
+    }
+
+    void click_back() {
+        for (int y = 20; y < 120 && search_view.artist_open(); y += 6) {
+            settle();
+            scene.click({kPaneLeft + ImGui::GetFontSize() * 2.6f, static_cast<float>(y)});
+        }
+        CHECK_FALSE(search_view.artist_open());
+    }
+
+    // Clicks down the page at `x` until `done`.
+    template <typename F> void click_page(float x, int from_y, const F& done) {
+        for (int y = from_y; y < 500 && !done(); y += 8) {
+            settle();
+            scene.click({x, static_cast<float>(y)});
+        }
+        REQUIRE(done());
+    }
+
+    // The middle pane, which the results and the artist's page scroll in.
+    [[nodiscard]] static float scroll() {
+        for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+            if (std::string_view{window->Name}.contains("##playlist")) {
+                return window->Scroll.y;
+            }
+        }
+        return -1.0f;
+    }
+
+    const Headless imgui{kSize};
+    ImVec2 tile{};
+};
+
+} // namespace
+
+TEST_CASE("an artist in Search opens their page, and Back returns to the results (#665)",
+          "[library][search][artist]") {
+    ArtistScene s;
+    s.artist_is(std::string{ArtistScene::kSongs} + std::string{ArtistScene::kAlbums});
+    s.find_artist();
+    ImGui::GetIO().AddMousePosEvent(600.0f, 300.0f);
+    s.scene.frame();
+    ImGui::GetIO().AddMouseWheelEvent(0.0f, -1.0f);
+    s.settle();
+    const float scrolled = ArtistScene::scroll();
+    REQUIRE(scrolled > 0.0f);
+    s.click_artist();
+    s.wait_for_artist();
+    REQUIRE(s.search.artist().page);
+    CHECK(s.search.artist().id == 5);
+    CHECK(ArtistScene::scroll() == 0.0f);
+    CHECK_FALSE(s.search_view.take_scrolled());
+    CHECK_FALSE(s.scene.view.asked_queue_request()); // opening it plays nothing
+
+    SECTION("Back to Search, where it was scrolled to") {
+        s.click_back();
+        s.scene.frame();
+        CHECK(s.search_view.take_scrolled()); // the window draws one more frame for it
+        CHECK_FALSE(s.search_view.take_scrolled());
+        s.scene.frame();
+        CHECK(ArtistScene::scroll() == scrolled);
+        CHECK(s.scene.view.search_open());
+        CHECK(s.search.state().searches == 1); // the results are still there
+    }
+    SECTION("Search in the side bar goes back too") {
+        for (int y = 0; y < 300 && s.search_view.artist_open(); y += 6) {
+            s.scene.click({80.0f, static_cast<float>(y)});
+            s.scene.screen = Screen::Library;
+        }
+        CHECK_FALSE(s.search_view.artist_open());
+        CHECK(s.scene.view.search_open());
+    }
+    SECTION("signing out leaves it open: it needs no Apple ID") {
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        s.scene.frame();
+        s.scene.frame();
+        CHECK(s.search_view.artist_open());
+    }
+}
+
+TEST_CASE("a click on an artist's song plays their top songs from there (#665)",
+          "[library][search][artist]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    ArtistScene s;
+    s.artist_is(ArtistScene::kSongs);
+    s.open_artist();
+    s.click_page(ArtistScene::kSize.x * 0.6f, 100,
+                 [&] { return s.scene.view.asked_queue_request().has_value(); });
+    const auto asked = *s.scene.view.asked_queue_request();
+    const auto answer = s.scene.wait_for_command(Command::ReplaceQueue);
+    REQUIRE(answer);
+    CHECK_FALSE(s.search_view.asked_for()); // the list, not the one song
+
+    SECTION("named after the artist") {
+        s.scene.state.last_result = am::client::CommandResult{
+            .id = asked, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Ok};
+        s.scene.state.queue_revision = 5;
+        s.scene.frame();
+        CHECK(s.scene.view.active_playlist_name() == "Tessellate");
+        CHECK(s.search_view.artist_open());
+    }
+    SECTION("a daemon that says no is worded on the page") {
+        s.scene.state.last_result = am::client::CommandResult{
+            .id = asked, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Failed};
+        s.scene.frame();
+        s.scene.frame();
+        CHECK(s.scene.view.active_playlist_name().empty());
+        CHECK(s.search_view.asked_id() == "5"); // what the page's line is matched by
+    }
+    SECTION("a double-click asks once") {
+        s.settle();
+        s.scene.double_click(ImGui::GetIO().MousePos);
+        CHECK(*s.scene.view.asked_queue_request() == asked + 1);
+    }
+}
+
+TEST_CASE("the song clicked is the one the artist's queue starts at (#665)",
+          "[library][search][artist]") {
+    ArtistScene s;
+    s.artist_is(ArtistScene::kSongs);
+    s.open_artist();
+    // Drawn without the library view, which would take the play itself.
+    std::optional<am::client::ItemPlayer::Play> play;
+    am::client::SongMenu menu{s.scene.library};
+    const auto frame = [&] {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({0.0f, 0.0f});
+        ImGui::SetNextWindowSize(ArtistScene::kSize);
+        ImGui::Begin("artist alone", nullptr, ImGuiWindowFlags_NoDecoration);
+        s.search_view.draw(s.scene.fonts, s.scene.state, *s.scene.link, menu);
+        ImGui::End();
+        ImGui::Render();
+        if (auto taken = s.search_view.take_artist_play()) {
+            play = std::move(taken);
+        }
+    };
+    std::set<std::size_t> starts;
+    for (int y = 60; y < 400; y += 12) {
+        for (int i = 0; i < 60; ++i) {
+            frame();
+        }
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(ArtistScene::kSize.x * 0.5f, static_cast<float>(y));
+        frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        frame();
+        if (play) {
+            CHECK(play->id == "5");
+            CHECK(play->name == "Tessellate");
+            REQUIRE(play->queue.items.size() == 3);
+            CHECK(play->queue.items[1].catalog_id == 2002);
+            starts.insert(play->queue.start_index);
+            play.reset();
+        }
+    }
+    CHECK(starts == std::set<std::size_t>{0, 1, 2});
+}
+
+TEST_CASE("an artist's album plays as one in Search does (#665)", "[library][search][artist]") {
+    ArtistScene s;
+    s.artist_is(ArtistScene::kAlbums);
+    s.scene.server.answer("/v1/catalog/us/albums/55/tracks?limit=100",
+                          {.body = std::string{kTracksP1Json}});
+    s.open_artist();
+    const float x = ArtistScene::kPaneLeft + ImGui::GetFontSize() * 5.0f;
+
+    SECTION("signed in") {
+        s.click_page(x, 120, [&] { return s.scene.library.state().item_songs.id != 0; });
+        for (int i = 0; i < 500 && !s.scene.view.asked_queue_request(); ++i) {
+            s.scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(s.scene.view.asked_queue_request());
+        CHECK(s.search_view.asked_id() == "55");
+        CHECK(s.search_view.artist_open());
+    }
+    SECTION("its menu adds it to the queue") {
+        const auto item = s.scene.open_song_menu(x, 120, 480);
+        REQUIRE(item);
+        s.scene.click(*item);
+        for (int i = 0; i < 500 && s.scene.view.song_menu().last_sent().empty(); ++i) {
+            s.scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(s.scene.view.song_menu().last_sent() == Ids{1001, 1002});
+    }
+    SECTION("signed out, nothing is asked for") {
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        for (int y = 120; y < 480; y += 16) {
+            s.settle();
+            s.scene.click({x, static_cast<float>(y)});
+        }
+        CHECK(s.scene.library.state().item_songs.id == 0);
+        const auto item = s.scene.open_song_menu(x, 120, 480);
+        REQUIRE(item);
+        s.scene.click(*item);
+        CHECK(s.scene.view.song_menu().note() == "Sign in to add whole albums and playlists");
+    }
+}
+
+TEST_CASE("an artist's page draws while it loads, when it fails and with nothing on it (#665)",
+          "[library][search][artist]") {
+    ArtistScene s;
+    SECTION("nothing on it") {
+        s.artist_is("");
+        s.open_artist();
+        CHECK(s.search.artist().status == am::client::SearchStatus::Done);
+    }
+    SECTION("a slow one that's left before it's there") {
+        s.artist_is(ArtistScene::kSongs, std::chrono::milliseconds{300});
+        s.find_artist();
+        s.click_artist();
+        CHECK(s.search.artist().status == am::client::SearchStatus::Searching);
+        s.click_back();
+        s.wait_for_artist();
+        CHECK_FALSE(s.search_view.artist_open()); // the answer doesn't bring it back
+    }
+    SECTION("a failed one can be tried again") {
+        s.open_artist(); // the server answers 404
+        REQUIRE(s.search.artist().status == am::client::SearchStatus::Failed);
+        s.artist_is(ArtistScene::kSongs);
+        s.click_page(ArtistScene::kPaneLeft + ImGui::GetFontSize() * 4.0f, 110,
+                     [&] { return s.search.artist().status != am::client::SearchStatus::Failed; });
+        s.wait_for_artist();
+        CHECK(s.search.artist().status == am::client::SearchStatus::Done);
+    }
+}
+
+TEST_CASE("a double-click on an artist only opens their page (#665)", "[library][search][artist]") {
+    ArtistScene s;
+    s.artist_is(std::string{ArtistScene::kSongs} + std::string{ArtistScene::kAlbums});
+    s.open_artist(); // so the page is there at once the next time
+    s.click_back();
+    s.settle();
+    s.scene.double_click(s.tile);
+    s.wait_for_artist();
+    CHECK(s.search_view.artist_open());
+    CHECK_FALSE(s.scene.view.asked_queue_request());
+    CHECK(s.scene.library.state().item_songs.id == 0);
+}

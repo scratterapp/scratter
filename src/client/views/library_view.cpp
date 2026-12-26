@@ -290,6 +290,9 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         if (home_ != nullptr && search_->asked_request() != before) {
             home_->forget_play(); // a song from the search plays instead
         }
+        if (auto play = search_->take_artist_play()) {
+            queue_and_play(std::move(play->queue), play->name, play->id, play->name, state, link);
+        }
     } else if (settings_open_ && settings_ != nullptr) {
         settings_->draw(fonts, state, link);
     } else {
@@ -347,7 +350,7 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     }
     if (search_ != nullptr) {
         ImGui::PushID("search");
-        if (side_bar_item("Search", search_open_) && !search_open_) {
+        if (side_bar_item("Search", search_open_) && (!search_open_ || search_->artist_open())) {
             close_panes();
             search_open_ = true;
             search_->focus_box();

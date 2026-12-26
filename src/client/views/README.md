@@ -9,9 +9,11 @@ section 3.4.2.
 - `library_view.cpp`: the signed-in user's playlists down the side
   (`../user_library.hpp`), the open one's songs, and a player bar along the
   bottom. "Search" in its side bar opens the search pane in the middle instead.
-- `search_view.cpp`: the search pane: a search box, then the songs and albums
-  the Apple Music catalog has (`../catalog_search.hpp` does the searching).
-  Clicking a song asks the daemon to play it by its catalog id.
+- `search_view.cpp`: the search pane: a search box, then the artists, songs, albums
+  and playlists the Apple Music catalog has (`../catalog_search.hpp` does the
+  searching). Clicking a song asks the daemon to play it by its catalog id.
+- `artist_view.cpp`: an artist's page, over the search pane: their top songs and
+  albums. "Back to Search" returns to the results.
 - `queue_view.cpp`: the queue pane: the daemon's play queue, the song that
   plays lit up, with names from what the library and search loaded
   (`../queue_text.hpp`). "Queue" in the library's side bar opens it.
