@@ -26,6 +26,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace am::client {
@@ -47,6 +48,9 @@ class LibraryView {
               DaemonLink& link, PlayerKeys keys, Screen& screen);
 
     void set_queue(QueueView* queue) { queue_ = queue; }
+
+    // Whether the player bar's mini player button was clicked, told once.
+    [[nodiscard]] bool take_mini_request() { return std::exchange(mini_asked_, false); }
 
     void set_settings(SettingsView* settings) { settings_ = settings; }
     void set_home(HomeView* home) { home_ = home; }
@@ -124,6 +128,7 @@ class LibraryView {
     bool albums_open_ = false;
     bool settings_open_ = false;
     bool queue_open_ = false;
+    bool mini_asked_ = false;
     std::optional<SentQueueEdit> last_queue_edit_;
     std::size_t open_ = 0;
     std::string open_id_;

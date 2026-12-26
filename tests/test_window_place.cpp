@@ -2,6 +2,7 @@
 // screens are made up, but for one test with a real, hidden window on SDL's
 // dummy driver, which has one screen and can't maximize.
 
+#include "client/mini_window.hpp"
 #include "client/window_place.hpp"
 
 #include <SDL3/SDL.h>
@@ -17,9 +18,13 @@ namespace {
 
 using am::client::fit_to_screens;
 using am::client::follow_window_place;
+using am::client::mini_start_place;
+using am::client::MiniWindow;
 using am::client::restore_window_place;
 using am::client::show_window_at;
+using am::client::way_back;
 using am::client::WindowPlace;
+using am::client::WindowSize;
 
 constexpr SDL_Rect kMain{0, 30, 1920, 1010};
 constexpr SDL_Rect kLeft{-1280, 30, 1280, 994}; // a second one, left of it
@@ -125,4 +130,98 @@ TEST_CASE("a real window opens at the size and place saved", "[window_place]") {
     CHECK(place->x == screen.x);
     CHECK(place->width == screen.w);
     CHECK(place->height <= screen.h);
+}
+
+TEST_CASE("the mini player opens where it was, or by the big window (#672)", "[mini_window]") {
+    constexpr SDL_Rect big{200, 120, 1024, 600};
+    CHECK(mini_start_place(std::nullopt, big, 1.0f) ==
+          WindowPlace{.x = 824, .y = 120, .width = 400, .height = 160});
+    CHECK(mini_start_place(std::nullopt, big, 1.5f) ==
+          WindowPlace{.x = 624, .y = 120, .width = 600, .height = 240});
+    const WindowPlace saved{.x = 5, .y = 40, .width = 420, .height = 150, .maximized = true};
+    CHECK(mini_start_place(saved, big, 1.5f) ==
+          WindowPlace{.x = 5, .y = 40, .width = 420, .height = 150});
+}
+
+TEST_CASE("the big window goes back exactly, unless its screen is gone (#672)", "[mini_window]") {
+    // Hanging off the right edge, as the user may have dragged it.
+    const WindowPlace hanging{.x = 1500, .y = 100, .width = 900, .height = 700};
+    CHECK(way_back(hanging, std::span{kBoth}.first(1)) == hanging);
+    const WindowPlace gone{.x = -1200, .y = 40, .width = 900, .height = 700, .maximized = true};
+    CHECK(way_back(gone, std::span{kBoth}.first(1)) ==
+          WindowPlace{.x = 0, .y = 40, .width = 900, .height = 700, .maximized = true});
+    CHECK(way_back(gone, {}) == gone);
+}
+
+TEST_CASE("a real window turns mini and back (#672)", "[mini_window]") {
+    const SdlVideo sdl;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window{
+        SDL_CreateWindow("test", 700, 500, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE),
+        &SDL_DestroyWindow};
+    REQUIRE(window);
+    REQUIRE(SDL_SetWindowMinimumSize(window.get(), 640, 400));
+    std::optional<WindowPlace> big;
+    std::ignore =
+        restore_window_place(window.get(), {.x = 40, .y = 60, .width = 700, .height = 500});
+    show_window_at(window.get(), big);
+    follow_window_place(big, window.get());
+    const std::optional<WindowPlace> before = big;
+    REQUIRE(before.has_value());
+
+    const auto size = [&window] {
+        WindowSize now;
+        CHECK(SDL_GetWindowSize(window.get(), &now.width, &now.height));
+        return now;
+    };
+    const auto smallest = [&window] {
+        WindowSize now;
+        CHECK(SDL_GetWindowMinimumSize(window.get(), &now.width, &now.height));
+        return now;
+    };
+    MiniWindow mini{std::nullopt, 1.0f};
+    mini.toggle(window.get(), big);
+    CHECK(mini.on()); // though the dummy driver keeps no window on top
+    CHECK(size() == am::client::kDefaultMiniSize);
+    CHECK(smallest() == am::client::kSmallestMiniSize);
+
+    // Resized while mini: that's the mini player's, never the big window's.
+    REQUIRE(SDL_SetWindowSize(window.get(), 420, 150));
+    mini.follow(window.get(), big);
+    CHECK(big == before);
+    REQUIRE(mini.place().has_value());
+    CHECK(mini.place()->width == 420);
+    CHECK(mini.place()->height == 150);
+
+    mini.toggle(window.get(), big);
+    CHECK_FALSE(mini.on());
+    CHECK(smallest() == am::client::kSmallestWindowSize);
+    mini.follow(window.get(), big);
+    CHECK(big == before);
+
+    // And it opens at the size it was left at.
+    mini.toggle(window.get(), big);
+    CHECK(size() == WindowSize{.width = 420, .height = 150});
+}
+
+TEST_CASE("a full-screen window turns mini, and is full screen again (#672)", "[mini_window]") {
+    const SdlVideo sdl;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window{
+        SDL_CreateWindow("test", 700, 500, SDL_WINDOW_RESIZABLE), &SDL_DestroyWindow};
+    REQUIRE(window);
+    std::optional<WindowPlace> big;
+    follow_window_place(big, window.get());
+    const std::optional<WindowPlace> before = big;
+    const auto full = [&window] {
+        return (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_FULLSCREEN) != 0;
+    };
+    REQUIRE(SDL_SetWindowFullscreen(window.get(), true));
+    SDL_SyncWindow(window.get());
+    REQUIRE(full());
+
+    MiniWindow mini{std::nullopt, 1.0f};
+    mini.toggle(window.get(), big);
+    CHECK_FALSE(full());
+    CHECK(big == before);
+    mini.toggle(window.get(), big);
+    CHECK(full());
 }

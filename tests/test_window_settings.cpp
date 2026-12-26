@@ -134,3 +134,23 @@ TEST_CASE("a place that makes no sense is no place (#610)", "[window_settings]")
               WindowSettings{.theme = ThemeId::Rose});
     }
 }
+
+TEST_CASE("the mini player's place is kept apart from the window's (#672)", "[window_settings]") {
+    const Folder folder;
+    const WindowSettings settings{
+        .theme = ThemeId::Paper,
+        .place =
+            am::client::WindowPlace{
+                .x = 10, .y = 40, .width = 900, .height = 700, .maximized = true},
+        .mini_place = am::client::WindowPlace{.x = 1500, .y = 40, .width = 400, .height = 160}};
+    CHECK(window_settings_text(settings) ==
+          "theme=paper\nplace=10,40,900,700\nmaximized=yes\nmini=1500,40,400,160\n");
+    CHECK(save_window_settings(folder.path(), settings).has_value());
+    CHECK(load_window_settings(folder.path()) == settings);
+
+    // Only a mini one, and one that makes no sense.
+    const auto only = read_window_settings_text("mini=1,2,400,160\nmaximized=yes\n");
+    CHECK_FALSE(only.place.has_value());
+    CHECK(only.mini_place == am::client::WindowPlace{.x = 1, .y = 2, .width = 400, .height = 160});
+    CHECK_FALSE(read_window_settings_text("mini=1,2,0,160\n").mini_place.has_value());
+}
