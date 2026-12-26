@@ -6,6 +6,7 @@
 // to playlist (#467) with the user's playlists that can be edited and, above
 // them, New playlist..., which asks for its name in a dialog, and Copy link (#637).
 // An album and a playlist have Show songs instead (#638).
+// Signed in, what's in Apple's catalog also has Add to library and Favorite (#674).
 //
 // The library view owns it and hands it to the search and the Home page, so
 // there's one note wherever the click was.
@@ -114,6 +115,11 @@ class SongMenu {
     std::string adding_playlist_; // that playlist's name
     std::uint64_t adding_ = 0;    // UserLibrary's id for it; 0: none to wait for
     bool making_ = false;         // that playlist is a new one
+    // Set when adding_ is a save() of adding_title_, not an add to a playlist.
+    std::optional<net::SaveTo> saving_;
+    std::string save_href_; // the menu's album or playlist, as menu() got it
+    bool signed_in_ = false;
+    bool offer_save_ = false; // signed in when the menu was opened
     // The dialog: the song the new playlist is for (0: no dialog), its title,
     // and the name typed.
     std::uint64_t naming_song_ = 0;
@@ -137,8 +143,13 @@ class SongMenu {
         bool show = false; // Show songs, not one of the two above
     };
     // Only a `song` can go into a playlist.
-    [[nodiscard]] Menu menu(bool song);
+    // `href` is the album's or the playlist's address.
+    [[nodiscard]] Menu menu(bool song, std::string_view href = {});
     void draw_playlists();
+    // Add to library and Favorite, for what has a catalog id.
+    void draw_save_entries(bool song);
+    // Says how the save() under way went, once Apple answered.
+    void read_saved();
     // Says how the request sent last went, once the daemon answered it.
     void read_answer(const DaemonState& state);
     void add_song(std::uint64_t catalog_id, std::string name, bool next, DaemonLink& link);
