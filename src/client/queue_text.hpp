@@ -69,15 +69,18 @@ class KnownSongs {
             return;
         }
         const auto found = songs_.find(state.track_catalog_id);
+        // name_unloaded_song() gives a state the name without the length.
+        const std::uint64_t duration = state.track_duration_micros == 0 && found != songs_.end()
+                                           ? found->second.duration_micros
+                                           : state.track_duration_micros;
         if (found != songs_.end() && found->second.title == state.track_title &&
             found->second.artist == state.track_artist &&
-            found->second.duration_micros == state.track_duration_micros) {
+            found->second.duration_micros == duration) {
             return;
         }
-        songs_.insert_or_assign(state.track_catalog_id,
-                                KnownSong{.title = state.track_title,
-                                          .artist = state.track_artist,
-                                          .duration_micros = state.track_duration_micros});
+        songs_.insert_or_assign(state.track_catalog_id, KnownSong{.title = state.track_title,
+                                                                  .artist = state.track_artist,
+                                                                  .duration_micros = duration});
         ++changes_;
     }
 
