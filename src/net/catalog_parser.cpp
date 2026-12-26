@@ -1051,6 +1051,20 @@ CatalogParser::parse_stations(std::span<const std::byte> body, LinearArena& aren
     return page->items;
 }
 
+std::expected<std::span<const HomeItem>, ParseError>
+CatalogParser::parse_recently_played(std::span<const std::byte> body, LinearArena& arena) noexcept {
+    if (Status status = impl_->open(body); !status) {
+        return std::unexpected(status.error());
+    }
+    const auto page = read_page<HomeItem>(impl_->doc, arena, [&](od::value v, HomeItem& item) {
+        return read_home_item(v, arena, item);
+    });
+    if (!page) {
+        return std::unexpected(page.error());
+    }
+    return page->items;
+}
+
 std::expected<std::string_view, ParseError>
 CatalogParser::parse_storefront(std::span<const std::byte> body, LinearArena& arena) noexcept {
     if (Status status = impl_->open(body); !status) {

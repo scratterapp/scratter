@@ -2656,6 +2656,64 @@ TEST_CASE("Home lists what Apple put together, and a click plays it (#484)", "[l
     }
 }
 
+TEST_CASE("Home shows what was played last first, and only once (#680)", "[library][home]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    const bool apple_has_it = GENERATE(false, true);
+    const bool ours_comes = GENERATE(false, true);
+    INFO(apple_has_it << ' ' << ours_comes);
+    const std::string group = apple_has_it ? "Recently Played" : "Made for You";
+    scene.server.answer(
+        am::net::recommendations_request("dev", "usr", "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"6-a","attributes":{"title":{"stringForDisplay":")" + group +
+                R"("}},"relationships":{"contents":{"data":[{"id":"pl.a","type":"playlists","href":"/v1/catalog/ca/playlists/pl.a","attributes":{"name":"Sample Mix"}}]}}}]})"});
+    scene.server.answer(
+        am::net::recently_played_request("dev", "usr", "").url,
+        am::test::Answer{
+            .status = ours_comes ? 200 : 500,
+            .body =
+                R"({"data":[{"id":"ra.1","type":"stations","href":"/v1/catalog/ca/stations/ra.1"},)"
+                R"({"id":"l.r","type":"library-albums","href":"/v1/me/library/albums/l.r","attributes":{"name":"Last Played"}}]})"});
+    scene.server.answer("/v1/me/library/albums/l.r/tracks?limit=100",
+                        {.body = std::string{kTracksP1Json}});
+    am::client::HomeView home{scene.library};
+    scene.view.set_home(&home);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.home_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.home_open());
+    for (int i = 0; i < 500; ++i) {
+        const auto state = scene.library.state().home;
+        if (state.page && !state.recent_loading) {
+            break;
+        }
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE((scene.library.state().home.recent != nullptr) == ours_comes);
+    scene.frame();
+
+    // The first cover on the page.
+    int y = 130;
+    const auto click = [&] {
+        scene.click({size.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+    };
+    for (; y < 480 && home.asked_id().empty(); y += 12) {
+        click();
+    }
+    CHECK(home.asked_id() == (ours_comes ? "l.r" : "pl.a"));
+    // Apple's own group isn't there a second time; any other one is.
+    for (; y < 480; y += 12) {
+        click();
+    }
+    CHECK(home.asked_id() == (ours_comes && apple_has_it ? "l.r" : "pl.a"));
+}
+
 TEST_CASE("a click on an album or a playlist in Search plays it (#502, #503)",
           "[library][search]") {
     using am::client::Command;
@@ -4408,4 +4466,71 @@ TEST_CASE("a double-click on an artist only opens their page (#665)", "[library]
     CHECK(s.search_view.artist_open());
     CHECK_FALSE(s.scene.view.asked_queue_request());
     CHECK(s.scene.library.state().item_songs.id == 0);
+}
+
+TEST_CASE("the library opens on the remembered screen and fetches only its data (#684)",
+          "[library][view]") {
+    using am::client::LibraryScreen;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    am::client::AlbumsView albums{scene.library};
+    scene.view.set_albums(&albums);
+    scene.view.open_screen(LibraryScreen::Albums);
+    CHECK(scene.view.albums_open());
+    CHECK(scene.view.screen_to_remember() == LibraryScreen::Albums);
+
+    // The playlists are still listed in the side bar, without their songs.
+    for (int i = 0;
+         i < 500 && (scene.library.state().status != am::client::LibraryStatus::Ready ||
+                     scene.library.state().albums.status == am::client::FetchStatus::Loading);
+         ++i) {
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    scene.frame();
+    REQUIRE(scene.library.state().status == am::client::LibraryStatus::Ready);
+    CHECK(scene.library.state().tracks_status == am::client::TracksStatus::Idle);
+    CHECK(scene.library.state().open_playlist_id.empty());
+}
+
+TEST_CASE("a screen there's no view for leaves the playlists (#684)", "[library][view]") {
+    using am::client::LibraryScreen;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    for (const LibraryScreen gone :
+         {LibraryScreen::Home, LibraryScreen::Search, LibraryScreen::Albums}) {
+        scene.view.open_screen(gone);
+        CHECK(scene.view.screen_to_remember() == LibraryScreen::Playlists);
+    }
+    REQUIRE(scene.wait_until_loaded());
+    CHECK(scene.library.state().tracks_status == am::client::TracksStatus::Ready);
+}
+
+TEST_CASE("the screen to remember follows the side bar, but not to Settings (#684)",
+          "[library][view]") {
+    using am::client::LibraryScreen;
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    s.scene.view.set_settings(&settings);
+    CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Playlists);
+    s.open_search();
+    CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Search);
+    int settings_y = 0;
+    for (; settings_y < 300 && !s.scene.view.settings_open(); settings_y += 6) {
+        s.scene.click({80.0f, static_cast<float>(settings_y)});
+    }
+    REQUIRE(s.scene.view.settings_open());
+    // Again from Search: the clicks may have opened what's above Settings.
+    s.open_search();
+    s.scene.click({80.0f, static_cast<float>(settings_y - 6)});
+    REQUIRE(s.scene.view.settings_open());
+    CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Search);
+    // A playlist, below Settings.
+    for (int y = settings_y + 30; y < 400 && s.scene.view.settings_open(); y += 6) {
+        s.scene.click({80.0f, static_cast<float>(y)});
+        s.scene.screen = Screen::Library;
+    }
+    REQUIRE_FALSE(s.scene.view.settings_open());
+    CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Playlists);
 }

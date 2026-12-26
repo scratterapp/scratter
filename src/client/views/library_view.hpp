@@ -55,6 +55,12 @@ class LibraryView {
     // must outlive the view.
     void set_albums(AlbumsView* albums) { albums_ = albums; }
 
+    // Opens on `screen`, before the first frame (#684). Call after the setters;
+    // a screen there's no view for leaves the playlists.
+    void open_screen(LibraryScreen screen);
+    // The one to remember: Settings leaves the one before it.
+    [[nodiscard]] LibraryScreen screen_to_remember() const { return remembered_; }
+
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
     [[nodiscard]] std::optional<std::size_t> picked_song() const { return picked_; }
     // The rows the find box left, or none while it's empty.
@@ -136,6 +142,7 @@ class LibraryView {
     std::optional<float> back_to_scroll_;
     bool scrolled_ = false;
     bool queue_open_ = false;
+    LibraryScreen remembered_ = LibraryScreen::Playlists;
     std::optional<SentQueueEdit> last_queue_edit_;
     std::size_t open_ = 0;
     std::string open_id_;

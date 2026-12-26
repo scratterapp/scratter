@@ -87,11 +87,23 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
     case Opcode::EqualizerEvent:
         check_body<EqualizerBody>(payload);
         break;
+    case Opcode::SetAutoplayReq:
+        check_body<SetAutoplayBody>(payload);
+        break;
+    case Opcode::PlayStationReq:
+        check_body<PlayStationBody>(payload);
+        if (const auto body = decode_body<PlayStationBody>(payload)) {
+            if (!is_station_id(station_id(*body))) {
+                std::abort();
+            }
+        }
+        break;
     case Opcode::SeekReq:
         check_body<SeekBody>(payload);
         break;
     case Opcode::CommandAck:
     case Opcode::CommandNak:
+    case Opcode::StationResultEvent:
         check_body<CommandResultBody>(payload);
         break;
     case Opcode::PlaybackStateEvent:
@@ -157,6 +169,7 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
     case Opcode::NextTrackReq:
     case Opcode::PreviousTrackReq:
     case Opcode::QueueGetReq:
+    case Opcode::QueueClearReq:
         if (expect_no_body(payload).has_value() != payload.empty()) {
             std::abort();
         }

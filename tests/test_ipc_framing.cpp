@@ -105,7 +105,7 @@ TEST_CASE("every known opcode round-trips and every other byte is rejected", "[i
             CHECK(result.error() == FrameError::UnknownOpcode);
         }
     }
-    CHECK(known == 35);
+    CHECK(known == 39);
 }
 
 TEST_CASE("payload length limits", "[ipc]") {
