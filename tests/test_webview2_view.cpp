@@ -646,7 +646,7 @@ TEST_CASE("WebView says when the page's renderer goes, and navigate() brings it 
     REQUIRE(first);
     view->navigate("edge://kill/");
     if (!seen.wait([&] { return !seen.gone.empty(); })) {
-        WARN("edge://kill didn't end the renderer here");
+        WARN("AM_TEST_SKIPPED: edge://kill didn't end the renderer in time");
         return;
     }
     {
@@ -1376,7 +1376,7 @@ TEST_CASE("the dump of a page that crashed is deleted when the web view closes")
         REQUIRE(load_page(*view, seen, "a.html"));
         view->navigate("edge://crash/");
         if (!seen.wait([&] { return !seen.gone.empty(); })) {
-            WARN("edge://crash wasn't reported in time, so deleting a real dump isn't checked");
+            WARN("AM_TEST_SKIPPED: edge://crash wasn't reported in time");
             return;
         }
         for (int tries = 0; tries < 50 && count_dumps(profile.path()) == 0; ++tries) {
