@@ -613,7 +613,8 @@ void Playback::move_on(bool page_said_so) {
     } else if (repeat_ == common::RepeatMode::All && !queue_.empty()) {
         to = 0;
     }
-    if (to && page_said_so && page_plays_on_into(*to)) {
+    if (to && page_said_so && page_plays_on_into(*to) &&
+        ready_for(TrackSource::Catalog) == CommandStatus::Ok) {
         play_on_into(*to);
     } else if (!to || play_item(*to) != CommandStatus::Ok) {
         stop_song();
