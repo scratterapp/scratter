@@ -190,6 +190,9 @@ class Playback {
     void queue_edited();
     void refresh_next_song();
     void finish_switch();
+    void move_on(bool page_said_so);
+    [[nodiscard]] bool page_plays_on_into(std::size_t index) const noexcept;
+    void play_on_into(std::size_t index);
     void finish_seek();
     void end_song_if_stuck();
     void reload_page_if_silent();

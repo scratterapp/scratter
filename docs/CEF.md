@@ -358,7 +358,7 @@ reaches clients as a `TrackChangedEvent` or a `PlaybackStateEvent`.
 | `amLoad(catalogId, load, next)` | Loads the song and starts it in the play state last asked for. `load` is the daemon's number for this request (`Playback::song_load()`), counting from 1 and new for every `amLoad`, the same song's again too; the page's `am:track`, `am:ended` and `am:error` name it. `next` is the song after it in the daemon's play queue (`Playback::next_song_id()`), left out when the next item isn't a song or there is none; see "The next song" below. All three are strings (`"1440833098"`, `"12"`): they can be bigger than a JavaScript number holds exactly. On a page whose `amConfigure()` failed, it answers with that same `am:error` again, naming this load. A page loaded again after its renderer died gets the same `amLoad`, number and all: it's still the load the daemon waits on. |
 | `amNext(next)` | The song after the one loaded changed, because the queue was edited or shuffled: `next` as in `amLoad`, left out when there is none now. |
 | `amPlay()`, `amPause()`, `amStop()` | As for the film page. |
-| `amSeek(seconds)` | Jumps to `seconds` from the start of the song. Where the song has loaded, it moves MusicKit's audio element, which takes effect at once. Elsewhere, or if no element keeps the song's time, it uses MusicKit's `seekToTime()`, which takes about 250 ms: only that has MusicKit load the new spot, and an element moved there would wait for good (#627). An `amPlay()` before then waits for it, for 5 seconds at most, so the old spot isn't heard (#534). A seek to the end of the song (the length in `am:track`, at most 30 seconds for a preview) moves nothing, and the next `amPlay()` prints `am:ended` instead of playing. The page can't leave that to the audio element: with another song queued its `duration` is `Infinity`, so it never ends (#626), and without one the browser would start the song over. |
+| `amSeek(seconds)` | Jumps to `seconds` from the start of the song. Where the song has loaded, it moves MusicKit's audio element, which takes effect at once. Elsewhere, or if no element keeps the song's time, it uses MusicKit's `seekToTime()`, which takes about 250 ms: only that has MusicKit load the new spot, and an element moved there would wait for good (#627). An `amPlay()` before then waits for it, for 5 seconds at most, so the old spot isn't heard (#534). With another song queued, or in a song that was joined to the one before, `seekToTime()` throws away what has loaded and can fail with a playback error, and before a song has played it does nothing, so there the page loads the song again with `setQueue({ song, startTime })` (#652). A seek to the end of the song (the length in `am:track`, at most 30 seconds for a preview) moves nothing, and the next `amPlay()` prints `am:ended` instead of playing. The page can't leave that to the audio element: with another song queued its `duration` is `Infinity`, so it never ends (#626), and without one the browser would start the song over. |
 | `amSetUserToken(token)` | Signs MusicKit in with the saved Music-User-Token, so songs play in full, or out with `""`, so they play as previews. Called after `amConfigure()` on every load, and again when the keyring's sign-in changes. The keyring decides; MusicKit's own copy lives only in the page's in-memory storage (#266). MusicKit keeps playing a song it has already loaded as it was, so after a sign-in the daemon loads a preview again from the start, in the same play state, to play it in full (`Playback::on_signed_in`, #163), and after a sign-out it stops active full-song playback instead of letting it play on (`Playback::on_signed_out`, #263); an `amLoad` waits for a sign-out to finish. A sign-out whose `unauthorize()` fails, or hasn't finished in 5 seconds, drops MusicKit's token instead, so songs still play as previews (#242) and `am:ready`, loads and sign-ins don't wait forever (#243). Given the token the page just sent as `am:token`, it does nothing. |
 
 Volume isn't here: the daemon sets it in its own audio path, after the page.
@@ -372,7 +372,7 @@ would replay the song before for a moment.
 
 Looking a song up (`setQueue({ song })`) takes about 200 ms the first time,
 and starting it from there about 600 ms more before its first sound. So once a
-song has loaded, the page adds `next` to MusicKit's queue after it
+song is heard, the page adds `next` to MusicKit's queue after it
 (`playLater`). An `amLoad` of that song then plays it from MusicKit's queue
 (`changeToMediaAtIndex`), which on the CEF build brought the median first
 sound after Next from 905 ms to 532 ms (16 Nexts each, to songs not played
@@ -393,8 +393,16 @@ ever holds the songs the daemon named, in order:
   once it has started.
 - Signed in, MusicKit plays the queued song by itself when one ends. The page
   says `am:ended` all the same, once, and also when MusicKit moved on to
-  another item without the ended state (a seamless transition); the daemon
-  then switches to that song as for any end, and its `amLoad` changes to it.
+  another item without the ended state (a seamless transition). When that's
+  the song the daemon last named as `next`, the daemon doesn't stop its audio
+  as a switch does (`Playback::play_on_into()`), and the `amLoad` finds the
+  song already playing and leaves it alone, so nothing is cut off or started
+  twice (#652).
+- `playLater` waits until the song before it is heard. MusicKit prepares the
+  next song as soon as it's queued, and only once. If the song before it has
+  a buffer by then, the next one's audio goes right behind it in the same
+  buffer and there's no gap at all; if not, the next one starts from scratch
+  at the end, after about 400 ms of silence (#652).
 
 ### What the page prints back
 

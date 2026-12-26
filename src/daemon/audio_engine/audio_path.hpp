@@ -210,7 +210,7 @@ class AudioPath {
         length_frames_.store(frames, std::memory_order_relaxed);
     }
 
-    // Only while quiet() or with no sink running: render() writes the position.
+    // While render() plays, it goes on counting from here.
     void set_position_frames(std::uint64_t frames) noexcept {
         position_frames_.store(frames, std::memory_order_relaxed);
     }
