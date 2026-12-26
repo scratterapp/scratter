@@ -47,6 +47,11 @@ class KnownSongs {
             item_songs_seen_ = library.item_songs.songs;
             remember(library.item_songs.songs->tracks);
         }
+        // And the album whose page is open.
+        if (library.shown_songs.songs && library.shown_songs.songs != shown_songs_seen_) {
+            shown_songs_seen_ = library.shown_songs.songs;
+            remember(library.shown_songs.songs->tracks);
+        }
     }
 
     void learn(const SearchState& search) {
@@ -106,6 +111,7 @@ class KnownSongs {
     // for it.
     std::shared_ptr<const PlaylistTracksPage> tracks_seen_;
     std::shared_ptr<const PlaylistTracksPage> item_songs_seen_;
+    std::shared_ptr<const PlaylistTracksPage> shown_songs_seen_;
     std::shared_ptr<const SearchPage> search_seen_;
 };
 

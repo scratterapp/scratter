@@ -40,6 +40,7 @@
 
 #include <csignal>
 #include <spawn.h>
+#include <sys/inotify.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -48,6 +49,7 @@
 #include <fcntl.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -496,10 +498,10 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         REQUIRE(nak.has_value());
         CHECK(nak->status == CommandStatus::NotSupported);
 
-        // An Apple Music song plays through CEF, so a daemon without it
-        // refuses one, as it does the films. Nothing changes: the tone is
+        // An Apple Music song plays in a browser, so a daemon without one
+        // refuses it, as it does the films. Nothing changes: the tone is
         // still what plays.
-        if (!AM_DAEMON_HAS_CEF) {
+        if (!AM_DAEMON_PLAYS_SONGS) {
             seq = client.send(Opcode::LoadTrackReq, LoadTrackBody{.catalog_id = 1440833098,
                                                                   .source = TrackSource::Catalog,
                                                                   .reserved = {}});
@@ -800,6 +802,44 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
 
 // $XDG_RUNTIME_DIR has to be private: anyone who can write to it could swap
 // the socket for their own. The daemon must refuse to start rather than use it.
+// Otherwise a daemon that starts in between has its page's name removed.
+TEST_CASE("a daemon that quits removes its telemetry page before it gives up its name (#621)",
+          "[daemon]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-quit-order";
+    Daemon daemon(name);
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client client(std::move(*reactor));
+    REQUIRE(client.connect(name));
+
+    // One inotify queue for both folders, so the events are in order.
+    const int watch = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    REQUIRE(watch >= 0);
+    REQUIRE(::inotify_add_watch(watch, "/dev/shm", IN_DELETE) >= 0);
+    REQUIRE(::inotify_add_watch(watch, dir.path.c_str(), IN_DELETE) >= 0);
+
+    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(daemon.wait_for_exit(10s) == 0);
+
+    const std::string page = daemon.telemetry.substr(1); // without shm_open()'s '/'
+    const std::string socket = name + ".sock";
+    std::vector<std::string> removed;
+    alignas(inotify_event) std::array<char, 4096> buffer{};
+    for (ssize_t got = 0; (got = ::read(watch, buffer.data(), buffer.size())) > 0;) {
+        for (std::size_t at = 0; at < static_cast<std::size_t>(got);) {
+            const auto* event = reinterpret_cast<const inotify_event*>(&buffer.at(at));
+            const std::string file = event->len > 0 ? event->name : "";
+            if (file == page || file == socket) {
+                removed.push_back(file);
+            }
+            at += sizeof(inotify_event) + event->len;
+        }
+    }
+    ::close(watch);
+    CHECK(removed == std::vector{page, socket});
+}
+
 TEST_CASE("the daemon refuses a runtime dir other users can open", "[daemon]") {
     RuntimeDir dir;
     REQUIRE(::chmod(dir.path.c_str(), 0755) == 0);
@@ -1748,8 +1788,8 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     if (!AM_DAEMON_HAS_CEF) {
         CHECK(run_amctl({"--name", name, "load", "clear-film"}) == 1);
     }
-    if (!AM_DAEMON_HAS_CEF) {
-        // A song needs CEF, and amctl says that's why.
+    if (!AM_DAEMON_PLAYS_SONGS) {
+        // A song needs a browser, and amctl says that's why.
         const auto out = dir.path / "load-song.txt";
         CHECK(wait_for_amctl(start_amctl({"--name", name, "load", "song", "1440833098"}, out)) ==
               1);
@@ -1846,12 +1886,13 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     CHECK(next_auth_state(client) == settled);
 
-    // Signing in needs CEF to serve the sign-in page, which a daemon without
-    // CEF can't; with no keyring there'd be nowhere to keep it anyway. A
-    // daemon with CEF would start CEF and read the keyring for the developer
-    // token, so it isn't asked.
+    // Signing in needs a browser to serve the sign-in page, which a daemon
+    // without one can't; with no keyring there'd be nowhere to keep it anyway.
+    // A daemon with one would start it and read the keyring for the developer
+    // token, so it isn't asked, here or through amctl below.
+    const bool refuses_sign_in = !AM_DAEMON_PLAYS_SONGS || settled != AuthState::SignedOut;
     std::optional<CommandResultBody> nak;
-    if (!AM_DAEMON_HAS_CEF || settled != AuthState::SignedOut) {
+    if (refuses_sign_in) {
         seq = client.send(Opcode::AuthEscalationReq,
                           AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}});
         nak = client.wait_for_result(Opcode::CommandNak, seq);
@@ -1881,7 +1922,9 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
 
     // The same through amctl.
     CHECK(run_amctl({"--name", name, "auth"}) == 0);
-    CHECK(run_amctl({"--name", name, "auth", "sign-in"}) == 1);
+    if (refuses_sign_in) {
+        CHECK(run_amctl({"--name", name, "auth", "sign-in"}) == 1);
+    }
     CHECK(run_amctl({"--name", name, "auth", "sign-out"}) ==
           (settled == AuthState::SignedOut ? 0 : 1));
     CHECK(run_amctl({"--name", name, "auth", "now"}) == 2);

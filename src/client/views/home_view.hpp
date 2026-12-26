@@ -38,8 +38,6 @@ class HomeView {
     [[nodiscard]] std::string_view asked_id() const { return player_.id(); }
 
   private:
-    void draw_item(const net::HomeItem& item, std::size_t which, float side, SongMenu& menu);
-
     UserLibrary& library_;
     ItemPlayer player_;
     CoverArt* covers_ = nullptr;

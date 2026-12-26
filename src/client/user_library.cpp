@@ -88,7 +88,7 @@ std::optional<Failure> check_http_status(const net::HttpResponse& response) {
 }
 
 // Why Apple's answer to an add means it didn't happen, in a few words.
-std::string not_added_reason(const net::HttpResponse& response) {
+std::string not_added_reason(const net::HttpResponse& response, bool new_playlist) {
     if (response.error != net::HttpError::None) {
         return "couldn't reach Apple (" + std::string{net::to_string(response.error)} + ")";
     }
@@ -98,7 +98,8 @@ std::string not_added_reason(const net::HttpResponse& response) {
     case 403:
         return "Apple didn't allow it (403)";
     case 404:
-        return "Apple can't find the playlist or the song (404)";
+        return new_playlist ? "Apple can't find the song (404)"
+                            : "Apple can't find the playlist or the song (404)";
     case 429:
         return "too many requests (429), wait a moment";
     default:
@@ -106,10 +107,11 @@ std::string not_added_reason(const net::HttpResponse& response) {
     }
 }
 
-// A song waiting for the worker thread to add it.
+// A song waiting for the worker thread to add it, to a playlist or to a new one.
 struct WantedAdd {
     std::uint64_t id = 0;
-    std::string playlist_id;
+    std::string playlist_id; // empty: a new playlist
+    std::string new_name{};  // the new one's name
     std::uint64_t catalog_id = 0;
 };
 
@@ -189,8 +191,8 @@ struct UserLibrary::Impl {
     std::optional<std::string> want_tracks;
     std::optional<WantedAdd> want_add;
 
-    // The add under way (state.add.status is Adding): where it goes, and its
-    // request once it's sent.
+    // The add under way (state.add.status is Adding): where it goes (empty for
+    // a new playlist), and its request once it's sent.
     std::string add_playlist_id;
     net::RequestId add_request = 0;
 
@@ -288,6 +290,21 @@ struct UserLibrary::Impl {
         add_playlist_id.clear();
         want_add.reset();
         add_done.notify_all();
+    }
+
+    // Must be called under `mutex`. Fetches the playlists again, if they were
+    // asked for; the ones shown stay until the new ones are here.
+    void reload_playlists() {
+        if (state.status == LibraryStatus::Idle) {
+            return;
+        }
+        ++playlists_gen;
+        cancel_request(playlists_request);
+        if (state.status != LibraryStatus::Ready) {
+            state.status = LibraryStatus::Loading;
+            state.message.clear();
+        }
+        want_playlists = true;
     }
 
     // Must be called under `mutex`. Songs already shown (a playlist fetched
@@ -461,11 +478,17 @@ struct UserLibrary::Impl {
             if (adding(do_add)) {
                 const std::string song = std::to_string(do_add->catalog_id);
                 const net::TrackRef track{.id = song, .kind = net::TrackKind::CatalogSong};
-                auto req = has_tokens(tokens)
-                               ? net::add_playlist_tracks_request(
-                                     tokens.developer_token, tokens.user_token, do_add->playlist_id,
-                                     {&track, 1}, options.origin)
-                               : std::unexpected(net::HttpError::BadRequest);
+                std::expected<net::HttpRequest, net::HttpError> req =
+                    std::unexpected(net::HttpError::BadRequest);
+                if (has_tokens(tokens)) {
+                    req = do_add->playlist_id.empty()
+                              ? net::create_playlist_request(tokens.developer_token,
+                                                             tokens.user_token, do_add->new_name,
+                                                             {&track, 1}, options.origin)
+                              : net::add_playlist_tracks_request(
+                                    tokens.developer_token, tokens.user_token, do_add->playlist_id,
+                                    {&track, 1}, options.origin);
+                }
                 if (req) {
                     add_request = http->post(std::move(*req));
                 } else {
@@ -800,23 +823,41 @@ struct UserLibrary::Impl {
                 wipe_tokens(tokens); // read again next time, as for a fetch
             }
             const std::string playlist_id = add_playlist_id;
-            switch (net::add_tracks_result(response)) {
+            const bool new_playlist = playlist_id.empty();
+            const net::AddTracksResult result = net::add_tracks_result(response);
+            switch (result) {
             case net::AddTracksResult::Added:
                 finish_add(SongAddStatus::Added);
-                reload_tracks(playlist_id);
                 break;
             case net::AddTracksResult::NotAdded:
-                finish_add(SongAddStatus::NotAdded, not_added_reason(response));
+                finish_add(SongAddStatus::NotAdded, not_added_reason(response, new_playlist));
                 break;
             case net::AddTracksResult::Unknown:
                 finish_add(SongAddStatus::Unknown);
-                reload_tracks(playlist_id);
                 break;
+            }
+            if (result != net::AddTracksResult::NotAdded) {
+                if (new_playlist) {
+                    note_new_playlist(response);
+                    reload_playlists();
+                } else {
+                    reload_tracks(playlist_id);
+                }
             }
         }
         work_changed.notify_one();
         wake();
         return true;
+    }
+
+    // On the HTTP thread, under `mutex`. The playlist just made has a song:
+    // Apple may not show it for a moment, and that isn't an empty playlist.
+    void note_new_playlist(const net::HttpResponse& response) {
+        PlaylistListPage made;
+        if (response.status == 201 && append_playlists_page(response.body, made) &&
+            !made.playlists.empty()) {
+            not_empty.insert(std::string{made.playlists.front().id});
+        }
     }
 
     // On the HTTP thread.
@@ -1053,9 +1094,15 @@ struct UserLibrary::Impl {
                 wipe_tokens(tokens);
             }
             if (fetch.kind == FetchKind::Playlists) {
-                state.status = failure.status;
-                state.message = std::move(failure.message);
-                state.playlists.reset();
+                // Playlists already shown (fetched again after a new one was
+                // made) stay when the new list can't be had, unless the
+                // sign-in is what's wrong.
+                if (state.status != LibraryStatus::Ready ||
+                    failure.status != LibraryStatus::Failed) {
+                    state.status = failure.status;
+                    state.message = std::move(failure.message);
+                    state.playlists.reset();
+                }
             } else {
                 fail_tracks(std::move(failure.message));
             }
@@ -1192,8 +1239,29 @@ std::uint64_t UserLibrary::add_song(std::string_view playlist_id, std::uint64_t 
         id = impl_->state.add.id + 1;
         impl_->state.add = {.id = id, .status = SongAddStatus::Adding, .message = {}};
         impl_->add_playlist_id = std::string{playlist_id};
-        impl_->want_add =
-            WantedAdd{.id = id, .playlist_id = std::string{playlist_id}, .catalog_id = catalog_id};
+        impl_->want_add = WantedAdd{.id = id,
+                                    .playlist_id = std::string{playlist_id},
+                                    .new_name = {},
+                                    .catalog_id = catalog_id};
+        impl_->ensure_thread_locked(impl_);
+    }
+    impl_->work_changed.notify_one();
+    return id;
+}
+
+std::uint64_t UserLibrary::create_playlist(std::string_view name, std::uint64_t catalog_id) {
+    std::uint64_t id = 0;
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        if (!net::valid_playlist_name(name) || catalog_id == 0 ||
+            impl_->state.add.status == SongAddStatus::Adding) {
+            return 0;
+        }
+        id = impl_->state.add.id + 1;
+        impl_->state.add = {.id = id, .status = SongAddStatus::Adding, .message = {}};
+        impl_->add_playlist_id.clear();
+        impl_->want_add = WantedAdd{
+            .id = id, .playlist_id = {}, .new_name = std::string{name}, .catalog_id = catalog_id};
         impl_->ensure_thread_locked(impl_);
     }
     impl_->work_changed.notify_one();

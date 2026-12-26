@@ -3,7 +3,8 @@
 // The menu a right-click opens on a song, in a playlist and in the search, and
 // on an album or a playlist, in the search and on the Home page (#466), and the
 // short note that says how it went: Add to queue, Play next, and for a song Add
-// to playlist (#467) with the user's playlists that can be edited.
+// to playlist (#467) with the user's playlists that can be edited and, above
+// them, New playlist..., which asks for its name in a dialog.
 //
 // The library view owns it and hands it to the search and the Home page, so
 // there's one note wherever the click was.
@@ -13,6 +14,7 @@
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <optional>
@@ -58,6 +60,10 @@ class SongMenu {
     // under it: nothing else should take it.
     [[nodiscard]] bool eats_click() const { return eats_click_; }
 
+    // The dialog New playlist... asks for the name in, while it's wanted. Call
+    // once a frame, in the window the menus are in.
+    void draw_dialog();
+
     // Something was picked from a menu drawn elsewhere (a queue row's): its
     // second click is eaten the same way.
     void picked_elsewhere();
@@ -81,7 +87,14 @@ class SongMenu {
     UserLibrary& library_;
     std::string adding_title_;    // the song going into a playlist
     std::string adding_playlist_; // that playlist's name
-    std::uint64_t adding_ = 0;    // UserLibrary::add_song()'s id; 0: none to wait for
+    std::uint64_t adding_ = 0;    // UserLibrary's id for it; 0: none to wait for
+    bool making_ = false;         // that playlist is a new one
+    // The dialog: the song the new playlist is for (0: no dialog), its title,
+    // and the name typed.
+    std::uint64_t naming_song_ = 0;
+    std::string naming_title_;
+    bool open_naming_ = false;
+    std::array<char, net::kMaxPlaylistNameBytes + 1> name_box_{};
     // Picked and not sent yet: a song, or an album or playlist whose songs
     // still have to be fetched.
     struct Waiting {

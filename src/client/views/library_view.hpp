@@ -5,6 +5,7 @@
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
+#include "client/views/albums_view.hpp"
 #include "client/views/home_view.hpp"
 #include "client/views/now_playing.hpp"
 #include "client/views/queue_view.hpp"
@@ -46,11 +47,15 @@ class LibraryView {
 
     void set_settings(SettingsView* settings) { settings_ = settings; }
     void set_home(HomeView* home) { home_ = home; }
+    // Adds Albums to the side bar, which opens `albums` in the middle. `albums`
+    // must outlive the view.
+    void set_albums(AlbumsView* albums) { albums_ = albums; }
 
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
     [[nodiscard]] bool search_open() const { return search_open_; }
     [[nodiscard]] bool settings_open() const { return settings_open_; }
     [[nodiscard]] bool home_open() const { return home_open_; }
+    [[nodiscard]] bool albums_open() const { return albums_open_; }
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
     [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
     [[nodiscard]] const SongMenu& song_menu() const { return song_menu_; }
@@ -100,11 +105,13 @@ class LibraryView {
     UserLibrary& library_;
     SearchView* search_ = nullptr;
     HomeView* home_ = nullptr;
+    AlbumsView* albums_ = nullptr;
     CoverArt* covers_ = nullptr;
     QueueView* queue_ = nullptr;
     SettingsView* settings_ = nullptr;
     bool home_open_ = false;
     bool search_open_ = false;
+    bool albums_open_ = false;
     bool settings_open_ = false;
     bool queue_open_ = false;
     std::optional<SentQueueEdit> last_queue_edit_;
