@@ -93,6 +93,11 @@ def parse_arguments():
         default=None,
         help="folder for the results (default soak-results/<date-time>)",
     )
+    parser.add_argument(
+        "--must-play",
+        action="store_true",
+        help="fail if any line has no sound or isn't playing; for runs nobody watches",
+    )
     # Split at -- by hand, or argparse reads the daemon's flags.
     argv = sys.argv[1:]
     daemon_args = ["--test-film"]
@@ -303,6 +308,9 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
     else:
         lines.append("playback: played the whole time")
     not_playing = [r for r in rows if r["state"] not in ("playing", "")]
+    silent = [r for r in rows if r["state"] != "playing" or r["sample_rate_hz"] in ("", 0)]
+    if args.must_play and (silent or not rows):
+        fail(f"{len(silent)} of {len(rows)} lines weren't playing to an audio output, or had no status")
     if not_playing:
         lines.append(
             f"note: the daemon wasn't playing in {len(not_playing)} lines "
@@ -377,7 +385,7 @@ def main() -> int:
     # Ctrl-C ends the run early but still stops the daemon and writes the summary.
     interrupted = False
 
-    def on_ctrl_c(_signum, _frame):
+    def stop_early(_signum, _frame):
         nonlocal interrupted
         interrupted = True
 
@@ -386,7 +394,8 @@ def main() -> int:
         daemon = subprocess.Popen(
             command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
         )
-        signal.signal(signal.SIGINT, on_ctrl_c)
+        signal.signal(signal.SIGINT, stop_early)
+        signal.signal(signal.SIGTERM, stop_early)
         writer = csv.DictWriter(csv_file, fieldnames=columns)
         writer.writeheader()
 
@@ -442,7 +451,7 @@ def main() -> int:
                 break
 
         if interrupted:
-            print("stopped early (Ctrl-C)")
+            print("stopped early")
         shutdown = stop_daemon(daemon, log_path)
 
     summary, passed = summarize(rows, args, shutdown)

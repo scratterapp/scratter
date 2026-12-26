@@ -11,7 +11,8 @@ spec = importlib.util.spec_from_file_location("soak", HERE / "soak.py")
 soak = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(soak)
 
-ARGS = types.SimpleNamespace(max_growth=10.0)
+ARGS = types.SimpleNamespace(max_growth=10.0, must_play=False)
+MUST_PLAY = types.SimpleNamespace(max_growth=10.0, must_play=True)
 SHUTDOWN = {"crashed": False, "exit_code": 0, "late": 0, "dropped": 0}
 
 
@@ -46,6 +47,30 @@ class MemoryVerdict(unittest.TestCase):
         text, passed = soak.summarize(rows(lambda h: 200 - 50 * h, lambda h: 50 * h), ARGS, SHUTDOWN)
         self.assertTrue(passed, text)
         self.assertIn("memory: flat (+0.00 MB/hour", text)
+
+
+class MustPlay(unittest.TestCase):
+    def verdict(self, args=MUST_PLAY, **last_line):
+        lines = rows(lambda h: 200.0, lambda h: 0.0)
+        lines[-1] |= last_line
+        return soak.summarize(lines, args, SHUTDOWN)[1]
+
+    def test_playing_all_along_passes(self):
+        self.assertTrue(self.verdict())
+
+    def test_one_line_that_is_not_playing_fails(self):
+        self.assertFalse(self.verdict(state="paused"))
+        self.assertFalse(self.verdict(state="stopped"))
+
+    def test_no_audio_output_or_no_status_fails(self):
+        self.assertFalse(self.verdict(sample_rate_hz=0))
+        self.assertFalse(self.verdict(state="", sample_rate_hz=""))
+
+    def test_no_lines_fails(self):
+        self.assertFalse(soak.summarize([], MUST_PLAY, SHUTDOWN)[1])
+
+    def test_only_on_request(self):
+        self.assertTrue(self.verdict(ARGS, state="paused"))
 
 
 if __name__ == "__main__":
