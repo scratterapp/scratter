@@ -154,10 +154,18 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
     const std::optional<std::size_t> current =
         list_on_its_way ? shown_current_ : current_queue_row(*list, state);
 
-    const std::string summary = queue_summary(list->items.size(), current);
+    // Only added up again for another list or name, not every frame.
+    if (length_of_ != shown_list_ || length_changes_ != known_.changes()) {
+        length_of_ = shown_list_;
+        length_changes_ = known_.changes();
+        length_ = queue_length(*list, known_);
+    }
+    const std::string summary = queue_summary(list->items.size(), current, length_);
     ImGui::PushFont(fonts.display_italic, kBodySize * 1.3f);
     ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(summary.c_str());
+    ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
     ImGui::PopFont();
     const std::string cut_note = queue_cut_note(list->items.size());
