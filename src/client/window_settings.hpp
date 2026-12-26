@@ -1,20 +1,22 @@
 #pragma once
 
-// What the window remembers for next time: the theme (#464), and where it was
-// (#610). Lines of key=value in window.ini, in the folder pal::settings_dir()
-// gives, next to the daemon's settings.ini:
+// What the window remembers for next time: the theme (#464), where it was
+// (#610), and how albums and playlists are sorted (#666). Lines of key=value in window.ini, in the
+// folder pal::settings_dir() gives, next to the daemon's settings.ini:
 //
 //   theme=midnight
 //   place=200,120,1024,600
 //   maximized=yes
 //
 // `place` is x, y, width and height, as SDL counts them, and `maximized` is only
-// there for a window that was.
+// there for a window that was. `albums_sort` and `playlists_sort` are only there
+// when it isn't Apple's order.
 //
 // A file of its own, since the window and the daemon run and save at the same
 // time. Someone may have edited it, or a newer window written it: a line it
 // doesn't know is skipped, and an unknown theme is the usual one.
 
+#include "client/list_sort.hpp"
 #include "client/small_file.hpp"
 #include "client/theme.hpp"
 #include "common/app_name.hpp"
@@ -62,6 +64,8 @@ struct WindowPlace {
 struct WindowSettings {
     ThemeId theme = kThemes[0].id;
     std::optional<WindowPlace> place = std::nullopt; // none before the first close
+    ListSort albums_sort = ListSort::Apple;
+    ListSort playlists_sort = ListSort::Apple; // never by artist
 
     friend bool operator==(const WindowSettings&, const WindowSettings&) = default;
 };
@@ -74,6 +78,12 @@ struct WindowSettings {
         if (place->maximized) {
             text += "maximized=yes\n";
         }
+    }
+    if (settings.albums_sort != ListSort::Apple) {
+        text += "albums_sort=" + std::string{sort_key(settings.albums_sort)} + "\n";
+    }
+    if (settings.playlists_sort != ListSort::Apple) {
+        text += "playlists_sort=" + std::string{sort_key(settings.playlists_sort)} + "\n";
     }
     return text;
 }
@@ -107,6 +117,8 @@ struct WindowSettings {
 [[nodiscard]] inline WindowSettings read_window_settings_text(std::string_view text) {
     constexpr std::string_view kThemeKey = "theme=";
     constexpr std::string_view kPlaceKey = "place=";
+    constexpr std::string_view kAlbumsKey = "albums_sort=";
+    constexpr std::string_view kPlaylistsKey = "playlists_sort=";
     WindowSettings settings;
     bool maximized = false;
     while (!text.empty()) {
@@ -120,6 +132,11 @@ struct WindowSettings {
             maximized = true;
         } else if (line.starts_with(kPlaceKey)) {
             settings.place = read_window_place(line.substr(kPlaceKey.size()));
+        } else if (line.starts_with(kAlbumsKey)) {
+            settings.albums_sort = sort_from_key(line.substr(kAlbumsKey.size()));
+        } else if (line.starts_with(kPlaylistsKey)) {
+            const ListSort sort = sort_from_key(line.substr(kPlaylistsKey.size()));
+            settings.playlists_sort = sort == ListSort::Name ? sort : ListSort::Apple;
         }
         if (!line.starts_with(kThemeKey)) {
             continue;
