@@ -478,7 +478,7 @@ int run_window(int argc, char** argv) {
     const auto update_window = [&](const am::client::PlayerKeys& keys) {
         // A copy, so the connection thread can carry on while this frame is
         // drawn from a state that doesn't change under it.
-        const am::client::DaemonState state = (*link)->state();
+        am::client::DaemonState state = (*link)->state();
         // Connected and the daemon has said both its play state and what's
         // loaded. Between the two the waiting view stays up, so the window
         // never flashes "stopped, volume 0" or "No song loaded" for a frame.
@@ -509,14 +509,15 @@ int run_window(int argc, char** argv) {
             pacer.on_event(); // a daemon that ended wakes nothing by itself
         }
         telemetry.update(state);
+        // Every frame, whichever view is shown: a playlist opened and left
+        // before the queue is looked at still names the queue's songs.
+        queue_view.follow(state);
+        am::client::name_unloaded_song(state, queue_view.known());
         // Before a hidden window returns below: the taskbar shows it then too (#622).
         if (std::string now = am::client::title_with_song(state, title); now != shown_title) {
             shown_title = std::move(now);
             SDL_SetWindowTitle(window.get(), shown_title.c_str());
         }
-        // Every frame, whichever view is shown: a playlist opened and left
-        // before the queue is looked at still names the queue's songs.
-        queue_view.follow(state);
         if (connected) {
             startup.connected(link_started, state, telemetry);
         }
@@ -626,7 +627,8 @@ int run_window(int argc, char** argv) {
         SDL_RenderPresent(renderer.get());
         const std::uint64_t drawn_at = SDL_GetTicks();
         pacer.on_frame_drawn(drawn_at);
-        if (albums_view.take_scrolled()) {
+        const bool page_scrolled = library.take_scrolled();
+        if (albums_view.take_scrolled() || page_scrolled) {
             pacer.on_event(); // ImGui only scrolls in the frame after it's asked to
         }
         // A cover that got no answer is asked for again by a frame drawn once its
@@ -650,9 +652,12 @@ int run_window(int argc, char** argv) {
     // While an edge of the window is dragged on Windows, the loop below is
     // stuck in SDL's event call, so this draws instead. Disarmed before
     // `update_window` and the locals it captures go out of scope (#421).
+    am::client::WindowDrag drag{window.get(), renderer.get()};
     const auto armed_live_redraw = live_redraw.arm([&] {
-        pacer.on_event();
-        update_window({});
+        if (drag.should_draw()) {
+            pacer.on_event();
+            update_window({});
+        }
     });
 
     while (!quit) {
@@ -678,6 +683,7 @@ int run_window(int argc, char** argv) {
             break;
         }
 
+        drag.ended();
         update_window(keys);
         am::client::follow_window_place(place, window.get());
     }

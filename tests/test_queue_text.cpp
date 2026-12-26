@@ -163,6 +163,46 @@ TEST_CASE("known songs learn what plays from the daemon's TrackChangedEvent", "[
     CHECK(known.size() == 1);
 }
 
+TEST_CASE("a song the daemon has no name for yet gets the queue's (#632)", "[queue]") {
+    using am::client::name_unloaded_song;
+    KnownSongs known;
+    DaemonState played = state_at(1, 0);
+    played.track_catalog_id = 41;
+    played.track_title = "Played Before";
+    played.track_artist = "Someone";
+    played.track_duration_micros = 180'000'000;
+    known.learn(played);
+
+    DaemonState unnamed = state_at(1, 0);
+    unnamed.track_catalog_id = 41;
+    unnamed.track_title.clear();
+    unnamed.track_artist.clear();
+    unnamed.track_duration_micros = 0;
+    DaemonState state = unnamed;
+    name_unloaded_song(state, known);
+    CHECK(state.track_title == "Played Before");
+    CHECK(state.track_artist == "Someone");
+    CHECK(state.track_duration_micros == 0);
+
+    // One nobody has named, a source without names, and nothing heard yet.
+    for (const auto& change : std::vector<void (*)(DaemonState&)>{
+             [](DaemonState& s) { s.track_catalog_id = 42; },
+             [](DaemonState& s) { s.track_source = TrackSource::Tone; },
+             [](DaemonState& s) { s.has_track = false; }}) {
+        state = unnamed;
+        change(state);
+        name_unloaded_song(state, known);
+        CHECK(state.track_title.empty());
+    }
+
+    // The daemon's own name stays.
+    state = unnamed;
+    state.track_title = "From Apple";
+    name_unloaded_song(state, known);
+    CHECK(state.track_title == "From Apple");
+    CHECK(state.track_artist.empty());
+}
+
 TEST_CASE("a queue row shows the known name, or a placeholder, never the id", "[queue]") {
     KnownSongs known;
     known.remember(std::vector<Song>{song(1440833098, "Hallway", "The Band", 200'000'000)});
@@ -260,6 +300,40 @@ TEST_CASE("the line under the heading counts the songs and says which plays", "[
     CHECK(queue_summary(12, std::nullopt) == "12 songs");
     CHECK(queue_summary(12, 2) == "Song 3 of 12");
     CHECK(queue_summary(1, 0) == "Song 1 of 1");
+}
+
+TEST_CASE("the queue says how long it is once every length is known (#639)", "[queue]") {
+    using am::client::queue_length;
+    const auto song = [](std::uint64_t id) {
+        return QueueItem{.catalog_id = id, .source = TrackSource::Catalog, .reserved = {}};
+    };
+    QueueList list;
+    list.items = {song(41), song(42), song(41)};
+    KnownSongs known;
+    const auto play = [&](std::uint64_t id, std::uint64_t micros) {
+        DaemonState s = state_at(1, 0);
+        s.track_catalog_id = id;
+        s.track_title = "A Song";
+        s.track_duration_micros = micros;
+        known.learn(s);
+    };
+    CHECK_FALSE(queue_length(list, known));
+    play(41, 180'000'000);
+    CHECK_FALSE(queue_length(list, known)); // 42 has no name yet
+    play(42, 0);
+    CHECK_FALSE(queue_length(list, known)); // nor a length
+    const std::uint64_t before = known.changes();
+    play(42, 240'000'000);
+    CHECK(known.changes() != before);
+    CHECK(queue_length(list, known) == std::optional<std::uint64_t>{600'000'000});
+
+    // A test source has no length.
+    list.items.push_back(QueueItem{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}});
+    CHECK_FALSE(queue_length(list, known));
+
+    CHECK(queue_summary(12, 2, 600'000'000) == "Song 3 of 12 \xC2\xB7 10 minutes");
+    CHECK(queue_summary(2, std::nullopt, 7'500'000'000) == "2 songs \xC2\xB7 2 hours 5 minutes");
+    CHECK(queue_summary(0, std::nullopt, 0) == "Nothing in the queue");
 }
 
 TEST_CASE("a full queue says a longer playlist was cut to fit", "[queue]") {

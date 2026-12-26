@@ -755,6 +755,33 @@ TEST_CASE("the search box keeps the keyboard after Enter", "[library][view]") {
     CHECK_FALSE(io.WantTextInput);
 }
 
+TEST_CASE("Escape in the search box gives the player its keys back (#631)", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    SearchScene s;
+    s.open_search();
+
+    SECTION("with nothing typed") {
+        s.scene.frame();
+        s.scene.frame();
+    }
+    SECTION("with words in it") {
+        s.scene.frame();
+        s.scene.frame();
+        s.scene.type("hall");
+    }
+    SECTION("after a search") { s.type_and_enter("hallway"); }
+    s.scene.frame(); // Enter lets go of the box, which takes the keyboard back
+    s.scene.frame();
+    s.scene.frame();
+    REQUIRE(io.WantTextInput);
+    CHECK_FALSE(am::client::player_takes_keys());
+    s.scene.press(ImGuiKey_Escape);
+    CHECK_FALSE(io.WantTextInput);
+    CHECK(am::client::player_takes_keys());
+}
+
 TEST_CASE("a search typed in the box shows its songs, and a click asks the daemon for one") {
     for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{640.0f, 400.0f}}) {
         const Headless imgui{size};
@@ -2431,6 +2458,29 @@ TEST_CASE("the settings sign in, and ask before signing out (#464)", "[library][
     }
 }
 
+TEST_CASE("the settings list the keyboard shortcuts (#640)", "[library][settings]") {
+    const Headless imgui{{960.0f, 700.0f}};
+    // ImGui's log of the words drawn ends up here, not on the real clipboard.
+    static std::string words;
+    words.clear();
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        words = text;
+    };
+    Scene scene;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize({900.0f, 2000.0f});
+    ImGui::Begin("settings");
+    ImGui::LogToClipboard();
+    settings.draw(scene.fonts, scene.state, *scene.link);
+    ImGui::LogFinish();
+    ImGui::End();
+    ImGui::Render();
+    for (const char* keys : {"Space", "Left, Right", "Up, Down", "Mute", "Ctrl+F", "Tab", "Esc"}) {
+        CHECK(words.find(keys) != std::string::npos);
+    }
+}
+
 TEST_CASE("the settings link to the privacy page and the license (#464)", "[library][settings]") {
     const ImVec2 size{960.0f, 700.0f};
     const Headless imgui{size};
@@ -2666,6 +2716,25 @@ TEST_CASE("a click on an album or a playlist in Search plays it (#502, #503)",
     }
 }
 
+TEST_CASE("the song that plays is marked in its playlist (#636)", "[library][view]") {
+    using am::common::PlaybackState;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    scene.state.track_source = am::common::TrackSource::Catalog;
+    // How much is drawn: a mark takes fewer points than the number it stands for.
+    const auto drawn = [&](std::uint64_t song, PlaybackState playback) {
+        scene.state.track_catalog_id = song;
+        scene.state.playback = playback;
+        scene.frame();
+        scene.frame();
+        return ImGui::GetDrawData()->TotalVtxCount;
+    };
+    CHECK(drawn(1001, PlaybackState::Playing) != drawn(9999, PlaybackState::Playing));
+    CHECK(drawn(1001, PlaybackState::Paused) != drawn(9999, PlaybackState::Paused));
+    CHECK(drawn(1001, PlaybackState::Stopped) == drawn(9999, PlaybackState::Stopped));
+}
+
 TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[library][queue]") {
     using am::client::Command;
     using am::client::CommandOutcome;
@@ -2705,6 +2774,28 @@ TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[libr
         scene.frame();
         CHECK(scene.view.song_menu().note().empty());
     }
+}
+
+TEST_CASE("Copy link on a song copies its page at Apple and says so (#637)", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    // Not the real clipboard.
+    static std::string copied;
+    copied.clear();
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        copied = text;
+    };
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    REQUIRE(scene.open_song_menu(500.0f, 200, 420));
+    const ImGuiWindow* menu = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+    const float em = ImGui::GetFontSize();
+    scene.click({menu->Pos.x + em * 1.5f, menu->Pos.y + menu->Size.y - em * 1.2f}); // the last one
+    CHECK(copied == "https://music.apple.com/song/1001");
+    CHECK(Scene::open_popups() == 0);
+    CHECK(scene.view.song_menu().note() ==
+          "Copied the link to \xE2\x80\x9CSodium Lights\xE2\x80\x9D");
+    CHECK_FALSE(scene.view.asked_queue_request());
+    CHECK(scene.view.song_menu().last_sent().empty());
 }
 
 TEST_CASE("the Menu key opens a song's menu, and Enter picks from it", "[library][queue]") {
@@ -3674,6 +3765,105 @@ TEST_CASE("an album plays from Play and from a double-clicked song (#607)", "[li
         s.scene.frame();
         s.scene.frame();
         CHECK(s.scene.view.active_playlist_id().empty());
+    }
+}
+
+namespace {
+
+// The last item in the menu that's open: Show songs, on an album or a playlist.
+ImVec2 last_in_menu() {
+    const ImGuiWindow* menu = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+    const float em = ImGui::GetFontSize();
+    return {menu->Pos.x + em * 1.5f, menu->Pos.y + menu->Size.y - em * 1.2f};
+}
+
+} // namespace
+
+TEST_CASE("Show songs in Search opens an album's or a playlist's page (#638)",
+          "[library][albums]") {
+    using am::client::Command;
+    using am::client::FetchStatus;
+    const Headless imgui{{960.0f, 600.0f}};
+    ItemSearchScene s;
+    am::client::AlbumsView albums{s.scene.library};
+    s.scene.view.set_albums(&albums);
+    s.songs_at("albums", "55", kTracksP1Json);
+    s.songs_at("playlists", "66", kTracksP2Json);
+    s.show_items();
+    const auto wait = [&](const auto& done) {
+        for (int i = 0; i < 500 && !done(); ++i) {
+            s.scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        REQUIRE(done());
+        s.scene.frame();
+        s.scene.frame();
+    };
+    const auto songs_here = [&] {
+        return s.scene.library.state().shown_songs.status == FetchStatus::Ready;
+    };
+    const ImVec2 album = s.open_album_menu();
+
+    SECTION("the playlist") {
+        s.scene.click({900.0f, 20.0f}); // closes the album's menu
+        (void)s.open_playlist_menu(album);
+        s.scene.click(last_in_menu());
+        wait(songs_here);
+        CHECK(albums.open_id() == "66");
+        CHECK(s.scene.library.state().shown_songs.songs->tracks.size() == 1);
+    }
+    SECTION("the album") {
+        s.scene.click(last_in_menu());
+        CHECK(s.scene.view.item_page_open());
+        CHECK(albums.open_id() == "55");
+        CHECK(s.scene.view.search_open()); // still where the side bar says it is
+        CHECK_FALSE(s.scene.view.albums_open());
+        wait(songs_here);
+        // Nothing plays or is added by it.
+        CHECK_FALSE(s.scene.view.asked_queue_request());
+        CHECK(s.scene.view.song_menu().last_sent().empty());
+
+        // A song on it plays the album from there.
+        for (int y = 200; y < 460 && !s.scene.view.asked_queue_request(); y += 12) {
+            s.scene.double_click({760.0f, static_cast<float>(y)});
+        }
+        CHECK(s.scene.view.asked_queue_request());
+
+        SECTION("and Back goes to the search") {
+            const float left = 960.0f * 0.24f + ImGui::GetFontSize() * 2.6f;
+            for (int y = 20; y < 120 && s.scene.view.item_page_open(); y += 6) {
+                s.scene.click({left, static_cast<float>(y)});
+            }
+            CHECK_FALSE(s.scene.view.item_page_open());
+            CHECK(s.scene.view.search_open());
+            CHECK(s.search.state().term == "items");
+            s.scene.frame();
+            CHECK(s.scene.view.take_scrolled());
+            CHECK_FALSE(s.scene.view.take_scrolled());
+        }
+        SECTION("and so does Search in the side bar") {
+            for (int y = 0; y < 200 && s.scene.view.item_page_open(); y += 6) {
+                s.scene.click({80.0f, static_cast<float>(y)});
+                s.scene.screen = Screen::Library;
+            }
+            CHECK_FALSE(s.scene.view.item_page_open());
+        }
+        SECTION("and signing out closes it") {
+            s.scene.state.auth = am::common::AuthState::SignedOut;
+            s.scene.frame();
+            CHECK_FALSE(s.scene.view.item_page_open());
+            s.scene.state.auth = am::common::AuthState::SignedIn;
+            s.scene.frame();
+            CHECK_FALSE(s.scene.view.item_page_open());
+        }
+    }
+    SECTION("signed out it only says to sign in") {
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        s.scene.frame();
+        s.scene.click(last_in_menu());
+        CHECK_FALSE(s.scene.view.item_page_open());
+        CHECK(s.scene.view.song_menu().note() ==
+              "Sign in to see the songs of albums and playlists");
     }
 }
 
