@@ -48,6 +48,8 @@ can catch it.
   this only in the functions marked `AM_NONBLOCKING` and only on the paths tests run.
 - **Keep it a player.** No recording, saving or exporting decrypted audio, no DRM
   bypass, never ship the Widevine CDM.
+- **Secrets.** Never commit a token or key. `check_rules` goes by file names, so it
+  misses one pasted into an ordinary file.
 - **Code:** RAII for every resource; errors as `std::expected` or an error code, marked
   `[[nodiscard]]`; `const`, `constexpr` and `static_assert` where they fit. Plain beats
   clever; no abstraction until a second user needs it. Match the code and tests around

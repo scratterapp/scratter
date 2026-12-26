@@ -51,7 +51,7 @@ of a banned header counts. An exception goes on the line or the line above:
 // check_rules: allow(<name>) <why>, the name as BANNED spells it.
 
 os-conditionals: no OS checks in preprocessor conditionals outside src/pal/.
-It reads the C and C++ files under the folders CLAUDE.md names (src/daemon,
+It reads the C and C++ files under the shared folders (src/daemon,
 src/client, src/common, src/net and tools) and fails on any #if, #ifdef,
 #ifndef or #elif line that tests an OS macro such as _WIN32 or __linux__.
 Architecture and compiler checks (__x86_64__, _MSC_VER, __ARM_FEATURE_*)
@@ -93,7 +93,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 
-# The folders CLAUDE.md's rule names, relative to the repo root.
+# The folders with no OS checks, relative to the repo root.
 SHARED_DIRS = ("src/daemon", "src/client", "src/common", "src/net", "tools")
 SOURCE_SUFFIXES = {".h", ".hh", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx", ".inl", ".ipp", ".mm"}
 
@@ -154,7 +154,7 @@ def check_os_conditionals(root: Path) -> list[str]:
     for folder in SHARED_DIRS:
         if not (root / folder).is_dir():
             # A renamed folder would otherwise drop out of the check unseen.
-            problems.append(f"{folder}: missing; update SHARED_DIRS and CLAUDE.md")
+            problems.append(f"{folder}: missing; update SHARED_DIRS")
             continue
         for path in sorted((root / folder).rglob("*")):
             if path.suffix.lower() not in SOURCE_SUFFIXES or not path.is_file():
@@ -307,7 +307,7 @@ def check_tests_registered(root: Path) -> list[str]:
     problems = []
     for path in sorted((root / "tests").glob("test_*.cpp")):
         if not re.search(rf"\b{re.escape(path.stem)}\b", cmake):
-            problems.append(f"tests/{path.name}: not in tests/CMakeLists.txt, so it never builds or runs")
+            problems.append(f"tests/{path.name}: not in tests/CMakeLists.txt, so it never builds or runs; add it to AM_TESTS")
     return problems
 
 
