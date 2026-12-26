@@ -3888,8 +3888,10 @@ struct ArtistScene : SearchScene {
         std::string body =
             R"({"results":{"artists":{"data":[{"id":"5","type":"artists","attributes":{"name":"Tessellate"}}]},"songs":{"data":[)";
         for (int i = 0; i < 25; ++i) {
-            body += (i == 0 ? "" : ",") + std::string{R"({"id":")"} + std::to_string(3001 + i) +
-                    R"(","type":"songs","attributes":{"name":"Found"}})";
+            body += i == 0 ? "" : ",";
+            body += R"({"id":")";
+            body += std::to_string(3001 + i);
+            body += R"(","type":"songs","attributes":{"name":"Found"}})";
         }
         server.answer(am::net::catalog_search_request("token", "us", "tess", 25, "").url,
                       {.body = body + "]}}}"});
