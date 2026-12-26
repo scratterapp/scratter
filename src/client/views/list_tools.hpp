@@ -49,14 +49,14 @@ inline void find_box(const char* hint, FindBox& box, ImGuiKeyChord chord, const 
 
 [[nodiscard]] constexpr const char* sort_label(ListSort sort) noexcept {
     switch (sort) {
-    case ListSort::Name:
-        return "By name";
+    case ListSort::Added:
+        return "Recently added";
     case ListSort::Artist:
         return "By artist";
-    case ListSort::Apple:
+    case ListSort::Name:
         break;
     }
-    return "Apple's order";
+    return "By name";
 }
 
 inline void sort_menu(ListSort& sort, bool by_artist, float width) {
@@ -69,7 +69,7 @@ inline void sort_menu(ListSort& sort, bool by_artist, float width) {
     if (!open) {
         return;
     }
-    for (const ListSort each : {ListSort::Apple, ListSort::Name, ListSort::Artist}) {
+    for (const ListSort each : {ListSort::Name, ListSort::Added, ListSort::Artist}) {
         if ((each != ListSort::Artist || by_artist) &&
             ImGui::Selectable(sort_label(each), each == sort)) {
             sort = each;
