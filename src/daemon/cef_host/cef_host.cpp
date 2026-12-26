@@ -1,7 +1,7 @@
-// Threads: the public calls run on the reactor. PageClient and HostApp run on CEF's UI thread,
-// except OnBeforeResourceLoad() (IO thread), OnAudioStream*() (audio thread) and push_event()
-// (any). SignInHost's server calls have a thread of their own. OnAudioStreamPacket() is real-time:
-// no allocations, locks or syscalls.
+// Threads: public calls run on the reactor, SignInHost's server calls on their own thread.
+// PageClient and HostApp run on CEF's UI thread, except OnBeforeResourceLoad() (IO),
+// OnAudioStreamStarted() and OnAudioStreamPacket() (audio), OnAudioStreamError() (UI or audio) and
+// push_event() (any). OnAudioStreamPacket() is real-time: no allocations, locks or syscalls.
 
 #include "daemon/browser_host.hpp"
 
