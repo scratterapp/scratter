@@ -653,9 +653,12 @@ int run_window(int argc, char** argv) {
     // While an edge of the window is dragged on Windows, the loop below is
     // stuck in SDL's event call, so this draws instead. Disarmed before
     // `update_window` and the locals it captures go out of scope (#421).
+    am::client::WindowDrag drag{window.get(), renderer.get()};
     const auto armed_live_redraw = live_redraw.arm([&] {
-        pacer.on_event();
-        update_window({});
+        if (drag.should_draw()) {
+            pacer.on_event();
+            update_window({});
+        }
     });
 
     while (!quit) {
@@ -681,6 +684,7 @@ int run_window(int argc, char** argv) {
             break;
         }
 
+        drag.ended();
         update_window(keys);
         am::client::follow_window_place(place, window.get());
     }
