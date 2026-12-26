@@ -401,6 +401,14 @@ inline const char* source_label(common::TrackSource source) {
     return state.has_track && state.track_source != common::TrackSource::None;
 }
 
+// The catalog id of the song that plays or is paused, or 0: what a list of songs
+// marks (#636).
+[[nodiscard]] inline std::uint64_t playing_song(const DaemonState& state) noexcept {
+    const bool on = state.has_track && state.track_source == common::TrackSource::Catalog &&
+                    state.playback != common::PlaybackState::Stopped;
+    return on ? state.track_catalog_id : 0;
+}
+
 // Track title shown in NowPlayingView and the library view's player bar.
 [[nodiscard]] inline std::string_view displayed_track_title(const DaemonState& state) noexcept {
     if (!has_loaded_track(state)) {

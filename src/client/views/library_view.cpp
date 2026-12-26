@@ -854,8 +854,8 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     }
 
     // A song that was found plays the whole playlist from there.
-    if (const auto row = draw_song_rows(tracks, SongTable::Playlist, picked_, song_menu_, link,
-                                        find_.rows ? &*find_.rows : nullptr)) {
+    if (const auto row = draw_song_rows(tracks, SongTable::Playlist, picked_, playing_song(state),
+                                        song_menu_, link, find_.rows ? &*find_.rows : nullptr)) {
         const std::string_view title = tracks[*row].title;
         queue_and_play(build_playlist_queue(tracks, row),
                        title.empty() ? std::string_view{name} : title, open_id_, name, state, link);

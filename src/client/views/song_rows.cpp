@@ -68,8 +68,9 @@ void draw_song_heads(const Fonts& fonts, SongTable table, float y) {
 }
 
 std::optional<std::size_t> draw_song_rows(std::span<const net::Song> songs, SongTable table,
-                                          std::optional<std::size_t>& picked, SongMenu& menu,
-                                          DaemonLink& link, const std::vector<std::size_t>* only) {
+                                          std::optional<std::size_t>& picked, std::uint64_t playing,
+                                          SongMenu& menu, DaemonLink& link,
+                                          const std::vector<std::size_t>* only) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     const Columns at_x = columns_of(table);
@@ -113,8 +114,12 @@ std::optional<std::size_t> draw_song_rows(std::span<const net::Song> songs, Song
             }
 
             const float middle_y = at.y + (row_height - em) * 0.5f;
-            const std::string number = std::to_string(index + 1);
-            draw.AddText({at_x.left, middle_y}, to_u32(lit ? kText : kTextDim), number.c_str());
+            if (playing != 0 && song.catalog_id == playing) {
+                draw_play_mark(draw, {at_x.left, at.y + row_height * 0.5f});
+            } else {
+                const std::string number = std::to_string(index + 1);
+                draw.AddText({at_x.left, middle_y}, to_u32(lit ? kText : kTextDim), number.c_str());
+            }
 
             const float title_y = at.y + row_height * 0.5f - em * 1.0f;
             const ImVec4 title_color = (lit || song.catalog_id != 0) ? kText : kTextDim;
