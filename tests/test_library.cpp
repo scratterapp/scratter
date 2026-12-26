@@ -2,6 +2,7 @@
 // (src/client/library.hpp).
 
 #include "client/library.hpp"
+#include "client/song_filter.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -210,4 +211,47 @@ TEST_CASE("random_playable_row picks any of the playable tracks, and only those"
     CHECK_FALSE(random_playable_row({}, rng).has_value());
     const std::vector<Song> none{song_with_id(0)};
     CHECK_FALSE(random_playable_row(none, rng).has_value());
+}
+
+TEST_CASE("finding songs doesn't mind capitals, accents or curly apostrophes (#623)", "[library]") {
+    using am::client::plain_letters;
+    CHECK(plain_letters("Beyonc\xC3\xA9 & JAY-Z") == "beyonce & jay-z");
+    CHECK(plain_letters("\xC3\x89toile, \xC3\x86ther, S\xC3\xB8rensen") ==
+          "etoile, aether, sorensen");
+    CHECK(plain_letters("Don\xE2\x80\x99t") == "don't");
+    CHECK(plain_letters("\xC3\x9E"
+                        "orn \xC3\xBE") == "thorn th");
+    // Not letters with an accent, and letters it doesn't know, stay as they are.
+    CHECK(plain_letters("2 \xC3\x97 2, Stra\xC3\x9F"
+                        "e") == "2 \xC3\x97 2, stra\xC3\x9F"
+                                "e");
+    CHECK(plain_letters("\xE6\x98\x9F") == "\xE6\x98\x9F");
+    CHECK(plain_letters("cut off \xC3") == "cut off \xC3");
+    CHECK(plain_letters("").empty());
+}
+
+TEST_CASE("a song is found by words from its title, artist and album (#623)", "[library]") {
+    using am::client::rows_with;
+    using Rows = std::vector<std::size_t>;
+    const auto song = [](std::string_view title, std::string_view artist, std::string_view album) {
+        Song made;
+        made.title = title;
+        made.artist = artist;
+        made.album = album;
+        return made;
+    };
+    const std::array songs{
+        song("Halo", "Beyonc\xC3\xA9", "I Am"),
+        song("Get Lucky", "Daft Punk", "Random Access Memories"),
+        song("One More Time", "Daft Punk", "Discovery"),
+    };
+    CHECK(rows_with(songs, "beyonce") == Rows{0});
+    CHECK(rows_with(songs, "daft") == Rows{1, 2});
+    CHECK(rows_with(songs, "  PUNK  disco ") == Rows{2}); // each word can be in another place
+    CHECK(rows_with(songs, "luck") == Rows{1});           // part of a word is enough
+    CHECK(rows_with(songs, "daft halo").empty());
+    CHECK(rows_with(songs, "haloi").empty()); // not across the title's end into the artist
+    CHECK(rows_with(songs, "") == Rows{0, 1, 2});
+    CHECK(rows_with(songs, "   ") == Rows{0, 1, 2});
+    CHECK(rows_with({}, "daft").empty());
 }

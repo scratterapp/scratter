@@ -17,10 +17,13 @@
 #include "client/views/settings_view.hpp"
 #include "client/views/song_menu.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <random>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -52,6 +55,11 @@ class LibraryView {
     void set_albums(AlbumsView* albums) { albums_ = albums; }
 
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
+    [[nodiscard]] std::optional<std::size_t> picked_song() const { return picked_; }
+    // The rows the find box left, or none while it's empty.
+    [[nodiscard]] const std::optional<std::vector<std::size_t>>& found() const {
+        return find_.rows;
+    }
     [[nodiscard]] bool search_open() const { return search_open_; }
     [[nodiscard]] bool settings_open() const { return settings_open_; }
     [[nodiscard]] bool home_open() const { return home_open_; }
@@ -87,6 +95,8 @@ class LibraryView {
     void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib);
     void draw_playlist(const Fonts& fonts, const DaemonState& state, const LibraryState& lib,
                        DaemonLink& link);
+    // The box above a playlist's songs (#623), and how many it found.
+    void draw_find_box(std::span<const net::Song> tracks);
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
                          const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
@@ -118,6 +128,14 @@ class LibraryView {
     std::size_t open_ = 0;
     std::string open_id_;
     std::optional<std::size_t> picked_;
+    struct Find {
+        std::string playlist; // the one it's for: another one starts empty
+        std::array<char, 128> box{};
+        std::string words;                              // `rows` is for these...
+        std::weak_ptr<const PlaylistTracksPage> tracks; // ...in these songs
+        std::optional<std::vector<std::size_t>> rows;   // none while the box is empty
+    };
+    Find find_;
     bool scroll_to_top_ = false;
     std::uint64_t seen_connection_ = 0;
     RequestId results_after_ = 0;
