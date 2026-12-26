@@ -57,3 +57,7 @@ normal test too. If the queue should behave in a new way, change the spec in the
 Another nightly job (`.github/workflows/soak.yml`) plays the test tone for an hour into
 a silent PipeWire output while `amctl` keeps sending commands, and fails if memory grows
 or the sound stops. `tools/soak/soak_silent.sh` is the same run on your machine.
+
+`tools/ci_report/ci_report.py` prints how long pull requests wait for CI, the slowest
+job and step, and how many jobs were flaky, for this week and the one before. Run it
+before and after a change meant to make CI faster.
