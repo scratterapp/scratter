@@ -39,6 +39,7 @@ inline constexpr std::uint32_t kMaxLibraryLimit = 100;
 // most this many.
 inline constexpr std::uint32_t kMaxRecommendations = 30;
 inline constexpr std::uint32_t kMaxRecentStations = 10;
+inline constexpr std::uint32_t kMaxRecentlyPlayed = 10; // Apple's most per page
 // Apple answers /songs?ids= for at most this many ids at once.
 inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
 
@@ -121,6 +122,13 @@ library_next_request(std::string_view developer_token, std::string_view user_tok
 // mood ones (Feel Good) too. Needs both tokens. The answer goes to
 // CatalogParser::parse_stations().
 [[nodiscard]] HttpRequest recent_stations_request(std::string_view developer_token,
+                                                  std::string_view user_token,
+                                                  std::string_view origin = kMusicApiOrigin);
+
+// GET /v1/me/recent/played: the albums, playlists and stations the user played
+// last. Needs both tokens. The answer goes to
+// CatalogParser::parse_recently_played().
+[[nodiscard]] HttpRequest recently_played_request(std::string_view developer_token,
                                                   std::string_view user_token,
                                                   std::string_view origin = kMusicApiOrigin);
 
