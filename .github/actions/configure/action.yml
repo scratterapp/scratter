@@ -44,7 +44,9 @@ runs:
         else
           cmake --preset "$PRESET" $OPTIONS
           # On Windows the lines end in \r, which must not end up in an answer.
-          sed -nE 's/^((HAVE|LIBC|COMPILER_SUPPORTS)_[A-Za-z0-9_]*):INTERNAL=(1?)\r?$/set(\1 "\3" CACHE INTERNAL "")/p' \
+          # Catch2's version is in tests/CMakeLists.txt, which isn't in the key as most pull
+          # requests change it. Its answers name it, so they can be left out.
+          sed -nE -e '/catch2/d' -e 's/^((HAVE|LIBC|COMPILER_SUPPORTS)_[A-Za-z0-9_]*):INTERNAL=(1?)\r?$/set(\1 "\3" CACHE INTERNAL "")/p' \
             "build/$PRESET/CMakeCache.txt" > .checks.cmake
           echo "$(wc -l < .checks.cmake) answers kept"
         fi

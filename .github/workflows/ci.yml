@@ -374,7 +374,12 @@ jobs:
           if [ "$EVENT" = pull_request ]; then
             base=$RUNNER_TEMP/base
             git worktree add --quiet "$base" HEAD^
-            (cd "$base" && cmake --preset linux-debug -C "$OLDPWD/.checks.cmake" -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 > "$RUNNER_TEMP/base.log") || { cat "$RUNNER_TEMP/base.log"; exit 1; }
+            answers=()
+            # What the answers depend on is the same in the base, so they hold there too.
+            if git diff --quiet HEAD^ HEAD -- .github/actions/configure CMakeLists.txt CMakePresets.json cmake 'src/**/CMakeLists.txt'; then
+              answers=(-C "$PWD/.checks.cmake")
+            fi
+            (cd "$base" && cmake --preset linux-debug "${answers[@]}" -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 > "$RUNNER_TEMP/base.log") || { cat "$RUNNER_TEMP/base.log"; exit 1; }
             python3 -I tools/tidy/affected.py --base "$base" --scan-deps clang-scan-deps-23 > "$RUNNER_TEMP/affected"
             mapfile -t files < <(sed -E 's/[][().+*?^$|{}\\]/\\&/g; s/.*/^&$/' "$RUNNER_TEMP/affected")
             echo "${#files[@]} files to check"
