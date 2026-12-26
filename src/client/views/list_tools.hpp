@@ -9,20 +9,34 @@
 #include <imgui.h>
 
 #include <array>
+#include <string_view>
 
 namespace am::client {
 
-using FindText = std::array<char, 128>;
+struct FindBox {
+    std::array<char, 128> text{};
+    // A new one each time it's emptied from here, or ImGui puts back the words
+    // it kept for a box that just lost the keyboard.
+    int id = 0;
+
+    [[nodiscard]] std::string_view words() const { return text.data(); }
+    void clear() {
+        text = {};
+        ++id;
+    }
+};
 
 // `chord` goes to it. Escape empties it, and then gives the keyboard back.
-inline void find_box(const char* hint, FindText& box, ImGuiKeyChord chord, const char* tooltip,
+inline void find_box(const char* hint, FindBox& box, ImGuiKeyChord chord, const char* tooltip,
                      float width) {
     if (ImGui::IsKeyChordPressed(chord) && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
         ImGui::SetKeyboardFocusHere();
     }
     ImGui::SetNextItemWidth(width);
-    ImGui::InputTextWithHint("##find", hint, box.data(), box.size(),
+    ImGui::PushID(box.id);
+    ImGui::InputTextWithHint("##find", hint, box.text.data(), box.text.size(),
                              ImGuiInputTextFlags_EscapeClearsAll);
+    ImGui::PopID();
     // The chord shows ImGui's focus, which keeps the player's keys from it: done
     // here, they're the player's again (player_takes_keys()).
     if (ImGui::IsItemDeactivated() &&

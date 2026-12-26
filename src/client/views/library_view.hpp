@@ -142,13 +142,13 @@ class LibraryView {
     std::optional<std::size_t> picked_;
     struct Find {
         std::string playlist; // the one it's for: another one starts empty
-        FindText box{};
+        FindBox box;
         std::string words;                              // `rows` is for these...
         std::weak_ptr<const PlaylistTracksPage> tracks; // ...in these songs
         std::optional<std::vector<std::size_t>> rows;   // none while the box is empty
     };
     Find find_;
-    FindText playlist_find_{};
+    FindBox playlist_find_;
     ListSort playlist_sort_ = ListSort::Apple;
     ListOrder playlist_order_;
     bool scroll_to_top_ = false;

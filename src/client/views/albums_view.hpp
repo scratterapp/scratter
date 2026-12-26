@@ -56,7 +56,7 @@ class AlbumsView {
     // How the covers are sorted, and the box that narrows them (#666).
     [[nodiscard]] ListSort sort() const { return sort_; }
     void set_sort(ListSort sort) { sort_ = sort; }
-    void clear_find() { find_ = {}; }
+    void clear_find() { find_.clear(); }
     // The albums shown, as indexes into the library's, in order.
     [[nodiscard]] const std::vector<std::size_t>& shown() const { return order_.last(); }
 
@@ -100,7 +100,7 @@ class AlbumsView {
     std::optional<Album> open_;
     std::uint64_t asked_ = 0;           // UserLibrary::fetch_item_songs()'s id for its songs
     std::optional<std::size_t> picked_; // the song clicked last
-    FindText find_{};
+    FindBox find_;
     ListSort sort_ = ListSort::Apple;
     ListOrder order_;
     float covers_scroll_ = 0.0f; // where the covers were when it was opened

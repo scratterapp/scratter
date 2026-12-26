@@ -3718,8 +3718,7 @@ TEST_CASE("the box on Albums narrows them by name and artist, and sorting keeps 
     }
     SECTION("signing out empties it") {
         chord(s.scene, false);
-        s.scene.type("byrds");
-        s.scene.press(ImGuiKey_Enter);
+        s.scene.type("byrds"); // and it still has the keyboard
         s.scene.state.auth = am::common::AuthState::SignedOut;
         s.scene.frame();
         s.scene.state.auth = am::common::AuthState::SignedIn;
@@ -3763,6 +3762,15 @@ TEST_CASE("the playlists in the side bar can be narrowed and sorted (#666)", "[l
         scene.type("nowhere");
         CHECK(scene.view.playlists_shown().empty());
         CHECK(scene.view.open_playlist() == 0);
+    }
+    SECTION("signing out empties it") {
+        chord(scene, true);
+        scene.type("focus");
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        scene.state.auth = am::common::AuthState::SignedIn;
+        REQUIRE(scene.wait_until_loaded());
+        CHECK(scene.view.playlists_shown() == Indexes{0, 1, 2});
     }
     SECTION("by name, picked in the menu") {
         REQUIRE(pick_sort(scene, 80.0f, 0, 400, 1, 2));

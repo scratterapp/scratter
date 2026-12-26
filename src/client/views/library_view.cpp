@@ -186,7 +186,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
             picked_.reset();
             clear_asked_queue();
             clear_active_playlist();
-            playlist_find_ = {};
+            playlist_find_.clear();
             if (albums_ != nullptr) {
                 albums_->clear_find();
             }
@@ -222,8 +222,11 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     }
 
     if (find_.playlist != open_id_) {
+        FindBox box = find_.box;
+        box.clear();
         find_ = {};
         find_.playlist = open_id_;
+        find_.box = box;
     }
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -461,7 +464,7 @@ LibraryView::draw_playlist_tools(const std::shared_ptr<const PlaylistListPage>& 
              "Ctrl+Shift+F", -FLT_MIN);
     sort_menu(playlist_sort_, false, -FLT_MIN);
     ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.2f});
-    return playlist_order_.rows(page, playlist_find_.data(), playlist_sort_, [&] {
+    return playlist_order_.rows(page, playlist_find_.words(), playlist_sort_, [&] {
         std::vector<ListNames> names;
         names.reserve(page->playlists.size());
         for (const net::Playlist& playlist : page->playlists) {
@@ -824,7 +827,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     if (!tracks.empty()) {
         draw_find_box(tracks);
         // Only worked out again for other words or songs, not every frame.
-        const std::string_view words{find_.box.data()};
+        const std::string_view words = find_.box.words();
         if (words != find_.words || find_.tracks.lock() != lib.tracks) {
             find_.words = words;
             find_.tracks = lib.tracks;

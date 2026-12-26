@@ -41,7 +41,7 @@ void AlbumsView::draw_list_tools() {
 
 const std::vector<std::size_t>&
 AlbumsView::order_of(const std::shared_ptr<const AlbumListPage>& page) {
-    return order_.rows(page, find_.data(), sort_, [&] {
+    return order_.rows(page, find_.words(), sort_, [&] {
         std::vector<ListNames> names;
         names.reserve(page->albums.size());
         for (const net::HomeItem& item : page->albums) {
@@ -146,7 +146,7 @@ void AlbumsView::draw_all(const Fonts& fonts, SongMenu& menu) {
         return;
     }
     const std::vector<std::size_t>& shown = order_of(albums.page);
-    if (std::string_view{find_.data()}.find_first_not_of(' ') != std::string_view::npos) {
+    if (find_.words().find_first_not_of(' ') != std::string_view::npos) {
         if (shown.empty()) {
             text("No album has those words", kTextDim);
             return;
