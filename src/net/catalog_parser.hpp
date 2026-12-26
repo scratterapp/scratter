@@ -97,7 +97,8 @@ struct Playlist {
     Artwork artwork;
     std::span<const Song> tracks;
     std::string_view tracks_next;
-    std::string_view href; // where Apple keeps it, as HomeItem::href
+    std::string_view href;  // where Apple keeps it, as HomeItem::href
+    std::string_view added; // as HomeItem::added
     // A library playlist the user can add to ("canEdit"); false when Apple
     // doesn't say, as for catalog playlists.
     bool can_edit = false;
@@ -138,6 +139,9 @@ struct HomeItem {
     // Where Apple keeps it: "/v1/catalog/ca/playlists/pl.<...>", with the user's
     // own store in it. Empty if Apple didn't say.
     std::string_view href;
+    // When it came into the user's library, "2026-11-04T15:24:18Z", so later ones
+    // compare greater. Empty for what isn't in one.
+    std::string_view added;
     // A station that broadcasts (Apple Music 1): a stream, not songs.
     bool is_live = false;
 };

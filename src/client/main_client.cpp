@@ -451,6 +451,8 @@ int run_window(int argc, char** argv) {
     library.set_home(&home_view);
     am::client::AlbumsView albums_view{user_library, &covers};
     library.set_albums(&albums_view);
+    albums_view.set_sort(settings.albums_sort);
+    library.set_playlist_sort(settings.playlists_sort);
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
     library.set_queue(&queue_view);
@@ -577,13 +579,19 @@ int run_window(int argc, char** argv) {
             return;
         }
 
-        if (settings_view.theme() != settings.theme) {
+        const bool theme_changed = settings_view.theme() != settings.theme;
+        if (theme_changed || albums_view.sort() != settings.albums_sort ||
+            library.playlist_sort() != settings.playlists_sort) {
             settings.theme = settings_view.theme();
-            am::client::use_theme(settings.theme);
+            settings.albums_sort = albums_view.sort();
+            settings.playlists_sort = library.playlist_sort();
+            if (theme_changed) {
+                am::client::use_theme(settings.theme);
+            }
             if (settings_folder) {
                 if (auto saved = am::client::save_window_settings(*settings_folder, settings);
                     !saved) {
-                    std::fprintf(stderr, "am-ui: couldn't save the theme: %s\n",
+                    std::fprintf(stderr, "am-ui: couldn't save the settings: %s\n",
                                  saved.error().message().c_str());
                 }
             }

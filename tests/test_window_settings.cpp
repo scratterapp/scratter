@@ -109,6 +109,22 @@ TEST_CASE("a folder that isn't there is an error, not a crash", "[window_setting
     CHECK(load_window_settings(folder.path() / "gone") == WindowSettings{});
 }
 
+TEST_CASE("how albums and playlists are sorted is saved and read (#666)", "[window_settings]") {
+    using am::client::ListSort;
+    const Folder folder;
+    const WindowSettings settings{.albums_sort = ListSort::Artist,
+                                  .playlists_sort = ListSort::Added};
+    CHECK(window_settings_text(settings) ==
+          "theme=" + std::string{kThemes[0].key} + "\nalbums_sort=artist\nplaylists_sort=added\n");
+    CHECK(save_window_settings(folder.path(), settings).has_value());
+    CHECK(load_window_settings(folder.path()) == settings);
+    CHECK(read_window_settings_text("albums_sort=added\r\n").albums_sort == ListSort::Added);
+    for (const char* unknown : {"albums_sort=", "albums_sort=size", "playlists_sort=artist"}) {
+        CAPTURE(unknown);
+        CHECK(read_window_settings_text(unknown) == WindowSettings{});
+    }
+}
+
 TEST_CASE("where the window was survives being saved and read (#610)", "[window_settings]") {
     const Folder folder;
     WindowSettings settings{

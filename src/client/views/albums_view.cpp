@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <span>
+#include <string>
+#include <vector>
 
 namespace am::client {
 
@@ -24,6 +26,30 @@ void text(std::string_view words, ImVec4 color) {
 }
 
 } // namespace
+
+void AlbumsView::draw_list_tools() {
+    const float em = ImGui::GetFontSize();
+    const float gap = em * 0.6f;
+    const float sort_width = em * 10.5f;
+    ImGui::SameLine(0.0f, gap);
+    find_box(
+        "Find an album", find_, flags(ImGuiMod_Ctrl, ImGuiKey_F), "Ctrl+F",
+        std::clamp(ImGui::GetContentRegionAvail().x - sort_width - gap, em * 6.0f, em * 16.0f));
+    ImGui::SameLine(0.0f, gap);
+    sort_menu(sort_, true, sort_width);
+}
+
+const std::vector<std::size_t>&
+AlbumsView::order_of(const std::shared_ptr<const AlbumListPage>& page) {
+    return order_.rows(page, find_.words(), sort_, [&] {
+        std::vector<ListNames> names;
+        names.reserve(page->albums.size());
+        for (const net::HomeItem& item : page->albums) {
+            names.push_back({.name = item_name(item), .artist = item.by, .added = item.added});
+        }
+        return names;
+    });
+}
 
 void AlbumsView::open(const net::HomeItem& item, std::size_t which) {
     open_ = Album{.id = std::string{item.id},
@@ -107,6 +133,9 @@ void AlbumsView::draw_all(const Fonts& fonts, SongMenu& menu) {
         }
         ImGui::EndDisabled();
     }
+    if (albums.page && !albums.page->albums.empty()) {
+        draw_list_tools();
+    }
     if (!albums.page) {
         return;
     }
@@ -116,21 +145,31 @@ void AlbumsView::draw_all(const Fonts& fonts, SongMenu& menu) {
         text("No albums in your library yet", kTextDim);
         return;
     }
+    const std::vector<std::size_t>& shown = order_of(albums.page);
+    if (find_.words().find_first_not_of(' ') != std::string_view::npos) {
+        if (shown.empty()) {
+            text("No album has those words", kTextDim);
+            return;
+        }
+        text(std::to_string(shown.size()) + " of " + std::to_string(items.size()), kTextDim);
+        ImGui::Dummy({0.0f, em * 0.3f});
+    }
 
     // Only the rows on screen are laid out, so a library of thousands costs the
     // same per frame as a small one.
     const CoverGrid grid = CoverGrid::fit();
     const auto columns = static_cast<std::size_t>(grid.columns);
     ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int>((items.size() + columns - 1) / columns), grid.row_height());
+    clipper.Begin(static_cast<int>((shown.size() + columns - 1) / columns), grid.row_height());
     while (clipper.Step()) {
         for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
             const std::size_t first = static_cast<std::size_t>(row) * columns;
-            const std::size_t end = std::min(first + columns, items.size());
-            for (std::size_t i = first; i < end; ++i) {
-                if (i != first) {
+            const std::size_t end = std::min(first + columns, shown.size());
+            for (std::size_t at = first; at < end; ++at) {
+                if (at != first) {
                     ImGui::SameLine(0.0f, grid.gap);
                 }
+                const std::size_t i = shown[at];
                 if (cover_tile(items[i], i, grid, false, covers_, menu, library_) &&
                     !click_was_for_other_page()) {
                     open(items[i], i);

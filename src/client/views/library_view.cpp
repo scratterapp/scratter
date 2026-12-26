@@ -9,6 +9,7 @@
 #include "client/views/song_rows.hpp"
 
 #include <algorithm>
+#include <cfloat>
 #include <string>
 #include <string_view>
 
@@ -23,6 +24,10 @@ using common::PlaybackState;
 // float on the background as rounded panels; in em.
 constexpr float kBarEms = 4.6f;
 constexpr float kGapEms = 0.5f;
+
+std::string_view playlist_label(const net::Playlist& playlist) {
+    return playlist.name.empty() ? std::string_view{"Untitled playlist"} : playlist.name;
+}
 
 void draw_library_heading(const Fonts& fonts, float em) {
     small_caps(fonts, "APPLE MUSIC", palette::kTextDim);
@@ -181,6 +186,10 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
             picked_.reset();
             clear_asked_queue();
             clear_active_playlist();
+            playlist_find_.clear();
+            if (albums_ != nullptr) {
+                albums_->clear_find();
+            }
         }
     }
 
@@ -213,8 +222,11 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     }
 
     if (find_.playlist != open_id_) {
+        FindBox box = find_.box;
+        box.clear();
         find_ = {};
         find_.playlist = open_id_;
+        find_.box = box;
     }
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -414,18 +426,22 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     }
 
     const auto& playlists = lib.playlists->playlists;
+    const std::vector<std::size_t>& shown = draw_playlist_tools(lib.playlists);
+    if (shown.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
+        ImGui::TextWrapped("No playlist has those words");
+        ImGui::PopStyleColor();
+        return;
+    }
     const float row_height = em * 1.7f + ImGui::GetStyle().ItemSpacing.y;
     ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int>(playlists.size()), row_height);
+    clipper.Begin(static_cast<int>(shown.size()), row_height);
     while (clipper.Step()) {
         for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
-            const auto i = static_cast<std::size_t>(row);
-            ImGui::PushID(row);
+            const std::size_t i = shown[static_cast<std::size_t>(row)];
+            ImGui::PushID(static_cast<int>(i));
             const bool open = !pane_open && i == open_;
-            const std::string_view label = playlists[i].name.empty()
-                                               ? std::string_view{"Untitled playlist"}
-                                               : playlists[i].name;
-            if (side_bar_item(label, open) && !open) {
+            if (side_bar_item(playlist_label(playlists[i]), open) && !open) {
                 if (i != open_) {
                     picked_.reset();
                 }
@@ -440,6 +456,23 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
             ImGui::PopID();
         }
     }
+}
+
+const std::vector<std::size_t>&
+LibraryView::draw_playlist_tools(const std::shared_ptr<const PlaylistListPage>& page) {
+    find_box("Find a playlist", playlist_find_, flags(ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_F),
+             "Ctrl+Shift+F", -FLT_MIN);
+    sort_menu(playlist_sort_, false, -FLT_MIN);
+    ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.2f});
+    return playlist_order_.rows(page, playlist_find_.words(), playlist_sort_, [&] {
+        std::vector<ListNames> names;
+        names.reserve(page->playlists.size());
+        for (const net::Playlist& playlist : page->playlists) {
+            names.push_back(
+                {.name = playlist_label(playlist), .artist = {}, .added = playlist.added});
+        }
+        return names;
+    });
 }
 
 void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
@@ -608,21 +641,8 @@ void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
 
 void LibraryView::draw_find_box(std::span<const net::Song> tracks) {
     const float em = ImGui::GetFontSize();
-    if (ImGui::IsKeyChordPressed(flags(ImGuiMod_Ctrl, ImGuiKey_F)) &&
-        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
-        ImGui::SetKeyboardFocusHere();
-    }
-    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, em * 16.0f));
-    ImGui::InputTextWithHint("##find", "Find in this playlist", find_.box.data(), find_.box.size(),
-                             ImGuiInputTextFlags_EscapeClearsAll);
-    // Ctrl+F shows ImGui's focus, which keeps the player's keys from it: done
-    // here, they're the player's again (player_takes_keys()).
-    if (ImGui::IsItemDeactivated() &&
-        (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
-         ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {
-        ImGui::SetNavCursorVisible(false);
-    }
-    ImGui::SetItemTooltip("Ctrl+F");
+    find_box("Find in this playlist", find_.box, flags(ImGuiMod_Ctrl, ImGuiKey_F), "Ctrl+F",
+             std::min(ImGui::GetContentRegionAvail().x, em * 16.0f));
     if (find_.rows) {
         ImGui::SameLine(0.0f, em * 0.8f);
         ImGui::AlignTextToFramePadding();
@@ -808,7 +828,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     if (!tracks.empty()) {
         draw_find_box(tracks);
         // Only worked out again for other words or songs, not every frame.
-        const std::string_view words{find_.box.data()};
+        const std::string_view words = find_.box.words();
         if (words != find_.words || find_.tracks.lock() != lib.tracks) {
             find_.words = words;
             find_.tracks = lib.tracks;
