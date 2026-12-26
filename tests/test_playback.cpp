@@ -1926,6 +1926,47 @@ TEST_CASE("removing the last song while it plays stops on the new last one",
     CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{1, false}});
 }
 
+TEST_CASE("what's loaded after removing the last song while it played plays (#663)",
+          "[playback][queue][edit]") {
+    SongFixture f({song(1), song(2)}, 1);
+    SECTION("while it plays") {}
+    SECTION("while it's paused") { f.command(PlaybackState::Paused); }
+    CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    SECTION("at once") {}
+    SECTION("after a sign-in, which doesn't start it itself") {
+        CHECK(f.playback->on_signed_in() == CommandStatus::Ok);
+        CHECK(f.playback->switching());
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+        CHECK(f.audio->state() == PlaybackState::Stopped);
+    }
+    CHECK(f.playback->load(song(3)) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 3);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+}
+
+TEST_CASE("what's loaded after removing the last song of a stopped queue stays stopped",
+          "[playback][queue][edit]") {
+    SongFixture f({song(1), song(2)}, 1);
+    SECTION("stopped before") { f.command(PlaybackState::Stopped); }
+    SECTION("played and stopped after") {
+        CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+        f.playback->tick();
+        f.command(PlaybackState::Playing);
+        f.command(PlaybackState::Stopped);
+    }
+    if (f.playback->queue().size() == 2) {
+        CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+        f.playback->tick();
+    }
+    CHECK(f.playback->load(song(3)) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+}
+
 TEST_CASE("removing the only song leaves nothing loaded", "[playback][queue][edit]") {
     SongFixture f({song(1)});
     CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok);
