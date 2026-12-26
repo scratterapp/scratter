@@ -316,9 +316,9 @@ def previousTarget (s : State) : Nat :=
 
 def previous (s : State) : State :=
   if s.queue.size = 0 then s.refuse .failed
-  -- A restart is a jump inside the song, which works without the browser starting (#664).
+  -- A restart is a jump inside the song, but the browser still has to work.
   else if s.previousTarget = s.queue.current ∧ s.play ≠ .stopped ∧ ¬ s.noLength ∧ ¬ s.reload then
-    { s with position := 0 }
+    if s.browserWorks then { s with position := 0 } else s.refuse .failed
   else s.goTo s.previousTarget
 
 def ended (s : State) : State :=
@@ -365,8 +365,8 @@ def remove (s : State) (index : Nat) : State :=
   else
     let edited := { edited with position := 0, reload := false, noLength := !s.settled }
     if index + 1 < s.queue.size ∨ s.play = .stopped then edited
-    -- What's loaded next stays stopped, unlike after removing the only item (#663).
-    else { edited with play := .stopped, byItself := false }
+    -- "Nobody asked for either stop, so what's loaded next plays."
+    else { edited with play := .stopped, byItself := true }
 
 def place (s : State) : Place → Nat
   | .front n => n.toNat

@@ -1927,16 +1927,9 @@ TEST_CASE("removing the last song while it plays stops on the new last one",
     CHECK(f.playback->song_id() == 1);
     CHECK(f.playback->current_track().queue_index == 0);
     CHECK(f.audio->state() == PlaybackState::Stopped);
-    SECTION("and Play plays it") {
-        f.command(PlaybackState::Playing);
-        CHECK(f.playback->state() == PlaybackState::Playing);
-        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{1, false}});
-    }
-    SECTION("and what's loaded next stays stopped (#663)") {
-        REQUIRE(f.playback->replace(list_of({song(3)}, 0)) == CommandStatus::Ok);
-        f.playback->tick();
-        CHECK(f.audio->state() == PlaybackState::Stopped);
-    }
+    f.command(PlaybackState::Playing);
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{1, false}});
 }
 
 TEST_CASE("what's loaded after removing the last song while it played plays (#663)",
