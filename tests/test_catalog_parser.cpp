@@ -180,7 +180,7 @@ TEST_CASE("charts give the first chart of each kind (#681)", "[catalog]") {
 TEST_CASE("charts that aren't what Apple sends are refused or empty", "[catalog]") {
     Fixture f;
     const auto charts = [&f](std::string_view json) {
-        const PaddedBody body{std::string{json}};
+        const PaddedBody body(json);
         return f.parser.parse_charts(body.span(), f.arena);
     };
     const auto none = charts(R"({"results":{"songs":null,"albums":[],"music-videos":7}})");
