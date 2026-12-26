@@ -56,6 +56,10 @@ class QueueView {
     CatalogSearch* search_ = nullptr;
     std::shared_ptr<const common::QueueList> asked_list_;
     KnownSongs known_;
+    // How long the list is, and what that was worked out from.
+    std::optional<std::uint64_t> length_;
+    std::shared_ptr<const common::QueueList> length_of_;
+    std::uint64_t length_changes_ = 0;
     std::uint64_t store_changes_ = 0;
     std::optional<std::size_t> shown_current_;
     bool scroll_to_current_ = true;

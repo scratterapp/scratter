@@ -262,6 +262,40 @@ TEST_CASE("the line under the heading counts the songs and says which plays", "[
     CHECK(queue_summary(1, 0) == "Song 1 of 1");
 }
 
+TEST_CASE("the queue says how long it is once every length is known (#639)", "[queue]") {
+    using am::client::queue_length;
+    const auto song = [](std::uint64_t id) {
+        return QueueItem{.catalog_id = id, .source = TrackSource::Catalog, .reserved = {}};
+    };
+    QueueList list;
+    list.items = {song(41), song(42), song(41)};
+    KnownSongs known;
+    const auto play = [&](std::uint64_t id, std::uint64_t micros) {
+        DaemonState s = state_at(1, 0);
+        s.track_catalog_id = id;
+        s.track_title = "A Song";
+        s.track_duration_micros = micros;
+        known.learn(s);
+    };
+    CHECK_FALSE(queue_length(list, known));
+    play(41, 180'000'000);
+    CHECK_FALSE(queue_length(list, known)); // 42 has no name yet
+    play(42, 0);
+    CHECK_FALSE(queue_length(list, known)); // nor a length
+    const std::uint64_t before = known.changes();
+    play(42, 240'000'000);
+    CHECK(known.changes() != before);
+    CHECK(queue_length(list, known) == std::optional<std::uint64_t>{600'000'000});
+
+    // A test source has no length.
+    list.items.push_back(QueueItem{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}});
+    CHECK_FALSE(queue_length(list, known));
+
+    CHECK(queue_summary(12, 2, 600'000'000) == "Song 3 of 12 \xC2\xB7 10 minutes");
+    CHECK(queue_summary(2, std::nullopt, 7'500'000'000) == "2 songs \xC2\xB7 2 hours 5 minutes");
+    CHECK(queue_summary(0, std::nullopt, 0) == "Nothing in the queue");
+}
+
 TEST_CASE("a full queue says a longer playlist was cut to fit", "[queue]") {
     CHECK(queue_cut_note(kMaxQueueItems - 1).empty());
     CHECK(queue_cut_note(0).empty());
