@@ -110,6 +110,9 @@ using Result = std::expected<PageEvent, std::string_view>;
         }
         event.songs.push_back(*id);
     }
+    if (event.songs.empty()) { // splitting nothing gives nothing, not an empty word
+        return bad("am:similar needs at least one catalog id");
+    }
     return event;
 }
 
