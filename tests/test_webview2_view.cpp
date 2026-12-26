@@ -1360,7 +1360,8 @@ TEST_CASE("WebView2's crash dumps are deleted when the web view starts and close
     // The web view waits 10 s for its browser to quit. One that takes longer still has the
     // folder open, and then the next start deletes the dumps (webview2_profile.hpp).
     if (took >= 10s && std::filesystem::exists(new_dump)) {
-        WARN("the browser took over 10 s to quit, so this waits for it and deletes as a start does");
+        WARN(
+            "the browser took over 10 s to quit, so this waits for it and deletes as a start does");
         for (int i = 0; i < 300 && std::filesystem::exists(new_dump); ++i) {
             std::this_thread::sleep_for(100ms);
             am::pal::webview2_profile::remove_crash_dumps(profile.path());
