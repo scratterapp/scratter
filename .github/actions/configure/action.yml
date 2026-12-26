@@ -1,0 +1,58 @@
+name: Configure
+description: >-
+  Runs cmake with a preset. SDL alone compiles about 200 small programs to see what the
+  system has, 40 of the step's 50 seconds. This keeps their yes and no answers, and those of
+  the other dependencies' HAVE_ checks, from one run to the next.
+
+# The key has everything the answers depend on: the dependencies' versions and options, the
+# flags, the compiler and the installed packages. There is deliberately no restore-keys: a near
+# match could answer for another SDL. Only main saves, as with ccache. If a wrong answer ever
+# gets kept, raise the number in the key.
+inputs:
+  preset:
+    required: true
+  options:
+    description: More options for cmake
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - id: machine
+      shell: bash
+      env:
+        OPTIONS: ${{ inputs.options }}
+      run: |
+        {
+          # CMake comes with the runner's image, not from a package.
+          echo "$OPTIONS $VCToolsVersion $ImageVersion"
+          if command -v dpkg-query > /dev/null; then dpkg-query -W; fi
+        } | sha256sum | cut -c1-16 | sed 's/^/id=/' >> "$GITHUB_OUTPUT"
+    - id: checks
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .checks.cmake
+        key: checks-1-${{ inputs.preset }}-${{ steps.machine.outputs.id }}-${{ hashFiles('.github/actions/configure/action.yml', 'CMakeLists.txt', 'CMakePresets.json', 'cmake/**', 'src/**/CMakeLists.txt') }}
+    - shell: bash
+      env:
+        PRESET: ${{ inputs.preset }}
+        OPTIONS: ${{ inputs.options }}
+        HIT: ${{ steps.checks.outputs.cache-hit }}
+      run: |
+        # OPTIONS is several words on purpose.
+        if [ "$HIT" = true ]; then
+          cmake --preset "$PRESET" -C .checks.cmake $OPTIONS
+        else
+          cmake --preset "$PRESET" $OPTIONS
+          # On Windows the lines end in \r, which must not end up in an answer.
+          # Catch2's version is in tests/CMakeLists.txt, which isn't in the key as most pull
+          # requests change it. Its answers name it, so they can be left out.
+          sed -nE -e '/catch2/d' -e 's/^((HAVE|LIBC|COMPILER_SUPPORTS)_[A-Za-z0-9_]*):INTERNAL=(1?)\r?$/set(\1 "\3" CACHE INTERNAL "")/p' \
+            "build/$PRESET/CMakeCache.txt" > .checks.cmake
+          echo "$(wc -l < .checks.cmake) answers kept"
+        fi
+    - if: github.ref == 'refs/heads/main' && steps.checks.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .checks.cmake
+        key: ${{ steps.checks.outputs.cache-primary-key }}
