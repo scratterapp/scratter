@@ -13,9 +13,9 @@ answered the questions the interface PRs asked. If a new interface doesn't fit
 Windows, say so before Windows code builds on it: changing an interface early
 costs one PR, changing it later costs a rewrite on both sides.
 
-Read [`CLAUDE.md`](../../CLAUDE.md) first for the house rules (no exceptions, no
-RTTI, warnings are errors, no OS `#ifdef` outside `src/pal/`). The roadmap issue
-#6 tracks what's done.
+Read [`CLAUDE.md`](../../CLAUDE.md) first for the house rules. Warnings are errors,
+and `tools/check_rules/check_rules.py` starts with what else fails a build, such as an OS
+`#ifdef` outside `src/pal/`. The roadmap issue #6 tracks what's done.
 
 > **About issue numbers:** the project moved to a fresh repository on 2026-10-17. Open
 > issues came along with new numbers (#1 to #14), and this page uses those. Finished

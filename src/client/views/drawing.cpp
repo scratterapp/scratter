@@ -194,6 +194,12 @@ void small_caps(const Fonts& fonts, const char* text, ImVec4 color) {
     ImGui::PopFont();
 }
 
+void draw_play_mark(ImDrawList& draw, ImVec2 at) {
+    const float size = ImGui::GetFontSize() * 0.7f;
+    draw.AddTriangleFilled({at.x, at.y - size * 0.5f}, {at.x, at.y + size * 0.5f},
+                           {at.x + size * 0.85f, at.y}, to_u32(palette::kText));
+}
+
 bool draw_fitted(ImDrawList& draw, ImVec2 pos, std::string_view text, float width, ImU32 color) {
     const std::string shown = elide(text, width, [](std::string_view t) {
         return ImGui::CalcTextSize(t.data(), t.data() + t.size()).x;
