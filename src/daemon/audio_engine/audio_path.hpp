@@ -157,6 +157,9 @@ class AudioPath {
     }
 
   public:
+    // Reactor thread only, down to take_played(). The getters after it are safe from any thread;
+    // render() is the audio thread's.
+
     // Shutting out waits for a write_planar() already inside. Once it returns, the reactor thread
     // is the only producer. Both sides are seq_cst, so at least one sees the other.
     void let_page_write(bool allowed) noexcept {

@@ -2,7 +2,9 @@
 
 // One libcurl multi handle on its own thread (#104). A thread rather than the reactor: IOCP has no
 // readiness events and am-ui has no reactor (#6). TLS always verified, https only (http just to
-// localhost), no redirects, nothing logged, header values wiped.
+// localhost), no redirects, nothing logged.
+// Header values are wiped here, but not in libcurl's own copies. Move requests in: a copy left with
+// the caller is the caller's to wipe.
 // post() is sent once and never retried, on its own HTTP/1.1 connection so curl can't resend it.
 // HttpResponse::maybe_sent says whether the server may have seen it.
 

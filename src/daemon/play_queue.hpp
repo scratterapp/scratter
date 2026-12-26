@@ -174,7 +174,7 @@ class PlayQueue {
 
     [[nodiscard]] bool shuffled() const noexcept { return shuffled_; }
 
-    // Playing another item (move_to()) isn't one.
+    // Goes up with every change to the items or their order, but not with move_to().
     [[nodiscard]] std::uint32_t revision() const noexcept { return revision_; }
 
     // `index` must be below size().

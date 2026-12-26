@@ -186,6 +186,7 @@ async function main() {
     if (reloading) return; // errors during the reload itself land here too
     reloading = true;
     const at = film.currentTime;
+    // tools/soak/soak.py looks for this text.
     console.log(`reloading the film at ${at.toFixed(1)} s after Shaka error ${code}`);
     // Not at once: a server that just said no shouldn't be asked again and again.
     await new Promise((resolve) => setTimeout(resolve, 5000));

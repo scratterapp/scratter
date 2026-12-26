@@ -347,6 +347,7 @@ class UserToken {
         running_.fetch_add(1, std::memory_order_relaxed);
         std::thread([shared_in = shared_, vault_in = vault_, job,
                      token_in = std::move(token)] mutable {
+            // Everything the thread holds goes before the count drops: the daemon may exit() after.
             {
                 const std::shared_ptr<Shared> shared = std::move(shared_in);
                 const Vault vault = std::move(vault_in);
