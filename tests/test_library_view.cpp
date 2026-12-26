@@ -5062,6 +5062,10 @@ TEST_CASE("the screen to remember follows the side bar, but not to Settings (#68
         s.scene.click({80.0f, static_cast<float>(settings_y)});
     }
     REQUIRE(s.scene.view.settings_open());
+    // Again from Search: the clicks may have opened what's above Settings.
+    s.open_search();
+    s.scene.click({80.0f, static_cast<float>(settings_y - 6)});
+    REQUIRE(s.scene.view.settings_open());
     CHECK(s.scene.view.screen_to_remember() == LibraryScreen::Search);
     // A playlist, below Settings.
     for (int y = settings_y + 30; y < 400 && s.scene.view.settings_open(); y += 6) {
