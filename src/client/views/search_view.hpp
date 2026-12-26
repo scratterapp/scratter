@@ -78,8 +78,8 @@ class SearchView {
     void search_for(std::string_view term);
     void draw_recent(const Fonts& fonts);
     void draw_artists(const Fonts& fonts, const SearchPage& page);
-    void draw_open_artist(const Fonts& fonts, bool signed_in, DaemonLink& link, SongMenu& menu,
-                          std::string_view problem);
+    void draw_open_artist(const Fonts& fonts, const DaemonState& state, bool signed_in,
+                          DaemonLink& link, SongMenu& menu, std::string_view problem);
     // The line that says why the item clicked last didn't play, or empty.
     [[nodiscard]] std::string item_problem(std::string_view refused) const;
     void draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& menu);

@@ -6,6 +6,7 @@
 
 #include <imgui.h>
 
+#include <cstdint>
 #include <span>
 
 namespace am::client {
@@ -22,10 +23,10 @@ void text(std::string_view words, ImVec4 color) {
 
 // One click plays, as on Search's own songs. A double-click's second press or
 // release doesn't count: its first may have opened this page or played already.
-std::optional<std::size_t> clicked_song(std::span<const net::Song> songs, SongMenu& menu,
-                                        DaemonLink& link) {
+std::optional<std::size_t> clicked_song(std::span<const net::Song> songs, std::uint64_t playing,
+                                        SongMenu& menu, DaemonLink& link) {
     std::optional<std::size_t> clicked;
-    (void)draw_song_rows(songs, SongTable::Playlist, clicked, menu, link);
+    (void)draw_song_rows(songs, SongTable::Playlist, clicked, playing, menu, link);
     if (!clicked || songs[*clicked].catalog_id == 0 || ends_double_click() ||
         ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         return std::nullopt;
@@ -54,8 +55,8 @@ std::optional<std::size_t> clicked_album(std::span<const net::HomeItem> albums,
 } // namespace
 
 ArtistClick draw_artist(const Fonts& fonts, const ArtistState& artist, std::string_view problem,
-                        std::string_view loading_album, bool signed_in, CoverArt* covers,
-                        SongMenu& menu, UserLibrary& library, DaemonLink& link) {
+                        std::string_view loading_album, std::uint64_t playing, bool signed_in,
+                        CoverArt* covers, SongMenu& menu, UserLibrary& library, DaemonLink& link) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     ArtistClick click;
@@ -94,7 +95,7 @@ ArtistClick draw_artist(const Fonts& fonts, const ArtistState& artist, std::stri
     if (!page.top_songs.empty()) {
         small_caps(fonts, "TOP SONGS", kTextDim);
         draw_song_heads(fonts, SongTable::Playlist, ImGui::GetCursorScreenPos().y + em * 0.6f);
-        click.song = clicked_song(page.top_songs, menu, link);
+        click.song = clicked_song(page.top_songs, playing, menu, link);
     }
     if (!page.albums.empty()) {
         small_caps(fonts, "ALBUMS", kTextDim);

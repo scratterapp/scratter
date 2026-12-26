@@ -10,6 +10,7 @@
 #include "client/views/song_menu.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -28,10 +29,10 @@ struct ArtistClick {
 
 // Draws into the current ImGui window, from the cursor down. `problem` is why the
 // last click didn't play, or empty. `loading_album` is the id of the album on its
-// way to play, or empty.
+// way to play, or empty. `playing` is the catalog id of the song that plays, or 0.
 [[nodiscard]] ArtistClick draw_artist(const Fonts& fonts, const ArtistState& artist,
                                       std::string_view problem, std::string_view loading_album,
-                                      bool signed_in, CoverArt* covers, SongMenu& menu,
-                                      UserLibrary& library, DaemonLink& link);
+                                      std::uint64_t playing, bool signed_in, CoverArt* covers,
+                                      SongMenu& menu, UserLibrary& library, DaemonLink& link);
 
 } // namespace am::client

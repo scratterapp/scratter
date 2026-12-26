@@ -35,7 +35,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     using namespace palette;
     const bool signed_in = state.has_auth && state.auth == common::AuthState::SignedIn;
     if (artist_open_) {
-        draw_open_artist(fonts, signed_in, link, menu, problem);
+        draw_open_artist(fonts, state, signed_in, link, menu, problem);
         return;
     }
     if (restore_scroll_) {
@@ -207,16 +207,17 @@ void SearchView::draw_artists(const Fonts& fonts, const SearchPage& page) {
     }
 }
 
-void SearchView::draw_open_artist(const Fonts& fonts, bool signed_in, DaemonLink& link,
-                                  SongMenu& menu, std::string_view problem) {
+void SearchView::draw_open_artist(const Fonts& fonts, const DaemonState& state, bool signed_in,
+                                  DaemonLink& link, SongMenu& menu, std::string_view problem) {
     if (library_ == nullptr || !player_) {
         artist_open_ = false;
         return;
     }
     const ArtistState artist = search_.artist();
     const std::string loading = player_->waiting() ? player_->id() : std::string{};
-    const ArtistClick click = draw_artist(fonts, artist, item_problem(problem), loading, signed_in,
-                                          covers_, menu, *library_, link);
+    const ArtistClick click =
+        draw_artist(fonts, artist, item_problem(problem), loading, playing_song(state), signed_in,
+                    covers_, menu, *library_, link);
     if (click.back) {
         artist_open_ = false;
         restore_scroll_ = true;
