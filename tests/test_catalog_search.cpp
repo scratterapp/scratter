@@ -319,6 +319,138 @@ TEST_CASE("a newer search wins over a slow one before it", "[search]") {
     CHECK(s.page->results.songs.size() == 1);
 }
 
+namespace {
+
+std::string artist_path(std::uint64_t id) {
+    return am::net::catalog_artist_request(kToken, "us", id, "").url;
+}
+
+std::string artist_named(std::string_view name) {
+    return R"({"data":[{"id":"5","type":"artists","attributes":{"name":")" + std::string{name} +
+           R"("}}]})";
+}
+
+// Waits for the artist opened last to be done or to fail.
+am::client::ArtistState wait_for_artist(Wakes& wakes, const CatalogSearch& search) {
+    CHECK(wakes.wait_for(search, [&](const SearchState&) {
+        return search.artist().status != SearchStatus::Searching;
+    }));
+    return search.artist();
+}
+
+} // namespace
+
+TEST_CASE("an artist's page is fetched with the developer token", "[search][artist]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(artist_path(1000000001), Answer{.body = read_sample("artist.json")});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    CHECK(search.artist().status == SearchStatus::Idle);
+
+    search.open_artist(1000000001, "The Sample");
+    CHECK(search.artist().status == SearchStatus::Searching);
+    CHECK(search.artist().name == "The Sample");
+    const auto artist = wait_for_artist(wakes, search);
+    REQUIRE(artist.status == SearchStatus::Done);
+    REQUIRE(artist.page);
+    CHECK(artist.page->page.artist.name == "The Sample Quartet");
+    CHECK(artist.page->page.top_songs.size() == 2);
+    CHECK(artist.page->page.albums.size() == 2);
+    CHECK(search.state().status == SearchStatus::Idle); // the search isn't touched
+    CHECK(server.last_request().find("Music-User-Token") == std::string::npos);
+}
+
+TEST_CASE("the artist opened last wins over a slow one before", "[search][artist]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(artist_path(1), Answer{.body = artist_named("Slow"), .delay = 400ms});
+    server.answer(artist_path(2), Answer{.body = artist_named("Fast")});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    search.open_artist(1, "Slow");
+    REQUIRE(server.wait_for_requests(1, 5s));
+    search.open_artist(2, "Fast");
+    REQUIRE(wait_for_artist(wakes, search).status == SearchStatus::Done);
+    std::this_thread::sleep_for(600ms);
+    const auto artist = search.artist();
+    CHECK(artist.id == 2);
+    REQUIRE(artist.page);
+    CHECK(artist.page->page.artist.name == "Fast");
+}
+
+TEST_CASE("an artist and a search under way don't call each other off", "[search][artist]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(path_for("rooms"), Answer{.body = read_sample("search.json"), .delay = 200ms});
+    server.answer(artist_path(5), Answer{.body = artist_named("Five"), .delay = 200ms});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    search.search("rooms");
+    search.open_artist(5, "Five");
+    CHECK(wait_for_artist(wakes, search).status == SearchStatus::Done);
+    REQUIRE(wakes.wait_for(search, finished));
+    CHECK(search.state().status == SearchStatus::Done);
+}
+
+TEST_CASE("an artist that can't be had says why, and can be asked for again", "[search][artist]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    SECTION("no token") {
+        keyring.set_has_token(false);
+        search.open_artist(5, "Five");
+        const auto artist = wait_for_artist(wakes, search);
+        CHECK(artist.status == SearchStatus::NoToken);
+        CHECK(artist.message == "No developer token saved");
+        CHECK(server.requests() == 0);
+        keyring.set_has_token(true);
+    }
+    SECTION("a token Apple refuses") {
+        server.answer(artist_path(5), Answer{.status = 401, .body = ""});
+        search.open_artist(5, "Five");
+        CHECK(wait_for_artist(wakes, search).status == SearchStatus::NoToken);
+        CHECK(keyring.reads() == 1);
+    }
+    SECTION("not in this store") {
+        search.open_artist(5, "Five");
+        const auto artist = wait_for_artist(wakes, search);
+        CHECK(artist.status == SearchStatus::Failed);
+        CHECK(artist.message == "Apple answered HTTP 404");
+    }
+    SECTION("an answer that isn't an artist") {
+        server.answer(artist_path(5), Answer{.body = R"({"data":[]})"});
+        search.open_artist(5, "Five");
+        const auto artist = wait_for_artist(wakes, search);
+        CHECK(artist.status == SearchStatus::Failed);
+        CHECK(artist.message.starts_with("Can't read Apple's answer"));
+    }
+    CHECK_FALSE(search.artist().page);
+    server.answer(artist_path(5), Answer{.body = artist_named("Five")});
+    search.open_artist(5, "Five");
+    CHECK(wait_for_artist(wakes, search).status == SearchStatus::Done);
+}
+
+TEST_CASE("a search that only finds artists found something", "[search][artist]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(path_for("five"),
+                  Answer{.body = R"({"results":{"artists":{"data":[{"id":"5"}]}}})"});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    search.search("five");
+    REQUIRE(wakes.wait_for(search, finished));
+    CHECK(search_status_line(search.state()).empty());
+}
+
 TEST_CASE("a page outlives the search that made it", "[search]") {
     TestServer server;
     REQUIRE(server.ok());
