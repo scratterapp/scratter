@@ -309,6 +309,9 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
         lines.append("playback: played the whole time")
     not_playing = [r for r in rows if r["state"] not in ("playing", "")]
     silent = [r for r in rows if r["state"] != "playing" or r["sample_rate_hz"] in ("", 0)]
+    backwards = [r for r in rows if r["played_s"] != "" and r["played_s"] < 0]
+    if args.must_play and backwards:
+        fail(f"the position went backwards in {len(backwards)} lines")
     if args.must_play and (silent or not rows):
         fail(f"{len(silent)} of {len(rows)} lines weren't playing to an audio output, or had no status")
     if not_playing:
@@ -324,6 +327,8 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
             f"the daemon didn't print its 'stopped cleanly' line (exit code "
             f"{shutdown.get('exit_code')}); see daemon.log"
         )
+    elif shutdown.get("exit_code") != 0:
+        fail(f"the daemon stopped but then quit with exit code {shutdown['exit_code']}; see daemon.log")
     else:
         lines.append(
             f"stopped cleanly: {shutdown['late']} late audio buffers, "
