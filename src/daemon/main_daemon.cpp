@@ -315,13 +315,14 @@ int run_daemon(int argc, char** argv) {
     }
 #endif
     const char* name = options->name.c_str();
-    // The WebView2 host (Windows, #200) doesn't play the test films: they're
+    // The web view host (#200, #426) doesn't play the test films: they're
     // tools for debugging CEF's audio path. A daemon with no browser at all
     // says so when it tries to start one, as before.
     if (is_film(options->source) && am::daemon::BrowserHost::built_in() &&
         !am::daemon::BrowserHost::plays_films()) {
-        std::fprintf(stderr, "this daemon plays through WebView2, and the test films need CEF. "
-                             "Build it with -DAM_WITH_CEF=ON for them (docs/CEF.md)\n");
+        std::fprintf(stderr,
+                     "this daemon plays through the system's web view, and the test films need "
+                     "CEF. Build it with -DAM_WITH_CEF=ON for them (docs/CEF.md)\n");
         return kExitBadArguments;
     }
 
@@ -623,7 +624,7 @@ int run_daemon(int argc, char** argv) {
                     if (is_film(to) && !am::daemon::BrowserHost::plays_films()) {
                         std::fprintf(stderr,
                                      "can't play the %s: it needs CEF, and this daemon plays "
-                                     "through WebView2\n",
+                                     "through the system's web view\n",
                                      title_of(to));
                         return CommandStatus::NotSupported;
                     }
