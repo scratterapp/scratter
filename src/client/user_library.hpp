@@ -60,12 +60,17 @@ struct PlaylistListPage {
     std::vector<net::Playlist> playlists;
 };
 
+// What open_playlist() takes for all the songs in the library (#679), as if they
+// were a playlist. Apple's own playlist ids start with "p.".
+inline constexpr std::string_view kLibrarySongsId = "library-songs";
+
 // Immutable snapshot of one playlist's tracks across all fetched pages.
 // `arenas` is declared before `tracks` for the same lifetime guarantee.
 struct PlaylistTracksPage {
     std::string playlist_id;
     std::vector<common::LinearArena> arenas;
     std::vector<net::Song> tracks;
+    bool cut_short = false; // there are more than UserLibraryOptions::max_pages
 };
 
 enum class LibraryStatus : std::uint8_t {
@@ -220,7 +225,8 @@ class UserLibrary {
 
     // Selects `playlist_id` and ensures its tracks are loaded: served at once
     // from cache when already fetched, otherwise fetched on demand (cancelling
-    // any older track fetch). Empty id is ignored.
+    // any older track fetch). kLibrarySongsId is all the library's songs. Empty
+    // id is ignored.
     void open_playlist(std::string_view playlist_id);
 
     // Asks Apple which country's store the user has, once. If that fails it's

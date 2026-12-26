@@ -343,6 +343,64 @@ TEST_CASE("pagination stops at max_pages", "[library]") {
     CHECK(server.requests() == 1);
 }
 
+TEST_CASE("all the library's songs open like a playlist (#679)", "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/v1/me/library/songs?limit=100",
+                  Answer{.body = R"({"data":[{"id":"i.a","type":"library-songs","attributes":{)"
+                                 R"("name":"Track A","playParams":{"catalogId":"1001"}}}],)"
+                                 R"("next":"/v1/me/library/songs?offset=1"})"});
+    server.answer("/v1/me/library/songs?offset=1&limit=100",
+                  Answer{.body = std::string{kTracksP1Page2}});
+    server.answer(tracks_path("p.2"), Answer{.body = std::string{kTracksP2}});
+    Keyring keyring;
+    Wakes wakes;
+    std::size_t songs = 2;
+    int requests = 2;
+    std::size_t max_pages = 50;
+    SECTION("every page") {}
+    SECTION("as many as fit, and says there are more") {
+        max_pages = 1;
+        songs = 1;
+        requests = 1;
+    }
+    UserLibrary lib{options_for(server, max_pages), keyring.source(), wakes.callback()};
+    lib.open_playlist(am::client::kLibrarySongsId);
+    REQUIRE(wakes.wait_for(lib, tracks_done));
+    const LibraryState state = lib.state();
+    REQUIRE(state.tracks_status == TracksStatus::Ready);
+    CHECK(state.tracks->playlist_id == am::client::kLibrarySongsId);
+    REQUIRE(state.tracks->tracks.size() == songs);
+    CHECK(state.tracks->tracks[0].title == "Track A");
+    CHECK(state.tracks->tracks[0].catalog_id == 1001);
+    CHECK(state.tracks->cut_short == (songs == 1));
+    CHECK(server.requests() == requests);
+
+    // A playlist and back: they're kept.
+    lib.open_playlist("p.2");
+    REQUIRE(wakes.wait_for(lib, tracks_done));
+    CHECK_FALSE(lib.state().tracks->cut_short);
+    lib.open_playlist(am::client::kLibrarySongsId);
+    CHECK(lib.state().tracks == state.tracks);
+    CHECK(server.requests() == requests + 1);
+}
+
+TEST_CASE("a library without songs is empty, not a failure (#679)", "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    SECTION("no songs") {
+        server.answer("/v1/me/library/songs?limit=100", Answer{.body = R"({"data":[]})"});
+    }
+    SECTION("Apple's 404 for nothing there") {}
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    lib.open_playlist(am::client::kLibrarySongsId);
+    REQUIRE(wakes.wait_for(lib, tracks_done));
+    REQUIRE(lib.state().tracks_status == TracksStatus::Ready);
+    CHECK(lib.state().tracks->tracks.empty());
+}
+
 TEST_CASE("switching playlists cancels or drops an older slow track fetch", "[library]") {
     TestServer server;
     REQUIRE(server.ok());

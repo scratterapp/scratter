@@ -192,10 +192,14 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         clear_asked_queue();
         clear_active_playlist();
     }
-    if (lib.status == LibraryStatus::Ready && lib.playlists && !lib.playlists->playlists.empty()) {
+    const bool has_playlists =
+        lib.status == LibraryStatus::Ready && lib.playlists && !lib.playlists->playlists.empty();
+    if (has_playlists || (lib.status == LibraryStatus::Ready && songs_open())) {
         const auto& playlists = lib.playlists->playlists;
         const auto found = std::ranges::find(playlists, open_id_, &net::Playlist::id);
-        if (found != playlists.end()) {
+        if (songs_open()) {
+            open_ = 0;
+        } else if (found != playlists.end()) {
             open_ = static_cast<std::size_t>(found - playlists.begin());
         } else {
             open_ = 0;
@@ -365,6 +369,15 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
         }
         ImGui::PopID();
     }
+    const bool signed_in = state.has_auth && state.auth == AuthState::SignedIn;
+    if (signed_in) {
+        const bool other_pane = home_open_ || search_open_ || albums_open_ || settings_open_;
+        ImGui::PushID("songs");
+        if (side_bar_item("Songs", songs_open() && !other_pane) && (!songs_open() || other_pane)) {
+            open_songs_of(kLibrarySongsId, lib);
+        }
+        ImGui::PopID();
+    }
     if (settings_ != nullptr) {
         ImGui::PushID("settings");
         if (side_bar_item("Settings", settings_open_) && !settings_open_) {
@@ -383,7 +396,7 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     // still offer a clickable item so the user can always return from Search
     // or Settings to the library pane.
     const bool pane_open = home_open_ || search_open_ || albums_open_ || settings_open_;
-    if (!state.has_auth || state.auth != AuthState::SignedIn) {
+    if (!signed_in) {
         ImGui::PushID("library_signed_out");
         const std::string_view label = state.has_auth && state.auth == AuthState::SignedOut
                                            ? std::string_view{"Sign in to view"}
@@ -406,7 +419,12 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
 
     if (!lib.playlists || lib.playlists->playlists.empty()) {
         ImGui::PushID("library_empty");
-        if (side_bar_item("Your Library", !pane_open) && pane_open) {
+        const bool open = !pane_open && !songs_open();
+        if (side_bar_item("Your Library", open) && !open) {
+            if (songs_open()) {
+                open_id_.clear();
+                picked_.reset();
+            }
             close_panes();
         }
         ImGui::PopID();
@@ -421,25 +439,29 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
         for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
             const auto i = static_cast<std::size_t>(row);
             ImGui::PushID(row);
-            const bool open = !pane_open && i == open_;
+            const bool open = !pane_open && playlists[i].id == open_id_;
             const std::string_view label = playlists[i].name.empty()
                                                ? std::string_view{"Untitled playlist"}
                                                : playlists[i].name;
             if (side_bar_item(label, open) && !open) {
-                if (i != open_) {
-                    picked_.reset();
-                }
                 open_ = i;
-                open_id_ = std::string{playlists[i].id};
-                close_panes();
-                library_.open_playlist(open_id_);
-                // Refresh this frame's snapshot so draw_playlist() doesn't
-                // flash the previous playlist's track state for a frame.
-                lib = library_.state();
+                open_songs_of(playlists[i].id, lib);
             }
             ImGui::PopID();
         }
     }
+}
+
+void LibraryView::open_songs_of(std::string_view playlist_id, LibraryState& lib) {
+    if (open_id_ != playlist_id) {
+        picked_.reset();
+        open_id_ = std::string{playlist_id};
+    }
+    close_panes();
+    library_.open_playlist(open_id_);
+    // Refresh this frame's snapshot so draw_playlist() doesn't flash the
+    // previous playlist's track state for a frame.
+    lib = library_.state();
 }
 
 void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
@@ -613,8 +635,9 @@ void LibraryView::draw_find_box(std::span<const net::Song> tracks) {
         ImGui::SetKeyboardFocusHere();
     }
     ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, em * 16.0f));
-    ImGui::InputTextWithHint("##find", "Find in this playlist", find_.box.data(), find_.box.size(),
-                             ImGuiInputTextFlags_EscapeClearsAll);
+    ImGui::InputTextWithHint(
+        "##find", songs_open() ? "Find in your songs" : "Find in this playlist", find_.box.data(),
+        find_.box.size(), ImGuiInputTextFlags_EscapeClearsAll);
     // Ctrl+F shows ImGui's focus, which keeps the player's keys from it: done
     // here, they're the player's again (player_takes_keys()).
     if (ImGui::IsItemDeactivated() &&
@@ -663,7 +686,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         return;
     }
 
-    if (!lib.playlists || lib.playlists->playlists.empty()) {
+    if (!songs_open() && (!lib.playlists || lib.playlists->playlists.empty())) {
         draw_library_heading(fonts, em);
         ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
         ImGui::TextUnformatted("No playlists in your library yet");
@@ -675,7 +698,10 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         return;
     }
 
-    const net::Playlist& playlist = lib.playlists->playlists[open_];
+    // All the library's songs look and play like one more playlist.
+    const bool all_songs = songs_open();
+    const net::Playlist playlist = all_songs ? net::Playlist{.id = kLibrarySongsId, .name = "Songs"}
+                                             : lib.playlists->playlists[open_];
     const bool for_this_playlist = lib.open_playlist_id == playlist.id;
     const bool tracks_loading = for_this_playlist && lib.tracks_status == TracksStatus::Loading;
     const bool tracks_failed = for_this_playlist && lib.tracks_status == TracksStatus::Failed;
@@ -698,7 +724,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     ImGui::SameLine(0.0f, em * 1.6f);
     ImGui::SetCursorScreenPos({ImGui::GetCursorScreenPos().x, cover_at.y + em * 0.4f});
     ImGui::BeginGroup();
-    small_caps(fonts, "PLAYLIST", kTextDim);
+    small_caps(fonts, all_songs ? "YOUR LIBRARY" : "PLAYLIST", kTextDim);
 
     const std::string name =
         playlist.name.empty() ? std::string{"Untitled playlist"} : std::string{playlist.name};
@@ -730,6 +756,11 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         ImGui::PopStyleColor();
         ImGui::PopFont();
     }
+    if (tracks_ready && lib.tracks->cut_short) {
+        ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
+        ImGui::Text("There are more, but only the first %zu are listed", tracks.size());
+        ImGui::PopStyleColor();
+    }
     if (!playlist.description.empty()) {
         ImGui::Dummy({0.0f, em * 0.2f});
         ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
@@ -739,6 +770,9 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
     }
+
+    const char* const no_songs =
+        all_songs ? "No songs in your library yet" : "No songs in this playlist yet";
 
     if (asked_request_ != 0 && asked_playlist_id_ != playlist.id) {
         clear_asked_queue();
@@ -771,11 +805,10 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     }
     ImGui::EndDisabled();
     if (!can_play && !playlist_playing && play_hovered) {
-        const char* reason = tracks_loading  ? "Loading songs\xE2\x80\xA6"
-                             : tracks_failed ? "Couldn't load the songs in this playlist"
-                             : tracks.empty()
-                                 ? "No songs in this playlist yet"
-                                 : "None of the songs in this playlist have a catalog id to play";
+        const char* reason = tracks_loading   ? "Loading songs\xE2\x80\xA6"
+                             : tracks_failed  ? "Couldn't load the songs"
+                             : tracks.empty() ? no_songs
+                                              : "None of these songs have a catalog id to play";
         ImGui::SetTooltip("%s", reason);
     }
     ImGui::SameLine(0.0f, em * 0.7f);
@@ -784,7 +817,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
         clear_asked_queue();
         library_.refresh();
     }
-    ImGui::SetItemTooltip("Reload your playlists from Apple Music");
+    ImGui::SetItemTooltip("Reload your library from Apple Music");
     if (asked_request_ != 0 && asked_outcome_.has_value() &&
         *asked_outcome_ != CommandOutcome::Ok) {
         const std::string_view answer = song_answer_line(asked_outcome_);
@@ -841,7 +874,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     }
     if (tracks.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
-        ImGui::TextUnformatted("No songs in this playlist yet");
+        ImGui::TextUnformatted(no_songs);
         ImGui::PopStyleColor();
         return;
     }
