@@ -2709,7 +2709,7 @@ TEST_CASE("a song that ends goes on to the one the page has ready without stoppi
         CHECK(f.playback->song_load() == before + 1);
         CHECK(f.playback->next_song_id() == 3);
         CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{2, false}});
-        CHECK(f.calls == std::vector<std::string>{"request_song", "switched"});
+        CHECK(f.calls == std::vector<std::string>{"prepare_page", "request_song", "switched"});
         CHECK(f.playback->current_track().queue_index == 1);
         CHECK(f.playback->queue().index() == 1);
         CHECK(f.position() == 0us);
@@ -2752,6 +2752,16 @@ TEST_CASE("a song that ends goes on to the one the page has ready without stoppi
         f.playback->next_or_stop();
         CHECK(f.playback->switching());
     }
+}
+
+TEST_CASE("a song that ends stops when the browser can't play the next one (#652)", "[playback]") {
+    SongFixture f({song(1), song(2)});
+    f.playback->take_song(track_of(1, f.playback->song_load()).track);
+    f.page_answer = CommandStatus::Failed;
+    f.playback->song_ended();
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.playback->queue().index() == 0);
+    CHECK(f.songs_requested.empty());
 }
 
 TEST_CASE("a song that ends before something other than a song is a switch (#652)", "[playback]") {
