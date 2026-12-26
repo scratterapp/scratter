@@ -45,7 +45,7 @@ bool cover_tile(const net::HomeItem& item, std::size_t which, const CoverGrid& g
         ImGui::InvisibleButton("##item", {side, side + em * 3.0f}, ImGuiButtonFlags_EnableNav);
     // Before the early return below: on Home an open menu stays while its cover
     // is scrolled out of view. Albums doesn't draw those rows at all.
-    const bool menu_open = menu.draw_item(item.href, name, true, library);
+    const bool menu_open = menu.draw_item(item, name, true, library);
     ImGui::PopID();
     if (!ImGui::IsItemVisible()) {
         return clicked; // its cover isn't needed until it's scrolled to
