@@ -383,13 +383,17 @@ def ignored_by_git(root: Path, path: str) -> bool:
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
 
+SUBPROCESS_CALLS = {"run", "Popen", "call", "check_call", "check_output"}
+
+
 def text_without_encoding_in(text: str) -> list[int]:
-    """The lines of calls that pass text=True but no encoding."""
+    """The lines of subprocess calls that ask for text but name no encoding."""
     found = []
     for node in ast.walk(ast.parse(text)):
-        if isinstance(node, ast.Call):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) in SUBPROCESS_CALLS:
             given = {keyword.arg: getattr(keyword.value, "value", None) for keyword in node.keywords}
-            if (given.get("text") is True or given.get("universal_newlines") is True) and "encoding" not in given:
+            wants_text = given.get("text") is True or given.get("universal_newlines") is True or "errors" in given
+            if wants_text and "encoding" not in given:
                 found.append(node.lineno)
     return sorted(found)
 

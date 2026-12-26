@@ -526,6 +526,8 @@ class TextEncoding(unittest.TestCase):
     def test_flags_a_call_that_reads_text_without_an_encoding(self):
         text = 'run(["gh"],\n    text=True)\nrun(["gh"], text=True, encoding="utf-8")\nrun(["gh"])\n'
         self.assertEqual(check_rules.text_without_encoding_in(text), [1])
+        self.assertEqual(check_rules.text_without_encoding_in('subprocess.check_output(a, errors="replace")'), [1])
+        self.assertEqual(check_rules.text_without_encoding_in('label(text=True)'), [])
 
     def test_the_repo_has_none(self):
         self.assertEqual(check_rules.check_text_encoding(check_rules.REPO), [])
