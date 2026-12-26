@@ -1,3 +1,7 @@
+// Long run, after creating the first folder, where libFuzzer writes new inputs:
+// ./build/linux-fuzz/tests/fuzz_catalog_parser -runs=10000000 build/linux-fuzz/catalog-corpus
+//     tests/data/catalog
+
 #include "net/catalog_parser.hpp"
 #include "net/http_client.hpp"
 

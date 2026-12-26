@@ -74,10 +74,10 @@ std::uint16_t local_port(int fd) {
         return 0;
     }
     if (address.ss_family == AF_INET6) {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the family says it's a
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): ss_family says so
         return ntohs(reinterpret_cast<const sockaddr_in6*>(&address)->sin6_port);
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the family says it's a
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): ss_family says so
     return ntohs(reinterpret_cast<const sockaddr_in*>(&address)->sin_port);
 }
 

@@ -1,5 +1,6 @@
 // Hand test (#53, #10): saves a dummy secret under "<product>-demo" to look at in the keyring, then
-// deletes it.
+// deletes it. Look in Seahorse or KWalletManager (Login keyring), or on Windows with
+// cmdkey /list | findstr scratter-demo
 
 #include "credential_vault.hpp"
 

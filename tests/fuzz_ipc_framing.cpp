@@ -1,3 +1,5 @@
+// Long run: ./build/linux-fuzz/tests/fuzz_ipc_framing -runs=10000000
+
 #include "common/ipc_messages.hpp"
 #include "common/ipc_protocol.hpp"
 
