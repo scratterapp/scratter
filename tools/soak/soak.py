@@ -209,7 +209,7 @@ def playback_status(amctl: Path, name: str | None) -> dict | None:
     """What `amctl status --json` says, or None if it couldn't tell."""
     command = [str(amctl)] + (["--name", name] if name else []) + ["status", "--json"]
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=10)
         return json.loads(done.stdout) if done.returncode == 0 else None
     except (subprocess.TimeoutExpired, json.JSONDecodeError):
         return None
