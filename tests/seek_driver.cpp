@@ -181,9 +181,8 @@ class Driver {
         case PageVerdict::Stop:
             playback_->stop_song();
             return;
-        case PageVerdict::AddSimilar: // nothing here turns autoplay on
-            return;
-        case PageVerdict::TakeStation: // nor asks for a station
+        case PageVerdict::AddSimilar: // nothing here turns autoplay on, or asks for a station
+        case PageVerdict::TakeStation:
             return;
         }
     }
