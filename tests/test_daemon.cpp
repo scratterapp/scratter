@@ -1739,6 +1739,13 @@ TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", 
     CHECK(wait_for_amctl(json_watcher) == 0);
 }
 
+TEST_CASE("amctl help needs no daemon", "[daemon][amctl]") {
+    RuntimeDir dir;
+    const auto file = dir.path / "help.txt";
+    CHECK(wait_for_amctl(start_amctl({"--name", unique_name(), "--help"}, file)) == 0);
+    CHECK(read_file(file) == am::amctl::kUsage);
+}
+
 TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-amctl";
