@@ -3272,7 +3272,8 @@ struct StationFixture : Fixture {
     explicit StationFixture(std::vector<QueueItem> items = {song(1), song(2)}, bool timed_ = false)
         : Fixture(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false},
                   timed_) {
-        REQUIRE(playback->replace(list_of(std::move(items), 0)) == CommandStatus::Ok);
+        const QueueList list = list_of(std::move(items), 0);
+        REQUIRE(playback->replace(list) == CommandStatus::Ok);
         playback->tick();
     }
 
@@ -3295,7 +3296,8 @@ struct StationFixture : Fixture {
     void start(std::vector<std::uint64_t> songs) {
         REQUIRE(playback->play_station("ra.1") == CommandStatus::Ok);
         const std::size_t count = songs.size();
-        CHECK(answer(std::move(songs)) == count);
+        const std::size_t taken = answer(std::move(songs));
+        CHECK(taken == count);
         playback->tick();
     }
 };
