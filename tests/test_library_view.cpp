@@ -2973,12 +2973,23 @@ TEST_CASE("Show playing song scrolls the playlist to it (#724)", "[library][view
         }
     }
     REQUIRE(pane != nullptr);
-    // Down through the button, right of the find box and of Refresh above it.
+    // Clicks the button when it's there, and says where the playlist is scrolled to.
     const auto click_it = [&] {
-        for (int y = 120; y < 330 && !scene.view.take_scrolled(); y += 10) {
-            scene.click({pane->Pos.x + ImGui::GetFontSize() * 25.0f, static_cast<float>(y)});
+        for (int y = 120; y < 330; y += 10) {
+            for (int across = 20; across < static_cast<int>(pane->Size.x); across += 40) {
+                const float x = pane->Pos.x + static_cast<float>(across);
+                ImGui::GetIO().AddMousePosEvent(x, static_cast<float>(y));
+                scene.frame();
+                scene.frame();
+                const ImGuiContext& g = *ImGui::GetCurrentContext();
+                if (g.HoveredWindow == pane &&
+                    g.HoveredIdPreviousFrame == g.HoveredWindow->GetID("Show playing song")) {
+                    scene.click({x, static_cast<float>(y)});
+                    scene.frame();
+                    return pane->Scroll.y;
+                }
+            }
         }
-        scene.frame();
         return pane->Scroll.y;
     };
 
@@ -2988,6 +2999,7 @@ TEST_CASE("Show playing song scrolls the playlist to it (#724)", "[library][view
         CHECK(scroll > row * 55.0f);
         CHECK(scroll < row * 65.0f);
         CHECK_FALSE(scene.view.asked_queue_request());
+        CHECK(scene.view.take_scrolled());
         CHECK_FALSE(scene.view.take_scrolled()); // told once
     }
     SECTION("with the queue panel beside it") {
@@ -2995,12 +3007,7 @@ TEST_CASE("Show playing song scrolls the playlist to it (#724)", "[library][view
         scene.view.set_queue(&queue);
         scene.click(toggle_at(size, true));
         REQUIRE(scene.view.queue_open());
-        // The find box is narrower, so the button is further left.
-        for (int y = 120; y < 330 && !scene.view.take_scrolled(); y += 10) {
-            scene.click({pane->Pos.x + ImGui::GetFontSize() * 21.0f, static_cast<float>(y)});
-        }
-        scene.frame();
-        CHECK(pane->Scroll.y > 0.0f);
+        CHECK(click_it() > 0.0f);
     }
     SECTION("near the top") {
         scene.state.track_catalog_id = 2003;
@@ -3024,10 +3031,8 @@ TEST_CASE("Show playing song scrolls the playlist to it (#724)", "[library][view
         scene.type("song 18");
         REQUIRE(scene.view.found());
         CHECK(scene.view.found()->size() == 11);
-        for (int y = 120; y < 330; y += 10) {
-            scene.click({pane->Pos.x + ImGui::GetFontSize() * 28.0f, static_cast<float>(y)});
-            CHECK_FALSE(scene.view.take_scrolled());
-        }
+        CHECK(click_it() == 0.0f);
+        CHECK_FALSE(scene.view.take_scrolled());
     }
 }
 
