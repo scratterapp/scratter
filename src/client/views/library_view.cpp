@@ -354,6 +354,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
         ImGui::BeginChild("##queue", {queue_width - gap, upper_height},
                           ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleVar(); // or the tooltips in it have none either
         ImGui::SetCursorPos({em * 1.2f, em * 1.5f});
         small_caps(fonts, "PLAY QUEUE", palette::kTextDim);
         autoplay_.follow(state);
@@ -365,13 +366,12 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::SetCursorPos({0.0f, em * 3.1f});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, 0.0f});
         ImGui::BeginChild("##rows", {0.0f, 0.0f}, ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleVar();
         if (const std::optional<QueueEdit> edit = queue_->draw(fonts, state)) {
             send_queue_edit(*edit, state, link);
         }
         ImGui::EndChild();
-        ImGui::PopStyleVar();
         ImGui::EndChild();
-        ImGui::PopStyleVar();
     }
 
     ImGui::PopStyleVar(2);
