@@ -9,6 +9,7 @@
 #include "cef_main_args.hpp"
 #include "common/app_name.hpp"
 #include "daemon/cef_host/cef_logs.hpp"
+#include "daemon/cef_host/page_audio_gate.hpp"
 #include "daemon/cef_host/page_log.hpp"
 #include "daemon/cef_host/page_policy.hpp"
 #include "daemon/cef_host/page_scripts.hpp"
@@ -482,7 +483,9 @@ class PageClient final : public CefClient,
         }
         // A song or film asked for before CEF was up has already picked the page.
         first_url_ = session_.opening(url);
-        sites_.store(sites_for(first_url_));
+        const PageSites sites = sites_for(first_url_);
+        sites_.store(sites);
+        audio_gate_.on_page(sites == PageSites::Player);
         CefWindowInfo window;
         window.SetAsWindowless(kNullWindowHandle);
         CefBrowserSettings settings;
@@ -553,7 +556,9 @@ class PageClient final : public CefClient,
     // Within player.invalid, so Chromium keeps the same renderer; windowless CEF on Windows fails
     // to set up a new one.
     void navigate(const std::string& url) {
-        sites_.store(sites_for(url));
+        const PageSites sites = sites_for(url);
+        sites_.store(sites);
+        audio_gate_.on_page(sites == PageSites::Player);
         set_film_on_show(false);
         if (browser_) {
             browser_->GetMainFrame()->LoadURL(url);
@@ -566,7 +571,10 @@ class PageClient final : public CefClient,
         }
     }
 
-    void hand_over(PageEvent event) { push_event(std::move(event)); }
+    void hand_over(PageEvent event) {
+        audio_gate_.on_event(event);
+        push_event(std::move(event));
+    }
 
     void push_event(PageEvent event) {
         {
@@ -610,6 +618,13 @@ class PageClient final : public CefClient,
         const int channels = std::clamp(channels_.load(std::memory_order_relaxed), 0, 2);
         if (frames <= 0) {
             return;
+        }
+        const auto action = audio_gate_.packet();
+        if (action == PageAudioGate::Packet::Drop) {
+            return;
+        }
+        if (action == PageAudioGate::Packet::WriteFresh) {
+            audio_.page_stream_started();
         }
         audio_.write_planar(std::span<const float* const>(data, static_cast<std::size_t>(channels)),
                             static_cast<std::size_t>(frames));
@@ -663,7 +678,9 @@ class PageClient final : public CefClient,
     // Films' requests that arrived before this waited for it, and go on now.
     void OnLoadStart(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, TransitionType) override {
         if (frame->IsMain()) {
-            set_film_on_show(sites_for(frame->GetURL().ToString()) == PageSites::Film);
+            const PageSites sites = sites_for(frame->GetURL().ToString());
+            set_film_on_show(sites == PageSites::Film);
+            audio_gate_.on_page(sites == PageSites::Player);
         }
     }
 
@@ -799,6 +816,7 @@ class PageClient final : public CefClient,
     audio::AudioPath& audio_;
     const std::uint32_t sample_rate_hz_;
     std::atomic<int> channels_{2};
+    PageAudioGate audio_gate_;
     // Written on the UI thread, read on the IO thread.
     std::atomic<PageSites> sites_{PageSites::Player};
     // Set on the UI thread, read on the IO thread.

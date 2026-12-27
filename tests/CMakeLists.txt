@@ -69,6 +69,7 @@ set(AM_TESTS
     test_page_log
     test_sign_in_server
     test_sign_in_http
+    test_page_audio_gate
     test_page_session
     test_web_view_page
     test_sign_in_page_host
@@ -283,6 +284,7 @@ target_link_libraries(test_page_events PRIVATE am_page_events)
 target_link_libraries(test_page_log PRIVATE am_page_events)
 # What the hidden browser's page is doing (page_session.hpp), and the
 # WebView2 host's part of it on a fake view (web_view_page.hpp).
+target_link_libraries(test_page_audio_gate PRIVATE am_page_events)
 target_link_libraries(test_page_session PRIVATE am_page_events)
 target_link_libraries(test_web_view_page PRIVATE am_page_events)
 if(AM_WITH_QTWEBENGINE)
