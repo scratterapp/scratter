@@ -464,7 +464,9 @@ def observe (s : State) : Observable :=
   let q := s.queue
   let index := if q.size = 0 then noIndex else UInt32.ofNat q.current
   let song := if q.size = 0 then 0 else q.item.song.id
-  let next := (q.order[q.current + 1]?.map (·.song.id)).getD 0
+  -- With repeat one this song comes again, and the page would play a queued one first.
+  let next := if s.repeatMode = .one then 0
+    else (q.order[q.current + 1]?.map (·.song.id)).getD 0
   let whilePlaying (id : UInt8) := if s.play = .playing then some id else none
   { status := s.status, play := s.play, index := index, revision := s.revision,
     shuffle := s.shuffle, repeatMode := s.repeatMode, nextSong := next, items := q.order,
