@@ -1093,9 +1093,11 @@ TEST_CASE("amctl edits the daemon's queue", "[daemon][queue][amctl]") {
     CHECK(run_amctl({"--name", name, "queue", "remove", "3"}) == 0);
     CHECK(page.read().playback_state == PlaybackState::Stopped);
     CHECK(shown() == "queue     2 items\n     1  tone\n>    2  tone\n");
-    CHECK(run_amctl({"--name", name, "queue", "remove", "1"}) == 0);
+    CHECK(run_amctl({"--name", name, "queue", "clear"}) == 0);
+    CHECK(shown() == "queue     1 item\n>    1  tone\n");
     CHECK(run_amctl({"--name", name, "queue", "remove", "1"}) == 0);
     CHECK(shown() == "queue     0 items\n");
+    CHECK(run_amctl({"--name", name, "queue", "clear"}) == 0);
 
     // As at start: what's queued next plays.
     CHECK(run_amctl({"--name", name, "queue", "next", "tone"}) == 0);
