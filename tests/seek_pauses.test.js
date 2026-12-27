@@ -219,17 +219,15 @@ class Player {
         for (const script of scripts) script.runInContext(this.page);
     }
 
-    // Playing song 1 at `at` seconds, with `queue` as the daemon's queue.
-    static async playing({ at, queue = '1 2' }) {
-        const player = new Player();
-        await player.command(`queue ${queue}`);
-        await player.listen(1000);
-        player.music.element.time = at;
-        player.music.element.load(at);
+    // Leaves song 1 playing at `at` seconds, with `queue` as the daemon's queue.
+    async start({ at, queue = '1 2' }) {
+        await this.command(`queue ${queue}`);
+        await this.listen(1000);
+        this.music.element.time = at;
+        this.music.element.load(at);
         // The daemon's position follows with a seek of its own.
-        const { sounds } = await player.seek(at, 500);
+        const { sounds } = await this.seek(at, 500);
         assert.ok(sounds.at(-1).spot, 'the song plays before the test starts');
-        return player;
     }
 
     async send(line) {
@@ -289,8 +287,9 @@ class Player {
 }
 
 async function withPlayer(options, run) {
-    const player = await Player.playing(options);
+    const player = new Player();
     try {
+        await player.start(options);
         await run(player);
     } finally {
         await player.close();
