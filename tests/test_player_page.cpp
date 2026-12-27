@@ -23,18 +23,20 @@ static_assert(kPlayerPage.starts_with("<!doctype html>"));
 static_assert(page_has("https://js-cdn.music.apple.com/musickit/v3/musickit.js"));
 
 TEST_CASE("the page's storage is in memory before MusicKit JS loads", "[player_page]") {
-    const auto shim = kPlayerPage.find("Object.defineProperty(window, name,");
+    const auto shim = kPlayerPage.find("keepStorageInMemory(window);");
     const auto musickit = kPlayerPage.find("<script src=\"https://js-cdn.music.apple.com/");
     REQUIRE(shim != std::string_view::npos);
     REQUIRE(musickit != std::string_view::npos);
     CHECK(shim < musickit);
     CHECK(page_has("for (const name of ['localStorage', 'sessionStorage']) {"));
+    CHECK(page_has("Object.defineProperty(target, name,"));
     CHECK(kPlayerPage.find("<script") == kPlayerPage.rfind("<script>", shim));
 }
 
 TEST_CASE("the page offers every function the daemon calls", "[player_page]") {
-    constexpr std::array functions{"window.amConfigure =", "window.amLoad =", "window.amPlay =",
-                                   "window.amPause =",     "window.amStop =", "window.amSeek ="};
+    constexpr std::array functions{
+        "window.amConfigure =", "window.amLoad =", "window.amPlay =",   "window.amPause =",
+        "window.amStop =",      "window.amSeek =", "window.amStation ="};
     for (const std::string_view function : functions) {
         INFO(function);
         CHECK(page_has(function));
