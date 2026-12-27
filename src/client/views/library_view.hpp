@@ -134,7 +134,8 @@ class LibraryView {
     void draw_find_box(std::span<const net::Song> tracks);
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
-                         const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
+                         const TelemetryReader& telemetry, DaemonLink& link, const PlayerKeys& keys,
+                         Screen& screen);
     void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_id,
                         std::string_view playlist_name, const DaemonState& state, DaemonLink& link);
     void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);

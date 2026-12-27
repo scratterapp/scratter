@@ -199,6 +199,9 @@ TEST_CASE("the player's keys work while mini (#672)", "[mini_view]") {
     scene.keys.volume_steps = 1;
     scene.frame();
     CHECK(scene.sent(Command::SetVolume));
+    scene.keys.skips = -1; // Shift+Left (#747)
+    scene.frame();
+    CHECK(scene.sent(Command::Seek));
 }
 
 TEST_CASE("without the daemon the mini player only offers the way back (#672)", "[mini_view]") {

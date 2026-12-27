@@ -1144,6 +1144,14 @@ TEST_CASE("left and right skip from the library view", "[library][view]") {
         return std::optional<am::client::CommandResult>{};
     };
 
+    SECTION("with Shift, 10 seconds in the song (#747)") {
+        Scene scene;
+        const am::client::RequestId before = scene.link->stop();
+        draw_with(scene, {.skips = 1});
+        const auto answer = answer_to(scene, before + 1);
+        REQUIRE(answer.has_value());
+        CHECK(answer->command == am::client::Command::Seek);
+    }
     SECTION("something loaded") {
         Scene scene;
         const am::client::RequestId before = scene.link->stop();

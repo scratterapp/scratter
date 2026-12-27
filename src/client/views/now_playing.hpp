@@ -22,6 +22,7 @@ struct PlayerKeys {
     int next_presses = 0;
     int previous_presses = 0;
     int volume_steps = 0;
+    int skips = 0; // Shift+Right less Shift+Left, each kSkipMicros
     bool mute = false;
 };
 

@@ -40,6 +40,18 @@ void SeekBar::follow(const DaemonState& state, std::uint64_t daemon_position,
     }
 }
 
+void SeekBar::skip(int skips, std::uint64_t daemon_position, std::uint64_t length,
+                   DaemonLink& link) {
+    if (skips == 0 || length == 0 || held_) {
+        return;
+    }
+    const std::uint64_t from = std::min(shown(daemon_position), length);
+    const std::uint64_t far = static_cast<std::uint64_t>(skips < 0 ? -skips : skips) * kSkipMicros;
+    asked_ = skips < 0 ? from - std::min(from, far) : from + std::min(length - from, far);
+    asked_id_ = link.seek(*asked_);
+    asked_at_ = ImGui::GetTime();
+}
+
 void SeekBar::draw(const char* id, ImDrawList& draw, ImVec2 at, float width, float height,
                    std::uint64_t daemon_position, std::uint64_t length, DaemonLink& link) {
     using namespace palette;

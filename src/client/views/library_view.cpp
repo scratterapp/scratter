@@ -393,7 +393,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         keep_active_playlist(*added, state);
     }
 
-    draw_player_bar(fonts, state, telemetry, link, screen);
+    draw_player_bar(fonts, state, telemetry, link, keys, screen);
     song_menu_.draw_dialog();
     const ImVec2 window_at = ImGui::GetWindowPos();
     song_menu_.draw_note(window_at.x + size.x * 0.5f, window_at.y + gap + upper_height - em * 0.6f,
@@ -1029,7 +1029,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
 
 void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
                                   const TelemetryReader& telemetry, DaemonLink& link,
-                                  Screen& screen) {
+                                  const PlayerKeys& keys, Screen& screen) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     const ImVec2 window_at = ImGui::GetWindowPos();
@@ -1119,6 +1119,7 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         telemetry.mapped() ? telemetry.snapshot().pts_micros : state.position_micros;
     const std::uint64_t length = loaded ? state.track_duration_micros : 0;
     seek_.follow(state, daemon_position, length);
+    seek_.skip(keys.skips, daemon_position, length, link);
     const std::uint64_t position = seek_.shown(daemon_position);
     const float line_y = top + bar_height * 0.80f;
     ImGui::PushFont(nullptr, kBodySize * 0.8f);

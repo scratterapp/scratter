@@ -279,6 +279,16 @@ TEST_CASE("left and right ask for Previous and Next, one request a press", "[now
     }
 
     before = scene.mark();
+    scene.state.track_duration_micros = 200'000'000;
+    scene.keys.skips = 1; // Shift+Right (#747)
+    scene.frame();
+    answer = scene.answer_to(before + 1);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::Seek);
+    }
+
+    before = scene.mark();
     scene.keys.previous_presses = 2;
     scene.frame();
     CHECK(scene.link->stop() == before + 3);

@@ -106,6 +106,42 @@ TEST_CASE("a click on the bar holds its place until the daemon is there", "[seek
     CHECK_FALSE(scene.bar.asked());
 }
 
+TEST_CASE("a skip goes 10 seconds from the place shown, within the song (#747)", "[seek_bar]") {
+    using am::client::kSkipMicros;
+    Scene scene;
+    scene.position = 60'000'000;
+    scene.frame();
+    scene.bar.skip(0, scene.position, kLength, *scene.link);
+    CHECK_FALSE(scene.bar.asked());
+    scene.bar.skip(1, scene.position, kLength, *scene.link);
+    CHECK(scene.bar.shown(0) == 70'000'000);
+    // From there, though the daemon isn't there yet.
+    scene.bar.skip(1, scene.position, kLength, *scene.link);
+    CHECK(scene.bar.shown(0) == 80'000'000);
+    scene.bar.skip(-3, scene.position, kLength, *scene.link);
+    CHECK(scene.bar.shown(0) == 50'000'000);
+    scene.bar.skip(-9, scene.position, kLength, *scene.link);
+    CHECK(scene.bar.shown(1) == 0);
+    scene.bar.skip(99, scene.position, kLength, *scene.link);
+    CHECK(scene.bar.shown(0) == kLength);
+
+    SECTION("not without a song") {
+        SeekBar other;
+        other.skip(1, 0, 0, *scene.link);
+        CHECK_FALSE(other.asked());
+    }
+    SECTION("not while the bar is held") {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(kMiddle.x, kMiddle.y);
+        scene.frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        scene.frame();
+        REQUIRE(scene.bar.held());
+        scene.bar.skip(1, scene.position, kLength, *scene.link);
+        CHECK(scene.bar.shown(0) == kHalfway);
+    }
+}
+
 TEST_CASE("a result from before a reconnect doesn't end a pending seek", "[seek_bar]") {
     Scene scene;
     scene.state.last_result = CommandResult{5, Command::Pause, CommandOutcome::Ok};
