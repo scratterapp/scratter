@@ -93,6 +93,7 @@ set(AM_TESTS
     test_hot_path_allocations
     test_tray_icon
     test_daemon_starter
+    test_login_start
     test_daemon_link_slow
     test_tray_actions
 )

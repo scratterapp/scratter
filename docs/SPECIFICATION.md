@@ -330,6 +330,7 @@ Because `am-ui` can be closed at any time, OS media integration resides inside `
     
 - **Tray icon (#319):** `scratterd` also puts an icon in the desktop's tray (`src/pal/interfaces/tray_icon.hpp`), so playback can be controlled with `am-ui` closed. Hovering shows the song and the artist, or "Nothing playing"; its menu has Play or Pause, Next, Previous, Open (start `am-ui`, or bring it forward, like MPRIS `Raise`) and Quit (stop the daemon cleanly, like Ctrl-C), and clicking the icon is Open too. The menu goes through the same playback commands as the media keys. It shows by default; if there's no tray, the daemon logs it and carries on. Windows uses `Shell_NotifyIconW` on a hidden top-level window of its own, which re-adds the icon when Explorer restarts (`TaskbarCreated`); Linux has none yet (a StatusNotifierItem would be the usual way).
 - **Started by the window (#407):** When `am-ui` finds no `scratterd`, it starts the one next to it in the background, with no console window and its output in a log file (`src/pal/interfaces/daemon_launch.hpp`), so opening the app is enough. The daemon outlives the window. If it can't start or stops straight away, the window says so and where the log is; exit code 3 (another daemon is already running) counts as success. It does this once, when it opens: a daemon that quits later (from its tray icon, say) stays gone until the user presses the window's button. On Linux the log is `scratterd.log` in the app's state folder (`$XDG_STATE_HOME`, else `~/.local/state`).
+- **Starting at login (#444, not written on either platform yet):** `src/pal/interfaces/login_start.hpp` checks, adds and removes a login entry that starts `scratterd` without opening the window. There is one entry per user, named after `common::kAppName`. Both platforms return `function_not_supported` for now.
     
 
 #### 3.4.2 Stateless Immediate-Mode Frontend (`am-ui`)
@@ -360,6 +361,7 @@ Where both platforms can store the same members, there is a simpler form of the 
 |**Physical RAM Pinning**|`mlock(ptr, len)` (faults pages in up front)|`VirtualLock(ptr, len)` (after adjusting `SetProcessWorkingSetSizeEx`)|
 |**Credential Vault**|`libsecret-1` (`org.freedesktop.secrets` over D-Bus)|DPAPI (`CryptProtectData`) + Windows Credential Manager (`wincred.h`)|
 |**Settings Folder** (`settings_files.hpp`, #385)|`$XDG_STATE_HOME/<app>`, else `~/.local/state/<app>`, mode 0700|`%LOCALAPPDATA%\<app>\settings`|
+|**Start at Login** (`login_start.hpp`, #444, not written on either platform yet)|An XDG autostart entry, `$XDG_CONFIG_HOME/autostart/<app>.desktop`, else `~/.config/autostart/<app>.desktop`|A value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, or a shortcut in the Startup folder|
 |**Desktop Media Controls**|`sd-bus` (`org.mpris.MediaPlayer2.Player`)|WinRT `SystemMediaTransportControls` (raw ABI with WRL) + `ITaskbarList3`|
 |**Window, Input & Graphics (`am-ui` only)**|Not in the PAL. `am-ui` uses SDL3, which picks Wayland or X11 and draws through `SDL_Renderer` with OpenGL or Vulkan|Not in the PAL. The same SDL3 code; `SDL_Renderer` draws with Direct3D 11 or 12|
 
