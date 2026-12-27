@@ -254,6 +254,8 @@ class SignInHost final : public CefServerHandler {
 
         std::optional<PageEvent> ended;
         SignInAnswer answer;
+        SignInSecret nonce{};
+        fill_random(nonce);
         {
             const std::lock_guard lock(mutex_);
             const bool ours = is_ours(client_address.ToString());
@@ -266,13 +268,14 @@ class SignInHost final : public CefServerHandler {
                                                              .origin = origin,
                                                              .cookie = cookie,
                                                              .body = body},
-                                                            ours, developer_token_);
+                                                            ours, developer_token_, nonce);
                 answer = std::move(result.answer);
                 if (result.ended) {
                     ended = end(std::move(*result.ended));
                 }
             }
         }
+        wipe(nonce);
         net::wipe_secret(body);
         net::wipe_secret(cookie);
         net::wipe_secret(url);
