@@ -210,7 +210,7 @@ class AudioPath {
         length_frames_.store(frames, std::memory_order_relaxed);
     }
 
-    // Only while quiet() or with no sink running: render() writes the position.
+    // While render() plays, it goes on counting from here.
     void set_position_frames(std::uint64_t frames) noexcept {
         position_frames_.store(frames, std::memory_order_relaxed);
     }
@@ -441,7 +441,7 @@ class AudioPath {
     Frame sinking_from_{};
     float sinking_ = 0.0f;
 
-    // Also written by set_position_frames(), while render() leaves it alone.
+    // render() counts it up; set_position_frames() also writes it, even while render() plays.
     std::atomic<std::uint64_t> position_frames_{0};
     std::atomic<std::size_t> fill_frames_{0};
     std::atomic<float> drift_ppm_{0.0f};

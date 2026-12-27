@@ -12,6 +12,7 @@
 #include <expected>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace am::daemon {
 
@@ -25,6 +26,7 @@ enum class PageEventKind : std::uint8_t {
     // Never from a page line. PageEvent::text holds the sign-in page's address, a secret (#165).
     SignInPage,
     UserToken,
+    Similar,
 };
 
 enum class PageSignIn : std::uint8_t {
@@ -62,7 +64,10 @@ struct PageEvent {
     std::string user_token;
     // 0 for events about no particular amLoad().
     std::uint64_t load = 0;
+    std::vector<std::uint64_t> songs{}; // Similar only: catalog ids, at least one
 };
+
+inline constexpr std::size_t kMaxSimilarSongs = 50;
 
 inline constexpr std::size_t kMaxPageEventBytes = 8192;
 

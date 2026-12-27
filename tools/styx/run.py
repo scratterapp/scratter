@@ -11,7 +11,7 @@ and play_queue.hpp). styx (github.com/cocoa55/styx) proves the spec holds
 together, makes up runs of commands, gives each to both, and shrinks one that
 ends differently to the shortest that still does. The commands are Next,
 Previous, play, pause, stop, load, append, play next, replace, remove, move,
-jump, shuffle, repeat, a song ending, and a browser that won't start.
+clear, jump, shuffle, repeat, a song ending, and a browser that won't start.
 
 Where the docs say nothing, the spec expects what the daemon does today, and
 names the issue that asks whether it should.

@@ -183,6 +183,9 @@ inline std::string command_failure_text(const CommandResult& result,
     case Command::MoveInQueue:
         verb = "move it in the queue";
         break;
+    case Command::ClearQueue:
+        verb = "clear the queue";
+        break;
     case Command::PlayFromQueue:
         verb = "play it";
         break;
@@ -209,6 +212,9 @@ inline std::string command_failure_text(const CommandResult& result,
         break;
     case Command::SetShuffle:
         verb = "change shuffle";
+        break;
+    case Command::SetAutoplay:
+        verb = "change autoplay";
         break;
     case Command::SetEqualizer:
         verb = "set the equalizer";

@@ -36,6 +36,7 @@ enum class Command : std::uint8_t {
     PlayNext,
     RemoveFromQueue,
     MoveInQueue,
+    ClearQueue,
     PlayFromQueue,
     Seek,
     SignIn,
@@ -45,6 +46,7 @@ enum class Command : std::uint8_t {
     Previous,
     SetRepeatMode,
     SetShuffle,
+    SetAutoplay,
     SetEqualizer,
     GetQueue,
 };
@@ -86,6 +88,7 @@ struct DaemonState {
     std::uint8_t volume_percent = 0;
     common::RepeatMode repeat_mode = common::RepeatMode::Off;
     bool shuffle = false;
+    common::AutoplayState autoplay = common::AutoplayState::Unsupported;
     std::uint64_t position_micros = 0;
 
     bool has_track = false;

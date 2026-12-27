@@ -44,6 +44,7 @@ enum class PageVerdict : std::uint8_t {
     Skip,
     Stop,
     Retry,
+    AddSimilar,
 };
 
 struct PlaybackHooks {
@@ -53,6 +54,8 @@ struct PlaybackHooks {
     std::function<void(std::uint64_t catalog_id, std::uint64_t load, bool again)> request_song;
     // next_song_id() changed under a song the page already has.
     std::function<void(std::uint64_t catalog_id)> next_song_changed;
+    // The queue ends with this load's song and autoplay is on (#469).
+    std::function<void(std::uint64_t load)> find_similar;
     std::function<void(std::chrono::microseconds to)> seek_page;
     std::function<void()> sync_outputs;
     // So the request's ack goes out before what the switch or seek announces.
@@ -118,6 +121,8 @@ class Playback {
     // what's loaded next plays (#663).
     [[nodiscard]] CommandStatus remove(std::size_t index, std::uint32_t revision);
     [[nodiscard]] CommandStatus move_item(std::size_t from, std::size_t to, std::uint32_t revision);
+    // Clear (#677): the item that plays, or the one a switch is on its way to, goes on alone.
+    void clear_queue();
     // Plays that item with the queue as it is, as press_next() does the next one.
     [[nodiscard]] CommandStatus play_from_queue(std::size_t index, std::uint32_t revision);
     // Shuffle (#468), the daemon's like the repeat mode. True if that changed it.
@@ -153,7 +158,14 @@ class Playback {
     void song_ended();
 
     [[nodiscard]] common::RepeatMode repeat() const noexcept { return repeat_; }
-    [[nodiscard]] bool set_repeat(common::RepeatMode mode) noexcept;
+    [[nodiscard]] bool set_repeat(common::RepeatMode mode);
+
+    // Adds songs like the last one before the queue runs out (#469). Only signed in, and not with
+    // repeat on. Turning it off keeps the songs it added.
+    [[nodiscard]] bool autoplay() const noexcept { return autoplay_; }
+    [[nodiscard]] bool set_autoplay(bool on) noexcept;
+    // How many of `songs` went into the queue: not the ones already there, unless they all are.
+    [[nodiscard]] std::size_t add_similar(std::span<const std::uint64_t> songs);
 
     // MusicKit keeps a loaded song as it was, so a preview reloads in full from 0 (#163).
     [[nodiscard]] CommandStatus on_signed_in();
@@ -191,9 +203,13 @@ class Playback {
     void queue_edited();
     void refresh_next_song();
     void finish_switch();
+    void move_on(bool page_said_so);
+    [[nodiscard]] bool page_plays_on_into(std::size_t index) const noexcept;
+    void play_on_into(std::size_t index);
     void finish_seek();
     void end_song_if_stuck();
     void reload_page_if_silent();
+    void find_similar_if_last();
     [[nodiscard]] std::chrono::steady_clock::time_point now() const;
     void request_song(bool again);
     [[nodiscard]] bool note_press();
@@ -212,6 +228,9 @@ class Playback {
     std::mt19937_64 shuffle_rng_;
     std::uint64_t page_next_ = 0; // the next song the page was last told
     common::RepeatMode repeat_ = common::RepeatMode::Off;
+    bool autoplay_ = false;
+    std::uint64_t similar_asked_ = 0; // the load similar songs were last asked for
+    std::uint64_t similar_added_ = 0; // the load they were last added after
     // Until am:track arrives, `song_` is for another id or empty.
     std::uint64_t song_id_ = 0;
     std::uint64_t song_load_ = 0;

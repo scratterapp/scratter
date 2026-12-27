@@ -111,6 +111,7 @@ struct Fixture {
     std::vector<std::uint64_t> loads_requested;
     std::vector<microseconds> page_seeks;
     std::vector<std::uint64_t> next_songs;
+    std::vector<std::uint64_t> similar_asked;
     PlaybackState state_when_done = PlaybackState::Stopped;
     // Only given to Playback when `timed`, so other tests see every press load at once.
     std::chrono::steady_clock::time_point clock{};
@@ -144,6 +145,7 @@ struct Fixture {
                     }
                 },
             .next_song_changed = [this](std::uint64_t id) { next_songs.push_back(id); },
+            .find_similar = [this](std::uint64_t load) { similar_asked.push_back(load); },
             .seek_page =
                 [this](microseconds to) {
                     calls.emplace_back("seek_page");
@@ -1781,6 +1783,10 @@ TEST_CASE("after a switch from what wasn't sending, the page is let in at once",
     }
 }
 
+namespace {
+using Ids = std::vector<std::uint64_t>;
+} // namespace
+
 TEST_CASE("next_song_id is the song after the one playing, if the next item is one",
           "[playback][queue][song]") {
     SECTION("a song next") {
@@ -1810,6 +1816,21 @@ TEST_CASE("next_song_id is the song after the one playing, if the next item is o
         SongFixture f({song(5), song(5)});
         CHECK(f.playback->next_song_id() == 5);
     }
+    SECTION("none with Repeat One: this song comes again") {
+        SongFixture f({song(1), song(2)});
+        REQUIRE(f.playback->set_repeat(RepeatMode::One));
+        CHECK(f.playback->next_song_id() == 0);
+        CHECK(f.next_songs == Ids{0}); // or MusicKit goes on into song 2
+        f.playback->song_ended();
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+        CHECK(f.playback->next_song_id() == 0);
+        REQUIRE(f.playback->set_repeat(RepeatMode::All));
+        CHECK(f.playback->next_song_id() == 2);
+        CHECK(f.next_songs == Ids{0, 2});
+        REQUIRE(f.playback->set_repeat(RepeatMode::Off));
+        CHECK(f.next_songs == Ids{0, 2});
+    }
 }
 
 namespace {
@@ -1821,8 +1842,6 @@ std::vector<std::uint64_t> ids(const Playback& playback) {
     }
     return all;
 }
-
-using Ids = std::vector<std::uint64_t>;
 
 std::uint32_t revision(const Fixture& f) { return f.playback->queue().revision(); }
 
@@ -1971,6 +1990,38 @@ TEST_CASE("what's loaded after removing the last song of a stopped queue stays s
     CHECK(f.playback->load(song(3)) == CommandStatus::Ok);
     f.playback->tick();
     CHECK(f.audio->state() == PlaybackState::Stopped);
+}
+
+TEST_CASE("clearing the queue leaves the song that plays as it was (#677)",
+          "[playback][queue][edit]") {
+    for (const PlaybackState state :
+         {PlaybackState::Playing, PlaybackState::Paused, PlaybackState::Stopped}) {
+        SongFixture f({song(1), song(2), song(3)}, 1);
+        f.command(state);
+        const auto asked = f.songs_requested;
+        f.playback->clear_queue();
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.playback->state() == state);
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.playback->current_track().queue_index == 0);
+        CHECK(f.playback->queue().size() == 1);
+        CHECK(f.playback->next_song_id() == 0); // the page must not play on into song 3
+        CHECK(f.songs_requested == asked);
+    }
+}
+
+TEST_CASE("clearing the queue on the way to a song leaves that one (#677)",
+          "[playback][queue][edit]") {
+    SongFixture f({song(1), song(2), song(3)}, 0);
+    CHECK(f.playback->play_from_queue(2, revision(f)) == CommandStatus::Ok);
+    f.playback->clear_queue();
+    CHECK(f.playback->switching());
+    CHECK(f.playback->current_track().queue_index == am::common::kNoQueueIndex);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 3);
+    CHECK(f.playback->current_track().queue_index == 0);
+    CHECK(f.playback->queue().size() == 1);
+    CHECK(f.audio->state() == PlaybackState::Playing);
 }
 
 TEST_CASE("removing the only song leaves nothing loaded", "[playback][queue][edit]") {
@@ -2675,6 +2726,84 @@ TEST_CASE("repeat can be set with nothing loaded", "[playback][repeat]") {
     CHECK(f.playback->repeat() == RepeatMode::All);
 }
 
+TEST_CASE("a song that ends goes on to the one the page has ready without stopping (#652)",
+          "[playback]") {
+    SongFixture f({song(1), song(2), song(3)});
+    f.playback->take_song(track_of(1, f.playback->song_load()).track);
+    f.move_to(200s);
+    const std::uint64_t before = f.playback->song_load();
+
+    SECTION("the audio plays on, and the page is asked for the new song at once") {
+        f.playback->song_ended();
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.audio->state() == PlaybackState::Playing);
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.playback->song_load() == before + 1);
+        CHECK(f.playback->next_song_id() == 3);
+        CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{2, false}});
+        CHECK(f.calls == std::vector<std::string>{"prepare_page", "request_song", "switched"});
+        CHECK(f.playback->current_track().queue_index == 1);
+        CHECK(f.playback->queue().index() == 1);
+        CHECK(f.position() == 0us);
+        CHECK(f.playback->length() == 0us); // until its am:track
+        CHECK(f.playback->judge(ended_of(before)) == PageVerdict::Ignore);
+        CHECK(f.playback->judge(track_of(2, before + 1)) == PageVerdict::TakeTrack);
+    }
+    SECTION("what the page sends meanwhile isn't lost") {
+        const std::array<float, 480> loud = [] {
+            std::array<float, 480> samples{};
+            samples.fill(0.5f);
+            return samples;
+        }();
+        const std::array<const float*, 2> both{loud.data(), loud.data()};
+        REQUIRE(f.audio->write_planar(both, loud.size()) == loud.size());
+        f.playback->song_ended();
+        CHECK(f.audio->write_planar(both, loud.size()) == loud.size());
+    }
+    SECTION("the next one after an edit of the queue counts") {
+        REQUIRE(f.playback->remove(1, f.playback->queue().revision()) == CommandStatus::Ok);
+        f.playback->song_ended();
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.playback->song_id() == 3);
+    }
+    SECTION("during a seek it's a switch") {
+        REQUIRE(f.playback->seek(10s) == CommandStatus::Ok);
+        f.playback->song_ended();
+        CHECK(f.playback->switching());
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+    }
+    SECTION("repeat One is a switch: the page has the next song ready, not this one") {
+        REQUIRE(f.playback->set_repeat(RepeatMode::One));
+        f.playback->song_ended();
+        CHECK(f.playback->switching());
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 1);
+    }
+    SECTION("a skipped song is a switch") {
+        f.playback->next_or_stop();
+        CHECK(f.playback->switching());
+    }
+}
+
+TEST_CASE("a song that ends stops when the browser can't play the next one (#652)", "[playback]") {
+    SongFixture f({song(1), song(2)});
+    f.playback->take_song(track_of(1, f.playback->song_load()).track);
+    f.page_answer = CommandStatus::Failed;
+    f.playback->song_ended();
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.playback->queue().index() == 0);
+    CHECK(f.songs_requested.empty());
+}
+
+TEST_CASE("a song that ends before something other than a song is a switch (#652)", "[playback]") {
+    SongFixture f({song(1), tone()});
+    f.playback->song_ended();
+    CHECK(f.playback->switching());
+    f.playback->tick();
+    CHECK(f.playback->source() == TrackSource::Tone);
+}
+
 TEST_CASE("repeat Off: a song ending on the last item stops, a one-item queue too",
           "[playback][repeat]") {
     SECTION("the last of two") {
@@ -2958,4 +3087,173 @@ TEST_CASE("test sources loop whatever the repeat mode", "[playback][repeat]") {
         (void)f.playback->set_repeat(mode);
         CHECK(f.playback->judge(ended_of(1)) == PageVerdict::Ignore);
     }
+}
+
+namespace {
+
+PageEvent similar_of(std::uint64_t load, std::vector<std::uint64_t> songs) {
+    PageEvent event = event_of(PageEventKind::Similar);
+    event.load = load;
+    event.songs = std::move(songs);
+    return event;
+}
+
+struct AutoplayFixture : SongFixture {
+    explicit AutoplayFixture(std::vector<QueueItem> items, std::uint32_t current = 0)
+        : SongFixture(std::move(items), current) {
+        CHECK(playback->set_autoplay(true));
+    }
+
+    // The page has loaded the song, in full or only its preview.
+    void hear(bool preview = false) {
+        PageEvent event = track_of(playback->song_id(), playback->song_load());
+        event.track.preview = preview;
+        playback->take_song(event.track);
+        playback->tick();
+    }
+
+    [[nodiscard]] std::vector<am::common::AddedBy> added_by() const {
+        std::vector<am::common::AddedBy> who;
+        who.reserve(playback->queue().size());
+        for (const QueueItem& item : playback->queue().items()) {
+            who.push_back(item.added_by);
+        }
+        return who;
+    }
+};
+
+} // namespace
+
+TEST_CASE("autoplay asks for similar songs once, when the last song plays (#469)",
+          "[playback][autoplay]") {
+    using enum am::common::AddedBy;
+    AutoplayFixture f({song(1), song(2)});
+    f.hear();
+    CHECK(f.similar_asked.empty()); // song 2 is still to come
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.similar_asked.empty()); // not loaded yet
+    f.hear();
+    const std::uint64_t load = f.playback->song_load();
+    CHECK(f.similar_asked == Ids{load});
+    f.playback->tick();
+    CHECK(f.similar_asked.size() == 1);
+
+    CHECK(f.playback->judge(similar_of(load, {7, 1, 8})) == PageVerdict::AddSimilar);
+    CHECK(f.playback->judge(similar_of(load - 1, {7})) == PageVerdict::Ignore);
+    f.next_songs.clear();
+    CHECK(f.playback->add_similar(Ids{7, 1, 8}) == 2); // song 1 has been already
+    CHECK(ids(*f.playback) == Ids{1, 2, 7, 8});
+    CHECK(f.added_by() == std::vector{User, User, Autoplay, Autoplay});
+    CHECK(f.next_songs == Ids{7});
+    CHECK(f.playback->judge(similar_of(load, {9})) == PageVerdict::Ignore);
+
+    // The user takes them out again, and they stay out.
+    CHECK(f.playback->remove(3, revision(f)) == CommandStatus::Ok);
+    CHECK(f.playback->remove(2, revision(f)) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.similar_asked.size() == 1);
+}
+
+TEST_CASE("autoplay only adds to a signed-in queue that would run out", "[playback][autoplay]") {
+    SECTION("it's off") {
+        AutoplayFixture f({song(1)});
+        CHECK(f.playback->set_autoplay(false));
+        CHECK_FALSE(f.playback->set_autoplay(false));
+        f.hear();
+        CHECK(f.similar_asked.empty());
+        CHECK(f.playback->set_autoplay(true)); // on in the middle of the last song
+        f.playback->tick();
+        CHECK(f.similar_asked.size() == 1);
+        CHECK(f.playback->set_autoplay(false));
+        CHECK(f.playback->judge(similar_of(f.playback->song_load(), {7})) == PageVerdict::Ignore);
+    }
+    SECTION("only the preview plays") {
+        AutoplayFixture f({song(1)});
+        f.hear(true);
+        CHECK(f.similar_asked.empty());
+    }
+    SECTION("repeat is on") {
+        AutoplayFixture f({song(1)});
+        for (const RepeatMode mode : {RepeatMode::All, RepeatMode::One}) {
+            REQUIRE(f.playback->set_repeat(mode));
+            f.hear();
+            CHECK(f.similar_asked.empty());
+            CHECK(f.playback->judge(similar_of(f.playback->song_load(), {7})) ==
+                  PageVerdict::Ignore);
+        }
+        REQUIRE(f.playback->set_repeat(RepeatMode::Off));
+        f.playback->tick();
+        CHECK(f.similar_asked.size() == 1);
+    }
+    SECTION("repeat goes on and off before the answer") {
+        AutoplayFixture f({song(1)});
+        f.hear();
+        REQUIRE(f.playback->set_repeat(RepeatMode::All));
+        CHECK(f.playback->judge(similar_of(f.playback->song_load(), {7})) == PageVerdict::Ignore);
+        REQUIRE(f.playback->set_repeat(RepeatMode::Off));
+        f.playback->tick();
+        CHECK(f.similar_asked.size() == 2);
+        // Once they're in, and out again, they stay out.
+        CHECK(f.playback->add_similar(Ids{7}) == 1);
+        CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+        REQUIRE(f.playback->set_repeat(RepeatMode::All));
+        REQUIRE(f.playback->set_repeat(RepeatMode::Off));
+        f.playback->tick();
+        CHECK(f.similar_asked.size() == 2);
+    }
+    SECTION("it's paused") {
+        AutoplayFixture f({song(1)});
+        f.command(PlaybackState::Paused);
+        f.hear();
+        CHECK(f.similar_asked.empty());
+        f.command(PlaybackState::Playing);
+        f.playback->tick();
+        CHECK(f.similar_asked.size() == 1);
+    }
+    SECTION("the user added a song before the answer") {
+        AutoplayFixture f({song(1)});
+        f.hear();
+        CHECK(f.playback->append(std::vector{song(5)}) == CommandStatus::Ok);
+        CHECK(f.playback->judge(similar_of(f.playback->song_load(), {7})) == PageVerdict::Ignore);
+        f.playback->tick();
+        CHECK(f.similar_asked.size() == 1);
+        CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok); // and thought better of it
+        f.playback->tick();
+        CHECK(f.similar_asked.size() == 2);
+    }
+    SECTION("a tone") {
+        AutoplayFixture f({tone()});
+        f.playback->tick();
+        CHECK(f.similar_asked.empty());
+    }
+}
+
+TEST_CASE("autoplay goes round again when every similar song has been", "[playback][autoplay]") {
+    AutoplayFixture f({song(1), song(2), song(3)}, 2);
+    f.hear();
+    CHECK(f.playback->add_similar(Ids{3}) == 0); // not the one that plays
+    CHECK(f.playback->add_similar(Ids{1, 3, 2}) == 2);
+    CHECK(ids(*f.playback) == Ids{1, 2, 3, 1, 2});
+}
+
+TEST_CASE("autoplay goes on from the songs it added", "[playback][autoplay]") {
+    AutoplayFixture f({song(1)});
+    f.hear();
+    CHECK(f.playback->add_similar(Ids{7}) == 1);
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    f.playback->tick();
+    f.hear();
+    CHECK(f.playback->song_id() == 7);
+    CHECK(f.similar_asked.size() == 2);
+}
+
+TEST_CASE("a client's songs are the user's, whoever it says added them", "[playback][autoplay]") {
+    using enum am::common::AddedBy;
+    QueueItem posing = song(2);
+    posing.added_by = Autoplay;
+    AutoplayFixture f({posing});
+    CHECK(f.playback->append(std::vector{posing}) == CommandStatus::Ok);
+    CHECK(f.playback->play_next(std::vector{posing}) == CommandStatus::Ok);
+    CHECK(f.added_by() == std::vector{User, User, User});
 }

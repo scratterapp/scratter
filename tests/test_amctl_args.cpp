@@ -111,19 +111,20 @@ TEST_CASE("every request amctl claims to send has a command that parses", "[amct
             continue;
         }
         INFO("opcode 0x" << std::hex << byte << ", command " << std::string(c.command));
-        auto parsed = c.command == "volume"       ? parse({c.command, "50"})
-                      : c.command == "load"       ? parse({c.command, "tone"})
-                      : c.command == "seek"       ? parse({c.command, "1:23"})
-                      : c.command == "queue"      ? parse({c.command, "tone"})
-                      : c.command == "queue add"  ? parse({"queue", "add", "tone"})
-                      : c.command == "queue show" ? parse({"queue"})
-                      : c.command == "queue next" ? parse({"queue", "next", "tone"})
-                      : c.command == "queue move" ? parse({"queue", "move", "1", "2"})
+        auto parsed = c.command == "volume"        ? parse({c.command, "50"})
+                      : c.command == "load"        ? parse({c.command, "tone"})
+                      : c.command == "seek"        ? parse({c.command, "1:23"})
+                      : c.command == "queue"       ? parse({c.command, "tone"})
+                      : c.command == "queue add"   ? parse({"queue", "add", "tone"})
+                      : c.command == "queue show"  ? parse({"queue"})
+                      : c.command == "queue next"  ? parse({"queue", "next", "tone"})
+                      : c.command == "queue clear" ? parse({"queue", "clear"})
+                      : c.command == "queue move"  ? parse({"queue", "move", "1", "2"})
                       : c.command == "queue remove" || c.command == "queue play"
                           ? parse({"queue", c.command.substr(6), "1"})
-                      : c.command == "shuffle" ? parse({c.command, "on"})
-                      : c.command == "repeat"  ? parse({c.command, "all"})
-                                               : parse({c.command});
+                      : c.command == "shuffle" || c.command == "autoplay" ? parse({c.command, "on"})
+                      : c.command == "repeat" ? parse({c.command, "all"})
+                                              : parse({c.command});
         CHECK(parsed.has_value());
     }
 }
@@ -314,6 +315,8 @@ TEST_CASE("queue's edits take items, or places counted from 1 (#466)", "[amctl][
     }
     CHECK_FALSE(parse({"queue", "remove"}).has_value());
     CHECK_FALSE(parse({"queue", "remove", "1", "2"}).has_value());
+    CHECK(parse({"queue", "clear"})->command == Command::QueueClear);
+    CHECK_FALSE(parse({"queue", "clear", "1"}).has_value());
     CHECK_FALSE(parse({"queue", "move", "1"}).has_value());
     CHECK_FALSE(parse({"queue", "move", "1", "2", "3"}).has_value());
 }
@@ -325,6 +328,15 @@ TEST_CASE("shuffle takes on or off (#468)", "[amctl]") {
     CHECK_FALSE(parse({"shuffle"}).has_value());
     CHECK_FALSE(parse({"shuffle", "yes"}).has_value());
     CHECK_FALSE(parse({"shuffle", "on", "off"}).has_value());
+}
+
+TEST_CASE("autoplay takes on or off (#469)", "[amctl]") {
+    CHECK(parse({"autoplay", "on"})->command == Command::Autoplay);
+    CHECK(parse({"autoplay", "on"})->autoplay);
+    CHECK_FALSE(parse({"autoplay", "off"})->autoplay);
+    CHECK_FALSE(parse({"autoplay"}).has_value());
+    CHECK_FALSE(parse({"autoplay", "yes"}).has_value());
+    CHECK_FALSE(parse({"autoplay", "on", "off"}).has_value());
 }
 
 TEST_CASE("equalizer shows, turns on or off, or takes ten gains (#422)", "[amctl]") {

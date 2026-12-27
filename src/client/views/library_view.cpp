@@ -299,8 +299,10 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     }
     // With the queue panel open, the middle gives up its right-hand side to it.
     const bool queue_panel = queue_open_ && queue_ != nullptr;
+    // Never most of a narrow window, however large the text (#683).
     const float queue_width =
-        queue_panel ? std::clamp(size.x * 0.30f, em * 16.0f, em * 24.0f) : 0.0f;
+        queue_panel ? std::min(std::clamp(size.x * 0.30f, em * 16.0f, em * 24.0f), size.x * 0.45f)
+                    : 0.0f;
     ImGui::BeginChild("##playlist", {-queue_width, upper_height},
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     const bool signed_in = state.has_auth && state.auth == AuthState::SignedIn;
@@ -345,17 +347,43 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
 
-    // The queue, a rounded panel like the side bar, down the right.
+    // The queue, a rounded panel like the side bar, down the right. Its name and buttons stay
+    // while the rest scrolls.
     if (queue_panel) {
         ImGui::SameLine(0.0f, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, em * 1.5f});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
         ImGui::BeginChild("##queue", {queue_width - gap, upper_height},
                           ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleVar(); // or the tooltips in it have none either
+        ImGui::SetCursorPos({em * 1.2f, em * 1.5f});
+        small_caps(fonts, "PLAY QUEUE", palette::kTextDim);
+        autoplay_.follow(state);
+        if (autoplay_.offered()) {
+            const float radius = em * 1.05f;
+            ImGui::SetCursorPos({queue_width - gap - em * 1.2f - radius * 2.0f, em * 0.8f});
+            autoplay_.draw("##autoplay", radius, link);
+            // A daemon from before autoplay doesn't know QueueClearReq either.
+            if (state.queue_list && state.queue_list->items.size() > 1) {
+                const float width = ImGui::CalcTextSize("Clear").x + em * 1.8f; // chip()'s
+                ImGui::SetCursorPos({queue_width - gap - em * 1.8f - radius * 2.0f - width,
+                                     em * 0.8f + radius - ImGui::GetFrameHeight() * 0.5f});
+                if (chip("Clear", false)) {
+                    send_queue_edit({.kind = QueueEdit::Kind::Clear}, state, link);
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Take out every song but the one that plays");
+                }
+            }
+        }
+        ImGui::SetCursorPos({0.0f, em * 3.1f});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, 0.0f});
+        ImGui::BeginChild("##rows", {0.0f, 0.0f}, ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleVar();
         if (const std::optional<QueueEdit> edit = queue_->draw(fonts, state)) {
             send_queue_edit(*edit, state, link);
         }
         ImGui::EndChild();
-        ImGui::PopStyleVar();
+        ImGui::EndChild();
     }
 
     ImGui::PopStyleVar(2);
@@ -622,6 +650,9 @@ void LibraryView::send_queue_edit(const QueueEdit& edit, const DaemonState& stat
         break;
     case QueueEdit::Kind::Remove:
         request = link.remove_from_queue(edit.index, edit.revision);
+        break;
+    case QueueEdit::Kind::Clear:
+        request = link.clear_queue();
         break;
     case QueueEdit::Kind::Move:
         request = link.move_in_queue(edit.index, edit.to, edit.revision);
@@ -1017,7 +1048,16 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     // What plays, on the left. A click there goes back to the now-playing view.
     const float mini = bar_height - em * 1.6f;
     const ImVec2 mini_at{window_at.x + em * 1.2f, top + em * 0.8f};
-    const float info_width = std::min(size.x * 0.28f, em * 16.0f);
+    // The middle controls: Previous, play/pause and next, with shuffle and
+    // repeat outside them.
+    const float center_x = window_at.x + size.x * 0.5f;
+    const float radius = em * 1.05f;
+    const float small = em * 0.75f;
+    const float skip_apart = radius + em * 0.9f + small;
+    const float shuffle_left = center_x - skip_apart - small * 3.0f - em * 0.6f;
+    // With large text in a narrow window the title stops short of shuffle (#683).
+    const float info_width =
+        std::min({size.x * 0.28f, em * 16.0f, shuffle_left - em * 0.5f - mini_at.x});
     ImGui::SetCursorScreenPos(mini_at);
     if (ImGui::InvisibleButton("##now playing", {info_width, mini}, ImGuiButtonFlags_EnableNav)) {
         screen = Screen::NowPlaying;
@@ -1041,15 +1081,10 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
 
     // Previous, play/pause and next in the middle, as in the now-playing
     // view (#345), with where playback is under them.
-    const float center_x = window_at.x + size.x * 0.5f;
-    const float radius = em * 1.05f;
-    const float small = em * 0.75f;
     const float buttons_y = top + bar_height * 0.40f;
-    const float skip_apart = radius + em * 0.9f + small;
     // Shuffle left of Previous (#468), as far out as repeat is on the right.
     shuffle_.follow(state);
-    ImGui::SetCursorScreenPos(
-        {center_x - skip_apart - small * 3.0f - em * 0.6f, buttons_y - small});
+    ImGui::SetCursorScreenPos({shuffle_left, buttons_y - small});
     shuffle_.draw("##shuffle", small, link);
     if (const std::optional<RequestId> asked = shuffle_.take_request()) {
         keep_active_playlist(*asked, state);

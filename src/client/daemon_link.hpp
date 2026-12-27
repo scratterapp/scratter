@@ -120,6 +120,10 @@ class DaemonLink {
     // Shuffles what comes after the item playing, or goes back to the original
     // order (#468). Ok once the daemon has it; DaemonState::shuffle follows.
     RequestId set_shuffle(bool on);
+    // Whether the daemon adds similar songs before the queue runs out (#469). Ok once the daemon
+    // has it; DaemonState::autoplay follows. Not while that's Unsupported: a daemon from before it
+    // drops the connection.
+    RequestId set_autoplay(bool on);
     // Sets all of the equalizer (#422). Ok once the daemon has it;
     // DaemonState::equalizer follows. Only when has_equalizer: a daemon from
     // before it drops the connection.
@@ -157,6 +161,9 @@ class DaemonLink {
     // that plays goes on to the next one; moving it leaves it playing.
     RequestId remove_from_queue(std::size_t index, std::uint32_t revision);
     RequestId move_in_queue(std::size_t from, std::size_t to, std::uint32_t revision);
+    // Takes out every item but the one playing, which goes on (#677). A daemon from before autoplay
+    // (AutoplayState::Unsupported) drops the connection.
+    RequestId clear_queue();
     // Plays it, like next(): the queue and its order stay as they are. When the
     // daemon answers Ok while not playing, the link asks it to play, as for
     // replace_queue() with `play_if_paused`.

@@ -94,6 +94,10 @@ class PlaybackAdapter {
                 [&](const spec::OpStaleEdit& edit) {
                     return this->edit(edit.e, playback_.queue().revision() - 1);
                 },
+                [&](const spec::OpKeepCurrent&) {
+                    playback_.clear_queue();
+                    return Status::Ok;
+                },
                 [&](const spec::OpSetShuffle& shuffle) {
                     picks = true;
                     std::ignore = playback_.set_shuffle(shuffle.on);

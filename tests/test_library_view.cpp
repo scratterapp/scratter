@@ -964,6 +964,45 @@ TEST_CASE("double-clicking a recent search doesn't play what it finds", "[librar
     CHECK(searched > 3);
 }
 
+TEST_CASE("before anything is typed, Search shows the charts and plays from them (#681)") {
+    const Headless imgui{{960.0f, 900.0f}};
+    SearchScene s;
+    s.server.answer(am::net::catalog_charts_request("token", "us", 10, "").url,
+                    am::test::Answer{.body = am::test::read_sample("charts.json")});
+    s.open_search();
+    for (int i = 0; i < 500 && !s.search.charts().page; ++i) {
+        s.scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(s.search.charts().page);
+    CHECK(s.search.state().searches == 0);
+    for (int y = 100; y < 700 && !s.search_view.asked_for(); y += 8) {
+        s.scene.click({600.0f, static_cast<float>(y)});
+        s.scene.frame(1.0f); // the next click isn't a double-click
+    }
+    CHECK(s.search_view.asked_for() == 1440857786);
+
+    // Typed over, they make way for what's found.
+    s.search_view.focus_box();
+    s.scene.frame();
+    s.type_and_enter("hallway");
+    REQUIRE(s.wait_until_done());
+    CHECK(s.search.state().page->results.songs.size() == 1);
+    CHECK(s.server.requests() == 2);
+}
+
+TEST_CASE("Search without charts says so") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s; // the server has none
+    s.open_search();
+    for (int i = 0; i < 500 && !s.search.charts().failed; ++i) {
+        s.scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(s.search.charts().failed);
+    s.scene.frame();
+}
+
 TEST_CASE("signing out clears the recent searches, and so does starting signed out") {
     am::test::TestServer server;
     am::client::CatalogSearch search{
@@ -1620,7 +1659,9 @@ ImVec2 queue_row_at(Scene& scene, std::size_t index) {
     const float em = ImGui::GetFontSize();
     // The rows end an em above the end of what the panel holds.
     const float bottom = panel->DC.CursorMaxPos.y - em;
-    const auto below = static_cast<float>(scene.state.queue_list->items.size() - index);
+    const am::client::QueueHeadings headings = am::client::queue_headings(*scene.state.queue_list);
+    const auto below = static_cast<float>(scene.state.queue_list->items.size() + headings.count() -
+                                          headings.line_of(index));
     return {820.0f, bottom - (below - 0.5f) * std::round(em * 2.7f)};
 }
 
@@ -4445,6 +4486,53 @@ TEST_CASE("the player bar's volume mutes and follows the wheel (#612)", "[librar
     CHECK(scene.link->mute_or_unmute(0) == 25);
 }
 
+TEST_CASE("Settings offers the text sizes, and a click picks one (#683)", "[library][settings]") {
+    const ImVec2 size{960.0f, 900.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::SettingsView settings{
+        am::client::kThemes[0].id, "1.2.3", {}, am::client::TextSize::Large};
+    CHECK(settings.text_size() == am::client::TextSize::Large);
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.settings_open());
+
+    std::set<am::client::TextSize> picked;
+    for (int y = 150; y < 600 && picked.size() < am::client::kTextSizes.size(); y += 8) {
+        for (int x = 0; x < 400; x += 24) {
+            scene.click({size.x * 0.24f + static_cast<float>(x), static_cast<float>(y)});
+            picked.insert(settings.text_size());
+        }
+    }
+    CHECK(picked.size() == am::client::kTextSizes.size());
+}
+
+TEST_CASE("the largest text fits the smallest window (#683)", "[library][view]") {
+    const Headless imgui{{640.0f, 400.0f}};
+    ImGui::GetStyle().FontSizeBase = am::client::kBodySize;
+    ImGui::GetStyle().FontScaleDpi = am::client::text_factor(am::client::TextSize::Larger);
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const float em = ImGui::GetStyle().FontSizeBase * ImGui::GetStyle().FontScaleDpi;
+
+    // Shuffle's left edge is shuffle's, not the title's.
+    const float shuffle_left = 320.0f - em * (1.05f + 0.9f + 0.75f + 0.75f * 3.0f + 0.6f);
+    scene.click({shuffle_left + 3.0f, 400.0f - em * (0.5f + 4.6f * 0.6f)});
+    CHECK(scene.screen == Screen::Library);
+
+    // Now playing draws its column smaller, and leaves the size as it was.
+    am::client::NowPlayingView now{"test", nullptr};
+    ImGui::NewFrame();
+    now.draw(scene.fonts, scene.state, scene.telemetry, *scene.link, {}, scene.screen, "Mix");
+    CHECK(ImGui::GetFontSize() == std::round(em));
+    ImGui::Render();
+    CHECK(ImGui::GetStyle().FontScaleMain == 1.0f);
+}
+
 TEST_CASE("the player bar's mini player button asks for it once (#672)", "[library][view]") {
     for (const ImVec2 size : {ImVec2{1024.0f, 600.0f}, ImVec2{640.0f, 400.0f}}) {
         const Headless imgui{size};
@@ -5057,5 +5145,160 @@ TEST_CASE("Songs in the side bar shows all the library's songs and plays them (#
         }
         CHECK_FALSE(scene.view.songs_open());
         scene.frame();
+    }
+}
+
+namespace {
+
+// The last `added` of the queue's rows are autoplay's.
+void add_by_autoplay(am::client::DaemonState& state, std::size_t added) {
+    auto list = *state.queue_list;
+    for (std::size_t i = list.items.size() - added; i < list.items.size(); ++i) {
+        list.items[i].added_by = am::common::AddedBy::Autoplay;
+    }
+    state.queue_list = std::make_shared<const am::common::QueueList>(std::move(list));
+}
+
+ImVec2 autoplay_button_at(Scene& scene) {
+    scene.frame();
+    const ImGuiWindow* panel = queue_panel().ParentWindow; // its rows scroll inside it
+    REQUIRE(panel != nullptr);
+    const float em = ImGui::GetFontSize();
+    return {panel->Pos.x + panel->Size.x - em * (1.2f + 1.05f), panel->Pos.y + em * (0.8f + 1.05f)};
+}
+
+} // namespace
+
+TEST_CASE("the queue panel's autoplay button turns autoplay on and off (#469)",
+          "[library][view][autoplay]") {
+    using am::client::Command;
+    using am::common::AutoplayState;
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 3, 1, 2);
+    scene.state.autoplay = AutoplayState::Off;
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+    const ImVec2 button = autoplay_button_at(scene);
+    const am::client::RequestId before = scene.link->stop();
+
+    SECTION("it stays in place when a long queue scrolls") {
+        set_queue_state(scene.state, 200, 150, 2);
+        scene.frame();
+        scene.frame();
+        CHECK(queue_panel().Scroll.y > 0.0f);
+        scene.click(button);
+        CHECK(scene.view.autoplay_shown());
+    }
+    SECTION("a click asks, and it's lit until the daemon refuses") {
+        scene.click(button);
+        CHECK(scene.view.autoplay_shown());
+        auto answer = scene.wait_for_command(Command::SetAutoplay);
+        REQUIRE(answer);
+        CHECK(answer->id == before + 1);
+        scene.state.last_result = answer; // no daemon: NotConnected
+        scene.frame();
+        CHECK_FALSE(scene.view.autoplay_shown());
+    }
+    SECTION("turned on elsewhere, a click asks for off") {
+        scene.state.autoplay = AutoplayState::On;
+        scene.frame();
+        CHECK(scene.view.autoplay_shown());
+        scene.click(button);
+        CHECK_FALSE(scene.view.autoplay_shown());
+        CHECK(scene.link->stop() == before + 2);
+    }
+    SECTION("signed out it isn't lit, and a click does nothing") {
+        scene.state.autoplay = AutoplayState::On;
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.click(button);
+        CHECK_FALSE(scene.view.autoplay_shown());
+        CHECK(scene.link->stop() == before + 1);
+    }
+    SECTION("an older daemon is never asked") {
+        scene.state.autoplay = AutoplayState::Unsupported;
+        scene.click(button);
+        CHECK(scene.link->stop() == before + 1);
+    }
+}
+
+TEST_CASE("the queue panel's Clear asks for all but the song that plays to go (#677)",
+          "[library][view][queue]") {
+    using am::client::Command;
+    using am::common::AutoplayState;
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 3, 1, 2);
+    scene.state.autoplay = AutoplayState::Off;
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+    const ImVec2 autoplay = autoplay_button_at(scene);
+    const ImVec2 button{autoplay.x - ImGui::GetFontSize() * 3.5f, autoplay.y};
+    const am::client::RequestId before = scene.link->stop();
+
+    SECTION("a click sends one request") {
+        scene.click(button);
+        const auto answer = scene.wait_for_command(Command::ClearQueue);
+        REQUIRE(answer);
+        CHECK(answer->id == before + 1);
+        CHECK(last_edit(scene).kind == QueueEdit::Kind::Clear);
+        CHECK(scene.link->stop() == before + 2);
+    }
+    SECTION("not with only the song that plays") {
+        set_queue_state(scene.state, 1, 0, 3);
+        scene.click(button);
+        CHECK(scene.link->stop() == before + 1);
+    }
+    SECTION("an older daemon is never asked") {
+        scene.state.autoplay = AutoplayState::Unsupported;
+        scene.click(button);
+        CHECK(scene.link->stop() == before + 1);
+    }
+}
+
+TEST_CASE("the queue's rows work around the autoplay heading (#469)",
+          "[library][view][queue][autoplay]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 5, 1, 2);
+    add_by_autoplay(scene.state, 2);
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+
+    SECTION("a click plays the row under it, and the heading does nothing") {
+        CHECK(click_down_the_queue(scene) == std::vector<std::size_t>{0, 2, 3, 4});
+        const float row = std::round(ImGui::GetFontSize() * 2.7f);
+        const auto before = last_edit(scene).index;
+        const ImVec2 first_added = queue_row_at(scene, 3);
+        scene.click({first_added.x, first_added.y - row});
+        CHECK(last_edit(scene).index == before);
+        scene.click(first_added);
+        CHECK(last_edit(scene).index == 3);
+    }
+    SECTION("a row dragged onto the heading stays on its side of it") {
+        drag_queue_row(scene, 0, 3.0f); // the heading is the fourth line
+        CHECK(last_edit(scene).index == 0);
+        CHECK(last_edit(scene).to == 2);
+        drag_queue_row(scene, 4, -2.0f);
+        CHECK(last_edit(scene).index == 4);
+        CHECK(last_edit(scene).to == 3);
+    }
+    SECTION("a row dragged past it lands under the mouse") {
+        drag_queue_row(scene, 0, 4.0f);
+        CHECK(last_edit(scene).to == 3);
+        drag_queue_row(scene, 4, -3.0f);
+        CHECK(last_edit(scene).to == 2);
     }
 }

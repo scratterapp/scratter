@@ -217,6 +217,10 @@ void BrowserHost::set_next_song(std::uint64_t catalog_id, std::uint64_t load, st
     impl_->page.set_next_song(load_song_script(catalog_id, load, next), next_song_script(next));
 }
 
+void BrowserHost::find_similar(std::uint64_t load) {
+    impl_->page.find_similar(similar_script(load));
+}
+
 std::vector<PageEvent> BrowserHost::take_page_events() {
     impl_->page.pump(WebViewPage<pal::WebView>::Clock::now());
     std::vector<PageEvent> events = impl_->page.take_events();

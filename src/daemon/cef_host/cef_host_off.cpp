@@ -41,6 +41,8 @@ void BrowserHost::load_song(std::uint64_t, std::uint64_t, std::uint64_t) {}
 
 void BrowserHost::set_next_song(std::uint64_t, std::uint64_t, std::uint64_t) {}
 
+void BrowserHost::find_similar(std::uint64_t) {}
+
 std::vector<PageEvent> BrowserHost::take_page_events() { return {}; }
 
 void BrowserHost::seek(std::chrono::microseconds) {}

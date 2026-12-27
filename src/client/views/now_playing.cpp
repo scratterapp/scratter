@@ -103,9 +103,9 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
 
     const ImVec2 size = ImGui::GetWindowSize();
     const ImVec2 origin = ImGui::GetWindowPos();
-    const float em = ImGui::GetFontSize();
+    float em = ImGui::GetFontSize(); // smaller for the column when it wouldn't fit
     const float edge = em * 1.5f;
-    const float frame = ImGui::GetFrameHeight();
+    float frame = ImGui::GetFrameHeight();
     const float row_y = em * 1.2f;
     ImDrawList& draw = *ImGui::GetWindowDrawList();
 
@@ -180,16 +180,31 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         }
     }
 
-    const float top = row_y + frame + em * 1.5f;
+    float top = row_y + frame + em * 1.5f;
     const float bottom = (spectrum_drawn ? spectrum_top : switches_y) - em * 1.2f;
     const float title_size = kBodySize * 1.9f;
     const float subtitle_size = kBodySize * 1.25f;
-    const float big = em * 1.9f;
-    const float small = em * 1.3f;
-    const float scale = em / kBodySize;
+    float big = em * 1.9f;
+    float small = em * 1.3f;
+    float scale = em / kBodySize;
     const float under_cover = title_size * scale + em * 0.2f + subtitle_size * scale + em * 1.0f +
                               em + em * 0.3f + em + em * 0.9f + big * 2.0f + em * 0.9f + frame +
                               static_cast<float>(problems.size()) * em * 1.4f;
+    // Large text in a short window (#683): the column is drawn smaller, so it
+    // ends above the switches.
+    const float usual_scale_main = ImGui::GetStyle().FontScaleMain;
+    if (top + under_cover > switches_y) {
+        top = row_y + frame + em * 0.5f;
+        const float padding = frame - em; // doesn't shrink with the text
+        const float fit = std::min(1.0f, (switches_y - top - padding) / (under_cover - padding));
+        ImGui::GetStyle().FontScaleMain = usual_scale_main * fit;
+    }
+    ImGui::PushFont(nullptr, 0.0f);
+    em = ImGui::GetFontSize();
+    frame = ImGui::GetFrameHeight();
+    big = em * 1.9f;
+    small = em * 1.3f;
+    scale = em / kBodySize;
     const float widest = std::min(size.x - edge * 2.0f, em * 34.0f);
     float cover = std::min(bottom - top - under_cover - em * 1.4f, widest);
     if (cover < em * 6.0f) {
@@ -330,6 +345,12 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         fitted_line(fonts.body, kBodySize, problem, kAlert);
         y += em * 1.4f;
     }
+
+    ImGui::PopFont();
+    ImGui::GetStyle().FontScaleMain = usual_scale_main;
+    ImGui::PushFont(nullptr, 0.0f); // back to the full size at once
+    ImGui::PopFont();
+    em = ImGui::GetFontSize();
 
     if (spectrum_drawn) {
         draw_spectrum(draw, {origin.x + edge, origin.y + spectrum_top},

@@ -123,6 +123,21 @@ class PlayQueue {
         return QueueRemoval::PlayCurrent;
     }
 
+    // Clear (#677): takes out every item but the current one. False with nothing to take out.
+    [[nodiscard]] bool keep_only_current() {
+        if (items_.size() <= 1) {
+            return false;
+        }
+        const QueueItem kept = items_[index_];
+        items_.assign(1, kept);
+        index_ = 0;
+        if (shuffled_) {
+            reset_original_places();
+        }
+        ++revision_;
+        return true;
+    }
+
     [[nodiscard]] std::expected<void, QueueEditError> move_item(std::size_t from, std::size_t to,
                                                                 std::uint32_t revision) {
         if (revision != revision_) {

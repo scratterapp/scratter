@@ -69,15 +69,18 @@ class KnownSongs {
             return;
         }
         const auto found = songs_.find(state.track_catalog_id);
+        // name_unloaded_song() gives a state the name without the length.
+        const std::uint64_t duration = state.track_duration_micros == 0 && found != songs_.end()
+                                           ? found->second.duration_micros
+                                           : state.track_duration_micros;
         if (found != songs_.end() && found->second.title == state.track_title &&
             found->second.artist == state.track_artist &&
-            found->second.duration_micros == state.track_duration_micros) {
+            found->second.duration_micros == duration) {
             return;
         }
-        songs_.insert_or_assign(state.track_catalog_id,
-                                KnownSong{.title = state.track_title,
-                                          .artist = state.track_artist,
-                                          .duration_micros = state.track_duration_micros});
+        songs_.insert_or_assign(state.track_catalog_id, KnownSong{.title = state.track_title,
+                                                                  .artist = state.track_artist,
+                                                                  .duration_micros = duration});
         ++changes_;
     }
 
@@ -121,6 +124,20 @@ class KnownSongs {
     std::shared_ptr<const PlaylistTracksPage> shown_songs_seen_;
     std::shared_ptr<const SearchPage> search_seen_;
 };
+
+// The daemon only has a song's name once its page has loaded it, and a queue
+// that's stopped doesn't load one until Play (#632). Until then `state` gets the
+// name the queue shows. Not the length: there's nothing to seek in yet.
+inline void name_unloaded_song(DaemonState& state, const KnownSongs& known) {
+    if (!state.has_track || state.track_source != common::TrackSource::Catalog ||
+        !state.track_title.empty()) {
+        return;
+    }
+    if (const KnownSong* song = known.find(state.track_catalog_id)) {
+        state.track_title = song->title;
+        state.track_artist = song->artist;
+    }
+}
 
 struct QueueRowText {
     std::string title;
@@ -186,6 +203,60 @@ struct QueueRowText {
         micros += song->duration_micros;
     }
     return micros;
+}
+
+// The headings between the queue's rows (#469): one over the songs autoplay added at the end, and
+// one over what the user added after those. Autoplay's songs further up get none: the user played
+// or moved something in behind them, so they're part of the queue like any other.
+//
+// A heading is as tall as a row, so the pane counts in lines: rows and headings together.
+struct QueueHeadings {
+    std::optional<std::size_t> autoplay; // the row right under it
+    std::optional<std::size_t> yours;
+
+    bool operator==(const QueueHeadings&) const = default;
+
+    [[nodiscard]] std::size_t line_of(std::size_t row) const {
+        return row + std::size_t{autoplay && *autoplay <= row} +
+               std::size_t{yours && *yours <= row};
+    }
+    [[nodiscard]] std::size_t count() const {
+        return std::size_t{autoplay.has_value()} + std::size_t{yours.has_value()};
+    }
+    // The row on a line, or the one under it if it's a heading.
+    [[nodiscard]] std::size_t row_at(std::size_t line) const {
+        std::size_t row = line;
+        if (autoplay && line > *autoplay) {
+            --row;
+        }
+        if (yours && row > *yours) {
+            --row;
+        }
+        return row;
+    }
+    [[nodiscard]] bool heading_at(std::size_t line) const { return line_of(row_at(line)) != line; }
+};
+
+[[nodiscard]] inline QueueHeadings queue_headings(const common::QueueList& list) {
+    const auto added = [&](std::size_t row) {
+        return list.items[row].added_by == common::AddedBy::Autoplay;
+    };
+    std::size_t end = list.items.size();
+    while (end > 0 && !added(end - 1)) {
+        --end;
+    }
+    if (end == 0) {
+        return {};
+    }
+    std::size_t first = end - 1;
+    while (first > 0 && added(first - 1)) {
+        --first;
+    }
+    QueueHeadings headings{.autoplay = first, .yours = {}};
+    if (end < list.items.size()) {
+        headings.yours = end;
+    }
+    return headings;
 }
 
 [[nodiscard]] inline std::string queue_summary(std::size_t count,

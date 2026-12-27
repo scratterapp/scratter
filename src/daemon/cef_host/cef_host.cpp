@@ -518,6 +518,8 @@ class PageClient final : public CefClient,
         session_.set_next_song(song_script, next_script);
     }
 
+    void find_similar(const std::string& script) { session_.find_similar(script); }
+
     void seek(const std::string& script) { session_.seek(script); }
 
     // Chromium still delivers a little pre-seek audio after the pause (#534), so drop it until the
@@ -1147,6 +1149,11 @@ void BrowserHost::set_next_song(std::uint64_t catalog_id, std::uint64_t load, st
     CefPostTask(TID_UI,
                 base::BindOnce(&PageClient::set_next_song, impl_->client,
                                load_song_script(catalog_id, load, next), next_song_script(next)));
+}
+
+void BrowserHost::find_similar(std::uint64_t load) {
+    CefPostTask(TID_UI,
+                base::BindOnce(&PageClient::find_similar, impl_->client, similar_script(load)));
 }
 
 std::vector<PageEvent> BrowserHost::take_page_events() { return impl_->client->take_events(); }

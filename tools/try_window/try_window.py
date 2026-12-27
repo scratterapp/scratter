@@ -135,6 +135,9 @@ class TryWindow:
         window = self.wait_for("the window", lambda: self.run(*find, check=False)).split()[0]
         # There is no window manager here to place the window or give it the keyboard.
         self.run("xdotool", "windowmove", window, "0", "0", "windowfocus", window)
+        # Until it's connected the window drops the player's keys. Then its title has the song.
+        self.wait_for("the window's connection",
+                      lambda: "test tone" in self.run("xdotool", "getwindowname", window))
         time.sleep(1)
 
     def step(self, kind: str, *args: str) -> None:

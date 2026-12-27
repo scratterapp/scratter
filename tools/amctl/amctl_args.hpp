@@ -42,6 +42,7 @@ enum class Command : std::uint8_t {
     QueueNext,     // needs queue_items; right after what plays
     QueueRemove,   // needs queue_index
     QueueMove,     // needs queue_index and move_to
+    QueueClear,    // all but what plays
     QueuePlay,     // needs queue_index
     Ping,          // checks the daemon is alive and answering
     Status,        // reads the telemetry page, no IPC
@@ -49,6 +50,7 @@ enum class Command : std::uint8_t {
     Auth,          // needs auth_action: where the Apple ID sign-in stands, or a change to it
     Repeat,        // needs repeat_mode
     Shuffle,       // needs shuffle
+    Autoplay,      // needs autoplay
     Equalizer,     // needs equalizer: show it, on, off, or on with these gains
 };
 
@@ -69,6 +71,7 @@ struct Arguments {
     am::common::AuthAction auth_action{};           // only for Command::Auth
     am::common::RepeatMode repeat_mode{};           // only for Command::Repeat
     bool shuffle = false;                           // only for Command::Shuffle
+    bool autoplay = false;                          // only for Command::Autoplay
     // Only for Command::Equalizer: neither shows it. In tenths of a dB.
     std::optional<bool> equalizer_on;
     std::optional<std::array<std::int16_t, am::common::kEqualizerBands>> equalizer_gains;
@@ -96,6 +99,8 @@ inline constexpr std::string_view kUsage =
     "  repeat MODE      off, all (loop the queue) or one (loop the song)\n"
     "  shuffle on|off   shuffle what comes after this item, or go back to the\n"
     "                   original order\n"
+    "  autoplay on|off  add similar songs when the queue runs out, or stop at its\n"
+    "                   end (needs an Apple ID sign-in)\n"
     "  equalizer        show how the equalizer is set\n"
     "  equalizer on|off turn it on or off; it keeps its gains\n"
     "  equalizer DB...  turn it on with these ten gains in dB, -12 to 12, for 31,\n"
@@ -111,6 +116,7 @@ inline constexpr std::string_view kUsage =
     "  queue play N     play item N, numbered as `queue` shows them\n"
     "  queue remove N   take item N out of the play queue\n"
     "  queue move N TO  move item N, so that it's item TO\n"
+    "  queue clear      take every item out of the play queue except what plays\n"
     "  ping             check the daemon is answering, and how fast\n"
     "  status [--json]  show the play state, position, volume, repeat mode and\n"
     "                   shuffle\n"
@@ -326,6 +332,9 @@ parse_arguments(std::span<const std::string_view> args) {
         parsed.command = Command::Next;
     } else if (command == "previous") {
         parsed.command = Command::Previous;
+    } else if (command == "queue" && i < args.size() && args[i] == "clear") {
+        parsed.command = Command::QueueClear;
+        operands = 1;
     } else if (command == "queue" && i < args.size() &&
                (args[i] == "play" || args[i] == "remove" || args[i] == "move")) {
         const std::string_view edit = args[i];
@@ -449,6 +458,14 @@ parse_arguments(std::span<const std::string_view> args) {
             return std::unexpected("shuffle needs on or off");
         }
         parsed.shuffle = text == "on";
+    } else if (command == "autoplay") {
+        parsed.command = Command::Autoplay;
+        operands = 1;
+        const std::string_view text = i < args.size() ? args[i] : std::string_view{};
+        if (text != "on" && text != "off") {
+            return std::unexpected("autoplay needs on or off");
+        }
+        parsed.autoplay = text == "on";
     } else if (command == "equalizer") {
         parsed.command = Command::Equalizer;
         operands = args.size() - i;
@@ -654,15 +671,17 @@ struct Coverage {
         return {Kind::Command, "queue play"};
     case Opcode::QueueShuffleReq:
         return {Kind::Command, "shuffle"};
+    case Opcode::QueueClearReq:
+        return {Kind::Command, "queue clear"};
     case Opcode::SetEqualizerReq:
         return {Kind::Command, "equalizer"};
 
-    // The audio mode, autoplay (#469), stations (#484) and clearing the queue
-    // (#677): not in the daemon yet.
-    case Opcode::SetAudioModeReq:
     case Opcode::SetAutoplayReq:
+        return {Kind::Command, "autoplay"};
+
+    // The audio mode and stations (#484): not in the daemon yet.
+    case Opcode::SetAudioModeReq:
     case Opcode::PlayStationReq:
-    case Opcode::QueueClearReq:
         return {Kind::NotYet, {}};
 
     case Opcode::HelloAck:
