@@ -203,18 +203,19 @@ TEST_CASE("a refusal stays, and carries the page's usual headers", "[sign_in_htt
     REQUIRE(reader.state() == State::Refused);
     reader.take(kGet);
     REQUIRE(reader.state() == State::Refused);
-    CHECK(sign_in_http_bytes(reader.refusal()) == "HTTP/1.1 405 Method Not Allowed\r\n"
-                                                  "Content-Type: text/plain; charset=utf-8\r\n"
-                                                  "Content-Length: 11\r\n"
-                                                  "Connection: close\r\n"
-                                                  "Allow: GET, POST\r\n"
-                                                  "Cache-Control: no-store\r\n"
-                                                  "Referrer-Policy: strict-origin\r\n"
-                                                  "X-Content-Type-Options: nosniff\r\n"
-                                                  "Content-Security-Policy: frame-ancestors "
-                                                  "'none'\r\n"
-                                                  "\r\n"
-                                                  "Bad request");
+    CHECK(sign_in_http_bytes(reader.refusal()) ==
+          "HTTP/1.1 405 Method Not Allowed\r\n"
+          "Content-Type: text/plain; charset=utf-8\r\n"
+          "Content-Length: 11\r\n"
+          "Connection: close\r\n"
+          "Allow: GET, POST\r\n"
+          "Cache-Control: no-store\r\n"
+          "Referrer-Policy: strict-origin\r\n"
+          "X-Content-Type-Options: nosniff\r\n"
+          "Content-Security-Policy: default-src 'none'; base-uri 'none'; form-action 'none'; "
+          "frame-ancestors 'none'\r\n"
+          "\r\n"
+          "Bad request");
 }
 
 TEST_CASE("an answer without a body says so", "[sign_in_http]") {
@@ -235,11 +236,13 @@ TEST_CASE("a whole sign-in goes through as bytes", "[sign_in_http]") {
     constexpr std::string_view kToken = "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ0ZWFtIn0.c2ln";
     SignInServer server(8080);
     std::optional<am::daemon::PageEvent> ended;
+    SignInSecret nonce{};
+    nonce.fill(3);
     const auto answer = [&](const std::string& bytes) {
         SignInHttpReader reader;
         reader.take(bytes);
         REQUIRE(reader.state() == State::Ready);
-        auto result = server.answer(reader.request(), true, kToken);
+        auto result = server.answer(reader.request(), true, kToken, nonce);
         ended = std::move(result.ended);
         return sign_in_http_bytes(result.answer);
     };
@@ -253,11 +256,15 @@ TEST_CASE("a whole sign-in goes through as bytes", "[sign_in_http]") {
     const std::string first = answer("GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n");
     CHECK(first.starts_with("HTTP/1.1 303 See Other\r\n"));
     CHECK(first.contains("\r\nLocation: /\r\n"));
+    CHECK(first.contains(
+        "\r\nContent-Security-Policy: " + std::string(am::daemon::kSignInStrictCsp) + "\r\n"));
     const std::string cookie = "sign_in_8080=" + am::daemon::base64url(session);
     CHECK(first.contains("\r\nSet-Cookie: " + cookie + ";"));
 
     const std::string page = answer(get_with("Cookie: " + cookie + "\r\n"));
     CHECK(page.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"));
+    CHECK(page.contains("\r\nContent-Security-Policy: " +
+                        am::daemon::sign_in_page_csp(am::daemon::base64url(nonce)) + "\r\n"));
     CHECK(page.contains(kToken));
     CHECK(page.ends_with("</html>\n"));
     CHECK_FALSE(ended);
@@ -266,6 +273,8 @@ TEST_CASE("a whole sign-in goes through as bytes", "[sign_in_http]") {
                                     "Origin: http://127.0.0.1:8080\r\nCookie: " +
                                     cookie + "\r\nContent-Length: 6\r\n\r\nAkUhd+");
     CHECK(sent.starts_with("HTTP/1.1 200 OK\r\n"));
+    CHECK(sent.contains(
+        "\r\nContent-Security-Policy: " + std::string(am::daemon::kSignInStrictCsp) + "\r\n"));
     REQUIRE(ended);
     CHECK(ended->user_token == "AkUhd+");
 }

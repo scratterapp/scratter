@@ -740,6 +740,14 @@ add_test(NAME am_ui_takes_another_vault
 set_tests_properties(am_ui_opens_and_closes am_ui_takes_another_vault PROPERTIES
                      ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0;XDG_STATE_HOME=${CMAKE_CURRENT_BINARY_DIR}/state")
 
+# Asked for help, they say so on standard output and start nothing (#720).
+foreach(program ${AM_DAEMON_TARGET} am-ui)
+    add_test(NAME ${program}_help COMMAND ${program} --help)
+    add_test(NAME ${program}_help_lists_options COMMAND ${program} -h)
+    set_tests_properties(${program}_help_lists_options PROPERTIES
+                         PASS_REGULAR_EXPRESSION "--vault SERVICE")
+endforeach()
+
 # Task Manager names a process by the FileDescription in its exe's version
 # resource, and by the file name ("am-ui.exe") when there is none (#356). This
 # reads it back from the built exe; src/client/CMakeLists.txt sets the name.

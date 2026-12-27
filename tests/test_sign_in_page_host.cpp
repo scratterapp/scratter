@@ -495,3 +495,38 @@ TEST_CASE("a token that arrives while going away is wiped (#511)", "[sign_in_pag
     CHECK(late->got.starts_with("HTTP/1.1 200 OK\r\n")); // it was read, and taken
     CHECK(freed_with_token == 0);
 }
+
+TEST_CASE("each load of the sign-in page gets its own CSP nonce", "[sign_in_page_host]") {
+    SignIn sign_in;
+    const std::string cookie = sign_in.load();
+    const std::string first = sign_in.get("/", cookie);
+    const std::string second = sign_in.get("/", cookie);
+    const auto nonce_of = [](const std::string& response) {
+        constexpr std::string_view kPrefix = "Content-Security-Policy: ";
+        const std::size_t line = response.find(kPrefix);
+        REQUIRE(line != std::string::npos);
+        const std::size_t end = response.find("\r\n", line);
+        const std::string_view csp =
+            std::string_view(response).substr(line + kPrefix.size(), end - line - kPrefix.size());
+        constexpr std::string_view kMarker = "'nonce-";
+        const std::size_t start = csp.find(kMarker);
+        REQUIRE(start != std::string::npos);
+        const std::size_t stop = csp.find('\'', start + kMarker.size());
+        REQUIRE(stop != std::string::npos);
+        return std::string(csp.substr(start + kMarker.size(), stop - start - kMarker.size()));
+    };
+    const std::string first_nonce = nonce_of(first);
+    const std::string second_nonce = nonce_of(second);
+    CHECK(first_nonce.size() == 22);
+    CHECK(second_nonce.size() == 22);
+    CHECK(first_nonce != second_nonce);
+    CHECK(first.contains("<script nonce=\"" + first_nonce + "\">"));
+    CHECK(second.contains("<script nonce=\"" + second_nonce + "\">"));
+    CHECK_FALSE(first.contains("<script>"));
+    CHECK_FALSE(second.contains("<script>"));
+    CHECK(sign_in.get("/done").contains(
+        "\r\nContent-Security-Policy: " + std::string(am::daemon::kSignInDoneCsp) + "\r\n"));
+    CHECK(sign_in.network.answer_to(SignIn::client("nonsense\r\n\r\n"))
+              .contains("\r\nContent-Security-Policy: " +
+                        std::string(am::daemon::kSignInStrictCsp) + "\r\n"));
+}
