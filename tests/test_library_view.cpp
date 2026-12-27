@@ -1842,6 +1842,30 @@ TEST_CASE("the queue button opens the queue as a panel on the right and closes i
     CHECK(s.scene.view.search_open());
 }
 
+TEST_CASE("a remembered queue panel is open from the start, at the song that plays (#727)",
+          "[library][view][queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.view.set_queue_open(true);
+    CHECK_FALSE(scene.view.queue_open()); // there's no queue to show
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    scene.view.set_queue_open(true);
+    CHECK(scene.view.queue_open());
+    set_queue_state(scene.state, 60, 40, 2);
+    REQUIRE(scene.wait_until_loaded());
+    scene.frame();
+    CHECK(queue.current_row() == std::optional<std::size_t>{40});
+    const ImGuiWindow* rows = nullptr;
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (std::string_view{window->Name}.find("##rows_") != std::string_view::npos) {
+            rows = window;
+        }
+    }
+    REQUIRE(rows != nullptr);
+    CHECK(rows->Scroll.y > 0.0f);
+}
+
 TEST_CASE("the queue panel and the player bar draw cleanly at the smallest size (#376)",
           "[library][view][queue]") {
     for (const ImVec2 size : {ImVec2{640.0f, 400.0f}, ImVec2{960.0f, 600.0f}}) {
