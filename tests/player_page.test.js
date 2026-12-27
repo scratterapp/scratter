@@ -1824,12 +1824,13 @@ test('a song stopped after MusicKit went on to it is started again (#652)', asyn
     assert.deepEqual(music.calls.at(-1), 'change 1');
 });
 
-test('a seek in a joined song counts from where it starts on the element (#652)', async () => {
+// The element lasts as long as has loaded once MusicKit had a song's last part with nothing queued.
+for (const duration of [Infinity, 139]) test(`a seek in a joined song counts from where it starts on the element, ${duration} s long (#652)`, async () => {
     const p = openPage();
     const music = await configure(p);
     music.isAuthorized = true;
     await loadWithNext(p, music, '1', '1', '2');
-    p.elements.push(elementAt(66.6, 0, 139));
+    p.elements.push({ ...elementAt(66.6, 0, 139), duration });
     await goOn(p, music, '2', '2', undefined, 66.6);
     p.page.amSeek(30);
     assert.equal(p.elements[0].currentTime, 96.6);
