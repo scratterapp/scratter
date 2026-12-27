@@ -1480,12 +1480,100 @@ test('Next to the queued song while paused leaves it paused at its start', async
     await loadWithNext(p, music, '1', '1', '2');
     next(p, '2', '2', undefined, 'amPause');
     await settle();
-    music.changes[0].resolve();
+    assert.equal(music.changes.length, 0);
+    assert.deepEqual([music.queues.length, music.queues[1].song, music.queues[1].startTime],
+                     [2, '2', 0]);
+    music.queues[1].resolve(queueOf());
     await settle();
-    assert.equal(music.paused, 1);
-    assert.deepEqual(music.seeks, [0]);
+    assert.deepEqual(music.seeks, []);
     assert.equal(music.played, 1);
     assert.equal(p.events().at(-1), 'am:state paused');
+});
+
+test('Pause right before a song change loads the next one paused at 0 without playing it (#711)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    music.state(S.playing);
+    p.page.amPause();
+    music.position = 1;
+    music.fire('nowPlayingItemDidChange', {});
+    p.page.amStop();
+    p.page.amLoad('2', '2', '3');
+    // The daemon sends amPause() in the next task, so amLoad() runs while wanted is still 'stop'.
+    await settle();
+    assert.equal(music.changes.length, 0);
+    assert.deepEqual([music.queues.length, music.queues[1].song, music.queues[1].startTime],
+                     [2, '2', 0]);
+    p.page.amPause();
+    music.queues[1].resolve(queueOf());
+    await settle();
+    assert.deepEqual(music.seeks, []);
+    assert.equal(music.played, 1);
+    assert.equal(p.events().at(-1), 'am:state paused');
+    p.page.amPlay();
+    assert.equal(music.played, 2);
+});
+
+test('Pause while changeToMediaAtIndex is running reloads from 0 instead of seeking (#711)', async () => {
+    for (const resume of [false, true]) {
+        const p = openPage();
+        const music = await configure(p);
+        await loadWithNext(p, music, '1', '1', '2');
+        p.page.amStop();
+        p.page.amLoad('2', '2');
+        await settle();
+        assert.equal(music.changes.length, 1);
+        p.page.amPause();
+        if (resume) p.page.amPlay();
+        music.changes[0].resolve();
+        await settle();
+        assert.equal(music.paused, 1);
+        assert.deepEqual(music.seeks, []);
+        assert.deepEqual([music.queues.length, music.queues[1].song, music.queues[1].startTime],
+                         [2, '2', 0]);
+        music.queues[1].resolve(queueOf());
+        await settle();
+        assert.equal(music.played, resume ? 2 : 1);
+        if (!resume) assert.equal(p.events().at(-1), 'am:state paused');
+    }
+});
+
+test('Pause while a joined song\'s amLoad settles reloads from 0 instead of seeking (#711)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    music.state(S.playing);
+    music.position = 1;
+    music.fire('nowPlayingItemDidChange', {});
+    p.page.amLoad('2', '2', '3');
+    p.page.amPause();
+    await settle();
+    assert.equal(music.paused, 1);
+    assert.deepEqual(music.seeks, []);
+    assert.deepEqual([music.queues.length, music.queues[1].song, music.queues[1].startTime],
+                     [2, '2', 0]);
+    music.queues[1].resolve(queueOf());
+    await settle();
+    assert.equal(music.played, 1);
+    assert.equal(p.events().at(-1), 'am:state paused');
+});
+
+test('Play while a load\'s seekToTime is still running waits for it', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amSeek(40);
+    p.page.amPause();
+    await settle();
+    music.seeking = deferred();
+    music.queues[0].resolve(queueOf());
+    await settle();
+    p.page.amPlay();
+    assert.equal(music.played, 0);
+    music.seeking.resolve();
+    await settle();
+    assert.equal(music.played, 1);
 });
 
 test('a seek asked for while the queued song starts is done once it has', async () => {

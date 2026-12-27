@@ -133,6 +133,8 @@ let clearing = false;     // ...and is being turned off, which takes them out ag
 let hadQueued = 0;        // how many songs MusicKit's queue had before them
 let endSent = false;      // am:ended has been printed for this load
 let stopped = false;      // amStop(), or an error after the end, has come since the last load
+let wasPlaying = false;   // wanted was 'play' before the last amStop()
+let held = false;         // amPause() or amStop() came while a load was under way
 let ready = false;        // the song has loaded and can play, pause and seek
 let loads = 0;            // counts loads, so a superseded one gives up
 let lastState = null;     // the last am:state line, so each is printed once
@@ -408,7 +410,7 @@ function playbackError(error) {
 // When the song before it ended, MusicKit has gone on to it by itself, and
 // starting it again would be heard, unless it isn't playing after all. While it
 // loads it's left alone: starting it then would bring back the gap.
-async function changeToNext(mine, next, wentOn) {
+async function changeToNext(mine, next, wentOn, playAfterStop) {
   if (!next || next.id !== songId || !next.item || next.item.isPlayable === false ||
       music.queue?.item?.(next.index) !== next.item) {
     return false;
@@ -420,6 +422,9 @@ async function changeToNext(mine, next, wentOn) {
     joined = true;
     return true;
   }
+  // Changing to it plays it. Skip it when the song isn't meant to play.
+  // An amStop() from a switch comes before amLoad(), and its amPlay() after.
+  if (wanted !== 'play' && !(wanted === 'stop' && playAfterStop)) return false;
   try {
     await music.changeToMediaAtIndex(next.index);
   } catch (e) {
@@ -479,6 +484,9 @@ async function load() {
   trackDone = false;
   lastState = null;
   const wentOn = endSent && !stopped;
+  const playAfterStop = wasPlaying;
+  wasPlaying = false;
+  held = false;
   stopped = false;
   endSent = false;
   const next = queued;
@@ -498,7 +506,7 @@ async function load() {
   // (amStop came before it), so it's applied once it has started.
   let startAt = null;
   const change = turn.then(() => mine === loads && limited(async () => {
-    if (await changeToNext(mine, next, wentOn)) return true;
+    if (await changeToNext(mine, next, wentOn, playAfterStop)) return true;
     if (mine !== loads) return false;
     // The start goes along: before a song first plays, seekToTime() only works
     // for a preview. MusicKit keeps it for the song until that has played, also
@@ -522,22 +530,27 @@ async function load() {
     load();
     return;
   }
-  ready = true;
-  setTimeout(() => { if (mine === loads) sendTrack(true); }, 2000);
-  if (started && wanted !== 'play') {
-    // Left where a load in this state leaves a song: at its start, not playing.
+  if (started && (wanted !== 'play' || held)) {
+    // MusicKit is already playing this song (changeToMediaAtIndex(), or it
+    // joined on), while the daemon paused or stopped meanwhile. Pausing and
+    // seeking to 0 doesn't rewind a full song before it has played, and audio
+    // played while paused was dropped, so load it again from its start (#711).
     music.pause();
-    if (seekTo === null) seekTo = 0;
+    load();
+    return;
   }
-  if (seekTo !== null) {
+  while (seekTo !== null) {
     const at = seekTo;
     seekTo = null;
     try { await music.seekToTime(at); } catch (e) { songError(mine, e); }
     if (mine !== loads) return;
   }
+  ready = true;
+  setTimeout(() => { if (mine === loads) sendTrack(true); }, 2000);
   if (wanted === 'play') {
     if (!started) play();
   } else {
+    if (started) music.pause();
     sayState(wanted === 'stop' ? 'stopped' : 'paused');
   }
   sendTrack();
@@ -760,11 +773,14 @@ window.amPlay = () => {
 
 window.amPause = () => {
   wanted = 'pause';
+  held = true;
   if (music && ready) music.pause();
 };
 
 window.amStop = () => {
+  wasPlaying = wanted === 'play';
   wanted = 'stop';
+  held = true;
   seekTo = null;
   atEnd = false;
   stopped = true;
