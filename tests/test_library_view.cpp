@@ -2269,17 +2269,22 @@ TEST_CASE("the player bar keeps its volume at the default and the smallest windo
     // The window opens 1024 wide (main_client.cpp), and can shrink to 640.
     for (const ImVec2 size : {ImVec2{1024.0f, 600.0f}, ImVec2{640.0f, 400.0f}}) {
         const Headless imgui{size};
+        ImGui::GetStyle().FontSizeBase = am::client::kBodySize;
         Scene scene;
         am::client::QueueView queue{&scene.library};
         scene.view.set_queue(&queue);
         REQUIRE(scene.wait_until_loaded());
         scene.frame();
-        const float em = ImGui::GetFontSize();
+        const float em = am::client::kBodySize;
         CHECK(scene.view.volume_width() >= em * 3.0f);
         // Wider windows get the full slider, narrow ones a shorter one.
         CHECK(scene.view.volume_width() <= em * 6.5f);
         // Its label starts right of the repeat button, not on top of it (#318).
         CHECK(scene.view.volume_gap() >= em * 0.5f);
+        // A length with one more digit takes some of its room.
+        scene.state.track_duration_micros = 754'000'000;
+        scene.frame();
+        CHECK(scene.view.volume_width() >= em * 3.0f);
     }
     const ImVec2 wide{1024.0f, 600.0f};
     const Headless imgui{wide};
@@ -3018,6 +3023,43 @@ TEST_CASE("the Menu key opens a song's menu, and Enter picks from it", "[library
     scene.press(ImGuiKey_Enter);
     CHECK(Scene::open_popups() == 0);
     CHECK(scene.wait_for_command(am::client::Command::AppendQueue));
+}
+
+TEST_CASE("a key pressed any time after a click on Search is the box's", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    s.open_search();
+    // An event buys two frames (FramePacer). The first ended open_search(); after
+    // the second the window sleeps until the next event, which can be the key.
+    s.scene.frame();
+    CHECK_FALSE(am::client::player_takes_keys());
+}
+
+TEST_CASE("so is one pressed after a tap on Search", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    REQUIRE(s.scene.wait_until_loaded());
+    const auto two_frames = [&] { // what an event buys (FramePacer)
+        s.scene.frame();
+        s.scene.frame();
+    };
+    // A tap's press and release come together, and ImGui spreads them over both.
+    ImGuiIO& io = ImGui::GetIO();
+    bool more = false;
+    for (int y = 0; y < 300 && !s.scene.view.search_open(); y += 6) {
+        io.AddMousePosEvent(80.0f, static_cast<float>(y));
+        two_frames();
+        (void)s.search_view.take_focus_asked();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        two_frames();
+        more = s.search_view.take_focus_asked();
+    }
+    REQUIRE(s.scene.view.search_open());
+    if (more) {
+        two_frames();
+    }
+    CHECK_FALSE(am::client::player_takes_keys());
 }
 
 TEST_CASE("Tab works again after Escape, and the player gets its keys back", "[library][view]") {
@@ -4637,6 +4679,30 @@ TEST_CASE("Add to library and Favorite on a song send it once and say how it wen
     CHECK(scene.server.requests() == before + 1);
     CHECK(scene.server.last_request().starts_with("POST " + path + " HTTP/1.1\r\n"));
     CHECK_FALSE(scene.view.asked_queue_request());
+}
+
+TEST_CASE("a song menu's entries turn gray while they can't be used", "[library][save]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    scene.server.answer("/v1/me/favorites?ids[songs]=1001",
+                        {.status = 202, .delay = std::chrono::seconds{2}});
+    const auto alphas = [] {
+        std::set<ImU32> seen;
+        const ImGuiWindow* menu = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+        for (const ImDrawVert& vertex : menu->DrawList->VtxBuffer) {
+            seen.insert(vertex.col >> IM_COL32_A_SHIFT);
+        }
+        return seen;
+    };
+    const auto gray = static_cast<ImU32>(std::lround(ImGui::GetStyle().DisabledAlpha * 255.0f));
+
+    REQUIRE(scene.open_song_menu(500.0f, 200, 420));
+    CHECK_FALSE(alphas().contains(gray));
+    pick_row(scene, 3); // Favorite
+    REQUIRE(scene.library.state().add.status == am::client::SongAddStatus::Adding);
+    REQUIRE(scene.open_song_menu(500.0f, 200, 420));
+    CHECK(alphas().contains(gray));
 }
 
 TEST_CASE("an album and a playlist from the catalog can be saved (#674)", "[library][save]") {
