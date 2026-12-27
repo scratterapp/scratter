@@ -16,12 +16,15 @@
 namespace {
 
 using am::client::kLibraryScreens;
+using am::client::kTextSizes;
 using am::client::kThemes;
 using am::client::LibraryScreen;
 using am::client::LibraryScreenKey;
 using am::client::load_window_settings;
 using am::client::read_window_settings_text;
 using am::client::save_window_settings;
+using am::client::TextSize;
+using am::client::TextSizeChoice;
 using am::client::Theme;
 using am::client::ThemeId;
 using am::client::window_settings_file;
@@ -112,6 +115,22 @@ TEST_CASE("a folder that isn't there is an error, not a crash", "[window_setting
     CHECK(load_window_settings(folder.path() / "gone") == WindowSettings{});
 }
 
+TEST_CASE("how albums and playlists are sorted is saved and read (#666)", "[window_settings]") {
+    using am::client::ListSort;
+    const Folder folder;
+    const WindowSettings settings{.albums_sort = ListSort::Artist,
+                                  .playlists_sort = ListSort::Added};
+    CHECK(window_settings_text(settings) ==
+          "theme=" + std::string{kThemes[0].key} + "\nalbums_sort=artist\nplaylists_sort=added\n");
+    CHECK(save_window_settings(folder.path(), settings).has_value());
+    CHECK(load_window_settings(folder.path()) == settings);
+    CHECK(read_window_settings_text("albums_sort=added\r\n").albums_sort == ListSort::Added);
+    for (const char* unknown : {"albums_sort=", "albums_sort=size", "playlists_sort=artist"}) {
+        CAPTURE(unknown);
+        CHECK(read_window_settings_text(unknown) == WindowSettings{});
+    }
+}
+
 TEST_CASE("where the window was survives being saved and read (#610)", "[window_settings]") {
     const Folder folder;
     WindowSettings settings{
@@ -138,6 +157,26 @@ TEST_CASE("a place that makes no sense is no place (#610)", "[window_settings]")
     }
 }
 
+TEST_CASE("the mini player's place is kept apart from the window's (#672)", "[window_settings]") {
+    const Folder folder;
+    const WindowSettings settings{
+        .theme = ThemeId::Paper,
+        .place =
+            am::client::WindowPlace{
+                .x = 10, .y = 40, .width = 900, .height = 700, .maximized = true},
+        .mini_place = am::client::WindowPlace{.x = 1500, .y = 40, .width = 400, .height = 160}};
+    CHECK(window_settings_text(settings) ==
+          "theme=paper\nplace=10,40,900,700\nmaximized=yes\nmini=1500,40,400,160\n");
+    CHECK(save_window_settings(folder.path(), settings).has_value());
+    CHECK(load_window_settings(folder.path()) == settings);
+
+    // Only a mini one, and one that makes no sense.
+    const auto only = read_window_settings_text("mini=1,2,400,160\nmaximized=yes\n");
+    CHECK_FALSE(only.place.has_value());
+    CHECK(only.mini_place == am::client::WindowPlace{.x = 1, .y = 2, .width = 400, .height = 160});
+    CHECK_FALSE(read_window_settings_text("mini=1,2,0,160\n").mini_place.has_value());
+}
+
 TEST_CASE("the screen survives being saved and read (#684)", "[window_settings]") {
     const Folder folder;
     for (const LibraryScreenKey& screen : kLibraryScreens) {
@@ -157,4 +196,24 @@ TEST_CASE("an unknown screen is the usual one (#684)", "[window_settings]") {
         CHECK(read_window_settings_text(bad) == WindowSettings{});
     }
     CHECK(read_window_settings_text("screen=home\r\n").screen == LibraryScreen::Home);
+}
+
+TEST_CASE("the text size survives being saved and read (#683)", "[window_settings]") {
+    const Folder folder;
+    for (const TextSizeChoice& size : kTextSizes) {
+        CAPTURE(size.key);
+        CHECK(save_window_settings(folder.path(), {.text_size = size.id}).has_value());
+        CHECK(load_window_settings(folder.path()).text_size == size.id);
+    }
+    CHECK(window_settings_text({.text_size = TextSize::Large}) == "theme=green\ntext_size=large\n");
+    CHECK(window_settings_text({.text_size = TextSize::Normal}) == "theme=green\n");
+}
+
+TEST_CASE("an unknown text size is the normal one (#683)", "[window_settings]") {
+    for (const char* bad :
+         {"text_size=", "text_size=huge", "text_size=Large", "text_size", "text_size=large "}) {
+        CAPTURE(bad);
+        CHECK(read_window_settings_text(bad) == WindowSettings{});
+    }
+    CHECK(read_window_settings_text("text_size=small\r\n").text_size == TextSize::Small);
 }

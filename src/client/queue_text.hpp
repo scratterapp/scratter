@@ -69,15 +69,18 @@ class KnownSongs {
             return;
         }
         const auto found = songs_.find(state.track_catalog_id);
+        // name_unloaded_song() gives a state the name without the length.
+        const std::uint64_t duration = state.track_duration_micros == 0 && found != songs_.end()
+                                           ? found->second.duration_micros
+                                           : state.track_duration_micros;
         if (found != songs_.end() && found->second.title == state.track_title &&
             found->second.artist == state.track_artist &&
-            found->second.duration_micros == state.track_duration_micros) {
+            found->second.duration_micros == duration) {
             return;
         }
-        songs_.insert_or_assign(state.track_catalog_id,
-                                KnownSong{.title = state.track_title,
-                                          .artist = state.track_artist,
-                                          .duration_micros = state.track_duration_micros});
+        songs_.insert_or_assign(state.track_catalog_id, KnownSong{.title = state.track_title,
+                                                                  .artist = state.track_artist,
+                                                                  .duration_micros = duration});
         ++changes_;
     }
 
@@ -121,6 +124,20 @@ class KnownSongs {
     std::shared_ptr<const PlaylistTracksPage> shown_songs_seen_;
     std::shared_ptr<const SearchPage> search_seen_;
 };
+
+// The daemon only has a song's name once its page has loaded it, and a queue
+// that's stopped doesn't load one until Play (#632). Until then `state` gets the
+// name the queue shows. Not the length: there's nothing to seek in yet.
+inline void name_unloaded_song(DaemonState& state, const KnownSongs& known) {
+    if (!state.has_track || state.track_source != common::TrackSource::Catalog ||
+        !state.track_title.empty()) {
+        return;
+    }
+    if (const KnownSong* song = known.find(state.track_catalog_id)) {
+        state.track_title = song->title;
+        state.track_artist = song->artist;
+    }
+}
 
 struct QueueRowText {
     std::string title;

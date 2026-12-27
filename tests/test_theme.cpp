@@ -208,3 +208,29 @@ TEST_CASE("a theme put on changes the colors the views and ImGui draw with (#470
     am::client::use_theme(am::client::kThemes[0].id);
     CHECK(am::client::palette::kText.x == am::client::kThemes[0].colors.text.x);
 }
+
+TEST_CASE("the style put on again doesn't scale what was scaled (#683)", "[theme]") {
+    const HeadlessImGui imgui;
+    am::client::apply_style(1.0f);
+    const ImGuiStyle usual = ImGui::GetStyle();
+    am::client::apply_style(1.3f);
+    am::client::apply_style(1.3f);
+    CHECK(ImGui::GetStyle().FontScaleDpi == 1.3f);
+    CHECK(ImGui::GetStyle().FontSizeBase == am::client::kBodySize);
+    am::client::apply_style(1.0f);
+    const ImGuiStyle& again = ImGui::GetStyle();
+    CHECK(again.WindowPadding.x == usual.WindowPadding.x);
+    CHECK(again.ScrollbarSize == usual.ScrollbarSize);
+    // Ones apply_style leaves alone, too.
+    CHECK(again.CellPadding.x == usual.CellPadding.x);
+    CHECK(again.IndentSpacing == usual.IndentSpacing);
+    CHECK(again.GrabMinSize == usual.GrabMinSize);
+}
+
+TEST_CASE("the text sizes go up from small to larger (#683)", "[theme]") {
+    using am::client::TextSize;
+    CHECK(am::client::text_factor(TextSize::Normal) == 1.0f);
+    CHECK(am::client::text_factor(TextSize::Small) < 1.0f);
+    CHECK(am::client::text_factor(TextSize::Large) > 1.0f);
+    CHECK(am::client::text_factor(TextSize::Larger) > am::client::text_factor(TextSize::Large));
+}

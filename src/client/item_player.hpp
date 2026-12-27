@@ -38,6 +38,15 @@ class ItemPlayer {
         problem_ = std::string{why};
     }
 
+    // Something under `id` was sent to the daemon already: id() and name() are
+    // about that from now on.
+    void sent(std::string_view id, std::string_view name) {
+        asked_ = 0;
+        id_ = std::string{id};
+        name_ = std::string{name};
+        problem_.clear();
+    }
+
     // With `shuffle` it starts at any song: the daemon shuffles only the ones after it.
     [[nodiscard]] std::optional<Play> take(std::mt19937_64* shuffle) {
         if (asked_ == 0) {

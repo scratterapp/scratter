@@ -299,6 +299,31 @@ TEST_CASE("removing the current item says what plays next", "[queue]") {
     CHECK(queue.index() == 0);
 }
 
+TEST_CASE("keeping only the current item takes out the rest (#677)", "[queue]") {
+    std::mt19937_64 rng{7}; // NOLINT(bugprone-random-generator-seed) same order every run
+    PlayQueue queue = queue_of(album(5), 3);
+    const std::uint32_t revision = queue.revision();
+    CHECK(queue.keep_only_current());
+    CHECK(ids(queue) == Ids{1003});
+    CHECK(queue.index() == 0);
+    CHECK(queue.revision() == revision + 1);
+
+    CHECK_FALSE(queue.keep_only_current());
+    CHECK(queue.revision() == revision + 1);
+
+    // With shuffle on, neither order keeps the rest.
+    PlayQueue shuffled = queue_of(album(5), 3);
+    CHECK(shuffled.set_shuffle(true, rng));
+    CHECK(shuffled.keep_only_current());
+    CHECK(shuffled.append(std::vector{song(7)}));
+    CHECK(shuffled.set_shuffle(false, rng));
+    CHECK(ids(shuffled) == Ids{1003, 7});
+
+    PlayQueue empty;
+    CHECK_FALSE(empty.keep_only_current());
+    CHECK(empty.revision() == 0);
+}
+
 TEST_CASE("removing one of two of the same song takes the one asked for", "[queue]") {
     PlayQueue queue = queue_of(std::vector{song(7), song(8), song(7)}, 2);
     CHECK(queue.remove(0, queue.revision()) == QueueRemoval::KeepPlaying);
@@ -565,7 +590,7 @@ TEST_CASE("both orders hold the same items through any changes", "[queue]") {
     std::uint32_t next_tag = 0;
 
     for (int step = 0; step < 5000; ++step) {
-        const std::size_t what = below(8);
+        const std::size_t what = below(9);
         CAPTURE(step, what);
         const std::uint32_t revision = queue.revision();
         const bool was_empty = queue.empty();
@@ -643,6 +668,12 @@ TEST_CASE("both orders hold the same items through any changes", "[queue]") {
             REQUIRE(tag_of(queue.current()) == added_tags[chosen]);
             REQUIRE(queue.index() == (queue.shuffled() ? 0 : chosen));
             current_stays = false;
+        } else if (what == 7 && below(5) == 0) {
+            changes = playing.size() > 1;
+            REQUIRE(queue.keep_only_current() == changes);
+            if (!was_empty) {
+                playing = original = {old_current};
+            }
         } else if (!was_empty) { // refused, and then another item plays
             REQUIRE_FALSE(queue.remove(0, revision - 1));
             REQUIRE_FALSE(queue.remove(queue.size(), revision));

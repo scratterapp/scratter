@@ -794,6 +794,7 @@ int run_daemon(int argc, char** argv) {
                 [&](const am::common::QueueMoveBody& body) {
                     return playback->move_item(body.from, body.to, body.revision);
                 },
+            .clear_queue = [&] { playback->clear_queue(); },
             .play_item =
                 [&](const am::common::QueuePlayItemBody& body) {
                     return playback->play_from_queue(body.index, body.revision);

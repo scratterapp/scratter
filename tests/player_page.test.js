@@ -1585,7 +1585,7 @@ test('after such an error the next song loads with setQueue', async () => {
     p.page.amPlay();
     await load(music);
     assert.equal(music.queues[2].song, '2');
-    assert.equal(music.queues[2].startTime, undefined);
+    assert.equal(music.queues[2].startTime, 0);
     assert.equal(music.laters.at(-1).song, '3');
     assert.deepEqual(p.events(), ['am:ready', 'am:ended 1']);
 });
@@ -1843,7 +1843,7 @@ test('a seek before the song has played goes along with its load', async () => {
     p.page.amPause();
     p.page.amLoad('1', '1');
     await settle();
-    assert.equal(music.queues[0].startTime, undefined);
+    assert.equal(music.queues[0].startTime, 0);
     p.page.amSeek(83.5); // while it loads
     music.queues[0].resolve(queueOf());
     await settle();
@@ -1855,6 +1855,62 @@ test('a seek before the song has played goes along with its load', async () => {
     await settle();
     assert.equal(music.queues[2].startTime, 20);
     assert.equal(music.played, 0);
+});
+
+test('a seek while MusicKit still starts the song leaves the audio element to it', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    p.elements.push(elementAt(1, 0, 50));
+    p.page.amSeek(120); // loads it again there
+    await settle();
+    music.currentPlaybackTime = 0;
+    music.queues[1].resolve(queueOf());
+    await settle();
+    p.elements[0].currentTime = 0;
+    p.elements[0].duration = 50; // as after a stop, so any later spot looks like its end
+    for (const to of [20, 90]) {
+        p.page.amSeek(to);
+        await settle();
+        assert.equal(p.elements[0].currentTime, 0);
+        assert.equal(music.queues.at(-1).startTime, to);
+        music.queues.at(-1).resolve(queueOf());
+        await settle();
+    }
+    heard(music);
+    p.page.amSeek(30);
+    assert.equal(p.elements[0].currentTime, 30);
+    assert.equal(music.queues.length, 4);
+});
+
+test('a song left before it played from a seek\'s spot starts at its beginning later', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amPause();
+    p.page.amLoad('1', '1', '2');
+    await settle();
+    music.queues[0].resolve(queueOf());
+    await settle();
+    p.page.amSeek(100);
+    await settle();
+    music.queues[1].resolve(queueOf());
+    await settle();
+    assert.equal(music.queues[1].startTime, 100);
+
+    // MusicKit would start it at 100 from its queue too, so it isn't put there.
+    p.page.amLoad('2', '2', '1');
+    p.page.amPlay();
+    await load(music);
+    await settle();
+    assert.equal(music.laters.length, 0);
+
+    p.page.amLoad('1', '3', '2');
+    await load(music);
+    assert.equal(music.queues[3].startTime, 0);
+    // That took the old spot's place, so from now on it can be queued again.
+    p.page.amLoad('2', '4', '1');
+    await load(music);
+    assert.equal(music.laters.at(-1).song, '1');
 });
 
 test('MusicKit moving on to the queued song without an end still ends the song', async () => {

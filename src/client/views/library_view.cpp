@@ -9,6 +9,7 @@
 #include "client/views/song_rows.hpp"
 
 #include <algorithm>
+#include <cfloat>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,6 +25,10 @@ using common::PlaybackState;
 // float on the background as rounded panels; in em.
 constexpr float kBarEms = 4.6f;
 constexpr float kGapEms = 0.5f;
+
+std::string_view playlist_label(const net::Playlist& playlist) {
+    return playlist.name.empty() ? std::string_view{"Untitled playlist"} : playlist.name;
+}
 
 void draw_library_heading(const Fonts& fonts, float em) {
     small_caps(fonts, "APPLE MUSIC", palette::kTextDim);
@@ -196,6 +201,10 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
             picked_.reset();
             clear_asked_queue();
             clear_active_playlist();
+            playlist_find_.clear();
+            if (albums_ != nullptr) {
+                albums_->clear_find();
+            }
         }
     }
 
@@ -235,10 +244,11 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     }
 
     if (find_.playlist != open_id_) {
-        const int next_box = find_.box_id + 1;
+        FindBox box = find_.box;
+        box.clear();
         find_ = {};
         find_.playlist = open_id_;
-        find_.box_id = next_box;
+        find_.box = box;
     }
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -289,8 +299,10 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     }
     // With the queue panel open, the middle gives up its right-hand side to it.
     const bool queue_panel = queue_open_ && queue_ != nullptr;
+    // Never most of a narrow window, however large the text (#683).
     const float queue_width =
-        queue_panel ? std::clamp(size.x * 0.30f, em * 16.0f, em * 24.0f) : 0.0f;
+        queue_panel ? std::min(std::clamp(size.x * 0.30f, em * 16.0f, em * 24.0f), size.x * 0.45f)
+                    : 0.0f;
     ImGui::BeginChild("##playlist", {-queue_width, upper_height},
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     const bool signed_in = state.has_auth && state.auth == AuthState::SignedIn;
@@ -321,6 +333,9 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         search_->draw(fonts, state, link, song_menu_, refused(search_->asked_id()));
         if (home_ != nullptr && search_->asked_request() != before) {
             home_->forget_play(); // a song from the search plays instead
+        }
+        if (auto play = search_->take_artist_play()) {
+            queue_and_play(std::move(play->queue), play->name, play->id, play->name, state, link);
         }
     } else if (settings_open_ && settings_ != nullptr) {
         settings_->draw(fonts, state, link);
@@ -386,7 +401,9 @@ void LibraryView::follow_item_page() {
     }
     if (std::optional<ShownItem> item = song_menu_.take_shown(); item && albums_ != nullptr) {
         covered_scroll_ = ImGui::GetScrollY();
+        const bool artist = search_open_ && search_->artist_open();
         albums_->show(std::move(*item), home_open_     ? "Back to Home"
+                                        : artist       ? "Back to the artist"
                                         : search_open_ ? "Back to Search"
                                                        : "All albums");
         item_page_ = true;
@@ -416,7 +433,8 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     }
     if (search_ != nullptr) {
         ImGui::PushID("search");
-        if (side_bar_item("Search", search_open_) && (!search_open_ || item_page_)) {
+        if (side_bar_item("Search", search_open_) &&
+            (!search_open_ || item_page_ || search_->artist_open())) {
             close_panes();
             search_open_ = true;
             search_->focus_box();
@@ -497,24 +515,45 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     }
 
     const auto& playlists = lib.playlists->playlists;
+    const std::vector<std::size_t>& shown = draw_playlist_tools(lib.playlists);
+    if (shown.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
+        ImGui::TextWrapped("No playlist has those words");
+        ImGui::PopStyleColor();
+        return;
+    }
     const float row_height = em * 1.7f + ImGui::GetStyle().ItemSpacing.y;
     ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int>(playlists.size()), row_height);
+    clipper.Begin(static_cast<int>(shown.size()), row_height);
     while (clipper.Step()) {
         for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
-            const auto i = static_cast<std::size_t>(row);
-            ImGui::PushID(row);
+            const std::size_t i = shown[static_cast<std::size_t>(row)];
+            ImGui::PushID(static_cast<int>(i));
             const bool open = !pane_open && playlists[i].id == open_id_;
-            const std::string_view label = playlists[i].name.empty()
-                                               ? std::string_view{"Untitled playlist"}
-                                               : playlists[i].name;
-            if (side_bar_item(label, open) && !open) {
+            if (side_bar_item(playlist_label(playlists[i]), open) && !open) {
                 open_ = i;
                 open_songs_of(playlists[i].id, lib);
             }
             ImGui::PopID();
         }
     }
+}
+
+const std::vector<std::size_t>&
+LibraryView::draw_playlist_tools(const std::shared_ptr<const PlaylistListPage>& page) {
+    find_box("Find a playlist", playlist_find_, flags(ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_F),
+             "Ctrl+Shift+F", -FLT_MIN);
+    sort_menu(playlist_sort_, false, -FLT_MIN);
+    ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.2f});
+    return playlist_order_.rows(page, playlist_find_.words(), playlist_sort_, [&] {
+        std::vector<ListNames> names;
+        names.reserve(page->playlists.size());
+        for (const net::Playlist& playlist : page->playlists) {
+            names.push_back(
+                {.name = playlist_label(playlist), .artist = {}, .added = playlist.added});
+        }
+        return names;
+    });
 }
 
 void LibraryView::open_songs_of(std::string_view playlist_id, LibraryState& lib) {
@@ -697,24 +736,9 @@ void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
 
 void LibraryView::draw_find_box(std::span<const net::Song> tracks) {
     const float em = ImGui::GetFontSize();
-    if (ImGui::IsKeyChordPressed(flags(ImGuiMod_Ctrl, ImGuiKey_F)) &&
-        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
-        ImGui::SetKeyboardFocusHere();
-    }
-    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, em * 16.0f));
-    ImGui::PushID(find_.box_id);
-    ImGui::InputTextWithHint(
-        "##find", songs_open() ? "Find in your songs" : "Find in this playlist", find_.box.data(),
-        find_.box.size(), ImGuiInputTextFlags_EscapeClearsAll);
-    ImGui::PopID();
-    // Ctrl+F shows ImGui's focus, which keeps the player's keys from it: done
-    // here, they're the player's again (player_takes_keys()).
-    if (ImGui::IsItemDeactivated() &&
-        (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
-         ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {
-        ImGui::SetNavCursorVisible(false);
-    }
-    ImGui::SetItemTooltip("Ctrl+F");
+    find_box(songs_open() ? "Find in your songs" : "Find in this playlist", find_.box,
+             flags(ImGuiMod_Ctrl, ImGuiKey_F), "Ctrl+F",
+             std::min(ImGui::GetContentRegionAvail().x, em * 16.0f));
     if (find_.rows) {
         ImGui::SameLine(0.0f, em * 0.8f);
         ImGui::AlignTextToFramePadding();
@@ -916,7 +940,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     if (!tracks.empty()) {
         draw_find_box(tracks);
         // Only worked out again for other words or songs, not every frame.
-        const std::string_view words{find_.box.data()};
+        const std::string_view words = find_.box.words();
         if (words != find_.words || find_.tracks.lock() != lib.tracks ||
             find_.sorted_by != find_.order) {
             find_.words = words;
@@ -1009,7 +1033,16 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     // What plays, on the left. A click there goes back to the now-playing view.
     const float mini = bar_height - em * 1.6f;
     const ImVec2 mini_at{window_at.x + em * 1.2f, top + em * 0.8f};
-    const float info_width = std::min(size.x * 0.28f, em * 16.0f);
+    // The middle controls: Previous, play/pause and next, with shuffle and
+    // repeat outside them.
+    const float center_x = window_at.x + size.x * 0.5f;
+    const float radius = em * 1.05f;
+    const float small = em * 0.75f;
+    const float skip_apart = radius + em * 0.9f + small;
+    const float shuffle_left = center_x - skip_apart - small * 3.0f - em * 0.6f;
+    // With large text in a narrow window the title stops short of shuffle (#683).
+    const float info_width =
+        std::min({size.x * 0.28f, em * 16.0f, shuffle_left - em * 0.5f - mini_at.x});
     ImGui::SetCursorScreenPos(mini_at);
     if (ImGui::InvisibleButton("##now playing", {info_width, mini}, ImGuiButtonFlags_EnableNav)) {
         screen = Screen::NowPlaying;
@@ -1033,15 +1066,10 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
 
     // Previous, play/pause and next in the middle, as in the now-playing
     // view (#345), with where playback is under them.
-    const float center_x = window_at.x + size.x * 0.5f;
-    const float radius = em * 1.05f;
-    const float small = em * 0.75f;
     const float buttons_y = top + bar_height * 0.40f;
-    const float skip_apart = radius + em * 0.9f + small;
     // Shuffle left of Previous (#468), as far out as repeat is on the right.
     shuffle_.follow(state);
-    ImGui::SetCursorScreenPos(
-        {center_x - skip_apart - small * 3.0f - em * 0.6f, buttons_y - small});
+    ImGui::SetCursorScreenPos({shuffle_left, buttons_y - small});
     shuffle_.draw("##shuffle", small, link);
     if (const std::optional<RequestId> asked = shuffle_.take_request()) {
         keep_active_playlist(*asked, state);
@@ -1108,17 +1136,24 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     }
     ImGui::PopFont();
 
-    // The two toggles at the right end (#376): the queue panel, then the
-    // now-playing view, lit while they're on. The volume sits left of them.
+    // The toggles at the right end (#376): the queue panel, the mini player
+    // (#672), then the now-playing view, lit while they're on. The volume sits
+    // left of them, and they're small enough for it in the smallest window.
     const float middle_y = top + bar_height * 0.5f;
-    const float toggle_radius = em * 0.95f;
-    const float toggle_gap = em * 0.5f;
+    const float toggle_radius = em * 0.85f;
+    const float toggle_gap = em * 0.3f;
     float toggles_left = window_at.x + size.x - em * 1.5f;
     toggles_left -= toggle_radius * 2.0f;
     ImGui::SetCursorScreenPos({toggles_left, middle_y - toggle_radius});
     if (round_button("##now playing toggle", "Now playing (Esc goes back)", Icon::Expand,
                      toggle_radius, false, true)) {
         screen = Screen::NowPlaying;
+    }
+    toggles_left -= toggle_gap + toggle_radius * 2.0f;
+    ImGui::SetCursorScreenPos({toggles_left, middle_y - toggle_radius});
+    if (round_button("##mini player toggle", "Mini player (Ctrl+M)", Icon::Mini, toggle_radius,
+                     false, true)) {
+        mini_asked_ = true;
     }
     if (queue_ != nullptr) {
         toggles_left -= toggle_gap + toggle_radius * 2.0f;
