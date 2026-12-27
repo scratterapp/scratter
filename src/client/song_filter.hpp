@@ -53,19 +53,25 @@ namespace am::client {
     return plain;
 }
 
-// The rows of the songs that have every word of `words`, in order. Without any
-// words that's all of them.
-[[nodiscard]] inline std::vector<std::size_t> rows_with(std::span<const net::Song> songs,
-                                                        std::string_view words) {
-    const std::string wanted = plain_letters(words);
+// The words in `text`, between spaces.
+[[nodiscard]] inline std::vector<std::string_view> words_of(std::string_view text) {
     std::vector<std::string_view> each;
-    for (std::string_view rest = wanted; !rest.empty();) {
+    for (std::string_view rest = text; !rest.empty();) {
         const std::size_t end = std::min(rest.find(' '), rest.size());
         if (end > 0) {
             each.push_back(rest.substr(0, end));
         }
         rest.remove_prefix(std::min(end + 1, rest.size()));
     }
+    return each;
+}
+
+// The rows of the songs that have every word of `words`, in order. Without any
+// words that's all of them.
+[[nodiscard]] inline std::vector<std::size_t> rows_with(std::span<const net::Song> songs,
+                                                        std::string_view words) {
+    const std::string wanted = plain_letters(words);
+    const std::vector<std::string_view> each = words_of(wanted);
     std::vector<std::size_t> rows;
     for (std::size_t row = 0; row < songs.size(); ++row) {
         const std::string title = plain_letters(songs[row].title);

@@ -37,7 +37,9 @@ constexpr std::array kShortcuts{
     Shortcut{.keys = "Left, Right", .what = "Previous or next song"},
     Shortcut{.keys = "Up, Down", .what = "Volume"},
     Shortcut{.keys = "M", .what = "Mute"},
-    Shortcut{.keys = "Ctrl+F", .what = "Find a song in the open playlist"},
+    Shortcut{.keys = "Ctrl+F", .what = "Find a song in the open playlist, or an album"},
+    Shortcut{.keys = "Ctrl+Shift+F", .what = "Find a playlist"},
+    Shortcut{.keys = "Ctrl+M", .what = "Mini player, and back"},
     Shortcut{.keys = "Tab", .what = "Move between buttons, then Space presses one"},
     Shortcut{.keys = "Esc", .what = "Give the keys back to the player, or leave Now playing"},
 };
@@ -66,6 +68,10 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     ImGui::Dummy({0.0f, em * 0.8f});
     heading(fonts, "THEME");
     draw_themes();
+
+    ImGui::Dummy({0.0f, em * 1.2f});
+    heading(fonts, "TEXT SIZE");
+    draw_text_sizes();
 
     if (state.has_equalizer) {
         ImGui::Dummy({0.0f, em * 1.2f});
@@ -166,6 +172,24 @@ void SettingsView::draw_themes() {
                                               {mark.x + em * 0.25f, mark.y + em * 0.25f},
                                               {mark.x + em * 0.75f, mark.y - em * 0.3f}}};
             draw.AddPolyline(tick.data(), static_cast<int>(tick.size()), to_u32(kText), em * 0.12f);
+        }
+    }
+}
+
+void SettingsView::draw_text_sizes() {
+    const float em = ImGui::GetFontSize();
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    for (const TextSizeChoice& size : kTextSizes) {
+        if (size.id != kTextSizes[0].id) {
+            ImGui::SameLine(0.0f, em * 0.5f);
+            // As many to a line as fit.
+            const float wide = ImGui::CalcTextSize(size.name).x + em * 1.8f; // chip()'s padding
+            if (ImGui::GetCursorScreenPos().x + wide > right) {
+                ImGui::NewLine();
+            }
+        }
+        if (chip(size.name, text_size_ == size.id)) {
+            text_size_ = size.id;
         }
     }
 }

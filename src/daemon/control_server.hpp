@@ -41,6 +41,7 @@ struct TrackHooks {
     std::function<common::CommandStatus(std::span<const common::QueueItem>)> play_next;
     std::function<common::CommandStatus(const common::QueueRemoveBody&)> remove;
     std::function<common::CommandStatus(const common::QueueMoveBody&)> move;
+    std::function<void()> clear_queue;
     std::function<common::CommandStatus(const common::QueuePlayItemBody&)> play_item;
     struct NextAnswer {
         common::CommandStatus status = common::CommandStatus::Ok;

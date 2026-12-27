@@ -13,20 +13,25 @@ namespace am::client {
 
 class SettingsView {
   public:
-    SettingsView(ThemeId theme, std::string version, std::string repo_url = {})
-        : theme_(theme), version_(std::move(version)), repo_url_(std::move(repo_url)) {}
+    SettingsView(ThemeId theme, std::string version, std::string repo_url = {},
+                 TextSize text_size = TextSize::Normal)
+        : theme_(theme), text_size_(text_size), version_(std::move(version)),
+          repo_url_(std::move(repo_url)) {}
 
     void draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link);
 
     [[nodiscard]] ThemeId theme() const { return theme_; }
+    [[nodiscard]] TextSize text_size() const { return text_size_; }
 
     [[nodiscard]] const EqualizerPanel& equalizer() const { return equalizer_; }
 
   private:
     void draw_themes();
+    void draw_text_sizes();
     void draw_auth_problems(const DaemonState& state) const;
 
     ThemeId theme_;
+    TextSize text_size_;
     EqualizerPanel equalizer_;
     std::string version_;
     std::string repo_url_;

@@ -332,7 +332,9 @@ contract between the two, so the page and the daemon side can be written apart.
 `tests/player_page.test.js` holds the page to it without a browser: ctest runs
 the page's script under Node with a fake MusicKit, in the orders the daemon's
 calls and MusicKit's answers can come in, and checks the `am:` lines it prints.
-It's left out of the build where CMake finds no Node (18 or newer). What
+`tests/seek_pauses.test.js` runs the same script together with the daemon's
+playback code, on a made-up clock, and measures the silence after a seek. Both
+are left out of the build where CMake finds no Node (18 or newer). What
 MusicKit itself does is still for the hand test below.
 
 MusicKit JS loads from Apple's CDN without an integrity hash. Apple serves it
