@@ -186,7 +186,10 @@ class FakeMusic {
         }
     }
     advance(ms) {
-        if (!this.element.advance(ms)) return;
+        const before = this.currentPlaybackTime;
+        const over = this.element.advance(ms);
+        if (this.currentPlaybackTime !== before) this.fire('playbackTimeDidChange');
+        if (!over) return;
         if (this.element.endless) {
             this.goTo(this.nowPlayingItemIndex + 1);
         } else {
@@ -222,7 +225,7 @@ class Player {
     // Leaves song 1 playing at `at` seconds, with `queue` as the daemon's queue.
     async start({ at, queue = '1 2' }) {
         await this.command(`queue ${queue}`);
-        await this.listen(1000);
+        await this.listen(2000); // MusicKit's clock, in whole seconds, has moved
         this.music.element.time = at;
         this.music.element.load(at);
         // The daemon's position follows with a seek of its own.
