@@ -86,7 +86,7 @@ TEST_CASE("bad command lines are refused with a reason", "[amctl]") {
     CHECK_FALSE(parse({"pause", "--name", "x"}).has_value()); // --name goes first
 }
 
-TEST_CASE("status and watch take --json and nothing else", "[amctl]") {
+TEST_CASE("status, watch and queue take --json and nothing else", "[amctl]") {
     CHECK_FALSE(parse({"status"})->json);
     CHECK(parse({"status", "--json"})->json);
     CHECK(parse({"watch", "--json"})->json);
@@ -95,6 +95,13 @@ TEST_CASE("status and watch take --json and nothing else", "[amctl]") {
     CHECK_FALSE(parse({"status", "--yaml"}).has_value());
     CHECK_FALSE(parse({"status", "--json", "--json"}).has_value());
     CHECK_FALSE(parse({"play", "--json"}).has_value());
+
+    CHECK_FALSE(parse({"queue"})->json);
+    CHECK(parse({"queue", "--json"})->json);
+    CHECK(parse({"queue", "--json"})->command == Command::ShowQueue);
+    CHECK_FALSE(parse({"queue", "--json", "tone"}).has_value());
+    CHECK_FALSE(parse({"queue", "tone", "--json"}).has_value());
+    CHECK_FALSE(parse({"queue", "add", "--json"}).has_value());
 }
 
 // coverage() itself is checked against a running daemon in test_daemon.cpp.
