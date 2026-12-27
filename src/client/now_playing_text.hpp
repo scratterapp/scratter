@@ -210,6 +210,9 @@ inline std::string command_failure_text(const CommandResult& result,
     case Command::SetShuffle:
         verb = "change shuffle";
         break;
+    case Command::SetAutoplay:
+        verb = "change autoplay";
+        break;
     case Command::SetEqualizer:
         verb = "set the equalizer";
         break;

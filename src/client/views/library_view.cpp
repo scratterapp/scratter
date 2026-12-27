@@ -347,17 +347,31 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
 
-    // The queue, a rounded panel like the side bar, down the right.
+    // The queue, a rounded panel like the side bar, down the right. Its name and the autoplay
+    // button stay while the rest scrolls.
     if (queue_panel) {
         ImGui::SameLine(0.0f, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, em * 1.5f});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
         ImGui::BeginChild("##queue", {queue_width - gap, upper_height},
                           ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleVar(); // or the tooltips in it have none either
+        ImGui::SetCursorPos({em * 1.2f, em * 1.5f});
+        small_caps(fonts, "PLAY QUEUE", palette::kTextDim);
+        autoplay_.follow(state);
+        if (autoplay_.offered()) {
+            const float radius = em * 1.05f;
+            ImGui::SetCursorPos({queue_width - gap - em * 1.2f - radius * 2.0f, em * 0.8f});
+            autoplay_.draw("##autoplay", radius, link);
+        }
+        ImGui::SetCursorPos({0.0f, em * 3.1f});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, 0.0f});
+        ImGui::BeginChild("##rows", {0.0f, 0.0f}, ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleVar();
         if (const std::optional<QueueEdit> edit = queue_->draw(fonts, state)) {
             send_queue_edit(*edit, state, link);
         }
         ImGui::EndChild();
-        ImGui::PopStyleVar();
+        ImGui::EndChild();
     }
 
     ImGui::PopStyleVar(2);
