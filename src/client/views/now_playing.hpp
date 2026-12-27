@@ -26,8 +26,8 @@ struct PlayerKeys {
     bool mute = false;
 
     // Left and right go back and skip ahead, or with Shift 10 seconds in the song.
-    // Holding one down (`repeat`) moves once, not through the whole queue.
-    void press_sideways(bool right, bool shift, bool repeat);
+    // A key `held` down moves once, not through the whole queue.
+    void press_sideways(bool right, bool shift, bool held);
 };
 
 // Ask before taking these keys: ImGui needs them for keyboard navigation, text fields and popups.

@@ -21,8 +21,8 @@ using common::PlaybackState;
 
 } // namespace
 
-void PlayerKeys::press_sideways(bool right, bool shift, bool repeat) {
-    if (repeat) {
+void PlayerKeys::press_sideways(bool right, bool shift, bool held) {
+    if (held) {
         return;
     }
     if (shift) {
