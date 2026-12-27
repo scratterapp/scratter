@@ -603,12 +603,12 @@ std::optional<QueueList> get_queue(Connection& c) {
     return read_queue(*frame);
 }
 
-int show_queue(Connection& c) {
+int show_queue(Connection& c, bool json) {
     const auto queue = get_queue(c);
     if (!queue) {
         return kExitFailed;
     }
-    print_queue(*queue, false);
+    print_queue(*queue, json);
     return kExitOk;
 }
 
@@ -1067,7 +1067,7 @@ int main(int argc, char** argv) {
     case Command::Watch:
         return watch(*connection, args->json);
     case Command::ShowQueue:
-        return show_queue(*connection);
+        return show_queue(*connection, args->json);
     case Command::QueueRemove:
     case Command::QueueMove:
     case Command::QueuePlay:
