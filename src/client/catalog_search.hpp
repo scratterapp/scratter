@@ -70,13 +70,13 @@ struct ArtistState {
 // What find_parent() came to: the song's artist or album, or why there's none.
 struct FoundParent {
     net::SongParent kind = net::SongParent::Artist;
-    std::string problem; // empty: found
-    std::string id;
-    std::string name;
+    std::string problem{}; // empty: found
+    std::string id{};
+    std::string name{};
     // An album's only.
-    std::string by;
-    std::string href;
-    std::string artwork_url;
+    std::string by{};
+    std::string href{};
+    std::string artwork_url{};
     std::uint32_t artwork_width = 0;
 };
 
