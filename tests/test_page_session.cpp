@@ -141,6 +141,35 @@ TEST_CASE("a new next song goes to the page, and with the song when it loads aga
     CHECK(browser.take() == Strings{"run amLoad(1, 3)"});
 }
 
+TEST_CASE("a station is asked for again until the page answers (#484)") {
+    FakeBrowser browser;
+    PageSession<FakeBrowser> session(browser);
+    const auto now = Clock::now();
+    session.ask_station("amStation(1)"); // before the page is up
+    CHECK(session.opening(kPlayerUrl) == kPlayer);
+    CHECK(browser.take().empty());
+    session.page_loaded(kPlayerUrl, now);
+    CHECK(browser.take() == Strings{"run amStation(1)"});
+    CHECK(session.page_gone(now).has_value()); // it went away without an answer
+    session.page_loaded(kPlayerUrl, now);
+    CHECK(browser.take() == Strings{"run amStation(1)"});
+
+    std::string answer = "am:station 1 5";
+    session.page_line(answer);
+    session.reload_now();
+    browser.take();
+    session.page_loaded(kPlayerUrl, now);
+    CHECK(browser.take().empty());
+
+    session.ask_station("amStation(2)"); // a page that's up is asked at once
+    CHECK(browser.take() == Strings{"run amStation(2)"});
+    session.load_film("amLoadFilm()", true); // and a film's can't be asked
+    session.show_player();
+    browser.take();
+    session.page_loaded(kPlayerUrl, now);
+    CHECK(browser.take().empty());
+}
+
 TEST_CASE("similar songs are only asked of a page that has the song") {
     FakeBrowser browser;
     PageSession<FakeBrowser> session(browser);

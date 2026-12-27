@@ -17,6 +17,8 @@
 #include <optional>
 #include <random>
 #include <span>
+#include <string>
+#include <string_view>
 
 namespace am::daemon {
 
@@ -45,6 +47,7 @@ enum class PageVerdict : std::uint8_t {
     Stop,
     Retry,
     AddSimilar,
+    TakeStation,
 };
 
 struct PlaybackHooks {
@@ -56,6 +59,10 @@ struct PlaybackHooks {
     std::function<void(std::uint64_t catalog_id)> next_song_changed;
     // The queue ends with this load's song and autoplay is on (#469).
     std::function<void(std::uint64_t load)> find_similar;
+    // Some songs of a station, for judge() to match by `number` (#484).
+    std::function<void(std::string_view id, std::uint64_t number)> ask_station;
+    // How the last play_station() that returned Ok ended, once: the queue has its songs, or Failed.
+    std::function<void(CommandStatus)> station_done;
     std::function<void(std::chrono::microseconds to)> seek_page;
     std::function<void()> sync_outputs;
     // So the request's ack goes out before what the switch or seek announces.
@@ -70,6 +77,12 @@ struct PlaybackHooks {
 };
 
 inline constexpr std::chrono::seconds kEndOfSongGrace{3};
+
+// A station is asked for more songs when fewer than this many are left to play.
+inline constexpr std::size_t kStationAhead = 3;
+
+// Longer than the page takes at most: MusicKit JS and configure(), then the station itself.
+inline constexpr std::chrono::seconds kStationWait{60};
 
 // How long a page may say nothing before it's taken as hung (#425). Longer than a cold start: 15 s
 // for MusicKit JS, then configure().
@@ -167,6 +180,12 @@ class Playback {
     // How many of `songs` went into the queue: not the ones already there, unless they all are.
     [[nodiscard]] std::size_t add_similar(std::span<const std::uint64_t> songs);
 
+    // A station replaces the queue once its first songs are there, and goes on adding more until
+    // something else replaces it (#484). Not from a film: its page can't ask.
+    [[nodiscard]] CommandStatus play_station(std::string_view id);
+    // How many of `songs` went into the queue. None means the station had none to give.
+    [[nodiscard]] std::size_t take_station(std::span<const std::uint64_t> songs);
+
     // MusicKit keeps a loaded song as it was, so a preview reloads in full from 0 (#163).
     [[nodiscard]] CommandStatus on_signed_in();
 
@@ -210,6 +229,10 @@ class Playback {
     void end_song_if_stuck();
     void reload_page_if_silent();
     void find_similar_if_last();
+    void ask_station(std::string_view id, bool first);
+    void top_up_station();
+    void stop_station();
+    void end_station();
     [[nodiscard]] std::chrono::steady_clock::time_point now() const;
     void request_song(bool again);
     [[nodiscard]] bool note_press();
@@ -231,6 +254,16 @@ class Playback {
     bool autoplay_ = false;
     std::uint64_t similar_asked_ = 0; // the load similar songs were last asked for
     std::uint64_t similar_added_ = 0; // the load they were last added after
+    struct StationAsk {
+        std::uint64_t number;
+        bool first; // for station_wanted_, or else more songs for station_
+        std::chrono::steady_clock::time_point at;
+    };
+    std::string station_;        // the queue goes on with its songs; empty for none
+    std::string station_wanted_; // asked for, and to replace the queue
+    std::optional<StationAsk> station_ask_;
+    std::uint64_t station_number_ = 0;
+    std::uint64_t station_dry_ = 0; // the load during which it had no more songs
     // Until am:track arrives, `song_` is for another id or empty.
     std::uint64_t song_id_ = 0;
     std::uint64_t song_load_ = 0;

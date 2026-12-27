@@ -444,6 +444,14 @@ int run_daemon(int argc, char** argv) {
     // address of the sign-in page. The host makes one for each
     // BrowserHost::sign_in() call, in order, so the next one is the front's.
     std::deque<am::daemon::ClientId> sign_in_askers;
+    // The station the page can't be asked about before it has the developer token.
+    struct StationQuestion {
+        std::string id;
+        std::uint64_t number;
+    };
+    std::optional<StationQuestion> station_wants_token;
+    // Answers about stations that came just as something else took over the page.
+    std::vector<am::daemon::PageEvent> station_answers;
     // Keeps the page's MusicKit signed in or out as the keyring says
     // (sign_in_sync.hpp).
     am::daemon::SignInSync page_sign_in(
@@ -646,6 +654,8 @@ int run_daemon(int argc, char** argv) {
                     for (auto& event : cef->take_page_events()) {
                         if (is_sign_in_event(event)) {
                             on_sign_in_event(event);
+                        } else if (event.kind == am::daemon::PageEventKind::Station) {
+                            station_answers.push_back(std::move(event));
                         } else {
                             forget_refused_token(event);
                         }
@@ -679,6 +689,28 @@ int run_daemon(int argc, char** argv) {
                                      static_cast<unsigned long long>(playback->song_id()));
                         cef->find_similar(load);
                     }
+                },
+            .ask_station =
+                [&](std::string_view id, std::uint64_t number) {
+                    std::fprintf(stderr, "asking for songs of station %.*s\n",
+                                 static_cast<int>(id.size()), id.data());
+                    if (page_open != Page::Player) { // a film's, from before
+                        page_open = Page::Player;
+                        cef->show_player();
+                    }
+                    if (cef->has_developer_token()) {
+                        cef->ask_station(id, number);
+                        return;
+                    }
+                    station_wants_token = {.id = std::string(id), .number = number};
+                    token_reader.start(playback->song_load()); // and for a song waiting on it
+                },
+            .station_done =
+                [&](CommandStatus status) {
+                    if (status != CommandStatus::Ok) {
+                        std::fprintf(stderr, "the station isn't played\n");
+                    }
+                    server->station_result(status);
                 },
             .seek_page =
                 [&](microseconds to) {
@@ -795,6 +827,7 @@ int run_daemon(int argc, char** argv) {
                     return playback->move_item(body.from, body.to, body.revision);
                 },
             .clear_queue = [&] { playback->clear_queue(); },
+            .play_station = [&](std::string_view id) { return playback->play_station(id); },
             .play_item =
                 [&](const am::common::QueuePlayItemBody& body) {
                     return playback->play_from_queue(body.index, body.revision);
@@ -1127,12 +1160,18 @@ int run_daemon(int argc, char** argv) {
         // Or for a sign-in, whose page needs it as much as a song does.
         const bool for_sign_in = cef && std::exchange(sign_in_wants_token, false) &&
                                  user_token.state() == am::common::AuthState::SigningIn;
-        const bool wanted =
-            (for_this_song || for_next_song || for_sign_in) && !cef->has_developer_token();
+        const auto station = std::exchange(station_wants_token, std::nullopt);
+        const bool wanted = (for_this_song || for_next_song || for_sign_in || station) &&
+                            !cef->has_developer_token();
         // A sign-in goes on once the host has the developer token (this one,
         // or one a song read meanwhile), with an address for each client that
         // asked meanwhile, and can't without it.
-        auto go_on_with_sign_in = [&] {
+        auto go_on_with_the_rest = [&] {
+            if (station && cef->has_developer_token()) {
+                cef->ask_station(station->id, station->number);
+            } else if (station) {
+                (void)playback->take_station({}); // no answer to wait for
+            }
             if (!for_sign_in) {
                 return;
             }
@@ -1146,17 +1185,20 @@ int run_daemon(int argc, char** argv) {
             }
         };
         if (!read.token) {
-            std::fprintf(stderr, "can't %s: %s\n", for_sign_in ? "sign in" : "play the song",
+            std::fprintf(stderr, "can't %s: %s\n",
+                         for_sign_in ? "sign in"
+                         : station   ? "play the station"
+                                     : "play the song",
                          read.token.error().c_str());
             if (wanted && for_this_song) {
                 playback->stop_song();
             }
-            go_on_with_sign_in();
+            go_on_with_the_rest();
             return;
         }
         if (!wanted) {
             am::net::wipe_secret(*read.token); // nobody wants a song any more, or the page has one
-            go_on_with_sign_in();
+            go_on_with_the_rest();
             return;
         }
         if (!cef->set_developer_token(std::move(*read.token))) { // wipes ours either way
@@ -1164,13 +1206,13 @@ int run_daemon(int argc, char** argv) {
                 playback
                     ->stop_song(); // the host said why; amLoad() without amConfigure() can't play
             }
-            go_on_with_sign_in();
+            go_on_with_the_rest();
             return;
         }
         if (for_this_song) {
             send_song(playback->song_id(), playback->song_load());
         }
-        go_on_with_sign_in();
+        go_on_with_the_rest();
     };
     auto on_page_event = [&](am::daemon::PageEvent& event) {
         using am::daemon::PageVerdict;
@@ -1215,6 +1257,12 @@ int run_daemon(int argc, char** argv) {
         case PageVerdict::Stop:
             playback->stop_song();
             return;
+        case PageVerdict::TakeStation:
+            if (const std::size_t added = playback->take_station(event.songs); added > 0) {
+                std::fprintf(stderr, "station: added %zu songs to the queue\n", added);
+                server->broadcast_queue();
+            }
+            return;
         case PageVerdict::AddSimilar:
             if (const std::size_t added = playback->add_similar(event.songs); added > 0) {
                 std::fprintf(stderr, "autoplay: added %zu songs to the queue\n", added);
@@ -1229,6 +1277,9 @@ int run_daemon(int argc, char** argv) {
     auto take_from_other_threads = [&] {
         if (auto read = token_reader.take()) {
             on_token(std::move(*read));
+        }
+        for (auto& event : std::exchange(station_answers, {})) {
+            on_page_event(event);
         }
         if (cef) {
             for (auto& event : cef->take_page_events()) {

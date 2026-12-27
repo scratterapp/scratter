@@ -263,6 +263,20 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
             return CommandStatus::Ok;
         });
         return;
+    case Opcode::PlayStationReq: {
+        const auto body = common::decode_body<common::PlayStationBody>(payload);
+        if (!body) {
+            reply(client, header, CommandStatus::BadRequest); // wrong size, or not a station's id
+            return;
+        }
+        // Tells the asker before this one, if it's still waiting, that it failed.
+        const CommandStatus status = tracks_.play_station(common::station_id(*body));
+        reply(client, header, status);
+        if (status == CommandStatus::Ok) {
+            station_asker_ = {.client = client.id, .seq_id = header.seq_id};
+        }
+        return;
+    }
     case Opcode::QueuePlayItemReq: {
         const auto body = common::decode_body<common::QueuePlayItemBody>(payload);
         // main() broadcasts the TrackChangedEvent once the switch is done.
@@ -492,13 +506,31 @@ bool ControlServer::send_sign_in_page(ClientId asker, std::string_view url) {
         std::fprintf(stderr, "the sign-in page's address isn't one a client may open; not sent\n");
         return false;
     }
-    const auto client = std::ranges::find_if(
-        clients_, [&](const auto& each) { return each->id == asker && !each->closed; });
-    if (client == clients_.end()) {
+    Client* client = find_client(asker);
+    if (client == nullptr) {
         return false;
     }
-    send(**client, common::encode_message(next_header(Opcode::SignInPageEvent), *body));
-    return !(*client)->closed;
+    send(*client, common::encode_message(next_header(Opcode::SignInPageEvent), *body));
+    return !client->closed;
+}
+
+void ControlServer::station_result(CommandStatus status) {
+    const auto asker = std::exchange(station_asker_, std::nullopt);
+    Client* client = asker ? find_client(asker->client) : nullptr;
+    if (client == nullptr) {
+        return;
+    }
+    send(*client, common::encode_message(next_header(Opcode::StationResultEvent),
+                                         CommandResultBody{.request_seq_id = asker->seq_id,
+                                                           .request_opcode = Opcode::PlayStationReq,
+                                                           .status = status,
+                                                           .reserved = {}}));
+}
+
+ControlServer::Client* ControlServer::find_client(ClientId id) {
+    const auto client = std::ranges::find_if(
+        clients_, [&](const auto& each) { return each->id == id && !each->closed; });
+    return client != clients_.end() ? client->get() : nullptr;
 }
 
 int ControlServer::window_count() const {

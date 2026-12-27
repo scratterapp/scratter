@@ -27,6 +27,7 @@ enum class PageEventKind : std::uint8_t {
     SignInPage,
     UserToken,
     Similar,
+    Station,
 };
 
 enum class PageSignIn : std::uint8_t {
@@ -62,12 +63,14 @@ struct PageEvent {
     std::string text;
     PageSignIn sign_in = PageSignIn::Failed;
     std::string user_token;
-    // 0 for events about no particular amLoad().
+    // 0 for events about no particular amLoad(). For Station, the amStation()'s number.
     std::uint64_t load = 0;
-    std::vector<std::uint64_t> songs{}; // Similar only: catalog ids, at least one
+    // Similar: catalog ids, at least one. Station: catalog ids, or none.
+    std::vector<std::uint64_t> songs{};
 };
 
-inline constexpr std::size_t kMaxSimilarSongs = 50;
+// In one am:similar or am:station.
+inline constexpr std::size_t kMaxPageSongs = 50;
 
 inline constexpr std::size_t kMaxPageEventBytes = 8192;
 

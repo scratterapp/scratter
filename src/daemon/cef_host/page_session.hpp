@@ -85,6 +85,7 @@ template <typename Browser> class PageSession {
     void load_film(std::string script, bool clear_film) {
         film_script_ = std::move(script);
         song_script_.clear();
+        station_script_.clear();
         seek_script_.clear();
         // Before the browser is up, pick the film page here; opening() starts on it.
         if (url_.empty() || url_ == kPlayerUrl) {
@@ -158,6 +159,15 @@ template <typename Browser> class PageSession {
         }
     }
 
+    // Kept until the page answers, so one that goes away meanwhile is asked again. Only for the
+    // player page: the caller shows it first.
+    void ask_station(std::string script) {
+        station_script_ = std::move(script);
+        if (loaded_ && url_ == kPlayerUrl) {
+            browser_.run(station_script_);
+        }
+    }
+
     // Only the newest seek is kept, and only until it has run.
     void seek(std::string script) {
         seek_script_ = std::move(script);
@@ -188,6 +198,9 @@ template <typename Browser> class PageSession {
             }
             if (!song_script_.empty()) {
                 browser_.run(song_script_);
+            }
+            if (!station_script_.empty()) {
+                browser_.run(station_script_);
             }
         } else if (!film_script_.empty()) {
             const std::string film = std::exchange(film_script_, {});
@@ -220,6 +233,9 @@ template <typename Browser> class PageSession {
         }
         if (!secret) {
             std::fprintf(stderr, "page: %s\n", loggable(line, 300).c_str());
+        }
+        if (event->kind == PageEventKind::Station) {
+            station_script_.clear();
         }
         browser_.hand_over(std::move(*event));
     }
@@ -268,6 +284,7 @@ template <typename Browser> class PageSession {
     std::string setup_script_;
     std::string user_token_script_;
     std::string seek_script_;
+    std::string station_script_;
     ReloadBackoff backoff_;
 };
 

@@ -519,6 +519,7 @@ class PageClient final : public CefClient,
     }
 
     void find_similar(const std::string& script) { session_.find_similar(script); }
+    void ask_station(std::string script) { session_.ask_station(std::move(script)); }
 
     void seek(const std::string& script) { session_.seek(script); }
 
@@ -1154,6 +1155,13 @@ void BrowserHost::set_next_song(std::uint64_t catalog_id, std::uint64_t load, st
 void BrowserHost::find_similar(std::uint64_t load) {
     CefPostTask(TID_UI,
                 base::BindOnce(&PageClient::find_similar, impl_->client, similar_script(load)));
+}
+
+void BrowserHost::ask_station(std::string_view id, std::uint64_t number) {
+    if (auto script = station_script(id, number)) {
+        CefPostTask(TID_UI,
+                    base::BindOnce(&PageClient::ask_station, impl_->client, std::move(*script)));
+    }
 }
 
 std::vector<PageEvent> BrowserHost::take_page_events() { return impl_->client->take_events(); }

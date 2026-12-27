@@ -21,7 +21,7 @@ inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
 // over at every load (amSetUserToken). So before MusicKit loads, both are
 // replaced with stand-ins that keep everything in memory, gone with the page
 // (#266). Plain objects with Storage's methods; MusicKit uses no more.
-(() => {
+function keepStorageInMemory(target) {
   const memoryStorage = () => {
     const items = new Map();
     return {
@@ -34,10 +34,11 @@ inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
     };
   };
   for (const name of ['localStorage', 'sessionStorage']) {
-    Object.defineProperty(window, name,
+    Object.defineProperty(target, name,
                           { value: memoryStorage(), configurable: false, writable: false });
   }
-})();
+}
+keepStorageInMemory(window);
 </script>
 <script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" async></script>
 <script>
@@ -127,6 +128,8 @@ let queueing = false;     // a playLater() for this load hasn't answered yet
 let joined = false;       // MusicKit went on to this load's song by itself
 let underway = false;     // this load has been heard, so the next song can be queued
 const lateStarts = new Set(); // songs MusicKit would start at an old amSeek()'s spot
+let developer = '';       // the developer token amConfigure() gave last
+let station = null;       // the amStation() not answered yet: { id, number, frame, timer }
 let similarFor = null;    // the amLoad number amSimilar() asked for, until am:similar
 let asking = false;       // MusicKit's autoplay is on, to hear which songs it adds
 let clearing = false;     // ...and is being turned off, which takes them out again
@@ -553,6 +556,75 @@ async function play() {
   try { await music.play(); } catch (e) { songError(mine, e); }
 }
 
+)html"
+                                                R"html(
+// --- Stations (#484) ------------------------------------------------------
+
+// Only MusicKit can say which songs a station plays, by making the station its
+// queue, and that would throw out the song that plays. So a second MusicKit is
+// asked, in a hidden frame of its own that goes away after. It never plays
+// anything. One setQueue() gives two songs or so, and the next one others.
+const kStationRounds = 3;
+const kStationLimitSeconds = 15;
+
+function dropStation() {
+  clearTimeout(station.timer);
+  station.frame?.remove();
+  station = null;
+}
+
+function answerStation(mine, ids = []) {
+  if (station !== mine) return;
+  dropStation();
+  say(`station ${[mine.number, ...ids].join(' ')}`);
+}
+
+// A MusicKit in `frame`, signed in like the page's.
+async function musicKitIn(frame) {
+  const inside = frame.contentWindow;
+  keepStorageInMemory(inside);
+  await new Promise((resolve, reject) => {
+    const script = inside.document.createElement('script');
+    script.src = document.querySelector('script[src]').src; // the page's own
+    script.onload = resolve;
+    script.onerror = () => reject(new Error('MusicKit JS did not load'));
+    inside.document.head.append(script);
+  });
+  const instance = await inside.MusicKit.configure({
+    developerToken: developer,
+    app: { name: kAppName, build: '1' },
+  });
+  await tokenApplied;
+  if (userToken) instance.musicUserToken = userToken;
+  return instance;
+}
+
+async function askStation(mine) {
+  const ids = new Set();
+  mine.timer = setTimeout(() => {
+    note(`station: no answer in ${kStationLimitSeconds} seconds`);
+    answerStation(mine, [...ids]);
+  }, kStationLimitSeconds * 1000);
+  mine.frame = document.createElement('iframe');
+  mine.frame.style.display = 'none';
+  document.documentElement.append(mine.frame);
+  try {
+    const instance = await musicKitIn(mine.frame);
+    for (let round = 0; round < kStationRounds && station === mine; ++round) {
+      const before = ids.size;
+      await instance.setQueue({ station: mine.id, startPlaying: false });
+      for (const song of instance.queue?.items ?? []) {
+        // A live station's one item isn't a song.
+        if (song.isPlayable !== false && /^[1-9][0-9]*$/.test(song.id)) ids.add(String(song.id));
+      }
+      if (ids.size === before) break;
+    }
+  } catch (e) {
+    note(`station: ${clean(e?.errorCode ?? '')} ${clean(e?.message ?? e)}`);
+  }
+  answerStation(mine, [...ids]);
+}
+
 // Gives MusicKit the daemon's Music-User-Token, or signs it out if there's
 // none, whatever MusicKit kept in the page's storage from before. A sign-out
 // whose unauthorize() fails or takes over 5 seconds drops MusicKit's token
@@ -641,6 +713,7 @@ function configureErrorKind(error) {
 function configureFailed(mine, kind, error) {
   if (mine !== configures) return;
   unconfigured = { kind, error };
+  if (station && !station.frame) answerStation(station);
   if (waiting) {
     waiting = false;
     songError(loads, error, kind);
@@ -651,6 +724,7 @@ function configureFailed(mine, kind, error) {
 
 window.amConfigure = async (developerToken) => {
   const mine = ++configures;
+  developer = developerToken;
   music = null;
   asking = false;
   queued = null;
@@ -712,6 +786,7 @@ window.amConfigure = async (developerToken) => {
   waiting = false;
   say('ready');
   if (songId !== null) load(); // an amLoad that came before amConfigure
+  if (station && !station.frame) askStation(station);
 };
 
 // catalogId, number and next are strings: they can be bigger than a JavaScript
@@ -751,6 +826,20 @@ window.amSimilar = (number) => {
   if (String(number) !== songLoad) return;
   similarFor = songLoad;
   askForSimilar();
+};
+
+// Some songs of Apple Music station `id`, for the daemon's queue (#484): am:station
+// `number`, with none if there are none to be had. Each time gives different ones.
+// It leaves what plays alone. A newer amStation() takes the place of one that
+// hasn't been answered, which then never is.
+window.amStation = (id, number) => {
+  if (station) dropStation();
+  station = { id: String(id), number: String(number), frame: null, timer: null };
+  if (music) {
+    askStation(station);
+  } else if (unconfigured) {
+    answerStation(station);
+  } // else amConfigure is still running, and asks when it's done
 };
 
 window.amPlay = () => {

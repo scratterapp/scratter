@@ -6,6 +6,7 @@
 //   amctl pause          sends PauseReq and prints the daemon's answer
 //   amctl volume 30      sends SetVolumeReq
 //   amctl load tone      sends LoadTrackReq
+//   amctl station ra.1   sends PlayStationReq and waits for the StationResultEvent
 //   amctl seek 1:23      sends SeekReq (seek +10 jumps from where it is)
 //   amctl next           sends NextTrackReq (previous: PreviousTrackReq)
 //   amctl repeat all     sends SetRepeatModeReq (off, all or one)
@@ -74,6 +75,8 @@ constexpr auto kReplyTimeout = 2s;
 // How long `amctl auth sign-out` waits for the keyring once the daemon has
 // started: a locked one asks for its password first, which takes a person.
 constexpr std::chrono::seconds kKeyringTimeout = 2min;
+// A little longer than the daemon waits for its page (kStationWait).
+constexpr std::chrono::seconds kStationTimeout = 70s;
 
 enum ExitCode : int {
     kExitOk = 0,
@@ -944,6 +947,16 @@ int send_request(Connection& c, const Arguments& args) {
                                                                 .source = args.source,
                                                                 .reserved = {}}));
         break;
+    case Command::Station: {
+        what = "station " + args.station_id;
+        const auto body = make_play_station(args.station_id);
+        if (!body) {
+            return kExitFailed; // parse_arguments() checked it
+        }
+        sent = send_frame(
+            *c.channel, encode_message(make_header(Opcode::PlayStationReq, kRequestSeqId), *body));
+        break;
+    }
     case Command::Seek: {
         const auto target = seek_target(c, args);
         if (!target) {
@@ -1007,9 +1020,21 @@ int send_request(Connection& c, const Arguments& args) {
         return kExitFailed;
     }
 
-    const auto answer = wait_for_answer(c, kRequestSeqId);
+    auto answer = wait_for_answer(c, kRequestSeqId);
     if (!answer) {
         return kExitFailed;
+    }
+    // The Ack only says that Apple is being asked.
+    if (command == Command::Station && answer->status == CommandStatus::Ok) {
+        const auto event = wait_for(c, Opcode::StationResultEvent, kStationTimeout);
+        if (!event) {
+            return kExitFailed;
+        }
+        const auto result = decode_body<CommandResultBody>(event->payload);
+        if (!result) {
+            return kExitFailed;
+        }
+        *answer = *result;
     }
     // A seek, or a switch to another item, is done when its
     // PlaybackStateEvent arrives, a moment after the ack. Wait for it, so

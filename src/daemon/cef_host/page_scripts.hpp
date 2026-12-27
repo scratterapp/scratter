@@ -3,6 +3,8 @@
 // Scripts run in the player page (docs/CEF.md). Everything put into one is checked so it can't
 // break out of its string.
 
+#include "common/ipc_messages.hpp"
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -86,6 +88,19 @@ static_assert(!is_user_token_text("a b"));
 
 [[nodiscard]] inline std::string similar_script(std::uint64_t load) {
     return "amSimilar(\"" + std::to_string(load) + "\")";
+}
+
+[[nodiscard]] inline std::optional<std::string> station_script(std::string_view id,
+                                                               std::uint64_t number) {
+    if (!common::is_station_id(id)) { // letters, digits and -._ only
+        return std::nullopt;
+    }
+    std::string script = "amStation(\"";
+    script += id;
+    script += "\", \"";
+    script += std::to_string(number);
+    script += "\")";
+    return script;
 }
 
 // Whole numbers, because %f prints a comma under some locales and JavaScript would read two

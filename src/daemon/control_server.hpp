@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -42,6 +43,8 @@ struct TrackHooks {
     std::function<common::CommandStatus(const common::QueueRemoveBody&)> remove;
     std::function<common::CommandStatus(const common::QueueMoveBody&)> move;
     std::function<void()> clear_queue;
+    // Ok when Apple is being asked for its songs; station_result() says how that ended.
+    std::function<common::CommandStatus(std::string_view id)> play_station;
     std::function<common::CommandStatus(const common::QueuePlayItemBody&)> play_item;
     struct NextAnswer {
         common::CommandStatus status = common::CommandStatus::Ok;
@@ -94,6 +97,9 @@ class ControlServer {
 
     void broadcast_auth();
 
+    // How the last PlayStationReq that got an Ack ended, for its asker only.
+    void station_result(common::CommandStatus status);
+
     // Tells no client: main() calls it before any connects.
     void set_equalizer(const common::EqualizerBody& wanted);
     [[nodiscard]] const common::EqualizerBody& equalizer() const { return equalizer_; }
@@ -130,6 +136,7 @@ class ControlServer {
     void send_equalizer(Client& client);
     void send(Client& client, std::span<const std::byte> frame);
     void remove_closed_clients();
+    [[nodiscard]] Client* find_client(ClientId id);
 
     common::FrameHeader next_header(common::Opcode opcode);
 
@@ -144,6 +151,11 @@ class ControlServer {
     std::vector<std::byte> receive_buffer_;
     std::uint64_t next_seq_id_ = 1;
     ClientId next_client_id_ = 1;
+    struct StationAsker {
+        ClientId client;
+        std::uint64_t seq_id;
+    };
+    std::optional<StationAsker> station_asker_;
 };
 
 } // namespace am::daemon

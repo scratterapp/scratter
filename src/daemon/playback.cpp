@@ -137,6 +137,7 @@ CommandStatus Playback::load(const common::LoadTrackBody& item) {
     if (const CommandStatus ready = ready_for(item.source); ready != CommandStatus::Ok) {
         return ready;
     }
+    end_station();
     queue_.replace(users(std::span(&item, 1)), 0);
     playing_index_.reset();
     start_switch(item, 0);
@@ -148,6 +149,7 @@ CommandStatus Playback::replace(const common::QueueList& list) {
     if (const CommandStatus ready = ready_for(item.source); ready != CommandStatus::Ok) {
         return ready;
     }
+    end_station();
     queue_.replace(users(list.items), list.current_index, shuffle_rng_);
     playing_index_.reset();
     start_switch(queue_.current(), queue_.index());
@@ -205,6 +207,7 @@ CommandStatus Playback::remove(std::size_t index, std::uint32_t revision) {
     }
     playing_index_.reset(); // what still plays has left the queue
     if (*removal == QueueRemoval::Emptied) {
+        stop_station();
         start_switch({.catalog_id = 0, .source = TrackSource::None, .reserved = {}}, 0);
         switching_->resume = PlaybackState::Stopped;
         started_quiet_ = true; // so what's loaded next plays, as at start
@@ -227,6 +230,7 @@ CommandStatus Playback::remove(std::size_t index, std::uint32_t revision) {
 }
 
 void Playback::clear_queue() {
+    stop_station();
     if (queue_.keep_only_current()) {
         queue_edited();
     }
@@ -450,6 +454,7 @@ void Playback::tick() {
     end_song_if_stuck();
     reload_page_if_silent();
     find_similar_if_last();
+    top_up_station();
 }
 
 // Early, as the page needs the next song well before this one ends to play on into it (#652). Once
@@ -458,10 +463,10 @@ void Playback::find_similar_if_last() {
     if (queue_.has_next() && similar_added_ != song_load_) {
         similar_asked_ = 0; // an answer now is dropped, so ask again if that song goes
     }
-    if (!autoplay_ || repeat_ != common::RepeatMode::Off || source_ != TrackSource::Catalog ||
-        queue_.has_next() || similar_asked_ == song_load_ || switching_ || seeking_ || settling_ ||
-        song_needs_reload_ || !song_known() || song_.preview ||
-        audio_.state() != PlaybackState::Playing) {
+    if (!autoplay_ || !station_.empty() || repeat_ != common::RepeatMode::Off ||
+        source_ != TrackSource::Catalog || queue_.has_next() || similar_asked_ == song_load_ ||
+        switching_ || seeking_ || settling_ || song_needs_reload_ || !song_known() ||
+        song_.preview || audio_.state() != PlaybackState::Playing) {
         return;
     }
     similar_asked_ = song_load_;
@@ -498,6 +503,99 @@ std::size_t Playback::add_similar(std::span<const std::uint64_t> songs) {
     }
     refresh_next_song();
     return items.size();
+}
+
+CommandStatus Playback::play_station(std::string_view id) {
+    if (is_film(heading_to())) {
+        return CommandStatus::Failed;
+    }
+    if (const CommandStatus ready = ready_for(TrackSource::Catalog); ready != CommandStatus::Ok) {
+        return ready;
+    }
+    if (station_ask_ && station_ask_->first) {
+        call(hooks_.station_done, CommandStatus::Failed);
+    }
+    station_wanted_ = id;
+    ask_station(station_wanted_, true);
+    return CommandStatus::Ok;
+}
+
+void Playback::ask_station(std::string_view id, bool first) {
+    station_ask_ = StationAsk{.number = ++station_number_, .first = first, .at = now()};
+    call(hooks_.ask_station, id, station_number_);
+}
+
+std::size_t Playback::take_station(std::span<const std::uint64_t> songs) {
+    if (!station_ask_) {
+        return 0;
+    }
+    const bool first = station_ask_->first;
+    station_ask_.reset();
+    const auto to_come = first ? std::span<const common::QueueItem>{}
+                               : queue_.items().subspan(std::min(queue_.index(), queue_.size()));
+    std::vector<common::QueueItem> items;
+    items.reserve(songs.size());
+    for (const std::uint64_t id : songs) {
+        if (!std::ranges::contains(to_come, id, &common::QueueItem::catalog_id)) {
+            items.push_back({.catalog_id = id,
+                             .source = TrackSource::Catalog,
+                             .added_by = common::AddedBy::Station,
+                             .reserved = {}});
+        }
+    }
+    if (!first) {
+        if (items.empty() || !queue_.append(items)) {
+            station_dry_ = song_load_;
+            return 0;
+        }
+        refresh_next_song();
+        return items.size();
+    }
+    std::string wanted = std::exchange(station_wanted_, {});
+    if (items.empty() || is_film(heading_to()) ||
+        ready_for(TrackSource::Catalog) != CommandStatus::Ok) {
+        call(hooks_.station_done, CommandStatus::Failed);
+        return 0;
+    }
+    station_ = std::move(wanted);
+    station_dry_ = 0;
+    queue_.replace(items, 0, shuffle_rng_);
+    playing_index_.reset();
+    start_switch(queue_.current(), queue_.index());
+    call(hooks_.station_done, CommandStatus::Ok);
+    return items.size();
+}
+
+// One question at a time. After an empty answer, not before another song loads.
+void Playback::top_up_station() {
+    if (station_ask_) {
+        if (now() - station_ask_->at >= kStationWait) {
+            (void)take_station({});
+        }
+        return;
+    }
+    if (station_.empty() || queue_.empty() || switching_ || station_dry_ == song_load_ ||
+        queue_.size() - queue_.index() > kStationAhead) {
+        return;
+    }
+    ask_station(station_, false);
+}
+
+// The queue goes on without more of the station's songs. One still being asked for isn't affected.
+void Playback::stop_station() {
+    station_.clear();
+    if (station_ask_ && !station_ask_->first) {
+        station_ask_.reset();
+    }
+}
+
+void Playback::end_station() {
+    stop_station();
+    if (station_ask_) {
+        station_ask_.reset();
+        station_wanted_.clear();
+        call(hooks_.station_done, CommandStatus::Failed);
+    }
 }
 
 std::chrono::steady_clock::time_point Playback::now() const {
@@ -733,6 +831,7 @@ CommandStatus Playback::on_signed_in() {
 }
 
 bool Playback::on_signed_out() {
+    end_station();
     if (switching_) {
         if (switching_->to == TrackSource::Catalog &&
             switching_->resume != PlaybackState::Stopped) {
@@ -772,6 +871,11 @@ bool Playback::on_signed_out() {
 }
 
 PageVerdict Playback::judge(const PageEvent& event) const noexcept {
+    // About no song, so also during a switch.
+    if (event.kind == PageEventKind::Station) {
+        return station_ask_ && event.load == station_ask_->number ? PageVerdict::TakeStation
+                                                                  : PageVerdict::Ignore;
+    }
     // During a switch the page still speaks for the old source; after a load is invalidated, its
     // late events must not advance the queue.
     if (switching_ || song_needs_reload_) {
@@ -784,6 +888,7 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
     case PageEventKind::SignIn:
     case PageEventKind::SignInPage:
     case PageEventKind::UserToken:
+    case PageEventKind::Station: // above
         return PageVerdict::Ignore;
     case PageEventKind::Similar:
         // The queue may have changed since they were asked for.

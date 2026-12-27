@@ -37,6 +37,7 @@ enum class Command : std::uint8_t {
     Next,          // the next item in the play queue
     Previous,      // the item before, or this one again from the start
     ShowQueue,     // prints the play queue
+    Station,       // needs station_id
     ReplaceQueue,  // needs queue_items; plays from the first
     AppendToQueue, // needs queue_items
     QueueNext,     // needs queue_items; right after what plays
@@ -63,6 +64,7 @@ struct Arguments {
     std::uint8_t volume_percent = 0;  // only for Command::Volume
     am::common::TrackSource source{}; // only for Command::Load
     std::uint64_t catalog_id = 0;     // Load of a song (TrackSource::Catalog) only
+    std::string station_id;           // only for Command::Station
     std::uint64_t seek_seconds = 0;   // only for Command::Seek
     int seek_direction = 0;           // Seek: 0 jumps to seek_seconds, +1 or -1 that far from here
     std::vector<am::common::QueueItem> queue_items; // ReplaceQueue, AppendToQueue and QueueNext
@@ -91,6 +93,7 @@ inline constexpr std::string_view kUsage =
     "  load SOURCE      switch to tone, clear-film or widevine-film\n"
     "  load song ID     play the Apple Music song with catalog id ID\n"
     "                   (the films and songs need a daemon built with CEF)\n"
+    "  station ID       play the Apple Music station with this id (ra.1441164595)\n"
     "  seek TIME        jump to TIME (1:23, 1:02:03 or 83 seconds), or that far\n"
     "                   forward or back with +TIME or -TIME (seek +10)\n"
     "  next             play the next item in the play queue\n"
@@ -458,6 +461,14 @@ parse_arguments(std::span<const std::string_view> args) {
             return std::unexpected("shuffle needs on or off");
         }
         parsed.shuffle = text == "on";
+    } else if (command == "station") {
+        parsed.command = Command::Station;
+        operands = 1;
+        const std::string_view id = i < args.size() ? args[i] : std::string_view{};
+        if (!am::common::is_station_id(id)) {
+            return std::unexpected("station needs a station's id, like ra.1441164595");
+        }
+        parsed.station_id = id;
     } else if (command == "autoplay") {
         parsed.command = Command::Autoplay;
         operands = 1;
@@ -539,6 +550,12 @@ parse_arguments(std::span<const std::string_view> args) {
     }
     if (loads && status == CommandStatus::Failed) {
         return "the daemon couldn't start its browser";
+    }
+    if (command == Command::Station && status == CommandStatus::NotSupported) {
+        return "this daemon has no browser to play stations with";
+    }
+    if (command == Command::Station && status == CommandStatus::Failed) {
+        return "there are no songs to play from it, or something else took its place";
     }
     if (command == Command::Seek && status == CommandStatus::NotSupported) {
         return "nothing is loaded, or what plays has no length to seek in";
@@ -679,9 +696,11 @@ struct Coverage {
     case Opcode::SetAutoplayReq:
         return {Kind::Command, "autoplay"};
 
-    // The audio mode and stations (#484): not in the daemon yet.
-    case Opcode::SetAudioModeReq:
     case Opcode::PlayStationReq:
+        return {Kind::Command, "station"};
+
+    // The audio mode: not in the daemon yet.
+    case Opcode::SetAudioModeReq:
         return {Kind::NotYet, {}};
 
     case Opcode::HelloAck:
