@@ -180,13 +180,14 @@ async function songError(mine, error, kind = errorKind(error)) {
 
 // Whether Apple refuses the developer token. When it answers a load with 401,
 // MusicKit's error doesn't say so: it's a TypeError, REQUEST_ERROR for an empty
-// body, or MEDIA_LICENSE for a licence. So this asks for something that needs
-// only that token. Not through music.api, which keeps the token it had before a
-// second amConfigure().
+// body, or MEDIA_LICENSE for a licence. So this asks the address that Apple's
+// guide to developer tokens uses. Others, like /v1/storefronts/us, can be
+// answered from a cache, with 200 for any token. Not through music.api, which
+// keeps the token it had before a second amConfigure().
 async function tokenRefused() {
-  if (tokenRanOut()) return true; // Apple's API goes on taking it for a few minutes
+  if (tokenRanOut()) return true;
   try {
-    const answer = await fetch('https://api.music.apple.com/v1/storefronts/us', {
+    const answer = await fetch('https://api.music.apple.com/v1/test', {
       headers: { Authorization: `Bearer ${music.developerToken}` },
       cache: 'no-store',
       signal: AbortSignal.timeout(5000),

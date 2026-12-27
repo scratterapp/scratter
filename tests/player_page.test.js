@@ -913,6 +913,12 @@ const kMusicKitWidevine = {
     }],
 };
 
+// Answers as Apple does when the developer token is refused: 401 from the address in Apple's
+// guide to these tokens, and 200 from its cache for others, whoever asks (/v1/storefronts/us, say).
+function refuseToken(ask) {
+    ask.resolve({ status: ask.url === 'https://api.music.apple.com/v1/test' ? 401 : 200 });
+}
+
 // What MusicKit's setQueue() fails with when Apple answers 401, with a JSON body and with an empty
 // one. Neither says that it was a 401.
 const refusedLoads = () => [
@@ -935,9 +941,8 @@ test('a load Apple refuses the developer token for is am:error token', async () 
         await failLoad(p, error);
         assert.deepEqual(p.events(), ['am:ready']); // until Apple has answered
         assert.equal(p.asks.length, 1);
-        assert.equal(p.asks[0].url, 'https://api.music.apple.com/v1/storefronts/us');
         assert.equal(p.asks[0].options.headers.Authorization, 'Bearer developer-token');
-        p.asks[0].resolve({ status: 401 });
+        refuseToken(p.asks[0]);
         await settle();
         assert.equal(p.asks[0].options.cache, 'no-store');
         assert.equal(p.events().length, 2);
@@ -954,7 +959,7 @@ test('two errors for one load are one am:error and one question', async () => {
     music.fire('mediaPlaybackError', { errorCode: 'MEDIA_LICENSE', description: 'No' });
     await settle();
     assert.equal(p.asks.length, 1);
-    p.asks[0].resolve({ status: 401 });
+    refuseToken(p.asks[0]);
     await settle();
     assert.deepEqual(p.events(), ['am:ready', 'am:error 1 token MEDIA_LICENSE: No']);
 });
@@ -962,7 +967,7 @@ test('two errors for one load are one am:error and one question', async () => {
 test('after a refused developer token, a new one plays and is the one asked about', async () => {
     const p = openPage();
     const music = await failLoad(p, refusedLoads()[0]);
-    p.asks[0].resolve({ status: 401 });
+    refuseToken(p.asks[0]);
     await settle();
     p.page.amConfigure('new-developer-token');
     p.page.amLoad('1', '2');
@@ -982,6 +987,7 @@ test('a load that fails with a good developer token, or no answer, keeps its own
     const answers = [
         (ask) => ask.resolve({ status: 200 }),
         (ask) => ask.resolve({ status: 403 }),
+        (ask) => ask.resolve({ status: 404 }), // the address is gone
         (ask) => ask.resolve({ status: 500 }),
         (ask) => ask.reject(new Error('The operation timed out.')),
     ];
@@ -1000,7 +1006,7 @@ test('an answer about the developer token after the next amLoad is ignored', asy
     await failLoad(p, refusedLoads()[0]);
     p.page.amLoad('2', '2');
     await settle();
-    p.asks[0].resolve({ status: 401 });
+    refuseToken(p.asks[0]);
     await settle();
     assert.deepEqual(p.events(), ['am:ready']);
 });
