@@ -10,6 +10,8 @@
 #include "client/views/now_playing.hpp"
 #include "client/views/seek_bar.hpp"
 
+#include <cstdint>
+
 namespace am::client {
 
 class CoverArt;
@@ -29,9 +31,20 @@ class MiniView {
                             const TelemetryReader& telemetry, DaemonLink& link, PlayerKeys keys,
                             bool connected);
 
+    // Whether the volume is up instead of the artist, after a change (#749). The
+    // window has to draw again to take it away.
+    [[nodiscard]] bool volume_shown() const;
+
   private:
+    // Reads the keys and the wheel, and what they or anything else did.
+    void follow_volume(const DaemonState& state, DaemonLink& link, PlayerKeys keys, bool connected);
+
     CoverArt* covers_ = nullptr;
     SeekBar seek_;
+    float wheel_turned_ = 0.0f; // the part of a step
+    int last_frame_ = -1;       // the last one drawn: others may be the big window's
+    std::uint8_t seen_volume_ = 0;
+    double volume_until_ = 0.0; // ImGui::GetTime()
 };
 
 } // namespace am::client

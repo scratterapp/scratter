@@ -1032,6 +1032,8 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
         lib.refresh_home_older_than(1h);
         std::this_thread::sleep_for(50ms);
         CHECK(server.requests() == 3);
+        // Slow, so the first refresh can't be done before the second (#741).
+        server.answer(home_path(), Answer{.body = std::string{kHomeJson}, .delay = 1s});
         lib.refresh_home_older_than(0s);
         lib.refresh_home_older_than(0s); // one is under way
         CHECK(lib.state().home.page == page);

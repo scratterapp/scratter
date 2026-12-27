@@ -205,10 +205,7 @@ SongMenu::Menu SongMenu::menu(bool song, std::string_view href) {
             draw_playlists();
             if (ImGui::MenuItem("Copy link")) {
                 picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-                note_failed_ = false;
-                note_.clear();
-                ImGui::SetClipboardText(song_link(opened_id_).c_str());
-                say("Copied the link to " + in_quotes(opened_title_), false);
+                copy_link(opened_id_, opened_title_);
             }
         } else if (ImGui::MenuItem("Show songs")) {
             picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
@@ -219,6 +216,14 @@ SongMenu::Menu SongMenu::menu(bool song, std::string_view href) {
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);
     return result;
+}
+
+void SongMenu::copy_link(std::uint64_t catalog_id, const std::string& title) {
+    note_failed_ = false;
+    note_.clear();
+    ImGui::SetClipboardText(song_link(catalog_id).c_str());
+    say(title.empty() ? std::string{"Copied the link"} : "Copied the link to " + in_quotes(title),
+        false);
 }
 
 bool SongMenu::draw(const net::Song& song, DaemonLink& link) {

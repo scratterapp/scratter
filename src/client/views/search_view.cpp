@@ -58,6 +58,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     if (focus_box_) {
         ImGui::SetKeyboardFocusHere();
         focus_box_ = false;
+        focus_asked_ = true;
     }
     const bool entered =
         ImGui::InputTextWithHint("##search", "Songs, albums, artists and playlists", box_.data(),

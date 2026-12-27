@@ -28,6 +28,8 @@
 //   am-ui --crash-dumps
 //                      keep crash dumps in a release build, like
 //                      scratterd --crash-dumps.
+//   am-ui --help       print the options, and open no window. A release build on
+//                      Windows has no console to print to, only a pipe or a file.
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
@@ -81,7 +83,18 @@
 
 namespace {
 
+constexpr const char* kUsage =
+    "usage: am-ui [OPTIONS]\n"
+    "\n"
+    "  --name NAME           connect to the daemon started with this --name\n"
+    "  --vault SERVICE       read the Apple ID sign-in from this keyring entry\n"
+    "  --crash-dumps         keep crash dumps in a release build\n"
+    "  --frames N            draw N frames, then quit\n"
+    "  --print-startup-time  print how long the first frame took\n"
+    "  --help, -h            print this\n";
+
 struct Options {
+    bool help = false; // --help
     // Set by --frames: draw this many frames, then quit.
     std::optional<int> frame_limit;
     // Set by --name: the daemon's endpoint name.
@@ -110,6 +123,9 @@ std::optional<Options> parse_options(int argc, char** argv) {
             options.daemon_name = argv[++i];
         } else if (arg == "--vault" && i + 1 < argc) {
             options.vault_service = argv[++i];
+        } else if (arg == "--help" || arg == "-h") {
+            options.help = true;
+            return options;
         } else if (arg == "--print-startup-time") {
             options.print_startup_time = true;
         } else if (arg == "--crash-dumps") {
@@ -118,10 +134,7 @@ std::optional<Options> parse_options(int argc, char** argv) {
             std::fprintf(stderr, "am-ui: %s needs a value\n", argv[i]);
             return std::nullopt;
         } else {
-            std::fprintf(stderr,
-                         "am-ui: unknown option '%s' (try --frames N, --name NAME, "
-                         "--vault SERVICE, --print-startup-time or --crash-dumps)\n",
-                         argv[i]);
+            std::fprintf(stderr, "am-ui: unknown option '%s'\n\n%s", argv[i], kUsage);
             return std::nullopt;
         }
     }
@@ -300,6 +313,10 @@ int run_window(int argc, char** argv) {
     const std::optional<Options> options = parse_options(argc, argv);
     if (!options) {
         return 2;
+    }
+    if (options->help) {
+        std::fputs(kUsage, stdout);
+        return 0;
     }
 #ifdef NDEBUG
     if (!options->crash_dumps) {
@@ -557,7 +574,9 @@ int run_window(int argc, char** argv) {
         // The clock on screen moves once a second while music plays.
         // While a daemon starts, the same tick checks that it hasn't ended.
         // And while the library shows a note, it takes the note away in time.
+        // So does the mini player's volume.
         pacer.set_ticking((connected && state.playback == am::common::PlaybackState::Playing) ||
+                          (mini_window.on() && mini_view.volume_shown()) ||
                           (connected && !mini_window.on() &&
                            screen == am::client::Screen::Library && library.note_shown()) ||
                           starter.status().phase == am::client::StartStatus::Phase::Starting);
@@ -668,7 +687,8 @@ int run_window(int argc, char** argv) {
         if (albums_view.take_scrolled() || page_scrolled) {
             pacer.on_event(); // ImGui only scrolls in the frame after it's asked to
         }
-        if (search_view.take_scrolled()) {
+        const bool search_scrolled = search_view.take_scrolled();
+        if (search_view.take_focus_asked() || search_scrolled) {
             pacer.on_event(); // the same
         }
         // A cover that got no answer is asked for again by a frame drawn once its

@@ -184,16 +184,20 @@ template <typename Listener> class SignInPageHost {
         if (reader.state() == SignInHttpReader::State::Refused) {
             answer = reader.refusal();
         } else {
-            const std::lock_guard lock(mutex_);
-            auto result = page_.answer(reader.request(), true, developer_token_);
-            answer = std::move(result.answer);
-            if (result.ended && !ended_) {
-                ended = std::move(result.ended);
-                end();
-                close_at_ = Clock::now() + (page_.saving() ? times_.saving : times_.linger);
-            } else if (result.ended) {
-                wipe_secrets(*result.ended);
+            SignInSecret nonce = random_secret();
+            {
+                const std::lock_guard lock(mutex_);
+                auto result = page_.answer(reader.request(), true, developer_token_, nonce);
+                answer = std::move(result.answer);
+                if (result.ended && !ended_) {
+                    ended = std::move(result.ended);
+                    end();
+                    close_at_ = Clock::now() + (page_.saving() ? times_.saving : times_.linger);
+                } else if (result.ended) {
+                    wipe_secrets(*result.ended);
+                }
             }
+            wipe(nonce);
         }
         std::string bytes = sign_in_http_bytes(answer);
         net::wipe_secret(answer.body);
