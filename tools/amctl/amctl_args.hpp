@@ -48,6 +48,7 @@ enum class Command : std::uint8_t {
     QueuePlay,     // needs queue_index
     Ping,          // checks the daemon is alive and answering
     Status,        // reads the telemetry page, no IPC
+    Current,       // prints the track that's loaded
     Watch,         // prints every state change until the daemon quits
     Auth,          // needs auth_action: where the Apple ID sign-in stands, or a change to it
     Repeat,        // needs repeat_mode
@@ -78,7 +79,7 @@ struct Arguments {
     // Only for Command::Equalizer: neither shows it. In tenths of a dB.
     std::optional<bool> equalizer_on;
     std::optional<std::array<std::int16_t, am::common::kEqualizerBands>> equalizer_gains;
-    bool json = false;                         // only for Status, Watch and ShowQueue
+    bool json = false;                         // only for Status, Current, Watch and ShowQueue
     std::string name{am::common::kDaemonName}; // the daemon's --name
 };
 
@@ -124,6 +125,7 @@ inline constexpr std::string_view kUsage =
     "  ping             check the daemon is answering, and how fast\n"
     "  status [--json]  show the play state, position, volume, repeat mode and\n"
     "                   shuffle\n"
+    "  current [--json] show the title, artist and album of what plays\n"
     "  watch [--json]   print what's playing, then each change of track, play\n"
     "                   state, volume, repeat mode or shuffle until the daemon quits\n"
     "                   (Ctrl-C stops)\n"
@@ -393,8 +395,10 @@ parse_arguments(std::span<const std::string_view> args) {
             }
             parsed.queue_items = std::move(*items);
         }
-    } else if (command == "status" || command == "watch") {
-        parsed.command = command == "status" ? Command::Status : Command::Watch;
+    } else if (command == "status" || command == "current" || command == "watch") {
+        parsed.command = command == "status"    ? Command::Status
+                         : command == "current" ? Command::Current
+                                                : Command::Watch;
         if (i < args.size() && args[i] == "--json") {
             parsed.json = true;
             operands = 1;
