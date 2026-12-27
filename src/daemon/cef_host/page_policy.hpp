@@ -62,7 +62,8 @@ inline constexpr std::array<std::string_view, 2> kPlayerDomains{"apple.com", "mz
 // followed. It covers what the page asks for itself, not what a frame of
 // Apple's does: that frame has its own policy, and never the developer token.
 // Nor does it stop <link rel=preconnect> or WebRTC, which don't ask allows()
-// either: a hostile script in the page could still reach another server.
+// either. QtWebEngine stops those with proxy rules and the WebRTC IP handling
+// switch (web_view_page.hpp, qt_web_view_proxy.hpp, #531).
 inline constexpr std::string_view kPlayerSitesPolicy =
     "default-src blob: data: 'unsafe-inline' 'unsafe-eval' https://apple.com https://*.apple.com "
     "https://mzstatic.com https://*.mzstatic.com";

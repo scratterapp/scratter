@@ -892,3 +892,141 @@ TEST_CASE("WebView's audio never goes past full scale or stops being a number") 
     CHECK(std::ranges::max(left) == 1.0F);
     CHECK(std::ranges::all_of(right, [](float sample) { return sample == 0.0F; }));
 }
+
+TEST_CASE("proxy bypass rules block preconnect and WebRTC to refused sites (#531)") {
+    // Counts raw TCP connections (for preconnect and TURN over TCP).
+    class TcpCounter {
+      public:
+        TcpCounter() : socket_(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)) {
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            socklen_t size = sizeof(address);
+            auto* any = reinterpret_cast<sockaddr*>(&address);
+            ready_ = ::bind(socket_, any, size) == 0 && ::listen(socket_, 16) == 0 &&
+                     ::getsockname(socket_, any, &size) == 0;
+            port_ = ntohs(address.sin_port);
+            thread_ = std::thread([this] {
+                for (;;) {
+                    const int client = ::accept4(socket_, nullptr, nullptr, SOCK_CLOEXEC);
+                    if (client < 0) {
+                        return;
+                    }
+                    ++connections_;
+                    ::close(client);
+                }
+            });
+        }
+        ~TcpCounter() {
+            ::shutdown(socket_, SHUT_RDWR);
+            thread_.join();
+            ::close(socket_);
+        }
+        TcpCounter(const TcpCounter&) = delete;
+        TcpCounter& operator=(const TcpCounter&) = delete;
+        TcpCounter(TcpCounter&&) = delete;
+        TcpCounter& operator=(TcpCounter&&) = delete;
+
+        [[nodiscard]] bool ready() const { return ready_; }
+        [[nodiscard]] std::uint16_t port() const { return port_; }
+        [[nodiscard]] int connections() const { return connections_; }
+
+      private:
+        int socket_;
+        bool ready_ = false;
+        std::uint16_t port_ = 0;
+        std::atomic<int> connections_ = 0;
+        std::thread thread_;
+    };
+
+    // Counts raw UDP packets (for STUN).
+    class UdpCounter {
+      public:
+        UdpCounter() : socket_(::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) {
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            socklen_t size = sizeof(address);
+            auto* any = reinterpret_cast<sockaddr*>(&address);
+            ready_ = ::bind(socket_, any, size) == 0 && ::getsockname(socket_, any, &size) == 0;
+            port_ = ntohs(address.sin_port);
+            thread_ = std::thread([this] {
+                std::array<char, 2048> buffer{};
+                for (;;) {
+                    if (::recv(socket_, buffer.data(), buffer.size(), 0) <= 0) {
+                        return;
+                    }
+                    ++packets_;
+                }
+            });
+        }
+        ~UdpCounter() {
+            ::shutdown(socket_, SHUT_RDWR);
+            ::close(socket_);
+            thread_.join();
+        }
+        UdpCounter(const UdpCounter&) = delete;
+        UdpCounter& operator=(const UdpCounter&) = delete;
+        UdpCounter(UdpCounter&&) = delete;
+        UdpCounter& operator=(UdpCounter&&) = delete;
+
+        [[nodiscard]] bool ready() const { return ready_; }
+        [[nodiscard]] std::uint16_t port() const { return port_; }
+        [[nodiscard]] int packets() const { return packets_; }
+
+      private:
+        int socket_;
+        bool ready_ = false;
+        std::uint16_t port_ = 0;
+        std::atomic<int> packets_ = 0;
+        std::thread thread_;
+    };
+
+    const TcpCounter preconnect;
+    const UdpCounter stun;
+    const TcpCounter turn;
+    REQUIRE(preconnect.ready());
+    REQUIRE(stun.ready());
+    REQUIRE(turn.ready());
+
+    Seen seen;
+    Pages pages = test_pages();
+    pages[url("leak.html")] =
+        "<!doctype html>"
+        "<link rel=\"preconnect\" href=\"http://127.0.0.1:" +
+        std::to_string(preconnect.port()) + "\">" +
+        page_with("async function run() {"
+                  "  try {"
+                  "    const pc1 = new RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:" +
+                  std::to_string(stun.port()) +
+                  "' }] });"
+                  "    pc1.createDataChannel('x');"
+                  "    await pc1.setLocalDescription(await pc1.createOffer());"
+                  "  } catch (e) {}"
+                  "  try {"
+                  "    const pc2 = new RTCPeerConnection({ iceServers: [{ urls: 'turn:127.0.0.1:" +
+                  std::to_string(turn.port()) +
+                  "?transport=tcp', username: 'u', credential: 'p' }] });"
+                  "    pc2.createDataChannel('x');"
+                  "    await pc2.setLocalDescription(await pc2.createOffer());"
+                  "  } catch (e) {}"
+                  "  setTimeout(() => say('am:done'), 1000);"
+                  "}"
+                  "run();");
+
+    WebView::Options options = options_for(seen, pages);
+    options.browser_arguments.emplace_back(
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+    options.browser_arguments.emplace_back("--proxy-server=http://127.0.0.1:9");
+    options.browser_arguments.emplace_back(
+        "--proxy-bypass-list=<-loopback>;apple.com;*.apple.com;mzstatic.com;*.mzstatic.com");
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "leak.html"));
+    CHECK(seen.wait_line("am:done"));
+    CHECK(preconnect.connections() == 0);
+    CHECK(stun.packets() == 0);
+    CHECK(turn.connections() == 0);
+}

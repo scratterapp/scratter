@@ -88,6 +88,20 @@ inline constexpr std::array<std::string_view, 7> kWebViewSwitches{
 // still come from memory.
 inline constexpr std::string_view kOfflineSwitch = "--proxy-server=http://127.0.0.1:9";
 
+// Bypass list paired with kOfflineSwitch on QtWebEngine (#531): allowed player
+// domains go direct while everything else, including <link rel=preconnect>,
+// WebRTC TURN over TCP and loopback, hits port 9 and fails at once.
+[[nodiscard]] inline std::string player_proxy_bypass_list() {
+    std::string list = "<-loopback>";
+    for (const std::string_view domain : kPlayerDomains) {
+        list += ';';
+        list += domain;
+        list += ";*.";
+        list += domain;
+    }
+    return list;
+}
+
 // The page the web view serves at `url`: the player page, or nothing. The
 // test films need CEF.
 [[nodiscard]] inline std::optional<std::string> web_view_page(std::string_view url) {
@@ -191,6 +205,12 @@ class WebViewInbox {
     if (host.offline) {
         options.browser_arguments.emplace_back(kOfflineSwitch);
     }
+#ifdef AM_WEB_VIEW_ASKS_LATE // src/pal/CMakeLists.txt
+    else {
+        options.browser_arguments.emplace_back(kOfflineSwitch);
+        options.browser_arguments.push_back("--proxy-bypass-list=" + player_proxy_bypass_list());
+    }
+#endif
     options.sample_rate_hz = host.sample_rate_hz;
     options.on_page_line = [&inbox, view](pal::WebViewLoad load, std::string_view line) {
         WebViewNews news(view, Kind::Line);

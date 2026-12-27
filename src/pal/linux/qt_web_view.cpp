@@ -26,6 +26,7 @@
 #include "browser_files.hpp"
 #include "common/app_name.hpp"
 #include "pal/linux/browser_sandbox_internal.hpp"
+#include "pal/linux/qt_web_view_proxy.hpp"
 #include "pal/linux/qt_web_view_script.hpp"
 
 #include <QBuffer>
@@ -136,6 +137,10 @@ class QtThread {
         // threads may be reading.
         words_ = {"am", "-platform", "offscreen", "--webEngineArgs"};
         words_.insert(words_.end(), arguments.begin(), arguments.end());
+        qt_web_view::adapt_proxy_switches(words_, [](const char* name) -> std::string_view {
+            const char* value = std::getenv(name);
+            return value != nullptr ? std::string_view(value) : std::string_view{};
+        });
         if (const auto widevine = find_widevine_cdm()) {
             words_.push_back(
                 "--widevine-path=" +
@@ -195,6 +200,7 @@ class Browser {
         page_.settings()->setAttribute(QWebEngineSettings::PlaybackRequiresUserGesture, false);
         // createWindow() refuses them too, but only this has window.open() say so.
         page_.settings()->setAttribute(QWebEngineSettings::JavascriptCanOpenWindows, false);
+        page_.settings()->setAttribute(QWebEngineSettings::DnsPrefetchEnabled, false);
         QObject::connect(&page_, &QWebEnginePage::renderProcessTerminated, &page_,
                          [this](QWebEnginePage::RenderProcessTerminationStatus status, int code) {
                              renderer_gone(status, code);

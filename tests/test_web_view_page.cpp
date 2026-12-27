@@ -166,7 +166,14 @@ TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
                      "--disable-features=HardwareMediaKeyHandling",
                      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                      "--webrtc-ip-handling-policy=disable_non_proxied_udp"};
-    CHECK(view.browser_arguments == switches);
+    CHECK(am::daemon::player_proxy_bypass_list() ==
+          "<-loopback>;apple.com;*.apple.com;mzstatic.com;*.mzstatic.com");
+    Strings online_switches = switches;
+#ifdef AM_WEB_VIEW_ASKS_LATE
+    online_switches.emplace_back(am::daemon::kOfflineSwitch);
+    online_switches.push_back("--proxy-bypass-list=" + am::daemon::player_proxy_bypass_list());
+#endif
+    CHECK(view.browser_arguments == online_switches);
     REQUIRE(view.page);
     CHECK(view.page(kPlayerUrl).has_value());
     REQUIRE(view.allows);

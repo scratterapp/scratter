@@ -116,7 +116,8 @@ if(LINUX)
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
          test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
-         test_loopback_listener_linux test_settings_files test_crash_dumps_linux test_alsa_recovery)
+         test_loopback_listener_linux test_settings_files test_crash_dumps_linux test_alsa_recovery
+         test_qt_web_view_proxy)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
