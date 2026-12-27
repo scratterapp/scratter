@@ -131,7 +131,16 @@ class LibraryView {
                        DaemonLink& link);
     void follow_item_page();
     // The box above a playlist's songs (#623), and how many it found.
-    void draw_find_box(std::span<const net::Song> tracks);
+    // `right` is how much to leave free next to it.
+    void draw_find_box(std::span<const net::Song> tracks, float right);
+    // The rows to list and their order, or null for all of them in the playlist's own.
+    [[nodiscard]] const std::vector<std::size_t>* rows_to_list() const {
+        return find_.rows ? &*find_.rows : find_.sorted ? &*find_.sorted : nullptr;
+    }
+    // The button next to it that goes to the song that plays, when it's listed
+    // and there's room. Returns the line it's on when clicked (#724).
+    [[nodiscard]] std::optional<std::size_t> draw_show_playing(std::span<const net::Song> tracks,
+                                                               std::uint64_t playing) const;
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
                          const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);

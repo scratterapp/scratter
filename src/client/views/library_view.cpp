@@ -749,11 +749,21 @@ void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
                        state);
 }
 
-void LibraryView::draw_find_box(std::span<const net::Song> tracks) {
+namespace {
+
+constexpr const char* kShowPlaying = "Show playing song";
+
+float show_playing_width() {
+    return ImGui::CalcTextSize(kShowPlaying).x + ImGui::GetFontSize() * 1.8f; // chip()'s
+}
+
+} // namespace
+
+void LibraryView::draw_find_box(std::span<const net::Song> tracks, float right) {
     const float em = ImGui::GetFontSize();
     find_box(songs_open() ? "Find in your songs" : "Find in this playlist", find_.box,
              flags(ImGuiMod_Ctrl, ImGuiKey_F), "Ctrl+F",
-             std::min(ImGui::GetContentRegionAvail().x, em * 16.0f));
+             std::clamp(ImGui::GetContentRegionAvail().x - right, em * 9.0f, em * 16.0f));
     if (find_.rows) {
         ImGui::SameLine(0.0f, em * 0.8f);
         ImGui::AlignTextToFramePadding();
@@ -761,6 +771,24 @@ void LibraryView::draw_find_box(std::span<const net::Song> tracks) {
         ImGui::Text("%zu of %zu", find_.rows->size(), tracks.size());
         ImGui::PopStyleColor();
     }
+}
+
+std::optional<std::size_t> LibraryView::draw_show_playing(std::span<const net::Song> tracks,
+                                                          std::uint64_t playing) const {
+    const std::vector<std::size_t>* const rows = rows_to_list();
+    const std::size_t count = rows != nullptr ? rows->size() : tracks.size();
+    std::size_t line = 0;
+    while (line < count && tracks[rows != nullptr ? (*rows)[line] : line].catalog_id != playing) {
+        ++line;
+    }
+    const float em = ImGui::GetFontSize();
+    ImGui::SameLine(0.0f, em * 0.8f);
+    const bool fits = show_playing_width() <= ImGui::GetContentRegionAvail().x;
+    if (line == count || !fits || !chip(kShowPlaying, false)) {
+        ImGui::NewLine();
+        return std::nullopt;
+    }
+    return line;
 }
 
 void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
@@ -952,8 +980,12 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     // The box keeps its place while the songs load, so they don't jump.
     const float find_y = header_bottom + em * 1.2f;
     ImGui::SetCursorScreenPos({left, find_y});
+    std::optional<std::size_t> show_line;
     if (!tracks.empty()) {
-        draw_find_box(tracks);
+        const std::uint64_t playing = playing_song(state);
+        const bool here =
+            playing != 0 && std::ranges::contains(tracks, playing, &net::Song::catalog_id);
+        draw_find_box(tracks, here ? show_playing_width() + em * 0.8f : 0.0f);
         // Only worked out again for other words or songs, not every frame.
         const std::string_view words = find_.box.words();
         if (words != find_.words || find_.tracks.lock() != lib.tracks ||
@@ -978,6 +1010,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
                 }
             }
         }
+        show_line = here ? draw_show_playing(tracks, playing) : std::nullopt;
     }
 
     draw_song_heads(fonts, SongTable::Playlist, find_y + ImGui::GetFrameHeight() + em * 1.2f,
@@ -1016,9 +1049,12 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     }
 
     // A song that was found plays the whole playlist from there, in the order shown.
-    const std::vector<std::size_t>* const only = find_.rows     ? &*find_.rows
-                                                 : find_.sorted ? &*find_.sorted
-                                                                : nullptr;
+    const std::vector<std::size_t>* const only = rows_to_list();
+    if (show_line) {
+        const float y = ImGui::GetCursorPosY() + static_cast<float>(*show_line) * song_row_height();
+        ImGui::SetScrollY(std::max(0.0f, y - ImGui::GetWindowHeight() * 0.4f));
+        scrolled_ = true;
+    }
     if (const auto row = draw_song_rows(tracks, SongTable::Playlist, picked_, playing_song(state),
                                         song_menu_, link, only)) {
         const std::string_view title = tracks[*row].title;

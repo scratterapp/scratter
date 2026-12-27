@@ -2937,6 +2937,100 @@ TEST_CASE("the song that plays is marked in its playlist (#636)", "[library][vie
     CHECK(drawn(1001, PlaybackState::Stopped) == drawn(9999, PlaybackState::Stopped));
 }
 
+TEST_CASE("Show playing song scrolls the playlist to it (#724)", "[library][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{nullptr, false};
+    scene.server.answer(
+        am::net::library_playlists_request("dev", "usr", 100, "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"p.1","type":"library-playlists","attributes":{"name":"Long"}}]})"});
+    std::string body = R"({"data":[)";
+    for (int i = 0; i < 90; ++i) {
+        const std::string id = std::to_string(2001 + i);
+        body += i == 0 ? "" : ",";
+        body += R"({"id":"i.)";
+        body += id;
+        body += R"(","type":"library-songs","attributes":{"name":"Song )";
+        body += std::to_string(100 + i);
+        body += R"(","playParams":{"id":"i.1","kind":"song","catalogId":")";
+        body += id;
+        body += R"("}}})";
+    }
+    body += "]}";
+    scene.server.answer(am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "")->url,
+                        am::test::Answer{.body = body});
+    REQUIRE(scene.wait_until_loaded());
+    scene.state.track_source = am::common::TrackSource::Catalog;
+    scene.state.track_catalog_id = 2061;
+    scene.frame();
+
+    const ImGuiWindow* pane = nullptr;
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (std::string_view{window->Name}.find("##playlist_") != std::string_view::npos) {
+            pane = window;
+        }
+    }
+    REQUIRE(pane != nullptr);
+    // Down through the button, right of the find box and of Refresh above it.
+    const auto click_it = [&] {
+        for (int y = 120; y < 330 && !scene.view.take_scrolled(); y += 10) {
+            scene.click({pane->Pos.x + ImGui::GetFontSize() * 25.0f, static_cast<float>(y)});
+        }
+        scene.frame();
+        return pane->Scroll.y;
+    };
+
+    SECTION("far down") {
+        const float row = ImGui::GetFontSize() * 2.7f;
+        const float scroll = click_it();
+        CHECK(scroll > row * 55.0f);
+        CHECK(scroll < row * 65.0f);
+        CHECK_FALSE(scene.view.asked_queue_request());
+        CHECK_FALSE(scene.view.take_scrolled()); // told once
+    }
+    SECTION("with the queue panel beside it") {
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        scene.click(toggle_at(size, true));
+        REQUIRE(scene.view.queue_open());
+        // The find box is narrower, so the button is further left.
+        for (int y = 120; y < 330 && !scene.view.take_scrolled(); y += 10) {
+            scene.click({pane->Pos.x + ImGui::GetFontSize() * 21.0f, static_cast<float>(y)});
+        }
+        scene.frame();
+        CHECK(pane->Scroll.y > 0.0f);
+    }
+    SECTION("near the top") {
+        scene.state.track_catalog_id = 2003;
+        CHECK(click_it() < ImGui::GetFontSize() * 2.7f * 4.0f);
+    }
+    SECTION("a song that isn't in it has no button") {
+        scene.state.track_catalog_id = 9999;
+        CHECK(click_it() == 0.0f);
+        CHECK_FALSE(scene.view.take_scrolled());
+    }
+    SECTION("nothing plays") {
+        scene.state.playback = am::common::PlaybackState::Stopped;
+        CHECK(click_it() == 0.0f);
+    }
+    SECTION("not when the find box leaves it out") {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        scene.press(ImGuiKey_F);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        scene.frame();
+        scene.type("song 18");
+        REQUIRE(scene.view.found());
+        CHECK(scene.view.found()->size() == 11);
+        for (int y = 120; y < 330; y += 10) {
+            scene.click({pane->Pos.x + ImGui::GetFontSize() * 28.0f, static_cast<float>(y)});
+            CHECK_FALSE(scene.view.take_scrolled());
+        }
+    }
+}
+
 TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[library][queue]") {
     using am::client::Command;
     using am::client::CommandOutcome;
