@@ -610,6 +610,7 @@ endif()
 # a program, not a library.
 add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/albums_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/artist_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_tile.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/home_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
@@ -681,6 +682,26 @@ if(WIN32)
 endif()
 am_enable_warnings(test_now_playing_view)
 catch_discover_tests(test_now_playing_view)
+
+# The mini player (#672), drawn the same way.
+add_executable(test_mini_view test_mini_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/mini_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/volume_input.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/shuffle_button.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
+target_link_libraries(test_mini_view PRIVATE am_client_core am_client_covers am_imgui
+                                             SDL3_image::SDL3_image Catch2::Catch2WithMain)
+if(WIN32)
+    target_link_libraries(test_mini_view PRIVATE ws2_32)
+endif()
+am_enable_warnings(test_mini_view)
+catch_discover_tests(test_mini_view)
 
 # The queue pane (#359), drawn the same way.
 add_executable(test_queue_view test_queue_view.cpp
@@ -787,6 +808,11 @@ foreach(dump dump_player_page dump_sign_in_page dump_web_audio_bridge)
     target_link_libraries(${dump} PRIVATE am_common)
     am_enable_warnings(${dump})
 endforeach()
+# The daemon's half of seek_pauses.test.js: the page's script runs under Node, and
+# the daemon's playback code here, to measure the silence after a seek.
+add_executable(seek_driver seek_driver.cpp)
+target_link_libraries(seek_driver PRIVATE am_playback)
+am_enable_warnings(seek_driver)
 if(AM_NODE_EXECUTABLE AND NOT EXISTS "${AM_NODE_EXECUTABLE}")
     unset(AM_NODE_EXECUTABLE CACHE)
 endif()
@@ -804,16 +830,19 @@ if(AM_NODE_EXECUTABLE)
     string(REGEX REPLACE "^v" "" am_node_version "${am_node_version}")
 endif()
 if(NOT AM_NODE_EXECUTABLE)
-    message(STATUS "Node.js not found: the page script tests (player_page_js, sign_in_page_js, web_audio_bridge_js) "
+    message(STATUS "Node.js not found: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js) "
                    "are left out")
 elseif(NOT am_node_version MATCHES "^[0-9]+\\." OR am_node_version VERSION_LESS 18)
     message(STATUS "Node.js at ${am_node_path} is version '${am_node_version}', older than 18 "
-                   "or unreadable: the page script tests (player_page_js, sign_in_page_js, web_audio_bridge_js) are "
+                   "or unreadable: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js) are "
                    "left out")
 else()
     add_test(NAME player_page_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/player_page.test.js"
                      "$<TARGET_FILE:dump_player_page>")
+    add_test(NAME seek_pauses_js
+             COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/seek_pauses.test.js"
+                     "$<TARGET_FILE:dump_player_page>" "$<TARGET_FILE:seek_driver>")
     add_test(NAME web_audio_bridge_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/web_audio_bridge.test.js"
                      "$<TARGET_FILE:dump_web_audio_bridge>")

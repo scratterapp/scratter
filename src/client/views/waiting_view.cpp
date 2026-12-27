@@ -4,6 +4,7 @@
 #include "client/views/imgui_flags.hpp"
 #include "common/app_name.hpp"
 
+#include <algorithm>
 #include <string>
 
 namespace am::client {
@@ -72,7 +73,8 @@ void draw_waiting_view(const Fonts& fonts, const DaemonState& state, DaemonStart
 
     const float em = ImGui::GetFontSize();
     const float margin = em * 3.0f;
-    ImGui::SetCursorPos({margin, size.y * 0.30f});
+    // Higher up when large text wouldn't fit under it (#683).
+    ImGui::SetCursorPos({margin, std::max(em, std::min(size.y * 0.30f, size.y - em * 17.0f))});
     draw_app_label(fonts);
 
     ImGui::SetCursorPosX(margin);

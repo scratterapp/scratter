@@ -241,6 +241,12 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         edit_queue(client, header, [&] { return tracks_.move(*body); });
         return;
     }
+    case Opcode::QueueClearReq:
+        edit_queue(client, header, [&] {
+            tracks_.clear_queue();
+            return CommandStatus::Ok;
+        });
+        return;
     case Opcode::QueuePlayItemReq: {
         const auto body = common::decode_body<common::QueuePlayItemBody>(payload);
         // main() broadcasts the TrackChangedEvent once the switch is done.

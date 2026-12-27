@@ -319,6 +319,138 @@ TEST_CASE("a newer search wins over a slow one before it", "[search]") {
     CHECK(s.page->results.songs.size() == 1);
 }
 
+namespace {
+
+std::string artist_path(std::uint64_t id) {
+    return am::net::catalog_artist_request(kToken, "us", id, "").url;
+}
+
+std::string artist_named(std::string_view name) {
+    return R"({"data":[{"id":"5","type":"artists","attributes":{"name":")" + std::string{name} +
+           R"("}}]})";
+}
+
+// Waits for the artist opened last to be done or to fail.
+am::client::ArtistState wait_for_artist(Wakes& wakes, const CatalogSearch& search) {
+    CHECK(wakes.wait_for(search, [&](const SearchState&) {
+        return search.artist().status != SearchStatus::Searching;
+    }));
+    return search.artist();
+}
+
+} // namespace
+
+TEST_CASE("an artist's page is fetched with the developer token", "[search][artist]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(artist_path(1000000001), Answer{.body = read_sample("artist.json")});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    CHECK(search.artist().status == SearchStatus::Idle);
+
+    search.open_artist(1000000001, "The Sample");
+    CHECK(search.artist().status == SearchStatus::Searching);
+    CHECK(search.artist().name == "The Sample");
+    const auto artist = wait_for_artist(wakes, search);
+    REQUIRE(artist.status == SearchStatus::Done);
+    REQUIRE(artist.page);
+    CHECK(artist.page->page.artist.name == "The Sample Quartet");
+    CHECK(artist.page->page.top_songs.size() == 2);
+    CHECK(artist.page->page.albums.size() == 2);
+    CHECK(search.state().status == SearchStatus::Idle); // the search isn't touched
+    CHECK(server.last_request().find("Music-User-Token") == std::string::npos);
+}
+
+TEST_CASE("the artist opened last wins over a slow one before", "[search][artist]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(artist_path(1), Answer{.body = artist_named("Slow"), .delay = 400ms});
+    server.answer(artist_path(2), Answer{.body = artist_named("Fast")});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    search.open_artist(1, "Slow");
+    REQUIRE(server.wait_for_requests(1, 5s));
+    search.open_artist(2, "Fast");
+    REQUIRE(wait_for_artist(wakes, search).status == SearchStatus::Done);
+    std::this_thread::sleep_for(600ms);
+    const auto artist = search.artist();
+    CHECK(artist.id == 2);
+    REQUIRE(artist.page);
+    CHECK(artist.page->page.artist.name == "Fast");
+}
+
+TEST_CASE("an artist and a search under way don't call each other off", "[search][artist]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(path_for("rooms"), Answer{.body = read_sample("search.json"), .delay = 200ms});
+    server.answer(artist_path(5), Answer{.body = artist_named("Five"), .delay = 200ms});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    search.search("rooms");
+    search.open_artist(5, "Five");
+    CHECK(wait_for_artist(wakes, search).status == SearchStatus::Done);
+    REQUIRE(wakes.wait_for(search, finished));
+    CHECK(search.state().status == SearchStatus::Done);
+}
+
+TEST_CASE("an artist that can't be had says why, and can be asked for again", "[search][artist]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+
+    SECTION("no token") {
+        keyring.set_has_token(false);
+        search.open_artist(5, "Five");
+        const auto artist = wait_for_artist(wakes, search);
+        CHECK(artist.status == SearchStatus::NoToken);
+        CHECK(artist.message == "No developer token saved");
+        CHECK(server.requests() == 0);
+        keyring.set_has_token(true);
+    }
+    SECTION("a token Apple refuses") {
+        server.answer(artist_path(5), Answer{.status = 401, .body = ""});
+        search.open_artist(5, "Five");
+        CHECK(wait_for_artist(wakes, search).status == SearchStatus::NoToken);
+        CHECK(keyring.reads() == 1);
+    }
+    SECTION("not in this store") {
+        search.open_artist(5, "Five");
+        const auto artist = wait_for_artist(wakes, search);
+        CHECK(artist.status == SearchStatus::Failed);
+        CHECK(artist.message == "Apple answered HTTP 404");
+    }
+    SECTION("an answer that isn't an artist") {
+        server.answer(artist_path(5), Answer{.body = R"({"data":[]})"});
+        search.open_artist(5, "Five");
+        const auto artist = wait_for_artist(wakes, search);
+        CHECK(artist.status == SearchStatus::Failed);
+        CHECK(artist.message.starts_with("Can't read Apple's answer"));
+    }
+    CHECK_FALSE(search.artist().page);
+    server.answer(artist_path(5), Answer{.body = artist_named("Five")});
+    search.open_artist(5, "Five");
+    CHECK(wait_for_artist(wakes, search).status == SearchStatus::Done);
+}
+
+TEST_CASE("a search that only finds artists found something", "[search][artist]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(path_for("five"),
+                  Answer{.body = R"({"results":{"artists":{"data":[{"id":"5"}]}}})"});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    search.search("five");
+    REQUIRE(wakes.wait_for(search, finished));
+    CHECK(search_status_line(search.state()).empty());
+}
+
 TEST_CASE("a page outlives the search that made it", "[search]") {
     TestServer server;
     REQUIRE(server.ok());
@@ -551,6 +683,115 @@ bool wait_for_requests(const TestServer& server, int count) {
     // moves after that.
     std::this_thread::sleep_for(100ms);
     return server.requests() == count;
+}
+
+// The charts once they're here or didn't come, or what there is after 5 s.
+am::client::Charts wait_for_charts(const CatalogSearch& search) {
+    for (int i = 0; i < 500; ++i) {
+        const am::client::Charts charts = search.charts();
+        if (charts.page || charts.failed) {
+            return charts;
+        }
+        std::this_thread::sleep_for(10ms);
+    }
+    return search.charts();
+}
+
+std::string charts_path(std::string_view storefront) {
+    return am::net::catalog_charts_request(kToken, storefront, 10, "").url;
+}
+
+TEST_CASE("the charts are fetched once, and again when they're old (#681)", "[search][charts]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(charts_path("us"), Answer{.body = read_sample("charts.json")});
+    Keyring keyring;
+    Wakes wakes;
+    TestClock clock;
+    CatalogSearch search{clock.options(server), keyring.source(), wakes.callback()};
+    CHECK_FALSE(search.charts().page);
+
+    search.load_charts();
+    search.load_charts();
+    const am::client::Charts charts = wait_for_charts(search);
+    REQUIRE(charts.page);
+    CHECK(charts.page->results.songs.size() == 2);
+    CHECK(charts.page->results.albums.size() == 1);
+    CHECK(charts.page->search == am::client::kFirstCharts);
+    CHECK(search.state().status == SearchStatus::Idle); // nothing was searched for
+
+    clock.advance(5h);
+    search.load_charts();
+    search.search("nothing"); // answered 404, after anything asked for before it
+    REQUIRE(wakes.wait_for(search, finished));
+    CHECK(server.requests() == 2);
+
+    clock.advance(2h);
+    search.load_charts();
+    REQUIRE(server.wait_for_requests(3, 5s));
+    CHECK(search.charts().page); // the old ones meanwhile
+    for (int i = 0; i < 500 && search.charts().page == charts.page; ++i) {
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(search.charts().page != charts.page);
+    CHECK(search.charts().page->search == am::client::kFirstCharts + 1);
+}
+
+TEST_CASE("charts that didn't come are asked for again after a minute", "[search][charts]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    TestClock clock;
+    bool asks = true;
+    SECTION("Apple's trouble") { server.answer(charts_path("us"), Answer{.status = 500}); }
+    SECTION("a token it refuses") { server.answer(charts_path("us"), Answer{.status = 401}); }
+    SECTION("not what was asked for") {
+        server.answer(charts_path("us"), Answer{.body = R"({"data":[]})"});
+    }
+    SECTION("no token") {
+        keyring.set_has_token(false);
+        asks = false;
+    }
+    CatalogSearch search{clock.options(server), keyring.source(), wakes.callback()};
+    search.load_charts();
+    CHECK(wait_for_charts(search).failed);
+    CHECK_FALSE(search.charts().page);
+    CHECK(server.requests() == (asks ? 1 : 0));
+
+    keyring.set_has_token(true);
+    server.answer(charts_path("us"), Answer{.body = read_sample("charts.json")});
+    clock.advance(59s);
+    search.load_charts();
+    CHECK(search.charts().failed);
+    clock.advance(2s);
+    search.load_charts();
+    for (int i = 0; i < 500 && !search.charts().page; ++i) {
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(search.charts().page);
+    CHECK_FALSE(search.charts().failed);
+    CHECK(server.requests() == (asks ? 2 : 1));
+}
+
+TEST_CASE("another store has its own charts", "[search][charts]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(charts_path("us"), Answer{.body = read_sample("charts.json")});
+    server.answer(charts_path("ca"), Answer{.body = R"({"results":{}})"});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    search.load_charts();
+    REQUIRE(wait_for_charts(search).page);
+    search.set_storefront("us"); // the one it was
+    CHECK(search.charts().page);
+    search.set_storefront("ca");
+    CHECK_FALSE(search.charts().page);
+    search.load_charts();
+    const am::client::Charts charts = wait_for_charts(search);
+    REQUIRE(charts.page);
+    CHECK(charts.page->results.songs.empty());
 }
 
 TEST_CASE("a lookup that failed for a lasting reason isn't retried and counts as not found",

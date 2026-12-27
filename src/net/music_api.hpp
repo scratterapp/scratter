@@ -2,8 +2,8 @@
 
 // Requests to the Apple Music API (https://api.music.apple.com), ready for
 // HttpClient: catalog search, the signed-in user's library playlists and tracks,
-// and what's on their Home page (get()), and adding tracks to a playlist or
-// making a new one (post()).
+// and what's on their Home page (get()), and adding tracks to a playlist, making
+// a new one, or saving something to their library or favorites (post()).
 //
 //   const auto token = read_developer_token(*saved);  // developer_token.hpp
 //   http->get(catalog_search_request(token->text, "us", "daft punk", 5));
@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -60,13 +61,20 @@ inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
 // "..", backslashes or fragments), and contains only visible ASCII.
 [[nodiscard]] bool valid_library_next(std::string_view path) noexcept;
 
-// GET /v1/catalog/{storefront}/search for songs, albums and playlists
+// GET /v1/catalog/{storefront}/search for songs, albums, playlists and artists
 // matching `term`, up to `limit` of each (1 to kMaxSearchLimit; anything else
 // is clamped). The answer goes to CatalogParser::parse_search(). `origin` is
 // Apple's unless a test points it at a server of its own on this machine.
 [[nodiscard]] HttpRequest catalog_search_request(std::string_view developer_token,
                                                  std::string_view storefront, std::string_view term,
                                                  std::uint32_t limit,
+                                                 std::string_view origin = kMusicApiOrigin);
+
+// GET /v1/catalog/{storefront}/charts for that store's most played songs, albums
+// and playlists, up to `limit` of each (clamped as for a search). The answer goes
+// to CatalogParser::parse_charts().
+[[nodiscard]] HttpRequest catalog_charts_request(std::string_view developer_token,
+                                                 std::string_view storefront, std::uint32_t limit,
                                                  std::string_view origin = kMusicApiOrigin);
 
 // GET /v1/catalog/{storefront}/songs?ids=a,b,c for those songs' names, at most
@@ -77,6 +85,13 @@ inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
                                                 std::string_view storefront,
                                                 std::span<const std::uint64_t> ids,
                                                 std::string_view origin = kMusicApiOrigin);
+
+// GET /v1/catalog/{storefront}/artists/{artist_id} with the artist's top songs
+// and first albums. The answer goes to CatalogParser::parse_artist().
+[[nodiscard]] HttpRequest catalog_artist_request(std::string_view developer_token,
+                                                 std::string_view storefront,
+                                                 std::uint64_t artist_id,
+                                                 std::string_view origin = kMusicApiOrigin);
 
 // GET /v1/me/library/playlists for the signed-in user's playlists, up to
 // `limit` per page (1 to kMaxLibraryLimit; clamped). Needs both tokens. The
@@ -212,5 +227,31 @@ create_playlist_request(std::string_view developer_token, std::string_view user_
 
 // What an add_playlist_tracks_request() or a create_playlist_request() came to.
 [[nodiscard]] AddTracksResult add_tracks_result(const HttpResponse& response) noexcept;
+
+// What of the catalog can go into the user's library or favorites.
+enum class CatalogKind : std::uint8_t { Song, Album, Playlist };
+enum class SaveTo : std::uint8_t { Library, Favorites };
+
+struct CatalogRef {
+    CatalogKind kind = CatalogKind::Song;
+    std::string_view id;
+};
+
+// Whether `id` is a catalog id of that kind: digits for a song or an album,
+// "pl.<...>" for a playlist. A library's ids ("i.", "l.", "p.") are neither.
+[[nodiscard]] bool valid_catalog_id(CatalogKind kind, std::string_view id) noexcept;
+
+// The album or playlist at `href` when it's one in a store's catalog
+// ("/v1/catalog/ca/albums/1"); nothing for a library's, a station, or anything
+// else. The id points into `href`.
+[[nodiscard]] std::optional<CatalogRef> catalog_ref_from_href(std::string_view href) noexcept;
+
+// POST /v1/me/library?ids[songs]=ID or /v1/me/favorites?ids[songs]=ID (also
+// albums and playlists), with no body. Needs both tokens. Sent and read like
+// add_playlist_tracks_request(); Apple answers 202. Neither can be undone
+// through the API. Refuses (HttpError::BadRequest) what valid_catalog_id() does.
+[[nodiscard]] std::expected<HttpRequest, HttpError>
+save_request(std::string_view developer_token, std::string_view user_token, SaveTo to,
+             CatalogRef item, std::string_view origin = kMusicApiOrigin);
 
 } // namespace am::net
