@@ -137,6 +137,10 @@ class LibraryView {
                          const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
     void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_id,
                         std::string_view playlist_name, const DaemonState& state, DaemonLink& link);
+    // What stays over the queue's songs in a panel `width` wide: its name, Save, which
+    // asks what to call a playlist of them (#725), Clear and autoplay.
+    void draw_queue_head(const Fonts& fonts, const DaemonState& state, float width,
+                         DaemonLink& link);
     void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);
     void close_panes();
     void open_songs_of(std::string_view playlist_id, LibraryState& lib);

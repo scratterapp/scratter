@@ -5226,6 +5226,75 @@ TEST_CASE("the queue panel's autoplay button turns autoplay on and off (#469)",
     }
 }
 
+TEST_CASE("the queue panel's Save makes a playlist of its songs (#725)", "[library][view][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 3, 1, 2);
+    scene.state.autoplay = am::common::AutoplayState::Off;
+    auto list = std::make_shared<am::common::QueueList>(*scene.state.queue_list);
+    list->items[1] = {.catalog_id = 0, .source = am::common::TrackSource::Tone, .reserved = {}};
+    scene.state.queue_list = list;
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+    scene.frame();
+    const std::string create_at = "/v1/me/library/playlists";
+    const int before = scene.server.requests();
+    // Left of Clear, which is left of autoplay.
+    const ImVec2 autoplay = autoplay_button_at(scene);
+    const ImVec2 save{autoplay.x - ImGui::GetFontSize() * 7.8f, autoplay.y};
+
+    SECTION("in the queue's order, without what isn't a song") {
+        scene.server.answer(create_at, {.status = 403});
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        CHECK(scene.server.requests() == before);
+        scene.type("Tonight");
+        scene.press(ImGuiKey_Enter);
+        CHECK(Scene::dialog() == nullptr);
+        for (int i = 0; i < 500 && scene.view.song_menu().note().empty(); ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(scene.view.song_menu().note() ==
+              "Didn't make \xE2\x80\x9CTonight\xE2\x80\x9D: Apple didn't allow it (403)");
+        CHECK(scene.server.requests() == before + 1);
+        CHECK(scene.server.last_request().ends_with(
+            R"({"attributes":{"name":"Tonight"},"relationships":{"tracks":{"data":[)"
+            R"({"id":"1001","type":"songs"},{"id":"1003","type":"songs"}]}}})"));
+        CHECK_FALSE(scene.view.last_queue_edit()); // the queue stays as it is
+    }
+    SECTION("Escape makes nothing") {
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        scene.press(ImGuiKey_Escape);
+        CHECK(Scene::dialog() == nullptr);
+        CHECK(scene.server.requests() == before);
+    }
+    SECTION("no button without songs") {
+        auto tone = std::make_shared<am::common::QueueList>(*list);
+        tone->items = {list->items[1]};
+        tone->current_index = 0;
+        scene.state.queue_list = tone;
+        scene.click(save);
+        scene.frame();
+        CHECK(Scene::dialog() == nullptr);
+    }
+    SECTION("no button signed out") {
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.click(save);
+        scene.frame();
+        CHECK(Scene::dialog() == nullptr);
+    }
+}
+
 TEST_CASE("the queue panel's Clear asks for all but the song that plays to go (#677)",
           "[library][view][queue]") {
     using am::client::Command;
