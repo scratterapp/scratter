@@ -4484,6 +4484,53 @@ TEST_CASE("the player bar's volume mutes and follows the wheel (#612)", "[librar
     CHECK(scene.link->mute_or_unmute(0) == 25);
 }
 
+TEST_CASE("Settings offers the text sizes, and a click picks one (#683)", "[library][settings]") {
+    const ImVec2 size{960.0f, 900.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::SettingsView settings{
+        am::client::kThemes[0].id, "1.2.3", {}, am::client::TextSize::Large};
+    CHECK(settings.text_size() == am::client::TextSize::Large);
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.settings_open());
+
+    std::set<am::client::TextSize> picked;
+    for (int y = 150; y < 600 && picked.size() < am::client::kTextSizes.size(); y += 8) {
+        for (int x = 0; x < 400; x += 24) {
+            scene.click({size.x * 0.24f + static_cast<float>(x), static_cast<float>(y)});
+            picked.insert(settings.text_size());
+        }
+    }
+    CHECK(picked.size() == am::client::kTextSizes.size());
+}
+
+TEST_CASE("the largest text fits the smallest window (#683)", "[library][view]") {
+    const Headless imgui{{640.0f, 400.0f}};
+    ImGui::GetStyle().FontSizeBase = am::client::kBodySize;
+    ImGui::GetStyle().FontScaleDpi = am::client::text_factor(am::client::TextSize::Larger);
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const float em = ImGui::GetStyle().FontSizeBase * ImGui::GetStyle().FontScaleDpi;
+
+    // Shuffle's left edge is shuffle's, not the title's.
+    const float shuffle_left = 320.0f - em * (1.05f + 0.9f + 0.75f + 0.75f * 3.0f + 0.6f);
+    scene.click({shuffle_left + 3.0f, 400.0f - em * (0.5f + 4.6f * 0.6f)});
+    CHECK(scene.screen == Screen::Library);
+
+    // Now playing draws its column smaller, and leaves the size as it was.
+    am::client::NowPlayingView now{"test", nullptr};
+    ImGui::NewFrame();
+    now.draw(scene.fonts, scene.state, scene.telemetry, *scene.link, {}, scene.screen, "Mix");
+    CHECK(ImGui::GetFontSize() == std::round(em));
+    ImGui::Render();
+    CHECK(ImGui::GetStyle().FontScaleMain == 1.0f);
+}
+
 TEST_CASE("the player bar's mini player button asks for it once (#672)", "[library][view]") {
     for (const ImVec2 size : {ImVec2{1024.0f, 600.0f}, ImVec2{640.0f, 400.0f}}) {
         const Headless imgui{size};

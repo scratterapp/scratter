@@ -69,6 +69,10 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     heading(fonts, "THEME");
     draw_themes();
 
+    ImGui::Dummy({0.0f, em * 1.2f});
+    heading(fonts, "TEXT SIZE");
+    draw_text_sizes();
+
     if (state.has_equalizer) {
         ImGui::Dummy({0.0f, em * 1.2f});
         heading(fonts, "EQUALIZER");
@@ -168,6 +172,24 @@ void SettingsView::draw_themes() {
                                               {mark.x + em * 0.25f, mark.y + em * 0.25f},
                                               {mark.x + em * 0.75f, mark.y - em * 0.3f}}};
             draw.AddPolyline(tick.data(), static_cast<int>(tick.size()), to_u32(kText), em * 0.12f);
+        }
+    }
+}
+
+void SettingsView::draw_text_sizes() {
+    const float em = ImGui::GetFontSize();
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    for (const TextSizeChoice& size : kTextSizes) {
+        if (size.id != kTextSizes[0].id) {
+            ImGui::SameLine(0.0f, em * 0.5f);
+            // As many to a line as fit.
+            const float wide = ImGui::CalcTextSize(size.name).x + em * 1.8f; // chip()'s padding
+            if (ImGui::GetCursorScreenPos().x + wide > right) {
+                ImGui::NewLine();
+            }
+        }
+        if (chip(size.name, text_size_ == size.id)) {
+            text_size_ = size.id;
         }
     }
 }
