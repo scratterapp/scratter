@@ -137,6 +137,32 @@ inline constexpr const ImVec4& kAlert = detail::current_colors.alert;
 
 } // namespace palette
 
+enum class TextSize : std::uint8_t { Small, Normal, Large, Larger };
+
+// On top of the display's scale (#683).
+struct TextSizeChoice {
+    TextSize id = TextSize::Normal;
+    const char* key = ""; // In window.ini: never change one.
+    const char* name = "";
+    float factor = 1.0f;
+};
+
+inline constexpr std::array<TextSizeChoice, 4> kTextSizes{{
+    {.id = TextSize::Small, .key = "small", .name = "Small", .factor = 0.9f},
+    {.id = TextSize::Normal, .key = "normal", .name = "Normal", .factor = 1.0f},
+    {.id = TextSize::Large, .key = "large", .name = "Large", .factor = 1.15f},
+    {.id = TextSize::Larger, .key = "larger", .name = "Larger", .factor = 1.3f},
+}};
+
+[[nodiscard]] constexpr float text_factor(TextSize id) {
+    for (const TextSizeChoice& size : kTextSizes) {
+        if (size.id == id) {
+            return size.factor;
+        }
+    }
+    return 1.0f;
+}
+
 struct Fonts {
     ImFont* body = nullptr;
     ImFont* body_bold = nullptr;
@@ -148,6 +174,8 @@ inline constexpr float kBodySize = 17.0f;
 
 Fonts load_fonts();
 
+// Starts the style over, so it can be called again with another scale. Not
+// between ImGui::NewFrame() and ImGui::Render().
 void apply_style(float scale);
 
 // Not between ImGui::NewFrame() and ImGui::Render().

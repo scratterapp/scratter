@@ -42,6 +42,7 @@ enum class Command : std::uint8_t {
     QueueNext,     // needs queue_items; right after what plays
     QueueRemove,   // needs queue_index
     QueueMove,     // needs queue_index and move_to
+    QueueClear,    // all but what plays
     QueuePlay,     // needs queue_index
     Ping,          // checks the daemon is alive and answering
     Status,        // reads the telemetry page, no IPC
@@ -111,6 +112,7 @@ inline constexpr std::string_view kUsage =
     "  queue play N     play item N, numbered as `queue` shows them\n"
     "  queue remove N   take item N out of the play queue\n"
     "  queue move N TO  move item N, so that it's item TO\n"
+    "  queue clear      take every item out of the play queue except what plays\n"
     "  ping             check the daemon is answering, and how fast\n"
     "  status [--json]  show the play state, position, volume, repeat mode and\n"
     "                   shuffle\n"
@@ -326,6 +328,9 @@ parse_arguments(std::span<const std::string_view> args) {
         parsed.command = Command::Next;
     } else if (command == "previous") {
         parsed.command = Command::Previous;
+    } else if (command == "queue" && i < args.size() && args[i] == "clear") {
+        parsed.command = Command::QueueClear;
+        operands = 1;
     } else if (command == "queue" && i < args.size() &&
                (args[i] == "play" || args[i] == "remove" || args[i] == "move")) {
         const std::string_view edit = args[i];
@@ -654,15 +659,15 @@ struct Coverage {
         return {Kind::Command, "queue play"};
     case Opcode::QueueShuffleReq:
         return {Kind::Command, "shuffle"};
+    case Opcode::QueueClearReq:
+        return {Kind::Command, "queue clear"};
     case Opcode::SetEqualizerReq:
         return {Kind::Command, "equalizer"};
 
-    // The audio mode, autoplay (#469), stations (#484) and clearing the queue
-    // (#677): not in the daemon yet.
+    // The audio mode, autoplay (#469) and stations (#484): not in the daemon yet.
     case Opcode::SetAudioModeReq:
     case Opcode::SetAutoplayReq:
     case Opcode::PlayStationReq:
-    case Opcode::QueueClearReq:
         return {Kind::NotYet, {}};
 
     case Opcode::HelloAck:

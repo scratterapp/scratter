@@ -100,6 +100,8 @@ inductive Op where
   | edit (e : Edit)
   /-- An edit that names the revision before this one. -/
   | staleEdit (e : Edit)
+  /-- Clear (#677): only the current item stays. -/
+  | keepCurrent
   | setShuffle (on : Bool)
   | setRepeat (mode : Repeat)
   /-- The page says the song ended. It only says so of one that plays. -/
@@ -128,6 +130,7 @@ cpp_weight Op.playNext 5
 cpp_weight Op.replace 4
 cpp_weight Op.edit 24
 cpp_weight Op.staleEdit 2
+cpp_weight Op.keepCurrent 2
 cpp_weight Op.setShuffle 6
 cpp_weight Op.setRepeat 4
 cpp_weight Op.ended 6
@@ -220,6 +223,10 @@ def Queue.remove (q : Queue) (index : Nat) : Queue :=
   { order := order
     original := q.original.erase gone
     current := if index = q.current then min index (order.length - 1) else follow q.item order }
+
+/-- "Takes every item out of the queue except the one playing." -/
+def Queue.keepCurrent (q : Queue) : Queue :=
+  { order := [q.item], original := [q.item], current := 0 }
 
 /-- "A move only changes the shuffled one." -/
 def Queue.move (q : Queue) (shuffle : Bool) (source target : Nat) : Queue :=
@@ -412,6 +419,10 @@ def step (s : State) (op : Op) (picked : Picked) : State :=
     (s.replace new (current.toNat % new.length) picked.order).numbered new.length
   | .edit e => s.edit e
   | .staleEdit _ => s.refuse .failed
+  -- "With one item or none it's an Ack that changes nothing."
+  | .keepCurrent =>
+    if s.queue.size ≤ 1 then s
+    else { s with queue := s.queue.keepCurrent, revision := s.revision + 1 }
   | .setShuffle on => s.setShuffle on picked
   | .setRepeat mode => { s with repeatMode := mode }
   | .ended => { s with noLength := false }.ended
@@ -546,6 +557,9 @@ theorem remove_sound {q : Queue} (h : q.Sound) (i : Nat) : (q.remove i).Sound :=
   · exact min_pred_lt ..
   · exact min_pred_lt ..
 
+theorem keepCurrent_sound (q : Queue) : q.keepCurrent.Sound :=
+  ⟨.inr (by simp [keepCurrent]), by simp [keepCurrent, maxItems], List.Perm.refl _⟩
+
 theorem move_sound {q : Queue} (h : q.Sound) (shuffle : Bool) (i j : Nat) :
     (q.move shuffle i j).Sound := by
   unfold move
@@ -669,6 +683,11 @@ theorem step_sound {s : State} (h : s.queue.Sound) (op : Op) (picked : Picked) :
   | append songs => exact add_sound h _ _ (Queue.append_sound h _)
   | playNext songs => exact add_sound h _ _ (Queue.playNext_sound h _)
   | edit e => exact edit_sound h e
+  | keepCurrent =>
+    simp only [step]
+    split
+    · exact h
+    · exact Queue.keepCurrent_sound _
   | setShuffle on => exact setShuffle_sound h on picked
   | ended => exact ended_sound h
   | staleEdit | setRepeat | browser | settle | elapse => exact h
