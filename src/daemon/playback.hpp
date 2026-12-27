@@ -247,6 +247,8 @@ class Playback {
     bool settle_next_ = false;
     std::optional<std::chrono::steady_clock::time_point> last_press_;
     bool song_retried_ = false;
+    // The load retry_song() asked for, until the page has been asked; 0 for none.
+    std::uint64_t retried_load_ = 0;
     std::optional<std::chrono::steady_clock::time_point> at_end_since_;
     std::optional<std::chrono::steady_clock::time_point> silent_since_;
     std::optional<Switch> switching_;

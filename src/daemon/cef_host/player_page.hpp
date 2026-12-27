@@ -197,6 +197,8 @@ async function tokenRefused() {
   }
 }
 
+const kRanOut = { errorCode: 'TOKEN_EXPIRED', message: 'the developer token has run out' };
+
 // Whether the developer token's own end time has passed.
 function tokenRanOut() {
   try {
@@ -535,7 +537,7 @@ async function load() {
     // As in queueNext(). Here MusicKit goes silent without an error.
     if (tokenRanOut()) {
       await music.stop(); // the song before may still play
-      throw { errorCode: 'TOKEN_EXPIRED', message: 'the developer token has run out' };
+      throw kRanOut;
     }
     // The start goes along: before a song first plays, seekToTime() only works
     // for a preview. MusicKit keeps it for the song until that has played, also
@@ -587,6 +589,11 @@ async function play() {
     return;
   }
   const mine = loads;
+  // As in load(), for a song loaded before that and not started yet.
+  if (!underway && !joined && tokenRanOut()) {
+    songError(mine, kRanOut);
+    return;
+  }
   try { await music.play(); } catch (e) { songError(mine, e); }
 }
 

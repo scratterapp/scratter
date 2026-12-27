@@ -2520,6 +2520,19 @@ TEST_CASE("a retry asks the reloaded page to seek to the current position",
     CHECK(f.position() == 40s);
 }
 
+TEST_CASE("a retry that has to read the keyring first seeks after the load",
+          "[playback][retry][seek]") {
+    SongFixture f({song(7), song(8)});
+    f.move_to(40s);
+    f.page_has_token = false;
+    f.playback->retry_song();
+    CHECK(f.calls == std::vector<std::string>{"reload_page", "request_song"});
+    f.playback->page_asked(); // the token has come, and the song was sent with it
+    CHECK(f.page_seeks == std::vector<microseconds>{40s});
+    f.playback->page_asked();
+    CHECK(f.page_seeks.size() == 1);
+}
+
 TEST_CASE("a retry at the start of the song doesn't seek", "[playback][retry][seek]") {
     SongFixture f({song(7), song(8)});
     f.playback->retry_song();

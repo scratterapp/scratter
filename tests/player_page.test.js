@@ -1044,6 +1044,35 @@ test('a song MusicKit went on to by itself plays on after the developer token ra
     assert.deepEqual(p.events(), ['am:ready', 'am:ended 1']);
 });
 
+test('a song loaded before the developer token ran out doesn\'t start after it', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amPause();
+    p.page.amLoad('1', '1');
+    await settle();
+    music.queues[0].resolve(queueOf());
+    await settle();
+    music.developerToken = tokenEnding(-1);
+    p.page.amPlay();
+    await settle();
+    assert.equal(music.played, 0);
+    assert.equal(p.events().at(-1),
+                 'am:error 1 token TOKEN_EXPIRED: the developer token has run out');
+});
+
+test('a song that has been heard plays on after the developer token ran out', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    const played = music.played;
+    music.developerToken = tokenEnding(-1);
+    p.page.amPause();
+    p.page.amPlay();
+    await settle();
+    assert.equal(music.played, played + 1);
+});
+
 test('the next song isn\'t queued with a developer token that has run out', async () => {
     const p = openPage();
     const music = await configure(p);
