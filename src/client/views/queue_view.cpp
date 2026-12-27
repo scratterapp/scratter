@@ -64,6 +64,13 @@ bool QueueView::draw_menu(std::size_t index, std::optional<std::size_t> current,
                                  .revision = revision,
                                  .from_menu = true};
             }
+            const common::QueueItem& item = shown_list_->items[index];
+            if (item.source == common::TrackSource::Catalog && item.catalog_id != 0 &&
+                ImGui::MenuItem("Copy link")) {
+                const KnownSong* const song = known_.find(item.catalog_id);
+                linked_ = Linked{.catalog_id = item.catalog_id,
+                                 .title = song != nullptr ? song->title : std::string{}};
+            }
         }
         ImGui::EndPopup();
     }

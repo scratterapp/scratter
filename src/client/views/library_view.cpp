@@ -382,6 +382,10 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         if (const std::optional<QueueEdit> edit = queue_->draw(fonts, state)) {
             send_queue_edit(*edit, state, link);
         }
+        if (const std::optional<QueueView::Linked> song = queue_->take_linked()) {
+            song_menu_.picked_elsewhere();
+            song_menu_.copy_link(song->catalog_id, song->title);
+        }
         ImGui::EndChild();
         ImGui::EndChild();
     }

@@ -2219,6 +2219,22 @@ TEST_CASE("a queue row's menu plays it next or removes it (#466)", "[library][vi
         CHECK(last_edit(scene).kind == QueueEdit::Kind::Remove);
         CHECK(last_edit(scene).index == 3);
     }
+    SECTION("Copy link (#746)") {
+        static std::string copied;
+        copied.clear();
+        ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+            copied = text;
+        };
+        pick_queue_menu(scene, 0, 2); // named by the open playlist
+        CHECK(copied == "https://music.apple.com/song/1001");
+        CHECK(scene.view.song_menu().note() ==
+              "Copied the link to \xE2\x80\x9CSodium Lights\xE2\x80\x9D");
+        pick_queue_menu(scene, 4, 2); // nobody has named this one
+        CHECK(copied == "https://music.apple.com/song/1005");
+        CHECK(scene.view.song_menu().note() == "Copied the link");
+        CHECK_FALSE(scene.view.last_queue_edit()); // the queue stays as it was
+        CHECK(Scene::open_popups() == 0);
+    }
     SECTION("double-clicking an item does only that") {
         pick_queue_menu(scene, 3, 0, true);
         CHECK(last_edit(scene).kind == QueueEdit::Kind::Remove);
