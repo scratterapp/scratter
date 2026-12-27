@@ -710,6 +710,9 @@ void Playback::play_on_into(std::size_t index) {
 bool Playback::set_repeat(common::RepeatMode mode) {
     const bool changed = repeat_ != mode;
     repeat_ = mode;
+    if (changed && similar_added_ != song_load_) {
+        similar_asked_ = 0; // an answer that came while repeat was on was dropped
+    }
     refresh_next_song();
     return changed;
 }
