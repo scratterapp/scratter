@@ -808,8 +808,9 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
             return PageVerdict::PlayNext;
         }
         // Skip an unplayable song. Other errors would fail every song, except that one network
-        // error may be MusicKit wedged (#373).
-        if (event.error == PageError::Network && !song_retried_) {
+        // error may be MusicKit wedged (#373), and the keyring may have a newer token (#765).
+        if ((event.error == PageError::Network || event.error == PageError::Token) &&
+            !song_retried_) {
             return PageVerdict::Retry;
         }
         return event.error == PageError::NotFound || event.error == PageError::NotPlayable

@@ -175,6 +175,7 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
             asks.push({ url, options, resolve: answer.resolve, reject: answer.reject });
             return answer.promise;
         },
+        atob,
         AbortSignal: { timeout: (ms) => `aborts after ${ms} ms` },
         console: { log: (line) => (isWarmUp(line) ? warmUp : lines).push(String(line)) },
         document: {
@@ -283,6 +284,13 @@ async function load(music) {
     music.queues.at(-1).resolve(queueOf());
     await settle();
     heard(music);
+}
+
+// Apple takes the developer token the page asks about.
+async function takeToken(p) {
+    await settle();
+    p.asks.at(-1).resolve({ status: 200 });
+    await settle();
 }
 
 // MusicKit's clock moves once the song is heard.
@@ -415,12 +423,14 @@ test('MusicKit\'s playback errors give one am:error per load, for the current on
     await load(music);
     music.fire('mediaPlaybackError', licence);
     music.fire('mediaPlaybackError', licence);
+    await takeToken(p);
     p.page.amLoad('6', '4');
     await settle();
     music.fire('mediaPlaybackError', licence);
     assert.equal(p.events().length, 2);
     await load(music);
     music.fire('mediaPlaybackError', licence);
+    await takeToken(p);
     assert.deepEqual(p.events(), [
         'am:ready',
         'am:error 3 license MEDIA_LICENSE: No licence.',
@@ -929,9 +939,24 @@ test('a load Apple refuses the developer token for is am:error token', async () 
         assert.equal(p.asks[0].options.headers.Authorization, 'Bearer developer-token');
         p.asks[0].resolve({ status: 401 });
         await settle();
-        assert.deepEqual(p.events(),
-                         ['am:ready', 'am:error 1 token Apple refused the developer token']);
+        assert.equal(p.asks[0].options.cache, 'no-store');
+        assert.equal(p.events().length, 2);
+        assert.match(p.events()[1], /^am:error 1 token (REQUEST_ERROR|Cannot read)/);
     }
+});
+
+test('two errors for one load are one am:error and one question', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    music.fire('mediaPlaybackError', { errorCode: 'MEDIA_LICENSE', description: 'No' });
+    music.fire('mediaPlaybackError', { errorCode: 'MEDIA_LICENSE', description: 'No' });
+    await settle();
+    assert.equal(p.asks.length, 1);
+    p.asks[0].resolve({ status: 401 });
+    await settle();
+    assert.deepEqual(p.events(), ['am:ready', 'am:error 1 token MEDIA_LICENSE: No']);
 });
 
 test('after a refused developer token, a new one plays and is the one asked about', async () => {
@@ -978,6 +1003,86 @@ test('an answer about the developer token after the next amLoad is ignored', asy
     p.asks[0].resolve({ status: 401 });
     await settle();
     assert.deepEqual(p.events(), ['am:ready']);
+});
+
+// A developer token that runs out `seconds` from now. The claims' text makes base64url use - and _.
+function tokenEnding(seconds) {
+    const claims = { iss: '???>>>', exp: Math.floor(Date.now() / 1000) + seconds };
+    return `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.c2ln`;
+}
+
+test('a song isn\'t loaded with a developer token that has run out', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.developerToken = tokenEnding(60);
+    p.page.amLoad('1', '1', '2');
+    await load(music);
+    music.developerToken = tokenEnding(-1);
+    p.page.amLoad('3', '2');
+    await settle();
+    assert.equal(music.queues.length, 1);
+    assert.equal(music.stopped, 1); // the song before it
+    assert.deepEqual(p.asks, []);
+    assert.equal(p.events().at(-1),
+                 'am:error 2 token TOKEN_EXPIRED: the developer token has run out');
+});
+
+test('a song MusicKit went on to by itself plays on after the developer token ran out', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await load(music);
+    music.laters[0].resolve();
+    await settle();
+    music.developerToken = tokenEnding(-1);
+    music.position = 1;
+    music.playbackState = S.playing;
+    music.fire('nowPlayingItemDidChange', {});
+    p.page.amLoad('2', '2');
+    await settle();
+    assert.equal(music.stopped, 0);
+    assert.deepEqual(p.events(), ['am:ready', 'am:ended 1']);
+});
+
+test('the next song isn\'t queued with a developer token that has run out', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await settle();
+    music.queues[0].resolve(queueOf());
+    await settle();
+    music.developerToken = tokenEnding(-1);
+    heard(music);
+    await settle();
+    assert.equal(music.laters.length, 0);
+    assert.deepEqual(p.events(), ['am:ready']);
+});
+
+test('a queued song refused after the developer token ran out is am:error token', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await load(music);
+    music.laters[0].resolve();
+    await settle();
+    music.developerToken = tokenEnding(-1);
+    music.fire('mediaPlaybackError', { errorCode: 'MEDIA_LICENSE' });
+    await settle();
+    assert.equal(music.queues.length, 1);
+    assert.equal(p.events().at(-1), 
+                 'am:error 1 token TOKEN_EXPIRED: the developer token has run out');
+});
+
+test('a load that fails as the developer token runs out is am:error token', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await settle();
+    music.developerToken = tokenEnding(-1);
+    music.queues[0].reject(refusedLoads()[1]);
+    await settle();
+    assert.deepEqual(p.asks, []);
+    assert.match(p.events()[1], /^am:error 1 token REQUEST_ERROR/);
 });
 
 test('only an error of no known kind asks about the developer token', async () => {

@@ -489,8 +489,8 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         cef->forget_developer_token();
-        std::fprintf(stderr, "Apple refused the developer token; sign a new one and "
-                             "import it with `amapi token import`\n");
+        std::fprintf(stderr, "Apple refused the developer token, or it ran out; if the keyring has "
+                             "no newer one, import one with `amapi token import`\n");
     };
 
     // Filled in by the steps below, and used by what plays (`playback`)
@@ -1207,9 +1207,11 @@ int run_daemon(int argc, char** argv) {
             return;
         case PageVerdict::Retry:
             std::fprintf(stderr,
-                         "Apple Music song %llu failed on the network; loading the "
+                         "Apple Music song %llu failed on %s; loading the "
                          "page again and trying once more\n",
-                         static_cast<unsigned long long>(playback->song_id()));
+                         static_cast<unsigned long long>(playback->song_id()),
+                         event.error == am::daemon::PageError::Token ? "the developer token"
+                                                                     : "the network");
             playback->retry_song();
             return;
         case PageVerdict::Stop:

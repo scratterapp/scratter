@@ -174,18 +174,17 @@ function sayError(number, kind, error) {
 async function songError(mine, error, kind = errorKind(error)) {
   if (mine !== loads || errorSent === mine) return;
   errorSent = mine;
-  if (kind === 'other' && await tokenRefused()) {
-    kind = 'token';
-    error = new Error('Apple refused the developer token');
-  }
+  if ((kind === 'other' || kind === 'license') && await tokenRefused()) kind = 'token';
   if (mine === loads) sayError(songLoad, kind, error);
 }
 
 // Whether Apple refuses the developer token. When it answers a load with 401,
-// MusicKit's error doesn't say so: it's a TypeError, or REQUEST_ERROR for an
-// empty body. So this asks for something that needs only that token. Not through
-// music.api, which keeps the token it had before a second amConfigure().
+// MusicKit's error doesn't say so: it's a TypeError, REQUEST_ERROR for an empty
+// body, or MEDIA_LICENSE for a licence. So this asks for something that needs
+// only that token. Not through music.api, which keeps the token it had before a
+// second amConfigure().
 async function tokenRefused() {
+  if (tokenRanOut()) return true; // Apple's API goes on taking it for a few minutes
   try {
     const answer = await fetch('https://api.music.apple.com/v1/storefronts/us', {
       headers: { Authorization: `Bearer ${music.developerToken}` },
@@ -195,6 +194,16 @@ async function tokenRefused() {
     return answer.status === 401;
   } catch {
     return false; // no answer, or no MusicKit
+  }
+}
+
+// Whether the developer token's own end time has passed.
+function tokenRanOut() {
+  try {
+    const claims = music.developerToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(claims)).exp * 1000 <= Date.now();
+  } catch {
+    return false; // no MusicKit, or not a token it can read
   }
 }
 
@@ -303,10 +312,12 @@ const kMostQueued = 100;
 // it's queued, and only once. After that it can put the song's audio right behind
 // this one's, with no silence between them, but before that it has nothing to
 // put it behind (#652).
+// Not once the token has run out: Apple refuses the song, and MusicKit then signs
+// the user out and stops the song that plays.
 function queueNext(mine) {
   const id = nextId;
   const instance = music;
-  if (!id || lateStarts.has(id) ||
+  if (!id || lateStarts.has(id) || tokenRanOut() ||
       (instance.queue?.items?.length ?? kMostQueued) >= kMostQueued) {
     return;
   }
@@ -521,6 +532,11 @@ async function load() {
   const change = turn.then(() => mine === loads && limited(async () => {
     if (await changeToNext(mine, next, wentOn)) return true;
     if (mine !== loads) return false;
+    // As in queueNext(). Here MusicKit goes silent without an error.
+    if (tokenRanOut()) {
+      await music.stop(); // the song before may still play
+      throw { errorCode: 'TOKEN_EXPIRED', message: 'the developer token has run out' };
+    }
     // The start goes along: before a song first plays, seekToTime() only works
     // for a preview. MusicKit keeps it for the song until that has played, also
     // for a setQueue() without one and for playLater(), so it's always given.
