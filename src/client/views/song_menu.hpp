@@ -71,6 +71,10 @@ class SongMenu {
     bool draw_item(const net::HomeItem& item, std::string_view name, bool signed_in,
                    UserLibrary& library);
 
+    // Copies the link to a song's page at Apple and says so in the note. `title` may
+    // be empty.
+    void copy_link(std::uint64_t catalog_id, const std::string& title);
+
     // What Show songs was picked for, once.
     [[nodiscard]] std::optional<ShownItem> take_shown() {
         return std::exchange(shown_, std::nullopt);
@@ -154,6 +158,8 @@ class SongMenu {
     // Add to library and Favorite, for what has a catalog id.
     void draw_save_entries(bool song);
     void draw_copy_link(const std::string& link);
+    // Puts `link` on the clipboard and says so. `title` may be empty.
+    void copy_text(const std::string& link, const std::string& title);
     // Says how the save() under way went, once Apple answered.
     void read_saved();
     // Says how the request sent last went, once the daemon answered it.

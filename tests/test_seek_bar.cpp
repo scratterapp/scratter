@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <imgui.h>
+#include <imgui_internal.h> // the tooltip
 
 #include <cstdint>
 #include <memory>
@@ -79,6 +80,12 @@ class Scene {
         frame();
     }
 
+    // Whether a tooltip as wide as `text` is up.
+    [[nodiscard]] static bool tip_fits(const char* text) {
+        const ImGuiWindow* tip = ImGui::FindWindowByName("##Tooltip_00");
+        return tip != nullptr && tip->Active && tip->ContentSize.x == ImGui::CalcTextSize(text).x;
+    }
+
     DaemonState state;
     std::uint64_t position = 0;
     SeekBar bar;
@@ -104,6 +111,33 @@ TEST_CASE("a click on the bar holds its place until the daemon is there", "[seek
     scene.position = kHalfway;
     scene.frame();
     CHECK_FALSE(scene.bar.asked());
+}
+
+TEST_CASE("the time under the mouse is in a tooltip (#745)", "[seek_bar]") {
+    Scene scene;
+    ImGuiIO& io = ImGui::GetIO();
+    scene.frame();
+    CHECK_FALSE(Scene::tip_fits("1:40"));
+    io.AddMousePosEvent(kMiddle.x, kMiddle.y);
+    for (int i = 0; i < 3; ++i) {
+        scene.frame();
+    }
+    CHECK(Scene::tip_fits("1:40"));
+    CHECK_FALSE(scene.bar.asked()); // looking moves nothing
+
+    // Dragged past the end, it stays at the end.
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    scene.frame();
+    io.AddMousePosEvent(kBarAt.x + kBarWidth + 30.0f, kMiddle.y + 60.0f);
+    scene.frame();
+    scene.frame();
+    CHECK(Scene::tip_fits("3:20"));
+    CHECK(scene.bar.shown(0) == kLength);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    scene.frame();
+    scene.frame();
+    const ImGuiWindow* tip = ImGui::FindWindowByName("##Tooltip_00");
+    CHECK((tip == nullptr || !tip->Active));
 }
 
 TEST_CASE("a result from before a reconnect doesn't end a pending seek", "[seek_bar]") {

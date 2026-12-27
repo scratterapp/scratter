@@ -233,10 +233,19 @@ void SongMenu::draw_copy_link(const std::string& link) {
         return;
     }
     picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    copy_text(link, opened_title_);
+}
+
+void SongMenu::copy_link(std::uint64_t catalog_id, const std::string& title) {
+    copy_text(song_link(catalog_id), title);
+}
+
+void SongMenu::copy_text(const std::string& link, const std::string& title) {
     note_failed_ = false;
     note_.clear();
     ImGui::SetClipboardText(link.c_str());
-    say("Copied the link to " + in_quotes(opened_title_), false);
+    say(title.empty() ? std::string{"Copied the link"} : "Copied the link to " + in_quotes(title),
+        false);
 }
 
 bool SongMenu::draw(const net::Song& song, DaemonLink& link) {
