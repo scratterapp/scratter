@@ -12,6 +12,7 @@
 #include "common/app_name.hpp"
 #include "common/ipc_messages.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -62,6 +63,7 @@ inline constexpr std::array<int, am::common::kEqualizerBands> kBandHz{
 struct Arguments {
     Command command = Command::Status;
     std::uint8_t volume_percent = 0;  // only for Command::Volume
+    int volume_direction = 0;         // Volume: 0 sets it, +1 or -1 changes it by that much
     am::common::TrackSource source{}; // only for Command::Load
     std::uint64_t catalog_id = 0;     // Load of a song (TrackSource::Catalog) only
     std::uint64_t seek_seconds = 0;   // only for Command::Seek
@@ -88,7 +90,8 @@ inline constexpr std::string_view kUsage =
     "  pause            pause playback\n"
     "  stop             stop playback\n"
     "  toggle           pause if playing, otherwise play\n"
-    "  volume PERCENT   set the volume, 0 to 100\n"
+    "  volume PERCENT   set the volume, 0 to 100, or change it by that much with\n"
+    "                   +PERCENT or -PERCENT (volume +5)\n"
     "  load SOURCE      switch to tone, clear-film or widevine-film\n"
     "  load song ID     play the Apple Music song with catalog id ID\n"
     "                   (the films and songs need a daemon built with CEF)\n"
@@ -250,6 +253,16 @@ parse_gains(std::span<const std::string_view> words) {
     return value - 1;
 }
 
+// What `amctl volume` sets it to, from `now`. A change stops at 0 and at 100.
+[[nodiscard]] constexpr std::uint8_t volume_target(const Arguments& args,
+                                                   std::uint8_t now) noexcept {
+    if (args.volume_direction == 0) {
+        return args.volume_percent;
+    }
+    const int wanted = int{now} + args.volume_direction * int{args.volume_percent};
+    return static_cast<std::uint8_t>(std::clamp(wanted, 0, int{am::common::kMaxVolumePercent}));
+}
+
 // The items of `amctl queue`, `amctl queue add` and `amctl queue next`: tone, clear-film,
 // widevine-film, or song followed by one or more catalog ids. At least one,
 // and no more than the daemon's queue holds.
@@ -388,14 +401,19 @@ parse_arguments(std::span<const std::string_view> args) {
         if (i >= args.size()) {
             return std::unexpected("volume needs a number from 0 to 100");
         }
+        std::string_view text = args[i];
+        if (text.starts_with('+') || text.starts_with('-')) {
+            parsed.volume_direction = text.front() == '+' ? 1 : -1;
+            text.remove_prefix(1);
+        }
         // from_chars takes plain digits only: no sign, no spaces, no "%".
-        const std::string_view text = args[i];
         unsigned value = 0;
         const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
         if (error != std::errc{} || end != text.data() + text.size() ||
             value > am::common::kMaxVolumePercent) {
-            return std::unexpected("volume needs a number from 0 to 100, not \"" +
-                                   std::string(text) + "\"");
+            return std::unexpected("volume needs a number from 0 to 100, or +5 / -5 to change "
+                                   "it, not \"" +
+                                   std::string(args[i]) + "\"");
         }
         parsed.volume_percent = static_cast<std::uint8_t>(value);
     } else if (command == "load") {

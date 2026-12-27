@@ -4,7 +4,7 @@
 // amctl_args.hpp).
 //
 //   amctl pause          sends PauseReq and prints the daemon's answer
-//   amctl volume 30      sends SetVolumeReq
+//   amctl volume 30      sends SetVolumeReq (volume +5 changes it from what it is)
 //   amctl load tone      sends LoadTrackReq
 //   amctl seek 1:23      sends SeekReq (seek +10 jumps from where it is)
 //   amctl next           sends NextTrackReq (previous: PreviousTrackReq)
@@ -895,12 +895,24 @@ int send_request(Connection& c, const Arguments& args) {
         what = "stop";
         sent = send_frame(*c.channel, encode_header(make_header(Opcode::StopReq, kRequestSeqId)));
         break;
-    case Command::Volume:
-        what = "volume " + std::to_string(args.volume_percent);
-        sent = send_frame(*c.channel,
-                          encode_message(make_header(Opcode::SetVolumeReq, kRequestSeqId),
-                                         SetVolumeBody{.volume_percent = args.volume_percent}));
+    case Command::Volume: {
+        std::uint8_t now = 0;
+        if (args.volume_direction != 0) {
+            // From what it is in the event that follows the HelloAck.
+            const auto event = wait_for(c, Opcode::PlaybackStateEvent);
+            const auto state = event ? read_state(*event) : std::nullopt;
+            if (!state) {
+                return kExitFailed;
+            }
+            now = state->volume_percent;
+        }
+        const std::uint8_t percent = am::amctl::volume_target(args, now);
+        what = "volume " + std::to_string(percent);
+        sent =
+            send_frame(*c.channel, encode_message(make_header(Opcode::SetVolumeReq, kRequestSeqId),
+                                                  SetVolumeBody{.volume_percent = percent}));
         break;
+    }
     case Command::Repeat:
         what = "repeat " + std::string(am::amctl::repeat_name(args.repeat_mode));
         sent = send_frame(*c.channel,

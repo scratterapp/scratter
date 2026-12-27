@@ -51,12 +51,32 @@ TEST_CASE("volume accepts 0 to 100 and nothing else", "[amctl]") {
 
     CHECK_FALSE(parse({"volume"}).has_value());
     CHECK_FALSE(parse({"volume", "101"}).has_value());
-    CHECK_FALSE(parse({"volume", "-1"}).has_value());
     CHECK_FALSE(parse({"volume", "50%"}).has_value());
     CHECK_FALSE(parse({"volume", "loud"}).has_value());
     CHECK_FALSE(parse({"volume", ""}).has_value());
     CHECK_FALSE(parse({"volume", " 5"}).has_value());
     CHECK_FALSE(parse({"volume", "99999999999999999999"}).has_value());
+}
+
+TEST_CASE("volume with a sign changes it and stops at both ends", "[amctl]") {
+    const auto target = [](std::string_view text, std::uint8_t now) {
+        const auto parsed = parse({"volume", text});
+        REQUIRE(parsed.has_value());
+        return int{am::amctl::volume_target(*parsed, now)};
+    };
+    CHECK(target("+5", 30) == 35);
+    CHECK(target("-5", 30) == 25);
+    CHECK(target("+0", 30) == 30);
+    CHECK(target("+5", 98) == 100);
+    CHECK(target("-5", 3) == 0);
+    CHECK(target("+100", 100) == 100);
+    CHECK(target("-100", 100) == 0);
+    CHECK(target("40", 30) == 40); // no sign: what it's set to
+
+    for (const std::string_view bad : {"+", "-", "+-5", "--5", "+101", "-101", "+5%", "+ 5"}) {
+        CAPTURE(bad);
+        CHECK_FALSE(parse({"volume", bad}).has_value());
+    }
 }
 
 TEST_CASE("the daemon name defaults to the real one and --name changes it", "[amctl]") {
