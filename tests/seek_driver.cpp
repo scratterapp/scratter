@@ -85,6 +85,13 @@ class Driver {
             }
         } else if (name == "repeat-one") {
             (void)playback_->set_repeat(am::common::RepeatMode::One);
+        } else if (name == "repeat-off") {
+            (void)playback_->set_repeat(am::common::RepeatMode::Off);
+        } else if (name == "remove") {
+            std::size_t index = 0;
+            in >> index;
+            status = playback_->remove(index, playback_->queue().revision());
+            publish();
         } else if (name.starts_with("am:")) {
             std::string event = line;
             page_.page_line(event);

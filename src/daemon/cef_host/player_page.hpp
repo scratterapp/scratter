@@ -126,6 +126,8 @@ let queued = null;        // nextId in MusicKit's queue: { id, index, item }
 let queueing = false;     // a playLater() for this load hasn't answered yet
 let joined = false;       // MusicKit went on to this load's song by itself
 let underway = false;     // this load has been heard, so the next song can be queued
+let dropped = false;      // a queued song was taken out, so its audio may follow this one
+let endTimer = null;      // stops this load at songEnd before that leftover audio plays
 const lateStarts = new Set(); // songs MusicKit would start at an old amSeek()'s spot
 let similarFor = null;    // the amLoad number amSimilar() asked for, until am:similar
 let asking = false;       // MusicKit's autoplay is on, to hear which songs it adds
@@ -231,12 +233,14 @@ function sendTrack(fallback = false) {
     duration_ms: length,
     preview,
   })}`);
+  watchEnd();
 }
 
 // Prints am:ended for the current load, once. Until the load's setQueue() has
 // finished, MusicKit is still on the previous song, and an end now is that one's.
 function sayEnded() {
   if (!ready || endSent) return;
+  clearEndTimer();
   endSent = true;
   lastState = 'ended';
   say(`ended ${songLoad}`);
@@ -269,6 +273,7 @@ function onPlaybackState(state) {
              state === S.seeking) {
     sayState('buffering');
   }
+  watchEnd();
 }
 )html"
                                                 R"html(
@@ -315,11 +320,58 @@ function onTimeChanged() {
     queueNext(loads);
     askForSimilar();
   }
+  watchEnd();
   onItemChanged();
 }
 
+function clearEndTimer() {
+  if (endTimer === null) return;
+  clearTimeout(endTimer);
+  endTimer = null;
+}
+
+// Stops playback at this song's end so audio MusicKit had already joined on for
+// a removed song can't play (#706).
+function finishDropped() {
+  clearEndTimer();
+  if (!ready || endSent) return;
+  songElement()?.pause?.();
+  music.pause();
+  sayEnded();
+}
+
+// Watches the audio element's clock while a removed song's audio may follow
+// this one, re-syncing on every tick and state change so pauses, buffering and
+// seeks never cut the song short (#706).
+function watchEnd() {
+  clearEndTimer();
+  if (!dropped || !ready || endSent || atEnd || songEnd <= 0 || wanted !== 'play' || moving) {
+    return;
+  }
+  if (lastState && lastState !== 'playing') return;
+  const e = songElement();
+  if (e?.paused) return;
+  const now = e ? e.currentTime - songStart() : music.currentPlaybackTime;
+  const left = songEnd - now * 1000;
+  if (e?.ended || left <= 0.5) {
+    finishDropped();
+    return;
+  }
+  const mine = loads;
+  endTimer = setTimeout(() => {
+    endTimer = null;
+    if (mine !== loads) return;
+    if (songElement()) {
+      watchEnd();
+    } else {
+      finishDropped();
+    }
+  }, Math.ceil(left));
+}
+
 // Takes the queued song out of MusicKit's queue, or MusicKit would move on to it
-// when this one ends.
+// when this one ends. MusicKit keeps any audio it already joined on, so the page
+// watches for the song's end itself from here (#706).
 function dropNext() {
   const old = queued;
   queued = null;
@@ -327,6 +379,7 @@ function dropNext() {
       music.queue?.item?.(old.index) === old.item) {
     try {
       music.queue.remove(old.index);
+      dropped = true;
     } catch (e) {
       console.log(`next song ${old.id}: ${clean(e?.message ?? e)}`);
     }
@@ -335,6 +388,7 @@ function dropNext() {
 
 function replaceNext(mine) {
   dropNext();
+  if (dropped) watchEnd();
   queueNext(mine);
 }
 
@@ -478,9 +532,11 @@ async function load() {
   trackSent = false;
   trackDone = false;
   lastState = null;
-  const wentOn = endSent && !stopped;
+  const wentOn = endSent && !stopped && !dropped;
   stopped = false;
   endSent = false;
+  dropped = false;
+  clearEndTimer();
   const next = queued;
   queued = null;
   queueing = false;
@@ -551,6 +607,7 @@ async function play() {
   }
   const mine = loads;
   try { await music.play(); } catch (e) { songError(mine, e); }
+  if (mine === loads) watchEnd();
 }
 
 // Gives MusicKit the daemon's Music-User-Token, or signs it out if there's
@@ -654,6 +711,8 @@ window.amConfigure = async (developerToken) => {
   music = null;
   asking = false;
   queued = null;
+  dropped = false;
+  clearEndTimer();
   appliedToken = '';
   unconfigured = null;
   ready = false;
@@ -760,6 +819,7 @@ window.amPlay = () => {
 
 window.amPause = () => {
   wanted = 'pause';
+  clearEndTimer();
   if (music && ready) music.pause();
 };
 
@@ -768,6 +828,7 @@ window.amStop = () => {
   seekTo = null;
   atEnd = false;
   stopped = true;
+  clearEndTimer();
   if (!music || !ready) return;
   const instance = music;
   const stopping = limited(() => instance.stop())
@@ -845,11 +906,13 @@ window.amSeek = (seconds) => {
   atEnd = ready && songEnd > 0 && Math.round(seconds * 1000) >= songEnd;
   if (atEnd) {
     moving = null;
+    clearEndTimer();
   } else if (music && ready && !seeking && (underway || joined) && songElement() &&
              hasLoaded(element, songStart() + seconds)) {
     moving = null;
     element.currentTime = songStart() + seconds;
-  } else if (music && ready && (!underway || queued || queueing || joined)) {
+    watchEnd();
+  } else if (music && ready && (!underway || queued || queueing || joined || dropped)) {
     queued = null;
     seekTo = seconds;
     load();

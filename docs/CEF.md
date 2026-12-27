@@ -388,7 +388,11 @@ ever holds the songs the daemon named, in order:
   MusicKit's queue over, as does a queue that has reached 100 songs.
 - `amNext()` takes the song queued before out of MusicKit's queue
   (`queue.remove`) and adds the new one. Left there, MusicKit would start it
-  for a moment when this one ends.
+  for a moment when this one ends. Because MusicKit leaves any audio it had
+  already joined on in the audio element's buffer, once a queued song is
+  removed the page watches the element's clock and pauses at the current
+  song's length, sending `am:ended` itself before that leftover audio plays
+  (#706).
 - A `playLater` that fails is only logged; the song's own `amLoad` reports
   the error.
 - `changeToMediaAtIndex` plays the song at once, and the play state comes

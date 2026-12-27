@@ -2237,3 +2237,201 @@ test('am:similar leaves out what can\'t play, and says at most 50', async () => 
     assert.equal(similar(p).length, 2);
     assert.equal(music.items.length, 1);
 });
+
+const pausableElement = (currentTime, from = 0, to = 200) => ({
+    ...elementAt(currentTime, from, to),
+    paused: false,
+    pause() { this.paused = true; },
+});
+
+test('a removed next song ends this one at its length before leftover audio plays (#706)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '2');
+    const element = pausableElement(195);
+    p.elements.push(element);
+    music.currentPlaybackTime = 195;
+    p.page.amNext();
+    assert.equal(p.pending(5000), 1);
+
+    // Timer firing a little early re-arms instead of cutting off the song.
+    element.currentTime = 199.9;
+    p.runTimers(5000);
+    assert.equal(element.paused, false);
+    assert.equal(music.paused, 0);
+    assert.deepEqual(endings(p), []);
+    assert.equal(p.pending(100), 1);
+
+    element.currentTime = 200;
+    p.runTimers(100);
+    assert.equal(element.paused, true);
+    assert.equal(music.paused, 1);
+    assert.deepEqual(endings(p), ['am:ended 1']);
+});
+
+test('Repeat One on and off again ends before leftover audio and starts the next song cleanly (#706)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '2');
+    const element = pausableElement(195);
+    p.elements.push(element);
+    music.currentPlaybackTime = 195;
+    p.page.amNext();
+    p.page.amNext('2');
+    music.laters.at(-1).resolve();
+    await settle();
+
+    element.currentTime = 200;
+    p.runTimers(5000);
+    assert.equal(element.paused, true);
+    assert.equal(music.paused, 1);
+    assert.deepEqual(endings(p), ['am:ended 1']);
+
+    // Even if MusicKit moved the index on, the next song is started fresh instead of joined.
+    music.position = 1;
+    music.playbackState = S.playing;
+    p.page.amLoad('2', '2');
+    p.page.amPlay();
+    await settle();
+    assert.equal(music.calls.at(-1), 'change 1');
+});
+
+test('replacing the next song also ends before the old one\'s leftover audio (#706)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '2');
+    const element = pausableElement(195);
+    p.elements.push(element);
+    music.currentPlaybackTime = 195;
+    p.page.amNext('3');
+    music.laters.at(-1).resolve();
+    await settle();
+
+    element.currentTime = 200;
+    p.runTimers(5000);
+    assert.equal(element.paused, true);
+    assert.deepEqual(endings(p), ['am:ended 1']);
+
+    p.page.amLoad('3', '2');
+    p.page.amPlay();
+    await settle();
+    assert.equal(music.calls.at(-1), 'change 1');
+});
+
+test('adding a next song when none was queued before doesn\'t pause at the end (#706)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amLoad('1', '1');
+    await load(music);
+    p.elements.push(pausableElement(195));
+    music.currentPlaybackTime = 195;
+    p.page.amNext('2');
+    music.laters.at(-1).resolve();
+    await settle();
+    assert.equal(p.pending(5000), 0);
+});
+
+test('pausing, buffering, time ticks and seeking backwards keep the end watch in sync (#706)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '2');
+    const element = pausableElement(195);
+    p.elements.push(element);
+    music.currentPlaybackTime = 195;
+    p.page.amNext();
+    assert.equal(p.pending(5000), 1);
+
+    p.page.amPause();
+    music.state(S.paused);
+    assert.equal(p.pending(5000), 0);
+    p.runTimers(5000);
+    assert.deepEqual(endings(p), []);
+
+    p.page.amPlay();
+    music.state(S.playing);
+    assert.equal(p.pending(5000), 1);
+
+    music.state(S.waiting);
+    assert.equal(p.pending(5000), 0);
+    music.state(S.playing);
+    assert.equal(p.pending(5000), 1);
+
+    // Seeking backwards within the loaded range reschedules for the new spot.
+    p.page.amSeek(100);
+    assert.equal(p.pending(5000), 0);
+    assert.equal(p.pending(100000), 1);
+
+    // Clock ticks resync the timer to the element's current time.
+    element.currentTime = 199;
+    music.currentPlaybackTime = 199;
+    music.fire('playbackTimeDidChange', {});
+    assert.equal(p.pending(100000), 0);
+    assert.equal(p.pending(1000), 1);
+});
+
+test('a joined song whose next song was removed counts from its own start (#706)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '2');
+    const element = pausableElement(66.6, 0, 400);
+    p.elements.push(element);
+    await goOn(p, music, '2', '2', '3', 66.6);
+    heard(music);
+    music.laters.at(-1).resolve();
+    await settle();
+    element.currentTime = 361.6; // 295 s into 300 s song 2
+    music.currentPlaybackTime = 295;
+    p.page.amNext();
+    assert.equal(p.pending(5000), 1);
+
+    element.currentTime = 366.6;
+    p.runTimers(5000);
+    assert.equal(element.paused, true);
+    assert.deepEqual(endings(p), ['am:ended 1', 'am:ended 2']);
+});
+
+test('an unbuffered seek after removing the next song reloads cleanly (#706)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '2');
+    p.elements.push(pausableElement(40, 0, 50));
+    music.currentPlaybackTime = 40;
+    p.page.amNext();
+    assert.equal(p.pending(160000), 1);
+
+    p.page.amSeek(120);
+    await settle();
+    assert.deepEqual(music.seeks, []);
+    assert.equal(music.queues.length, 2);
+    assert.equal(music.queues[1].startTime, 120);
+    assert.equal(p.pending(160000), 0);
+});
+
+test('stopping or loading another song cancels the end watch (#706)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '2');
+    p.elements.push(pausableElement(195));
+    music.currentPlaybackTime = 195;
+    p.page.amNext();
+    assert.equal(p.pending(5000), 1);
+    p.page.amStop();
+    assert.equal(p.pending(5000), 0);
+
+    p.page.amPlay();
+    await loadWithNext(p, music, '1', '2', '2');
+    p.elements[0] = pausableElement(195);
+    music.currentPlaybackTime = 195;
+    p.page.amNext();
+    assert.equal(p.pending(5000), 1);
+    p.page.amLoad('5', '3');
+    assert.equal(p.pending(5000), 0);
+});
