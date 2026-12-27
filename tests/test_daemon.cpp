@@ -1060,6 +1060,10 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
                                    ">    2  tone\n"
                                    "     3  tone\n"
                                    "     4  tone\n");
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "queue", "--json"}, queue_file)) == 0);
+    const std::string queue_json = read_file(queue_file);
+    CHECK(queue_json.starts_with("{\"queue\":{\"current_index\":1,\"revision\":"));
+    CHECK(queue_json.ends_with(",{\"source\":\"tone\",\"catalog_id\":0}]}}\n"));
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);

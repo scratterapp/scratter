@@ -76,7 +76,7 @@ struct Arguments {
     // Only for Command::Equalizer: neither shows it. In tenths of a dB.
     std::optional<bool> equalizer_on;
     std::optional<std::array<std::int16_t, am::common::kEqualizerBands>> equalizer_gains;
-    bool json = false;                         // only for Status, Current and Watch
+    bool json = false;                         // only for Status, Current, Watch and ShowQueue
     std::string name{am::common::kDaemonName}; // the daemon's --name
 };
 
@@ -106,7 +106,7 @@ inline constexpr std::string_view kUsage =
     "  equalizer on|off turn it on or off; it keeps its gains\n"
     "  equalizer DB...  turn it on with these ten gains in dB, -12 to 12, for 31,\n"
     "                   62, 125, 250, 500, 1000, 2000, 4000, 8000 and 16000 Hz\n"
-    "  queue            show the play queue, with what plays marked\n"
+    "  queue [--json]   show the play queue, with what plays marked\n"
     "  queue ITEM...    play these, one after the other, from the first\n"
     "  queue add ITEM...\n"
     "                   add these to the end of the play queue\n"
@@ -357,6 +357,10 @@ parse_arguments(std::span<const std::string_view> args) {
         }
         parsed.queue_index = *index;
         parsed.move_to = move ? *to : 0;
+    } else if (command == "queue" && i < args.size() && args[i] == "--json") {
+        parsed.command = Command::ShowQueue;
+        parsed.json = true;
+        operands = 1;
     } else if (command == "queue") {
         // queue, queue ITEM..., queue add ITEM..., queue next ITEM...
         const bool add = i < args.size() && args[i] == "add";
