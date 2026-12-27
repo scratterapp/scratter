@@ -181,6 +181,29 @@ uses 424 MB ([#524](https://github.com/scratterapp/scratter/issues/524)). A
 daemon that has been swapped out doesn't come back by itself, so start a new
 one once the PC is quiet.
 
+## QtWebEngine
+
+The Linux player on the system's QtWebEngine
+([#426](https://github.com/scratterapp/scratter/issues/426)) instead of CEF, held
+against the same [goals](#goals).
+
+On robbie's PC, 2026-12-27, a full song at volume 0 with the window closed, `main`
+at 1f537b9, two runs of 60 seconds each:
+
+| | CPU playing | CPU paused | Wake-ups paused | PSS playing |
+| --- | --- | --- | --- | --- |
+| QtWebEngine | 12.0% | 0.04% | 10 | 704 and 716 MB |
+| CEF, the same evening | 3.8% | 0.05% | 11 | 433 to 469 MB |
+
+One line per change since. These are from a cloud container (4 cores, Arch's
+qt6-webengine, no Widevine): a tone in a page as big as the player page, so they
+only compare with each other.
+
+| Date | Change | CPU playing | How fast the page's process grows |
+| --- | --- | --- | --- |
+| 2026-12-27 | `main` at 246144b, two runs | 13.4% and 13.7% | 4.4 MB a second |
+| 2026-12-27 | The page's address no longer holds the whole page, which Chromium copied with every block of audio, and the blocks are 4096 frames instead of 1024. Two runs | 5.1% and 5.2% | 0.9 MB a second |
+
 ## Windows
 
 kero's laptop, 2026-12-24: Windows 11, Core i9-13900H (14 cores), 16 GB RAM,

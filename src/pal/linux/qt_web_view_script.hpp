@@ -34,6 +34,11 @@ namespace am::pal::qt_web_view {
 
 inline constexpr std::string_view kScheme = "am-view";
 
+// What Qt is given as the page. It writes the real one (qt_web_view.cpp), which
+// is then parsed as if it had been here all along.
+inline constexpr std::string_view kShellPage =
+    "<!doctype html><script>window.amWritePage()</script>";
+
 // Followed by "(<load>, <rate>);" (qt_web_view.cpp). The shared tap comes in
 // the middle, in the same function.
 inline constexpr std::string_view kScriptStart = R"js(((kLoad, kRate) => {
@@ -61,10 +66,13 @@ const host = Object.freeze({
 window.chrome = window.chrome || {};
 Object.defineProperty(window.chrome, 'webview', { value: host });
 
-// Collects 1024 frames (21 ms at 48 kHz) at a time: a POST for each of the
-// worklet's 128 would be 375 a second.
+// Collects 4096 frames (85 ms at 48 kHz) at a time, as each POST costs over a
+// millisecond of CPU. That's half of what the daemon keeps ready
+// (BrowserHost::audio_target_frames()); blocks as big as that would run it dry.
+// Where the sound stops, as in a seek, what's held goes at once, or it would
+// be heard after the jump.
 const kWorklet = `
-const kFrames = 1024;
+const kFrames = 4096;
 class AmTap extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -72,6 +80,7 @@ class AmTap extends AudioWorkletProcessor {
     this.out = null; // to the worker
     this.block = new Float32Array(kFrames * 2);
     this.held = 0;
+    this.quiet = true;
     this.port.onmessage = (e) => {
       if (typeof e.data === 'boolean') {
         this.on = e.data;
@@ -96,9 +105,13 @@ class AmTap extends AudioWorkletProcessor {
   process(inputs) {
     const input = inputs[0];
     if (!this.on || !this.out || !input || input.length === 0) return true;
-    this.block.set(input[0], this.held);
+    const left = input[0];
+    const quiet = left[0] === 0 && left[left.length - 1] === 0;
+    if (quiet && !this.quiet) this.send();
+    this.quiet = quiet;
+    this.block.set(left, this.held);
     this.block.set(input[input.length > 1 ? 1 : 0], kFrames + this.held);
-    this.held += input[0].length;
+    this.held += left.length;
     if (this.held >= kFrames) this.send();
     return true;
   }
