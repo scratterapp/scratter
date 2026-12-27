@@ -1067,6 +1067,11 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         screen = Screen::NowPlaying;
     }
     ImGui::SetItemTooltip("Open the player");
+    // The menu its row in a playlist has (#750). Only an Apple Music song has one.
+    net::Song playing_now;
+    playing_now.catalog_id = playing_song(state);
+    playing_now.title = state.track_title;
+    song_menu_.draw(playing_now, link);
     // The daemon sends the playing track's cover with its size filled in.
     draw_cover(draw, mini_at, mini, 0, covers_,
                has_loaded_track(state) ? std::string_view{state.track_artwork_url}

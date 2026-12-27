@@ -3021,6 +3021,42 @@ TEST_CASE("Copy link on a song copies its page at Apple and says so (#637)", "[l
     CHECK(scene.view.song_menu().last_sent().empty());
 }
 
+TEST_CASE("the song in the player bar has its menu there (#750)", "[library][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const float em = ImGui::GetFontSize();
+    const ImVec2 song{em * 8.0f, size.y - em * 2.8f};
+
+    // Nothing plays, then the test tone: neither is a song at Apple.
+    scene.right_click(song);
+    CHECK(Scene::open_popups() == 0);
+    scene.state.has_track = true;
+    scene.state.playback = am::common::PlaybackState::Playing;
+    scene.state.track_source = am::common::TrackSource::Tone;
+    scene.state.track_title = "Last Bus";
+    scene.right_click(song);
+    CHECK(Scene::open_popups() == 0);
+
+    scene.state.track_source = am::common::TrackSource::Catalog;
+    scene.state.track_catalog_id = 1004;
+    scene.right_click(song);
+    REQUIRE(Scene::open_popups() == 1);
+    CHECK(scene.screen == Screen::Library); // only a left click opens the player
+
+    // The next song starts while the menu is up: it stays about this one.
+    scene.state.track_catalog_id = 1005;
+    scene.state.track_title = "Graph Theory";
+    scene.frame();
+    REQUIRE(Scene::open_popups() == 1);
+    const ImGuiWindow* menu = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+    scene.click({menu->Pos.x + em * 1.5f, menu->Pos.y + em * 1.2f}); // Add to queue
+    CHECK(Scene::open_popups() == 0);
+    CHECK(scene.view.song_menu().last_sent() == std::vector<std::uint64_t>{1004});
+    CHECK(scene.wait_for_command(am::client::Command::AppendQueue));
+}
+
 TEST_CASE("the Menu key opens a song's menu, and Enter picks from it", "[library][queue]") {
     const Headless imgui{{960.0f, 600.0f}};
     ImGuiIO& io = ImGui::GetIO();
