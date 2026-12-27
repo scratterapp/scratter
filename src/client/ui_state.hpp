@@ -36,6 +36,7 @@ enum class Command : std::uint8_t {
     PlayNext,
     RemoveFromQueue,
     MoveInQueue,
+    ClearQueue,
     PlayFromQueue,
     Seek,
     SignIn,
