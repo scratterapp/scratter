@@ -60,12 +60,17 @@ struct PlaylistListPage {
     std::vector<net::Playlist> playlists;
 };
 
+// What open_playlist() takes for all the songs in the library (#679), as if they
+// were a playlist. Apple's own playlist ids start with "p.".
+inline constexpr std::string_view kLibrarySongsId = "library-songs";
+
 // Immutable snapshot of one playlist's tracks across all fetched pages.
 // `arenas` is declared before `tracks` for the same lifetime guarantee.
 struct PlaylistTracksPage {
     std::string playlist_id;
     std::vector<common::LinearArena> arenas;
     std::vector<net::Song> tracks;
+    bool cut_short = false; // there are more than UserLibraryOptions::max_pages
 };
 
 enum class LibraryStatus : std::uint8_t {
@@ -91,7 +96,7 @@ enum class SongAddStatus : std::uint8_t {
     Unknown,  // sent, but no clear answer: it may be in the playlist
 };
 
-// The newest add_song() or create_playlist().
+// The newest add_song(), create_playlist() or save().
 struct SongAdd {
     std::uint64_t id = 0; // what it returned
     SongAddStatus status = SongAddStatus::None;
@@ -229,7 +234,8 @@ class UserLibrary {
 
     // Selects `playlist_id` and ensures its tracks are loaded: served at once
     // from cache when already fetched, otherwise fetched on demand (cancelling
-    // any older track fetch). Empty id is ignored.
+    // any older track fetch). kLibrarySongsId is all the library's songs. Empty
+    // id is ignored.
     void open_playlist(std::string_view playlist_id);
 
     // Asks Apple which country's store the user has, once. If that fails it's
@@ -251,6 +257,14 @@ class UserLibrary {
     // playlists are fetched again, and the ones shown stay until the new ones
     // are here. Returns 0 also for a name net::valid_playlist_name() refuses.
     [[nodiscard]] std::uint64_t create_playlist(std::string_view name, std::uint64_t catalog_id);
+
+    // Puts a catalog song, album or playlist into the user's library or
+    // favorites. As add_song() in every way (state().add, sent at most once,
+    // one add or save at a time). Once something is in the library, or may be,
+    // the albums or the playlists are fetched again, if they had been, and the
+    // ones shown stay until then. Returns 0 also for an id
+    // net::valid_catalog_id() refuses.
+    [[nodiscard]] std::uint64_t save(net::SaveTo to, net::CatalogRef item);
 
     // Waits until no add is under way, `most` at the longest; false when one
     // still is. For quitting, so a song just added isn't dropped on the way.

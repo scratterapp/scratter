@@ -6,9 +6,11 @@
 // asked to.
 
 #include "client/daemon_link.hpp"
+#include "client/list_order.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
+#include "client/views/list_tools.hpp"
 #include "client/views/song_menu.hpp"
 
 #include <cstddef>
@@ -18,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace am::client {
 
@@ -50,6 +53,13 @@ class AlbumsView {
     // Back to all the covers, where they were scrolled to.
     void show_all();
 
+    // How the covers are sorted, and the box that narrows them (#666).
+    [[nodiscard]] ListSort sort() const { return sort_; }
+    void set_sort(ListSort sort) { sort_ = sort; }
+    void clear_find() { find_.clear(); }
+    // The albums shown, as indexes into the library's, in order.
+    [[nodiscard]] const std::vector<std::size_t>& shown() const { return order_.last(); }
+
     // Opens the page of an album or a playlist from Home or Search (#638), and
     // starts fetching its songs. `back` is what its way back says.
     void show(ShownItem item, const char* back);
@@ -71,6 +81,10 @@ class AlbumsView {
     static constexpr const char* kAllAlbums = "All albums";
 
     void draw_all(const Fonts& fonts, SongMenu& menu);
+    // The box and the sort menu, beside Refresh.
+    void draw_list_tools();
+    [[nodiscard]] const std::vector<std::size_t>&
+    order_of(const std::shared_ptr<const AlbumListPage>& page);
     [[nodiscard]] std::optional<Play> draw_album(const Fonts& fonts, const ShownItem& album,
                                                  const ItemSongs& songs, const DaemonState& state,
                                                  DaemonLink& link, SongMenu& menu,
@@ -87,7 +101,10 @@ class AlbumsView {
     const char* back_ = kAllAlbums;
     std::uint64_t asked_ = 0;           // UserLibrary::fetch_item_songs()'s id for its songs
     std::optional<std::size_t> picked_; // the song clicked last
-    float covers_scroll_ = 0.0f;        // where the covers were when it was opened
+    FindBox find_;
+    ListSort sort_ = ListSort::Name;
+    ListOrder order_;
+    float covers_scroll_ = 0.0f; // where the covers were when it was opened
     bool restore_scroll_ = false;
     bool scrolled_ = false;
     // The page was swapped by a click that may turn out to be a double-click's

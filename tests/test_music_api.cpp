@@ -35,12 +35,21 @@ TEST_CASE("search words are escaped for a URL", "[music-api]") {
     CHECK(query_escape("").empty());
 }
 
-TEST_CASE("a catalog search asks for songs, albums and playlists", "[music-api]") {
+TEST_CASE("a catalog search asks for songs, albums, playlists and artists", "[music-api]") {
     const auto request = catalog_search_request("eyJ.test.token", "gb", "the xx", 5);
     CHECK(request.url == "https://api.music.apple.com/v1/catalog/gb/search"
-                         "?types=songs,albums,playlists&limit=5&term=the+xx");
+                         "?types=songs,albums,playlists,artists&limit=5&term=the+xx");
     REQUIRE(request.headers.size() == 1);
     CHECK(request.headers[0].name == "Authorization");
+    CHECK(request.headers[0].value == "Bearer eyJ.test.token");
+    CHECK(am::net::HttpClient::allowed_url(request.url));
+}
+
+TEST_CASE("an artist is asked for with their top songs and albums", "[music-api]") {
+    const auto request = am::net::catalog_artist_request("eyJ.test.token", "gb", 178834);
+    CHECK(request.url == "https://api.music.apple.com/v1/catalog/gb/artists/178834"
+                         "?views=top-songs&include=albums");
+    REQUIRE(request.headers.size() == 1); // the developer token is enough
     CHECK(request.headers[0].value == "Bearer eyJ.test.token");
     CHECK(am::net::HttpClient::allowed_url(request.url));
 }
@@ -56,7 +65,7 @@ TEST_CASE("a token as long as a real one goes into the header whole", "[music-ap
 TEST_CASE("a catalog search can go to another origin, for the tests", "[music-api]") {
     const auto request = catalog_search_request("t", "us", "x", 5, "http://127.0.0.1:8080");
     CHECK(request.url == "http://127.0.0.1:8080/v1/catalog/us/search"
-                         "?types=songs,albums,playlists&limit=5&term=x");
+                         "?types=songs,albums,playlists,artists&limit=5&term=x");
     CHECK(am::net::HttpClient::allowed_url(request.url));
 }
 
@@ -317,4 +326,59 @@ TEST_CASE("library albums request asks for a page of the user's albums (#607)", 
     CHECK(request.headers[1].name == "Music-User-Token");
     CHECK(request.headers[1].value == "usr");
     CHECK(am::net::library_albums_request("d", "u", 0, "").url == "/v1/me/library/albums?limit=1");
+    CHECK(am::net::library_songs_request("d", "u", 250, "").url ==
+          "/v1/me/library/songs?limit=100");
+}
+
+TEST_CASE("saving to the library or favorites posts the id with both tokens (#674)",
+          "[music-api]") {
+    using am::net::CatalogKind;
+    using am::net::SaveTo;
+    const auto request = am::net::save_request("dev", "usr", SaveTo::Library,
+                                               {.kind = CatalogKind::Song, .id = "1440857786"});
+    REQUIRE(request);
+    CHECK(request->url == "https://api.music.apple.com/v1/me/library?ids[songs]=1440857786");
+    CHECK(request->body.empty());
+    REQUIRE(request->headers.size() == 2);
+    CHECK(request->headers[0].value == "Bearer dev");
+    CHECK(request->headers[1].name == "Music-User-Token");
+    CHECK(request->headers[1].value == "usr");
+
+    CHECK(am::net::save_request("d", "u", SaveTo::Favorites,
+                                {.kind = CatalogKind::Album, .id = "55"}, "")
+              ->url == "/v1/me/favorites?ids[albums]=55");
+    CHECK(am::net::save_request("d", "u", SaveTo::Library,
+                                {.kind = CatalogKind::Playlist, .id = "pl.u-a1_B"}, "")
+              ->url == "/v1/me/library?ids[playlists]=pl.u-a1_B");
+
+    for (const std::string_view bad : {"", "i.abc", "l.abc", "1&x=2", "1,2"}) {
+        CHECK(
+            am::net::save_request("d", "u", SaveTo::Library, {.kind = CatalogKind::Song, .id = bad})
+                .error() == am::net::HttpError::BadRequest);
+    }
+    for (const std::string_view bad : {"", "pl.", "p.abc", "55", "pl.a&b"}) {
+        CHECK_FALSE(am::net::valid_catalog_id(CatalogKind::Playlist, bad));
+    }
+}
+
+TEST_CASE("only a catalog album or playlist has a catalog id in its address (#674)",
+          "[music-api]") {
+    const auto album = am::net::catalog_ref_from_href("/v1/catalog/ca/albums/55");
+    REQUIRE(album);
+    CHECK(album->kind == am::net::CatalogKind::Album);
+    CHECK(album->id == "55");
+    const auto playlist = am::net::catalog_ref_from_href("/v1/catalog/us/playlists/pl.a1");
+    REQUIRE(playlist);
+    CHECK(playlist->kind == am::net::CatalogKind::Playlist);
+    CHECK(playlist->id == "pl.a1");
+
+    for (const std::string_view href :
+         {"", "/v1/me/library/albums/l.1", "/v1/me/library/playlists/p.1",
+          "/v1/me/library/albums/55", "/v1/catalog/ca/stations/ra.1", "/v1/catalog/ca/songs/55",
+          "/v1/catalog/ca/albums/pl.a", "/v1/catalog/ca/playlists/55", "/v1/catalog/ca/albums/55/",
+          "/v1/catalog/ca/albums/55/tracks", "/v1/catalog/ca/albums/55?x=1",
+          "/v1/catalog/canada/albums/55", "https://api.music.apple.com/v1/catalog/ca/albums/55"}) {
+        CAPTURE(href);
+        CHECK_FALSE(am::net::catalog_ref_from_href(href));
+    }
 }
