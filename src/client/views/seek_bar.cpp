@@ -89,7 +89,15 @@ void SeekBar::draw(const char* id, ImDrawList& draw, ImVec2 at, float width, flo
             asked_at_ = ImGui::GetTime();
         }
     }
-    ImGui::SetItemTooltip("Drag to move through the track");
+    // The time under the mouse, where a click goes, right above it (#745).
+    if (hovered || (held_ && ImGui::IsMouseDown(ImGuiMouseButton_Left))) {
+        const float em = ImGui::GetFontSize();
+        const float mouse_x = std::clamp(ImGui::GetIO().MousePos.x, at.x, at.x + width);
+        ImGui::SetNextWindowPos({mouse_x, at.y - em * 0.2f}, ImGuiCond_Always, {0.5f, 1.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 0.6f, em * 0.3f});
+        ImGui::SetTooltip("%s", format_clock(bar_position(mouse_x, at.x, width, length)).c_str());
+        ImGui::PopStyleVar();
+    }
     const float fraction = std::clamp(
         static_cast<float>(shown(daemon_position)) / static_cast<float>(length), 0.0f, 1.0f);
     const float thick = hovered || held_ ? height * 0.3f : height * 0.2f;

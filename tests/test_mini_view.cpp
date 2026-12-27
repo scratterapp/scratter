@@ -204,6 +204,48 @@ TEST_CASE("the player's keys work while mini (#672)", "[mini_view]") {
     CHECK(scene.sent(Command::Seek));
 }
 
+TEST_CASE("the wheel over the mini player changes the volume, which shows a while (#749)",
+          "[mini_view]") {
+    Scene scene;
+    scene.frame();
+    CHECK_FALSE(scene.view.volume_shown());
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(200.0f, 20.0f);
+    io.AddMouseWheelEvent(0.0f, 0.5f); // a touchpad's part of a step
+    scene.frame();
+    CHECK_FALSE(scene.view.volume_shown());
+    io.AddMouseWheelEvent(0.0f, 0.5f);
+    scene.frame();
+    CHECK(scene.sent(Command::SetVolume));
+    CHECK(scene.view.volume_shown());
+    const auto wait = [&] {
+        for (int i = 0; i < 120; ++i) {
+            scene.frame();
+        }
+    };
+    wait();
+    CHECK_FALSE(scene.view.volume_shown());
+
+    SECTION("also when something else changed it, and muted") {
+        scene.state.volume_percent = 0;
+        scene.frame();
+        CHECK(scene.view.volume_shown());
+    }
+    SECTION("not one changed while it wasn't drawn") {
+        ImGui::NewFrame();
+        ImGui::Render();
+        scene.state.volume_percent = 70;
+        scene.frame();
+        CHECK_FALSE(scene.view.volume_shown());
+    }
+    SECTION("not without the daemon") {
+        scene.connected = false;
+        io.AddMouseWheelEvent(0.0f, 1.0f);
+        scene.frame();
+        CHECK_FALSE(scene.view.volume_shown());
+    }
+}
+
 TEST_CASE("without the daemon the mini player only offers the way back (#672)", "[mini_view]") {
     Scene scene;
     scene.connected = false;

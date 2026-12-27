@@ -9,6 +9,8 @@
 #include "client/views/spectrum.hpp"
 #include "common/app_name.hpp"
 
+#include <imgui_internal.h>
+
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -34,7 +36,10 @@ void PlayerKeys::press_sideways(bool right, bool shift, bool held) {
 
 bool player_takes_keys() {
     const ImGuiIO& io = ImGui::GetIO();
-    return !io.NavVisible && !io.WantTextInput && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
+    // io.WantTextInput is a frame behind, and the window may sleep before that frame.
+    const bool box_wants_text = ImGui::GetCurrentContext()->WantTextInputNextFrame == 1;
+    return !io.NavVisible && !io.WantTextInput && !box_wants_text &&
+           !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
 }
 
 void restart_tab_after_escape() {
