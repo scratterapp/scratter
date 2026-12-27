@@ -626,7 +626,9 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         std::fprintf(stderr, "reading the developer token from the keyring\n");
-        token_reader.start(load); // on_token() loads the song if this is still its load
+        using Want = am::daemon::TokenReader::Want;
+        // on_token() loads the song if this is still its load.
+        token_reader.start(load, playback->song_retried() ? Want::NewToken : Want::AnyToken);
     };
 
     playback.emplace(
@@ -1230,7 +1232,7 @@ int run_daemon(int argc, char** argv) {
             return;
         case PageVerdict::Retry:
             std::fprintf(stderr,
-                         "Apple Music song %llu failed on the network; loading the "
+                         "Apple Music song %llu failed; loading the "
                          "page again and trying once more\n",
                          static_cast<unsigned long long>(playback->song_id()));
             playback->retry_song();

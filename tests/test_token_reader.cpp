@@ -106,6 +106,33 @@ TEST_CASE("asking again during a read reuses it, for the newest request", "[toke
     CHECK(reads == 1);
 }
 
+TEST_CASE("a read for a new token doesn't take the last one again", "[token-reader]") {
+    auto reactor = am::pal::Reactor::create();
+    REQUIRE(reactor.has_value());
+    bool woke = false;
+    reactor->set_wake_callback([&] { woke = true; });
+
+    std::string saved = "o.l.d";
+    TokenReader reader(*reactor,
+                       [&saved] { return std::expected<std::string, std::string>(saved); });
+    auto read = [&](std::uint64_t request, TokenReader::Want want) {
+        woke = false;
+        reader.start(request, want);
+        REQUIRE(wait_for_wake(*reactor, woke));
+        auto result = reader.take();
+        REQUIRE(result.has_value());
+        CHECK(result->request == request);
+        return result->token;
+    };
+    CHECK(read(1, TokenReader::Want::NewToken) == "o.l.d"); // the first is always new
+    const auto same = read(2, TokenReader::Want::NewToken);
+    REQUIRE_FALSE(same.has_value());
+    CHECK(same.error().contains("no newer developer token"));
+    CHECK(read(3, TokenReader::Want::AnyToken) == "o.l.d"); // Play tries it again
+    saved = "n.e.w";
+    CHECK(read(4, TokenReader::Want::NewToken) == "n.e.w");
+}
+
 TEST_CASE("a reader that goes away first never touches the reactor", "[token-reader]") {
     auto reactor = am::pal::Reactor::create();
     REQUIRE(reactor.has_value());
