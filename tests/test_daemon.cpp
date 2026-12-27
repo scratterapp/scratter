@@ -665,6 +665,13 @@ TEST_CASE("the daemon seeks, clamps at the end and tells everyone", "[daemon][se
     CHECK(run_amctl({"--name", name, "seek", "-5:00"}) == 0); // stops at 0
     CHECK(page.read().pts_micros == 0);
 
+    // The volume the same way.
+    CHECK(run_amctl({"--name", name, "volume", "40"}) == 0);
+    CHECK(run_amctl({"--name", name, "volume", "+5"}) == 0);
+    CHECK(page.read().volume_percent == 45);
+    CHECK(run_amctl({"--name", name, "volume", "-50"}) == 0); // stops at 0
+    CHECK(page.read().volume_percent == 0);
+
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
