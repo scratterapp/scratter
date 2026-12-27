@@ -2620,7 +2620,7 @@ TEST_CASE("the settings list the keyboard shortcuts (#640)", "[library][settings
     ImGui::End();
     ImGui::Render();
     for (const char* keys : {"Space", "Left, Right", "Up, Down", "Mute", "Ctrl+F", "Ctrl+Shift+F",
-                             "Ctrl+M", "Tab", "Esc"}) {
+                             "Ctrl+1 to 5", "Ctrl+M", "Tab", "Esc"}) {
         CHECK(words.find(keys) != std::string::npos);
     }
 }
@@ -5060,6 +5060,78 @@ TEST_CASE("a screen there's no view for leaves the playlists (#684)", "[library]
     }
     REQUIRE(scene.wait_until_loaded());
     CHECK(scene.library.state().tracks_status == am::client::TracksStatus::Ready);
+}
+
+TEST_CASE("Ctrl+1 to Ctrl+5 open the side bar's screens (#723)", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    SearchScene s;
+    Scene& scene = s.scene;
+    am::client::HomeView home{scene.library};
+    am::client::AlbumsView albums{scene.library};
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    scene.view.set_home(&home);
+    scene.view.set_albums(&albums);
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    const auto ctrl = [&](ImGuiKey key) {
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(key, true);
+        scene.frame();
+        io.AddKeyEvent(key, false);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        scene.frame();
+        scene.frame();
+    };
+
+    SECTION("each opens its own") {
+        ctrl(ImGuiKey_1);
+        CHECK(scene.view.home_open());
+        CHECK(am::client::player_takes_keys());
+        ctrl(ImGuiKey_3);
+        CHECK(scene.view.albums_open());
+        CHECK_FALSE(scene.view.home_open());
+        ctrl(ImGuiKey_5);
+        CHECK(scene.view.settings_open());
+        CHECK_FALSE(scene.view.albums_open());
+        ctrl(ImGuiKey_4);
+        CHECK(scene.view.songs_open());
+        CHECK_FALSE(scene.view.settings_open());
+        CHECK(am::client::player_takes_keys());
+    }
+    SECTION("Search takes the keyboard, and gives it back") {
+        ctrl(ImGuiKey_2);
+        CHECK(scene.view.search_open());
+        CHECK(io.WantTextInput);
+        scene.press(ImGuiKey_Escape);
+        CHECK_FALSE(io.WantTextInput);
+        CHECK(am::client::player_takes_keys());
+        ctrl(ImGuiKey_2); // open already
+        CHECK(io.WantTextInput);
+        // From the box, too.
+        ctrl(ImGuiKey_3);
+        CHECK(scene.view.albums_open());
+        CHECK_FALSE(io.WantTextInput);
+        CHECK(am::client::player_takes_keys());
+    }
+    SECTION("signed out there are no songs to open") {
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        ctrl(ImGuiKey_4);
+        CHECK_FALSE(scene.view.songs_open());
+        ctrl(ImGuiKey_5);
+        CHECK(scene.view.settings_open());
+    }
+    SECTION("not under a menu") {
+        REQUIRE(scene.open_song_menu(500.0f, 200, 420));
+        ctrl(ImGuiKey_5);
+        CHECK_FALSE(scene.view.settings_open());
+    }
+    SECTION("without Ctrl they do nothing") {
+        scene.press(ImGuiKey_5);
+        CHECK_FALSE(scene.view.settings_open());
+    }
 }
 
 TEST_CASE("the screen to remember follows the side bar, but not to Settings (#684)",
