@@ -11,6 +11,8 @@ are made up.
   video, with a `next` page of tracks.
 - `songs.json`: GET /v1/catalog/us/songs?ids=..., two songs.
 - `search.json`: GET /v1/catalog/us/search?types=songs,albums,playlists.
+- `artist.json`: GET /v1/catalog/us/artists/{id}?views=top-songs&include=albums, two
+  top songs and two albums.
 - `search-empty.json`: a search with no matches.
 - `charts.json`: GET /v1/catalog/us/charts?types=songs,albums,playlists, with two
   charts of songs and none of playlists.

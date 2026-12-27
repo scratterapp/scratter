@@ -174,6 +174,10 @@ foreach(test ${AM_TESTS})
     if(test STREQUAL "test_wasapi_sink")
         list(APPEND extra_properties RESOURCE_LOCK sound_card)
     endif()
+    # The longest ones. ctest starts them first, so none is left running alone at the end.
+    if(test MATCHES "^test_(audio_path|resampler_drift|spsc_concurrency)$")
+        list(APPEND extra_properties COST 100)
+    endif()
     # Registers each TEST_CASE as its own ctest test. PRE_TEST lists them when
     # ctest runs instead of at build time. A test that can't run here (say, it
     # needs root) prints AM_TEST_SKIPPED and returns instead of calling Catch2's
@@ -475,6 +479,7 @@ if(LINUX)
                  COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/smoke/smoke.py"
                          --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>")
         set_tests_properties(smoke PROPERTIES LABELS smoke TIMEOUT 120)
+        set_tests_properties(soak_smoke PROPERTIES COST 50)
 
         # The window relaunch test (tools/relaunch/relaunch.py, the phase 5
         # gate) with 4 windows instead of 50, the tone with no sound card, and
@@ -489,6 +494,7 @@ if(LINUX)
                          --name relaunch --out "${relaunch_dir}/results" --no-time-limits
                          -- --no-audio --tone)
         set_tests_properties(relaunch_smoke PROPERTIES
+                             COST 50
                              ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0")
 
         # The real window on a hidden X screen (tools/try_window/try_window.py),
@@ -604,6 +610,7 @@ endif()
 # a program, not a library.
 add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/albums_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/artist_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_tile.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/home_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
@@ -675,6 +682,26 @@ if(WIN32)
 endif()
 am_enable_warnings(test_now_playing_view)
 catch_discover_tests(test_now_playing_view)
+
+# The mini player (#672), drawn the same way.
+add_executable(test_mini_view test_mini_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/mini_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/auth_chip.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/volume_input.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/repeat_button.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/shuffle_button.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
+target_link_libraries(test_mini_view PRIVATE am_client_core am_client_covers am_imgui
+                                             SDL3_image::SDL3_image Catch2::Catch2WithMain)
+if(WIN32)
+    target_link_libraries(test_mini_view PRIVATE ws2_32)
+endif()
+am_enable_warnings(test_mini_view)
+catch_discover_tests(test_mini_view)
 
 # The queue pane (#359), drawn the same way.
 add_executable(test_queue_view test_queue_view.cpp
@@ -750,12 +777,18 @@ if(Python3_FOUND)
     # The report the nightly mutation job prints (tools/mutation/mutation_report.py).
     add_test(NAME mutation_report_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/mutation/test_mutation_report.py")
+    # The CI numbers (tools/ci_report/ci_report.py), on made-up runs.
+    add_test(NAME ci_report_tests
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/ci_report/test_ci_report.py")
     # What footprint.py and soak.py make of memory that's swapped out. Both read /proc.
     if(LINUX)
         add_test(NAME footprint_tests
                  COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/perf/test_footprint.py")
         add_test(NAME soak_tests
                  COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/test_soak.py")
+        # Which files clang-tidy checks on a pull request, in a Linux job.
+        add_test(NAME tidy_affected_tests
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/tidy/test_affected.py")
     endif()
 endif()
 

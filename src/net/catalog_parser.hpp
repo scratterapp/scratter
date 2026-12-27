@@ -74,6 +74,7 @@ struct Song {
     std::uint64_t duration_micros = 0; // the same unit as TrackChangedBody
     std::uint32_t track_number = 0;
     std::uint32_t disc_number = 0;
+    bool explicit_words = false; // Apple's "contentRating" says "explicit"
     Artwork artwork;
 };
 
@@ -97,17 +98,25 @@ struct Playlist {
     Artwork artwork;
     std::span<const Song> tracks;
     std::string_view tracks_next;
-    std::string_view href; // where Apple keeps it, as HomeItem::href
+    std::string_view href;  // where Apple keeps it, as HomeItem::href
+    std::string_view added; // as HomeItem::added
     // A library playlist the user can add to ("canEdit"); false when Apple
     // doesn't say, as for catalog playlists.
     bool can_edit = false;
 };
 
-// A search: up to three kinds, each in Apple's order of relevance.
+struct Artist {
+    std::uint64_t id = 0; // the catalog's, never 0
+    std::string_view name;
+    Artwork artwork;
+};
+
+// A search: up to four kinds, each in Apple's order of relevance.
 struct SearchResults {
     std::span<const Song> songs;
     std::span<const Album> albums;
     std::span<const Playlist> playlists;
+    std::span<const Artist> artists;
 };
 
 // One page of playlists (GET /v1/me/library/playlists). `playlists` may be
@@ -138,8 +147,18 @@ struct HomeItem {
     // Where Apple keeps it: "/v1/catalog/ca/playlists/pl.<...>", with the user's
     // own store in it. Empty if Apple didn't say.
     std::string_view href;
+    // When it came into the user's library, "2026-11-04T15:24:18Z", so later ones
+    // compare greater. Empty for what isn't in one.
+    std::string_view added;
     // A station that broadcasts (Apple Music 1): a stream, not songs.
     bool is_live = false;
+};
+
+// An artist with what their page shows. Either list may be empty.
+struct ArtistPage {
+    Artist artist;
+    std::span<const Song> top_songs;
+    std::span<const HomeItem> albums; // the first ones: Apple pages the rest
 };
 
 // One page of the user's albums (GET /v1/me/library/albums). `albums` may be
@@ -208,10 +227,15 @@ class CatalogParser {
     [[nodiscard]] std::expected<Playlist, ParseError>
     parse_playlist(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
 
-    // GET /v1/catalog/{storefront}/search?types=songs,albums,playlists: any
-    // kind Apple left out (no matches, or not asked for) is empty.
+    // GET /v1/catalog/{storefront}/search?types=songs,albums,playlists,artists:
+    // any kind Apple left out (no matches, or not asked for) is empty.
     [[nodiscard]] std::expected<SearchResults, ParseError>
     parse_search(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
+
+    // GET /v1/catalog/{storefront}/artists/{id}?views=top-songs&include=albums:
+    // the first artist in `data`.
+    [[nodiscard]] std::expected<ArtistPage, ParseError>
+    parse_artist(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
 
     // GET /v1/catalog/{storefront}/charts?types=songs,albums,playlists: the
     // first chart of each kind, which is the most played one. Any kind Apple
@@ -245,6 +269,11 @@ class CatalogParser {
     // be empty).
     [[nodiscard]] std::expected<std::span<const HomeItem>, ParseError>
     parse_stations(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
+
+    // GET /v1/me/recent/played: albums, playlists and stations, the last played
+    // first (may be empty). Other kinds are left out.
+    [[nodiscard]] std::expected<std::span<const HomeItem>, ParseError>
+    parse_recently_played(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
 
     // GET /v1/me/storefront: the store's two letters ("ca"), or NoResource.
     [[nodiscard]] std::expected<std::string_view, ParseError>

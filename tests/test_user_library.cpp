@@ -9,6 +9,7 @@
 #include "http_test_server.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -341,6 +342,64 @@ TEST_CASE("pagination stops at max_pages", "[library]") {
     REQUIRE(lib.state().status == LibraryStatus::Ready);
     REQUIRE(lib.state().playlists->playlists.size() == 1);
     CHECK(server.requests() == 1);
+}
+
+TEST_CASE("all the library's songs open like a playlist (#679)", "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/v1/me/library/songs?limit=100",
+                  Answer{.body = R"({"data":[{"id":"i.a","type":"library-songs","attributes":{)"
+                                 R"("name":"Track A","playParams":{"catalogId":"1001"}}}],)"
+                                 R"("next":"/v1/me/library/songs?offset=1"})"});
+    server.answer("/v1/me/library/songs?offset=1&limit=100",
+                  Answer{.body = std::string{kTracksP1Page2}});
+    server.answer(tracks_path("p.2"), Answer{.body = std::string{kTracksP2}});
+    Keyring keyring;
+    Wakes wakes;
+    std::size_t songs = 2;
+    int requests = 2;
+    std::size_t max_pages = 50;
+    SECTION("every page") {}
+    SECTION("as many as fit, and says there are more") {
+        max_pages = 1;
+        songs = 1;
+        requests = 1;
+    }
+    UserLibrary lib{options_for(server, max_pages), keyring.source(), wakes.callback()};
+    lib.open_playlist(am::client::kLibrarySongsId);
+    REQUIRE(wakes.wait_for(lib, tracks_done));
+    const LibraryState state = lib.state();
+    REQUIRE(state.tracks_status == TracksStatus::Ready);
+    CHECK(state.tracks->playlist_id == am::client::kLibrarySongsId);
+    REQUIRE(state.tracks->tracks.size() == songs);
+    CHECK(state.tracks->tracks[0].title == "Track A");
+    CHECK(state.tracks->tracks[0].catalog_id == 1001);
+    CHECK(state.tracks->cut_short == (songs == 1));
+    CHECK(server.requests() == requests);
+
+    // A playlist and back: they're kept.
+    lib.open_playlist("p.2");
+    REQUIRE(wakes.wait_for(lib, tracks_done));
+    CHECK_FALSE(lib.state().tracks->cut_short);
+    lib.open_playlist(am::client::kLibrarySongsId);
+    CHECK(lib.state().tracks == state.tracks);
+    CHECK(server.requests() == requests + 1);
+}
+
+TEST_CASE("a library without songs is empty, not a failure (#679)", "[library]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    SECTION("no songs") {
+        server.answer("/v1/me/library/songs?limit=100", Answer{.body = R"({"data":[]})"});
+    }
+    SECTION("Apple's 404 for nothing there") {}
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    lib.open_playlist(am::client::kLibrarySongsId);
+    REQUIRE(wakes.wait_for(lib, tracks_done));
+    REQUIRE(lib.state().tracks_status == TracksStatus::Ready);
+    CHECK(lib.state().tracks->tracks.empty());
 }
 
 TEST_CASE("switching playlists cancels or drops an older slow track fetch", "[library]") {
@@ -915,6 +974,14 @@ static std::string home_path() {
     return am::net::recommendations_request(kDevToken, kUserToken, "").url;
 }
 
+static std::string recent_path() {
+    return am::net::recently_played_request(kDevToken, kUserToken, "").url;
+}
+
+constexpr std::string_view kRecentJson =
+    R"({"data":[{"id":"l.r","type":"library-albums","href":"/v1/me/library/albums/l.r",)"
+    R"("attributes":{"name":"Last Played"}}]})";
+
 constexpr std::string_view kHomeJson =
     R"({"data":[{"id":"6-a","attributes":{"title":{"stringForDisplay":"Made for Sample"}},)"
     R"("relationships":{"contents":{"data":[{"id":"pl.a","type":"playlists",)"
@@ -930,7 +997,9 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
     Wakes wakes;
     UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
     const auto home_done = [](const LibraryState& s) {
-        return s.home.status == FetchStatus::Ready || s.home.status == FetchStatus::Failed;
+        // And what was played last, asked for with it: here there's none (#680).
+        return (s.home.status == FetchStatus::Ready || s.home.status == FetchStatus::Failed) &&
+               !s.home.recent_loading;
     };
     const auto songs_done = [](const LibraryState& s) {
         return s.item_songs.status == FetchStatus::Ready ||
@@ -946,7 +1015,7 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
     REQUIRE(lib.state().home.page->groups.size() == 1);
     const auto page = lib.state().home.page;
     CHECK(page->groups[0].title == "Made for Sample");
-    CHECK(server.requests() == 1);
+    CHECK(server.requests() == 2);
 
     const std::uint64_t id = lib.fetch_item_songs(page->groups[0].items[0].href);
     REQUIRE(wakes.wait_for(lib, songs_done));
@@ -954,7 +1023,7 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
     REQUIRE(lib.state().item_songs.songs);
     REQUIRE(lib.state().item_songs.songs->tracks.size() == 1);
     CHECK(lib.state().item_songs.songs->tracks[0].catalog_id == 1002);
-    CHECK(server.requests() == 2);
+    CHECK(server.requests() == 3);
     CHECK(keyring.reads() == 1);
     // The playlists weren't asked for.
     CHECK(lib.state().status == LibraryStatus::Idle);
@@ -962,13 +1031,13 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
     SECTION("it's fetched again only when it's older than asked") {
         lib.refresh_home_older_than(1h);
         std::this_thread::sleep_for(50ms);
-        CHECK(server.requests() == 2);
+        CHECK(server.requests() == 3);
         lib.refresh_home_older_than(0s);
         lib.refresh_home_older_than(0s); // one is under way
         CHECK(lib.state().home.page == page);
         REQUIRE(wakes.wait_for(lib, home_done));
         CHECK(lib.state().home.page != page);
-        CHECK(server.requests() == 3);
+        CHECK(server.requests() == 5);
         lib.clear();
         lib.refresh_home_older_than(0s); // signed out
         CHECK(lib.state().home.status == FetchStatus::Idle);
@@ -992,7 +1061,7 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
         CHECK(next != id);
         CHECK(lib.state().item_songs.status == FetchStatus::Failed);
         std::this_thread::sleep_for(50ms);
-        CHECK(server.requests() == 2);
+        CHECK(server.requests() == 3);
     }
     SECTION("a refresh that fails keeps the page and says why") {
         server.answer(home_path(), Answer{.status = 500});
@@ -1006,12 +1075,68 @@ TEST_CASE("the Home page loads once, and its items' songs on demand (#484)", "[l
     SECTION("signing out empties it, with a request under way too") {
         server.answer(home_path(), Answer{.body = std::string{kHomeJson}, .delay = 200ms});
         lib.refresh_home();
-        REQUIRE(server.wait_for_requests(3, 5s));
+        REQUIRE(server.wait_for_requests(5, 5s));
         lib.clear();
         std::this_thread::sleep_for(400ms);
         CHECK(lib.state().home.status == FetchStatus::Idle);
         CHECK_FALSE(lib.state().home.page);
         CHECK_FALSE(lib.state().item_songs.songs);
+    }
+}
+
+TEST_CASE("what was played last comes with the Home page, and never holds it up (#680)",
+          "[library][home]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(home_path(), Answer{.body = std::string{kHomeJson}});
+    server.answer(recent_path(), Answer{.body = std::string{kRecentJson}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    const auto both_done = [](const LibraryState& s) {
+        return s.home.status != FetchStatus::Loading && !s.home.recent_loading;
+    };
+    lib.load_home();
+    REQUIRE(wakes.wait_for(lib, both_done));
+    REQUIRE(lib.state().home.recent);
+    REQUIRE(lib.state().home.recent->items.size() == 1);
+    const auto recent = lib.state().home.recent;
+    CHECK(recent->items[0].name == "Last Played");
+    CHECK(server.requests() == 2);
+
+    SECTION("a refresh of Home fetches it again, and the old one stays until then") {
+        lib.refresh_home();
+        CHECK(lib.state().home.recent == recent);
+        REQUIRE(wakes.wait_for(lib, both_done));
+        CHECK(lib.state().home.recent != recent);
+        CHECK(server.requests() == 4);
+    }
+    SECTION("when it fails it's gone, and Home is as it would be") {
+        server.answer(recent_path(), Answer{.status = GENERATE(403, 500)});
+        lib.refresh_home();
+        REQUIRE(wakes.wait_for(lib, both_done));
+        CHECK(lib.state().home.status == FetchStatus::Ready);
+        CHECK(lib.state().home.page);
+        CHECK_FALSE(lib.state().home.recent);
+        CHECK(keyring.reads() == 1); // Home's own answer says when the sign-in is bad
+    }
+    SECTION("an answer that can't be read is gone too") {
+        server.answer(recent_path(), Answer{.body = "<html>"});
+        lib.refresh_home();
+        REQUIRE(wakes.wait_for(lib, both_done));
+        CHECK(lib.state().home.status == FetchStatus::Ready);
+        CHECK_FALSE(lib.state().home.recent);
+    }
+    SECTION("a slow one doesn't keep Home waiting, and signing out empties it") {
+        server.answer(recent_path(), Answer{.body = std::string{kRecentJson}, .delay = 300ms});
+        lib.refresh_home();
+        REQUIRE(wakes.wait_for(
+            lib, [](const LibraryState& s) { return s.home.status == FetchStatus::Ready; }));
+        CHECK(lib.state().home.recent_loading);
+        lib.clear();
+        std::this_thread::sleep_for(500ms);
+        CHECK_FALSE(lib.state().home.recent);
+        CHECK_FALSE(lib.state().home.recent_loading);
     }
 }
 
@@ -1048,7 +1173,9 @@ TEST_CASE("the Home page never loads with the last account's sign-in (#484)", "[
         return s.home.status == FetchStatus::Ready || s.item_songs.status == FetchStatus::Ready;
     }));
     CHECK(reads == 2);
-    CHECK(server.requests() == 1);
+    // Home asks for what was played last too, and both are the second account's.
+    REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) { return !s.home.recent_loading; }));
+    CHECK(server.requests() == (lib.state().home.page ? 2 : 1));
     CHECK(server.last_request().find("Music-User-Token: second-account") != std::string::npos);
 }
 
@@ -1357,4 +1484,125 @@ TEST_CASE("an album's songs can be shown while others play and are queued (#607)
     lib.clear();
     CHECK(lib.state().shown_songs.status == FetchStatus::Idle);
     CHECK(lib.fetch_item_songs("/v1/me/library/albums/l.1", ItemUse::Show) == shown + 1);
+}
+
+TEST_CASE("save() posts once, takes a 202 and never sends twice (#674)", "[library][save]") {
+    using am::net::SaveTo;
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    const am::net::CatalogRef song{.kind = am::net::CatalogKind::Song, .id = "1234"};
+    CHECK(lib.save(SaveTo::Library, {.kind = am::net::CatalogKind::Song, .id = "i.1"}) == 0);
+
+    struct Case {
+        SaveTo to;
+        std::string path;
+        Answer answer;
+        SongAddStatus status;
+        std::string_view message;
+    };
+    const std::string add = "/v1/me/library?ids[songs]=1234";
+    const std::string favorite = "/v1/me/favorites?ids[songs]=1234";
+    const Case cases[] = {
+        {SaveTo::Library, add, {.status = 202}, SongAddStatus::Added, ""},
+        {SaveTo::Favorites, favorite, {.status = 202}, SongAddStatus::Added, ""},
+        {SaveTo::Library,
+         add,
+         {.status = 401},
+         SongAddStatus::NotAdded,
+         "Apple refused the developer token (401)"},
+        {SaveTo::Library,
+         add,
+         {.status = 403},
+         SongAddStatus::NotAdded,
+         "Apple didn't allow it (403)"},
+        {SaveTo::Favorites,
+         favorite,
+         {.status = 404},
+         SongAddStatus::NotAdded,
+         "Apple can't find it (404)"},
+        {SaveTo::Favorites,
+         favorite,
+         {.status = 429},
+         SongAddStatus::NotAdded,
+         "too many requests (429), wait a moment"},
+        {SaveTo::Library, add, {.status = 500}, SongAddStatus::Unknown, ""},
+        {SaveTo::Favorites, favorite, {.hang_up = true}, SongAddStatus::Unknown, ""},
+    };
+    int sent = 0;
+    for (const Case& c : cases) {
+        INFO(c.path << ' ' << c.answer.status);
+        server.answer(c.path, c.answer);
+        const std::uint64_t id = lib.save(c.to, song);
+        REQUIRE(id != 0);
+        ++sent;
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.id == id);
+        CHECK(lib.state().add.status == c.status);
+        CHECK(lib.state().add.message == c.message);
+        CHECK(server.last_request().starts_with("POST " + c.path + " HTTP/1.1\r\n"));
+        CHECK(server.last_request().ends_with("\r\n\r\n")); // no body
+        std::this_thread::sleep_for(50ms);                  // a retry would come at once
+        CHECK(server.requests() == sent);                   // and no list is asked for
+    }
+    CHECK(keyring.reads() == 3); // again after the 401 and after the 403
+}
+
+TEST_CASE("one save or add at a time (#674)", "[library][save]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/v1/me/favorites?ids[albums]=55", Answer{.status = 202, .delay = 200ms});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    const am::net::CatalogRef album{.kind = am::net::CatalogKind::Album, .id = "55"};
+    REQUIRE(lib.save(am::net::SaveTo::Favorites, album) != 0);
+    CHECK(lib.save(am::net::SaveTo::Library, album) == 0);
+    CHECK(lib.add_song("p.1", 1234) == 0);
+    REQUIRE(wakes.wait_for(lib, add_done));
+    CHECK(lib.state().add.status == SongAddStatus::Added);
+    CHECK(server.requests() == 1);
+}
+
+TEST_CASE("an album or a playlist added to the library has its list fetched again (#674)",
+          "[library][save]") {
+    using am::net::CatalogKind;
+    using am::net::SaveTo;
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(playlists_path(), Answer{.body = std::string{kPlaylistsPage2}});
+    server.answer(std::string{kAlbumsPath}, Answer{.body = std::string{kAlbumsPage2}});
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    lib.load();
+    REQUIRE(wakes.wait_for(lib, playlists_done));
+    lib.load_albums();
+    REQUIRE(wakes.wait_for(lib, albums_done));
+
+    SECTION("an album") {
+        server.answer("/v1/me/library?ids[albums]=55", Answer{.status = 202});
+        server.answer(std::string{kAlbumsPath}, Answer{.body = R"({"data":[]})"});
+        REQUIRE(lib.save(SaveTo::Library, {.kind = CatalogKind::Album, .id = "55"}) != 0);
+        REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) {
+            return s.albums.page && s.albums.page->albums.empty();
+        }));
+        CHECK(server.requests() == 4);
+    }
+    SECTION("a playlist") {
+        server.answer("/v1/me/library?ids[playlists]=pl.a", Answer{.status = 202});
+        server.answer(playlists_path(), Answer{.body = std::string{kBothPlaylists}});
+        REQUIRE(lib.save(SaveTo::Library, {.kind = CatalogKind::Playlist, .id = "pl.a"}) != 0);
+        REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) { return playlist_count(s) == 2; }));
+        CHECK(server.requests() == 4);
+    }
+    SECTION("a favorite changes neither") {
+        server.answer("/v1/me/favorites?ids[albums]=55", Answer{.status = 202});
+        REQUIRE(lib.save(SaveTo::Favorites, {.kind = CatalogKind::Album, .id = "55"}) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        std::this_thread::sleep_for(100ms);
+        CHECK(server.requests() == 3);
+    }
 }

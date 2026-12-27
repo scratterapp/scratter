@@ -149,6 +149,14 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
         }
         break;
     }
+    case Icon::Mini: {
+        // A screen with a small window in its corner: the mini player.
+        const float thick = r * 0.10f;
+        draw.AddRect({c.x - r * 0.44f, c.y - r * 0.32f}, {c.x + r * 0.44f, c.y + r * 0.32f}, ink,
+                     r * 0.06f, thick);
+        draw.AddRectFilled({c.x, c.y}, {c.x + r * 0.30f, c.y + r * 0.20f}, ink, r * 0.03f);
+        break;
+    }
     }
     return pressed && enabled;
 }
@@ -194,6 +202,12 @@ void small_caps(const Fonts& fonts, const char* text, ImVec4 color) {
     ImGui::PopFont();
 }
 
+void draw_play_mark(ImDrawList& draw, ImVec2 at) {
+    const float size = ImGui::GetFontSize() * 0.7f;
+    draw.AddTriangleFilled({at.x, at.y - size * 0.5f}, {at.x, at.y + size * 0.5f},
+                           {at.x + size * 0.85f, at.y}, to_u32(palette::kText));
+}
+
 bool draw_fitted(ImDrawList& draw, ImVec2 pos, std::string_view text, float width, ImU32 color) {
     const std::string shown = elide(text, width, [](std::string_view t) {
         return ImGui::CalcTextSize(t.data(), t.data() + t.size()).x;
@@ -201,6 +215,30 @@ bool draw_fitted(ImDrawList& draw, ImVec2 pos, std::string_view text, float widt
     draw.AddText(ImGui::GetFont(), ImGui::GetFontSize(), pos, color, shown.data(),
                  shown.data() + shown.size());
     return shown.size() != text.size();
+}
+
+bool draw_title(ImDrawList& draw, ImVec2 pos, std::string_view title, float width, ImU32 color,
+                bool explicit_words) {
+    if (!explicit_words) {
+        return draw_fitted(draw, pos, title, width, color);
+    }
+    const float em = ImGui::GetFontSize();
+    const float side = em * 0.9f;
+    const FittedTitle fitted = fit_title(title, width, side, em * 0.4f, [](std::string_view t) {
+        return ImGui::CalcTextSize(t.data(), t.data() + t.size()).x;
+    });
+    draw.AddText(ImGui::GetFont(), em, pos, color, fitted.shown.data(),
+                 fitted.shown.data() + fitted.shown.size());
+
+    const ImVec2 corner{pos.x + fitted.badge_x, pos.y + (em - side) * 0.5f};
+    draw.AddRectFilled(corner, {corner.x + side, corner.y + side}, to_u32(palette::kTextDim),
+                       em * 0.2f);
+    const float letter_size = em * 0.72f;
+    const ImVec2 letter = ImGui::GetFont()->CalcTextSizeA(letter_size, side, 0.0f, "E");
+    draw.AddText(ImGui::GetFont(), letter_size,
+                 {corner.x + (side - letter.x) * 0.5f, corner.y + (side - letter.y) * 0.5f},
+                 to_u32(palette::kBackground), "E");
+    return fitted.shown.size() != title.size();
 }
 
 float cover_rounding(float side) { return std::clamp(side * 0.05f, 3.0f, 16.0f); }
@@ -234,6 +272,11 @@ void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which) 
             c.light.z + (c.dark.z - c.light.z) * t, ImGui::ColorConvertU32ToFloat4(v.col).w};
         v.col = ImGui::ColorConvertFloat4ToU32(mixed);
     }
+}
+
+bool ends_double_click() {
+    return ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+           ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] > 1;
 }
 
 } // namespace am::client

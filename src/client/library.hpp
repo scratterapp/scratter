@@ -16,6 +16,27 @@
 
 namespace am::client {
 
+// "44 minutes", "2 hours 5 minutes": rounded to the nearest minute, and less than
+// half of one is "under a minute".
+[[nodiscard]] inline std::string total_length_text(std::uint64_t micros) {
+    const std::uint64_t minutes = (micros + 30'000'000) / 60'000'000;
+    if (minutes == 0) {
+        return "under a minute";
+    }
+    const std::uint64_t hours = minutes / 60;
+    const std::uint64_t rest = minutes % 60;
+    std::string text;
+    if (hours > 0) {
+        text = std::to_string(hours) + (hours == 1 ? " hour" : " hours");
+        if (rest == 0) {
+            return text;
+        }
+        text += ' ';
+    }
+    return text + std::to_string(rest) + (rest == 1 ? " minute" : " minutes");
+}
+
+// "10 songs, 44 minutes", "1 song, 3 minutes".
 [[nodiscard]] inline std::string playlist_summary(std::span<const net::Song> tracks) {
     if (tracks.empty()) {
         return "No songs yet";
@@ -24,22 +45,8 @@ namespace am::client {
     for (const net::Song& song : tracks) {
         micros += song.duration_micros;
     }
-    std::string text =
-        std::to_string(tracks.size()) + (tracks.size() == 1 ? " song, " : " songs, ");
-    const std::uint64_t minutes = (micros + 30'000'000) / 60'000'000;
-    if (minutes == 0) {
-        return text + "under a minute";
-    }
-    const std::uint64_t hours = minutes / 60;
-    const std::uint64_t rest = minutes % 60;
-    if (hours > 0) {
-        text += std::to_string(hours) + (hours == 1 ? " hour" : " hours");
-        if (rest == 0) {
-            return text;
-        }
-        text += ' ';
-    }
-    return text + std::to_string(rest) + (rest == 1 ? " minute" : " minutes");
+    return std::to_string(tracks.size()) + (tracks.size() == 1 ? " song, " : " songs, ") +
+           total_length_text(micros);
 }
 
 template <std::invocable<std::string_view> Measure>
@@ -85,6 +92,21 @@ struct PlaylistQueue {
     std::vector<common::QueueItem> items;
     std::size_t start_index = 0;
 };
+
+struct FittedTitle {
+    std::string shown;
+    float badge_x = 0.0f; // from where the title starts
+};
+
+// A title with a badge `badge_width` wide after it, both within `max_width`: the
+// title is what gets cut.
+template <std::invocable<std::string_view> Measure>
+[[nodiscard]] FittedTitle fit_title(std::string_view title, float max_width, float badge_width,
+                                    float gap, Measure measure) {
+    std::string shown = elide(title, max_width - badge_width - gap, measure);
+    const float badge_x = shown.empty() ? 0.0f : measure(std::string_view{shown}) + gap;
+    return {.shown = std::move(shown), .badge_x = badge_x};
+}
 
 [[nodiscard]] inline bool has_playable_tracks(std::span<const net::Song> tracks) noexcept {
     return std::ranges::any_of(tracks, [](const net::Song& song) { return song.catalog_id != 0; });

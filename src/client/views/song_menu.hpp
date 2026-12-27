@@ -4,7 +4,9 @@
 // on an album or a playlist, in the search and on the Home page (#466), and the
 // short note that says how it went: Add to queue, Play next, and for a song Add
 // to playlist (#467) with the user's playlists that can be edited and, above
-// them, New playlist..., which asks for its name in a dialog.
+// them, New playlist..., which asks for its name in a dialog, and Copy link
+// (#637). An album and a playlist have Show songs instead (#638). Signed in,
+// what's in Apple's catalog also has Add to library and Favorite (#674).
 //
 // The library view owns it and hands it to the search and the Home page, so
 // there's one note wherever the click was.
@@ -20,9 +22,28 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace am::client {
+
+// The song's page at Apple. Without a country in it, it opens in the store of
+// whoever follows it.
+[[nodiscard]] std::string song_link(std::uint64_t catalog_id);
+
+// An album or a playlist whose songs are to be shown. Copies: the page it was
+// on can be replaced meanwhile.
+struct ShownItem {
+    net::HomeItemKind kind = net::HomeItemKind::Album;
+    std::string id;
+    std::string name;
+    std::string by;
+    std::string href;
+    std::string artwork_url;
+    std::uint32_t artwork_width = 0;
+
+    [[nodiscard]] static ShownItem of(const net::HomeItem& item, std::string_view name);
+};
 
 class SongMenu {
   public:
@@ -39,11 +60,16 @@ class SongMenu {
     // opened on, even if the list under it changes.
     bool draw(const net::Song& song, DaemonLink& link);
 
-    // The same menu for an album or a playlist: `href` is its address from
-    // Apple, `name` what the note calls it. Signed out, it only says to sign
-    // in. Returns true while it's open for that one.
-    bool draw_item(std::string_view href, std::string_view name, bool signed_in,
+    // The same menu for an album or a playlist, and Show songs (#638). `name` is
+    // what to call it. Signed out, it only says to sign in. Returns true while
+    // it's open for that one.
+    bool draw_item(const net::HomeItem& item, std::string_view name, bool signed_in,
                    UserLibrary& library);
+
+    // What Show songs was picked for, once.
+    [[nodiscard]] std::optional<ShownItem> take_shown() {
+        return std::exchange(shown_, std::nullopt);
+    }
 
     // Says so in the note if `request`, a change to the queue sent elsewhere,
     // fails.
@@ -89,6 +115,11 @@ class SongMenu {
     std::string adding_playlist_; // that playlist's name
     std::uint64_t adding_ = 0;    // UserLibrary's id for it; 0: none to wait for
     bool making_ = false;         // that playlist is a new one
+    // Set when adding_ is a save() of adding_title_, not an add to a playlist.
+    std::optional<net::SaveTo> saving_;
+    std::string save_href_; // the menu's album or playlist, as menu() got it
+    bool signed_in_ = false;
+    bool offer_save_ = false; // signed in when the menu was opened
     // The dialog: the song the new playlist is for (0: no dialog), its title,
     // and the name typed.
     std::uint64_t naming_song_ = 0;
@@ -109,10 +140,16 @@ class SongMenu {
         bool open = false;
         bool picked = false;
         bool next = false; // it was Play next
+        bool show = false; // Show songs, not one of the two above
     };
     // Only a `song` can go into a playlist.
-    [[nodiscard]] Menu menu(bool song);
+    // `href` is the album's or the playlist's address.
+    [[nodiscard]] Menu menu(bool song, std::string_view href = {});
     void draw_playlists();
+    // Add to library and Favorite, for what has a catalog id.
+    void draw_save_entries(bool song);
+    // Says how the save() under way went, once Apple answered.
+    void read_saved();
     // Says how the request sent last went, once the daemon answered it.
     void read_answer(const DaemonState& state);
     void add_song(std::uint64_t catalog_id, std::string name, bool next, DaemonLink& link);
@@ -126,9 +163,10 @@ class SongMenu {
 
     std::vector<std::uint64_t> last_sent_;
     std::deque<Waiting> waiting_;
-    std::uint64_t fetching_ = 0;  // UserLibrary's id for the front of waiting_
-    bool asked_item_ = false;     // asked_request_ added an album or a playlist
-    std::string opened_href_;     // the album or playlist the menu was opened on
+    std::uint64_t fetching_ = 0; // UserLibrary's id for the front of waiting_
+    bool asked_item_ = false;    // asked_request_ added an album or a playlist
+    ShownItem opened_item_;      // the album or playlist the menu was opened on
+    std::optional<ShownItem> shown_;
     std::uint64_t opened_id_ = 0; // the song the menu was opened on
     std::string opened_title_;
     bool picked_ = false; // the last click was on the menu

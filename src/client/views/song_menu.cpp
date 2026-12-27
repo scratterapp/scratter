@@ -36,6 +36,10 @@ std::string_view trimmed(std::string_view text) {
 
 } // namespace
 
+std::string song_link(std::uint64_t catalog_id) {
+    return "https://music.apple.com/song/" + std::to_string(catalog_id);
+}
+
 void SongMenu::picked_elsewhere() { picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left); }
 
 void SongMenu::follow(const DaemonState& state) {
@@ -53,13 +57,17 @@ void SongMenu::follow(const DaemonState& state) {
         watched_ = 0;
         call_off();
     }
-    if (state.has_auth && state.auth != common::AuthState::SignedIn) {
+    signed_in_ = state.has_auth && state.auth == common::AuthState::SignedIn;
+    if (state.has_auth && !signed_in_) {
         naming_song_ = 0; // signed out: the dialog goes
     }
     if (!note_.empty() && note_until_ > 0.0 && ImGui::GetTime() >= note_until_) {
         note_.clear();
     }
-    if (adding_ != 0) {
+    if (adding_ != 0 && saving_) {
+        read_saved();
+    }
+    if (adding_ != 0 && !saving_) {
         const SongAdd add = library_.state().add;
         switch (add.status) {
         case SongAddStatus::None:
@@ -91,6 +99,33 @@ void SongMenu::follow(const DaemonState& state) {
         }
     }
     read_answer(state);
+}
+
+void SongMenu::read_saved() {
+    const SongAdd add = library_.state().add;
+    const bool library = saving_ == net::SaveTo::Library;
+    const std::string name = in_quotes(adding_title_);
+    switch (add.status) {
+    case SongAddStatus::None:
+    case SongAddStatus::Adding:
+        return;
+    case SongAddStatus::Added:
+        say(library ? "Added " + name + " to your library" : name + " is a favorite now", false);
+        break;
+    case SongAddStatus::NotAdded:
+        say((library ? "Didn't add " + name + " to your library"
+                     : "Didn't make " + name + " a favorite") +
+                ": " + add.message,
+            true);
+        break;
+    case SongAddStatus::Unknown:
+        say("No clear answer from Apple. Look in your " +
+                std::string{library ? "library" : "favorites"} + " for " + name +
+                " before trying again",
+            true);
+        break;
+    }
+    adding_ = 0;
 }
 
 void SongMenu::read_answer(const DaemonState& state) {
@@ -138,7 +173,7 @@ void SongMenu::call_off() {
     fetching_ = 0;
 }
 
-SongMenu::Menu SongMenu::menu(bool song) {
+SongMenu::Menu SongMenu::menu(bool song, std::string_view href) {
     Menu result;
     // The rows push their own spacing (none); a menu needs some.
     const float em = ImGui::GetFontSize();
@@ -151,8 +186,10 @@ SongMenu::Menu SongMenu::menu(bool song) {
     if (result.open) {
         if (ImGui::IsWindowAppearing()) {
             opened_id_ = 0;
-            opened_href_.clear();
+            opened_item_ = {};
             opened_title_.clear();
+            save_href_ = std::string{href};
+            offer_save_ = signed_in_;
         }
         if (ImGui::MenuItem("Add to queue")) {
             picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
@@ -163,8 +200,19 @@ SongMenu::Menu SongMenu::menu(bool song) {
             result.picked = true;
             result.next = true;
         }
+        draw_save_entries(song);
         if (song) {
             draw_playlists();
+            if (ImGui::MenuItem("Copy link")) {
+                picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+                note_failed_ = false;
+                note_.clear();
+                ImGui::SetClipboardText(song_link(opened_id_).c_str());
+                say("Copied the link to " + in_quotes(opened_title_), false);
+            }
+        } else if (ImGui::MenuItem("Show songs")) {
+            picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+            result.show = true;
         }
         ImGui::EndPopup();
     }
@@ -178,7 +226,7 @@ bool SongMenu::draw(const net::Song& song, DaemonLink& link) {
         return false;
     }
     const Menu shown = menu(true);
-    if (shown.open && opened_id_ == 0 && opened_href_.empty()) {
+    if (shown.open && opened_id_ == 0 && opened_item_.href.empty()) {
         opened_id_ = song.catalog_id;
         opened_title_ = std::string{song.title};
     }
@@ -197,12 +245,31 @@ bool SongMenu::draw(const net::Song& song, DaemonLink& link) {
     return shown.open && opened_id_ == song.catalog_id;
 }
 
-bool SongMenu::draw_item(std::string_view href, std::string_view name, bool signed_in,
+ShownItem ShownItem::of(const net::HomeItem& item, std::string_view name) {
+    return {.kind = item.kind,
+            .id = std::string{item.id},
+            .name = std::string{name},
+            .by = std::string{item.by},
+            .href = std::string{item.href},
+            .artwork_url = std::string{item.artwork.url_template},
+            .artwork_width = item.artwork.width};
+}
+
+bool SongMenu::draw_item(const net::HomeItem& item, std::string_view name, bool signed_in,
                          UserLibrary& library) {
-    const Menu shown = menu(false);
-    if (shown.open && opened_id_ == 0 && opened_href_.empty()) {
-        opened_href_ = std::string{href};
-        opened_title_ = std::string{name};
+    const Menu shown = menu(false, item.href);
+    if (shown.open && opened_id_ == 0 && opened_item_.href.empty()) {
+        opened_item_ = ShownItem::of(item, name);
+        opened_title_ = opened_item_.name;
+    }
+    if (shown.show) {
+        note_failed_ = false;
+        note_.clear();
+        if (signed_in) {
+            shown_ = opened_item_;
+        } else {
+            say("Sign in to see the songs of albums and playlists", true);
+        }
     }
     if (shown.picked) {
         note_failed_ = false;
@@ -211,16 +278,16 @@ bool SongMenu::draw_item(std::string_view href, std::string_view name, bool sign
             say("Sign in to add whole albums and playlists", true);
         } else {
             waiting_.push_back(
-                {.song = 0, .href = opened_href_, .name = opened_title_, .next = shown.next});
+                {.song = 0, .href = opened_item_.href, .name = opened_title_, .next = shown.next});
             if (waiting_.size() == 1) {
                 // At once, so a sign-out before the next send_ready() is seen.
-                fetching_ = library.fetch_item_songs(opened_href_, ItemUse::Queue);
+                fetching_ = library.fetch_item_songs(opened_item_.href, ItemUse::Queue);
                 say("Adding \xE2\x80\x9C" + opened_title_ + "\xE2\x80\x9D\xE2\x80\xA6", false,
                     60.0);
             }
         }
     }
-    return shown.open && opened_href_ == href;
+    return shown.open && opened_item_.href == item.href;
 }
 
 void SongMenu::add_song(std::uint64_t catalog_id, std::string name, bool next, DaemonLink& link) {
@@ -341,6 +408,7 @@ void SongMenu::draw_playlists() {
             note_failed_ = false;
             note_.clear();
             adding_ = library_.add_song(playlist.id, opened_id_);
+            saving_.reset();
             making_ = false;
             adding_title_ = opened_title_;
             adding_playlist_ = std::string{shown_name(playlist)};
@@ -350,6 +418,32 @@ void SongMenu::draw_playlists() {
         ImGui::PopID();
     }
     ImGui::EndMenu();
+}
+
+void SongMenu::draw_save_entries(bool song) {
+    // A library's albums and playlists, and stations, have no catalog address.
+    const std::optional<net::CatalogRef> item =
+        song ? std::nullopt : net::catalog_ref_from_href(save_href_);
+    if (!offer_save_ || (!song && !item)) {
+        return;
+    }
+    // One at a time, as for Add to playlist. Signed out under an open menu, they
+    // stay, grayed, so nothing moves under the mouse.
+    const bool usable = signed_in_ && library_.state().add.status != SongAddStatus::Adding;
+    for (const net::SaveTo to : {net::SaveTo::Library, net::SaveTo::Favorites}) {
+        const char* label = to == net::SaveTo::Library ? "Add to library" : "Favorite";
+        if (!ImGui::MenuItem(label, nullptr, false, usable)) {
+            continue;
+        }
+        picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+        note_failed_ = false;
+        note_.clear();
+        const std::string song_id = std::to_string(opened_id_);
+        adding_ = library_.save(
+            to, item ? *item : net::CatalogRef{.kind = net::CatalogKind::Song, .id = song_id});
+        saving_ = to;
+        adding_title_ = opened_title_;
+    }
 }
 
 void SongMenu::draw_dialog() {
@@ -392,6 +486,7 @@ void SongMenu::draw_dialog() {
     const bool create = chip("Create", usable) || entered;
     if (!cancelled && create && usable && naming_song_ != 0) {
         adding_ = library_.create_playlist(name, naming_song_);
+        saving_.reset();
         making_ = true;
         adding_title_ = naming_title_;
         adding_playlist_ = std::string{name};

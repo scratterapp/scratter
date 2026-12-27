@@ -1,23 +1,17 @@
 #include "client/views/search_view.hpp"
 
 #include "client/now_playing_text.hpp"
+#include "client/views/artist_view.hpp"
 #include "client/views/cover_art.hpp"
+#include "client/views/cover_tile.hpp"
 #include "client/views/drawing.hpp"
 
 #include <imgui.h>
 
 #include <algorithm>
+#include <span>
 
 namespace am::client {
-
-namespace {
-
-bool ends_double_click() {
-    return ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
-           ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] > 1;
-}
-
-} // namespace
 
 void SearchView::follow_sign_in(const DaemonState& state) {
     if (!state.has_auth) {
@@ -39,6 +33,16 @@ void SearchView::search_for(std::string_view term) {
 void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
                       SongMenu& menu, std::string_view problem) {
     using namespace palette;
+    const bool signed_in = state.has_auth && state.auth == common::AuthState::SignedIn;
+    if (artist_open_) {
+        draw_open_artist(fonts, state, signed_in, link, menu, problem);
+        return;
+    }
+    if (restore_scroll_) {
+        ImGui::SetScrollY(results_scroll_);
+        restore_scroll_ = false;
+        scrolled_ = true;
+    }
     const float em = ImGui::GetFontSize();
     const float left = ImGui::GetCursorScreenPos().x;
     const float right = left + ImGui::GetContentRegionAvail().x;
@@ -58,6 +62,11 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     const bool entered =
         ImGui::InputTextWithHint("##search", "Songs, albums, artists and playlists", box_.data(),
                                  box_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+    // Search puts the keyboard in the box from code, which shows ImGui's focus on
+    // it. Left with Escape, that goes too, or the player's keys stay ImGui's.
+    if (ImGui::IsItemDeactivated() && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        ImGui::SetNavCursorVisible(false);
+    }
     ImGui::SameLine(0.0f, em * 0.7f);
     const bool pressed = chip("Search", true);
     if (entered) {
@@ -107,21 +116,15 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         }
     }
 
-    if (item_newest_ && !player_->waiting()) {
-        const std::string_view why = player_->problem().empty() ? problem : player_->problem();
-        if (!why.empty()) {
-            const std::string line =
-                "\xE2\x80\x9C" + player_->name() + "\xE2\x80\x9D: " + std::string{why};
-            ImGui::Dummy({0.0f, em * 0.2f});
-            ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextUnformatted(line.c_str());
-            ImGui::PopTextWrapPos();
-            ImGui::PopStyleColor();
-        }
+    if (const std::string line = item_problem(problem); !line.empty()) {
+        ImGui::Dummy({0.0f, em * 0.2f});
+        ImGui::PushStyleColor(ImGuiCol_Text, kAlert);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(line.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
     }
 
-    const bool signed_in = state.has_auth && state.auth == common::AuthState::SignedIn;
     if (box_empty) {
         draw_recent(fonts);
         search_.load_charts();
@@ -137,6 +140,9 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         return;
     }
     if (found.page) {
+        if (!found.page->results.artists.empty()) {
+            draw_artists(fonts, *found.page);
+        }
         // The page's search number, not the newest: the old page stays clickable while a new search
         // is out.
         draw_page(*found.page, {.songs = "SONGS", .albums = "ALBUMS", .playlists = "PLAYLISTS"},
@@ -158,7 +164,8 @@ void SearchView::draw_page(const SearchPage& page, const PageHeads& heads, const
         ImGui::Dummy({0.0f, em * 1.2f});
         small_caps(fonts, heads.albums, kTextDim);
         for (const net::Album& album : page.results.albums) {
-            draw_item({.id = album.id,
+            draw_item({.kind = net::HomeItemKind::Album,
+                       .id = album.id,
                        .href = album.href,
                        .name = album.title.empty() ? "Untitled album" : album.title,
                        .by = album.artist,
@@ -171,7 +178,8 @@ void SearchView::draw_page(const SearchPage& page, const PageHeads& heads, const
         ImGui::Dummy({0.0f, em * 1.2f});
         small_caps(fonts, heads.playlists, kTextDim);
         for (const net::Playlist& playlist : page.results.playlists) {
-            draw_item({.id = playlist.id,
+            draw_item({.kind = net::HomeItemKind::Playlist,
+                       .id = playlist.id,
                        .href = playlist.href,
                        .name = playlist.name.empty() ? "Untitled playlist" : playlist.name,
                        .by = playlist.curator,
@@ -181,6 +189,79 @@ void SearchView::draw_page(const SearchPage& page, const PageHeads& heads, const
         }
     }
     ImGui::Dummy({0.0f, em});
+}
+
+std::string SearchView::item_problem(std::string_view refused) const {
+    if (!item_newest_ || !player_ || player_->waiting()) {
+        return {};
+    }
+    const std::string_view why = player_->problem().empty() ? refused : player_->problem();
+    return why.empty() ? std::string{}
+                       : "\xE2\x80\x9C" + player_->name() + "\xE2\x80\x9D: " + std::string{why};
+}
+
+// One row, the best matches first, so the songs stay in sight.
+void SearchView::draw_artists(const Fonts& fonts, const SearchPage& page) {
+    const float em = ImGui::GetFontSize();
+    ImGui::Dummy({0.0f, em * 1.2f});
+    small_caps(fonts, "ARTISTS", palette::kTextDim);
+    ImGui::Dummy({0.0f, em * 0.3f});
+    const CoverGrid grid = CoverGrid::fit(7.0f);
+    const std::size_t count =
+        std::min(page.results.artists.size(), static_cast<std::size_t>(grid.columns));
+    for (std::size_t i = 0; i < count; ++i) {
+        const net::Artist& artist = page.results.artists[i];
+        if (i != 0) {
+            ImGui::SameLine(0.0f, grid.gap);
+        }
+        if (artist_tile(artist, i, grid, covers_) && !ends_double_click()) {
+            search_.open_artist(artist.id, artist.name);
+            artist_open_ = true;
+            // An older click's trouble stays behind; one still loading may yet say so.
+            item_newest_ = item_newest_ && player_ && player_->waiting();
+            results_scroll_ = ImGui::GetScrollY();
+            ImGui::SetScrollY(0.0f);
+        }
+    }
+}
+
+void SearchView::draw_open_artist(const Fonts& fonts, const DaemonState& state, bool signed_in,
+                                  DaemonLink& link, SongMenu& menu, std::string_view problem) {
+    if (library_ == nullptr || !player_) {
+        artist_open_ = false;
+        return;
+    }
+    const ArtistState artist = search_.artist();
+    const std::string loading = player_->waiting() ? player_->id() : std::string{};
+    const ArtistClick click =
+        draw_artist(fonts, artist, item_problem(problem), loading, playing_song(state), signed_in,
+                    covers_, menu, *library_, link);
+    if (click.back) {
+        artist_open_ = false;
+        restore_scroll_ = true;
+    } else if (click.retry) {
+        search_.open_artist(artist.id, artist.name);
+    } else if (click.song) {
+        const std::span<const net::Song> songs = artist.page->page.top_songs;
+        const std::string_view title = songs[*click.song].title;
+        const std::string id = std::to_string(artist.id);
+        player_->sent(id, title.empty() ? std::string_view{artist.name} : title);
+        item_newest_ = true;
+        asked_song_.reset();
+        asked_row_.reset();
+        artist_play_ = ItemPlayer::Play{
+            .id = id, .name = artist.name, .queue = build_playlist_queue(songs, click.song)};
+    } else if (click.album) {
+        const net::HomeItem& album = artist.page->page.albums[*click.album];
+        ask_for_item({.kind = album.kind,
+                      .id = album.id,
+                      .href = album.href,
+                      .name = item_name(album),
+                      .by = album.by,
+                      .year = {},
+                      .artwork = album.artwork},
+                     signed_in);
+    }
 }
 
 void SearchView::draw_recent(const Fonts& fonts) {
@@ -304,7 +385,8 @@ void SearchView::draw_songs(const SearchPage& page, DaemonLink& link, SongMenu& 
 
         const float middle_y = at.y + (row_height - em) * 0.5f;
         const float title_y = at.y + row_height * 0.5f - em * 1.0f;
-        bool cut = draw_fitted(draw, {title_x, title_y}, song.title, title_width, to_u32(kText));
+        bool cut = draw_title(draw, {title_x, title_y}, song.title, title_width, to_u32(kText),
+                              song.explicit_words);
         ImGui::PushFont(nullptr, kBodySize * 0.82f);
         cut = draw_fitted(draw, {title_x, title_y + em * 1.15f}, song.artist, title_width,
                           to_u32(kTextDim)) ||
@@ -378,8 +460,14 @@ void SearchView::draw_item(const Item& item, std::size_t which, bool signed_in, 
     }
     const bool hovered = ImGui::IsItemHovered();
     const bool waiting = player_ && player_->waiting_for(item.id);
-    const bool menu_open =
-        library_ != nullptr && menu.draw_item(item.href, item.name, signed_in, *library_);
+    const bool menu_open = library_ != nullptr && menu.draw_item({.kind = item.kind,
+                                                                  .id = item.id,
+                                                                  .name = item.name,
+                                                                  .by = item.by,
+                                                                  .artwork = item.artwork,
+                                                                  .href = item.href,
+                                                                  .added = {}},
+                                                                 item.name, signed_in, *library_);
     ImGui::PopID();
     if (hovered || menu_open) {
         draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},

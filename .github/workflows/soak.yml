@@ -1,0 +1,49 @@
+name: Soak test
+
+# An hour of playback every night: memory has to stay flat and the sound mustn't stop.
+# CI's CEF has no AAC and no Widevine, and nobody is signed in, so this plays the test
+# tone. A soak of real songs, or of CEF's memory, still needs a PC (tools/soak/soak.py).
+on:
+  schedule:
+    - cron: "41 7 * * *"
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: Hours to play, up to 5 (under 0.75 is too short to judge memory)
+        default: "1"
+  pull_request:
+    paths:
+      - ".github/workflows/soak.yml"
+      - "tools/soak/**"
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    name: Soak test
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      # A pull request only checks that the soak still works.
+      HOURS: ${{ github.event_name == 'pull_request' && '0.03' || inputs.hours || '1' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang-20 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev dbus pipewire pipewire-bin wireplumber
+          sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
+      - name: Configure
+        run: cmake --preset linux-release -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
+      - name: Build
+        run: cmake --build --preset linux-release --target scratterd amctl
+      - name: Soak
+        run: dbus-run-session -- tools/soak/soak_silent.sh build/linux-release --hours "$HOURS" --out soak-results/ci
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-results
+          path: soak-results/ci
+          if-no-files-found: ignore
