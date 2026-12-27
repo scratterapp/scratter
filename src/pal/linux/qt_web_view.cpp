@@ -71,6 +71,18 @@ constexpr std::size_t kMaxBody = 65536;
 constexpr std::size_t kMaxFrames = kMaxBody / (2 * sizeof(float));
 constexpr std::size_t kSliceFrames = 1024;
 
+// What of the page's downloads Chromium keeps in the daemon's memory, songs
+// among them. Left to itself it's up to 50 MB.
+constexpr int kHttpCacheBytes = 4'000'000;
+
+// Chromium's sound output runs in the daemon instead of a process of its own,
+// about 20 MB.
+constexpr std::string_view kDisabledFeature = "AudioServiceOutOfProcess";
+
+// Each block of audio leaves garbage behind in the page's process. Without this
+// about 100 MB of it piles up before JavaScript first cleans up; with it, 20.
+constexpr std::string_view kScriptEngineSwitch = "--js-flags=--initial-old-space-size=4";
+
 QString to_qstring(std::string_view text) {
     return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
 }
@@ -95,6 +107,20 @@ bool same_origin(const QUrl& a, const QUrl& b) {
     }
     return true;
 }();
+
+// Adds the switches that save memory to the ones we were asked for. Chromium
+// takes only the last --disable-features, so ours joins one that's there.
+void add_switches(std::vector<std::string>& words) {
+    constexpr std::string_view kDisable = "--disable-features=";
+    const auto disable = std::ranges::find_if(
+        words, [&](const std::string& word) { return word.starts_with(kDisable); });
+    if (disable == words.end()) {
+        words.push_back(std::string(kDisable) + std::string(kDisabledFeature));
+    } else {
+        *disable += ',' + std::string(kDisabledFeature);
+    }
+    words.emplace_back(kScriptEngineSwitch);
+}
 
 // The one thread Qt and Chromium's browser side run on.
 class QtThread {
@@ -139,6 +165,7 @@ class QtThread {
         // threads may be reading.
         words_ = {"am", "-platform", "offscreen", "--webEngineArgs"};
         words_.insert(words_.end(), arguments.begin(), arguments.end());
+        add_switches(words_);
         if (const auto widevine = find_widevine_cdm()) {
             words_.push_back(
                 "--widevine-path=" +
@@ -193,6 +220,7 @@ class Browser {
     explicit Browser(WebView::Options options)
         : options_(std::move(options)), origin_(to_qstring(options_.page_origin)), requests_(*this),
           posts_(*this), page_(*this, &profile_) {
+        profile_.setHttpCacheMaximumSize(kHttpCacheBytes);
         profile_.setUrlRequestInterceptor(&requests_);
         profile_.installUrlSchemeHandler(scheme_name(), &posts_);
         page_.settings()->setAttribute(QWebEngineSettings::PlaybackRequiresUserGesture, false);
