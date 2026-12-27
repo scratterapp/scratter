@@ -518,9 +518,10 @@ and a cut never splits a character.
     next item loads, in the play state the daemon had. So do `am:error
     not-found` and `am:error not-playable`, which skip the song, as Apple Music
     does. A song's first `am:error network` or `am:error token` loads the page
-    again and asks for the song once more (#373, #765), with the keyring's
-    token if the old one was refused. After the last item, and on any other `am:error` (which would fail
-    for every song after it too), playback stops: clients see a
+    again and asks for the song once more (#373, #765), after a refused
+    token only if the keyring has a different one. After the last item, and on
+    any other `am:error` (which would fail for every song after it too),
+    playback stops: clients see a
     `PlaybackStateEvent` with Stopped, and the queue stays. Whatever loads
     next plays, though, a song, the tone or a film: a Stopped the song came
     to by itself doesn't carry over the way one someone asked for does. None

@@ -603,7 +603,9 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         std::fprintf(stderr, "reading the developer token from the keyring\n");
-        token_reader.start(load); // on_token() loads the song if this is still its load
+        using Want = am::daemon::TokenReader::Want;
+        // on_token() loads the song if this is still its load.
+        token_reader.start(load, playback->song_retried() ? Want::NewToken : Want::AnyToken);
     };
 
     playback.emplace(

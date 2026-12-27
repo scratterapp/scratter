@@ -2460,12 +2460,17 @@ TEST_CASE("a refused developer token retries the song once, from where it was",
     f.advance(10s);
     const std::uint64_t first = f.playback->song_load();
     REQUIRE(f.playback->judge(error_of(PageError::Token, first)) == PageVerdict::Retry);
+    CHECK_FALSE(f.playback->song_retried());
     f.playback->retry_song();
+    CHECK(f.playback->song_retried());
     CHECK(f.page_reloads == 1);
     REQUIRE(f.songs_requested.size() == 1);
     CHECK(f.songs_requested.back().first == 7);
     const std::uint64_t second = f.playback->song_load();
     CHECK(f.playback->judge(error_of(PageError::Token, second)) == PageVerdict::Stop);
+    f.playback->stop_song();
+    f.command(PlaybackState::Playing);
+    CHECK_FALSE(f.playback->song_retried());
 }
 
 TEST_CASE("each song gets its own retry", "[playback][retry]") {
