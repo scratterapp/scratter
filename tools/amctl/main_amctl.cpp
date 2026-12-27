@@ -29,7 +29,7 @@
 //                        changed
 //   amctl status         reads the telemetry page; no IPC at all
 //
-// Run it with no arguments for the full list. Exit codes: 0 when the daemon
+// `amctl help` prints the full list. Exit codes: 0 when the daemon
 // did what was asked, 1 when it said no or couldn't be reached, 2 for bad
 // arguments.
 //
@@ -993,6 +993,7 @@ int send_request(Connection& c, const Arguments& args) {
     }
     case Command::Toggle: // turned into Play or Pause above
     case Command::Ping:   // main() sends these elsewhere; listed to keep the switch complete
+    case Command::Help:
     case Command::Status:
     case Command::Watch:
     case Command::ShowQueue:
@@ -1035,6 +1036,10 @@ int main(int argc, char** argv) {
     if (!args) {
         std::fprintf(stderr, "amctl: %s\n\n%s", args.error().c_str(), am::amctl::kUsage.data());
         return kExitBadArguments;
+    }
+    if (args->command == Command::Help) {
+        std::fputs(am::amctl::kUsage.data(), stdout);
+        return kExitOk;
     }
     if (args->command == Command::Status) {
         return show_status(*args);

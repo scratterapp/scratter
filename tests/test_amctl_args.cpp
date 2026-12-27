@@ -72,6 +72,16 @@ TEST_CASE("the daemon name defaults to the real one and --name changes it", "[am
     CHECK_FALSE(parse({"--name", "test-daemon"}).has_value()); // no command
 }
 
+TEST_CASE("help is a command, spelled three ways", "[amctl]") {
+    for (const std::string_view word : {"help", "--help", "-h"}) {
+        CAPTURE(word);
+        CHECK(parse({word})->command == Command::Help);
+        CHECK(parse({"--name", "test-daemon", word})->command == Command::Help);
+        CHECK_FALSE(parse({word, "play"}).has_value());
+        CHECK(am::amctl::kUsage.contains(word));
+    }
+}
+
 TEST_CASE("bad command lines are refused with a reason", "[amctl]") {
     const auto empty = parse({});
     REQUIRE_FALSE(empty.has_value());

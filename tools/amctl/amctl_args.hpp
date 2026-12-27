@@ -27,6 +27,7 @@
 namespace am::amctl {
 
 enum class Command : std::uint8_t {
+    Help, // prints kUsage
     Play,
     Pause,
     Stop,
@@ -128,6 +129,7 @@ inline constexpr std::string_view kUsage =
     "  auth sign-in     sign in with an Apple ID: prints a page to open in a browser\n"
     "  auth sign-out    forget the Apple ID sign-in\n"
     "\n"
+    "help, --help or -h prints this.\n"
     "--name NAME talks to a daemon started with the same --name.\n"
     "--json prints JSON instead of text, one object per line.\n";
 
@@ -318,7 +320,9 @@ parse_arguments(std::span<const std::string_view> args) {
     const std::string_view command = args[i++];
     std::size_t operands = 0; // how many words the command takes after itself
 
-    if (command == "play") {
+    if (command == "help" || command == "--help" || command == "-h") {
+        parsed.command = Command::Help;
+    } else if (command == "play") {
         parsed.command = Command::Play;
     } else if (command == "pause") {
         parsed.command = Command::Pause;
