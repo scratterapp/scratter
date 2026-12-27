@@ -127,6 +127,10 @@ let queueing = false;     // a playLater() for this load hasn't answered yet
 let joined = false;       // MusicKit went on to this load's song by itself
 let underway = false;     // this load has been heard, so the next song can be queued
 const lateStarts = new Set(); // songs MusicKit would start at an old amSeek()'s spot
+let similarFor = null;    // the amLoad number amSimilar() asked for, until am:similar
+let asking = false;       // MusicKit's autoplay is on, to hear which songs it adds
+let clearing = false;     // ...and is being turned off, which takes them out again
+let hadQueued = 0;        // how many songs MusicKit's queue had before them
 let endSent = false;      // am:ended has been printed for this load
 let stopped = false;      // amStop(), or an error after the end, has come since the last load
 let ready = false;        // the song has loaded and can play, pause and seek
@@ -292,11 +296,13 @@ function queueNext(mine) {
     const items = instance.queue?.items ?? [];
     queued = { id, index: items.length - 1, item: items.at(-1) };
     if (id !== nextId) replaceNext(mine); // amNext() came meanwhile
+    askForSimilar();
   }, (e) => {
     console.log(`next song ${id}: ${clean(e?.errorCode ?? '')} ${clean(e?.message ?? e)}`);
     if (mine !== loads || music !== instance) return;
     queueing = false;
     if (id !== nextId) queueNext(mine);
+    askForSimilar();
   });
 }
 
@@ -307,6 +313,7 @@ function onTimeChanged() {
     underway = true;
     lateStarts.delete(songId);
     queueNext(loads);
+    askForSimilar();
   }
   onItemChanged();
 }
@@ -329,6 +336,50 @@ function dropNext() {
 function replaceNext(mine) {
   dropNext();
   queueNext(mine);
+}
+
+// Songs like this one (#469). Only MusicKit's autoplay knows them, and it adds
+// them to the end of its own queue. The daemon keeps the queue, so the page
+// turns autoplay on just to hear which songs, and off again, which takes them
+// out before MusicKit can play or prepare past them. The ones the daemon wants
+// come back as amNext(). A song still on its way into MusicKit's queue would
+// look like one of them, so that has to be done first; queueNext() asks then.
+function askForSimilar() {
+  if (similarFor !== songLoad || asking || queueing || !ready || !underway || endSent || nextId) {
+    return;
+  }
+  hadQueued = music.queue?.items?.length ?? 0;
+  asking = true;
+  music.autoplayEnabled = true;
+}
+
+function autoplayOff() {
+  asking = false;
+  if (!music) return;
+  clearing = true; // taking the songs out changes the queue again
+  music.autoplayEnabled = false;
+  clearing = false;
+}
+
+function onQueueChanged() {
+  if (clearing) return;
+  if (!asking) {
+    // An answer that was still on its way when autoplay went off. MusicKit adds
+    // its songs all the same, and would play them. Only a change of the setting
+    // takes them out.
+    if (music.queue?.unplayedAutoplayItems?.length > 0) {
+      music.autoplayEnabled = true;
+      autoplayOff();
+    }
+    return;
+  }
+  const added = (music.queue?.items ?? []).slice(hadQueued);
+  if (added.length === 0) return;
+  autoplayOff();
+  similarFor = null;
+  const ids = added.filter((i) => i.isPlayable !== false).map((i) => String(i.id))
+    .filter((id) => /^[1-9][0-9]*$/.test(id));
+  if (ids.length > 0) say(`similar ${songLoad} ${ids.slice(0, 50).join(' ')}`);
 }
 
 // MusicKit's own error, which doesn't say which song it's about. It fetches the
@@ -435,6 +486,7 @@ async function load() {
   queueing = false;
   joined = false;
   underway = false;
+  if (asking) autoplayOff();
   // A sign-out finishes first, so the song doesn't load still signed in.
   await tokenApplied;
   if (mine !== loads) return;
@@ -600,6 +652,7 @@ function configureFailed(mine, kind, error) {
 window.amConfigure = async (developerToken) => {
   const mine = ++configures;
   music = null;
+  asking = false;
   queued = null;
   appliedToken = '';
   unconfigured = null;
@@ -640,6 +693,9 @@ window.amConfigure = async (developerToken) => {
       if (music === configured) onItemChanged();
     });
     configured.addEventListener('playbackDurationDidChange', itemChanged);
+    configured.addEventListener('queueItemsDidChange', () => {
+      if (music === configured) onQueueChanged();
+    });
     configured.addEventListener('playbackTimeDidChange', () => {
       if (music === configured) onTimeChanged();
     });
@@ -666,6 +722,7 @@ window.amLoad = (catalogId, number, next) => {
   songId = String(catalogId);
   songLoad = String(number);
   nextId = next ? String(next) : null;
+  similarFor = null;
   seekTo = null;
   waiting = false;
   if (music) {
@@ -683,7 +740,17 @@ window.amNext = (next) => {
   const id = next ? String(next) : null;
   if (id === nextId) return;
   nextId = id;
+  if (id && asking) autoplayOff(); // its songs would go in between
   if (music && ready && underway && !queueing) replaceNext(loads);
+};
+
+// The daemon's queue ends with the song of amLoad `number`, and autoplay is on:
+// am:similar says which songs are like it, once the song is heard. Nothing comes
+// if MusicKit has none.
+window.amSimilar = (number) => {
+  if (String(number) !== songLoad) return;
+  similarFor = songLoad;
+  askForSimilar();
 };
 
 window.amPlay = () => {

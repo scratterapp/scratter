@@ -126,6 +126,7 @@ class Driver {
                                                                      playback_->song_load(), next),
                                         am::daemon::next_song_script(next));
                 },
+            .find_similar = nullptr,
             .seek_page =
                 [this](std::chrono::microseconds to) { page_.seek(am::daemon::seek_script(to)); },
             .sync_outputs = [this] { sync_outputs(); },
@@ -177,6 +178,8 @@ class Driver {
             return;
         case PageVerdict::Stop:
             playback_->stop_song();
+            return;
+        case PageVerdict::AddSimilar: // nothing here turns autoplay on
             return;
         }
     }

@@ -167,6 +167,22 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         }
         return;
     }
+    case Opcode::SetAutoplayReq: {
+        const auto body = common::decode_body<common::SetAutoplayBody>(payload);
+        if (!body) {
+            reply(client, header, CommandStatus::BadRequest); // wrong size, or not 0 or 1
+            return;
+        }
+        const bool changed = tracks_.set_autoplay(body->on == 1);
+        if (changed) {
+            on_change_(); // it isn't on the telemetry page, but a tick may have songs to ask for
+        }
+        reply(client, header, CommandStatus::Ok);
+        if (changed) {
+            broadcast_state();
+        }
+        return;
+    }
     case Opcode::SetEqualizerReq: {
         const auto body = common::decode_body<common::EqualizerBody>(payload);
         if (!body) {
@@ -365,16 +381,17 @@ void ControlServer::reply(Client& client, const FrameHeader& request, CommandSta
 void ControlServer::send_state(Client& client) {
     // The state a switch or a seek under way ends in, not the audio path's,
     // which it holds at Stopped or Paused until it's done.
-    const auto frame =
-        common::encode_message(next_header(Opcode::PlaybackStateEvent),
-                               common::PlaybackStateBody{
-                                   .position_micros = audio_.position_micros(),
-                                   .state = tracks_.state(),
-                                   .volume_percent = audio_.volume(),
-                                   .repeat_mode = tracks_.repeat(),
-                                   .shuffle = static_cast<std::uint8_t>(tracks_.shuffled() ? 1 : 0),
-                                   .reserved = {},
-                               });
+    const auto frame = common::encode_message(
+        next_header(Opcode::PlaybackStateEvent),
+        common::PlaybackStateBody{
+            .position_micros = audio_.position_micros(),
+            .state = tracks_.state(),
+            .volume_percent = audio_.volume(),
+            .repeat_mode = tracks_.repeat(),
+            .shuffle = static_cast<std::uint8_t>(tracks_.shuffled() ? 1 : 0),
+            .autoplay = tracks_.autoplay() ? common::AutoplayState::On : common::AutoplayState::Off,
+            .reserved = {},
+        });
     send(client, frame);
 }
 
