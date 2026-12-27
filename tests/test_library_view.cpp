@@ -3035,6 +3035,33 @@ TEST_CASE("a key pressed any time after a click on Search is the box's", "[libra
     CHECK_FALSE(am::client::player_takes_keys());
 }
 
+TEST_CASE("so is one pressed after a tap on Search", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s;
+    REQUIRE(s.scene.wait_until_loaded());
+    const auto two_frames = [&] { // what an event buys (FramePacer)
+        s.scene.frame();
+        s.scene.frame();
+    };
+    // A tap's press and release come together, and ImGui spreads them over both.
+    ImGuiIO& io = ImGui::GetIO();
+    bool more = false;
+    for (int y = 0; y < 300 && !s.scene.view.search_open(); y += 6) {
+        io.AddMousePosEvent(80.0f, static_cast<float>(y));
+        two_frames();
+        (void)s.search_view.take_focus_asked();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        two_frames();
+        more = s.search_view.take_focus_asked();
+    }
+    REQUIRE(s.scene.view.search_open());
+    if (more) {
+        two_frames();
+    }
+    CHECK_FALSE(am::client::player_takes_keys());
+}
+
 TEST_CASE("Tab works again after Escape, and the player gets its keys back", "[library][view]") {
     const Headless imgui{{960.0f, 600.0f}};
     ImGuiIO& io = ImGui::GetIO();
