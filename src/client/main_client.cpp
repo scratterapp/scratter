@@ -276,21 +276,10 @@ bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys)
     case SDLK_DOWN:
         --keys.volume_steps;
         return true;
-    // Left and right go back and skip ahead, or with Shift 10 seconds in the song.
-    // Holding one down moves once, not through the whole queue.
     case SDLK_LEFT:
-    case SDLK_RIGHT: {
-        const bool right = key.key == SDLK_RIGHT;
-        if (key.repeat) {
-            return true;
-        }
-        if ((key.mod & SDL_KMOD_SHIFT) != 0) {
-            keys.skips += right ? 1 : -1;
-        } else {
-            ++(right ? keys.next_presses : keys.previous_presses);
-        }
+    case SDLK_RIGHT:
+        keys.press_sideways(key.key == SDLK_RIGHT, (key.mod & SDL_KMOD_SHIFT) != 0, key.repeat);
         return true;
-    }
     case SDLK_M:
         // Shift+M too, but holding it down is one press.
         keys.mute = keys.mute || !key.repeat;

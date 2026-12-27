@@ -21,6 +21,17 @@ using common::PlaybackState;
 
 } // namespace
 
+void PlayerKeys::press_sideways(bool right, bool shift, bool repeat) {
+    if (repeat) {
+        return;
+    }
+    if (shift) {
+        skips += right ? 1 : -1;
+    } else {
+        ++(right ? next_presses : previous_presses);
+    }
+}
+
 bool player_takes_keys() {
     const ImGuiIO& io = ImGui::GetIO();
     return !io.NavVisible && !io.WantTextInput && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
