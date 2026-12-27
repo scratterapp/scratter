@@ -1139,10 +1139,13 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         const float text_y = line_y - ImGui::GetFontSize() * 0.5f;
         const float clock_width = ImGui::CalcTextSize(clock.c_str()).x;
         draw.AddText({bar_left - em * 0.8f - clock_width, text_y}, to_u32(kTextDim), clock.c_str());
-        const std::string total = format_clock(length);
-        draw.AddText({bar_left + width + em * 0.8f, text_y}, to_u32(kTextDim), total.c_str());
-        middle_right = std::max(middle_right, bar_left + width + em * 0.8f +
-                                                  ImGui::CalcTextSize(total.c_str()).x + em * 1.0f);
+        // As wide as it gets, so the volume beside it doesn't move with the seconds.
+        const std::string widest = end_clock(0, length, time_left_);
+        middle_right =
+            std::max(middle_right, bar_left + width + em * 0.8f +
+                                       ImGui::CalcTextSize(widest.c_str()).x + em * 1.0f);
+        draw_end_clock(draw, {bar_left + width + em * 0.8f, text_y},
+                       end_clock(position, length, time_left_), time_left_);
     } else {
         seek_.hide();
         const float clock_width = ImGui::CalcTextSize(clock.c_str()).x;

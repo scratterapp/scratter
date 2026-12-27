@@ -92,4 +92,17 @@ void SeekBar::draw(const char* id, ImDrawList& draw, ImVec2 at, float width, flo
     }
 }
 
+void draw_end_clock(ImDrawList& draw, ImVec2 at, const std::string& text, bool& left) {
+    ImGui::SetCursorScreenPos(at);
+    if (ImGui::InvisibleButton("##end clock", ImGui::CalcTextSize(text.c_str()),
+                               ImGuiButtonFlags_EnableNav)) {
+        left = !left;
+    }
+    draw.AddText(at, to_u32(ImGui::IsItemHovered() ? palette::kText : palette::kTextDim),
+                 text.c_str());
+    ImGui::PushFont(nullptr, kBodySize); // the clock's own is small
+    ImGui::SetItemTooltip("%s", left ? "Show the song's length" : "Show the time left");
+    ImGui::PopFont();
+}
+
 } // namespace am::client

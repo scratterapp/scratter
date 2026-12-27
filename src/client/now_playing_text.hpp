@@ -34,6 +34,17 @@ inline std::string format_clock(std::uint64_t micros) {
     return text;
 }
 
+// The time at the end of the position bar: "4:23", or with `left` what's left of
+// the song, "-3:00". It and the clock at the start of the bar add up to the length.
+inline std::string end_clock(std::uint64_t position, std::uint64_t length, bool left) {
+    if (!left) {
+        return format_clock(length);
+    }
+    const std::uint64_t end = length / 1'000'000;
+    const std::uint64_t now = position / 1'000'000;
+    return "-" + format_clock((end > now ? end - now : 0) * 1'000'000);
+}
+
 // The point in a track of `length_micros` that a position bar `width` wide,
 // starting at `left`, stands for at `x`: what a click or drag there seeks to.
 // Off either end is the start or the end.

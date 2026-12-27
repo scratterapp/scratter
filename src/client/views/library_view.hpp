@@ -103,6 +103,9 @@ class LibraryView {
     [[nodiscard]] bool queue_open() const { return queue_open_; }
     // `request` changes the queue but not what it came from.
     void keep_active_playlist(RequestId request, const DaemonState& state);
+    // Whether the time at the end of the position bar is what's left of the song (#721).
+    [[nodiscard]] bool time_left() const { return time_left_; }
+    void set_time_left(bool left) { time_left_ = left; }
     [[nodiscard]] float volume_width() const { return volume_width_; }
     [[nodiscard]] float volume_gap() const { return volume_gap_; }
     struct SentQueueEdit {
@@ -218,6 +221,7 @@ class LibraryView {
     AutoplayButton autoplay_;
 
     SeekBar seek_;
+    bool time_left_ = false;
     float volume_width_ = 0.0f;
     float volume_gap_ = 0.0f;
 };

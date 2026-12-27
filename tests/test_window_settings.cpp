@@ -198,6 +198,17 @@ TEST_CASE("an unknown screen is the usual one (#684)", "[window_settings]") {
     CHECK(read_window_settings_text("screen=home\r\n").screen == LibraryScreen::Home);
 }
 
+TEST_CASE("the time left is remembered, and the length is the usual one (#721)",
+          "[window_settings]") {
+    const Folder folder;
+    CHECK(save_window_settings(folder.path(), {.time_left = true}).has_value());
+    CHECK(load_window_settings(folder.path()).time_left);
+    CHECK(window_settings_text({.time_left = true}) == "theme=green\nclock=left\n");
+    CHECK(window_settings_text({}) == "theme=green\n");
+    CHECK_FALSE(read_window_settings_text("clock=right\n").time_left);
+    CHECK(read_window_settings_text("clock=left\r\n").time_left);
+}
+
 TEST_CASE("the text size survives being saved and read (#683)", "[window_settings]") {
     const Folder folder;
     for (const TextSizeChoice& size : kTextSizes) {

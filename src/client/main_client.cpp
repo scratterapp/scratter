@@ -462,6 +462,8 @@ int run_window(int argc, char** argv) {
                                            settings.text_size};
     library.set_settings(&settings_view);
     library.open_screen(settings.screen);
+    library.set_time_left(settings.time_left);
+    now_playing.set_time_left(settings.time_left);
     am::client::Screen screen = am::client::kStartScreen;
     // The mini player is over whichever screen is open, and leaves it as it was.
     am::client::MiniWindow mini_window{settings.mini_place, scale};
@@ -591,8 +593,14 @@ int run_window(int argc, char** argv) {
 
         const bool look_changed = settings_view.theme() != settings.theme ||
                                   settings_view.text_size() != settings.text_size;
+        // Clicked in either view, it's for both.
+        const bool time_left = library.time_left() != settings.time_left ? library.time_left()
+                                                                         : now_playing.time_left();
         if (look_changed || albums_view.sort() != settings.albums_sort ||
-            library.playlist_sort() != settings.playlists_sort) {
+            library.playlist_sort() != settings.playlists_sort || time_left != settings.time_left) {
+            settings.time_left = time_left;
+            library.set_time_left(time_left);
+            now_playing.set_time_left(time_left);
             settings.theme = settings_view.theme();
             settings.text_size = settings_view.text_size();
             settings.albums_sort = albums_view.sort();

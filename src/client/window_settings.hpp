@@ -73,6 +73,7 @@ struct WindowPlace {
 struct WindowSettings {
     ThemeId theme = kThemes[0].id;
     TextSize text_size = TextSize::Normal;
+    bool time_left = false;                               // rather than the song's length (#721)
     std::optional<WindowPlace> place = std::nullopt;      // none before the first close
     std::optional<WindowPlace> mini_place = std::nullopt; // never maximized
     ListSort albums_sort = ListSort::Name;
@@ -90,6 +91,9 @@ struct WindowSettings {
             text += size.key;
             text += '\n';
         }
+    }
+    if (settings.time_left) {
+        text += "clock=left\n";
     }
     if (const auto& place = settings.place) {
         text += "place=" + std::to_string(place->x) + "," + std::to_string(place->y) + "," +
@@ -163,6 +167,8 @@ struct WindowSettings {
         }
         if (line == "maximized=yes") {
             maximized = true;
+        } else if (line == "clock=left") {
+            settings.time_left = true;
         } else if (line.starts_with(kPlaceKey)) {
             settings.place = read_window_place(line.substr(kPlaceKey.size()));
         } else if (line.starts_with(kMiniKey)) {

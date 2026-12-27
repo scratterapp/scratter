@@ -1787,6 +1787,29 @@ TEST_CASE("dragging the player bar's position sends one seek (#345)", "[library]
     CHECK(scene.screen == Screen::Library);
 }
 
+TEST_CASE("a click on the song's length shows the time left, and back (#721)", "[library][view]") {
+    const ImVec2 size{960.0f, 640.0f};
+    const Headless imgui{size};
+    Scene scene; // 1:23 into a 4:23 track
+    scene.frame();
+    const PlayerBarLayout bar{size};
+    const float em = ImGui::GetFontSize();
+    const ImVec2 end{bar.seek_left + bar.seek_width + em * 1.2f, bar.seek_y};
+    const am::client::RequestId before = scene.link->stop();
+    CHECK_FALSE(scene.view.time_left());
+    scene.click(end);
+    CHECK(scene.view.time_left());
+    // The volume beside it stays where it is as the seconds go by.
+    const float gap = scene.view.volume_gap();
+    scene.state.position_micros = 262'000'000;
+    scene.frame();
+    CHECK(scene.view.volume_gap() == gap);
+    scene.click(end);
+    CHECK_FALSE(scene.view.time_left());
+    CHECK(scene.link->stop() == before + 1); // it asked the daemon for nothing
+    CHECK(scene.screen == Screen::Library);
+}
+
 TEST_CASE("the full-screen button on the player bar shows the now-playing view (#376)",
           "[library][view]") {
     const ImVec2 size{960.0f, 600.0f};
