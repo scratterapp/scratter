@@ -52,6 +52,8 @@ struct TrackHooks {
     std::function<common::CommandStatus()> previous;
     std::function<bool(common::RepeatMode)> set_repeat;
     std::function<common::RepeatMode()> repeat;
+    std::function<bool(bool)> set_autoplay;
+    std::function<bool()> autoplay;
     std::function<bool(bool)> set_shuffle;
     std::function<bool()> shuffled;
     std::function<QueueView()> queue;

@@ -348,3 +348,43 @@ TEST_CASE("a full queue says a longer playlist was cut to fit", "[queue]") {
     CHECK_FALSE(note.empty());
     CHECK(note.find("4095") != std::string::npos);
 }
+
+TEST_CASE("autoplay's songs at the end get a heading, and so does what the user adds after (#469)",
+          "[queue]") {
+    using enum am::common::AddedBy;
+    const auto headings = [](const std::vector<am::common::AddedBy>& who) {
+        QueueList list = queue_of(who.size(), 0, 1);
+        for (std::size_t i = 0; i < who.size(); ++i) {
+            list.items[i].added_by = who[i];
+        }
+        return queue_headings(list);
+    };
+    CHECK(headings({}) == QueueHeadings{});
+    CHECK(headings({User, User}) == QueueHeadings{});
+    CHECK(headings({User, Autoplay, Autoplay}) == QueueHeadings{.autoplay = 1, .yours = {}});
+    CHECK(headings({Autoplay}) == QueueHeadings{.autoplay = 0, .yours = {}});
+    CHECK(headings({User, Autoplay, User, User}) == QueueHeadings{.autoplay = 1, .yours = 2});
+    // Only the last ones: the user put a song behind the first.
+    CHECK(headings({User, Autoplay, User, Autoplay}) == QueueHeadings{.autoplay = 3, .yours = {}});
+}
+
+TEST_CASE("the queue's lines are its rows with the headings between", "[queue]") {
+    for (const QueueHeadings& headings :
+         {QueueHeadings{}, QueueHeadings{.autoplay = 0, .yours = {}},
+          QueueHeadings{.autoplay = 2, .yours = {}}, QueueHeadings{.autoplay = 2, .yours = 3},
+          QueueHeadings{.autoplay = 1, .yours = 5}}) {
+        constexpr std::size_t kRows = 6;
+        std::vector<std::size_t> rows;
+        std::vector<std::size_t> headed;
+        for (std::size_t line = 0; line < kRows + headings.count(); ++line) {
+            (headings.heading_at(line) ? headed : rows).push_back(headings.row_at(line));
+        }
+        CHECK(rows == std::vector<std::size_t>{0, 1, 2, 3, 4, 5});
+        CHECK(headed.size() == headings.count());
+        CHECK((!headings.autoplay || headed.at(0) == *headings.autoplay));
+        CHECK((!headings.yours || headed.at(1) == *headings.yours));
+        for (std::size_t row = 0; row < kRows; ++row) {
+            CHECK(headings.row_at(headings.line_of(row)) == row);
+        }
+    }
+}

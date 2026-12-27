@@ -54,6 +54,7 @@ class FakeMusic {
         this.isAuthorized = false;
         this.token = '';
         this.currentPlaybackDuration = 0;
+        this.autoplays = false;
     }
     get musicUserToken() { return this.token; }
     set musicUserToken(token) {
@@ -70,12 +71,31 @@ class FakeMusic {
         return {
             items: this.items,
             item: (index) => this.items[index],
+            unplayedAutoplayItems: this.items.filter((item, i) => i > this.position && item.autoplay),
             remove: (index) => {
                 this.calls.push(`remove ${index}`);
                 assert.notEqual(index, this.position); // MusicKit refuses that
                 this.items.splice(index, 1);
             },
         };
+    }
+    // Turning it off only takes out the songs it had added. An answer still on its way adds its songs
+    // all the same.
+    get autoplayEnabled() { return this.autoplays; }
+    set autoplayEnabled(on) {
+        this.autoplays = on;
+        this.calls.push(`autoplay ${on ? 'on' : 'off'}`);
+        const kept = this.items.filter((item, i) => i <= this.position || !item.autoplay);
+        if (!on && kept.length !== this.items.length) this.changeItems(kept);
+    }
+    addSimilar(...songs) {
+        this.changeItems([...this.items, ...songs.map((song) => ({
+            ...(typeof song === 'object' ? song : itemOf(song)), autoplay: true,
+        }))]);
+    }
+    changeItems(items) {
+        this.items = items;
+        this.fire('queueItemsDidChange', items);
     }
     get nowPlayingItem() { return this.items[this.position]; }
     get nowPlayingItemIndex() { return this.position; }
@@ -95,7 +115,7 @@ class FakeMusic {
         this.calls.push('playLater');
         const answer = deferred();
         this.laters.push({ song, resolve: answer.resolve, reject: answer.reject });
-        return answer.promise.then(() => { this.items.push(itemOf(song)); });
+        return answer.promise.then(() => { this.changeItems([...this.items, itemOf(song)]); });
     }
     changeToMediaAtIndex(index) {
         this.calls.push(`change ${index}`);
@@ -2164,4 +2184,126 @@ test('20 fast Nexts end on the last song, with one MusicKit call at a time', asy
     assert.deepEqual(p.tracks().map((track) => track.load), ['1', '21']);
     assert.equal(music.played, played + 1);
     assert.ok(!p.events().some((line) => line.startsWith('am:error')));
+});
+
+async function askForSimilar(p, music, number = '1') {
+    p.page.amLoad('1', number);
+    await load(music);
+    p.page.amSimilar(number);
+}
+
+const similar = (p) => p.events().filter((line) => line.startsWith('am:similar'));
+
+test('amSimilar says which songs MusicKit\'s autoplay adds, and takes them out again (#469)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await askForSimilar(p, music, '7');
+    assert.deepEqual(music.calls, ['setQueue', 'autoplay on']);
+    assert.deepEqual(similar(p), []);
+    music.addSimilar(21, 22, 23);
+    assert.deepEqual(similar(p), ['am:similar 7 21 22 23']);
+    assert.equal(music.items.length, 1);
+    assert.equal(music.autoplayEnabled, false);
+
+    heard(music); // asked for once
+    assert.deepEqual(music.calls, ['setQueue', 'autoplay on', 'autoplay off']);
+
+    p.page.amNext('21'); // what the daemon makes of it
+    await settle();
+    assert.equal(music.laters.at(-1).song, '21');
+});
+
+test('amSimilar before the song is heard waits for it', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amSimilar('1');
+    await settle();
+    assert.deepEqual(music.calls, ['setQueue']);
+    await load(music);
+    assert.deepEqual(music.calls, ['setQueue', 'autoplay on']);
+});
+
+test('a song on its way into the queue isn\'t taken for a similar one', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await load(music);
+    assert.deepEqual(music.calls, ['setQueue', 'playLater']);
+    p.page.amNext(); // the user took song 2 out before MusicKit had it
+    p.page.amSimilar('1');
+    music.laters.at(-1).resolve();
+    await settle();
+    assert.deepEqual(similar(p), []);
+    assert.deepEqual(music.calls, ['setQueue', 'playLater', 'remove 1', 'autoplay on']);
+    music.addSimilar(21);
+    assert.deepEqual(similar(p), ['am:similar 1 21']);
+});
+
+test('similar songs are still asked for when the song before them can\'t be queued', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await load(music);
+    p.page.amNext();
+    p.page.amSimilar('1');
+    music.laters.at(-1).reject(new Error('no'));
+    await settle();
+    assert.deepEqual(music.calls, ['setQueue', 'playLater', 'autoplay on']);
+});
+
+test('amSimilar for another load does nothing', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await askForSimilar(p, music, '2');
+    music.calls = [];
+    p.page.amSimilar('1');
+    p.page.amSimilar('3');
+    heard(music);
+    assert.deepEqual(music.calls, []);
+});
+
+test('songs MusicKit adds after autoplay went off are taken out unsaid', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await askForSimilar(p, music);
+    p.page.amNext('2'); // the user queued a song meanwhile
+    await settle();
+    assert.equal(music.autoplayEnabled, false);
+    music.laters.at(-1).resolve();
+    await settle();
+    music.addSimilar(21, 22);
+    assert.deepEqual(music.items.map((item) => item.id ?? '1'), ['1', '2']);
+    assert.equal(music.autoplayEnabled, false);
+    assert.deepEqual(similar(p), []);
+});
+
+test('a new song drops the one similar songs were asked for', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await askForSimilar(p, music);
+    p.page.amLoad('5', '2');
+    await load(music);
+    assert.equal(music.autoplayEnabled, false);
+    music.addSimilar(21);
+    assert.equal(music.items.length, 1);
+    assert.deepEqual(similar(p), []);
+});
+
+test('am:similar leaves out what can\'t play, and says at most 50', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await askForSimilar(p, music);
+    music.addSimilar({ ...itemOf(20), isPlayable: false }, itemOf('i.library'), 21);
+    assert.deepEqual(similar(p), ['am:similar 1 21']);
+
+    const many = Array.from({ length: 60 }, (_, i) => 100 + i);
+    await askForSimilar(p, music, '2');
+    music.addSimilar(...many);
+    assert.equal(similar(p).at(-1), `am:similar 2 ${many.slice(0, 50).join(' ')}`);
+
+    await askForSimilar(p, music, '3');
+    music.addSimilar(itemOf('i.library'));
+    assert.equal(similar(p).length, 2);
+    assert.equal(music.items.length, 1);
 });

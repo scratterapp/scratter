@@ -84,6 +84,10 @@ static_assert(!is_user_token_text("a b"));
     return next != 0 ? "amNext(\"" + std::to_string(next) + "\")" : "amNext()";
 }
 
+[[nodiscard]] inline std::string similar_script(std::uint64_t load) {
+    return "amSimilar(\"" + std::to_string(load) + "\")";
+}
+
 // Whole numbers, because %f prints a comma under some locales and JavaScript would read two
 // arguments.
 [[nodiscard]] inline std::string seek_script(std::chrono::microseconds position) {

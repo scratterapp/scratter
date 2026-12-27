@@ -10,6 +10,7 @@
 //   amctl next           sends NextTrackReq (previous: PreviousTrackReq)
 //   amctl repeat all     sends SetRepeatModeReq (off, all or one)
 //   amctl shuffle on     sends QueueShuffleReq
+//   amctl autoplay on    sends SetAutoplayReq
 //   amctl equalizer on   sends SetEqualizerReq; plain `amctl equalizer` prints the
 //                        EqualizerEvent the daemon sends after its hello
 //   amctl queue song 1 2 sends QueueReplaceReq (queue add: QueueAppendReq,
@@ -914,6 +915,24 @@ int send_request(Connection& c, const Arguments& args) {
                            QueueShuffleBody{.on = static_cast<std::uint8_t>(args.shuffle ? 1 : 0),
                                             .reserved = {}}));
         break;
+    case Command::Autoplay: {
+        what = args.autoplay ? "autoplay on" : "autoplay off";
+        // An older daemon would hang up on the request (spec 3.2.1).
+        const auto event = wait_for(c, Opcode::PlaybackStateEvent);
+        const auto state = event ? read_state(*event) : std::nullopt;
+        if (!state) {
+            return kExitFailed;
+        }
+        if (state->autoplay == AutoplayState::Unsupported) {
+            std::printf("%s: this daemon can't do that\n", what.c_str());
+            return kExitFailed;
+        }
+        sent = send_frame(*c.channel,
+                          encode_message(make_header(Opcode::SetAutoplayReq, kRequestSeqId),
+                                         SetAutoplayBody{.on = static_cast<std::uint8_t>(
+                                                             args.autoplay ? 1 : 0)}));
+        break;
+    }
     case Command::Load:
         what = "load " + std::string(am::amctl::source_name(args.source));
         if (args.source == TrackSource::Catalog) {

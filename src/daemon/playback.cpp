@@ -8,6 +8,7 @@
 #include <functional>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace am::daemon {
 
@@ -24,6 +25,15 @@ void call(const std::function<void(Params...)>& hook, Args&&... args) {
 
 CommandStatus status_of(QueueEditError error) noexcept {
     return error == QueueEditError::Stale ? CommandStatus::Failed : CommandStatus::BadRequest;
+}
+
+// What a client adds is the user's, whatever it says.
+std::vector<common::QueueItem> users(std::span<const common::QueueItem> items) {
+    std::vector<common::QueueItem> own(items.begin(), items.end());
+    for (common::QueueItem& item : own) {
+        item.added_by = common::AddedBy::User;
+    }
+    return own;
 }
 
 } // namespace
@@ -127,7 +137,7 @@ CommandStatus Playback::load(const common::LoadTrackBody& item) {
     if (const CommandStatus ready = ready_for(item.source); ready != CommandStatus::Ok) {
         return ready;
     }
-    queue_.replace(std::span(&item, 1), 0);
+    queue_.replace(users(std::span(&item, 1)), 0);
     playing_index_.reset();
     start_switch(item, 0);
     return CommandStatus::Ok;
@@ -138,7 +148,7 @@ CommandStatus Playback::replace(const common::QueueList& list) {
     if (const CommandStatus ready = ready_for(item.source); ready != CommandStatus::Ok) {
         return ready;
     }
-    queue_.replace(list.items, list.current_index, shuffle_rng_);
+    queue_.replace(users(list.items), list.current_index, shuffle_rng_);
     playing_index_.reset();
     start_switch(queue_.current(), queue_.index());
     return CommandStatus::Ok;
@@ -152,14 +162,14 @@ CommandStatus Playback::append(std::span<const common::QueueItem> items) {
         if (const CommandStatus ready = ready_for(items[0].source); ready != CommandStatus::Ok) {
             return ready;
         }
-        if (!queue_.append(items)) {
+        if (!queue_.append(users(items))) {
             return CommandStatus::Failed;
         }
         playing_index_.reset();
         start_switch(items[0], 0);
         return CommandStatus::Ok;
     }
-    if (!queue_.append(items)) {
+    if (!queue_.append(users(items))) {
         return CommandStatus::Failed;
     }
     refresh_next_song();
@@ -170,7 +180,7 @@ CommandStatus Playback::play_next(std::span<const common::QueueItem> items) {
     if (queue_.empty()) {
         return append(items);
     }
-    if (!queue_.insert_next(items)) {
+    if (!queue_.insert_next(users(items))) {
         return CommandStatus::Failed;
     }
     queue_edited();
@@ -443,6 +453,55 @@ void Playback::tick() {
     }
     end_song_if_stuck();
     reload_page_if_silent();
+    find_similar_if_last();
+}
+
+// Early, as the page needs the next song well before this one ends to play on into it (#652). Once
+// for each load, so songs the user takes out again stay out. A preview means nobody has signed in.
+void Playback::find_similar_if_last() {
+    if (queue_.has_next() && similar_added_ != song_load_) {
+        similar_asked_ = 0; // an answer now is dropped, so ask again if that song goes
+    }
+    if (!autoplay_ || repeat_ != common::RepeatMode::Off || source_ != TrackSource::Catalog ||
+        queue_.has_next() || similar_asked_ == song_load_ || switching_ || seeking_ || settling_ ||
+        song_needs_reload_ || !song_known() || song_.preview ||
+        audio_.state() != PlaybackState::Playing) {
+        return;
+    }
+    similar_asked_ = song_load_;
+    call(hooks_.find_similar, song_load_);
+}
+
+bool Playback::set_autoplay(bool on) noexcept {
+    if (on == autoplay_) {
+        return false;
+    }
+    autoplay_ = on;
+    similar_asked_ = 0;
+    return true;
+}
+
+std::size_t Playback::add_similar(std::span<const std::uint64_t> songs) {
+    similar_added_ = song_load_;
+    const auto queued = [this](std::uint64_t id) {
+        return std::ranges::contains(queue_.items(), id, &common::QueueItem::catalog_id);
+    };
+    const bool all_queued = std::ranges::all_of(songs, queued);
+    std::vector<common::QueueItem> items;
+    items.reserve(songs.size());
+    for (const std::uint64_t id : songs) {
+        if (all_queued ? id != song_id_ : !queued(id)) {
+            items.push_back({.catalog_id = id,
+                             .source = TrackSource::Catalog,
+                             .added_by = common::AddedBy::Autoplay,
+                             .reserved = {}});
+        }
+    }
+    if (items.empty() || !queue_.append(items)) {
+        return 0;
+    }
+    refresh_next_song();
+    return items.size();
 }
 
 std::chrono::steady_clock::time_point Playback::now() const {
@@ -655,6 +714,9 @@ void Playback::play_on_into(std::size_t index) {
 bool Playback::set_repeat(common::RepeatMode mode) {
     const bool changed = repeat_ != mode;
     repeat_ = mode;
+    if (changed && similar_added_ != song_load_) {
+        similar_asked_ = 0; // an answer that came while repeat was on was dropped
+    }
     refresh_next_song();
     return changed;
 }
@@ -727,6 +789,12 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
     case PageEventKind::SignInPage:
     case PageEventKind::UserToken:
         return PageVerdict::Ignore;
+    case PageEventKind::Similar:
+        // The queue may have changed since they were asked for.
+        return song_plays && event.load == song_load_ && autoplay_ &&
+                       repeat_ == common::RepeatMode::Off && !queue_.has_next()
+                   ? PageVerdict::AddSimilar
+                   : PageVerdict::Ignore;
     case PageEventKind::Track:
         // An am:track for an earlier load, even of the same song, is stale (#204).
         return song_plays && event.load != 0 && event.load == song_load_ &&

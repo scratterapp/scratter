@@ -379,6 +379,23 @@ TEST_CASE("the window's link turns shuffle on and follows the state", "[daemon_l
     CHECK(window.wait_for(l, [](const DaemonState& s) { return s.shuffle; }));
 }
 
+TEST_CASE("the window's link turns autoplay on and follows the state", "[daemon_link][autoplay]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-autoplay";
+    Daemon daemon(name);
+
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    CHECK(l.state().autoplay == am::common::AutoplayState::Unsupported);
+    REQUIRE(window.wait_for(
+        l, [](const DaemonState& s) { return s.autoplay == am::common::AutoplayState::Off; }, 10s));
+    CHECK(outcome_of(window, l, l.set_autoplay(true)) == CommandOutcome::Ok);
+    CHECK(window.wait_for(
+        l, [](const DaemonState& s) { return s.autoplay == am::common::AutoplayState::On; }));
+}
+
 TEST_CASE("the window's link sets the equalizer and follows it", "[daemon_link][equalizer]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-link-equalizer";

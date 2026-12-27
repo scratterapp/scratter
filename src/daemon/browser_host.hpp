@@ -77,6 +77,10 @@ class BrowserHost {
     // that song's, for when its page loads again.
     void set_next_song(std::uint64_t catalog_id, std::uint64_t load, std::uint64_t next);
 
+    // Asks for songs like the one of `load`, for autoplay (#469). They come as a Similar event, or
+    // not at all.
+    void find_similar(std::uint64_t load);
+
     // Empty when signed out, so songs play as previews. `token` is moved from; false if it isn't a
     // token.
     [[nodiscard]] bool set_user_token(std::string&& token);

@@ -283,6 +283,7 @@ template <typename View> class WebViewPage {
     void set_next_song(std::string song_script, const std::string& next_script) {
         session_.set_next_song(std::move(song_script), next_script);
     }
+    void find_similar(const std::string& script) { session_.find_similar(script); }
     void seek(std::string script) { session_.seek(std::move(script)); }
 
     // Takes the web view's news and acts on it, then on any deadline that has
