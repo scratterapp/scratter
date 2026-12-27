@@ -3330,6 +3330,7 @@ TEST_CASE("a station replaces the queue once its songs are there (#484)", "[play
 
 TEST_CASE("a station with no songs changes nothing (#484)", "[playback][station]") {
     StationFixture f;
+    CHECK(f.playback->take_station(Ids{7}) == 0); // nobody asked
     REQUIRE(f.playback->play_station("ra.1") == CommandStatus::Ok);
     CHECK(f.answer({}) == 0);
     CHECK(f.stations_done == std::vector{CommandStatus::Failed});
