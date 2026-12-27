@@ -3186,6 +3186,22 @@ TEST_CASE("autoplay only adds to a signed-in queue that would run out", "[playba
         f.playback->tick();
         CHECK(f.similar_asked.size() == 1);
     }
+    SECTION("repeat goes on and off before the answer") {
+        AutoplayFixture f({song(1)});
+        f.hear();
+        REQUIRE(f.playback->set_repeat(RepeatMode::All));
+        CHECK(f.playback->judge(similar_of(f.playback->song_load(), {7})) == PageVerdict::Ignore);
+        REQUIRE(f.playback->set_repeat(RepeatMode::Off));
+        f.playback->tick();
+        CHECK(f.similar_asked.size() == 2);
+        // Once they're in, and out again, they stay out.
+        CHECK(f.playback->add_similar(Ids{7}) == 1);
+        CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+        REQUIRE(f.playback->set_repeat(RepeatMode::All));
+        REQUIRE(f.playback->set_repeat(RepeatMode::Off));
+        f.playback->tick();
+        CHECK(f.similar_asked.size() == 2);
+    }
     SECTION("it's paused") {
         AutoplayFixture f({song(1)});
         f.command(PlaybackState::Paused);

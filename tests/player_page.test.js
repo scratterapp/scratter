@@ -115,7 +115,7 @@ class FakeMusic {
         this.calls.push('playLater');
         const answer = deferred();
         this.laters.push({ song, resolve: answer.resolve, reject: answer.reject });
-        return answer.promise.then(() => { this.items.push(itemOf(song)); });
+        return answer.promise.then(() => { this.changeItems([...this.items, itemOf(song)]); });
     }
     changeToMediaAtIndex(index) {
         this.calls.push(`change ${index}`);
@@ -2151,6 +2151,34 @@ test('amSimilar before the song is heard waits for it', async () => {
     assert.deepEqual(music.calls, ['setQueue']);
     await load(music);
     assert.deepEqual(music.calls, ['setQueue', 'autoplay on']);
+});
+
+test('a song on its way into the queue isn\'t taken for a similar one', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await load(music);
+    assert.deepEqual(music.calls, ['setQueue', 'playLater']);
+    p.page.amNext(); // the user took song 2 out before MusicKit had it
+    p.page.amSimilar('1');
+    music.laters.at(-1).resolve();
+    await settle();
+    assert.deepEqual(similar(p), []);
+    assert.deepEqual(music.calls, ['setQueue', 'playLater', 'remove 1', 'autoplay on']);
+    music.addSimilar(21);
+    assert.deepEqual(similar(p), ['am:similar 1 21']);
+});
+
+test('similar songs are still asked for when the song before them can\'t be queued', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await load(music);
+    p.page.amNext();
+    p.page.amSimilar('1');
+    music.laters.at(-1).reject(new Error('no'));
+    await settle();
+    assert.deepEqual(music.calls, ['setQueue', 'playLater', 'autoplay on']);
 });
 
 test('amSimilar for another load does nothing', async () => {

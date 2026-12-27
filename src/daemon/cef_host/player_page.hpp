@@ -296,11 +296,13 @@ function queueNext(mine) {
     const items = instance.queue?.items ?? [];
     queued = { id, index: items.length - 1, item: items.at(-1) };
     if (id !== nextId) replaceNext(mine); // amNext() came meanwhile
+    askForSimilar();
   }, (e) => {
     console.log(`next song ${id}: ${clean(e?.errorCode ?? '')} ${clean(e?.message ?? e)}`);
     if (mine !== loads || music !== instance) return;
     queueing = false;
     if (id !== nextId) queueNext(mine);
+    askForSimilar();
   });
 }
 
@@ -340,9 +342,12 @@ function replaceNext(mine) {
 // them to the end of its own queue. The daemon keeps the queue, so the page
 // turns autoplay on just to hear which songs, and off again, which takes them
 // out before MusicKit can play or prepare past them. The ones the daemon wants
-// come back as amNext().
+// come back as amNext(). A song still on its way into MusicKit's queue would
+// look like one of them, so that has to be done first; queueNext() asks then.
 function askForSimilar() {
-  if (similarFor !== songLoad || asking || !ready || !underway || endSent || nextId) return;
+  if (similarFor !== songLoad || asking || queueing || !ready || !underway || endSent || nextId) {
+    return;
+  }
   hadQueued = music.queue?.items?.length ?? 0;
   asking = true;
   music.autoplayEnabled = true;
