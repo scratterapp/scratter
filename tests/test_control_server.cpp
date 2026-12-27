@@ -61,6 +61,7 @@ struct Fixture {
     std::vector<std::byte> buffer = std::vector<std::byte>(kMaxFrameBytes);
     std::uint64_t seq_id = 0;
     int published = 0; // on_change
+    am::daemon::ClientId sign_in_asker = 0;
 
     Fixture() {
         auto made = Reactor::create();
@@ -81,10 +82,12 @@ struct Fixture {
         REQUIRE(listener);
         server.emplace(
             std::move(*listener), *audio, [this] { ++published; }, hooks(),
-            am::daemon::AuthHooks{
-                .request = [](AuthAction,
-                              am::daemon::ClientId) { return am::daemon::AuthAnswer{}; },
-                .current = [] { return AuthStatusBody{}; }});
+            am::daemon::AuthHooks{.request =
+                                      [this](AuthAction, am::daemon::ClientId asker) {
+                                          sign_in_asker = asker;
+                                          return am::daemon::AuthAnswer{};
+                                      },
+                                  .current = [] { return AuthStatusBody{}; }});
         auto connected = IpcChannel::connect(*reactor, name);
         REQUIRE(connected);
         client.emplace(std::move(*connected));
@@ -473,6 +476,29 @@ TEST_CASE("a station whose asker has gone still plays (#484)", "[server][station
     REQUIRE(f.reactor->run_once(10ms));
     CHECK(f.playback->take_station(Ids{7}) == 1);
     CHECK(f.ids() == Ids{7});
+}
+
+TEST_CASE("the sign-in page goes to the client that asked, while it's there", "[server][auth]") {
+    constexpr std::string_view kPage = "http://127.0.0.1:41917/abc/";
+    Fixture f;
+    CHECK(f.answer(f.send(Opcode::AuthEscalationReq,
+                          AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}})) ==
+          CommandStatus::Ok);
+    REQUIRE(f.sign_in_asker != 0);
+    CHECK(f.server->send_sign_in_page(f.sign_in_asker, kPage));
+    const auto message = f.next_message();
+    REQUIRE(message);
+    CHECK(message->opcode == Opcode::SignInPageEvent);
+    const auto page = decode_body<SignInPageBody>(message->payload);
+    REQUIRE(page);
+    CHECK(std::string_view(page->url.data()) == kPage);
+
+    CHECK_FALSE(f.server->send_sign_in_page(f.sign_in_asker, "http://example.com/"));
+    CHECK_FALSE(f.server->send_sign_in_page(f.sign_in_asker + 1, kPage));
+    f.nothing_more();
+    f.client.reset();
+    REQUIRE(f.reactor->run_once(10ms));
+    CHECK_FALSE(f.server->send_sign_in_page(f.sign_in_asker, kPage));
 }
 
 TEST_CASE("the equalizer is set, kept while off, and told to everyone (#422)",
