@@ -583,6 +583,14 @@ TEST_CASE("set_state() plays, pauses and stops what plays", "[playback]") {
     CHECK(f.calls.empty());
 }
 
+TEST_CASE("Stop, then Play before it has faded out, starts at 0", "[playback]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    f.audio->set_position_frames(std::uint64_t{20} * kRate);
+    CHECK(f.playback->set_state(PlaybackState::Stopped));
+    CHECK(f.playback->set_state(PlaybackState::Playing));
+    CHECK(f.audio->position_micros() == 0);
+}
+
 TEST_CASE("a second load during a switch keeps the first one's play state", "[playback][switch]") {
     Fixture f;
     REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);

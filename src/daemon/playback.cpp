@@ -417,6 +417,10 @@ bool Playback::set_state(PlaybackState wanted) noexcept {
         seeking_->resume = wanted;
     } else {
         audio_.set_state(wanted);
+        if (wanted == PlaybackState::Stopped) {
+            // render() rewinds too, but not if Play comes before it has faded out.
+            audio_.set_position_frames(0);
+        }
     }
     return true;
 }

@@ -117,6 +117,7 @@ let waiting = false;      // an amLoad is waiting for amConfigure to finish
 let item = null;          // MusicKit's item for songId, once it has loaded
 let seekTo = null;        // an amSeek() from before the song had loaded
 let moving = null;        // the amSeek() MusicKit hasn't finished yet, which play waits for
+let starting = null;      // MusicKit's answer to the last play()
 let songEnd = 0;          // the song's length as the daemon has it, in ms; 0 before am:track
 let atEnd = false;        // the last amSeek() was to the song's end
 let seeking = 0;          // how many seekToTime() calls MusicKit hasn't answered
@@ -420,8 +421,6 @@ async function load() {
   const mine = ++loads;
   ready = false;
   moving = null;
-  songEnd = 0;
-  atEnd = false;
   element = null;
   item = null;
   trackSent = false;
@@ -498,7 +497,8 @@ async function play() {
     return;
   }
   const mine = loads;
-  try { await music.play(); } catch (e) { songError(mine, e); }
+  starting = music.play();
+  try { await starting; } catch (e) { songError(mine, e); }
 }
 
 // Gives MusicKit the daemon's Music-User-Token, or signs it out if there's
@@ -667,6 +667,8 @@ window.amLoad = (catalogId, number, next) => {
   songLoad = String(number);
   nextId = next ? String(next) : null;
   seekTo = null;
+  songEnd = 0;
+  atEnd = false;
   waiting = false;
   if (music) {
     load();
@@ -703,9 +705,16 @@ window.amStop = () => {
   stopped = true;
   if (!music || !ready) return;
   const instance = music;
-  const stopping = limited(() => instance.stop())
+  const late = lateStarts.has(songId);
+  const start = late ? starting : null;
+  const stopping = limited(() => instance.stop().then(() => start))
     .catch((e) => console.log(`stop: ${clean(e?.message ?? e)}`));
   turn = Promise.all([turn, stopping]); // neither rejects
+  // Stopped before it was heard from a seek's spot: MusicKit keeps that spot, and
+  // forgets a play() while it stops. So the song is loaded again from its start,
+  // after the play() under way, which goes on past an early stop() and would start
+  // it at that spot after all.
+  if (late) load();
 };
 
 // amSetUserToken("<token>") signs MusicKit in with a saved Music-User-Token;
@@ -775,7 +784,7 @@ function hasLoaded(e, at) {
 const kSeekLimitMillis = 5000;
 
 window.amSeek = (seconds) => {
-  atEnd = ready && songEnd > 0 && Math.round(seconds * 1000) >= songEnd;
+  atEnd = songEnd > 0 && Math.round(seconds * 1000) >= songEnd;
   if (atEnd) {
     moving = null;
   } else if (music && ready && !seeking && (underway || joined) && songElement() &&
