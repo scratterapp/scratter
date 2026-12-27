@@ -800,10 +800,11 @@ endif()
 # or newer (node:test) the tests aren't added; CI's runners have it. The path
 # is resolved through symlinks so a version manager's per-shell link (fnm)
 # doesn't go stale in the cache, and a cached path that no longer exists is
-# looked up again. dump_web_audio_bridge does the same for the Windows web
-# view's audio bridge script (src/pal/win32/web_audio_bridge.hpp, #200):
-# web_audio_bridge.test.js runs it with a fake WebView2 and Web Audio. Both
-# headers are free of Windows types, so it builds and runs everywhere.
+# looked up again. dump_web_audio_bridge does the same for both web views'
+# audio bridge scripts (src/pal/win32/web_audio_bridge.hpp, #200, and
+# src/pal/linux/qt_web_view_script.hpp, #426): web_audio_bridge.test.js runs
+# them with fakes. None of those headers uses platform types, so it builds and
+# runs everywhere.
 foreach(dump dump_player_page dump_sign_in_page dump_web_audio_bridge)
     add_executable(${dump} ${dump}.cpp)
     target_link_libraries(${dump} PRIVATE am_common)

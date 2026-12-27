@@ -407,7 +407,7 @@ class RedirectServer {
 // The audio on_audio() hands over, kept in memory only, never on disk. The
 // first kMax frames are kept; every frame is counted.
 struct Heard {
-    static constexpr std::size_t kMax = 48000 * 4;
+    static constexpr std::size_t kMax = 48000 * 6;
     std::vector<float> left = std::vector<float>(kMax);
     std::vector<float> right = std::vector<float>(kMax);
     std::atomic<std::size_t> frames = 0;
@@ -891,4 +891,33 @@ TEST_CASE("WebView's audio never goes past full scale or stops being a number") 
     const auto right = std::span(heard.right).first(24000);
     CHECK(std::ranges::max(left) == 1.0F);
     CHECK(std::ranges::all_of(right, [](float sample) { return sample == 0.0F; }));
+}
+
+TEST_CASE("WebView resumes a playing page's audio after the context suspends (#648)") {
+    Seen seen;
+    Heard heard;
+    const Pages pages = test_pages();
+    WebView::Options options = options_for(seen, pages);
+    options.on_audio = [&heard](std::span<const float* const> channels,
+                                std::size_t frames) noexcept { heard.take(channels, frames); };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+
+    const auto playing = load_page(*view, seen, "element.html");
+    REQUIRE(playing);
+    REQUIRE(seen.wait_line("am:playing"));
+    REQUIRE(heard.wait_for(48000 / 2));
+
+    // Simulate Chromium suspending the context mid-song when the sound card
+    // fails: the element is still playing, so the bridge must resume it.
+    view->run_script(playing->load,
+                     "window.amAudioBridge.context().then((c) => c.suspend())"
+                     "  .then(() => window.chrome.webview.postMessage('am:suspended'));");
+    REQUIRE(seen.wait_line("am:suspended"));
+
+    const std::size_t after_suspend = heard.frames.load(std::memory_order_acquire);
+    REQUIRE(heard.wait_for(after_suspend + 48000 * 3 / 2));
+    check_tone(heard, after_suspend, 48000, 750.0, 0.5 / std::sqrt(2.0));
 }
