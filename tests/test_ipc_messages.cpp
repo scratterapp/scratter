@@ -1051,3 +1051,34 @@ TEST_CASE("decode_queue_list refuses a broken list", "[ipc][messages][queue]") {
         CHECK(decode_queue_list(Opcode::QueueReplaceReq, bad).error() == BodyError::BadValue);
     }
 }
+
+TEST_CASE("is_station_id checks every allowed character boundary", "[ipc][messages]") {
+    CHECK(is_station_id("ra.AZaz09-._"));
+    CHECK(is_station_id("ra." + std::string(kStationIdBytes - kStationIdPrefix.size(), '9')));
+    CHECK_FALSE(
+        is_station_id("ra." + std::string(kStationIdBytes - kStationIdPrefix.size() + 1, '9')));
+    for (const char bad : {'@', '[', '`', '{', '/', ':', ' '}) {
+        const std::string candidate = std::string{"ra.1"} + bad + "2";
+        INFO(candidate);
+        CHECK_FALSE(is_station_id(candidate));
+    }
+}
+
+TEST_CASE("is_sign_in_page_url checks path boundaries and missing slash", "[ipc][messages]") {
+    CHECK(is_sign_in_page_url("http://127.0.0.1:41917/AZaz09-._~/"));
+    CHECK_FALSE(is_sign_in_page_url("http://127.0.0.1:41917"));
+    for (const char bad : {'@', '[', '`', '{', ':', '?', ' '}) {
+        const std::string candidate = std::string{"http://127.0.0.1:41917/a"} + bad + "b";
+        INFO(candidate);
+        CHECK_FALSE(is_sign_in_page_url(candidate));
+    }
+}
+
+TEST_CASE("make_text_field keeps an exact-length string without looking past it",
+          "[ipc][messages]") {
+    std::string padded(kTrackTitleBytes, 'a');
+    padded.push_back(static_cast<char>(0x80)); // continuation byte right after the slice
+    const std::string_view exact(padded.data(), kTrackTitleBytes);
+    const auto field = make_text_field<kTrackTitleBytes>(exact);
+    CHECK(std::string_view(field.data(), field.size()) == exact);
+}

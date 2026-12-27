@@ -66,6 +66,8 @@ class SearchView {
     // Whether the last frame put the results back where they were, once: that
     // shows a frame later, and no event may come to draw it.
     [[nodiscard]] bool take_scrolled() { return std::exchange(scrolled_, false); }
+    // The same for the keyboard going to the box.
+    [[nodiscard]] bool take_focus_asked() { return std::exchange(focus_asked_, false); }
 
     void set_recent(RecentSearches recent) { recent_ = std::move(recent); }
     [[nodiscard]] const RecentSearches& recent() const { return recent_; }
@@ -131,6 +133,7 @@ class SearchView {
     float results_scroll_ = 0.0f; // where the results were when it was opened
     bool restore_scroll_ = false;
     bool scrolled_ = false;
+    bool focus_asked_ = false;
 };
 
 } // namespace am::client

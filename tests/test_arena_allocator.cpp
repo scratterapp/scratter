@@ -70,10 +70,15 @@ TEST_CASE("the arena fills to exactly full, and not a byte more", "[arena]") {
     CHECK(arena->used() == 60);
     REQUIRE(arena->allocate(40, 1).has_value());
     CHECK(arena->remaining() == 0);
+    const auto zero_at_end = arena->allocate(0, 1);
+    REQUIRE(zero_at_end.has_value());
+    CHECK(zero_at_end->empty());
     CHECK_FALSE(arena->allocate(1, 1).has_value());
 }
 
 TEST_CASE("a size that would overflow is refused, not wrapped", "[arena]") {
+    CHECK(am::common::align_up(SIZE_MAX - 7, 8) == SIZE_MAX - 7);
+    CHECK_FALSE(am::common::align_up(SIZE_MAX - 6, 8).has_value());
     auto arena = LinearArena::create(64);
     REQUIRE(arena.has_value());
     REQUIRE(arena->allocate(1, 1).has_value());
@@ -108,6 +113,10 @@ TEST_CASE("copy_string() copies the text in, and empty text too", "[arena]") {
     const auto empty = arena->copy_string("");
     REQUIRE(empty.has_value());
     CHECK(empty->empty());
+
+    const auto null_empty = arena->copy_string(std::string_view{});
+    REQUIRE(null_empty.has_value());
+    CHECK(null_empty->empty());
 
     CHECK_FALSE(arena->copy_string(std::string(300, 'x')).has_value());
 }
@@ -163,4 +172,9 @@ TEST_CASE("an arena can be moved, and the moved-from one is empty", "[arena]") {
     LinearArena other = std::move(moved);
     moved = std::move(other);
     CHECK(moved.capacity() == 128);
+    CHECK(moved.used() == slice->size());
+    // NOLINTBEGIN(bugprone-use-after-move): the moved-from arena is what this checks
+    CHECK(other.capacity() == 0);
+    CHECK(other.used() == 0);
+    // NOLINTEND(bugprone-use-after-move)
 }

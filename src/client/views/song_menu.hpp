@@ -71,6 +71,10 @@ class SongMenu {
     bool draw_item(const net::HomeItem& item, std::string_view name, bool signed_in,
                    UserLibrary& library);
 
+    // Copies the link to a song's page at Apple and says so in the note. `title` may
+    // be empty.
+    void copy_link(std::uint64_t catalog_id, const std::string& title);
+
     // What Show songs or Go to album was picked for, once.
     [[nodiscard]] std::optional<ShownItem> take_shown() {
         return std::exchange(shown_, std::nullopt);
