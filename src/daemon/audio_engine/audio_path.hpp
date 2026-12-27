@@ -1,8 +1,9 @@
 #pragma once
 
 // Producer (tone or CEF), ring buffer, render(). One producer at a time, and one consumer. render()
-// and write_planar() never allocate, lock or make a syscall. Construct it on the heap: the ring
-// alone is 128 KiB.
+// and write_planar() never allocate, lock or make a syscall. Construct it on the heap: the tap
+// buffer alone is 16 KiB, and the ring is allocated at setup (128 KiB at 44.1/48 kHz, scaling with
+// the sample rate).
 
 #include "common/nonblocking.hpp"
 #include "common/spsc_ring_buffer.hpp"
@@ -16,12 +17,16 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <thread>
+#include <utility>
+#include <variant>
 
 namespace am::audio {
 
@@ -35,40 +40,74 @@ enum class AtTheEnd : std::uint8_t {
 class AudioPath {
   public:
     static constexpr std::size_t kChannels = 2;
-    static constexpr std::size_t kCapacityFrames = 16384;
-    static constexpr std::size_t kTargetFrames = 4096;
+    static constexpr std::size_t kMinCapacityFrames = 16384;
+    static constexpr std::size_t kMaxCapacityFrames = 131072;
+    static constexpr std::chrono::milliseconds kTarget{85};
+    // Four times the default target (~340 ms), matching 16384 frames at 48 kHz and leaving room for
+    // a 135 ms hole backlog on top of a 170 ms web-view target at any rate (#316, #340, #358).
+    static constexpr std::chrono::milliseconds kMinCapacity{4 * kTarget};
     static constexpr std::size_t kPacketFrames = 512;
     static constexpr std::uint32_t kFadeMillis = 10;
     static constexpr std::size_t kTapFrames = 4096;
-    // Half the ring, so a hole's backlog on top of a full target still fits (#316).
-    static constexpr std::size_t kMaxTargetFrames = kCapacityFrames / 2;
     static constexpr std::uint32_t kVolumeMillis = 15;
     static constexpr std::uint32_t kSilenceWaitMillis = 250;
     // -60 dBFS
     static constexpr float kSilentPeak = 1e-3f;
 
-    using RingBuffer = common::LockFreeSpscAudioBuffer<float, kCapacityFrames, kChannels>;
     using TapBuffer = common::LockFreeSpscAudioBuffer<float, kTapFrames, 1>;
 
     static_assert(kChannels == PolyphaseResampler::kChannels);
 
+    // Smallest power-of-two capacity in [kMinCapacityFrames, kMaxCapacityFrames] holding at least
+    // kMinCapacity at `sample_rate_hz`. Keeps locked memory at 128 KiB for 44.1/48 kHz while
+    // scaling for 96, 192 and 384 kHz (#340, #358).
+    [[nodiscard]] static constexpr std::size_t capacity_for(std::uint32_t sample_rate_hz) noexcept {
+        const std::uint64_t needed = static_cast<std::uint64_t>(sample_rate_hz) *
+                                     static_cast<std::uint64_t>(kMinCapacity.count()) / 1000;
+        std::size_t capacity = kMinCapacityFrames;
+        while (capacity < kMaxCapacityFrames && capacity < needed) {
+            capacity *= 2;
+        }
+        return capacity;
+    }
+
+    // Target watermark in frames for `sample_rate_hz`, clamped to [1, capacity / 2] so a hole's
+    // backlog landing on top of a full target still fits (#316, #340).
+    [[nodiscard]] static constexpr std::size_t
+    target_for(std::uint32_t sample_rate_hz, std::chrono::milliseconds target) noexcept {
+        const std::size_t max_target = capacity_for(sample_rate_hz) / 2;
+        if (target.count() <= 0) {
+            return 1;
+        }
+        const auto millis = static_cast<std::uint64_t>(target.count());
+        const std::uint64_t max_millis =
+            sample_rate_hz == 0 ? 0 : (std::uint64_t{max_target} * 1000 / sample_rate_hz + 1);
+        const std::uint64_t frames =
+            static_cast<std::uint64_t>(sample_rate_hz) * std::min(millis, max_millis) / 1000;
+        return static_cast<std::size_t>(std::clamp<std::uint64_t>(frames, 1, max_target));
+    }
+
     // Allocates, so construct at setup, not on the audio thread.
-    explicit AudioPath(std::uint32_t sample_rate_hz, std::size_t target_frames = kTargetFrames)
-        : sample_rate_hz_(sample_rate_hz),
-          fade_frames_(std::max<std::size_t>(1, sample_rate_hz * kFadeMillis / 1000)),
-          silence_wait_frames_(std::size_t{sample_rate_hz} * kSilenceWaitMillis / 1000),
+    explicit AudioPath(std::uint32_t sample_rate_hz, std::chrono::milliseconds target = kTarget)
+        : ring_(capacity_for(sample_rate_hz)), sample_rate_hz_(sample_rate_hz),
+          fade_frames_(std::max<std::size_t>(
+              1, static_cast<std::size_t>(std::uint64_t{sample_rate_hz} * kFadeMillis / 1000))),
+          silence_wait_frames_(
+              static_cast<std::size_t>(std::uint64_t{sample_rate_hz} * kSilenceWaitMillis / 1000)),
           fade_step_(1.0f / static_cast<float>(fade_frames_)),
           gain_coeff_(static_cast<float>(
               1.0 - std::exp(-1000.0 / (static_cast<double>(kVolumeMillis) * sample_rate_hz)))),
-          target_frames_(std::min(target_frames, kMaxTargetFrames)),
-          drift_(drift_config(target_frames_)), equalizer_(sample_rate_hz) {}
+          target_frames_(target_for(sample_rate_hz, target)),
+          drift_(DriftController::for_rate(sample_rate_hz, static_cast<double>(target_frames_))),
+          equalizer_(sample_rate_hz) {}
 
     // For filling up before playback starts. While it plays, use write_tone().
     std::size_t top_up(SineGenerator& sine) noexcept {
+        const std::size_t capacity = ring_.capacity_frames();
         std::size_t written = 0;
         for (;;) {
-            auto space = ring_.reserve_write(kCapacityFrames);
-            const std::size_t filled = kCapacityFrames - space.frames_reserved;
+            auto space = ring_.reserve_write(capacity);
+            const std::size_t filled = capacity - space.frames_reserved;
             if (filled >= target_frames_) {
                 return written;
             }
@@ -238,6 +277,7 @@ class AudioPath {
     }
     [[nodiscard]] std::uint32_t sample_rate_hz() const noexcept { return sample_rate_hz_; }
     [[nodiscard]] std::size_t fade_frames() const noexcept { return fade_frames_; }
+    [[nodiscard]] std::size_t capacity_frames() const noexcept { return ring_.capacity_frames(); }
     [[nodiscard]] std::size_t target_frames() const noexcept { return target_frames_; }
 
     [[nodiscard]] std::uint64_t position_frames() const noexcept {
@@ -257,7 +297,7 @@ class AudioPath {
     }
     [[nodiscard]] float ring_fill() const noexcept {
         return static_cast<float>(fill_frames_.load(std::memory_order_relaxed)) /
-               static_cast<float>(kCapacityFrames);
+               static_cast<float>(ring_.capacity_frames());
     }
     [[nodiscard]] float drift_ppm() const noexcept {
         return drift_ppm_.load(std::memory_order_relaxed);
@@ -269,9 +309,7 @@ class AudioPath {
         return dropped_frames_.load(std::memory_order_relaxed);
     }
 
-    [[nodiscard]] std::span<const std::byte> ring_bytes() const noexcept {
-        return {reinterpret_cast<const std::byte*>(&ring_), sizeof(ring_)};
-    }
+    [[nodiscard]] std::span<const std::byte> ring_bytes() const noexcept { return ring_.bytes(); }
 
     void render(std::span<float> out) noexcept AM_NONBLOCKING {
         // The count first, so the state read after it is at least as new.
@@ -380,11 +418,137 @@ class AudioPath {
     }
 
   private:
-    [[nodiscard]] static DriftController::Config drift_config(std::size_t target_frames) noexcept {
-        DriftController::Config config;
-        config.target_fill_frames = static_cast<double>(target_frames);
-        return config;
-    }
+    // Holds one power-of-two LockFreeSpscAudioBuffer on the heap so 44.1/48 kHz stays at 128 KiB
+    // of locked memory while 96/192/384 kHz get a proportionally larger ring without touching the
+    // shared SPSC ring template in src/common/.
+    class SizedRing {
+      public:
+        struct WriteReservation {
+            std::span<float> first;
+            std::span<float> second;
+            std::size_t frames_reserved;
+        };
+
+        struct ReadReservation {
+            std::span<const float> first;
+            std::span<const float> second;
+            std::size_t frames_reserved;
+        };
+
+        explicit SizedRing(std::size_t capacity_frames)
+            : ring_(make_ring(capacity_frames)), capacity_frames_(capacity_of(ring_)) {}
+
+        [[nodiscard]] std::size_t capacity_frames() const noexcept AM_NONBLOCKING {
+            return capacity_frames_;
+        }
+
+        [[nodiscard]] std::span<const std::byte> bytes() const noexcept {
+            return visit_const([](const auto& ring) noexcept -> std::span<const std::byte> {
+                return {reinterpret_cast<const std::byte*>(&ring), sizeof(ring)};
+            });
+        }
+
+        [[nodiscard]] WriteReservation
+        reserve_write(std::size_t requested_frames) noexcept AM_NONBLOCKING {
+            return visit(
+                [requested_frames](auto& ring) noexcept AM_NONBLOCKING -> WriteReservation {
+                    const auto space = ring.reserve_write(requested_frames);
+                    return {space.first, space.second, space.frames_reserved};
+                });
+        }
+
+        void commit_write(std::size_t written_frames) noexcept AM_NONBLOCKING {
+            visit([written_frames](auto& ring) noexcept AM_NONBLOCKING {
+                ring.commit_write(written_frames);
+            });
+        }
+
+        [[nodiscard]] std::size_t available_read_frames() noexcept AM_NONBLOCKING {
+            return visit(
+                [](auto& ring) noexcept AM_NONBLOCKING { return ring.available_read_frames(); });
+        }
+
+        [[nodiscard]] ReadReservation
+        reserve_read(std::size_t requested_frames) noexcept AM_NONBLOCKING {
+            return visit([requested_frames](auto& ring) noexcept AM_NONBLOCKING -> ReadReservation {
+                const auto space = ring.reserve_read(requested_frames);
+                return {space.first, space.second, space.frames_reserved};
+            });
+        }
+
+        void commit_read(std::size_t consumed_frames) noexcept AM_NONBLOCKING {
+            visit([consumed_frames](auto& ring) noexcept AM_NONBLOCKING {
+                ring.commit_read(consumed_frames);
+            });
+        }
+
+      private:
+        template <std::size_t Capacity>
+        using Buffer = common::LockFreeSpscAudioBuffer<float, Capacity, kChannels>;
+
+        using Storage =
+            std::variant<std::unique_ptr<Buffer<16384>>, std::unique_ptr<Buffer<32768>>,
+                         std::unique_ptr<Buffer<65536>>, std::unique_ptr<Buffer<131072>>>;
+
+        [[nodiscard]] static Storage make_ring(std::size_t capacity_frames) {
+            if (capacity_frames <= 16384) {
+                return std::make_unique<Buffer<16384>>();
+            }
+            if (capacity_frames <= 32768) {
+                return std::make_unique<Buffer<32768>>();
+            }
+            if (capacity_frames <= 65536) {
+                return std::make_unique<Buffer<65536>>();
+            }
+            return std::make_unique<Buffer<131072>>();
+        }
+
+        [[nodiscard]] static std::size_t capacity_of(const Storage& storage) noexcept {
+            if (std::holds_alternative<std::unique_ptr<Buffer<16384>>>(storage)) {
+                return 16384;
+            }
+            if (std::holds_alternative<std::unique_ptr<Buffer<32768>>>(storage)) {
+                return 32768;
+            }
+            if (std::holds_alternative<std::unique_ptr<Buffer<65536>>>(storage)) {
+                return 65536;
+            }
+            return 131072;
+        }
+
+        template <typename Fn>
+        auto visit(Fn&& fn) noexcept AM_NONBLOCKING
+            -> decltype(fn(std::declval<Buffer<16384>&>())) {
+            if (auto* ring = std::get_if<0>(&ring_)) {
+                return std::forward<Fn>(fn)(**ring);
+            }
+            if (auto* ring = std::get_if<1>(&ring_)) {
+                return std::forward<Fn>(fn)(**ring);
+            }
+            if (auto* ring = std::get_if<2>(&ring_)) {
+                return std::forward<Fn>(fn)(**ring);
+            }
+            return std::forward<Fn>(fn)(**std::get_if<3>(&ring_));
+        }
+
+        template <typename Fn>
+        auto visit_const(Fn&& fn) const noexcept
+            -> decltype(fn(std::declval<const Buffer<16384>&>())) {
+            if (const auto* ring = std::get_if<0>(&ring_)) {
+                return std::forward<Fn>(fn)(**ring);
+            }
+            if (const auto* ring = std::get_if<1>(&ring_)) {
+                return std::forward<Fn>(fn)(**ring);
+            }
+            if (const auto* ring = std::get_if<2>(&ring_)) {
+                return std::forward<Fn>(fn)(**ring);
+            }
+            return std::forward<Fn>(fn)(**std::get_if<3>(&ring_));
+        }
+
+        Storage ring_;
+        std::size_t capacity_frames_;
+    };
 
     using Frame = std::array<float, kChannels>;
 
@@ -402,7 +566,7 @@ class AudioPath {
         }
     }
 
-    std::size_t write_sine(SineGenerator& sine, const RingBuffer::WriteReservation& space,
+    std::size_t write_sine(SineGenerator& sine, const SizedRing::WriteReservation& space,
                            std::size_t frames) noexcept {
         const std::size_t first = std::min(frames * kChannels, space.first.size());
         sine.fill(space.first.first(first));
@@ -411,7 +575,7 @@ class AudioPath {
         return frames;
     }
 
-    RingBuffer ring_;
+    SizedRing ring_;
     std::uint32_t sample_rate_hz_;
     std::size_t fade_frames_;
     std::size_t silence_wait_frames_;

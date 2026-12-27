@@ -385,9 +385,8 @@ int run_daemon(int argc, char** argv) {
         sample_rate = opened->format().sample_rate_hz;
         sink.emplace(std::move(*opened));
     }
-    // As full as the browser host's audio needs it (#316): deeper for WebView2.
-    audio =
-        std::make_unique<AudioPath>(sample_rate, am::daemon::BrowserHost::audio_target_frames());
+    // As full as the browser host's audio needs it (#316, #340): deeper for WebView2.
+    audio = std::make_unique<AudioPath>(sample_rate, am::daemon::BrowserHost::audio_target());
     // The volume, the repeat mode, shuffle and the equalizer from last time (#385). Only for the
     // real daemon: one under another name is a test's or a developer's, and starts the same every
     // time.

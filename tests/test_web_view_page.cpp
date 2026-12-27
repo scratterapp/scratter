@@ -223,8 +223,7 @@ TEST_CASE("the web view's audio goes into the audio path, as CEF's does") {
     const std::vector<float> left(kPacket, 0.25F);
     const std::vector<float> right(kPacket, -0.25F);
     const float* channels[2] = {left.data(), right.data()};
-    for (std::size_t written = 0; written <= am::audio::AudioPath::kCapacityFrames;
-         written += kPacket) {
+    for (std::size_t written = 0; written <= audio->capacity_frames(); written += kPacket) {
         view.on_audio(channels, kPacket);
     }
     CHECK(audio->dropped_frames() == kPacket);
