@@ -2,12 +2,14 @@
 
 #include "client/daemon_link.hpp"
 #include "client/library.hpp"
+#include "client/list_order.hpp"
 #include "client/song_order.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
 #include "client/views/albums_view.hpp"
 #include "client/views/home_view.hpp"
+#include "client/views/list_tools.hpp"
 #include "client/views/now_playing.hpp"
 #include "client/views/queue_view.hpp"
 #include "client/views/repeat_button.hpp"
@@ -66,6 +68,13 @@ class LibraryView {
     [[nodiscard]] LibraryScreen screen_to_remember() const { return remembered_; }
 
     [[nodiscard]] std::size_t open_playlist() const { return open_; }
+    // How the side bar's playlists are sorted (#666).
+    [[nodiscard]] ListSort playlist_sort() const { return playlist_sort_; }
+    void set_playlist_sort(ListSort sort) { playlist_sort_ = sort; }
+    // The playlists the side bar lists, as indexes into the library's, in order.
+    [[nodiscard]] const std::vector<std::size_t>& playlists_shown() const {
+        return playlist_order_.last();
+    }
     [[nodiscard]] std::optional<std::size_t> picked_song() const { return picked_; }
     // The rows the find box left, or none while it's empty.
     [[nodiscard]] const std::optional<std::vector<std::size_t>>& found() const {
@@ -113,6 +122,9 @@ class LibraryView {
 
   private:
     void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib);
+    // The box and the sort menu over the playlists, and the rows they leave.
+    [[nodiscard]] const std::vector<std::size_t>&
+    draw_playlist_tools(const std::shared_ptr<const PlaylistListPage>& page);
     void draw_playlist(const Fonts& fonts, const DaemonState& state, const LibraryState& lib,
                        DaemonLink& link);
     void follow_item_page();
@@ -158,8 +170,7 @@ class LibraryView {
     std::optional<std::size_t> picked_;
     struct Find {
         std::string playlist; // the one it's for: another one starts empty
-        std::array<char, 128> box{};
-        int box_id = 0; // a new one each time, or ImGui puts back the words it kept for the old box
+        FindBox box;
         std::string words;                              // `rows` is for these...
         std::weak_ptr<const PlaylistTracksPage> tracks; // ...in these songs
         std::optional<std::vector<std::size_t>> rows;   // none while the box is empty
@@ -169,6 +180,9 @@ class LibraryView {
         std::optional<std::vector<std::size_t>> sorted;
     };
     Find find_;
+    FindBox playlist_find_;
+    ListSort playlist_sort_ = ListSort::Name;
+    ListOrder playlist_order_;
     bool scroll_to_top_ = false;
     std::uint64_t seen_connection_ = 0;
     RequestId results_after_ = 0;
