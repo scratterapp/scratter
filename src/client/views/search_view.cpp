@@ -215,14 +215,19 @@ void SearchView::draw_artists(const Fonts& fonts, const SearchPage& page) {
             ImGui::SameLine(0.0f, grid.gap);
         }
         if (artist_tile(artist, i, grid, covers_) && !ends_double_click()) {
-            search_.open_artist(artist.id, artist.name);
-            artist_open_ = true;
-            // An older click's trouble stays behind; one still loading may yet say so.
-            item_newest_ = item_newest_ && player_ && player_->waiting();
-            results_scroll_ = ImGui::GetScrollY();
+            show_artist(artist.id, artist.name, ImGui::GetScrollY());
             ImGui::SetScrollY(0.0f);
         }
     }
+}
+
+void SearchView::show_artist(std::uint64_t id, std::string_view name,
+                             std::optional<float> results_scroll) {
+    search_.open_artist(id, name);
+    artist_open_ = true;
+    // An older click's trouble stays behind; one still loading may yet say so.
+    item_newest_ = item_newest_ && player_ && player_->waiting();
+    results_scroll_ = results_scroll.value_or(results_scroll_);
 }
 
 void SearchView::draw_open_artist(const Fonts& fonts, const DaemonState& state, bool signed_in,

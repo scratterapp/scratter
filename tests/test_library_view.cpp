@@ -4686,15 +4686,13 @@ TEST_CASE("what can't be saved has no entries for it (#674)", "[library][save]")
         CHECK(open_menu_height() < in_catalog - ImGui::GetFontSize() * 2.0f);
     }
     SECTION("signed out, a song's menu is as it was") {
-        Scene scene;
-        REQUIRE(scene.wait_until_loaded());
-        REQUIRE(scene.open_song_menu(500.0f, 200, 420));
-        const float signed_in = open_menu_height();
-        scene.click({900.0f, 20.0f});
         SearchScene s;
         s.open_search();
         s.type_and_enter("hallway");
         REQUIRE(s.wait_until_done());
+        REQUIRE(s.scene.open_song_menu(960.0f * 0.6f, 100, 520));
+        const float signed_in = open_menu_height();
+        s.scene.click({900.0f, 20.0f});
         s.scene.state.auth = am::common::AuthState::SignedOut;
         REQUIRE(s.scene.open_song_menu(960.0f * 0.6f, 100, 520));
         CHECK(open_menu_height() < signed_in - ImGui::GetFontSize() * 2.0f);
@@ -4857,6 +4855,145 @@ TEST_CASE("an artist in Search opens their page, and Back returns to the results
         s.scene.frame();
         s.scene.frame();
         CHECK(s.search_view.artist_open());
+    }
+}
+
+namespace {
+
+// Picks Go to artist or Go to album, the two entries over Copy link, in the menu of
+// the open playlist's first song.
+void go_to(ArtistScene& s, am::net::SongParent parent) {
+    REQUIRE(s.scene.open_song_menu(500.0f, 200, 420));
+    const ImGuiWindow* menu = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+    const float em = ImGui::GetFontSize();
+    const float up = parent == am::net::SongParent::Album ? 1.6f : 3.2f;
+    s.scene.click({menu->Pos.x + em * 1.5f, menu->Pos.y + menu->Size.y - em * (1.2f + up)});
+    REQUIRE(Scene::open_popups() == 0);
+}
+
+template <typename F> [[nodiscard]] bool frames_until(ArtistScene& s, const F& done) {
+    for (int i = 0; i < 300; ++i) {
+        if (done()) {
+            return true;
+        }
+        s.scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+}
+
+std::string parent_url(am::net::SongParent parent) {
+    return am::net::catalog_song_parent_request("token", "us", 1001, parent, "").url;
+}
+
+} // namespace
+
+TEST_CASE("Go to artist in a song's menu opens the artist's page (#726)",
+          "[library][search][artist]") {
+    using am::net::SongParent;
+    ArtistScene s;
+    s.artist_is(ArtistScene::kAlbums);
+    REQUIRE(s.scene.wait_until_loaded());
+    const std::string artist =
+        R"({"data":[{"id":"5","type":"artists","attributes":{"name":"Tessellate"}}]})";
+
+    SECTION("from a playlist") {
+        s.server.answer(parent_url(SongParent::Artist), {.body = artist});
+        go_to(s, SongParent::Artist);
+        CHECK(s.scene.view.song_menu().note() ==
+              "Looking for the artist of \xE2\x80\x9CSodium Lights\xE2\x80\x9D\xE2\x80\xA6");
+        REQUIRE(frames_until(s, [&] { return s.search_view.artist_open(); }));
+        CHECK(s.scene.view.take_scrolled()); // the window draws one more frame for it
+        CHECK(s.scene.view.search_open());
+        CHECK(s.scene.view.song_menu().note().empty());
+        s.wait_for_artist();
+        CHECK(s.search.artist().id == 5);
+        CHECK(s.search.artist().page);
+        CHECK_FALSE(s.scene.view.asked_queue_request()); // it plays nothing
+    }
+    SECTION("from an artist's page, Back still returns to where the results were") {
+        s.artist_is(ArtistScene::kSongs);
+        for (const std::uint64_t song : {2001U, 2002U, 2003U}) { // whichever is clicked
+            const auto request =
+                am::net::catalog_song_parent_request("token", "us", song, SongParent::Artist, "");
+            s.server.answer(request.url, {.body = artist});
+        }
+        s.find_artist();
+        ImGui::GetIO().AddMousePosEvent(600.0f, 300.0f);
+        s.scene.frame();
+        ImGui::GetIO().AddMouseWheelEvent(0.0f, -1.0f);
+        s.settle();
+        const float scrolled = ArtistScene::scroll();
+        REQUIRE(scrolled > 0.0f);
+        s.click_artist();
+        s.wait_for_artist();
+        s.settle();
+        go_to(s, SongParent::Artist);
+        REQUIRE(frames_until(s, [&] { return s.scene.view.take_scrolled(); }));
+        s.wait_for_artist();
+        s.click_back();
+        s.scene.frame();
+        s.scene.frame();
+        CHECK(ArtistScene::scroll() == scrolled);
+    }
+    SECTION("not once another part of the window was opened") {
+        s.server.answer(parent_url(SongParent::Artist),
+                        {.body = artist, .delay = std::chrono::milliseconds{300}});
+        go_to(s, SongParent::Artist);
+        s.settle();
+        s.open_search();
+        CHECK(s.scene.view.song_menu().note().empty());
+        std::this_thread::sleep_for(std::chrono::milliseconds{500});
+        s.settle();
+        CHECK_FALSE(s.search_view.artist_open());
+    }
+    SECTION("Apple doesn't say") {
+        go_to(s, SongParent::Artist); // the server answers 404
+        REQUIRE(frames_until(s, [&] {
+            return s.scene.view.song_menu().note().starts_with("Couldn't find the artist of ");
+        }));
+        CHECK(s.scene.view.song_menu().note().ends_with("Apple answered HTTP 404"));
+        CHECK_FALSE(s.scene.view.search_open());
+    }
+}
+
+TEST_CASE("Go to album in a song's menu opens the album (#726)", "[library][search][album]") {
+    using am::net::SongParent;
+    ArtistScene s;
+    am::client::AlbumsView albums{s.scene.library};
+    s.scene.view.set_albums(&albums);
+    REQUIRE(s.scene.wait_until_loaded());
+    s.server.answer(parent_url(SongParent::Album),
+                    {.body = R"({"data":[{"id":"55","type":"albums",)"
+                             R"("href":"/v1/catalog/us/albums/55",)"
+                             R"("attributes":{"name":"Graph"}}]})"});
+
+    SECTION("over the playlist it was picked in") {
+        s.scene.server.answer("/v1/catalog/us/albums/55/tracks?limit=100",
+                              {.body = R"({"data":[{"id":"2001","type":"songs",)"
+                                       R"("attributes":{"name":"Grid Paper"}}]})"});
+        go_to(s, SongParent::Album);
+        REQUIRE(frames_until(s, [&] { return s.scene.view.item_page_open(); }));
+        CHECK(albums.open_id() == "55");
+        CHECK_FALSE(s.scene.view.search_open());
+        CHECK(s.scene.view.song_menu().note().empty());
+        // Back returns to that playlist, not to the albums.
+        for (int y = 20; y < 120 && s.scene.view.item_page_open(); y += 6) {
+            s.settle();
+            s.scene.click(
+                {ArtistScene::kPaneLeft + ImGui::GetFontSize() * 2.6f, static_cast<float>(y)});
+        }
+        CHECK_FALSE(s.scene.view.item_page_open());
+        CHECK_FALSE(s.scene.view.albums_open());
+    }
+    SECTION("signed out, it says to sign in") {
+        s.find_artist();
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        s.scene.frame();
+        go_to(s, SongParent::Album);
+        CHECK(s.scene.view.song_menu().note() ==
+              "Sign in to see the songs of albums and playlists");
+        CHECK_FALSE(s.scene.view.item_page_open());
     }
 }
 

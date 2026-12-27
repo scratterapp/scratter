@@ -342,6 +342,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     } else {
         draw_playlist(fonts, state, lib, link);
     }
+    follow_artist();
     follow_item_page();
     ImGui::EndChild();
     ImGui::PopStyleColor();
@@ -403,6 +404,27 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::End();
 }
 
+// Opens the page Go to artist asked for, in Search. In the middle's window.
+void LibraryView::follow_artist() {
+    const std::optional<SongMenu::Artist> artist = song_menu_.take_artist();
+    if (!artist || search_ == nullptr) {
+        return;
+    }
+    // Where Back scrolls Search's results to.
+    std::optional<float> results_scroll = 0.0f;
+    if (search_open_) {
+        if (search_->artist_open()) {
+            results_scroll.reset();
+        } else {
+            results_scroll = item_page_ ? covered_scroll_ : ImGui::GetScrollY();
+        }
+    }
+    close_panes();
+    search_open_ = true;
+    search_->show_artist(artist->id, artist->name, results_scroll);
+    scrolled_ = true; // one more frame, to draw it
+}
+
 // Opens the page Show songs asked for, and puts the pane it covered back where it
 // was scrolled to once that page is closed. In the middle's window.
 void LibraryView::follow_item_page() {
@@ -417,9 +439,12 @@ void LibraryView::follow_item_page() {
         albums_->show(std::move(*item), home_open_     ? "Back to Home"
                                         : artist       ? "Back to the artist"
                                         : search_open_ ? "Back to Search"
-                                                       : "All albums");
+                                        : albums_open_ ? "All albums"
+                                        : songs_open() ? "Back to Songs"
+                                                       : "Back to the playlist");
         item_page_ = true;
         scroll_to_top_ = true;
+        song_menu_.stay_here();
     } else if (item_page_ && !albums_->page_open()) {
         item_page_ = false;
         back_to_scroll_ = covered_scroll_;
@@ -699,6 +724,7 @@ void LibraryView::close_panes() {
     item_page_ = false;
     back_to_scroll_.reset();
     scroll_to_top_ = true;
+    song_menu_.stay_here();
 }
 
 void LibraryView::forget_clicks() {

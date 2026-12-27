@@ -5,12 +5,13 @@
 // short note that says how it went: Add to queue, Play next, and for a song Add
 // to playlist (#467) with the user's playlists that can be edited and, above
 // them, New playlist..., which asks for its name in a dialog, and Copy link
-// (#637). An album and a playlist have Show songs instead (#638). Signed in,
-// what's in Apple's catalog also has Add to library and Favorite (#674).
+// (#637), and Go to artist and Go to album (#726). An album and a playlist have Show songs instead
+// (#638). Signed in, what's in Apple's catalog also has Add to library and Favorite (#674).
 //
 // The library view owns it and hands it to the search and the Home page, so
 // there's one note wherever the click was.
 
+#include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
 #include "client/library.hpp"
 #include "client/ui_state.hpp"
@@ -50,6 +51,10 @@ class SongMenu {
     // `library` lists the playlists and adds to them; it must outlive the menu.
     explicit SongMenu(UserLibrary& library) : library_(library) {}
 
+    // Finds a song's artist and album; must outlive the menu. Without it there's no
+    // Go to artist or Go to album.
+    void set_catalog(CatalogSearch* catalog) { catalog_ = catalog; }
+
     // Reads the answers to the songs added last: the daemon's for the queue,
     // Apple's for a playlist. Call once a frame.
     void follow(const DaemonState& state);
@@ -66,10 +71,22 @@ class SongMenu {
     bool draw_item(const net::HomeItem& item, std::string_view name, bool signed_in,
                    UserLibrary& library);
 
-    // What Show songs was picked for, once.
+    // What Show songs or Go to album was picked for, once.
     [[nodiscard]] std::optional<ShownItem> take_shown() {
         return std::exchange(shown_, std::nullopt);
     }
+
+    struct Artist {
+        std::uint64_t id = 0;
+        std::string name;
+    };
+    // What Go to artist was picked for, once.
+    [[nodiscard]] std::optional<Artist> take_artist() {
+        return std::exchange(artist_, std::nullopt);
+    }
+    // Another part of the window was opened: a Go to that's still looking mustn't
+    // take the user away from it.
+    void stay_here();
 
     // Says so in the note if `request`, a change to the queue sent elsewhere,
     // fails.
@@ -146,6 +163,9 @@ class SongMenu {
     // `href` is the album's or the playlist's address.
     [[nodiscard]] Menu menu(bool song, std::string_view href = {});
     void draw_playlists();
+    void draw_go_to();
+    // Opens what Go to found, or says why there's nothing.
+    void read_found();
     // Add to library and Favorite, for what has a catalog id.
     void draw_save_entries(bool song);
     // Says how the save() under way went, once Apple answered.
@@ -167,6 +187,9 @@ class SongMenu {
     bool asked_item_ = false;    // asked_request_ added an album or a playlist
     ShownItem opened_item_;      // the album or playlist the menu was opened on
     std::optional<ShownItem> shown_;
+    CatalogSearch* catalog_ = nullptr;
+    std::string going_from_; // the song whose artist or album is looked for, or empty
+    std::optional<Artist> artist_;
     std::uint64_t opened_id_ = 0; // the song the menu was opened on
     std::string opened_title_;
     bool picked_ = false; // the last click was on the menu

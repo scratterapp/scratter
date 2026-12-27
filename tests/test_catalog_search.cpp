@@ -438,6 +438,127 @@ TEST_CASE("an artist that can't be had says why, and can be asked for again", "[
     CHECK(wait_for_artist(wakes, search).status == SearchStatus::Done);
 }
 
+namespace {
+
+std::string parent_path(std::uint64_t song, am::net::SongParent parent) {
+    return am::net::catalog_song_parent_request(kToken, "us", song, parent, "").url;
+}
+
+std::optional<am::client::FoundParent> wait_for_parent(Wakes& wakes, CatalogSearch& search) {
+    std::optional<am::client::FoundParent> found;
+    CHECK(wakes.wait_for(search, [&](const SearchState&) {
+        found = search.take_parent();
+        return found.has_value();
+    }));
+    return found;
+}
+
+} // namespace
+
+TEST_CASE("a song's artist and album can be looked up (#726)", "[search][parent]") {
+    using am::net::SongParent;
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(parent_path(7, SongParent::Artist), Answer{.body = artist_named("Five")});
+    server.answer(parent_path(7, SongParent::Album),
+                  Answer{.body = R"({"data":[{"id":"55","type":"albums",)"
+                                 R"("href":"/v1/catalog/us/albums/55","attributes":)"
+                                 R"({"name":"Graph","artistName":"Five"}}]})"});
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    CHECK_FALSE(search.take_parent());
+    search.find_parent(0, SongParent::Artist); // no song: nothing to look up
+    CHECK(server.requests() == 0);
+
+    SECTION("the artist") {
+        search.find_parent(7, SongParent::Artist);
+        const auto found = wait_for_parent(wakes, search);
+        REQUIRE(found);
+        CHECK(found->problem.empty());
+        CHECK(found->kind == SongParent::Artist);
+        CHECK(found->id == "5");
+        CHECK(found->name == "Five");
+        CHECK_FALSE(search.take_parent()); // told once
+    }
+    SECTION("the album") {
+        search.find_parent(7, SongParent::Album);
+        const auto found = wait_for_parent(wakes, search);
+        REQUIRE(found);
+        CHECK(found->problem.empty());
+        CHECK(found->kind == SongParent::Album);
+        CHECK(found->id == "55");
+        CHECK(found->name == "Graph");
+        CHECK(found->by == "Five");
+        CHECK(found->href == "/v1/catalog/us/albums/55");
+    }
+    SECTION("only the one asked for last") {
+        server.answer(parent_path(8, SongParent::Artist),
+                      Answer{.body = artist_named("Slow"), .delay = 300ms});
+        search.find_parent(8, SongParent::Artist);
+        REQUIRE(server.wait_for_requests(1, 5s));
+        search.find_parent(7, SongParent::Artist);
+        const auto found = wait_for_parent(wakes, search);
+        REQUIRE(found);
+        CHECK(found->name == "Five");
+        std::this_thread::sleep_for(500ms);
+        CHECK_FALSE(search.take_parent());
+    }
+    SECTION("not once it's forgotten") {
+        server.answer(parent_path(8, SongParent::Artist),
+                      Answer{.body = artist_named("Slow"), .delay = 200ms});
+        search.find_parent(8, SongParent::Artist);
+        REQUIRE(server.wait_for_requests(1, 5s));
+        search.forget_parent();
+        std::this_thread::sleep_for(400ms);
+        CHECK_FALSE(search.take_parent());
+    }
+}
+
+TEST_CASE("a song's artist or album that can't be had says why (#726)", "[search][parent]") {
+    using am::net::SongParent;
+    TestServer server;
+    REQUIRE(server.ok());
+    Keyring keyring;
+    Wakes wakes;
+    CatalogSearch search{options_for(server), keyring.source(), wakes.callback()};
+    SECTION("no token") {
+        keyring.set_has_token(false);
+        search.find_parent(7, SongParent::Album);
+        const auto found = wait_for_parent(wakes, search);
+        REQUIRE(found);
+        CHECK(found->kind == SongParent::Album);
+        CHECK(found->problem == "No developer token saved");
+        CHECK(server.requests() == 0);
+    }
+    SECTION("a token Apple refuses is read again the next time") {
+        server.answer(parent_path(7, SongParent::Artist), Answer{.status = 401, .body = ""});
+        search.find_parent(7, SongParent::Artist);
+        const auto found = wait_for_parent(wakes, search);
+        REQUIRE(found);
+        CHECK_FALSE(found->problem.empty());
+        CHECK(keyring.reads() == 1);
+        search.find_parent(7, SongParent::Artist);
+        CHECK(wait_for_parent(wakes, search));
+        CHECK(keyring.reads() == 2);
+    }
+    SECTION("not in this store") {
+        search.find_parent(7, SongParent::Artist);
+        const auto found = wait_for_parent(wakes, search);
+        REQUIRE(found);
+        CHECK(found->problem == "Apple answered HTTP 404");
+    }
+    SECTION("an empty answer") {
+        for (const SongParent parent : {SongParent::Artist, SongParent::Album}) {
+            server.answer(parent_path(7, parent), Answer{.body = R"({"data":[]})"});
+            search.find_parent(7, parent);
+            const auto found = wait_for_parent(wakes, search);
+            REQUIRE(found);
+            CHECK(found->problem.starts_with("Can't read Apple's answer"));
+        }
+    }
+}
+
 TEST_CASE("a search that only finds artists found something", "[search][artist]") {
     TestServer server;
     REQUIRE(server.ok());
