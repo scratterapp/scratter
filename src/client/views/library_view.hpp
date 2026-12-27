@@ -103,6 +103,8 @@ class LibraryView {
     [[nodiscard]] bool queue_open() const { return queue_open_; }
     // `request` changes the queue but not what it came from.
     void keep_active_playlist(RequestId request, const DaemonState& state);
+    // For the Shuffle beside Play, before its songs are queued.
+    void turn_shuffle_on(const DaemonState& state, DaemonLink& link);
     [[nodiscard]] float volume_width() const { return volume_width_; }
     [[nodiscard]] float volume_gap() const { return volume_gap_; }
     struct SentQueueEdit {

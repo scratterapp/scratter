@@ -321,6 +321,9 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     } else if ((albums_open_ || item_page_) && albums_ != nullptr && signed_in) {
         if (const auto play = albums_->draw(fonts, state, link, song_menu_, active_playlist_id_,
                                             refused(albums_->open_id()), asked_label_)) {
+            if (play->shuffled) {
+                turn_shuffle_on(state, link);
+            }
             // Its Play starts with any song while shuffled, as a playlist's does.
             const std::span<const net::Song> tracks{play->songs->tracks};
             const std::optional<std::size_t> first =
@@ -683,6 +686,13 @@ void LibraryView::keep_active_playlist(RequestId request, const DaemonState& sta
     }
 }
 
+void LibraryView::turn_shuffle_on(const DaemonState& state, DaemonLink& link) {
+    shuffle_.turn_on(link);
+    if (const std::optional<RequestId> asked = shuffle_.take_request()) {
+        keep_active_playlist(*asked, state);
+    }
+}
+
 void LibraryView::add_pending_change(QueueChange change, const DaemonState& state) {
     if (pending_changes_.empty()) {
         pending_before_revision_ =
@@ -925,7 +935,16 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
                                               : "None of these songs have a catalog id to play";
         ImGui::SetTooltip("%s", reason);
     }
-    ImGui::SameLine(0.0f, em * 0.7f);
+    chip_beside("Shuffle");
+    ImGui::BeginDisabled(!can_play);
+    if (chip("Shuffle", false)) {
+        turn_shuffle_on(state, link);
+        queue_and_play(queue_in_order(tracks, find_.sorted, random_playable_row(tracks, rng_)),
+                       name, open_id_, name, state, link);
+    }
+    ImGui::SetItemTooltip("Play it in a random order");
+    ImGui::EndDisabled();
+    chip_beside("Refresh");
     if (chip("Refresh", false)) {
         picked_.reset();
         clear_asked_queue();
