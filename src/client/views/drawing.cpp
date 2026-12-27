@@ -149,6 +149,14 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
         }
         break;
     }
+    case Icon::Mini: {
+        // A screen with a small window in its corner: the mini player.
+        const float thick = r * 0.10f;
+        draw.AddRect({c.x - r * 0.44f, c.y - r * 0.32f}, {c.x + r * 0.44f, c.y + r * 0.32f}, ink,
+                     r * 0.06f, thick);
+        draw.AddRectFilled({c.x, c.y}, {c.x + r * 0.30f, c.y + r * 0.20f}, ink, r * 0.03f);
+        break;
+    }
     }
     return pressed && enabled;
 }
