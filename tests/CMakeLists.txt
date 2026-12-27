@@ -789,6 +789,10 @@ if(Python3_FOUND)
     # The CI numbers (tools/ci_report/ci_report.py), on made-up runs.
     add_test(NAME ci_report_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/ci_report/test_ci_report.py")
+    # Build speedups (cmake/BuildSpeed.cmake): compiler cache, lld and deps reuse.
+    add_test(NAME build_speed_tests
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/test_build_speed.py")
+    set_tests_properties(build_speed_tests PROPERTIES ENVIRONMENT "AM_CMAKE=${CMAKE_COMMAND}")
     # What footprint.py and soak.py make of memory that's swapped out. Both read /proc.
     if(LINUX)
         add_test(NAME footprint_tests

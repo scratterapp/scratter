@@ -28,6 +28,11 @@ runs:
           echo "$OPTIONS $VCToolsVersion $ImageVersion"
           if command -v dpkg-query > /dev/null; then dpkg-query -W; fi
         } | sha256sum | cut -c1-16 | sed 's/^/id=/' >> "$GITHUB_OUTPUT"
+    - id: deps
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/deps-cache
+        key: deps-1-${{ runner.os }}-${{ hashFiles('src/client/CMakeLists.txt', 'src/net/CMakeLists.txt', 'tests/CMakeLists.txt', 'cmake/WebView2.cmake') }}
     - id: checks
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -38,12 +43,22 @@ runs:
         PRESET: ${{ inputs.preset }}
         OPTIONS: ${{ inputs.options }}
         HIT: ${{ steps.checks.outputs.cache-hit }}
+        DEPS_HIT: ${{ steps.deps.outputs.cache-hit }}
       run: |
+        deps_dir="$RUNNER_TEMP/deps-cache"
+        cmake_deps_dir="$deps_dir"
+        if command -v cygpath > /dev/null; then
+          cmake_deps_dir=$(cygpath -m "$deps_dir")
+        fi
+        deps_args=()
+        if [ "$DEPS_HIT" = true ] && [ -d "$deps_dir" ]; then
+          deps_args=(-DAM_DEPS_CACHE_DIR="$cmake_deps_dir")
+        fi
         # OPTIONS is several words on purpose.
         if [ "$HIT" = true ]; then
-          cmake --preset "$PRESET" -C .checks.cmake $OPTIONS
+          cmake --preset "$PRESET" -C .checks.cmake "${deps_args[@]}" $OPTIONS
         else
-          cmake --preset "$PRESET" $OPTIONS
+          cmake --preset "$PRESET" "${deps_args[@]}" $OPTIONS
           # On Windows the lines end in \r, which must not end up in an answer.
           # Catch2's version is in tests/CMakeLists.txt, which isn't in the key as most pull
           # requests change it. Its answers name it, so they can be left out.
@@ -51,6 +66,18 @@ runs:
             "build/$PRESET/CMakeCache.txt" > .checks.cmake
           echo "$(wc -l < .checks.cmake) answers kept"
         fi
+        if [ "$DEPS_HIT" != true ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+          rm -rf "$deps_dir"
+          mkdir -p "$deps_dir"
+          for src in "build/$PRESET"/_deps/*-src; do
+            [ -d "$src" ] && cp -R "$src" "$deps_dir/"
+          done
+        fi
+    - if: github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/deps-cache
+        key: ${{ steps.deps.outputs.cache-primary-key }}
     - if: github.ref == 'refs/heads/main' && steps.checks.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
