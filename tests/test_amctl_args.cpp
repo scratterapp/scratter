@@ -86,10 +86,13 @@ TEST_CASE("bad command lines are refused with a reason", "[amctl]") {
     CHECK_FALSE(parse({"pause", "--name", "x"}).has_value()); // --name goes first
 }
 
-TEST_CASE("status and watch take --json and nothing else", "[amctl]") {
+TEST_CASE("status, current and watch take --json and nothing else", "[amctl]") {
     CHECK_FALSE(parse({"status"})->json);
     CHECK(parse({"status", "--json"})->json);
     CHECK(parse({"watch", "--json"})->json);
+    CHECK_FALSE(parse({"current"})->json);
+    CHECK(parse({"current", "--json"})->json);
+    CHECK(parse({"current", "--json"})->command == Command::Current);
     CHECK(parse({"watch", "--json"})->command == Command::Watch);
 
     CHECK_FALSE(parse({"status", "--yaml"}).has_value());

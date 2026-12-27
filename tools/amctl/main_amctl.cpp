@@ -23,6 +23,7 @@
 //   amctl ping           sends Ping and prints how long the Pong took
 //   amctl auth           sends AuthEscalationReq and prints where the Apple
 //                        ID sign-in stands (auth sign-out forgets it)
+//   amctl current        prints the TrackChangedEvent the daemon sends after its hello
 //   amctl watch          prints each PlaybackStateEvent and TrackChangedEvent
 //                        as it arrives, and the queue (asked for with
 //                        QueueGetReq) each time a QueueChangedEvent says it
@@ -391,7 +392,7 @@ int ping(Connection& c) {
     }
 }
 
-// ---- amctl watch -------------------------------------------------------------
+// ---- amctl watch and amctl current -------------------------------------------------------------
 
 void print_state(const PlaybackStateBody& state, bool json) {
     if (json) {
@@ -489,6 +490,21 @@ void print_queue(const QueueList& queue, bool json) {
         }
     }
     std::fflush(stdout);
+}
+
+// What's loaded comes after the hello, by itself.
+int show_track(Connection& c, bool json) {
+    const auto event = wait_for(c, Opcode::TrackChangedEvent);
+    if (!event) {
+        return kExitFailed;
+    }
+    const auto track = decode_body<TrackChangedBody>(event->payload);
+    if (!track) {
+        std::fprintf(stderr, "the daemon sent a track amctl can't read\n");
+        return kExitFailed;
+    }
+    print_track(*track, json);
+    return kExitOk;
 }
 
 std::optional<QueueList> read_queue(const Frame& frame) {
@@ -994,6 +1010,7 @@ int send_request(Connection& c, const Arguments& args) {
     case Command::Toggle: // turned into Play or Pause above
     case Command::Ping:   // main() sends these elsewhere; listed to keep the switch complete
     case Command::Status:
+    case Command::Current:
     case Command::Watch:
     case Command::ShowQueue:
     case Command::QueueRemove:
@@ -1047,6 +1064,8 @@ int main(int argc, char** argv) {
     switch (args->command) {
     case Command::Ping:
         return ping(*connection);
+    case Command::Current:
+        return show_track(*connection, args->json);
     case Command::Watch:
         return watch(*connection, args->json);
     case Command::ShowQueue:
