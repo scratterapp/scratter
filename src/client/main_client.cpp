@@ -557,7 +557,9 @@ int run_window(int argc, char** argv) {
         // The clock on screen moves once a second while music plays.
         // While a daemon starts, the same tick checks that it hasn't ended.
         // And while the library shows a note, it takes the note away in time.
+        // So does the mini player's volume.
         pacer.set_ticking((connected && state.playback == am::common::PlaybackState::Playing) ||
+                          (mini_window.on() && mini_view.volume_shown()) ||
                           (connected && !mini_window.on() &&
                            screen == am::client::Screen::Library && library.note_shown()) ||
                           starter.status().phase == am::client::StartStatus::Phase::Starting);
