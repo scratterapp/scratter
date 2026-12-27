@@ -14,9 +14,9 @@
 namespace am::client {
 
 // What the user asked of the queue: play, remove or move the item at `index` of
-// the list at `revision`.
+// the list at `revision`, or clear it, which needs neither.
 struct QueueEdit {
-    enum class Kind : std::uint8_t { Play, Remove, Move };
+    enum class Kind : std::uint8_t { Play, Remove, Move, Clear };
     Kind kind = Kind::Play;
     std::size_t index = 0;
     std::size_t to = 0; // Move only: where it ends up

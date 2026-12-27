@@ -606,6 +606,8 @@ struct DaemonLink::Impl {
                                QueueRemoveBody{.index = static_cast<std::uint32_t>(r.queue_index),
                                                .revision = r.queue_revision,
                                                .reserved = {}}));
+        case Command::ClearQueue:
+            return transmit(encode_header(make_header(Opcode::QueueClearReq, r.id)));
         case Command::MoveInQueue:
             return transmit(
                 encode_message(make_header(Opcode::QueueMoveReq, r.id),
@@ -771,6 +773,11 @@ RequestId DaemonLink::remove_from_queue(std::size_t index, std::uint32_t revisio
     request.command = Command::RemoveFromQueue;
     request.queue_index = index;
     request.queue_revision = revision;
+    return impl_->enqueue(std::move(request));
+}
+RequestId DaemonLink::clear_queue() {
+    Request request;
+    request.command = Command::ClearQueue;
     return impl_->enqueue(std::move(request));
 }
 RequestId DaemonLink::move_in_queue(std::size_t from, std::size_t to, std::uint32_t revision) {

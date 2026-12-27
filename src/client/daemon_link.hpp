@@ -161,6 +161,9 @@ class DaemonLink {
     // that plays goes on to the next one; moving it leaves it playing.
     RequestId remove_from_queue(std::size_t index, std::uint32_t revision);
     RequestId move_in_queue(std::size_t from, std::size_t to, std::uint32_t revision);
+    // Takes out every item but the one playing, which goes on (#677). A daemon from before autoplay
+    // (AutoplayState::Unsupported) drops the connection.
+    RequestId clear_queue();
     // Plays it, like next(): the queue and its order stay as they are. When the
     // daemon answers Ok while not playing, the link asks it to play, as for
     // replace_queue() with `play_if_paused`.

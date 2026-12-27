@@ -16,7 +16,8 @@ section 3.4.2.
   albums. "Back to Search" returns to the results.
 - `queue_view.cpp`: the queue pane: the daemon's play queue, the song that
   plays lit up, with names from what the library and search loaded
-  (`../queue_text.hpp`). "Queue" in the library's side bar opens it.
+  (`../queue_text.hpp`). "Queue" in the library's side bar opens it. "Clear" at
+  its top takes out every song but the one that plays.
 - `autoplay_button.cpp`: the infinity sign at the top of the queue pane: whether
   similar songs are added before the queue runs out.
 - `settings_view.cpp`: the settings pane: the theme, the equalizer, the Apple ID

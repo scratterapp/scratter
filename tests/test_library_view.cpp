@@ -5226,6 +5226,44 @@ TEST_CASE("the queue panel's autoplay button turns autoplay on and off (#469)",
     }
 }
 
+TEST_CASE("the queue panel's Clear asks for all but the song that plays to go (#677)",
+          "[library][view][queue]") {
+    using am::client::Command;
+    using am::common::AutoplayState;
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 3, 1, 2);
+    scene.state.autoplay = AutoplayState::Off;
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+    const ImVec2 autoplay = autoplay_button_at(scene);
+    const ImVec2 button{autoplay.x - ImGui::GetFontSize() * 3.5f, autoplay.y};
+    const am::client::RequestId before = scene.link->stop();
+
+    SECTION("a click sends one request") {
+        scene.click(button);
+        const auto answer = scene.wait_for_command(Command::ClearQueue);
+        REQUIRE(answer);
+        CHECK(answer->id == before + 1);
+        CHECK(last_edit(scene).kind == QueueEdit::Kind::Clear);
+        CHECK(scene.link->stop() == before + 2);
+    }
+    SECTION("not with only the song that plays") {
+        set_queue_state(scene.state, 1, 0, 3);
+        scene.click(button);
+        CHECK(scene.link->stop() == before + 1);
+    }
+    SECTION("an older daemon is never asked") {
+        scene.state.autoplay = AutoplayState::Unsupported;
+        scene.click(button);
+        CHECK(scene.link->stop() == before + 1);
+    }
+}
+
 TEST_CASE("the queue's rows work around the autoplay heading (#469)",
           "[library][view][queue][autoplay]") {
     const ImVec2 size{960.0f, 600.0f};

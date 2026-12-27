@@ -347,8 +347,8 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
 
-    // The queue, a rounded panel like the side bar, down the right. Its name and the autoplay
-    // button stay while the rest scrolls.
+    // The queue, a rounded panel like the side bar, down the right. Its name and buttons stay
+    // while the rest scrolls.
     if (queue_panel) {
         ImGui::SameLine(0.0f, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
@@ -362,6 +362,18 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
             const float radius = em * 1.05f;
             ImGui::SetCursorPos({queue_width - gap - em * 1.2f - radius * 2.0f, em * 0.8f});
             autoplay_.draw("##autoplay", radius, link);
+            // A daemon from before autoplay doesn't know QueueClearReq either.
+            if (state.queue_list && state.queue_list->items.size() > 1) {
+                const float width = ImGui::CalcTextSize("Clear").x + em * 1.8f; // chip()'s
+                ImGui::SetCursorPos({queue_width - gap - em * 1.8f - radius * 2.0f - width,
+                                     em * 0.8f + radius - ImGui::GetFrameHeight() * 0.5f});
+                if (chip("Clear", false)) {
+                    send_queue_edit({.kind = QueueEdit::Kind::Clear}, state, link);
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Take out every song but the one that plays");
+                }
+            }
         }
         ImGui::SetCursorPos({0.0f, em * 3.1f});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, 0.0f});
@@ -638,6 +650,9 @@ void LibraryView::send_queue_edit(const QueueEdit& edit, const DaemonState& stat
         break;
     case QueueEdit::Kind::Remove:
         request = link.remove_from_queue(edit.index, edit.revision);
+        break;
+    case QueueEdit::Kind::Clear:
+        request = link.clear_queue();
         break;
     case QueueEdit::Kind::Move:
         request = link.move_in_queue(edit.index, edit.to, edit.revision);
