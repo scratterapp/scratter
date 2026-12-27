@@ -3,6 +3,7 @@
 // (views/now_playing.cpp), the signed-in user's playlists (views/library_view.cpp),
 // a search of the Apple Music catalog (views/search_view.cpp) and the play queue
 // (views/queue_view.cpp), or a waiting screen while the daemon isn't there.
+// Ctrl+M turns it into a small mini player kept on top (views/mini_view.cpp).
 // Closing it only disconnects: the music keeps playing in the daemon. SDL3
 // makes the window and reads input, Dear ImGui decides what goes in it, and
 // SDL_Renderer draws it with whatever the machine has (OpenGL or Vulkan on
@@ -33,6 +34,7 @@
 #include "client/daemon_starter.hpp"
 #include "client/frame_pacer.hpp"
 #include "client/live_redraw.hpp"
+#include "client/mini_window.hpp"
 #include "client/now_playing_text.hpp"
 #include "client/start_daemon.hpp"
 #include "client/theme.hpp"
@@ -42,6 +44,7 @@
 #include "client/views/home_view.hpp"
 #include "client/views/imgui_flags.hpp"
 #include "client/views/library_view.hpp"
+#include "client/views/mini_view.hpp"
 #include "client/views/now_playing.hpp"
 #include "client/views/queue_view.hpp"
 #include "client/views/screen.hpp"
@@ -77,10 +80,6 @@
 #include <utility>
 
 namespace {
-
-// Wide enough to show the full-length volume slider in the player bar.
-constexpr int kDefaultWidth = 1024;
-constexpr int kDefaultHeight = 600;
 
 struct Options {
     // Set by --frames: draw this many frames, then quit.
@@ -343,10 +342,11 @@ int run_window(int argc, char** argv) {
                                               : am::client::WindowSettings{};
     constexpr SDL_WindowFlags kWindowFlags =
         SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
+    // Wide enough to show the full-length volume slider in the player bar.
+    const am::client::WindowSize default_size =
+        am::client::scaled(am::client::kDefaultWindowSize, scale);
     const WindowPtr window{
-        SDL_CreateWindow(title.c_str(), static_cast<int>(static_cast<float>(kDefaultWidth) * scale),
-                         static_cast<int>(static_cast<float>(kDefaultHeight) * scale),
-                         kWindowFlags),
+        SDL_CreateWindow(title.c_str(), default_size.width, default_size.height, kWindowFlags),
         &SDL_DestroyWindow};
     if (!window) {
         std::fprintf(stderr, "am-ui: SDL_CreateWindow failed: %s\n", SDL_GetError());
@@ -370,8 +370,9 @@ int run_window(int argc, char** argv) {
     // Present at the screen's refresh rate at most. Not every renderer can
     // (the software one in the tests can't), and that's fine.
     SDL_SetRenderVSync(renderer.get(), 1);
-    SDL_SetWindowMinimumSize(window.get(), static_cast<int>(640.0f * scale),
-                             static_cast<int>(400.0f * scale));
+    const am::client::WindowSize smallest_size =
+        am::client::scaled(am::client::kSmallestWindowSize, scale);
+    SDL_SetWindowMinimumSize(window.get(), smallest_size.width, smallest_size.height);
     std::optional<am::client::WindowPlace> place;
     if (settings.place) {
         place = am::client::restore_window_place(window.get(), *settings.place);
@@ -452,6 +453,8 @@ int run_window(int argc, char** argv) {
     library.set_home(&home_view);
     am::client::AlbumsView albums_view{user_library, &covers};
     library.set_albums(&albums_view);
+    albums_view.set_sort(settings.albums_sort);
+    library.set_playlist_sort(settings.playlists_sort);
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
     library.set_queue(&queue_view);
@@ -459,6 +462,10 @@ int run_window(int argc, char** argv) {
     library.set_settings(&settings_view);
     library.open_screen(settings.screen);
     am::client::Screen screen = am::client::kStartScreen;
+    // The mini player is over whichever screen is open, and leaves it as it was.
+    am::client::MiniWindow mini_window{settings.mini_place, scale};
+    am::client::MiniView mini_view{&covers};
+    bool switch_window = false; // to the mini player or back, after the frame
 
     // The daemon's raise_count when the window last came to the front, and
     // its sign_in_page_count when the window last opened the sign-in page.
@@ -548,10 +555,10 @@ int run_window(int argc, char** argv) {
         // The clock on screen moves once a second while music plays.
         // While a daemon starts, the same tick checks that it hasn't ended.
         // And while the library shows a note, it takes the note away in time.
-        pacer.set_ticking(
-            (connected && state.playback == am::common::PlaybackState::Playing) ||
-            (connected && screen == am::client::Screen::Library && library.note_shown()) ||
-            starter.status().phase == am::client::StartStatus::Phase::Starting);
+        pacer.set_ticking((connected && state.playback == am::common::PlaybackState::Playing) ||
+                          (connected && !mini_window.on() &&
+                           screen == am::client::Screen::Library && library.note_shown()) ||
+                          starter.status().phase == am::client::StartStatus::Phase::Starting);
         // The spectrum's bars move on their own, so while they're shown the
         // window draws about 33 frames a second (FramePacer::kSpectrumFrameMs),
         // until nothing plays and they've fallen to rest. Play wakes the
@@ -563,9 +570,10 @@ int run_window(int argc, char** argv) {
             const bool bars_can_move =
                 state.playback == am::common::PlaybackState::Playing ||
                 !am::client::spectrum_at_rest(telemetry.snapshot().fft_magnitude_db);
-            const bool spectrum_on_screen =
-                screen == am::client::Screen::NowPlaying && now_playing.spectrum_shown();
-            const bool queue_scrolls = screen == am::client::Screen::Library &&
+            const bool spectrum_on_screen = !mini_window.on() &&
+                                            screen == am::client::Screen::NowPlaying &&
+                                            now_playing.spectrum_shown();
+            const bool queue_scrolls = !mini_window.on() && screen == am::client::Screen::Library &&
                                        library.queue_open() && queue_view.scrolling();
             pacer.set_animating(connected &&
                                     ((spectrum_on_screen && bars_can_move) || queue_scrolls),
@@ -579,13 +587,19 @@ int run_window(int argc, char** argv) {
             return;
         }
 
-        if (settings_view.theme() != settings.theme) {
+        const bool theme_changed = settings_view.theme() != settings.theme;
+        if (theme_changed || albums_view.sort() != settings.albums_sort ||
+            library.playlist_sort() != settings.playlists_sort) {
             settings.theme = settings_view.theme();
-            am::client::use_theme(settings.theme);
+            settings.albums_sort = albums_view.sort();
+            settings.playlists_sort = library.playlist_sort();
+            if (theme_changed) {
+                am::client::use_theme(settings.theme);
+            }
             if (settings_folder) {
                 if (auto saved = am::client::save_window_settings(*settings_folder, settings);
                     !saved) {
-                    std::fprintf(stderr, "am-ui: couldn't save the theme: %s\n",
+                    std::fprintf(stderr, "am-ui: couldn't save the settings: %s\n",
                                  saved.error().message().c_str());
                 }
             }
@@ -595,8 +609,21 @@ int run_window(int argc, char** argv) {
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
         am::client::restart_tab_after_escape();
-        if (connected && screen == am::client::Screen::Library) {
+        if (am::client::mini_chord_pressed()) {
+            switch_window = true;
+        }
+        if (mini_window.on()) {
+            if (connected) {
+                library.follow(state);
+            }
+            if (mini_view.draw(fonts, state, telemetry, **link, keys, connected)) {
+                switch_window = true;
+            }
+        } else if (connected && screen == am::client::Screen::Library) {
             library.draw(fonts, state, telemetry, **link, keys, screen);
+            if (library.take_mini_request()) {
+                switch_window = true;
+            }
         } else if (connected) {
             // The library isn't drawn, so it follows the queue from here: the
             // playlist the now-playing view names goes when the queue changes.
@@ -631,6 +658,9 @@ int run_window(int argc, char** argv) {
         const bool page_scrolled = library.take_scrolled();
         if (albums_view.take_scrolled() || page_scrolled) {
             pacer.on_event(); // ImGui only scrolls in the frame after it's asked to
+        }
+        if (search_view.take_scrolled()) {
+            pacer.on_event(); // the same
         }
         // A cover that got no answer is asked for again by a frame drawn once its
         // wait is over, and with nothing playing no other frame may come (#544).
@@ -686,16 +716,26 @@ int run_window(int argc, char** argv) {
 
         drag.ended();
         update_window(keys);
-        am::client::follow_window_place(place, window.get());
+        // Here and not while drawing: it resizes the window, which sends events.
+        if (std::exchange(switch_window, false)) {
+            mini_window.toggle(window.get(), place);
+            ImGui::SetNavCursorVisible(false); // or the player's keys stay ImGui's
+            pacer.on_event();
+        }
+        mini_window.follow(window.get(), place);
     }
-    am::client::follow_window_place(place, window.get());
+    mini_window.follow(window.get(), place);
     // Not after --frames, which is a measurement and not someone's window.
     const am::client::LibraryScreen last_screen = library.screen_to_remember();
     if (settings_folder && !options->frame_limit &&
-        (place != settings.place || last_screen != settings.screen)) {
+        (place != settings.place || mini_window.place() != settings.mini_place ||
+         last_screen != settings.screen)) {
         // Read again: another window may have saved a theme meanwhile.
         settings = am::client::load_window_settings(*settings_folder);
         settings.place = place;
+        if (mini_window.place()) {
+            settings.mini_place = mini_window.place();
+        }
         settings.screen = last_screen;
         if (auto saved = am::client::save_window_settings(*settings_folder, settings); !saved) {
             std::fprintf(stderr, "am-ui: couldn't save where the window was: %s\n",
