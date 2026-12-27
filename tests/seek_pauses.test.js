@@ -338,11 +338,14 @@ test('a seek within the loaded part plays on from there at once', async () => {
 });
 
 test('a seek past the loaded part, or to before it, plays on from there (#627)', async () => {
-    await withPlayer({ at: 40 }, async (player) => {
-        for (const to of [150, 20, 0, 189]) {
-            playsOn(await player.seek(to), { limit: kLoadLimit });
-        }
-    });
+    // With a next song queued the page loads the song again; without, MusicKit seeks (#534).
+    for (const queue of ['1 2', '1']) {
+        await withPlayer({ at: 40, queue }, async (player) => {
+            for (const to of [150, 20, 0, 189]) {
+                playsOn(await player.seek(to), { limit: kLoadLimit });
+            }
+        });
+    }
 });
 
 test('a seek to near the end plays the rest, then the next song (#627)', async () => {

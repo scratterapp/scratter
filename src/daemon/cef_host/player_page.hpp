@@ -901,7 +901,9 @@ function songElement() {
 
 // Whether element `e` can play from `at` seconds without MusicKit's help.
 function hasLoaded(e, at) {
-  if (at >= e.duration) return true; // its end
+  // Its end. But a joined song can go on past the end of the element, which may only
+  // be as long as what has loaded.
+  if (!joined && at >= e.duration) return true;
   const ranges = e.buffered;
   for (let i = 0; i < ranges.length; ++i) {
     if (ranges.start(i) <= at && at < ranges.end(i)) return true;
