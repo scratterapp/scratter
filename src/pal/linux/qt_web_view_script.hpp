@@ -68,7 +68,7 @@ Object.defineProperty(window.chrome, 'webview', { value: host });
 
 // Collects 4096 frames (85 ms at 48 kHz) at a time, as each POST costs over a
 // millisecond of CPU. That's half of what the daemon keeps ready
-// (BrowserHost::audio_target_frames()); blocks as big as that would run it dry.
+// (web_view_host.cpp); blocks as big as that would run it dry.
 // Where the sound stops, as in a seek, what's held goes at once, or it would
 // be heard after the jump.
 const kWorklet = `
@@ -105,13 +105,13 @@ class AmTap extends AudioWorkletProcessor {
   process(inputs) {
     const input = inputs[0];
     if (!this.on || !this.out || !input || input.length === 0) return true;
-    const left = input[0];
-    const quiet = left[0] === 0 && left[left.length - 1] === 0;
+    // Every sample, as very quiet music has zeros here and there.
+    const quiet = input.every((side) => side.every((sample) => sample === 0));
     if (quiet && !this.quiet) this.send();
     this.quiet = quiet;
-    this.block.set(left, this.held);
+    this.block.set(input[0], this.held);
     this.block.set(input[input.length > 1 ? 1 : 0], kFrames + this.held);
-    this.held += left.length;
+    this.held += input[0].length;
     if (this.held >= kFrames) this.send();
     return true;
   }
