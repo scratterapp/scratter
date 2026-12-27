@@ -205,28 +205,28 @@ struct QueueRowText {
     return micros;
 }
 
-// The headings between the queue's rows (#469): one over the songs autoplay added at the end, and
-// one over what the user added after those. Autoplay's songs further up get none: the user played
-// or moved something in behind them, so they're part of the queue like any other.
+// The headings between the queue's rows (#469): one over the songs autoplay or a station added at
+// the end, and one over what the user added after those. Such songs further up get none: the user
+// played or moved something in behind them, so they're part of the queue like any other.
 //
 // A heading is as tall as a row, so the pane counts in lines: rows and headings together.
 struct QueueHeadings {
-    std::optional<std::size_t> autoplay; // the row right under it
+    std::optional<std::size_t> added; // the row right under it
     std::optional<std::size_t> yours;
+    bool station = false; // `added` is a station's, not autoplay's
 
     bool operator==(const QueueHeadings&) const = default;
 
     [[nodiscard]] std::size_t line_of(std::size_t row) const {
-        return row + std::size_t{autoplay && *autoplay <= row} +
-               std::size_t{yours && *yours <= row};
+        return row + std::size_t{added && *added <= row} + std::size_t{yours && *yours <= row};
     }
     [[nodiscard]] std::size_t count() const {
-        return std::size_t{autoplay.has_value()} + std::size_t{yours.has_value()};
+        return std::size_t{added.has_value()} + std::size_t{yours.has_value()};
     }
     // The row on a line, or the one under it if it's a heading.
     [[nodiscard]] std::size_t row_at(std::size_t line) const {
         std::size_t row = line;
-        if (autoplay && line > *autoplay) {
+        if (added && line > *added) {
             --row;
         }
         if (yours && row > *yours) {
@@ -238,21 +238,20 @@ struct QueueHeadings {
 };
 
 [[nodiscard]] inline QueueHeadings queue_headings(const common::QueueList& list) {
-    const auto added = [&](std::size_t row) {
-        return list.items[row].added_by == common::AddedBy::Autoplay;
-    };
+    using common::AddedBy;
     std::size_t end = list.items.size();
-    while (end > 0 && !added(end - 1)) {
+    while (end > 0 && list.items[end - 1].added_by == AddedBy::User) {
         --end;
     }
     if (end == 0) {
         return {};
     }
+    const AddedBy who = list.items[end - 1].added_by;
     std::size_t first = end - 1;
-    while (first > 0 && added(first - 1)) {
+    while (first > 0 && list.items[first - 1].added_by == who) {
         --first;
     }
-    QueueHeadings headings{.autoplay = first, .yours = {}};
+    QueueHeadings headings{.added = first, .yours = {}, .station = who == AddedBy::Station};
     if (end < list.items.size()) {
         headings.yours = end;
     }

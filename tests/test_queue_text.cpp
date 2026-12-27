@@ -361,18 +361,22 @@ TEST_CASE("autoplay's songs at the end get a heading, and so does what the user 
     };
     CHECK(headings({}) == QueueHeadings{});
     CHECK(headings({User, User}) == QueueHeadings{});
-    CHECK(headings({User, Autoplay, Autoplay}) == QueueHeadings{.autoplay = 1, .yours = {}});
-    CHECK(headings({Autoplay}) == QueueHeadings{.autoplay = 0, .yours = {}});
-    CHECK(headings({User, Autoplay, User, User}) == QueueHeadings{.autoplay = 1, .yours = 2});
+    CHECK(headings({User, Autoplay, Autoplay}) == QueueHeadings{.added = 1, .yours = {}});
+    CHECK(headings({Autoplay}) == QueueHeadings{.added = 0, .yours = {}});
+    CHECK(headings({User, Autoplay, User, User}) == QueueHeadings{.added = 1, .yours = 2});
     // Only the last ones: the user put a song behind the first.
-    CHECK(headings({User, Autoplay, User, Autoplay}) == QueueHeadings{.autoplay = 3, .yours = {}});
+    CHECK(headings({User, Autoplay, User, Autoplay}) == QueueHeadings{.added = 3, .yours = {}});
+    // A station's songs (#484), and not autoplay's from before it.
+    CHECK(headings({Station, Station}) == QueueHeadings{.added = 0, .yours = {}, .station = true});
+    CHECK(headings({Autoplay, Station, User}) ==
+          QueueHeadings{.added = 1, .yours = 2, .station = true});
 }
 
 TEST_CASE("the queue's lines are its rows with the headings between", "[queue]") {
     for (const QueueHeadings& headings :
-         {QueueHeadings{}, QueueHeadings{.autoplay = 0, .yours = {}},
-          QueueHeadings{.autoplay = 2, .yours = {}}, QueueHeadings{.autoplay = 2, .yours = 3},
-          QueueHeadings{.autoplay = 1, .yours = 5}}) {
+         {QueueHeadings{}, QueueHeadings{.added = 0, .yours = {}},
+          QueueHeadings{.added = 2, .yours = {}}, QueueHeadings{.added = 2, .yours = 3},
+          QueueHeadings{.added = 1, .yours = 5}}) {
         constexpr std::size_t kRows = 6;
         std::vector<std::size_t> rows;
         std::vector<std::size_t> headed;
@@ -381,7 +385,7 @@ TEST_CASE("the queue's lines are its rows with the headings between", "[queue]")
         }
         CHECK(rows == std::vector<std::size_t>{0, 1, 2, 3, 4, 5});
         CHECK(headed.size() == headings.count());
-        CHECK((!headings.autoplay || headed.at(0) == *headings.autoplay));
+        CHECK((!headings.added || headed.at(0) == *headings.added));
         CHECK((!headings.yours || headed.at(1) == *headings.yours));
         for (std::size_t row = 0; row < kRows; ++row) {
             CHECK(headings.row_at(headings.line_of(row)) == row);

@@ -2779,6 +2779,75 @@ TEST_CASE("Home lists what Apple put together, and a click plays it (#484)", "[l
     }
 }
 
+TEST_CASE("Home plays a station, once at a time (#484)", "[library][home]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    // A live one, which can't be played, and one that can.
+    scene.server.answer(
+        am::net::recommendations_request("dev", "usr", "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"6-b","relationships":{"contents":{"data":[)"
+                R"({"id":"ra.9","type":"stations","attributes":{"name":"Live Radio","isLive":true}},)"
+                R"({"id":"ra.1","type":"stations","attributes":{"name":"Sample Mood"}}]}}}]})"});
+    am::client::HomeView home{scene.library};
+    scene.view.set_home(&home);
+    const bool offered = GENERATE(true, false);
+    scene.state.autoplay = offered ? am::common::AutoplayState::Off
+                                   : am::common::AutoplayState::Unsupported; // an older daemon
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.home_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.home_open());
+    for (int i = 0; i < 500 && !scene.library.state().home.page; ++i) {
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(scene.library.state().home.page);
+
+    int y = 130;
+    const auto click = [&] {
+        scene.click({size.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+    };
+    for (; y < 480 && home.asked_station() == 0; y += 12) {
+        click();
+    }
+    REQUIRE((home.asked_station() != 0) == offered);
+    if (!offered) {
+        return;
+    }
+    CHECK(home.asked_id() == "ra.1");
+    const auto sent = scene.wait_for_command(Command::PlayStation);
+    REQUIRE(sent);
+    CHECK(sent->id == home.asked_station());
+    CHECK(scene.library.state().item_songs.id == 0); // its songs aren't ours to fetch
+    click();
+    CHECK(home.asked_station() == sent->id); // still waiting for that one
+
+    SECTION("it plays") {
+        scene.state.station_result = am::client::CommandResult{
+            .id = sent->id, .command = Command::PlayStation, .outcome = CommandOutcome::Ok};
+    }
+    SECTION("it has no songs") {
+        scene.state.station_result = am::client::CommandResult{
+            .id = sent->id, .command = Command::PlayStation, .outcome = CommandOutcome::Failed};
+    }
+    SECTION("the daemon refuses it") {
+        scene.state.last_result = am::client::CommandResult{
+            .id = sent->id, .command = Command::PlayStation, .outcome = CommandOutcome::Failed};
+    }
+    scene.frame();
+    for (y = 130; y < 480 && home.asked_station() == sent->id; y += 12) {
+        click();
+    }
+    CHECK(home.asked_station() > sent->id);
+}
+
 TEST_CASE("Home shows what was played last first, and only once (#680)", "[library][home]") {
     const ImVec2 size{960.0f, 600.0f};
     const Headless imgui{size};

@@ -317,7 +317,11 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     // Over the pane it was opened from, which stays lit in the side bar.
     item_page_ = item_page_ && signed_in && albums_ != nullptr && albums_->page_open();
     if (home_open_ && !item_page_ && home_ != nullptr && signed_in) {
-        home_->draw(fonts, refused(home_->asked_id()), song_menu_);
+        const RequestId before = home_->asked_station();
+        home_->draw(fonts, state, link, refused(home_->asked_id()), song_menu_);
+        if (search_ != nullptr && home_->asked_station() != before) {
+            search_->forget_play(); // the station plays instead
+        }
     } else if ((albums_open_ || item_page_) && albums_ != nullptr && signed_in) {
         if (const auto play = albums_->draw(fonts, state, link, song_menu_, active_playlist_id_,
                                             refused(albums_->open_id()), asked_label_)) {

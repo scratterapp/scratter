@@ -28,16 +28,40 @@ constexpr std::string_view kRecentTitle = "Recently played";
 // of the page, whose tiles must keep their ids.
 constexpr std::size_t kRecentTiles = 1000;
 
-// Apple's own recommendations may have the group too, further down.
-bool shows_recent(const net::Recommendation& group) {
-    return plain_letters(group.title) == plain_letters(kRecentTitle) &&
-           std::ranges::any_of(group.items, has_item_songs);
+// A live station (Apple Music 1) is a stream, which the daemon can't play.
+bool is_playable_station(const net::HomeItem& item) {
+    return item.kind == net::HomeItemKind::Station && !item.is_live &&
+           common::is_station_id(item.id);
 }
 
 } // namespace
 
-void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu) {
+void HomeView::follow_station(const DaemonState& state) {
+    if (!station_) {
+        return;
+    }
+    // Refused at once: the player bar says why.
+    const bool refused = state.last_result && state.last_result->id == station_->request &&
+                         state.last_result->outcome != CommandOutcome::Ok;
+    // A newer one's answer means this one's went by unseen.
+    const bool done = state.station_result && state.station_result->id >= station_->request;
+    if (!refused && !done) {
+        return;
+    }
+    if (!refused && state.station_result->id == station_->request) {
+        if (state.station_result->outcome == CommandOutcome::Ok) {
+            refresh_at_ = std::chrono::steady_clock::now() + refresh_after_play_;
+        } else {
+            player_.refuse(station_->name, "it has no songs to play right now");
+        }
+    }
+    station_.reset();
+}
+
+void HomeView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
+                    std::string_view problem, SongMenu& menu) {
     using namespace palette;
+    follow_station(state);
     library_.load_home();
     const HomeState home = library_.state().home;
     const float em = ImGui::GetFontSize();
@@ -71,11 +95,21 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu
         return;
     }
 
+    // A daemon from before autoplay hangs up on a PlayStationReq.
+    const bool plays_stations = state.autoplay != common::AutoplayState::Unsupported;
+    const auto shown = [plays_stations](const net::HomeItem& item) {
+        return has_item_songs(item) || (plays_stations && is_playable_station(item));
+    };
+    // Apple's own recommendations may have the group too, further down.
+    const auto shows_recent = [&shown](const net::Recommendation& group) {
+        return plain_letters(group.title) == plain_letters(kRecentTitle) &&
+               std::ranges::any_of(group.items, shown);
+    };
     const CoverGrid grid = CoverGrid::fit();
     bool any = false;
     const auto draw_group = [&](std::string_view title, std::span<const net::HomeItem> items,
                                 std::size_t& which) {
-        if (std::ranges::none_of(items, has_item_songs)) {
+        if (std::ranges::none_of(items, shown)) {
             return;
         }
         any = true;
@@ -86,21 +120,30 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu
         ImGui::Dummy({0.0f, em * 0.2f});
         int column = 0;
         for (const net::HomeItem& item : items) {
-            if (!has_item_songs(item)) {
+            if (!shown(item)) {
                 continue;
             }
             if (column != 0) {
                 ImGui::SameLine(0.0f, grid.gap);
             }
-            const bool waiting = player_.waiting_for(item.id);
+            const bool waiting =
+                player_.waiting_for(item.id) || (station_ && station_->id == item.id);
             if (cover_tile(item, which++, grid, waiting, covers_, menu, library_) && !waiting) {
-                player_.ask(item.href, item.id, item_name(item));
+                if (item.kind == net::HomeItemKind::Station) {
+                    player_.sent(item.id, item_name(item));
+                    last_station_ = link.play_station(item.id);
+                    station_ = {.request = last_station_,
+                                .id = std::string{item.id},
+                                .name = std::string{item_name(item)}};
+                } else {
+                    station_.reset();
+                    player_.ask(item.href, item.id, item_name(item));
+                }
             }
             column = (column + 1) % grid.columns;
         }
     };
-    const bool recent_first =
-        home.recent && std::ranges::any_of(home.recent->items, has_item_songs);
+    const bool recent_first = home.recent && std::ranges::any_of(home.recent->items, shown);
     if (recent_first) {
         std::size_t which = kRecentTiles;
         draw_group(kRecentTitle, home.recent->items, which);
@@ -110,13 +153,15 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu
         if (recent_first && shows_recent(group)) {
             // Its tiles still count: the ids after them must not change when
             // the row above comes late.
-            which += static_cast<std::size_t>(std::ranges::count_if(group.items, has_item_songs));
+            which += static_cast<std::size_t>(std::ranges::count_if(group.items, shown));
             continue;
         }
         draw_group(group.title.empty() ? "For you" : group.title, group.items, which);
     }
-    ImGui::Dummy({0.0f, em * 1.0f});
-    text(any ? "Stations aren't shown yet." : "Nothing to show yet.", kTextDim);
+    if (!any) {
+        ImGui::Dummy({0.0f, em * 1.0f});
+        text("Nothing to show yet.", kTextDim);
+    }
 }
 
 std::optional<ItemPlayer::Play> HomeView::take_play(std::mt19937_64* shuffle) {

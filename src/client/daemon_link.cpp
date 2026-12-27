@@ -59,6 +59,7 @@ struct Request {
     bool shuffle = false;                     // SetShuffle only
     bool autoplay = false;                    // SetAutoplay only
     EqualizerBody equalizer{};                // SetEqualizer only
+    PlayStationBody station{};                // PlayStation only
     TrackSource source = TrackSource::Tone;   // LoadTrack only
     std::uint64_t position_micros = 0;        // Seek only
     std::uint64_t catalog_id = 0;             // LoadTrack of TrackSource::Catalog only
@@ -103,6 +104,7 @@ struct DaemonLink::Impl {
     std::optional<Clock::time_point> hello_deadline; // set until the HelloAck arrives
     Clock::time_point settled_at{};                  // HelloAck + first_reply_timeout (#530)
     std::vector<Pending> pending;
+    std::optional<RequestId> station; // Acked, and its StationResultEvent still to come
     Clock::time_point next_connect_at{};
     QueueFetch queue_fetch; // when to send the link's own QueueGetReq (#359)
 
@@ -196,11 +198,43 @@ struct DaemonLink::Impl {
             if (!p.silent) {
                 finish(p.id, p.command, lost);
             }
+            if (p.command == Command::PlayStation) {
+                station = p.id; // its Ack was still to come
+            }
+        }
+        if (const auto asked = std::exchange(station, std::nullopt)) {
+            finish_station(*asked, lost);
         }
         pending.clear();
         set_status(status, error);
         next_connect_at = Clock::now() + options.retry_interval;
         arm_timer();
+    }
+
+    void finish_station(RequestId id, CommandOutcome outcome) {
+        publish([&](DaemonState& s) {
+            s.station_result = CommandResult{id, Command::PlayStation, outcome};
+        });
+    }
+
+    // For what a click started, when it leaves the player paused or stopped.
+    void play_unless_playing() {
+        PlaybackState current = PlaybackState::Stopped;
+        {
+            std::lock_guard lock(mutex);
+            current = state.playback;
+        }
+        if (current == PlaybackState::Playing || current == PlaybackState::Buffering) {
+            return;
+        }
+        const RequestId play_id = take_seq_id();
+        if (send_frame(encode_header(make_header(Opcode::PlayReq, play_id)))) {
+            pending.push_back({.id = play_id,
+                               .command = Command::Play,
+                               .deadline = answer_deadline(),
+                               .play_if_paused = false,
+                               .silent = true});
+        }
     }
 
     // Sends one frame. A full socket means the daemon has stopped reading
@@ -434,6 +468,22 @@ struct DaemonLink::Impl {
             });
             return true;
         }
+        case Opcode::StationResultEvent: {
+            auto body = decode_body<CommandResultBody>(payload);
+            if (!body) {
+                return false;
+            }
+            if (station == body->request_seq_id) {
+                station.reset();
+            }
+            const CommandOutcome outcome = outcome_of(body->status);
+            finish_station(body->request_seq_id, outcome);
+            if (outcome == CommandOutcome::Ok && channel) {
+                play_unless_playing();
+                arm_timer();
+            }
+            return true;
+        }
         case Opcode::RaiseWindowEvent: {
             if (!expect_no_body(payload)) {
                 return false;
@@ -460,22 +510,15 @@ struct DaemonLink::Impl {
                 if (done.command == Command::GetQueue && outcome != CommandOutcome::Ok) {
                     queue_fetch.refused(); // no list is coming
                 }
+                if (done.command == Command::PlayStation) {
+                    if (outcome == CommandOutcome::Ok) {
+                        station = done.id; // a StationResultEvent follows
+                    } else {
+                        finish_station(done.id, outcome);
+                    }
+                }
                 if (done.play_if_paused && outcome == CommandOutcome::Ok && channel) {
-                    PlaybackState current = PlaybackState::Stopped;
-                    {
-                        std::lock_guard lock(mutex);
-                        current = state.playback;
-                    }
-                    if (current != PlaybackState::Playing && current != PlaybackState::Buffering) {
-                        const RequestId play_id = take_seq_id();
-                        if (send_frame(encode_header(make_header(Opcode::PlayReq, play_id)))) {
-                            pending.push_back({.id = play_id,
-                                               .command = Command::Play,
-                                               .deadline = answer_deadline(),
-                                               .play_if_paused = false,
-                                               .silent = true});
-                        }
-                    }
+                    play_unless_playing();
                 }
                 arm_timer();
             }
@@ -574,6 +617,11 @@ struct DaemonLink::Impl {
         case Command::SetAutoplay:
             return transmit(encode_message(make_header(Opcode::SetAutoplayReq, r.id),
                                            SetAutoplayBody{.on = std::uint8_t{r.autoplay}}));
+        case Command::PlayStation:
+            if (!is_valid(r.station)) {
+                return SendResult::BadRequest;
+            }
+            return transmit(encode_message(make_header(Opcode::PlayStationReq, r.id), r.station));
         case Command::SetEqualizer:
             return transmit(
                 encode_message(make_header(Opcode::SetEqualizerReq, r.id), r.equalizer));
@@ -725,6 +773,13 @@ RequestId DaemonLink::set_autoplay(bool on) {
     Request request;
     request.command = Command::SetAutoplay;
     request.autoplay = on;
+    return impl_->enqueue(std::move(request));
+}
+RequestId DaemonLink::play_station(std::string_view station_id) {
+    Request request;
+    request.command = Command::PlayStation;
+    // An id that isn't one stays empty, which send_request() refuses.
+    request.station = common::make_play_station(station_id).value_or(PlayStationBody{});
     return impl_->enqueue(std::move(request));
 }
 RequestId DaemonLink::set_equalizer(const EqualizerBody& wanted) {

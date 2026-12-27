@@ -250,7 +250,10 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
             if (headings_.heading_at(static_cast<std::size_t>(line))) {
                 const ImVec2 at = ImGui::GetCursorScreenPos();
                 ImGui::SetCursorScreenPos({left, at.y + row_height - em * 1.4f});
-                small_caps(fonts, index == headings_.yours ? "ADDED BY YOU" : "AUTOPLAY", kTextDim);
+                const char* const heading = index == headings_.yours ? "ADDED BY YOU"
+                                            : headings_.station      ? "STATION"
+                                                                     : "AUTOPLAY";
+                small_caps(fonts, heading, kTextDim);
                 ImGui::SetCursorScreenPos({left, at.y});
                 ImGui::Dummy({right - left, row_height});
                 continue;
