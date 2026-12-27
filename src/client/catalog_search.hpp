@@ -24,9 +24,12 @@ class CredentialVault;
 
 namespace am::client {
 
+// Charts are numbered from here, so a page of them is never taken for a search's.
+inline constexpr std::uint64_t kFirstCharts = std::uint64_t{1} << 63U;
+
 // `arena` is declared first so it outlives `results`.
 struct SearchPage {
-    std::uint64_t search = 0;
+    std::uint64_t search = 0; // which search, or kFirstCharts and up for charts
     std::string term;
     common::LinearArena arena;
     net::SearchResults results;
@@ -80,6 +83,12 @@ struct CatalogSearchOptions {
     std::function<std::chrono::steady_clock::time_point()> now;
 };
 
+// Apple's most played, shown before anything is searched for (#681).
+struct Charts {
+    std::shared_ptr<const SearchPage> page; // null until they're here
+    bool failed = false;                    // the last try to get them
+};
+
 using TokenSource = std::function<std::expected<std::string, std::string>()>;
 
 [[nodiscard]] std::expected<std::string, std::string> developer_token_from_keyring();
@@ -115,6 +124,11 @@ class CatalogSearch {
     [[nodiscard]] std::uint64_t store_changes() const;
 
     [[nodiscard]] SearchState state() const;
+
+    // Fetches the store's charts unless they're here and still fresh, or were asked for a moment
+    // ago. Cheap enough for each frame that shows them.
+    void load_charts();
+    [[nodiscard]] Charts charts() const;
 
     // Each id is asked once, except that failures which may pass are retried with backoff. `ids` go
     // ahead of earlier ones, so pass the rows on screen last.

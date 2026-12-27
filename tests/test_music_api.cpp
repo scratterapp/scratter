@@ -54,6 +54,15 @@ TEST_CASE("an artist is asked for with their top songs and albums", "[music-api]
     CHECK(am::net::HttpClient::allowed_url(request.url));
 }
 
+TEST_CASE("the charts request asks one store for all three kinds (#681)", "[music-api]") {
+    const auto request = am::net::catalog_charts_request("eyJ.test.token", "gb", 10);
+    CHECK(request.url == "https://api.music.apple.com/v1/catalog/gb/charts"
+                         "?types=songs,albums,playlists&limit=10");
+    REQUIRE(request.headers.size() == 1);
+    CHECK(request.headers[0].value == "Bearer eyJ.test.token");
+    CHECK(am::net::catalog_charts_request("t", "us", 1000).url.ends_with("&limit=25"));
+}
+
 TEST_CASE("a token as long as a real one goes into the header whole", "[music-api]") {
     const std::string token(500, 'k'); // real developer tokens are a few hundred bytes
     const auto request = catalog_search_request(token, "us", "x", 5);

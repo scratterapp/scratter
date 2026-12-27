@@ -121,6 +121,8 @@ class Playback {
     // what's loaded next plays (#663).
     [[nodiscard]] CommandStatus remove(std::size_t index, std::uint32_t revision);
     [[nodiscard]] CommandStatus move_item(std::size_t from, std::size_t to, std::uint32_t revision);
+    // Clear (#677): the item that plays, or the one a switch is on its way to, goes on alone.
+    void clear_queue();
     // Plays that item with the queue as it is, as press_next() does the next one.
     [[nodiscard]] CommandStatus play_from_queue(std::size_t index, std::uint32_t revision);
     // Shuffle (#468), the daemon's like the repeat mode. True if that changed it.

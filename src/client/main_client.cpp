@@ -331,10 +331,10 @@ int run_window(int argc, char** argv) {
     if (scale <= 0.0f) {
         scale = 1.0f;
     }
-    // The theme picked last time (#470), where the window was (#610) and on which
-    // screen (#684). Without a settings folder it's the usual ones, and a change
-    // is only for this run. The same goes for a window with a --name of its own
-    // (#542).
+    // The theme (#470) and text size (#683) picked last time, where the window was
+    // (#610) and on which screen (#684). Without a settings folder it's the usual
+    // ones, and a change is only for this run. The same goes for a window with a
+    // --name of its own (#542).
     const auto settings_folder =
         am::client::window_settings_folder(options->daemon_name, am::pal::settings_dir);
     am::client::WindowSettings settings = settings_folder
@@ -393,7 +393,7 @@ int run_window(int argc, char** argv) {
     // second; a steady one needs none while nothing happens.
     io.ConfigInputTextCursorBlink = false;
     am::client::use_theme(settings.theme);
-    am::client::apply_style(scale);
+    am::client::apply_style(scale * am::client::text_factor(settings.text_size));
     const am::client::Fonts fonts = am::client::load_fonts();
     imgui.platform_backend_started =
         ImGui_ImplSDL3_InitForSDLRenderer(window.get(), renderer.get());
@@ -458,7 +458,8 @@ int run_window(int argc, char** argv) {
     // The queue names its songs from what the library and the search loaded.
     am::client::QueueView queue_view{&user_library, &catalog_search};
     library.set_queue(&queue_view);
-    am::client::SettingsView settings_view{settings.theme, AM_CLIENT_VERSION, AM_REPO_URL};
+    am::client::SettingsView settings_view{settings.theme, AM_CLIENT_VERSION, AM_REPO_URL,
+                                           settings.text_size};
     library.set_settings(&settings_view);
     library.open_screen(settings.screen);
     am::client::Screen screen = am::client::kStartScreen;
@@ -487,7 +488,7 @@ int run_window(int argc, char** argv) {
     const auto update_window = [&](const am::client::PlayerKeys& keys) {
         // A copy, so the connection thread can carry on while this frame is
         // drawn from a state that doesn't change under it.
-        const am::client::DaemonState state = (*link)->state();
+        am::client::DaemonState state = (*link)->state();
         // Connected and the daemon has said both its play state and what's
         // loaded. Between the two the waiting view stays up, so the window
         // never flashes "stopped, volume 0" or "No song loaded" for a frame.
@@ -518,14 +519,15 @@ int run_window(int argc, char** argv) {
             pacer.on_event(); // a daemon that ended wakes nothing by itself
         }
         telemetry.update(state);
+        // Every frame, whichever view is shown: a playlist opened and left
+        // before the queue is looked at still names the queue's songs.
+        queue_view.follow(state);
+        am::client::name_unloaded_song(state, queue_view.known());
         // Before a hidden window returns below: the taskbar shows it then too (#622).
         if (std::string now = am::client::title_with_song(state, title); now != shown_title) {
             shown_title = std::move(now);
             SDL_SetWindowTitle(window.get(), shown_title.c_str());
         }
-        // Every frame, whichever view is shown: a playlist opened and left
-        // before the queue is looked at still names the queue's songs.
-        queue_view.follow(state);
         if (connected) {
             startup.connected(link_started, state, telemetry);
         }
@@ -587,14 +589,18 @@ int run_window(int argc, char** argv) {
             return;
         }
 
-        const bool theme_changed = settings_view.theme() != settings.theme;
-        if (theme_changed || albums_view.sort() != settings.albums_sort ||
+        const bool look_changed = settings_view.theme() != settings.theme ||
+                                  settings_view.text_size() != settings.text_size;
+        if (look_changed || albums_view.sort() != settings.albums_sort ||
             library.playlist_sort() != settings.playlists_sort) {
             settings.theme = settings_view.theme();
+            settings.text_size = settings_view.text_size();
             settings.albums_sort = albums_view.sort();
             settings.playlists_sort = library.playlist_sort();
-            if (theme_changed) {
+            if (look_changed) {
+                // Here, between frames, where the style may change.
                 am::client::use_theme(settings.theme);
+                am::client::apply_style(scale * am::client::text_factor(settings.text_size));
             }
             if (settings_folder) {
                 if (auto saved = am::client::save_window_settings(*settings_folder, settings);

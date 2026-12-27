@@ -237,6 +237,12 @@ class CatalogParser {
     [[nodiscard]] std::expected<ArtistPage, ParseError>
     parse_artist(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
 
+    // GET /v1/catalog/{storefront}/charts?types=songs,albums,playlists: the
+    // first chart of each kind, which is the most played one. Any kind Apple
+    // left out is empty.
+    [[nodiscard]] std::expected<SearchResults, ParseError>
+    parse_charts(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
+
     // GET /v1/me/library/playlists: a page of the user's playlists (may be
     // empty), with its `next` pagination path if any.
     [[nodiscard]] std::expected<PlaylistPage, ParseError>

@@ -105,6 +105,7 @@ struct Fixture {
         hooks.move = [this](const QueueMoveBody& body) {
             return playback->move_item(body.from, body.to, body.revision);
         };
+        hooks.clear_queue = [this] { playback->clear_queue(); };
         hooks.play_item = [this](const QueuePlayItemBody& body) {
             return playback->play_from_queue(body.index, body.revision);
         };
@@ -370,6 +371,21 @@ TEST_CASE("removing the item that plays switches, stops, then empties", "[server
     CHECK(track.source == TrackSource::None);
     CHECK(track.queue_index == kNoQueueIndex);
     f.nothing_more();
+}
+
+TEST_CASE("clearing the queue leaves what plays, and everyone hears it (#677)", "[server][queue]") {
+    Fixture f;
+    const std::uint32_t revision = f.play_songs(3);
+
+    CHECK(f.answer(f.send(Opcode::QueueClearReq)) == CommandStatus::Ok);
+    CHECK(f.queue_changed() == revision + 1);
+    CHECK(f.ids() == Ids{1});
+    CHECK(f.playback->state() == PlaybackState::Playing);
+
+    // Nothing left to take out: an Ack, and nobody hears of it.
+    CHECK(f.answer(f.send(Opcode::QueueClearReq)) == CommandStatus::Ok);
+    f.nothing_more();
+    CHECK(f.published == 0);
 }
 
 TEST_CASE("shuffle is told with the state and the queue", "[server][shuffle]") {

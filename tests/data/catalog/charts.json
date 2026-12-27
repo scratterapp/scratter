@@ -1,0 +1,61 @@
+{
+  "results": {
+    "songs": [
+      {
+        "chart": "most-played",
+        "name": "Top Songs",
+        "orderId": "most-played:songs",
+        "href": "/v1/catalog/us/charts?chart=most-played&limit=2&types=songs",
+        "next": "/v1/catalog/us/charts?chart=most-played&offset=2&types=songs",
+        "data": [
+          {
+            "id": "1440857786",
+            "type": "songs",
+            "attributes": {
+              "albumName": "Rooms Without Doors",
+              "artistName": "The Sample Quartet",
+              "durationInMillis": 215347,
+              "name": "Hallway Light"
+            }
+          },
+          {
+            "id": "1440857787",
+            "type": "songs",
+            "attributes": {
+              "albumName": "Rooms Without Doors",
+              "artistName": "The Sample Quartet",
+              "durationInMillis": 187000,
+              "name": "Stairwell"
+            }
+          }
+        ]
+      },
+      {
+        "chart": "city-top",
+        "name": "Another Chart",
+        "data": [
+          { "id": "1600000009", "type": "songs", "attributes": { "name": "Not Shown" } }
+        ]
+      }
+    ],
+    "albums": [
+      {
+        "chart": "most-played",
+        "name": "Top Albums",
+        "data": [
+          {
+            "id": "1440857781",
+            "type": "albums",
+            "href": "/v1/catalog/us/albums/1440857781",
+            "attributes": {
+              "artistName": "The Sample Quartet",
+              "name": "Rooms Without Doors",
+              "releaseDate": "2019-05-24"
+            }
+          }
+        ]
+      }
+    ],
+    "playlists": []
+  }
+}

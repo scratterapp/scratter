@@ -964,6 +964,45 @@ TEST_CASE("double-clicking a recent search doesn't play what it finds", "[librar
     CHECK(searched > 3);
 }
 
+TEST_CASE("before anything is typed, Search shows the charts and plays from them (#681)") {
+    const Headless imgui{{960.0f, 900.0f}};
+    SearchScene s;
+    s.server.answer(am::net::catalog_charts_request("token", "us", 10, "").url,
+                    am::test::Answer{.body = am::test::read_sample("charts.json")});
+    s.open_search();
+    for (int i = 0; i < 500 && !s.search.charts().page; ++i) {
+        s.scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(s.search.charts().page);
+    CHECK(s.search.state().searches == 0);
+    for (int y = 100; y < 700 && !s.search_view.asked_for(); y += 8) {
+        s.scene.click({600.0f, static_cast<float>(y)});
+        s.scene.frame(1.0f); // the next click isn't a double-click
+    }
+    CHECK(s.search_view.asked_for() == 1440857786);
+
+    // Typed over, they make way for what's found.
+    s.search_view.focus_box();
+    s.scene.frame();
+    s.type_and_enter("hallway");
+    REQUIRE(s.wait_until_done());
+    CHECK(s.search.state().page->results.songs.size() == 1);
+    CHECK(s.server.requests() == 2);
+}
+
+TEST_CASE("Search without charts says so") {
+    const Headless imgui{{960.0f, 600.0f}};
+    SearchScene s; // the server has none
+    s.open_search();
+    for (int i = 0; i < 500 && !s.search.charts().failed; ++i) {
+        s.scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(s.search.charts().failed);
+    s.scene.frame();
+}
+
 TEST_CASE("signing out clears the recent searches, and so does starting signed out") {
     am::test::TestServer server;
     am::client::CatalogSearch search{
@@ -4443,6 +4482,53 @@ TEST_CASE("the player bar's volume mutes and follows the wheel (#612)", "[librar
     (void)scene.link->set_volume(10);
     (void)scene.link->set_volume(0);
     CHECK(scene.link->mute_or_unmute(0) == 25);
+}
+
+TEST_CASE("Settings offers the text sizes, and a click picks one (#683)", "[library][settings]") {
+    const ImVec2 size{960.0f, 900.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::SettingsView settings{
+        am::client::kThemes[0].id, "1.2.3", {}, am::client::TextSize::Large};
+    CHECK(settings.text_size() == am::client::TextSize::Large);
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.settings_open());
+
+    std::set<am::client::TextSize> picked;
+    for (int y = 150; y < 600 && picked.size() < am::client::kTextSizes.size(); y += 8) {
+        for (int x = 0; x < 400; x += 24) {
+            scene.click({size.x * 0.24f + static_cast<float>(x), static_cast<float>(y)});
+            picked.insert(settings.text_size());
+        }
+    }
+    CHECK(picked.size() == am::client::kTextSizes.size());
+}
+
+TEST_CASE("the largest text fits the smallest window (#683)", "[library][view]") {
+    const Headless imgui{{640.0f, 400.0f}};
+    ImGui::GetStyle().FontSizeBase = am::client::kBodySize;
+    ImGui::GetStyle().FontScaleDpi = am::client::text_factor(am::client::TextSize::Larger);
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const float em = ImGui::GetStyle().FontSizeBase * ImGui::GetStyle().FontScaleDpi;
+
+    // Shuffle's left edge is shuffle's, not the title's.
+    const float shuffle_left = 320.0f - em * (1.05f + 0.9f + 0.75f + 0.75f * 3.0f + 0.6f);
+    scene.click({shuffle_left + 3.0f, 400.0f - em * (0.5f + 4.6f * 0.6f)});
+    CHECK(scene.screen == Screen::Library);
+
+    // Now playing draws its column smaller, and leaves the size as it was.
+    am::client::NowPlayingView now{"test", nullptr};
+    ImGui::NewFrame();
+    now.draw(scene.fonts, scene.state, scene.telemetry, *scene.link, {}, scene.screen, "Mix");
+    CHECK(ImGui::GetFontSize() == std::round(em));
+    ImGui::Render();
+    CHECK(ImGui::GetStyle().FontScaleMain == 1.0f);
 }
 
 TEST_CASE("the player bar's mini player button asks for it once (#672)", "[library][view]") {

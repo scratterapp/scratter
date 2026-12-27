@@ -1992,6 +1992,38 @@ TEST_CASE("what's loaded after removing the last song of a stopped queue stays s
     CHECK(f.audio->state() == PlaybackState::Stopped);
 }
 
+TEST_CASE("clearing the queue leaves the song that plays as it was (#677)",
+          "[playback][queue][edit]") {
+    for (const PlaybackState state :
+         {PlaybackState::Playing, PlaybackState::Paused, PlaybackState::Stopped}) {
+        SongFixture f({song(1), song(2), song(3)}, 1);
+        f.command(state);
+        const auto asked = f.songs_requested;
+        f.playback->clear_queue();
+        CHECK_FALSE(f.playback->switching());
+        CHECK(f.playback->state() == state);
+        CHECK(f.playback->song_id() == 2);
+        CHECK(f.playback->current_track().queue_index == 0);
+        CHECK(f.playback->queue().size() == 1);
+        CHECK(f.playback->next_song_id() == 0); // the page must not play on into song 3
+        CHECK(f.songs_requested == asked);
+    }
+}
+
+TEST_CASE("clearing the queue on the way to a song leaves that one (#677)",
+          "[playback][queue][edit]") {
+    SongFixture f({song(1), song(2), song(3)}, 0);
+    CHECK(f.playback->play_from_queue(2, revision(f)) == CommandStatus::Ok);
+    f.playback->clear_queue();
+    CHECK(f.playback->switching());
+    CHECK(f.playback->current_track().queue_index == am::common::kNoQueueIndex);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 3);
+    CHECK(f.playback->current_track().queue_index == 0);
+    CHECK(f.playback->queue().size() == 1);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+}
+
 TEST_CASE("removing the only song leaves nothing loaded", "[playback][queue][edit]") {
     SongFixture f({song(1)});
     CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok);
