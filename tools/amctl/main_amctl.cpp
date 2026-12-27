@@ -18,6 +18,7 @@
 //   amctl queue remove 3 sends QueueGetReq for the queue's revision, then
 //                        QueueRemoveReq (queue move: QueueMoveReq, queue play:
 //                        QueuePlayItemReq)
+//   amctl queue clear    sends QueueClearReq
 //   amctl ping           sends Ping and prints how long the Pong took
 //   amctl auth           sends AuthEscalationReq and prints where the Apple
 //                        ID sign-in stands (auth sign-out forgets it)
@@ -938,6 +939,11 @@ int send_request(Connection& c, const Arguments& args) {
         what = "next";
         sent =
             send_frame(*c.channel, encode_header(make_header(Opcode::NextTrackReq, kRequestSeqId)));
+        break;
+    case Command::QueueClear:
+        what = "queue clear";
+        sent = send_frame(*c.channel,
+                          encode_header(make_header(Opcode::QueueClearReq, kRequestSeqId)));
         break;
     case Command::Previous:
         what = "previous";

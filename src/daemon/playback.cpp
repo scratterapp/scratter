@@ -216,6 +216,12 @@ CommandStatus Playback::remove(std::size_t index, std::uint32_t revision) {
     return CommandStatus::Ok;
 }
 
+void Playback::clear_queue() {
+    if (queue_.keep_only_current()) {
+        queue_edited();
+    }
+}
+
 CommandStatus Playback::move_item(std::size_t from, std::size_t to, std::uint32_t revision) {
     if (const auto moved = queue_.move_item(from, to, revision); !moved) {
         return status_of(moved.error());
