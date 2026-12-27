@@ -138,6 +138,7 @@ class LibraryView {
     void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_id,
                         std::string_view playlist_name, const DaemonState& state, DaemonLink& link);
     void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);
+    void toggle_queue();
     void close_panes();
     void open_songs_of(std::string_view playlist_id, LibraryState& lib);
     void forget_clicks();

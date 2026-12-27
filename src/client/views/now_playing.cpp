@@ -68,6 +68,12 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
 
     repeat_.follow(state);
     shuffle_.follow(state);
+    if (keys.repeat) {
+        repeat_.press(link);
+    }
+    if (keys.shuffle) {
+        shuffle_.press(link);
+    }
 
     const bool loaded = has_loaded_track(state);
     const std::uint64_t daemon_position =

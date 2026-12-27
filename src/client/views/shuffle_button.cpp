@@ -17,15 +17,19 @@ void ShuffleButton::follow(const DaemonState& state) {
     shown_ = asked_.value_or(state.shuffle);
 }
 
+void ShuffleButton::press(DaemonLink& link) {
+    asked_ = !shown_;
+    asked_id_ = link.set_shuffle(*asked_);
+    sent_ = asked_id_;
+    shown_ = *asked_;
+}
+
 void ShuffleButton::draw(const char* id, float radius, DaemonLink& link) {
     if (round_button(id,
                      shown_ ? "Shuffle: on (click for the original order)"
                             : "Shuffle: off (click to shuffle what comes next)",
                      shown_ ? Icon::ShuffleOn : Icon::ShuffleOff, radius, shown_, true)) {
-        asked_ = !shown_;
-        asked_id_ = link.set_shuffle(*asked_);
-        sent_ = asked_id_;
-        shown_ = *asked_;
+        press(link);
     }
 }
 

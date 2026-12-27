@@ -1144,6 +1144,32 @@ TEST_CASE("left and right skip from the library view", "[library][view]") {
         return std::optional<am::client::CommandResult>{};
     };
 
+    SECTION("S shuffles and R repeats (#748)") {
+        Scene scene;
+        const am::client::RequestId before = scene.link->stop();
+        draw_with(scene, {.shuffle = true});
+        CHECK(scene.view.shuffle_shown());
+        auto answer = answer_to(scene, before + 1);
+        REQUIRE(answer.has_value());
+        CHECK(answer->command == am::client::Command::SetShuffle);
+        draw_with(scene, {.repeat = true});
+        answer = answer_to(scene, before + 2);
+        REQUIRE(answer.has_value());
+        CHECK(answer->command == am::client::Command::SetRepeatMode);
+    }
+    SECTION("Q shows and hides the queue (#748)") {
+        Scene scene;
+        draw_with(scene, {.queue = true}); // no queue to show yet
+        CHECK_FALSE(scene.view.queue_open());
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        draw_with(scene, {.queue = true});
+        CHECK(scene.view.queue_open());
+        draw_with(scene, {});
+        CHECK(scene.view.queue_open());
+        draw_with(scene, {.queue = true});
+        CHECK_FALSE(scene.view.queue_open());
+    }
     SECTION("something loaded") {
         Scene scene;
         const am::client::RequestId before = scene.link->stop();

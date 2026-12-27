@@ -188,6 +188,18 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         link.set_volume(link.mute_or_unmute(state.volume_percent));
     }
 
+    shuffle_.follow(state);
+    if (keys.shuffle) {
+        shuffle_.press(link);
+    }
+    repeat_.follow(state);
+    if (keys.repeat) {
+        repeat_.press(link);
+    }
+    if (keys.queue) {
+        toggle_queue();
+    }
+
     follow(state);
 
     // Keep the user library in sync with the daemon's sign-in state.
@@ -691,6 +703,16 @@ void LibraryView::add_pending_change(QueueChange change, const DaemonState& stat
     pending_changes_.push_back(std::move(change));
 }
 
+void LibraryView::toggle_queue() {
+    if (queue_ == nullptr) {
+        return;
+    }
+    queue_open_ = !queue_open_;
+    if (queue_open_) {
+        queue_->scroll_to_current();
+    }
+}
+
 void LibraryView::close_panes() {
     home_open_ = false;
     search_open_ = false;
@@ -1173,12 +1195,10 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     if (queue_ != nullptr) {
         toggles_left -= toggle_gap + toggle_radius * 2.0f;
         ImGui::SetCursorScreenPos({toggles_left, middle_y - toggle_radius});
-        if (round_button("##queue toggle", queue_open_ ? "Hide the queue" : "Show the queue",
-                         Icon::Queue, toggle_radius, queue_open_, true)) {
-            queue_open_ = !queue_open_;
-            if (queue_open_) {
-                queue_->scroll_to_current();
-            }
+        if (round_button("##queue toggle",
+                         queue_open_ ? "Hide the queue (Q)" : "Show the queue (Q)", Icon::Queue,
+                         toggle_radius, queue_open_, true)) {
+            toggle_queue();
         }
     }
 

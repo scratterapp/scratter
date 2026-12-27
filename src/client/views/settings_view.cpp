@@ -37,6 +37,8 @@ constexpr std::array kShortcuts{
     Shortcut{.keys = "Left, Right", .what = "Previous or next song"},
     Shortcut{.keys = "Up, Down", .what = "Volume"},
     Shortcut{.keys = "M", .what = "Mute"},
+    Shortcut{.keys = "S, R", .what = "Shuffle, repeat"},
+    Shortcut{.keys = "Q", .what = "Show or hide the queue"},
     Shortcut{.keys = "Ctrl+F", .what = "Find a song in the open playlist, or an album"},
     Shortcut{.keys = "Ctrl+Shift+F", .what = "Find a playlist"},
     Shortcut{.keys = "Ctrl+M", .what = "Mini player, and back"},

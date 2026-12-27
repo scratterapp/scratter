@@ -23,6 +23,9 @@ struct PlayerKeys {
     int previous_presses = 0;
     int volume_steps = 0;
     bool mute = false;
+    bool shuffle = false;
+    bool repeat = false;
+    bool queue = false; // show or hide the queue panel; only the library has one
 };
 
 // Ask before taking these keys: ImGui needs them for keyboard navigation, text fields and popups.

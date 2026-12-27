@@ -252,8 +252,9 @@ struct ImGuiSession {
     bool renderer_backend_started = false;
 };
 
-// Space, up/down, left/right and M belong to the player (space plays or pauses,
-// up and down change the volume, left and right go back and skip ahead, M mutes),
+// Space, up/down, left/right, M, S, R and Q belong to the player (space plays or
+// pauses, up and down change the volume, left and right go back and skip ahead, M
+// mutes, S shuffles, R repeats, Q shows or hides the queue panel),
 // except when player_takes_keys() says ImGui needs them:
 // while the keyboard is moving between buttons (after Tab, ImGui shows a
 // highlight on the focused item and these keys work it, like in any other
@@ -286,6 +287,15 @@ bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys)
     case SDLK_M:
         // Shift+M too, but holding it down is one press.
         keys.mute = keys.mute || !key.repeat;
+        return true;
+    case SDLK_S:
+        keys.shuffle = keys.shuffle || !key.repeat;
+        return true;
+    case SDLK_R:
+        keys.repeat = keys.repeat || !key.repeat;
+        return true;
+    case SDLK_Q:
+        keys.queue = keys.queue || !key.repeat;
         return true;
     default:
         return false;

@@ -279,6 +279,12 @@ TEST_CASE("left and right ask for Previous and Next, one request a press", "[now
     }
 
     before = scene.mark();
+    scene.keys.shuffle = true; // S and R (#748)
+    scene.keys.repeat = true;
+    scene.frame();
+    CHECK(scene.link->stop() == before + 3);
+
+    before = scene.mark();
     scene.keys.previous_presses = 2;
     scene.frame();
     CHECK(scene.link->stop() == before + 3);
