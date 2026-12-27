@@ -263,6 +263,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     // Looks as usual, but takes no click that was meant for the menu over it.
     ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0f);
     ImGui::BeginDisabled(song_menu_.eats_click());
+    ImGui::PopStyleVar(); // or nothing in the window grays out
 
     const float em = ImGui::GetFontSize();
     const ImVec2 size = ImGui::GetWindowSize();
@@ -399,7 +400,6 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     song_menu_.draw_note(window_at.x + size.x * 0.5f, window_at.y + gap + upper_height - em * 0.6f,
                          size.x - gap * 4.0f);
     ImGui::EndDisabled();
-    ImGui::PopStyleVar();
     ImGui::End();
 }
 
@@ -1143,7 +1143,7 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         const std::string widest = end_clock(0, length, time_left_);
         middle_right =
             std::max(middle_right, bar_left + width + em * 0.8f +
-                                       ImGui::CalcTextSize(widest.c_str()).x + em * 1.0f);
+                                       ImGui::CalcTextSize(widest.c_str()).x + em * 0.6f);
         draw_end_clock(draw, {bar_left + width + em * 0.8f, text_y},
                        end_clock(position, length, time_left_), time_left_);
     } else {
@@ -1186,20 +1186,24 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     }
 
     // The volume, between the middle controls (Previous, play, Next and the
-    // position bar) and the toggles. It gets shorter
-    // as the window narrows and only goes when even a short one wouldn't fit.
-    const float label_width = em * 2.6f;
-    const float room = toggles_left - em * 1.2f - label_width - middle_right;
-    const float slider_width = std::min(em * 6.5f, room);
+    // position bar) and the toggles. It gets shorter as the window narrows, then
+    // loses its label, and only goes when even a short one wouldn't fit.
+    const float shortest = em * 3.0f;
+    const float room = toggles_left - em * 1.2f - middle_right;
+    const bool labelled = room - em * 2.6f >= shortest;
+    const float label_width = labelled ? em * 2.6f : 0.0f;
+    const float slider_width = std::min(em * 6.5f, room - label_width);
     volume_width_ = 0.0f;
     volume_gap_ = 0.0f;
-    if (slider_width >= em * 3.0f) {
+    if (slider_width >= shortest) {
         volume_width_ = slider_width;
         const float slider_x = toggles_left - em * 1.2f - slider_width;
         volume_gap_ = slider_x - label_width - repeat_right;
-        ImGui::SetCursorScreenPos({slider_x - label_width, middle_y - em * 0.36f});
-        if (draw_volume_label(fonts, state.volume_percent == 0)) {
-            link.set_volume(link.mute_or_unmute(state.volume_percent));
+        if (labelled) {
+            ImGui::SetCursorScreenPos({slider_x - label_width, middle_y - em * 0.36f});
+            if (draw_volume_label(fonts, state.volume_percent == 0)) {
+                link.set_volume(link.mute_or_unmute(state.volume_percent));
+            }
         }
         if (!slider_held_) {
             slider_volume_ = state.volume_percent;
