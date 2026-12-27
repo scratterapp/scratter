@@ -658,6 +658,15 @@ TEST_CASE("the environment can't change the browser's switches") {
     }
 }
 
+// Qt's offscreen plugin still opens an X11 GLX display if $DISPLAY is set, so
+// a daemon that outlives its desktop session can hit a fatal Xlib error on
+// teardown (#649).
+TEST_CASE("the offscreen plugin turns off X11 GLX (#649)") {
+    const char* value = std::getenv("QT_QPA_OFFSCREEN_NO_GLX");
+    REQUIRE(value != nullptr);
+    CHECK(std::string_view(value) == "1");
+}
+
 TEST_CASE("the browser gets the switches it was asked for") {
     Seen seen;
     const RedirectServer server("localhost");

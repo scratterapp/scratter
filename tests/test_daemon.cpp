@@ -2457,6 +2457,43 @@ TEST_CASE("stopping the daemon right after CEF starts exits cleanly (#306)", "[d
     }
 }
 
+// CEF must not connect to X11 or Wayland: a daemon that outlives its desktop
+// session would otherwise hang or fail when the display goes away (#649).
+TEST_CASE("CEF starts and quits cleanly without a display (#649)", "[daemon][cef]") {
+    const CefDisplay display;
+    if (!display.available) {
+        return;
+    }
+    const am::test::ScopedEnv no_bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+
+    SECTION("with no display variables set") {
+        const am::test::ScopedEnv no_display("DISPLAY", std::nullopt);
+        const am::test::ScopedEnv no_wayland("WAYLAND_DISPLAY", std::nullopt);
+        const am::test::ScopedEnv no_session("XDG_SESSION_TYPE", std::nullopt);
+        RuntimeDir dir;
+        const ScopedCache cache(dir);
+        const std::string name = unique_name() + "-cef-no-display";
+        Daemon daemon(name, {"--clear-film"});
+        const auto shm = open_telemetry(name);
+        REQUIRE(shm.has_value());
+        REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+        CHECK(daemon.wait_for_exit(10s) == 0);
+    }
+    SECTION("with a broken X11 display") {
+        const am::test::ScopedEnv dead_display("DISPLAY", ":999");
+        const am::test::ScopedEnv no_wayland("WAYLAND_DISPLAY", std::nullopt);
+        const am::test::ScopedEnv x11_session("XDG_SESSION_TYPE", "x11");
+        RuntimeDir dir;
+        const ScopedCache cache(dir);
+        const std::string name = unique_name() + "-cef-dead-display";
+        Daemon daemon(name, {"--clear-film"});
+        const auto shm = open_telemetry(name);
+        REQUIRE(shm.has_value());
+        REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+        CHECK(daemon.wait_for_exit(10s) == 0);
+    }
+}
+
 namespace {
 
 // The media players on the session bus `bus`: the names under
