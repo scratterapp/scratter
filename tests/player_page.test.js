@@ -168,7 +168,14 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
     const elements = [];
     const loadedListeners = [];
     const configures = [];
+    const asks = [];
     const context = {
+        fetch: (url, options) => {
+            const answer = deferred();
+            asks.push({ url, options, resolve: answer.resolve, reject: answer.reject });
+            return answer.promise;
+        },
+        AbortSignal: { timeout: (ms) => `aborts after ${ms} ms` },
         console: { log: (line) => (isWarmUp(line) ? warmUp : lines).push(String(line)) },
         document: {
             addEventListener: (name, listener) => {
@@ -192,7 +199,14 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
         PlaybackStates: S,
         configure: (options) => {
             const answer = deferred();
-            configures.push({ options, resolve: answer.resolve, reject: answer.reject });
+            configures.push({
+                options,
+                resolve: (music) => {
+                    if (music) music.developerToken = options.developerToken;
+                    answer.resolve(music);
+                },
+                reject: answer.reject,
+            });
             return answer.promise;
         },
     };
@@ -202,6 +216,7 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
     script.runInContext(context);
     return {
         page: context,
+        asks,
         configures,
         elements,
         messages,
@@ -887,6 +902,90 @@ const kMusicKitWidevine = {
         audioCapabilities: [{ contentType: 'audio/mp4;codecs="mp4a.40.2"' }],
     }],
 };
+
+// What MusicKit's setQueue() fails with when Apple answers 401, with a JSON body and with an empty
+// one. Neither says that it was a 401.
+const refusedLoads = () => [
+    new TypeError("Cannot read properties of undefined (reading 'id')"),
+    { errorCode: 'REQUEST_ERROR', description: 'Unable to read body as JSON' },
+];
+
+async function failLoad(p, error) {
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await settle();
+    music.queues[0].reject(error);
+    await settle();
+    return music;
+}
+
+test('a load Apple refuses the developer token for is am:error token', async () => {
+    for (const error of refusedLoads()) {
+        const p = openPage();
+        await failLoad(p, error);
+        assert.deepEqual(p.events(), ['am:ready']); // until Apple has answered
+        assert.equal(p.asks.length, 1);
+        assert.equal(p.asks[0].url, 'https://api.music.apple.com/v1/storefronts/us');
+        assert.equal(p.asks[0].options.headers.Authorization, 'Bearer developer-token');
+        p.asks[0].resolve({ status: 401 });
+        await settle();
+        assert.deepEqual(p.events(),
+                         ['am:ready', 'am:error 1 token Apple refused the developer token']);
+    }
+});
+
+test('after a refused developer token, a new one plays and is the one asked about', async () => {
+    const p = openPage();
+    const music = await failLoad(p, refusedLoads()[0]);
+    p.asks[0].resolve({ status: 401 });
+    await settle();
+    p.page.amConfigure('new-developer-token');
+    p.page.amLoad('1', '2');
+    await settle();
+    p.configures[1].resolve(music);
+    await load(music);
+    assert.equal(music.played, 1);
+    music.fire('mediaPlaybackError', new Error('Something broke'));
+    await settle();
+    assert.equal(p.asks[1].options.headers.Authorization, 'Bearer new-developer-token');
+    p.asks[1].resolve({ status: 200 });
+    await settle();
+    assert.equal(p.events().at(-1), 'am:error 2 other Something broke');
+});
+
+test('a load that fails with a good developer token, or no answer, keeps its own error', async () => {
+    const answers = [
+        (ask) => ask.resolve({ status: 200 }),
+        (ask) => ask.resolve({ status: 403 }),
+        (ask) => ask.resolve({ status: 500 }),
+        (ask) => ask.reject(new Error('The operation timed out.')),
+    ];
+    for (const answer of answers) {
+        const p = openPage();
+        await failLoad(p, new Error('Something broke'));
+        assert.equal(p.asks[0].options.signal, 'aborts after 5000 ms');
+        answer(p.asks[0]);
+        await settle();
+        assert.deepEqual(p.events(), ['am:ready', 'am:error 1 other Something broke']);
+    }
+});
+
+test('an answer about the developer token after the next amLoad is ignored', async () => {
+    const p = openPage();
+    await failLoad(p, refusedLoads()[0]);
+    p.page.amLoad('2', '2');
+    await settle();
+    p.asks[0].resolve({ status: 401 });
+    await settle();
+    assert.deepEqual(p.events(), ['am:ready']);
+});
+
+test('only an error of no known kind asks about the developer token', async () => {
+    const p = openPage();
+    await failLoad(p, { errorCode: 'NOT_FOUND', description: 'No such song' });
+    assert.deepEqual(p.asks, []);
+    assert.deepEqual(p.events(), ['am:ready', 'am:error 1 not-found NOT_FOUND: No such song']);
+});
 
 test('the page starts Widevine as it loads, before any song or token', async () => {
     const eme = fakeEme();

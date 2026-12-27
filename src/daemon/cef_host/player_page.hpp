@@ -171,10 +171,31 @@ function sayError(number, kind, error) {
 // the song on an am:error, so each load prints at most one, and only while it's
 // still the current load: MusicKit can report one failure more than once, and
 // can report the previous song's after amLoad has moved on.
-function songError(mine, error, kind = errorKind(error)) {
+async function songError(mine, error, kind = errorKind(error)) {
   if (mine !== loads || errorSent === mine) return;
   errorSent = mine;
-  sayError(songLoad, kind, error);
+  if (kind === 'other' && await tokenRefused()) {
+    kind = 'token';
+    error = new Error('Apple refused the developer token');
+  }
+  if (mine === loads) sayError(songLoad, kind, error);
+}
+
+// Whether Apple refuses the developer token. When it answers a load with 401,
+// MusicKit's error doesn't say so: it's a TypeError, or REQUEST_ERROR for an
+// empty body. So this asks for something that needs only that token. Not through
+// music.api, which keeps the token it had before a second amConfigure().
+async function tokenRefused() {
+  try {
+    const answer = await fetch('https://api.music.apple.com/v1/storefronts/us', {
+      headers: { Authorization: `Bearer ${music.developerToken}` },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(5000),
+    });
+    return answer.status === 401;
+  } catch {
+    return false; // no answer, or no MusicKit
+  }
 }
 
 // MusicKit renews the Music-User-Token by itself, and the daemon keeps the one
