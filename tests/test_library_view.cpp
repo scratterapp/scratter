@@ -1496,17 +1496,17 @@ TEST_CASE("Play and double-clicking a track queue through the daemon (#258)", "[
 
 namespace {
 
-// Somewhere over the "Shuffle" beside Play, or nothing when it isn't there.
-std::optional<ImVec2> find_shuffle_chip(Scene& scene) {
+// Somewhere over the chip `label` beside Play, or nothing when it isn't there.
+std::optional<ImVec2> find_chip(Scene& scene, const char* label) {
     for (int y = 60; y < 320; y += 8) {
-        for (int x = 340; x < 700; x += 12) {
+        for (int x = 240; x < 700; x += 12) {
             const ImVec2 at{static_cast<float>(x), static_cast<float>(y)};
             ImGui::GetIO().AddMousePosEvent(at.x, at.y);
             scene.frame();
             scene.frame();
             const ImGuiContext& g = *ImGui::GetCurrentContext();
             if (g.HoveredWindow != nullptr && g.HoveredIdPreviousFrame != 0 &&
-                g.HoveredIdPreviousFrame == g.HoveredWindow->GetID("Shuffle")) {
+                g.HoveredIdPreviousFrame == g.HoveredWindow->GetID(label)) {
                 return at;
             }
         }
@@ -1524,7 +1524,7 @@ TEST_CASE("Shuffle on a playlist turns shuffle on and plays it (#751)", "[librar
     scene.state.has_queue = true;
     scene.state.queue_revision = 4;
     REQUIRE(scene.wait_until_loaded());
-    const auto chip = find_shuffle_chip(scene);
+    const auto chip = find_chip(scene, "Shuffle");
     REQUIRE(chip);
     CHECK_FALSE(scene.view.shuffle_shown());
 
@@ -1544,12 +1544,95 @@ TEST_CASE("Shuffle on a playlist turns shuffle on and plays it (#751)", "[librar
 
     // While it plays, Play pauses, but Shuffle starts it over with another song.
     // Shuffle is on by now, so only the songs are sent.
-    const auto again = find_shuffle_chip(scene); // "Playing" is wider than "Play"
+    const auto again = find_chip(scene, "Shuffle"); // "Playing" is wider than "Play"
     REQUIRE(again);
     before = scene.link->stop();
     scene.click(*again);
     CHECK(scene.view.shuffle_shown());
     CHECK(scene.view.asked_queue_request() == before + 1);
+}
+
+TEST_CASE("Shuffle names the playlist even when shuffle was already on (#751)",
+          "[library][shuffle]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    using am::client::CommandResult;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.state.has_queue = true;
+    scene.state.queue_revision = 4;
+    REQUIRE(scene.wait_until_loaded());
+    const auto chip = find_chip(scene, "Shuffle");
+    REQUIRE(chip);
+    const am::client::RequestId shuffle = scene.link->stop() + 1;
+    scene.click(*chip);
+    REQUIRE(scene.view.asked_queue_request() == shuffle + 1);
+    const auto answer = [&](am::client::RequestId id, Command command) {
+        scene.state.last_result =
+            CommandResult{.id = id, .command = command, .outcome = CommandOutcome::Ok};
+    };
+    answer(shuffle, Command::SetShuffle);
+    scene.frame();
+    CHECK(scene.view.active_playlist_id().empty());
+
+    SECTION("only the songs move the revision") {
+        answer(shuffle + 1, Command::ReplaceQueue);
+        scene.frame();
+        CHECK(scene.view.active_playlist_id().empty());
+        scene.state.queue_revision = 5;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+        // The next command's answer: nothing more of ours comes, so a change is another's.
+        answer(shuffle + 2, Command::SetVolume);
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+        scene.state.queue_revision = 6;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id().empty());
+    }
+    SECTION("both move it, and the songs' comes a frame later") {
+        scene.state.queue_revision = 5;
+        answer(shuffle + 1, Command::ReplaceQueue);
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+        scene.state.queue_revision = 6;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+        scene.state.queue_revision = 7;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id().empty());
+    }
+}
+
+TEST_CASE("Shuffle does nothing without a song to play (#751)", "[library][shuffle]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.server.answer(
+        am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "")->url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"i.1","type":"library-songs","attributes":{"name":"No id","durationInMillis":1000}}]})"});
+    REQUIRE(scene.wait_until_loaded());
+    const auto chip = find_chip(scene, "Shuffle");
+    REQUIRE(chip);
+    const am::client::RequestId before = scene.link->stop();
+    scene.click(*chip);
+    CHECK_FALSE(scene.view.asked_queue_request().has_value());
+    CHECK_FALSE(scene.view.shuffle_shown());
+    CHECK(scene.link->stop() == before + 1); // nothing was sent
+}
+
+TEST_CASE("Refresh goes under Shuffle in a narrow window with large text (#751)",
+          "[library][shuffle]") {
+    const Headless imgui{{640.0f, 600.0f}};
+    ImGui::GetStyle().FontScaleDpi = am::client::text_factor(am::client::TextSize::Larger);
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const auto shuffle = find_chip(scene, "Shuffle");
+    REQUIRE(shuffle);
+    const auto refresh = find_chip(scene, "Refresh");
+    REQUIRE(refresh);
+    CHECK(refresh->y > shuffle->y + ImGui::GetFontSize());
 }
 
 // The player bar has the same repeat button as the now-playing view (#318),
@@ -4324,7 +4407,7 @@ TEST_CASE("Shuffle on an album turns shuffle on and plays it (#751)",
     AlbumsScene s;
     s.open();
     s.open_first();
-    const auto chip = find_shuffle_chip(s.scene);
+    const auto chip = find_chip(s.scene, "Shuffle");
     REQUIRE(chip);
     CHECK_FALSE(s.scene.view.shuffle_shown());
     const am::client::RequestId before = s.scene.link->stop();
@@ -4332,6 +4415,23 @@ TEST_CASE("Shuffle on an album turns shuffle on and plays it (#751)",
     CHECK(s.scene.view.shuffle_shown());
     CHECK(s.scene.view.asked_queue_request() == before + 2);
     CHECK(s.scene.wait_for_command(Command::ReplaceQueue));
+
+    // While it plays, Shuffle starts it over; shuffle is on by now.
+    s.scene.state.shuffle = true;
+    s.scene.state.has_queue = true;
+    s.scene.state.queue_revision = 5;
+    s.scene.state.playback = am::common::PlaybackState::Playing;
+    s.scene.state.last_result =
+        am::client::CommandResult{.id = before + 2,
+                                  .command = Command::ReplaceQueue,
+                                  .outcome = am::client::CommandOutcome::Ok};
+    s.scene.frame();
+    REQUIRE(s.scene.view.active_playlist_id() == "l.1");
+    const auto again = find_chip(s.scene, "Shuffle"); // "Playing" is wider than "Play"
+    REQUIRE(again);
+    const am::client::RequestId stopped = s.scene.link->stop();
+    s.scene.click(*again);
+    CHECK(s.scene.view.asked_queue_request() == stopped + 1);
 }
 
 TEST_CASE("an album plays from Play and from a double-clicked song (#607)", "[library][albums]") {

@@ -201,12 +201,23 @@ class LibraryView {
         std::string playlist_id;
         std::string playlist_name;
         std::optional<bool> done;
+
+        // One that keeps the playlist.
+        [[nodiscard]] static QueueChange keeping(RequestId request) {
+            return {.request = request,
+                    .same_playlist = true,
+                    .playlist_id = {},
+                    .playlist_name = {},
+                    .done = {}};
+        }
     };
     std::vector<QueueChange> pending_changes_;
     std::optional<std::uint32_t> pending_before_revision_;
     std::string active_playlist_id_;
     std::string active_playlist_name_;
     std::optional<std::uint32_t> active_playlist_revision_;
+    std::uint32_t late_revisions_ = 0; // how many more of our own may come after it
+    RequestId last_change_ = 0;        // the newest change that may bring one
     std::mt19937_64 rng_;
 
     int slider_volume_ = 0;

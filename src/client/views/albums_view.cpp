@@ -269,11 +269,14 @@ std::optional<AlbumsView::Play> AlbumsView::draw_album(const Fonts& fonts, const
     }
     ImGui::EndDisabled();
     chip_beside("Shuffle");
-    ImGui::BeginDisabled(!has_playable_tracks(tracks));
+    const bool can_play = has_playable_tracks(tracks);
+    ImGui::BeginDisabled(!can_play);
     if (chip("Shuffle", false) && !click_was_for_other_page()) {
         ask(album.name, std::nullopt, true);
     }
-    ImGui::SetItemTooltip("Play it in a random order");
+    ImGui::SetItemTooltip("%s", can_play ? "Play it in a random order"
+                                : !ready ? "The songs aren't loaded"
+                                         : "None of these songs can be played");
     ImGui::EndDisabled();
     if (!problem.empty()) {
         ImGui::Dummy({0.0f, em * 0.25f});
