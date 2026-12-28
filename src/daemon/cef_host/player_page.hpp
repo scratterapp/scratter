@@ -255,7 +255,10 @@ function sendTrack(fallback = false) {
   const a = item.attributes ?? {};
   const preview = !music.isAuthorized;
   const full = Number(a.durationInMillis ?? item.playbackDuration) || 0;
-  const playing = Math.round(playingSeconds() * 1000);
+  // Until this song is heard, MusicKit can still be on the one before (#791).
+  const now = nowPlaying();
+  const before = !underway && now && item.id && now.id !== item.id;
+  const playing = before ? 0 : Math.round(playingSeconds() * 1000);
   // A preview's length has arrived once it's clearly shorter than the song.
   const known = !preview || (playing > 0 && (full <= 0 || playing < full - 1000));
   if (!known && (!fallback || trackSent)) return;
