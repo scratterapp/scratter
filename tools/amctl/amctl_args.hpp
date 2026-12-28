@@ -657,6 +657,34 @@ struct Coverage {
     std::string_view command; // the amctl word, for Kind::Command only
 };
 
+// What `amctl watch` calls it. A later daemon's own reads as a song that failed.
+[[nodiscard]] constexpr std::string_view problem_name(am::common::PlaybackProblem problem) {
+    using am::common::PlaybackProblem;
+    switch (problem) {
+    case PlaybackProblem::None:
+        return "none";
+    case PlaybackProblem::GettingAccess:
+        return "getting access to Apple Music";
+    case PlaybackProblem::NoConnection:
+        return "no connection";
+    case PlaybackProblem::ServiceFailed:
+        return "no usable developer token to download";
+    case PlaybackProblem::ClockWrong:
+        return "this computer's clock is wrong";
+    case PlaybackProblem::AccessRefused:
+        return "Apple refused the developer token";
+    case PlaybackProblem::KeyringLocked:
+        return "the keyring didn't open";
+    case PlaybackProblem::NoKeyring:
+        return "no keyring";
+    case PlaybackProblem::NoToken:
+        return "no developer token";
+    case PlaybackProblem::SongFailed:
+        break;
+    }
+    return "the song failed";
+}
+
 // One line per opcode. There's no `default:`, so adding an opcode to
 // ipc_protocol.hpp without deciding its line here is a compile error with
 // GCC and Clang (-Wswitch, and warnings are errors). test_daemon.cpp then checks the lines

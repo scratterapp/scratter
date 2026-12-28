@@ -43,6 +43,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -96,7 +97,7 @@ class Headless {
 struct Scene {
     explicit Scene(am::client::SearchView* search = nullptr, bool seed_playlists = true)
         : library({.page_limit = 100, .max_pages = 50, .origin = server.url("")},
-                  [] {
+                  [](const std::stop_token&) {
                       return std::expected<am::client::LibraryTokens, std::string>{
                           am::client::LibraryTokens{.developer_token = "dev", .user_token = "usr"}};
                   },
@@ -404,7 +405,7 @@ struct SearchScene {
     am::test::TestServer server;
     am::client::CatalogSearch search{
         {.storefront = "us", .limit = 25, .origin = server.url(""), .now = {}},
-        [] { return std::expected<std::string, std::string>{"token"}; },
+        [](const std::stop_token&) { return std::expected<std::string, std::string>{"token"}; },
         {}};
     am::client::SearchView search_view{search};
     Scene scene{&search_view};
@@ -1007,7 +1008,7 @@ TEST_CASE("signing out clears the recent searches, and so does starting signed o
     am::test::TestServer server;
     am::client::CatalogSearch search{
         {.storefront = "us", .limit = 25, .origin = server.url(""), .now = {}},
-        [] { return std::expected<std::string, std::string>{"token"}; },
+        [](const std::stop_token&) { return std::expected<std::string, std::string>{"token"}; },
         {}};
     am::client::SearchView view{search};
     am::client::RecentSearches saved;

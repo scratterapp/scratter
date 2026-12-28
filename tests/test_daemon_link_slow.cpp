@@ -164,6 +164,10 @@ struct SlowDaemon {
                 (void)channel->send(am::common::encode_header(header(Opcode::QuitEvent)));
             }
             (void)channel->send(am::common::encode_message(
+                header(Opcode::PlaybackProblemEvent),
+                am::common::PlaybackProblemBody{
+                    .problem = am::common::PlaybackProblem::NoConnection, .reserved = {}}));
+            (void)channel->send(am::common::encode_message(
                 header(Opcode::QueueChangedEvent),
                 am::common::QueueStatusBody{.count = 0, .revision = 5, .reserved = {}}));
             std::this_thread::sleep_for(stall);
@@ -303,4 +307,20 @@ TEST_CASE("once the connection has settled, a command gets reply_timeout", "[dae
     const auto sent = Clock::now();
     CHECK(outcome_of(l, l.pause()) == CommandOutcome::TimedOut);
     CHECK(Clock::now() - sent < 2500ms);
+}
+
+TEST_CASE("the window knows why a song isn't playing until the daemon goes", "[daemon_link]") {
+    using am::common::PlaybackProblem;
+    const RuntimeDir dir;
+    const std::string name = unique_name();
+    auto daemon = SlowDaemon::start(name, 0ms, false);
+    auto link = DaemonLink::start({.name = name, .retry_interval = 100ms}, {});
+    REQUIRE(link.has_value());
+    CHECK(wait_for(**link, [](const DaemonState& s) {
+        return s.playback_problem == PlaybackProblem::NoConnection;
+    }));
+    daemon.reset();
+    CHECK(wait_for(**link, [](const DaemonState& s) {
+        return !connected(s) && s.playback_problem == PlaybackProblem::None;
+    }));
 }

@@ -9,6 +9,7 @@
 namespace {
 
 using namespace std::chrono_literals;
+using am::common::PlaybackProblem;
 using am::daemon::TokenSwap;
 using am::daemon::WaitsForUpdate;
 using std::chrono::days;
@@ -100,15 +101,15 @@ TEST_CASE("a page without a token gets the waiting one at once", "[token-swap]")
 TEST_CASE("a song waits for its own check, not one that was under way", "[token-swap]") {
     TokenSwap swap;
     WaitsForUpdate waits;
-    CHECK_FALSE(waits.after(1, swap, kNow).has_value()); // nothing waits
+    CHECK_FALSE(waits.after(1, PlaybackProblem::None, swap, kNow).has_value()); // nothing waits
     waits.start(3, 7, {.why = "no token is saved"});
-    CHECK_FALSE(waits.after(2, swap, kNow).has_value());
-    const auto read = waits.after(3, swap, kNow);
+    CHECK_FALSE(waits.after(2, PlaybackProblem::None, swap, kNow).has_value());
+    const auto read = waits.after(3, PlaybackProblem::None, swap, kNow);
     REQUIRE(read.has_value());
     CHECK(read->request == 7);
     REQUIRE_FALSE(read->token.has_value());
     CHECK(read->token.error().why == "no token is saved");
-    CHECK_FALSE(waits.after(4, swap, kNow).has_value()); // once
+    CHECK_FALSE(waits.after(4, PlaybackProblem::None, swap, kNow).has_value()); // once
 }
 
 TEST_CASE("a song takes the token of any check that finds one", "[token-swap]") {
@@ -116,7 +117,7 @@ TEST_CASE("a song takes the token of any check that finds one", "[token-swap]") 
     WaitsForUpdate waits;
     waits.start(3, 7, {.why = "no token is saved"});
     swap.offer(token("new", kNow + days{7}), 0s);
-    const auto read = waits.after(2, swap, kNow);
+    const auto read = waits.after(2, PlaybackProblem::None, swap, kNow);
     REQUIRE(read.has_value());
     CHECK(read->request == 7);
     REQUIRE(read->token.has_value());
@@ -129,7 +130,7 @@ TEST_CASE("a token nobody waits for is kept for the next song", "[token-swap]") 
     WaitsForUpdate waits;
     swap.page_has(kNow + days{1});
     swap.offer(token("new", kNow + days{7}), 0s);
-    CHECK_FALSE(waits.after(1, swap, kNow).has_value());
+    CHECK_FALSE(waits.after(1, PlaybackProblem::None, swap, kNow).has_value());
     CHECK(swap.take(kNow, false).has_value());
 }
 
@@ -149,4 +150,20 @@ TEST_CASE("a waiting token that has run out goes nowhere", "[token-swap]") {
     CHECK_FALSE(swap.must_not_play_on(then));
     SECTION("for a picked song") { CHECK_FALSE(swap.take(then, false).has_value()); }
     SECTION("for a page without one") { CHECK_FALSE(swap.take_now(then).has_value()); }
+}
+
+TEST_CASE("the check says what's wrong, not the keyring", "[token-swap]") {
+    TokenSwap swap;
+    WaitsForUpdate waits;
+    waits.start(1, 7, {.why = "nothing saved"});
+    const auto read = waits.after(1, PlaybackProblem::ClockWrong, swap, kNow);
+    REQUIRE(read.has_value());
+    REQUIRE_FALSE(read->token.has_value());
+    CHECK(read->token.error().problem == PlaybackProblem::ClockWrong);
+    CHECK(read->token.error().why == "nothing saved");
+
+    waits.start(2, 8, {.why = "nothing saved"});
+    const auto later = waits.after(2, PlaybackProblem::None, swap, kNow);
+    REQUIRE(later.has_value());
+    CHECK(later->token.error().problem == PlaybackProblem::NoToken);
 }

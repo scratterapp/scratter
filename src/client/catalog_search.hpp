@@ -4,6 +4,7 @@
 // keeping start-up fast (#89). The keyring read can block on an unlock prompt. A published page
 // never changes, so the window reads it without locks.
 
+#include "client/access_text.hpp"
 #include "common/arena_allocator.hpp"
 #include "net/catalog_parser.hpp"
 #include "net/music_api.hpp"
@@ -15,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -104,12 +106,25 @@ struct Charts {
     bool failed = false;                    // the last try to get them
 };
 
-using TokenSource = std::function<std::expected<std::string, std::string>()>;
-
-[[nodiscard]] std::expected<std::string, std::string> developer_token_from_keyring();
+// Asked to stop when the window closes. It can't stop a password prompt.
+using TokenSource = std::function<std::expected<std::string, std::string>(std::stop_token)>;
 
 [[nodiscard]] std::expected<std::string, std::string>
-developer_token_from_vault(pal::CredentialVault& vault);
+developer_token_from_keyring(std::stop_token stop);
+
+// At the first start, and after a week off, the daemon is still downloading the token when the
+// window wants it, so a build that downloads one looks again for a while.
+struct TokenWait {
+    bool downloads = downloads_token();
+    int tries = 20;
+    // With one saved that has run out by this computer's clock: Apple may still take it.
+    int tries_with_old_one = 5;
+    std::chrono::milliseconds pause{1000};
+    std::stop_token stop{};
+};
+
+[[nodiscard]] std::expected<std::string, std::string>
+developer_token_from_vault(pal::CredentialVault& vault, const TokenWait& wait = {});
 
 [[nodiscard]] std::string search_status_line(const SearchState& state);
 
