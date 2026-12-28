@@ -101,6 +101,8 @@ class LibraryView {
 
     [[nodiscard]] bool note_shown() const { return !song_menu_.note().empty(); }
     [[nodiscard]] bool queue_open() const { return queue_open_; }
+    // Opened, it starts at the song that plays. Call after set_queue().
+    void set_queue_open(bool open);
     // `request` changes the queue but not what it came from.
     void keep_active_playlist(RequestId request, const DaemonState& state);
     [[nodiscard]] float volume_width() const { return volume_width_; }
@@ -138,7 +140,6 @@ class LibraryView {
     void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_id,
                         std::string_view playlist_name, const DaemonState& state, DaemonLink& link);
     void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);
-    void toggle_queue();
     void close_panes();
     void open_songs_of(std::string_view playlist_id, LibraryState& lib);
     void forget_clicks();

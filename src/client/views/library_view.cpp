@@ -81,6 +81,13 @@ void LibraryView::open_screen(LibraryScreen screen) {
     remembered_ = screen;
 }
 
+void LibraryView::set_queue_open(bool open) {
+    queue_open_ = open && queue_ != nullptr;
+    if (queue_open_) {
+        queue_->scroll_to_current();
+    }
+}
+
 void LibraryView::follow(const DaemonState& state) {
     song_menu_.follow(state);
     // A new daemon connection: any queue feedback from before it no longer applies.
@@ -188,19 +195,22 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         link.set_volume(link.mute_or_unmute(state.volume_percent));
     }
 
+    follow(state);
+
     shuffle_.follow(state);
     if (keys.shuffle) {
         shuffle_.press(link);
+        if (const std::optional<RequestId> asked = shuffle_.take_request()) {
+            keep_active_playlist(*asked, state);
+        }
     }
     repeat_.follow(state);
     if (keys.repeat) {
         repeat_.press(link);
     }
     if (keys.queue) {
-        toggle_queue();
+        set_queue_open(!queue_open_);
     }
-
-    follow(state);
 
     // Keep the user library in sync with the daemon's sign-in state.
     if (state.has_auth) {
@@ -275,6 +285,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     // Looks as usual, but takes no click that was meant for the menu over it.
     ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0f);
     ImGui::BeginDisabled(song_menu_.eats_click());
+    ImGui::PopStyleVar(); // or nothing in the window grays out
 
     const float em = ImGui::GetFontSize();
     const ImVec2 size = ImGui::GetWindowSize();
@@ -394,6 +405,10 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         if (const std::optional<QueueEdit> edit = queue_->draw(fonts, state)) {
             send_queue_edit(*edit, state, link);
         }
+        if (const std::optional<QueueView::Linked> song = queue_->take_linked()) {
+            song_menu_.picked_elsewhere();
+            song_menu_.copy_link(song->catalog_id, song->title);
+        }
         ImGui::EndChild();
         ImGui::EndChild();
     }
@@ -411,7 +426,6 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     song_menu_.draw_note(window_at.x + size.x * 0.5f, window_at.y + gap + upper_height - em * 0.6f,
                          size.x - gap * 4.0f);
     ImGui::EndDisabled();
-    ImGui::PopStyleVar();
     ImGui::End();
 }
 
@@ -701,16 +715,6 @@ void LibraryView::add_pending_change(QueueChange change, const DaemonState& stat
             state.has_queue ? std::optional<std::uint32_t>{state.queue_revision} : std::nullopt;
     }
     pending_changes_.push_back(std::move(change));
-}
-
-void LibraryView::toggle_queue() {
-    if (queue_ == nullptr) {
-        return;
-    }
-    queue_open_ = !queue_open_;
-    if (queue_open_) {
-        queue_->scroll_to_current();
-    }
 }
 
 void LibraryView::close_panes() {
@@ -1085,6 +1089,11 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         screen = Screen::NowPlaying;
     }
     ImGui::SetItemTooltip("Open the player");
+    // The menu its row in a playlist has (#750). Only an Apple Music song has one.
+    net::Song playing_now;
+    playing_now.catalog_id = playing_song(state);
+    playing_now.title = state.track_title;
+    song_menu_.draw(playing_now, link);
     // The daemon sends the playing track's cover with its size filled in.
     draw_cover(draw, mini_at, mini, 0, covers_,
                has_loaded_track(state) ? std::string_view{state.track_artwork_url}
@@ -1105,7 +1114,6 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     // view (#345), with where playback is under them.
     const float buttons_y = top + bar_height * 0.40f;
     // Shuffle left of Previous (#468), as far out as repeat is on the right.
-    shuffle_.follow(state);
     ImGui::SetCursorScreenPos({shuffle_left, buttons_y - small});
     shuffle_.draw("##shuffle", small, link);
     if (const std::optional<RequestId> asked = shuffle_.take_request()) {
@@ -1130,7 +1138,6 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     }
     // Repeat to the right of the middle (#318), where it stays clear of
     // Previous and Next (#345) on either side of play/pause.
-    repeat_.follow(state);
     const float repeat_radius = em * 0.75f;
     // Close to Next, so a short volume slider still fits in the smallest window.
     const float repeat_left = center_x + skip_apart + small + em * 0.6f;
@@ -1164,7 +1171,7 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         const std::string total = format_clock(length);
         draw.AddText({bar_left + width + em * 0.8f, text_y}, to_u32(kTextDim), total.c_str());
         middle_right = std::max(middle_right, bar_left + width + em * 0.8f +
-                                                  ImGui::CalcTextSize(total.c_str()).x + em * 1.0f);
+                                                  ImGui::CalcTextSize(total.c_str()).x + em * 0.6f);
     } else {
         seek_.hide();
         const float clock_width = ImGui::CalcTextSize(clock.c_str()).x;
@@ -1198,25 +1205,29 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         if (round_button("##queue toggle",
                          queue_open_ ? "Hide the queue (Q)" : "Show the queue (Q)", Icon::Queue,
                          toggle_radius, queue_open_, true)) {
-            toggle_queue();
+            set_queue_open(!queue_open_);
         }
     }
 
     // The volume, between the middle controls (Previous, play, Next and the
-    // position bar) and the toggles. It gets shorter
-    // as the window narrows and only goes when even a short one wouldn't fit.
-    const float label_width = em * 2.6f;
-    const float room = toggles_left - em * 1.2f - label_width - middle_right;
-    const float slider_width = std::min(em * 6.5f, room);
+    // position bar) and the toggles. It gets shorter as the window narrows, then
+    // loses its label, and only goes when even a short one wouldn't fit.
+    const float shortest = em * 3.0f;
+    const float room = toggles_left - em * 1.2f - middle_right;
+    const bool labelled = room - em * 2.6f >= shortest;
+    const float label_width = labelled ? em * 2.6f : 0.0f;
+    const float slider_width = std::min(em * 6.5f, room - label_width);
     volume_width_ = 0.0f;
     volume_gap_ = 0.0f;
-    if (slider_width >= em * 3.0f) {
+    if (slider_width >= shortest) {
         volume_width_ = slider_width;
         const float slider_x = toggles_left - em * 1.2f - slider_width;
         volume_gap_ = slider_x - label_width - repeat_right;
-        ImGui::SetCursorScreenPos({slider_x - label_width, middle_y - em * 0.36f});
-        if (draw_volume_label(fonts, state.volume_percent == 0)) {
-            link.set_volume(link.mute_or_unmute(state.volume_percent));
+        if (labelled) {
+            ImGui::SetCursorScreenPos({slider_x - label_width, middle_y - em * 0.36f});
+            if (draw_volume_label(fonts, state.volume_percent == 0)) {
+                link.set_volume(link.mute_or_unmute(state.volume_percent));
+            }
         }
         if (!slider_held_) {
             slider_volume_ = state.volume_percent;

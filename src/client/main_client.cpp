@@ -28,6 +28,8 @@
 //   am-ui --crash-dumps
 //                      keep crash dumps in a release build, like
 //                      scratterd --crash-dumps.
+//   am-ui --help       print the options, and open no window. A release build on
+//                      Windows has no console to print to, only a pipe or a file.
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
@@ -81,7 +83,18 @@
 
 namespace {
 
+constexpr const char* kUsage =
+    "usage: am-ui [OPTIONS]\n"
+    "\n"
+    "  --name NAME           connect to the daemon started with this --name\n"
+    "  --vault SERVICE       read the Apple ID sign-in from this keyring entry\n"
+    "  --crash-dumps         keep crash dumps in a release build\n"
+    "  --frames N            draw N frames, then quit\n"
+    "  --print-startup-time  print how long the first frame took\n"
+    "  --help, -h            print this\n";
+
 struct Options {
+    bool help = false; // --help
     // Set by --frames: draw this many frames, then quit.
     std::optional<int> frame_limit;
     // Set by --name: the daemon's endpoint name.
@@ -110,6 +123,9 @@ std::optional<Options> parse_options(int argc, char** argv) {
             options.daemon_name = argv[++i];
         } else if (arg == "--vault" && i + 1 < argc) {
             options.vault_service = argv[++i];
+        } else if (arg == "--help" || arg == "-h") {
+            options.help = true;
+            return options;
         } else if (arg == "--print-startup-time") {
             options.print_startup_time = true;
         } else if (arg == "--crash-dumps") {
@@ -118,10 +134,7 @@ std::optional<Options> parse_options(int argc, char** argv) {
             std::fprintf(stderr, "am-ui: %s needs a value\n", argv[i]);
             return std::nullopt;
         } else {
-            std::fprintf(stderr,
-                         "am-ui: unknown option '%s' (try --frames N, --name NAME, "
-                         "--vault SERVICE, --print-startup-time or --crash-dumps)\n",
-                         argv[i]);
+            std::fprintf(stderr, "am-ui: unknown option '%s'\n\n%s", argv[i], kUsage);
             return std::nullopt;
         }
     }
@@ -262,7 +275,9 @@ struct ImGuiSession {
 // such as the sign-out question is up. Returns true when the key was the
 // player's, so ImGui doesn't see it too.
 bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys) {
-    if (!am::client::player_takes_keys() || (key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) != 0) {
+    // Win+Shift+Left moves the window to the next screen, for one.
+    constexpr SDL_Keymod kNotThePlayers = SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI;
+    if (!am::client::player_takes_keys() || (key.mod & kNotThePlayers) != 0) {
         return false;
     }
     switch (key.key) {
@@ -310,6 +325,10 @@ int run_window(int argc, char** argv) {
     const std::optional<Options> options = parse_options(argc, argv);
     if (!options) {
         return 2;
+    }
+    if (options->help) {
+        std::fputs(kUsage, stdout);
+        return 0;
     }
 #ifdef NDEBUG
     if (!options->crash_dumps) {
@@ -472,6 +491,7 @@ int run_window(int argc, char** argv) {
                                            settings.text_size};
     library.set_settings(&settings_view);
     library.open_screen(settings.screen);
+    library.set_queue_open(settings.queue_open);
     am::client::Screen screen = am::client::kStartScreen;
     // The mini player is over whichever screen is open, and leaves it as it was.
     am::client::MiniWindow mini_window{settings.mini_place, scale};
@@ -567,7 +587,9 @@ int run_window(int argc, char** argv) {
         // The clock on screen moves once a second while music plays.
         // While a daemon starts, the same tick checks that it hasn't ended.
         // And while the library shows a note, it takes the note away in time.
+        // So does the mini player's volume.
         pacer.set_ticking((connected && state.playback == am::common::PlaybackState::Playing) ||
+                          (mini_window.on() && mini_view.volume_shown()) ||
                           (connected && !mini_window.on() &&
                            screen == am::client::Screen::Library && library.note_shown()) ||
                           starter.status().phase == am::client::StartStatus::Phase::Starting);
@@ -675,7 +697,8 @@ int run_window(int argc, char** argv) {
         if (albums_view.take_scrolled() || page_scrolled) {
             pacer.on_event(); // ImGui only scrolls in the frame after it's asked to
         }
-        if (search_view.take_scrolled()) {
+        const bool search_scrolled = search_view.take_scrolled();
+        if (search_view.take_focus_asked() || search_scrolled) {
             pacer.on_event(); // the same
         }
         // A cover that got no answer is asked for again by a frame drawn once its
@@ -745,7 +768,7 @@ int run_window(int argc, char** argv) {
     const am::client::LibraryScreen last_screen = library.screen_to_remember();
     if (settings_folder && !options->frame_limit &&
         (place != settings.place || mini_window.place() != settings.mini_place ||
-         last_screen != settings.screen)) {
+         last_screen != settings.screen || library.queue_open() != settings.queue_open)) {
         // Read again: another window may have saved a theme meanwhile.
         settings = am::client::load_window_settings(*settings_folder);
         settings.place = place;
@@ -753,6 +776,7 @@ int run_window(int argc, char** argv) {
             settings.mini_place = mini_window.place();
         }
         settings.screen = last_screen;
+        settings.queue_open = library.queue_open();
         if (auto saved = am::client::save_window_settings(*settings_folder, settings); !saved) {
             std::fprintf(stderr, "am-ui: couldn't save where the window was: %s\n",
                          saved.error().message().c_str());

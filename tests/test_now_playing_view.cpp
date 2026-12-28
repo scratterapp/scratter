@@ -279,10 +279,24 @@ TEST_CASE("left and right ask for Previous and Next, one request a press", "[now
     }
 
     before = scene.mark();
-    scene.keys.shuffle = true; // S and R (#748)
-    scene.keys.repeat = true;
+    scene.keys.shuffle = true; // S (#748)
     scene.frame();
-    CHECK(scene.link->stop() == before + 3);
+    CHECK(scene.view.shuffle_shown());
+    answer = scene.answer_to(before + 1);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::SetShuffle);
+    }
+
+    before = scene.mark();
+    scene.keys.repeat = true; // R
+    scene.frame();
+    CHECK(scene.view.repeat_shown() == am::common::RepeatMode::All);
+    answer = scene.answer_to(before + 1);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::SetRepeatMode);
+    }
 
     before = scene.mark();
     scene.keys.previous_presses = 2;

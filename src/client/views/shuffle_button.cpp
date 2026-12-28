@@ -26,8 +26,8 @@ void ShuffleButton::press(DaemonLink& link) {
 
 void ShuffleButton::draw(const char* id, float radius, DaemonLink& link) {
     if (round_button(id,
-                     shown_ ? "Shuffle: on (click for the original order)"
-                            : "Shuffle: off (click to shuffle what comes next)",
+                     shown_ ? "Shuffle (S): on (click for the original order)"
+                            : "Shuffle (S): off (click to shuffle what comes next)",
                      shown_ ? Icon::ShuffleOn : Icon::ShuffleOff, radius, shown_, true)) {
         press(link);
     }

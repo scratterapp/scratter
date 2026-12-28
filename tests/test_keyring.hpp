@@ -18,6 +18,7 @@ namespace am::test {
 
 struct KeyringBehavior {
     bool dismiss_create = false;
+    bool locked = false; // and the prompt to unlock it is dismissed
     std::optional<std::string> secret;
     std::string search_error;
     std::chrono::milliseconds secret_delay{0};
@@ -139,10 +140,17 @@ class TestKeyring {
                 }
                 sd_bus_reply_method_return(m, "oo", kItem, "/");
             }
+        } else if (member == "Unlock") {
+            sd_bus_reply_method_return(m, "aoo", 0, kPrompt);
         } else if (member == "Prompt") {
             sd_bus_reply_method_return(m, "");
-            sd_bus_emit_signal(bus_, kPrompt, "org.freedesktop.Secret.Prompt", "Completed", "bv", 1,
-                               "o", "/");
+            if (behavior_.locked) {
+                sd_bus_emit_signal(bus_, kPrompt, "org.freedesktop.Secret.Prompt", "Completed",
+                                   "bv", 1, "ao", 0);
+            } else {
+                sd_bus_emit_signal(bus_, kPrompt, "org.freedesktop.Secret.Prompt", "Completed",
+                                   "bv", 1, "o", "/");
+            }
         } else if (member == "SearchItems") {
             const bool other_item =
                 !behavior_.only_name.empty() && searched_name(m) != behavior_.only_name;
@@ -150,7 +158,11 @@ class TestKeyring {
                 sd_bus_reply_method_errorf(m, behavior_.search_error.c_str(),
                                            "the test's broken keyring");
             } else if (!other_item && behavior_.secret.has_value()) {
-                sd_bus_reply_method_return(m, "aoao", 1, kItem, 0);
+                if (behavior_.locked) {
+                    sd_bus_reply_method_return(m, "aoao", 0, 1, kItem);
+                } else {
+                    sd_bus_reply_method_return(m, "aoao", 1, kItem, 0);
+                }
             } else if (other_item && behavior_.other_secret.has_value()) {
                 sd_bus_reply_method_return(m, "aoao", 1, kOtherItem, 0);
             } else {
