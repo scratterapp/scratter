@@ -14,6 +14,8 @@
 // with posix_spawn and kill (daemon_process.hpp).
 
 #include "client/daemon_link.hpp"
+#include "client/daemon_starter.hpp"
+#include "client/quit_request.hpp"
 #include "client/ui_state.hpp"
 #include "daemon_process.hpp"
 #include "common/ipc_protocol.hpp"
@@ -28,6 +30,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -35,6 +38,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -547,6 +551,91 @@ TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]
     // refuse, so it isn't read again.
     CHECK(outcome_of(window, l, l.check_sign_in()) == CommandOutcome::Ok);
     CHECK(l.state().auth == settled);
+}
+
+TEST_CASE("the window's link quits the daemon", "[daemon_link]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-quit";
+    Daemon daemon(name);
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    REQUIRE(window.wait_for(**link, connected, 10s));
+    CHECK_FALSE((*link)->state().daemon_quits);
+
+    CHECK(outcome_of(window, **link, (*link)->quit()) == CommandOutcome::Ok);
+    CHECK(window.wait_for(**link, [](const DaemonState& s) { return s.daemon_quits; }));
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+TEST_CASE("a closed window tells its daemon, and doesn't wait for one that isn't coming",
+          "[daemon_link]") {
+    using am::client::DaemonStarter;
+    using am::client::tell_daemon_window_closed;
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-closed";
+    std::optional<int> exit_code;
+    int launches = 0;
+    DaemonStarter starter{[&] -> std::expected<DaemonStarter::Started, std::error_code> {
+        ++launches;
+        return DaemonStarter::Started{.exit_code = [&] { return exit_code; }, .log_path = {}};
+    }};
+    const auto began = std::chrono::steady_clock::now();
+
+    SECTION("one that's there") {
+        Daemon daemon(name);
+        auto reactor = am::pal::Reactor::create();
+        REQUIRE(reactor.has_value());
+        while (!am::pal::IpcChannel::connect(*reactor, name)) { // until it's listening
+            REQUIRE(std::chrono::steady_clock::now() - began < 5s);
+            std::this_thread::sleep_for(10ms);
+        }
+        Window window;
+        auto link = DaemonLink::start(options_for(name), window.callback());
+        REQUIRE(link.has_value());
+        SECTION("quits, also when the window closes before it's connected") {
+            tell_daemon_window_closed(**link, starter, 10s);
+            CHECK(daemon.wait_for_exit(10s) == 0);
+        }
+        SECTION("plays on when another window is open") {
+            Window other;
+            auto other_link = DaemonLink::start(options_for(name), other.callback());
+            REQUIRE(other_link.has_value());
+            REQUIRE(other.wait_for(**other_link, connected, 10s));
+            tell_daemon_window_closed(**link, starter, 10s);
+            CHECK_FALSE((*other_link)->state().daemon_quits);
+            CHECK(outcome_of(other, **other_link, (*other_link)->pause()) == CommandOutcome::Ok);
+        }
+    }
+    SECTION("none, and none is started") {
+        Window window;
+        auto link = DaemonLink::start(options_for(name), window.callback());
+        REQUIRE(link.has_value());
+        tell_daemon_window_closed(**link, starter, 10s);
+        CHECK(launches == 0);
+    }
+    SECTION("one that the window has just started") {
+        Window window;
+        auto link = DaemonLink::start(options_for(name), window.callback());
+        REQUIRE(link.has_value());
+        starter.start();
+        SECTION("and that comes up") {
+            Daemon daemon(name);
+            tell_daemon_window_closed(**link, starter, 10s);
+            CHECK(daemon.wait_for_exit(10s) == 0);
+        }
+        SECTION("and that fails") {
+            exit_code = 1;
+            tell_daemon_window_closed(**link, starter, 10s);
+        }
+        SECTION("while one is still on its way out") {
+            exit_code = am::client::kDaemonAlreadyRunning;
+            tell_daemon_window_closed(**link, starter, 10s);
+            CHECK(launches == 1);
+        }
+        SECTION("and that hangs") { tell_daemon_window_closed(**link, starter, 200ms); }
+    }
+    CHECK(std::chrono::steady_clock::now() - began < 9s);
 }
 
 TEST_CASE("the window's link says when the daemon isn't running and reconnects", "[daemon_link]") {

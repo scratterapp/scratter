@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <initializer_list>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,12 +52,32 @@ TEST_CASE("volume accepts 0 to 100 and nothing else", "[amctl]") {
 
     CHECK_FALSE(parse({"volume"}).has_value());
     CHECK_FALSE(parse({"volume", "101"}).has_value());
-    CHECK_FALSE(parse({"volume", "-1"}).has_value());
     CHECK_FALSE(parse({"volume", "50%"}).has_value());
     CHECK_FALSE(parse({"volume", "loud"}).has_value());
     CHECK_FALSE(parse({"volume", ""}).has_value());
     CHECK_FALSE(parse({"volume", " 5"}).has_value());
     CHECK_FALSE(parse({"volume", "99999999999999999999"}).has_value());
+}
+
+TEST_CASE("volume with a sign changes it and stops at both ends", "[amctl]") {
+    const auto target = [](std::string_view text, std::uint8_t now) {
+        const auto parsed = parse({"volume", text});
+        REQUIRE(parsed.has_value());
+        return int{am::amctl::volume_target(*parsed, now)};
+    };
+    CHECK(target("+5", 30) == 35);
+    CHECK(target("-5", 30) == 25);
+    CHECK(target("+0", 30) == 30);
+    CHECK(target("+5", 98) == 100);
+    CHECK(target("-5", 3) == 0);
+    CHECK(target("+100", 100) == 100);
+    CHECK(target("-100", 100) == 0);
+    CHECK(target("40", 30) == 40); // no sign: what it's set to
+
+    for (const std::string_view bad : {"+", "-", "+-5", "--5", "+101", "-101", "+5%", "+ 5"}) {
+        CAPTURE(bad);
+        CHECK_FALSE(parse({"volume", bad}).has_value());
+    }
 }
 
 TEST_CASE("the daemon name defaults to the real one and --name changes it", "[amctl]") {
@@ -70,6 +91,16 @@ TEST_CASE("the daemon name defaults to the real one and --name changes it", "[am
     CHECK_FALSE(parse({"--name"}).has_value());
     CHECK_FALSE(parse({"--name", "", "play"}).has_value());
     CHECK_FALSE(parse({"--name", "test-daemon"}).has_value()); // no command
+}
+
+TEST_CASE("help is a command, spelled three ways", "[amctl]") {
+    for (const std::string_view word : {"help", "--help", "-h"}) {
+        CAPTURE(word);
+        CHECK(parse({word})->command == Command::Help);
+        CHECK(parse({"--name", "test-daemon", word})->command == Command::Help);
+        CHECK_FALSE(parse({word, "play"}).has_value());
+        CHECK(am::amctl::kUsage.contains(word));
+    }
 }
 
 TEST_CASE("bad command lines are refused with a reason", "[amctl]") {
@@ -86,15 +117,25 @@ TEST_CASE("bad command lines are refused with a reason", "[amctl]") {
     CHECK_FALSE(parse({"pause", "--name", "x"}).has_value()); // --name goes first
 }
 
-TEST_CASE("status and watch take --json and nothing else", "[amctl]") {
+TEST_CASE("status, current, watch and queue take --json and nothing else", "[amctl]") {
     CHECK_FALSE(parse({"status"})->json);
     CHECK(parse({"status", "--json"})->json);
     CHECK(parse({"watch", "--json"})->json);
+    CHECK_FALSE(parse({"current"})->json);
+    CHECK(parse({"current", "--json"})->json);
+    CHECK(parse({"current", "--json"})->command == Command::Current);
     CHECK(parse({"watch", "--json"})->command == Command::Watch);
 
     CHECK_FALSE(parse({"status", "--yaml"}).has_value());
     CHECK_FALSE(parse({"status", "--json", "--json"}).has_value());
     CHECK_FALSE(parse({"play", "--json"}).has_value());
+
+    CHECK_FALSE(parse({"queue"})->json);
+    CHECK(parse({"queue", "--json"})->json);
+    CHECK(parse({"queue", "--json"})->command == Command::ShowQueue);
+    CHECK_FALSE(parse({"queue", "--json", "tone"}).has_value());
+    CHECK_FALSE(parse({"queue", "tone", "--json"}).has_value());
+    CHECK_FALSE(parse({"queue", "add", "--json"}).has_value());
 }
 
 // coverage() itself is checked against a running daemon in test_daemon.cpp.
@@ -316,6 +357,7 @@ TEST_CASE("queue's edits take items, or places counted from 1 (#466)", "[amctl][
     CHECK_FALSE(parse({"queue", "remove"}).has_value());
     CHECK_FALSE(parse({"queue", "remove", "1", "2"}).has_value());
     CHECK(parse({"queue", "clear"})->command == Command::QueueClear);
+    CHECK(parse({"quit"})->command == Command::Quit);
     CHECK_FALSE(parse({"queue", "clear", "1"}).has_value());
     CHECK_FALSE(parse({"queue", "move", "1"}).has_value());
     CHECK_FALSE(parse({"queue", "move", "1", "2", "3"}).has_value());
@@ -464,4 +506,16 @@ TEST_CASE("amctl words every sign-in state", "[amctl]") {
     CHECK(auth_state_text(AuthState::SignedOut, AuthProblem::None).starts_with("signed out"));
     CHECK(auth_state_text(AuthState::SigningIn, AuthProblem::None) == "signing in");
     CHECK(auth_state_text(AuthState::SignedIn, AuthProblem::None).starts_with("signed in"));
+}
+
+TEST_CASE("every playback problem has its own words", "[amctl]") {
+    using am::amctl::problem_name;
+    using am::common::PlaybackProblem;
+    std::set<std::string_view> names;
+    for (std::uint8_t value = 0; value <= static_cast<std::uint8_t>(PlaybackProblem::SongFailed);
+         ++value) {
+        names.insert(problem_name(PlaybackProblem{value}));
+    }
+    CHECK(names.size() == 10);
+    CHECK(problem_name(PlaybackProblem{200}) == problem_name(PlaybackProblem::SongFailed));
 }

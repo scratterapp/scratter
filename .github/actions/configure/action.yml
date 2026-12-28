@@ -28,6 +28,11 @@ runs:
           echo "$OPTIONS $VCToolsVersion $ImageVersion"
           if command -v dpkg-query > /dev/null; then dpkg-query -W; fi
         } | sha256sum | cut -c1-16 | sed 's/^/id=/' >> "$GITHUB_OUTPUT"
+    - id: deps
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/deps-cache
+        key: deps-1-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
     - id: checks
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -38,19 +43,38 @@ runs:
         PRESET: ${{ inputs.preset }}
         OPTIONS: ${{ inputs.options }}
         HIT: ${{ steps.checks.outputs.cache-hit }}
+        DEPS_HIT: ${{ steps.deps.outputs.cache-hit }}
       run: |
+        kept="$RUNNER_TEMP/deps-cache"
+        # Where a download would have put them: another path would miss in ccache.
+        deps="$PWD/build/$PRESET/_deps"
+        if [ "$DEPS_HIT" = true ]; then
+          mkdir -p "build/$PRESET"
+          mv "$kept" "$deps"
+          if command -v cygpath > /dev/null; then deps=$(cygpath -m "$deps"); fi
+          set -- -DAM_DEPS_CACHE_DIR="$deps"
+        fi
         # OPTIONS is several words on purpose.
         if [ "$HIT" = true ]; then
-          cmake --preset "$PRESET" -C .checks.cmake $OPTIONS
+          cmake --preset "$PRESET" -C .checks.cmake "$@" $OPTIONS
         else
-          cmake --preset "$PRESET" $OPTIONS
+          cmake --preset "$PRESET" "$@" $OPTIONS
           # On Windows the lines end in \r, which must not end up in an answer.
-          # Catch2's version is in tests/CMakeLists.txt, which isn't in the key as most pull
-          # requests change it. Its answers name it, so they can be left out.
-          sed -nE -e '/catch2/d' -e 's/^((HAVE|LIBC|COMPILER_SUPPORTS)_[A-Za-z0-9_]*):INTERNAL=(1?)\r?$/set(\1 "\3" CACHE INTERNAL "")/p' \
+          sed -nE 's/^((HAVE|LIBC|COMPILER_SUPPORTS)_[A-Za-z0-9_]*):INTERNAL=(1?)\r?$/set(\1 "\3" CACHE INTERNAL "")/p' \
             "build/$PRESET/CMakeCache.txt" > .checks.cmake
           echo "$(wc -l < .checks.cmake) answers kept"
         fi
+        if [ "$DEPS_HIT" != true ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+          mkdir -p "$kept"
+          # Xcode's folders hold symlinks, which Windows can't always make.
+          (cd "$deps" && tar --exclude=.git --exclude=Xcode -cf - -- *-src) | (cd "$kept" && tar -xf -)
+          cp cmake/Dependencies.cmake "$kept"
+        fi
+    - if: github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/deps-cache
+        key: ${{ steps.deps.outputs.cache-primary-key }}
     - if: github.ref == 'refs/heads/main' && steps.checks.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

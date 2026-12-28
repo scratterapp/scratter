@@ -15,6 +15,7 @@ depends=(
 )
 makedepends=(cmake git libdecor libxss libxtst mesa ninja wayland-protocols)
 optdepends=(
+  'chromium-widevine: whole songs instead of 30-second previews (AUR)'
   'libdecor: title bar on GNOME Wayland'
   'org.freedesktop.secrets: stay signed in between runs'
   'rtkit: steadier audio, through real-time priority'

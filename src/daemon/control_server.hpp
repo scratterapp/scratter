@@ -57,6 +57,7 @@ struct TrackHooks {
     std::function<bool(bool)> set_shuffle;
     std::function<bool()> shuffled;
     std::function<QueueView()> queue;
+    std::function<common::PlaybackProblem()> problem;
 };
 
 struct AuthAnswer {
@@ -73,11 +74,17 @@ struct AuthHooks {
     std::function<common::AuthStatusBody()> current;
 };
 
+struct QuitHooks {
+    std::function<void()> quit;
+    std::function<void()> last_window_closed;
+};
+
 class ControlServer {
   public:
     // main() opens the listener first: address_in_use means another daemon is running.
     ControlServer(pal::IpcListener listener, audio::AudioPath& audio,
-                  std::function<void()> on_change, TrackHooks tracks, AuthHooks auth);
+                  std::function<void()> on_change, TrackHooks tracks, AuthHooks auth,
+                  QuitHooks quitting);
 
     // Its callbacks point back at this object.
     ControlServer(const ControlServer&) = delete;
@@ -94,14 +101,21 @@ class ControlServer {
 
     void broadcast_auth();
 
+    void broadcast_problem();
+
     // Tells no client: main() calls it before any connects.
     void set_equalizer(const common::EqualizerBody& wanted);
     [[nodiscard]] const common::EqualizerBody& equalizer() const { return equalizer_; }
 
     int raise_windows();
 
+    // Tells every client that has said hello, and answers no more hellos: a window opened just now
+    // starts a daemon of its own instead of showing that this one stopped.
+    void broadcast_quit();
+
     bool send_sign_in_page(ClientId asker, std::string_view url);
 
+    // Windows still open for their user.
     [[nodiscard]] int window_count() const;
 
   private:
@@ -109,9 +123,12 @@ class ControlServer {
         pal::IpcChannel channel;
         ClientId id = 0;
         std::string name = "a client (no hello yet)";
+        bool greeted = false; // sent its HelloReq
         bool closed = false;
+        bool window_closing = false; // still connected, but its user closed it
     };
 
+    [[nodiscard]] static bool is_open_window(const Client& client);
     void accept_clients();
     void read_from(Client& client);
     void handle(Client& client, const common::FrameHeader& header,
@@ -127,6 +144,7 @@ class ControlServer {
     void send_queue_status(Client& client);
     void send_queue_list(Client& client);
     void send_auth(Client& client);
+    void send_problem(Client& client);
     void send_equalizer(Client& client);
     void send(Client& client, std::span<const std::byte> frame);
     void remove_closed_clients();
@@ -139,6 +157,8 @@ class ControlServer {
     std::function<void()> on_change_;
     TrackHooks tracks_;
     AuthHooks auth_;
+    QuitHooks quitting_;
+    bool quit_told_ = false;
     // unique_ptr because each readable callback holds a pointer to its Client.
     std::vector<std::unique_ptr<Client>> clients_;
     std::vector<std::byte> receive_buffer_;

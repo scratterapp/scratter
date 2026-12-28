@@ -54,6 +54,19 @@ TEST_CASE("an artist is asked for with their top songs and albums", "[music-api]
     CHECK(am::net::HttpClient::allowed_url(request.url));
 }
 
+TEST_CASE("a song's artist and album are asked for by its id (#726)", "[music-api]") {
+    using am::net::SongParent;
+    const auto artist =
+        am::net::catalog_song_parent_request("eyJ.test.token", "gb", 1001, SongParent::Artist);
+    CHECK(artist.url == "https://api.music.apple.com/v1/catalog/gb/songs/1001/artists?limit=1");
+    REQUIRE(artist.headers.size() == 1); // the developer token is enough
+    CHECK(artist.headers[0].value == "Bearer eyJ.test.token");
+    CHECK(am::net::HttpClient::allowed_url(artist.url));
+    const auto album =
+        am::net::catalog_song_parent_request("eyJ.test.token", "gb", 1001, SongParent::Album);
+    CHECK(album.url == "https://api.music.apple.com/v1/catalog/gb/songs/1001/albums?limit=1");
+}
+
 TEST_CASE("the charts request asks one store for all three kinds (#681)", "[music-api]") {
     const auto request = am::net::catalog_charts_request("eyJ.test.token", "gb", 10);
     CHECK(request.url == "https://api.music.apple.com/v1/catalog/gb/charts"
