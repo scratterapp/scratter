@@ -391,9 +391,11 @@ ever holds the songs the daemon named, in order:
   for a moment when this one ends.
 - A `playLater` that fails is only logged; the song's own `amLoad` reports
   the error.
-- `changeToMediaAtIndex` plays the song at once, and the play state comes
-  after the `amLoad`, so a song that should be paused is paused at its start
-  once it has started.
+- `changeToMediaAtIndex` plays the song at once, so a song that should stay
+  paused loads with `setQueue` instead. If a pause, stop or seek only comes
+  while MusicKit changes to it, the page loads it again with `setQueue`, from
+  its start or the seek's spot: `seekToTime()` can do nothing before a song has
+  been heard, or leave MusicKit silent for good (#711).
 - Signed in, MusicKit plays the queued song by itself when one ends. The page
   says `am:ended` all the same, once, and also when MusicKit moved on to
   another item without the ended state (a seamless transition). When that's
