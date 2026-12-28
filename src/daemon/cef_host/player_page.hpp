@@ -301,6 +301,8 @@ function onItemChanged() {
 function onPlaybackState(state) {
   const S = MusicKit.PlaybackStates;
   if (state === S.playing) {
+    // MusicKit ignores a pause() while it's still starting the song, and plays on (#798).
+    if (ready && wanted === 'pause') pause();
     sayState('playing');
   } else if (state === S.paused) {
     sayState('paused');
