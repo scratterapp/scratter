@@ -995,6 +995,29 @@ TEST_CASE("WebView hands a page's Web Audio to on_audio() at the rate asked for"
     CHECK(heard.stays_quiet());
 }
 
+TEST_CASE("WebView has the browser ask a page for a whole block of audio at a time") {
+    const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+    if (runtime == nullptr || !std::filesystem::exists(std::string(runtime) + "/pulse/native")) {
+        WARN("no PulseAudio server for the browser's output, not testing its size");
+        return;
+    }
+    Seen seen;
+    Heard heard;
+    Pages pages = test_pages();
+    pages[url("step.html")] =
+        page_with("window.amAudioBridge.context().then((context) =>"
+                  "  say(`am:step ${Math.round(context.baseLatency * context.sampleRate)}`));");
+    WebView::Options options = options_for(seen, pages);
+    options.on_audio = [&heard](std::span<const float* const> channels,
+                                std::size_t frames) noexcept { heard.take(channels, frames); };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "step.html"));
+    CHECK(seen.wait_line("am:step 4096"));
+}
+
 // Held back until the block is full, the sound before a seek would be heard
 // after it.
 TEST_CASE("WebView hands over the last of a sound as soon as it stops") {

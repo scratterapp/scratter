@@ -231,6 +231,15 @@ pieces, then the last 24 pieces (7.7 MB) again:
 16 MB holds about 8 minutes at 256 kbps, so most songs can repeat without being
 downloaded again.
 
+Then with an `<audio>` element playing a tone, into a real PipeWire at 256 frames a
+step, two runs of 60 seconds each. These don't compare with the tables above, which
+had no element and no sound server:
+
+| Date | Change | CPU playing |
+| --- | --- | --- |
+| 2026-12-28 | The change above | 6.7% and 6.6% |
+| 2026-12-28 | Chromium's silent output asks the page for 4096 frames at a time instead of 1024 | 4.7% and 5.2% |
+
 ## Windows
 
 kero's laptop, 2026-12-24: Windows 11, Core i9-13900H (14 cores), 16 GB RAM,

@@ -156,6 +156,10 @@ open_pipewire_backend(const AudioFormat& requested, AudioSink::RenderCallback& r
     pw_properties* props = pw_properties_new(
         PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback", PW_KEY_MEDIA_ROLE, "Music",
         PW_KEY_APP_NAME, AM_APP_NAME "d", PW_KEY_NODE_NAME, AM_APP_NAME "d", nullptr);
+    // PipeWire runs at the smallest step any stream asks for. Without ours, a
+    // browser that asks for big ones would have render() take more of the ring
+    // at once.
+    pw_properties_setf(props, PW_KEY_NODE_LATENCY, "1024/%u", requested.sample_rate_hz);
 
     impl->stream_events.version = PW_VERSION_STREAM_EVENTS;
     impl->stream_events.state_changed = &PipeWireBackend::on_state_changed;

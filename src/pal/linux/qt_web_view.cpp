@@ -80,6 +80,11 @@ constexpr int kHttpCacheBytes = 16'000'000;
 // about 100 MB of it piles up before JavaScript first cleans up; with it, 20.
 constexpr std::string_view kScriptEngineSwitch = "--js-flags=--initial-old-space-size=4";
 
+// How many frames Chromium's own, silent output asks the page for at a time:
+// one of the worklet's blocks (qt_web_view_script.hpp). At its usual 1024 the
+// page and the sound server wake four times as often for the same blocks.
+constexpr std::string_view kSilentOutputSwitch = "--audio-buffer-size=4096";
+
 QString to_qstring(std::string_view text) {
     return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
 }
@@ -149,6 +154,7 @@ class QtThread {
         words_ = {"am", "-platform", "offscreen", "--webEngineArgs"};
         words_.insert(words_.end(), arguments.begin(), arguments.end());
         words_.emplace_back(kScriptEngineSwitch);
+        words_.emplace_back(kSilentOutputSwitch);
         if (const auto widevine = find_widevine_cdm()) {
             words_.push_back(
                 "--widevine-path=" +
