@@ -32,6 +32,8 @@
 #include <QByteArray>
 #include <QGuiApplication>
 #include <QIODevice>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QString>
 #include <QUrl>
 #include <QWebEnginePage>
@@ -64,9 +66,10 @@ namespace am::pal {
 namespace {
 
 // The most a page may send in one POST: a line is a few hundred bytes, a block
-// of audio 8 KB.
+// of audio 32 KB.
 constexpr std::size_t kMaxBody = 65536;
 constexpr std::size_t kMaxFrames = kMaxBody / (2 * sizeof(float));
+constexpr std::size_t kSliceFrames = 1024;
 
 QString to_qstring(std::string_view text) {
     return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
@@ -213,9 +216,13 @@ class Browser {
             return;
         }
         url_ = url;
+        const QByteArray quoted =
+            QJsonDocument(QJsonArray{to_qstring(*html)}).toJson(QJsonDocument::Compact);
         std::string source(qt_web_view::kScript);
         source +=
             '(' + std::to_string(opening_) + ", " + std::to_string(options_.sample_rate_hz) + ");";
+        source += "window.amWritePage = () => { delete window.amWritePage; document.write(" +
+                  quoted.toStdString() + "[0]); };";
         QWebEngineScript script;
         script.setSourceCode(to_qstring(source));
         script.setInjectionPoint(QWebEngineScript::DocumentCreation);
@@ -223,7 +230,9 @@ class Browser {
         page_.scripts().clear();
         page_.scripts().insert(script);
         serving_ = true;
-        page_.setHtml(to_qstring(*html), QUrl(to_qstring(url)));
+        // Not the page itself: setHtml() turns it into a data: address, and
+        // Chromium copies that for every request the page makes.
+        page_.setHtml(to_qstring(qt_web_view::kShellPage), QUrl(to_qstring(url)));
     }
 
     void run_script(std::uint64_t load, std::string& script) {
@@ -299,7 +308,9 @@ class Browser {
                 if (got->size() >= wanted) {
                     return; // already handed over
                 }
-                *got += body->readAll();
+                // All that's left in one read. Of a body over 16 KB, readAll()
+                // gets the same part again and again, up to no end at all.
+                *got += body->read(wanted - got->size());
                 if (got->size() >= wanted) {
                     finish(job, what, load, *got);
                     got->fill('\0'); // a line can hold a token
@@ -385,8 +396,13 @@ class Browser {
         for (float& sample : std::span(samples_).first(frames * 2)) {
             sample = std::isnan(sample) ? 0.0F : std::clamp(sample, -1.0F, 1.0F);
         }
-        const std::array<const float*, 2> channels{samples_.data(), samples_.data() + frames};
-        options_.on_audio(channels, frames);
+        // A little at a time, so whoever looks for the silence between two
+        // songs (AudioPath) can find a short one.
+        for (std::size_t at = 0; at < frames; at += kSliceFrames) {
+            const std::array<const float*, 2> channels{samples_.data() + at,
+                                                       samples_.data() + frames + at};
+            options_.on_audio(channels, std::min(kSliceFrames, frames - at));
+        }
     }
 
     void renderer_gone(QWebEnginePage::RenderProcessTerminationStatus status, int code) {

@@ -171,6 +171,50 @@ Pages test_pages() {
                                   "  say(`am:tone ${context.sampleRate}`);"
                                   "}, (e) => say(`am:no tone ${e}`));"
                                   "</script>";
+    // Lines of several sizes, each its own length and then letters in a
+    // pattern that doesn't repeat every 16 KB.
+    pages[origin + "long.html"] =
+        page_with("for (const size of [16384, 16392, 20000, 32768, 40000, 65536]) {"
+                  "  let line = `${size} `;"
+                  "  for (let i = line.length; i < size; ++i) {"
+                  "    line += String.fromCharCode(97 + (i + Math.floor(i / 1000)) % 26);"
+                  "  }"
+                  "  say(line);"
+                  "}"
+                  "say('am:done');");
+    // The tone for about a second, only on the right, then silence.
+    pages[origin + "stops.html"] =
+        page_with("window.amAudioBridge.context().then((context) => {"
+                  "  const tone = new OscillatorNode(context, { frequency: 1000 });"
+                  "  const half = new GainNode(context, { gain: 0.5 });"
+                  "  const awake = new ConstantSourceNode(context, { offset: 0 });"
+                  "  const sides = new ChannelMergerNode(context, { numberOfInputs: 2 });"
+                  "  tone.connect(half);"
+                  "  awake.connect(half);"
+                  "  half.connect(sides, 0, 1);"
+                  "  window.amAudioBridge.tap(sides);"
+                  "  awake.start();"
+                  "  tone.start();"
+                  "  tone.stop(context.currentTime + 1.01);"
+                  "});");
+    // Very quiet noise, nine in ten of its samples 0.
+    pages[origin + "faint.html"] =
+        page_with("window.amAudioBridge.context().then((context) => {"
+                  "  const buffer = context.createBuffer(2, 48000, context.sampleRate);"
+                  "  for (const side of [0, 1]) {"
+                  "    const samples = buffer.getChannelData(side);"
+                  "    for (let i = 0; i < samples.length; ++i) {"
+                  "      samples[i] = Math.random() < 0.1 ? 1 / 32768 : 0;"
+                  "    }"
+                  "  }"
+                  "  const source = new AudioBufferSourceNode(context, { buffer, loop: true });"
+                  "  window.amAudioBridge.tap(source);"
+                  "  source.start();"
+                  "});");
+    // Over the 2 MB Chromium takes in an address.
+    pages[origin + "big.html"] =
+        page_with("say(`am:big ${document.doctype.name} ${document.compatMode}`);") + "<!--" +
+        std::string(3'000'000, 'x') + "-->";
     // The tone again, in a page whose main thread is busy for 250 ms once a
     // second, five times, as MusicKit's is now and then (#316). It says
     // each time it's done.
@@ -729,6 +773,25 @@ TEST_CASE("WebView takes lines only from the page on show") {
     }
 }
 
+TEST_CASE("WebView gets a long line whole") {
+    Seen seen;
+    const Pages pages = test_pages();
+    auto view = start(options_for(seen, pages));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "long.html"));
+    REQUIRE(seen.wait_line("am:done"));
+    for (const std::size_t size : {16384U, 16392U, 20000U, 32768U, 40000U, 65536U}) {
+        std::string line = std::to_string(size) + ' ';
+        for (std::size_t i = line.size(); i < size; ++i) {
+            line += static_cast<char>('a' + (i + i / 1000) % 26);
+        }
+        CAPTURE(size);
+        CHECK(seen.line(line).has_value()); // not the line itself, which would be printed
+    }
+}
+
 TEST_CASE("WebView stays on its page and opens no window") {
     Seen seen;
     const Pages pages = test_pages();
@@ -748,6 +811,21 @@ TEST_CASE("WebView stays on its page and opens no window") {
     CHECK(seen.wait_line("am:stayed"));
     const std::lock_guard guard(seen.lock);
     CHECK(seen.starts.size() == 1);
+}
+
+// A page's size doesn't count in its address, which goes along with everything
+// it asks for.
+TEST_CASE("WebView shows a page of any size") {
+    Seen seen;
+    const Pages pages = test_pages();
+    auto view = start(options_for(seen, pages));
+    if (!view) {
+        return;
+    }
+    const auto big = load_page(*view, seen, "big.html");
+    REQUIRE(big);
+    CHECK(big->status == 200);
+    CHECK(seen.wait_line("am:big html CSS1Compat"));
 }
 
 TEST_CASE("WebView ends a load page() has nothing for with status 0") {
@@ -855,6 +933,60 @@ TEST_CASE("WebView hands a page's Web Audio to on_audio() at the rate asked for"
     // Another page: the tone's page has gone, and with it its audio.
     REQUIRE(load_page(*view, seen, "a.html"));
     CHECK(heard.stays_quiet());
+}
+
+// Held back until the block is full, the sound before a seek would be heard
+// after it.
+TEST_CASE("WebView hands over the last of a sound as soon as it stops") {
+    Seen seen;
+    Heard heard;
+    const Pages pages = test_pages();
+    WebView::Options options = options_for(seen, pages);
+    std::array<std::size_t, 1024> cuts{}; // where a block ended before it was full
+    std::atomic<std::size_t> cut_count = 0;
+    options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) noexcept {
+        heard.take(channels, frames);
+        const std::size_t cut = cut_count.load();
+        if (frames < 1024 && cut < cuts.size()) {
+            cuts[cut] = heard.frames.load();
+            cut_count = cut + 1;
+        }
+    };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "stops.html"));
+    REQUIRE(heard.wait_for(48000 * 3 / 2));
+
+    const auto sound = std::span(heard.right).first(48000 * 3 / 2);
+    const auto last = std::ranges::find_if(sound.rbegin(), sound.rend(),
+                                           [](float sample) { return sample != 0.0F; });
+    REQUIRE(last != sound.rend());
+    const auto end = static_cast<std::size_t>(last.base() - sound.begin());
+    REQUIRE(end < sound.size());
+    // The worklet gets 128 frames at a time.
+    CHECK(std::ranges::any_of(std::span(cuts).first(cut_count.load()),
+                              [&](std::size_t cut) { return cut >= end && cut <= end + 128; }));
+}
+
+TEST_CASE("WebView takes very quiet music for sound, not for its end") {
+    Seen seen;
+    Heard heard;
+    const Pages pages = test_pages();
+    WebView::Options options = options_for(seen, pages);
+    std::atomic<int> cut_short = 0;
+    options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) noexcept {
+        cut_short += frames < 1024 ? 1 : 0;
+        heard.take(channels, frames);
+    };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "faint.html"));
+    REQUIRE(heard.wait_for(48000));
+    CHECK(cut_short.load() == 0);
 }
 
 TEST_CASE("WebView hands over a media element's audio while it plays, and nothing once paused") {
