@@ -49,6 +49,8 @@ enum class Command : std::uint8_t {
     SetAutoplay,
     SetEqualizer,
     PlayStation,
+    Quit,
+    WindowClosing,
     GetQueue,
 };
 
@@ -117,6 +119,8 @@ struct DaemonState {
     common::AuthState auth = common::AuthState::Checking;
     common::AuthProblem auth_problem = common::AuthProblem::None;
 
+    common::PlaybackProblem playback_problem = common::PlaybackProblem::None;
+
     // Only the newest: don't count on seeing every id.
     std::optional<CommandResult> last_result;
     // How the newest finished DaemonLink::play_station() ended. Its Ok in last_result only means
@@ -126,6 +130,9 @@ struct DaemonState {
 
     // A count, not a flag, so clicks between frames aren't lost.
     std::uint64_t raise_count = 0;
+
+    // Someone asked to quit Scratter, here or in the desktop's media controls.
+    bool daemon_quits = false;
 
     // The address works once, so never show or log it (spec 3.3.3).
     std::string sign_in_page_url;

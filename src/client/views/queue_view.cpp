@@ -236,6 +236,7 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
             // From the top when it's in sight there, so the heading is too (#744).
             const bool from_top = row_y + row_height <= ImGui::GetWindowHeight();
             ImGui::SetScrollY(from_top ? 0.0f : row_y - ImGui::GetWindowHeight() * 0.3f);
+            scrolled_ = true;
         }
     }
     scroll_to_current_ = false;
