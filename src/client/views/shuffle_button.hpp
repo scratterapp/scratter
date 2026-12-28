@@ -25,6 +25,8 @@ class ShuffleButton {
 
     // As a click does. After follow().
     void press(DaemonLink& link);
+    // Turns shuffle on, as a click does; nothing when it is. After follow().
+    void turn_on(DaemonLink& link);
 
     // Whether the button is lit.
     [[nodiscard]] bool shown() const noexcept { return shown_; }
