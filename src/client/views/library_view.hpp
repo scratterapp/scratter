@@ -37,6 +37,9 @@ namespace am::client {
 
 class CoverArt;
 
+// The side bar's own entries, in its order: Ctrl+1 to Ctrl+5 open them (#723).
+enum class Section : std::uint8_t { Home, Search, Albums, Songs, Settings };
+
 class LibraryView {
   public:
     // Everything passed in, here or to the setters below, must outlive the view.
@@ -105,6 +108,9 @@ class LibraryView {
     void set_queue_open(bool open);
     // `request` changes the queue but not what it came from.
     void keep_active_playlist(RequestId request, const DaemonState& state);
+    // Whether the time at the end of the position bar is what's left of the song (#721).
+    [[nodiscard]] bool time_left() const { return time_left_; }
+    void set_time_left(bool left) { time_left_ = left; }
     [[nodiscard]] float volume_width() const { return volume_width_; }
     [[nodiscard]] float volume_gap() const { return volume_gap_; }
     struct SentQueueEdit {
@@ -124,8 +130,16 @@ class LibraryView {
     [[nodiscard]] std::string_view active_playlist_id() const { return active_playlist_id_; }
     [[nodiscard]] std::string_view active_playlist_name() const { return active_playlist_name_; }
 
+    // The section whose keys were pressed, if it can be opened. Not while a question
+    // is up or a slider is held, as for mini_chord_pressed(). Only during a frame.
+    [[nodiscard]] std::optional<Section> section_pressed(const DaemonState& state) const;
+
   private:
     void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib);
+    // Whether the side bar has it: Songs only when signed in.
+    [[nodiscard]] bool has_section(Section section, const DaemonState& state) const;
+    // What a click on it in the side bar does. It has to have it.
+    void go_to(Section section, LibraryState& lib);
     // The box and the sort menu over the playlists, and the rows they leave.
     [[nodiscard]] const std::vector<std::size_t>&
     draw_playlist_tools(const std::shared_ptr<const PlaylistListPage>& page);
@@ -134,6 +148,15 @@ class LibraryView {
     void follow_item_page();
     // The box above a playlist's songs (#623), and how many it found.
     void draw_find_box(std::span<const net::Song> tracks);
+    // The rows to list and their order, or null for all of them in the playlist's own.
+    [[nodiscard]] const std::vector<std::size_t>* rows_to_list() const {
+        return find_.rows ? &*find_.rows : find_.sorted ? &*find_.sorted : nullptr;
+    }
+    // Keeps find_.playing_line, looking through the songs only when it can have changed.
+    void follow_playing_line(std::span<const net::Song> tracks, std::uint64_t playing);
+    // The button next to it that goes to the song that plays, when it's listed
+    // and there's room (#724). Whether it was clicked.
+    [[nodiscard]] bool draw_show_playing() const;
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
                          const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
@@ -182,6 +205,10 @@ class LibraryView {
         SongOrder sorted_by;                            // `sorted` and `rows` are for this
         // Every row in that order, or none in the playlist's own.
         std::optional<std::vector<std::size_t>> sorted;
+        // The line of the song that plays among those listed, or none; for song
+        // `line_of`, and nothing there to look again.
+        std::optional<std::size_t> playing_line;
+        std::optional<std::uint64_t> line_of;
     };
     Find find_;
     FindBox playlist_find_;
@@ -220,6 +247,7 @@ class LibraryView {
     AutoplayButton autoplay_;
 
     SeekBar seek_;
+    bool time_left_ = false;
     float volume_width_ = 0.0f;
     float volume_gap_ = 0.0f;
 };

@@ -1011,6 +1011,7 @@ int run_daemon(int argc, char** argv) {
                 state == PlaybackState::Playing ? PlaybackState::Paused : PlaybackState::Playing;
             break;
         case Kind::Stop:
+        case Kind::Quit: // nothing asks for it yet (#803)
             state = PlaybackState::Stopped;
             break;
         case Kind::SetVolume:

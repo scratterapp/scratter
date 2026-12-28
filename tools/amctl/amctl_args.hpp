@@ -730,8 +730,10 @@ struct Coverage {
     case Opcode::PlayStationReq:
         return {Kind::Command, "station"};
 
-    // The audio mode: not in the daemon yet.
+    // The audio mode and quitting (#803): not in the daemon yet.
     case Opcode::SetAudioModeReq:
+    case Opcode::QuitReq:
+    case Opcode::WindowClosingReq:
         return {Kind::NotYet, {}};
 
     case Opcode::HelloAck:
@@ -740,7 +742,7 @@ struct Coverage {
     case Opcode::CommandAck:
     case Opcode::CommandNak:
     case Opcode::TrackChangedEvent:
-    case Opcode::EmeErrorEvent:
+    case Opcode::PlaybackProblemEvent:
     case Opcode::PlaybackStateEvent:
     case Opcode::RaiseWindowEvent:
     case Opcode::QueueChangedEvent:
@@ -748,6 +750,7 @@ struct Coverage {
     case Opcode::SignInPageEvent:
     case Opcode::EqualizerEvent:
     case Opcode::StationResultEvent:
+    case Opcode::QuitEvent:
         return {Kind::FromDaemon, {}};
     }
     return {Kind::FromDaemon, {}}; // not a listed opcode at all
