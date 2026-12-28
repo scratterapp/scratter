@@ -467,3 +467,49 @@ test('a seek while paused stays silent, and play goes on from there', async () =
         }
     }
 });
+
+test('Pause right before am:ended at a joined change, then Play, starts the next song at 0 (#711)', async () => {
+    // With a Pause and Play just before it, MusicKit drops this Pause (#787).
+    for (const [wait, first] of [[200, []], [750, []], [1200, []], [200, ['pause', 'play']]]) {
+        await withPlayer({ at: 198 }, async (player) => {
+            // Real MusicKit starts playing before changeToMediaAtIndex() resolves, and ignores
+            // seekToTime() on a full song before it has been heard.
+            const { music } = player;
+            music.changeToMediaAtIndex = async (index) => {
+                music.element.playing = false;
+                await music.clock.wait(100);
+                music.goTo(index);
+                music.start();
+                await music.clock.wait(600);
+            };
+            const seek = music.seekToTime.bind(music);
+            music.seekToTime = async (seconds) => {
+                if (music.currentPlaybackTime === 0) {
+                    await music.clock.wait(kMusicKitSeek);
+                    return;
+                }
+                await seek(seconds);
+            };
+            await player.listen(1000);
+            for (const press of first) await player.command(press);
+            await player.listen(50);
+            // MusicKit crosses into song 2 and posts am:ended 1 while Pause arrives at the daemon.
+            music.element.time = 199.99;
+            player.clock.advance(kStep);
+            music.advance(kStep);
+            await player.send('pause');
+            await player.command('step 0');
+            const paused = await player.listen(wait);
+            assert.ok(paused.slice(5).every(({ spot, state }) => !spot && state === 'paused'),
+                      `sound leaked while paused (${wait} ms wait)`);
+            await player.command('play');
+            const sounds = await player.listen(2000);
+            const back = sounds.findIndex(({ spot }) => spot);
+            assert.notEqual(back, -1, `silent after Play (${wait} ms wait)`);
+            assert.ok(sounds[back].passed <= kLoadLimit,
+                      `${sounds[back].passed} ms of silence after Play (${wait} ms wait)`);
+            playsWithoutGap(sounds.slice(back),
+                            { what: `after Pause before am:ended (${wait} ms)`, song: 2, from: 0 });
+        });
+    }
+});
