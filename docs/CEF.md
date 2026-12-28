@@ -495,6 +495,12 @@ and a cut never splits a character.
   `am:error token`, so the next song reads the keyring again. A token that
   arrives while a song-to-song switch fades out is kept for the new song, so
   a locked keyring doesn't ask for its password twice.
+  In a build that downloads its tokens (`AM_TOKEN_URL`), a newer one waits for a
+  song that has to be loaded anyway, once the page's token has 4 days or less
+  left: the page is loaded again and configured with it before `amLoad()`. On the
+  token's last day the page isn't told the next song, so that song is loaded, after
+  a short gap (`src/daemon/token_swap.hpp`). With no usable token in the keyring, a
+  song or a sign-in waits for a download first.
 - **Starting before CEF is up.** A song asked for before CEF's context is
   ready picks the page the browser is created on, so it isn't lost behind the
   film the daemon started with.

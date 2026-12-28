@@ -75,6 +75,8 @@ set(AM_TESTS
     test_web_view_page
     test_sign_in_page_host
     test_token_reader
+    test_token_swap
+    test_page_token
     test_token_updater
     test_play_queue
     test_tick_deadline
@@ -218,7 +220,7 @@ if(LINUX)
     # Plays a sound card that breaks, in place of alsa-lib's playback calls.
     target_link_libraries(test_alsa_recovery PRIVATE PkgConfig::ALSA)
     # Plays a broken keyring with sd-bus, and resets libsecret between tests.
-    target_link_libraries(test_secret_vault PRIVATE PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
+    target_link_libraries(test_secret_vault PRIVATE am_net PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
 endif()
 
 # am-ui's waits for the daemon's answers, against a fake daemon.
@@ -319,6 +321,10 @@ target_compile_definitions(test_sign_in_page_host PRIVATE
 # Reading the developer token on its own thread (token_reader.hpp), and what
 # the daemon says about a song (song_info.hpp, in test_track_metadata).
 target_link_libraries(test_token_reader PRIVATE am_net)
+# When the player page gets a newer one (token_swap.hpp).
+target_link_libraries(test_token_swap PRIVATE am_net)
+# What a song does without a good one (page_token.hpp).
+target_link_libraries(test_page_token PRIVATE am_net am_page_events)
 # Downloading a new one (token_updater.hpp), against the local HTTP server.
 target_link_libraries(test_token_updater PRIVATE am_net)
 if(WIN32)
