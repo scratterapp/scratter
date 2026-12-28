@@ -43,7 +43,8 @@ struct Keyring {
     std::mutex mutex;
     std::condition_variable changed;
     std::optional<std::string> token;
-    std::error_code refuses;
+    std::error_code refuses_to_load;
+    std::error_code refuses_to_save;
     bool hold = false;
     int loads = 0;
     int saves = 0;
@@ -60,14 +61,17 @@ TokenUpdater::Vault vault_of(const std::shared_ptr<Keyring>& keyring) {
                 ++keyring->loads;
                 keyring->changed.notify_all();
                 keyring->changed.wait(lock, [&] { return !keyring->hold; });
-                if (keyring->refuses) {
-                    return std::unexpected(keyring->refuses);
+                if (keyring->refuses_to_load) {
+                    return std::unexpected(keyring->refuses_to_load);
                 }
                 return keyring->token;
             },
             .save = [keyring](const std::string& token) -> std::expected<void, std::error_code> {
                 const std::lock_guard lock(keyring->mutex);
                 ++keyring->saves;
+                if (keyring->refuses_to_save) {
+                    return std::unexpected(keyring->refuses_to_save);
+                }
                 keyring->token = token;
                 return {};
             }};
@@ -119,6 +123,15 @@ struct Site {
 };
 
 using Seen = std::vector<Outcome>;
+
+// The thread is let go when it could be stuck, and then ends by itself in these tests.
+bool thread_ends() {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (TokenUpdater::thread_under_way() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    return !TokenUpdater::thread_under_way();
+}
 
 } // namespace
 
@@ -214,10 +227,131 @@ TEST_CASE("the server's clock counts, not the PC's", "[token-updater]") {
     CHECK(site.keyring->saved() == fresh);
 }
 
+TEST_CASE("a new token replaces the saved one in its last 5 days", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const std::string fresh = token_until(now() + days{7});
+    site.server.answer("/token", {.body = fresh});
+    SECTION("not before") {
+        site.keyring->token = token_until(now() + days{5} + 1h);
+        CHECK(site.check_once() == Seen{Outcome::UpToDate});
+        CHECK(site.keyring->saves == 0);
+    }
+    SECTION("then") {
+        site.keyring->token = token_until(now() + days{5});
+        CHECK(site.check_once() == Seen{Outcome::Saved});
+        CHECK(site.keyring->saved() == fresh);
+    }
+}
+
+TEST_CASE("a saved token only goes early if Apple refuses it", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const std::string imported = token_until(now() + days{90});
+    const std::string fresh = token_until(now() + days{7});
+    site.keyring->token = imported;
+    site.server.answer("/token", {.body = fresh});
+    SECTION("it does") {
+        site.server.answer_requests_with(imported, {.status = 401});
+        CHECK(site.check_once() == Seen{Outcome::Saved});
+        CHECK(site.keyring->saved() == fresh);
+    }
+    SECTION("it doesn't say") {
+        site.server.answer_requests_with(imported, {.status = 503});
+        CHECK(site.check_once() == Seen{Outcome::UpToDate});
+        CHECK(site.keyring->saves == 0);
+    }
+}
+
+TEST_CASE("the keyring stays closed while the saved token is fine", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    site.keyring->token = token_until(now() + days{6});
+    site.server.answer("/token", {.body = token_until(now() + days{7})});
+    auto setup = site.setup();
+    setup.between_checks = 1ms;
+    const TokenUpdater updater(std::move(setup), site.outcomes.recorder());
+    CHECK(site.outcomes.first(3) == Seen(3, Outcome::UpToDate));
+    const std::lock_guard lock(site.keyring->mutex);
+    CHECK(site.keyring->loads == 1);
+}
+
+TEST_CASE("one imported since the last look is kept", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const std::string known = token_until(now() + days{4});
+    site.keyring->token = known;
+    site.server.answer("/token", {.body = known});
+    auto setup = site.setup();
+    setup.between_checks = 1ms;
+    const TokenUpdater updater(std::move(setup), site.outcomes.recorder());
+    CHECK(site.outcomes.first(1) == Seen{Outcome::UpToDate});
+    const std::string imported = token_until(now() + days{90});
+    {
+        const std::lock_guard lock(site.keyring->mutex);
+        site.keyring->token = imported;
+    }
+    site.server.answer("/token", {.body = token_until(now() + days{7})});
+    std::unique_lock lock(site.keyring->mutex);
+    CHECK(site.keyring->changed.wait_for(lock, 10s, [&] { return site.keyring->loads == 2; }));
+    lock.unlock();
+    std::this_thread::sleep_for(50ms);
+    CHECK(site.keyring->saved() == imported);
+}
+
+TEST_CASE("without a newer token the next check comes soon on the last days", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const std::string known = token_until(now() + days{2});
+    site.keyring->token = known;
+    site.server.answer("/token", {.body = known});
+    CHECK(site.check_once() == Seen{Outcome::Failed});
+    CHECK(site.keyring->saves == 0);
+}
+
+TEST_CASE("a saved token that can't be read is replaced", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    site.keyring->refuses_to_load = std::make_error_code(std::errc::io_error);
+    const std::string fresh = token_until(now() + days{7});
+    site.server.answer("/token", {.body = fresh});
+    SECTION("if the keyring takes another") {
+        CHECK(site.check_once() == Seen{Outcome::Saved});
+        CHECK(site.keyring->saved() == fresh);
+    }
+    SECTION("or tried again soon") {
+        site.keyring->refuses_to_save = std::make_error_code(std::errc::io_error);
+        CHECK(site.check_once() == Seen{Outcome::Failed});
+    }
+}
+
+TEST_CASE("a dismissed password prompt comes back only when asked", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const auto dismissed = std::make_error_code(std::errc::permission_denied);
+    SECTION("at the load") { site.keyring->refuses_to_load = dismissed; }
+    SECTION("at the save") { site.keyring->refuses_to_save = dismissed; }
+    site.server.answer("/token", {.body = token_until(now() + days{7})});
+    TokenUpdater updater(site.setup(), site.outcomes.recorder());
+    CHECK(site.outcomes.first(1) == Seen{Outcome::VaultRefused});
+    {
+        const std::lock_guard lock(site.keyring->mutex);
+        site.keyring->refuses_to_load = {};
+        site.keyring->refuses_to_save = {};
+    }
+    updater.ask_keyring_again();
+    CHECK(site.outcomes.first(2) == Seen{Outcome::VaultRefused, Outcome::Saved});
+    updater.ask_keyring_again(); // does nothing now
+    std::this_thread::sleep_for(50ms);
+    CHECK(site.outcomes.first(2).size() == 2);
+    const std::lock_guard lock(site.outcomes.mutex);
+    CHECK(site.outcomes.seen.size() == 2);
+}
+
 TEST_CASE("a keyring that refuses isn't asked again soon", "[token-updater]") {
     Site site;
     REQUIRE(site.server.ok());
-    site.keyring->refuses = std::make_error_code(std::errc::permission_denied);
+    site.keyring->refuses_to_load = std::make_error_code(std::errc::permission_denied);
     site.server.answer("/token", {.body = token_until(now() + days{7})});
     auto setup = site.setup();
     setup.first_retry = 1ms;
@@ -245,7 +379,7 @@ TEST_CASE("a failed check is tried again, and later ones find the next token", "
         return came;
     };
     CHECK(wait_for(Outcome::Failed));
-    const std::string first = token_until(now() + days{6});
+    const std::string first = token_until(now() + days{4});
     site.server.answer("/token", {.body = first});
     CHECK(wait_for(Outcome::Saved));
     CHECK(site.keyring->saved() == first);
@@ -279,7 +413,7 @@ TEST_CASE("quitting doesn't wait for a slow server", "[token-updater]") {
         REQUIRE(site.server.wait_for_requests(1, 10s));
     }
     CHECK(std::chrono::steady_clock::now() - before < 5s);
-    CHECK_FALSE(TokenUpdater::thread_under_way());
+    CHECK(thread_ends());
 }
 
 TEST_CASE("quitting doesn't wait for the keyring's password prompt", "[token-updater]") {
@@ -299,11 +433,7 @@ TEST_CASE("quitting doesn't wait for the keyring's password prompt", "[token-upd
         site.keyring->hold = false;
     }
     site.keyring->changed.notify_all();
-    const auto deadline = std::chrono::steady_clock::now() + 10s;
-    while (TokenUpdater::thread_under_way() && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(1ms);
-    }
-    CHECK_FALSE(TokenUpdater::thread_under_way());
+    CHECK(thread_ends());
     CHECK(site.keyring->saves == 0);
     CHECK(site.outcomes.seen.empty());
 }

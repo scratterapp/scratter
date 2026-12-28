@@ -34,7 +34,6 @@ enum class UpdateError : std::uint8_t {
     OtherTeam,
     LastsTooLong,
     RanOut,
-    NotNewer,
 };
 
 [[nodiscard]] std::string_view to_string(UpdateError error) noexcept;
@@ -42,8 +41,6 @@ enum class UpdateError : std::uint8_t {
 struct UpdateRules {
     std::string_view team_id;
     std::chrono::sys_seconds now;
-    // The saved token's end. Leave it out when there's none, or Apple refuses it.
-    std::optional<std::chrono::sys_seconds> current_end;
 };
 
 // The key ID isn't checked: a backup key can sign too.

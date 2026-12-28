@@ -465,6 +465,7 @@ int run_daemon(int argc, char** argv) {
     // Whether a sign-in is waiting for the developer token, which the
     // sign-in page needs before MusicKit can sign in.
     bool sign_in_wants_token = false;
+    bool updater_asks_keyring_again = false;
     // The clients that asked to sign in, oldest first, each waiting for an
     // address of the sign-in page. The host makes one for each
     // BrowserHost::sign_in() call, in order, so the next one is the front's.
@@ -856,6 +857,7 @@ int run_daemon(int argc, char** argv) {
                     case AuthAction::Query:
                         // A keyring that wouldn't open last time may now.
                         (void)user_token.read_again_if_refused();
+                        updater_asks_keyring_again = true;
                         return AuthAnswer{.status = CommandStatus::Ok, .answer_now = true};
                     case AuthAction::SignOut: {
                         const auto signed_out = page_sign_in.sign_out();
@@ -1307,8 +1309,14 @@ int run_daemon(int argc, char** argv) {
     auto start_token_updater = [&] {
         using am::common::AuthState;
         const auto source = am::net::built_in_token_source();
-        if (!source || token_updater || quitting || user_token.state() == AuthState::Checking ||
+        if (!source || quitting || user_token.state() == AuthState::Checking ||
             user_token.state() == AuthState::Unavailable) {
+            return;
+        }
+        if (token_updater) {
+            if (std::exchange(updater_asks_keyring_again, false)) {
+                token_updater->ask_keyring_again();
+            }
             return;
         }
         token_updater.emplace(
@@ -1353,7 +1361,6 @@ int run_daemon(int argc, char** argv) {
     // A change made just before quitting.
     settings_keeper.update(current_settings(), am::daemon::SettingsKeeper::Clock::now());
     settings_keeper.flush();
-    token_updater.reset();
 
     // Shutdown. Stop the audio first so nothing touches the ring buffer
     // while it's unlocked and freed; the destructors do the rest (the
@@ -1365,6 +1372,7 @@ int run_daemon(int argc, char** argv) {
     if (sink) {
         (void)sink->stop();
     }
+    token_updater.reset(); // after the sound, in case it takes a moment
     if (locked) {
         (void)am::pal::unlock_memory(audio->ring_bytes());
     }
@@ -1392,12 +1400,12 @@ int run_daemon(int argc, char** argv) {
 int main(int argc, char** argv) {
     const int code = run_daemon(argc, argv);
     // Everything of ours is closed and cleaned up by now. A keyring read
-    // still waiting on a password prompt can't be stopped, so leave without
+    // still waiting on a password prompt, or a download on DNS, can't be stopped, so leave without
     // the global destructors that would run under it (token_reader.hpp,
     // user_token.hpp, token_updater.hpp).
     if (am::daemon::TokenReader::reads_under_way() || am::daemon::UserToken::calls_under_way() ||
         am::daemon::TokenUpdater::thread_under_way()) {
-        std::fprintf(stderr, "not waiting for the keyring's password prompt\n");
+        std::fprintf(stderr, "not waiting for the keyring or the network\n");
         std::fflush(stderr);
         std::_Exit(code);
     }

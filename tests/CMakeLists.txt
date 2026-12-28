@@ -254,6 +254,7 @@ target_compile_definitions(test_catalog_parser PRIVATE
 target_link_libraries(test_developer_token PRIVATE am_net)
 target_link_libraries(test_music_api PRIVATE am_net)
 target_link_libraries(test_token_update PRIVATE am_net)
+target_compile_definitions(test_token_update PRIVATE AM_DOWNLOADS_TOKENS=$<BOOL:${AM_TOKEN_URL}>)
 if(WIN32)
     target_link_libraries(test_token_update PRIVATE ws2_32)
 endif()
