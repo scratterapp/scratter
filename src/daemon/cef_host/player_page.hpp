@@ -376,25 +376,32 @@ function onTimeChanged() {
   onItemChanged();
 }
 
-// Whether audio of a song that was taken out follows this one. MusicKit only throws it
-// away for another song's, and that takes it a while.
-const leftover = () => dropped && !(queued && buffer()?.currentItem === queued.item);
+// How long before a song ends MusicKit has to have joined another song on in place of a
+// removed one. Later, the browser plays the removed one's start all the same: it decodes
+// ahead, about 0.45 s when measured.
+const kSwapMillis = 600;
 
-// Ends the song before audio left over from a removed one plays (#706).
+// Ends the song before audio left over from a removed one plays (#706), unless MusicKit
+// has thrown that away for another song's.
 // Called at every tick, change of state and seek, and again when the end is due, so a
 // pause, a seek or buffering doesn't cut the song short.
 function watchEnd(due = false) {
   clearTimeout(endTimer);
-  if (!leftover() || !ready || atEnd || songEnd <= 0 || wanted !== 'play' ||
+  if (!dropped || !ready || atEnd || songEnd <= 0 || wanted !== 'play' ||
       music.playbackState !== MusicKit.PlaybackStates.playing) {
     return;
   }
   const e = songElement();
   const now = e ? e.currentTime - songStart() : music.currentPlaybackTime;
   const left = songEnd - now * 1000;
+  if (left > kSwapMillis && queued?.item && buffer()?.currentItem === queued.item) {
+    dropped = false;
+    return;
+  }
   // MusicKit's own clock is in whole seconds, so up to one behind.
   if (left > (due && !e ? 1000 : 0.5)) {
-    endTimer = setTimeout(() => watchEnd(true), Math.ceil(left));
+    const lastLook = left - kSwapMillis - 50;
+    endTimer = setTimeout(() => watchEnd(true), Math.ceil(e && lastLook > 0 ? lastLook : left));
     return;
   }
   e?.pause(); // MusicKit may drop the pause() below
@@ -569,7 +576,7 @@ async function load() {
   trackSent = false;
   trackDone = false;
   lastState = null;
-  const wentOn = endSent && !stopped && !leftover();
+  const wentOn = endSent && !stopped && !dropped;
   const playAfterStop = wasPlaying;
   wasPlaying = false;
   held = false;
