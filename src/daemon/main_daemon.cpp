@@ -106,6 +106,7 @@
 #include "daemon/browser_host.hpp"
 #include "daemon/browser_warm_up.hpp"
 #include "daemon/control_server.hpp"
+#include "daemon/keyring_errors.hpp"
 #include "daemon/page_token.hpp"
 #include "daemon/playback.hpp"
 #include "daemon/settings.hpp"
@@ -411,9 +412,8 @@ int run_daemon(int argc, char** argv) {
         sample_rate = opened->format().sample_rate_hz;
         sink.emplace(std::move(*opened));
     }
-    // As full as the browser host's audio needs it (#316): deeper for WebView2.
-    audio =
-        std::make_unique<AudioPath>(sample_rate, am::daemon::BrowserHost::audio_target_frames());
+    // As full as the browser host's audio needs it (#316, #340): deeper for WebView2.
+    audio = std::make_unique<AudioPath>(sample_rate, am::daemon::BrowserHost::audio_target());
     // The volume, the repeat mode, shuffle and the equalizer from last time (#385). Only for the
     // real daemon: one under another name is a test's or a developer's, and starts the same every
     // time.
@@ -788,6 +788,12 @@ int run_daemon(int argc, char** argv) {
                                  "%llu\n",
                                  static_cast<unsigned long long>(playback->song_id()));
                 },
+            .problem_changed =
+                [&] {
+                    if (server) {
+                        server->broadcast_problem();
+                    }
+                },
             .now = [] { return std::chrono::steady_clock::now(); },
             .wall_now = [] { return std::chrono::system_clock::now(); }});
 
@@ -885,7 +891,8 @@ int run_daemon(int argc, char** argv) {
                     return am::daemon::QueueView{.current_index = playback->queue().index(),
                                                  .items = playback->queue().items(),
                                                  .revision = playback->queue().revision()};
-                }},
+                },
+            .problem = [&] { return playback->problem(); }},
         am::daemon::AuthHooks{
             .request =
                 [&](am::common::AuthAction action, am::daemon::ClientId asker) {
@@ -1210,13 +1217,16 @@ int run_daemon(int argc, char** argv) {
                                  user_token.state() == am::common::AuthState::SigningIn;
         const bool wanted =
             (for_this_song || for_next_song || for_sign_in) && !cef->has_developer_token();
-        if (read.token || !read.token.error().keyring_shut) {
+        if (read.token || !read.token.error().keyring_shut()) {
             (void)user_token.read_again_if_refused(); // the keyring is open now
         }
         if (wanted && !checked_for_update) {
             auto found = page_token.found(std::move(read), std::chrono::system_clock::now());
             if (!found) {
                 sign_in_wants_token = for_sign_in;
+                if (for_this_song) {
+                    playback->song_waits_for_token();
+                }
                 return;
             }
             read = std::move(*found);
@@ -1240,8 +1250,11 @@ int run_daemon(int argc, char** argv) {
         if (!read.token) {
             std::fprintf(stderr, "can't %s: %s\n", for_sign_in ? "sign in" : "play the song",
                          read.token.error().why.c_str());
-            if (wanted && for_this_song) {
-                playback->stop_song();
+            // A sign-in can have taken over the song's wait.
+            const bool still_waits =
+                playback->problem() == am::common::PlaybackProblem::GettingAccess;
+            if ((wanted && for_this_song) || still_waits) {
+                playback->stop_song(read.token.error().problem);
             }
             go_on_with_sign_in();
             return;
@@ -1272,11 +1285,18 @@ int run_daemon(int argc, char** argv) {
             checks = token_updater->take_checked();
         } else if (first_check_asked && user_token.state() == am::common::AuthState::Unavailable) {
             first_check_asked = false;
-            checks.emplace_back().number = 1; // there won't be one
+            am::daemon::TokenUpdater::Checked& none = checks.emplace_back(); // there won't be one
+            none.number = 1;
+            none.problem = am::daemon::keyring_problem(user_token.problem());
         }
         const auto now = std::chrono::system_clock::now();
+        const bool works = !checks.empty() && checks.back().token_works;
+        const bool keyring_opened = !checks.empty() && checks.back().keyring_opened;
         if (auto read = page_token.updated(std::move(checks), now)) {
             on_token(std::move(*read), true);
+        }
+        if (works) {
+            playback->token_is_fine(keyring_opened);
         }
         playback->let_page_play_on(page_token.page_may_play_on(now));
     };
@@ -1321,7 +1341,7 @@ int run_daemon(int argc, char** argv) {
             playback->retry_song();
             return;
         case PageVerdict::Stop:
-            playback->stop_song();
+            playback->stop_song(am::daemon::problem_of(event.error));
             return;
         case PageVerdict::WaitForConnection:
             if (playback->state() == PlaybackState::Playing) {

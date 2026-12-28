@@ -31,6 +31,7 @@
 #include "net/developer_token.hpp"
 #include "web_view.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <iterator>
 #include <mutex>
@@ -243,8 +244,10 @@ bool BrowserHost::built_in() noexcept { return true; }
 bool BrowserHost::plays_films() noexcept { return false; }
 
 // The page's audio reaches on_audio() with holes of 90 to 135 ms, even with
-// no network, and then the backlog all at once (#316). Twice the default
-// target rides them out; AudioPath's tests replay that shape.
-std::size_t BrowserHost::audio_target_frames() noexcept { return 8192; }
+// no network, and then the backlog all at once (#316, #340). Twice the default
+// target rides them out at any sample rate; AudioPath's tests replay that shape.
+std::chrono::milliseconds BrowserHost::audio_target() noexcept {
+    return std::chrono::milliseconds{170};
+}
 
 } // namespace am::daemon

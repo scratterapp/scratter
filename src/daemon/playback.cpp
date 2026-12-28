@@ -116,6 +116,7 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
     song_retried_ = false;
     settling_ = false;
     started_quiet_ = false;
+    set_problem(PlaybackProblem::None);
     // An am:ended or am:error still waiting must not stop the new source.
     call(hooks_.drop_page_events);
     seeking_.reset();
@@ -460,8 +461,8 @@ void Playback::tick() {
         call(hooks_.sync_outputs);
     }
     end_song_if_stuck();
+    check_connection(); // first, so a try that ran out of time isn't taken for a hung page
     reload_page_if_silent();
-    check_connection();
     find_similar_if_last();
 }
 
@@ -527,6 +528,9 @@ microseconds Playback::spot() const noexcept {
 }
 
 void Playback::page_asked() {
+    if (!trying_again()) { // or the reason would come and go with every try
+        set_problem(PlaybackProblem::None);
+    }
     if (!silent_since_) {
         silent_since_ = now();
     }
@@ -542,6 +546,41 @@ void Playback::page_asked() {
 void Playback::page_heard() {
     if (silent_since_) {
         silent_since_ = now();
+    }
+}
+
+void Playback::set_problem(PlaybackProblem problem) {
+    if (problem_ != problem) {
+        problem_ = problem;
+        call(hooks_.problem_changed);
+    }
+}
+
+void Playback::song_waits_for_token() {
+    if (!trying_again()) {
+        set_problem(PlaybackProblem::GettingAccess);
+    }
+}
+
+void Playback::token_is_fine(bool keyring_opened) {
+    switch (problem_) {
+    case PlaybackProblem::KeyringLocked:
+    case PlaybackProblem::NoKeyring:
+        if (keyring_opened) {
+            set_problem(PlaybackProblem::None);
+        }
+        return;
+    case PlaybackProblem::NoConnection:
+    case PlaybackProblem::ServiceFailed:
+    case PlaybackProblem::ClockWrong:
+    case PlaybackProblem::AccessRefused:
+    case PlaybackProblem::NoToken:
+        set_problem(PlaybackProblem::None);
+        return;
+    case PlaybackProblem::None:
+    case PlaybackProblem::GettingAccess:
+    case PlaybackProblem::SongFailed:
+        return;
     }
 }
 
@@ -667,6 +706,9 @@ std::uint64_t Playback::next_song_id() const noexcept {
 
 void Playback::request_song(bool again) {
     ++song_load_;
+    if (!trying_again()) {
+        set_problem(PlaybackProblem::None);
+    }
     set_audio_length();
     song_may_play_on_ = page_may_play_on_;
     page_next_ = next_song_id();
@@ -689,14 +731,15 @@ void Playback::wait_for_connection() {
     }
     if (!trying_again()) {
         if (state() != PlaybackState::Playing) {
-            stop_song();
+            stop_song(PlaybackProblem::NoConnection);
             return;
         }
         Outage outage = outage_.value_or(Outage{.since = now(), .wall_since = wall_now()});
         outage.at = spot();
-        stop_song();
+        stop_song(PlaybackProblem::NoConnection);
         outage_ = outage;
     }
+    set_problem(PlaybackProblem::NoConnection); // a good token can have ended it (token_is_fine())
     outage_->trying = false;
     outage_->next_try = now() + kReconnectEvery;
     silent_since_.reset();
@@ -740,6 +783,7 @@ void Playback::check_connection() {
 }
 
 void Playback::play_on_after_outage() {
+    set_problem(PlaybackProblem::None);
     outage_->trying = false;
     song_needs_reload_ = false;
     song_stopped_itself_ = false;
@@ -749,11 +793,12 @@ void Playback::play_on_after_outage() {
                PlaybackState::Playing);
 }
 
-void Playback::stop_song() {
+void Playback::stop_song(PlaybackProblem why) {
     if (switching_) {
         return;
     }
     end_outage();
+    set_problem(why);
     // The page has no song now, so Play asks again rather than showing Playing at 0:00 (#425).
     song_needs_reload_ = true;
     silent_since_.reset();
@@ -788,7 +833,9 @@ void Playback::move_on(bool page_said_so) {
     if (to && page_said_so && page_plays_on_into(*to) &&
         ready_for(TrackSource::Catalog) == CommandStatus::Ok) {
         play_on_into(*to);
-    } else if (!to || play_item(*to) != CommandStatus::Ok) {
+    } else if (!to) {
+        stop_song(PlaybackProblem::None);
+    } else if (play_item(*to) != CommandStatus::Ok) {
         stop_song();
     }
 }
@@ -864,7 +911,7 @@ bool Playback::on_signed_out() {
         audio_.let_page_write(true);
     }
     if (state() != PlaybackState::Stopped) {
-        stop_song();
+        stop_song(PlaybackProblem::None);
         return true;
     }
     end_outage();

@@ -27,6 +27,7 @@ using namespace std::chrono_literals;
 using am::audio::AudioPath;
 using am::audio::SineGenerator;
 using am::common::CommandStatus;
+using am::common::PlaybackProblem;
 using am::common::PlaybackState;
 using am::common::QueueItem;
 using am::common::QueueList;
@@ -116,6 +117,7 @@ struct Fixture {
     std::vector<microseconds> page_seeks;
     std::vector<std::uint64_t> next_songs;
     std::vector<std::uint64_t> similar_asked;
+    std::vector<PlaybackProblem> problems;
     PlaybackState state_when_done = PlaybackState::Stopped;
     // Only given to Playback when `timed`, so other tests see every press load at once.
     std::chrono::steady_clock::time_point clock{};
@@ -186,6 +188,7 @@ struct Fixture {
                     ++page_reloads;
                 },
             .page_silent = [this] { calls.emplace_back("page_silent"); },
+            .problem_changed = [this] { problems.push_back(playback->problem()); },
             .now = timed ? std::function<std::chrono::steady_clock::time_point()>(
                                [this] { return clock; })
                          : nullptr,
@@ -3631,4 +3634,92 @@ TEST_CASE("queue changes during a try reach the page once the song is back (#810
     f.load_works();
     CHECK(f.next_songs == std::vector<std::uint64_t>{9});
     CHECK(f.playback->state() == PlaybackState::Playing);
+}
+
+TEST_CASE("a song that waits for a token says so until the page is asked", "[playback][problem]") {
+    SongFixture f({song(1), song(2)});
+    f.problems.clear();
+    f.playback->song_waits_for_token();
+    f.playback->song_waits_for_token();
+    f.playback->page_asked();
+    CHECK(f.problems == std::vector{PlaybackProblem::GettingAccess, PlaybackProblem::None});
+}
+
+TEST_CASE("the reason a song stopped stays until something is played", "[playback][problem]") {
+    SongFixture f({song(1), song(2)});
+    f.playback->stop_song(PlaybackProblem::NoConnection);
+    CHECK(f.playback->problem() == PlaybackProblem::NoConnection);
+    f.playback->tick();
+    CHECK(f.playback->problem() == PlaybackProblem::NoConnection);
+    SECTION("the same song") { f.command(PlaybackState::Playing); }
+    SECTION("the next one") { REQUIRE(f.playback->next() == CommandStatus::Ok); }
+    CHECK(f.playback->problem() == PlaybackProblem::None);
+}
+
+TEST_CASE("a song that ends the queue is no problem", "[playback][problem]") {
+    SongFixture f({song(1)});
+    f.playback->song_ended();
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.playback->problem() == PlaybackProblem::None);
+}
+
+TEST_CASE("a good token ends only what it can fix", "[playback][problem]") {
+    SongFixture f({song(1)});
+    using enum PlaybackProblem;
+    for (const auto problem : {NoConnection, ServiceFailed, ClockWrong, AccessRefused, NoToken}) {
+        f.playback->stop_song(problem);
+        f.playback->token_is_fine(false);
+        CHECK(f.playback->problem() == None);
+        CHECK(f.playback->state() == PlaybackState::Stopped);
+    }
+    for (const auto problem : {KeyringLocked, NoKeyring}) {
+        f.playback->stop_song(problem);
+        f.playback->token_is_fine(false);
+        CHECK(f.playback->problem() == problem);
+        f.playback->token_is_fine(true);
+        CHECK(f.playback->problem() == None);
+    }
+    f.playback->stop_song(SongFailed);
+    f.playback->token_is_fine(true);
+    CHECK(f.playback->problem() == SongFailed);
+    f.playback->song_waits_for_token();
+    f.playback->token_is_fine(true);
+    CHECK(f.playback->problem() == GettingAccess);
+}
+
+TEST_CASE("the page's errors have a reason a user can be told", "[playback][problem]") {
+    using am::daemon::problem_of;
+    CHECK(problem_of(PageError::Token) == PlaybackProblem::AccessRefused);
+    CHECK(problem_of(PageError::Network) == PlaybackProblem::NoConnection);
+    CHECK(problem_of(PageError::License) == PlaybackProblem::SongFailed);
+}
+
+TEST_CASE("the reason stays while the daemon tries a lost connection (#810)",
+          "[playback][outage][problem]") {
+    OutageFixture f;
+    CHECK(f.playback->problem() == PlaybackProblem::NoConnection);
+    f.problems.clear();
+    f.wait(kReconnectEvery);
+    f.playback->song_waits_for_token();
+    f.fail();
+    f.wait(kReconnectEvery);
+    CHECK(f.problems.empty());
+
+    SECTION("until the song is back") {
+        f.load_works();
+        CHECK(f.problems == std::vector{PlaybackProblem::None});
+    }
+    SECTION("until another reason") {
+        f.playback->stop_song(PlaybackProblem::AccessRefused);
+        CHECK(f.problems == std::vector{PlaybackProblem::AccessRefused});
+    }
+    SECTION("again after a token check worked but the song didn't") {
+        f.playback->token_is_fine(false);
+        f.fail();
+        CHECK(f.problems == std::vector{PlaybackProblem::None, PlaybackProblem::NoConnection});
+    }
+    SECTION("after the five minutes") {
+        f.wait(kReconnectLimit);
+        CHECK(f.problems.empty());
+    }
 }

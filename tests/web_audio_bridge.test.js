@@ -1,8 +1,9 @@
-// Runs the Windows web view's audio bridge script (src/pal/win32/web_audio_bridge.hpp)
-// under Node with a fake WebView2, a fake Web Audio and fake media elements,
-// and checks what it writes into the ring against the ring's layout in
+// Runs both web views' audio bridge scripts (src/pal/win32/web_audio_bridge.hpp
+// and src/pal/linux/qt_web_view_script.hpp) under Node with fakes, and checks
+// what Windows' script writes into the ring against the ring's layout in
 // web_audio_ring.hpp (which the dump tool prints with --layout). The real
-// thing runs in tests/test_webview2_view.cpp, in WebView2. No sound anywhere.
+// things run in tests/test_webview2_view.cpp and tests/test_qt_web_view.cpp.
+// No sound anywhere.
 //
 //   node web_audio_bridge.test.js <dump_web_audio_bridge>
 
@@ -16,6 +17,7 @@ const vm = require('node:vm');
 const dump = process.argv[2];
 const script = new vm.Script(execFileSync(dump, { encoding: 'utf8' }),
                              { filename: 'web_audio_bridge.hpp (kBridgeScript)' });
+const qtSource = execFileSync(dump, ['--qt'], { encoding: 'utf8' });
 const L = JSON.parse(execFileSync(dump, ['--layout'], { encoding: 'utf8' }));
 
 async function settle() {
@@ -49,21 +51,14 @@ function ringIn(context, { generation = 1, rate = 48000, capacity = L.capacityFr
     return ring;
 }
 
-// A page in a context of its own. `webView` false is CEF's page (no
-// chrome.webview), `top` false a frame in the page. `canTransfer` says
-// whether the fake WebView2 lets the ring's buffer go to the worklet; when
-// it doesn't, the transfer throws and the page writes the ring itself, as
-// most of these tests have it.
-function openPage({ webView = true, top = true, contextRate = null, contextState = 'running',
-                    canTransfer = false } = {}) {
-    const posted = [];   // chrome.webview.postMessage()
-    const released = []; // chrome.webview.releaseBuffer()
+// The fake DOM and Web Audio environment shared by both web views' scripts.
+function makeEnvironment({ top = true, contextRate = null, contextState = 'running',
+                           transferMode = 'throw' } = {}) {
     const logs = [];
     const contexts = [];
     const nodes = [];
     const blobs = [];
     const plays = [];    // the original play() calls
-    let ringListener = null;
     const captureListeners = [];
     const timers = new Map(); // setTimeout()s not run yet, run by runTimers()
     let lastTimer = 0;
@@ -134,8 +129,8 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
             this.port = {
                 postMessage: (value, transfer) => {
                     if (transfer && transfer.length > 0) {
-                        if (!canTransfer) throw new Error('DataCloneError: not transferable');
-                        value = structuredClone(value, { transfer });
+                        if (transferMode === 'throw') throw new Error('DataCloneError: not transferable');
+                        if (transferMode === 'clone') value = structuredClone(value, { transfer });
                     }
                     this.said.push(value);
                 },
@@ -165,6 +160,33 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
     };
     page.window = page;
     page.top = top ? page : {};
+    return {
+        page, logs, contexts, nodes, blobs, plays, captureListeners, timers,
+        // The time every timer set so far waits for passing.
+        runTimers() {
+            const due = [...timers.values()];
+            timers.clear();
+            for (const { run } of due) run();
+        },
+        element: () => new HTMLMediaElement(),
+    };
+}
+
+// A page in a context of its own. `webView` false is CEF's page (no
+// chrome.webview), `top` false a frame in the page. `canTransfer` says
+// whether the fake WebView2 lets the ring's buffer go to the worklet; when
+// it doesn't, the transfer throws and the page writes the ring itself, as
+// most of these tests have it.
+function openPage({ webView = true, top = true, contextRate = null, contextState = 'running',
+                    canTransfer = false } = {}) {
+    const posted = [];   // chrome.webview.postMessage()
+    const released = []; // chrome.webview.releaseBuffer()
+    let ringListener = null;
+    const env = makeEnvironment({
+        top, contextRate, contextState,
+        transferMode: canTransfer ? 'clone' : 'throw',
+    });
+    const { page, nodes } = env;
     if (webView) {
         page.chrome = {
             webview: {
@@ -181,16 +203,8 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
 
     const inPage = (code) => vm.runInContext(code, page);
     return {
-        page, posted, released, logs, contexts, nodes, blobs, plays, captureListeners,
+        ...env, posted, released,
         hasRingListener: () => ringListener !== null,
-        timers,
-        // The time every timer set so far waits for passing.
-        runTimers() {
-            const due = [...timers.values()];
-            timers.clear();
-            for (const { run } of due) run();
-        },
-        element: () => new HTMLMediaElement(),
         // A ring as web_audio_ring.hpp's RingReader::create() lays it out,
         // in the page's own realm. `change` can spoil the header.
         ring: (options) => ringIn(page, options),
@@ -210,6 +224,34 @@ function openPage({ webView = true, top = true, contextRate = null, contextState
         // The worklet sending a block to the page's thread.
         send(block) { nodes[0].port.onmessage({ data: block }); },
     };
+}
+
+// The Linux QtWebEngine page script (src/pal/linux/qt_web_view_script.hpp) in
+// a context of its own, invoked as qt_web_view.cpp does.
+function openQtPage({ load = 1, rate = 48000, top = true, contextRate = null,
+                      contextState = 'running' } = {}) {
+    const fetches = [];
+    const workers = [];
+    const windowListeners = {};
+    const env = makeEnvironment({ top, contextRate, contextState, transferMode: 'accept' });
+    const { page } = env;
+    page.fetch = (address, options) => {
+        fetches.push({ address, options });
+        return Promise.resolve();
+    };
+    page.addEventListener = (name, listener) => { (windowListeners[name] ??= []).push(listener); };
+    page.TextEncoder = TextEncoder;
+    page.Worker = class Worker {
+        constructor(url) { this.url = url; this.posted = []; this.onerror = null; workers.push(this); }
+        postMessage(message, transfer) { this.posted.push({ message, transfer }); }
+    };
+    page.MessageChannel = class MessageChannel {
+        constructor() { this.port1 = { name: 'port1' }; this.port2 = { name: 'port2' }; }
+    };
+    vm.createContext(page);
+    new vm.Script(`${qtSource}(${load}, ${rate});`,
+                  { filename: 'qt_web_view_script.hpp (kScript)' }).runInContext(page);
+    return { ...env, fetches, workers, windowListeners };
 }
 
 // What a RingReader (web_audio_ring.hpp) would read now: [left, right]
@@ -847,4 +889,80 @@ test('the worklet lets go of a retired ring, and anything that isn\'t a ring', a
     tap.process([[left, left]]);
     assert.equal(next.words[L.write], 128);
     assert.equal(w.sent.at(-1).m, 2); // and pokes for it
+});
+
+test('QtWebEngine: a context that lost the sound card is resumed until it holds (#648)', async () => {
+    const p = openQtPage();
+    await settle();
+    const context = p.contexts[0];
+    const element = p.element();
+    element.play();
+    element.paused = false;
+    element.fire('playing');
+    const before = context.resumes;
+
+    context.become('suspended');
+    await settle();
+    assert.equal(context.suspends, 1);
+    assert.equal(context.resumes, before + 1);
+    // Still gone: once a second, not in a tight loop.
+    context.become('suspended');
+    context.become('suspended');
+    await settle();
+    assert.equal(context.resumes, before + 1);
+    assert.deepEqual([...p.timers.values()].map((t) => t.ms), [1000]);
+    p.runTimers();
+    await settle();
+    assert.equal(context.resumes, before + 2);
+    p.runTimers(); // it holds
+    await settle();
+    assert.equal(context.resumes, before + 2);
+    assert.equal(p.timers.size, 0);
+    // And the next time it's lost.
+    context.become('suspended');
+    await settle();
+    assert.equal(context.resumes, before + 3);
+});
+
+test('QtWebEngine: playing while the sound card is gone is tried again too (#648)', async () => {
+    const p = openQtPage();
+    await settle();
+    const context = p.contexts[0];
+    context.become('suspended'); // lost while nothing plays
+    await settle();
+    assert.equal(context.resumes, 0);
+    const element = p.element();
+    element.play();
+    element.paused = false;
+    assert.equal(context.resumes, 1);
+    context.state = 'suspended'; // that resume failed, which only an error says
+    context.fire('error');
+    await settle();
+    assert.equal(context.resumes, 2);
+    assert.equal(context.suspends, 1);
+    assert.equal(context.state, 'running');
+});
+
+test('QtWebEngine: a context that\'s suspended with nothing playing stays so (#648)', async () => {
+    const p = openQtPage();
+    await settle();
+    const context = p.contexts[0];
+    const before = context.resumes;
+    context.become('suspended');
+    await settle();
+    assert.equal(context.resumes, before);
+    // Playing resumes it, and our own rest() suspend isn't undone.
+    const element = p.element();
+    element.play();
+    element.paused = false;
+    element.fire('playing');
+    assert.equal(context.state, 'running');
+    element.paused = true;
+    element.fire('pause');
+    p.runTimers();
+    await settle();
+    const resumes = context.resumes;
+    context.become('suspended');
+    await settle();
+    assert.equal(context.resumes, resumes);
 });

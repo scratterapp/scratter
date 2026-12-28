@@ -3,6 +3,7 @@
 // The player page's developer token (#4, #406): which one it has, when it gets a newer one, and
 // what happens when the keyring has none. Playback and the browser stay with main_daemon.cpp.
 
+#include "common/ipc_messages.hpp"
 #include "daemon/cef_host/page_events.hpp"
 #include "daemon/token_reader.hpp"
 #include "daemon/token_swap.hpp"
@@ -89,7 +90,7 @@ class PageToken {
     // one; updated() has the answer then.
     [[nodiscard]] std::optional<TokenReader::Result> found(TokenReader::Result read, Time now) {
         // Not after a dismissed password prompt: the updater would bring up another.
-        if (read.token || read.token.error().keyring_shut) {
+        if (read.token || read.token.error().keyring_shut()) {
             return read;
         }
         if (auto next = swap_.take_now(now)) {
@@ -111,10 +112,12 @@ class PageToken {
     updated(std::vector<TokenUpdater::Checked> checks, Time now) {
         std::optional<TokenReader::Result> answer;
         for (TokenUpdater::Checked& checked : checks) {
-            if (checked.token) {
+            if (checked.token && checked.problem == common::PlaybackProblem::ClockWrong) {
+                net::wipe_secret(checked.token->text); // the page would take it for an expired one
+            } else if (checked.token) {
                 swap_.offer(std::move(*checked.token), checked.clock_error);
             }
-            if (auto read = waiting_.after(checked.number, swap_, now)) {
+            if (auto read = waiting_.after(checked.number, checked.problem, swap_, now)) {
                 answer = std::move(read);
             }
         }

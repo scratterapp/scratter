@@ -5,6 +5,7 @@
 // picks, never one the page went on to by itself. With a day left it can't wait for the user any
 // longer, so must_not_play_on() has the page load a song: a short gap instead of a dead token.
 
+#include "common/ipc_messages.hpp"
 #include "daemon/token_reader.hpp"
 #include "net/developer_token.hpp"
 
@@ -106,15 +107,20 @@ class WaitsForUpdate {
         waiting_ = Waiting{.check = check, .request = request, .why = std::move(why)};
     }
 
-    // After each check: the answer, once there's a token or that check is done without one.
+    // After each check, with what went wrong in it: the answer, once there's a token or the check
+    // to wait for is done without one.
     [[nodiscard]] std::optional<TokenReader::Result>
-    after(std::uint64_t check, TokenSwap& swap, std::chrono::system_clock::time_point now) {
+    after(std::uint64_t check, common::PlaybackProblem problem, TokenSwap& swap,
+          std::chrono::system_clock::time_point now) {
         if (!waiting_) {
             return std::nullopt;
         }
         auto next = swap.take_now(now);
         if (!next && check < waiting_->check) {
             return std::nullopt;
+        }
+        if (problem != common::PlaybackProblem::None) {
+            waiting_->why.problem = problem;
         }
         TokenReader::Result result{.request = waiting_->request,
                                    .token = std::unexpected(std::move(waiting_->why))};

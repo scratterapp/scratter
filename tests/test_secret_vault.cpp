@@ -25,6 +25,7 @@
 #include <sanitizer/lsan_interface.h>
 #endif
 
+using am::common::PlaybackProblem;
 using am::pal::CredentialVault;
 using am::pal::kMusicUserTokenSecret;
 using am::test::KeyringBehavior;
@@ -331,14 +332,14 @@ TEST_CASE("a dismissed prompt keeps the developer token's keyring shut", "[vault
     behavior.secret = "token";
     if (const auto token = developer_token_from("token-locked", behavior)) {
         REQUIRE_FALSE(token->has_value());
-        CHECK(token->error().keyring_shut);
+        CHECK(token->error().problem == PlaybackProblem::KeyringLocked);
     }
 }
 
 TEST_CASE("a keyring with no developer token isn't shut", "[vault][token-reader]") {
     if (const auto token = developer_token_from("token-none", {})) {
         REQUIRE_FALSE(token->has_value());
-        CHECK_FALSE(token->error().keyring_shut);
+        CHECK(token->error().problem == PlaybackProblem::NoToken);
         CHECK(token->error().why.contains("no developer token is saved"));
     }
 }
@@ -348,7 +349,7 @@ TEST_CASE("something else in the developer token's place isn't used", "[vault][t
     behavior.secret = "not a token";
     if (const auto token = developer_token_from("token-broken", behavior)) {
         REQUIRE_FALSE(token->has_value());
-        CHECK_FALSE(token->error().keyring_shut);
+        CHECK(token->error().problem == PlaybackProblem::NoToken);
         CHECK(token->error().why.contains("isn't one"));
     }
 }
@@ -358,7 +359,7 @@ TEST_CASE("an expired developer token isn't used", "[vault][token-reader]") {
     behavior.secret = token_until(std::chrono::days{-1});
     if (const auto token = developer_token_from("token-expired", behavior)) {
         REQUIRE_FALSE(token->has_value());
-        CHECK_FALSE(token->error().keyring_shut);
+        CHECK(token->error().problem == PlaybackProblem::NoToken);
         CHECK(token->error().why.contains("expired"));
     }
 }
@@ -368,7 +369,7 @@ TEST_CASE("a broken keyring isn't a dismissed prompt", "[vault][token-reader]") 
     behavior.search_error = "org.example.Broken";
     if (const auto token = developer_token_from("token-error", behavior)) {
         REQUIRE_FALSE(token->has_value());
-        CHECK_FALSE(token->error().keyring_shut);
+        CHECK(token->error().problem == PlaybackProblem::NoToken);
     }
 }
 
@@ -380,5 +381,5 @@ TEST_CASE("without a keyring there's no developer token", "[vault][token-reader]
     const ScopedEnv env("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + (dir.path() / "none").string());
     const auto token = am::daemon::read_saved_developer_token();
     REQUIRE_FALSE(token.has_value());
-    CHECK(token.error().keyring_shut);
+    CHECK(token.error().problem == PlaybackProblem::NoKeyring);
 }
