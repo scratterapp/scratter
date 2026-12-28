@@ -528,7 +528,8 @@ function giveUp() {
             'network');
   ++loads;
 }
-
+)html"
+                                                R"html(
 // Loads songId and leaves it in the play state last asked for.
 async function load() {
   const mine = ++loads;
