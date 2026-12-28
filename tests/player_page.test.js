@@ -2618,16 +2618,52 @@ test('a play or pause that waits gives way to what comes after it', async () => 
     music.playbackState = S.playing;
     p.runTimers(160);
     assert.deepEqual([music.played, music.paused], [played, paused]); // it plays already
-    p.passTime(100);
-    p.page.amPause();
-    p.page.amStop();
-    p.runTimers(160);
-    assert.equal(music.played, played);
-    p.passTime(300);
     p.page.amPlay();
     p.passTime(10);
     p.page.amPlay(); // waits
+    assert.equal(p.pending(250), 1);
     p.page.amLoad('2', '2');
     p.runTimers(250);
     assert.equal(music.played, played + 1); // it was for song 1
+});
+
+test('a pause or play that waits doesn\'t come after Stop', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amPlay();
+    await load(music);
+    for (const call of ['amPause', 'amPlay']) {
+        p.passTime(1000);
+        p.holdTime();
+        p.page[call]();
+        p.passTime(100);
+        p.page[call](); // waits
+        assert.equal(p.pending(160), 1);
+        const { played, paused } = music;
+        p.page.amStop();
+        p.passTime(160);
+        p.runTimers(160);
+        assert.deepEqual([music.played, music.paused], [played, paused]);
+    }
+});
+
+test('a play that waits isn\'t skipped when MusicKit hasn\'t shown the pause before it yet', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amPlay();
+    await load(music);
+    p.passTime(1000);
+    p.holdTime();
+    p.page.amPlay();
+    music.playbackState = S.playing;
+    p.passTime(258);
+    p.page.amPause();
+    p.page.amPlay(); // waits
+    assert.equal(p.pending(2), 1);
+    const { played } = music;
+    p.passTime(2);
+    p.runTimers(2);
+    assert.equal(music.played, played + 1);
 });

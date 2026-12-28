@@ -622,7 +622,10 @@ async function play() {
     return;
   }
   const again = () => {
-    if (!moving && music.playbackState !== MusicKit.PlaybackStates.playing) play();
+    // pause() takes a few ms to show in playbackState.
+    const paused = calledAt.pause > calledAt.play ||
+      music.playbackState !== MusicKit.PlaybackStates.playing;
+    if (!moving && paused) play();
   };
   if (wouldDrop('play', again)) return;
   try {
@@ -862,6 +865,7 @@ window.amStop = () => {
   atEnd = false;
   stopped = true;
   if (!music || !ready) return;
+  clearTimeout(waitingCall);
   const instance = music;
   const stopping = limited(() => instance.stop())
     .catch((e) => console.log(`stop: ${clean(e?.message ?? e)}`));
