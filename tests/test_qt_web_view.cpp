@@ -1000,7 +1000,7 @@ TEST_CASE("WebView hands a page's Web Audio to on_audio() at the rate asked for"
 TEST_CASE("WebView has the browser ask a page for a whole block of audio at a time") {
     const char* runtime = std::getenv("XDG_RUNTIME_DIR");
     if (runtime == nullptr || !std::filesystem::exists(std::string(runtime) + "/pulse/native")) {
-        WARN("no PulseAudio server for the browser's output, not testing its size");
+        std::puts("AM_TEST_SKIPPED: no PulseAudio server for the browser's output");
         return;
     }
     Seen seen;
