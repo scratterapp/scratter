@@ -158,8 +158,9 @@ open_pipewire_backend(const AudioFormat& requested, AudioSink::RenderCallback& r
         PW_KEY_APP_NAME, AM_APP_NAME "d", PW_KEY_NODE_NAME, AM_APP_NAME "d", nullptr);
     // PipeWire runs at the smallest step any stream asks for. Without ours, a
     // browser that asks for big ones would have render() take more of the ring
-    // at once.
-    pw_properties_setf(props, PW_KEY_NODE_LATENCY, "1024/%u", requested.sample_rate_hz);
+    // at once. It rounds down to a power of two, at the sound card's rate:
+    // 1115 comes to 1024 at 48 kHz and at 44.1 kHz, where 1024 would be 512.
+    pw_properties_setf(props, PW_KEY_NODE_LATENCY, "1115/%u", requested.sample_rate_hz);
 
     impl->stream_events.version = PW_VERSION_STREAM_EVENTS;
     impl->stream_events.state_changed = &PipeWireBackend::on_state_changed;
