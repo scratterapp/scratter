@@ -39,6 +39,7 @@ enum class Opcode : std::uint8_t {
     AuthEscalationReq = 0x05,
     AuthStatusEvent = 0x06,
     QuitReq = 0x07,
+    WindowClosingReq = 0x08,
 
     // Playback transport control (0x10 - 0x1F)
     LoadTrackReq = 0x10,
@@ -90,6 +91,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::AuthEscalationReq:
     case Opcode::AuthStatusEvent:
     case Opcode::QuitReq:
+    case Opcode::WindowClosingReq:
     case Opcode::LoadTrackReq:
     case Opcode::PlayReq:
     case Opcode::PauseReq:
