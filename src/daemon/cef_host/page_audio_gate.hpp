@@ -1,64 +1,45 @@
 #pragma once
 
-// Lets CEF's audio stream into AudioPath only while the page says it is playing.
-// Chromium keeps sending silent packets while the player page loads or reloads a song. Writing
-// those advances the position ahead of the sound (#712). The other web views already stop sending
-// while nothing plays (web_audio_tap.hpp). The test films do not send am:state, so they stay open.
+// Keeps the silence CEF sends while the player page plays nothing out of AudioPath. Chromium goes
+// on sending it while a song loads or a seek loads the song again, and writing it moves the
+// position ahead of what is heard (#712). The other web views send nothing then
+// (web_audio_tap.hpp).
 //
-// packet() runs on CEF's audio thread (no allocations, locks or syscalls). The other calls run on
-// CEF's UI thread.
+// Only silence is kept out. Sound can come before the page says it plays, or after it says it
+// stopped, and whether it's the old song's is up to let_page_write_after_silence() (#329, #534).
+//
+// silence() runs on CEF's audio thread, the rest on its UI thread.
 
 #include "common/nonblocking.hpp"
 #include "common/telemetry_shm.hpp"
+#include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/cef_host/page_events.hpp"
 
 #include <atomic>
-#include <cstdint>
 
 namespace am::daemon {
 
 class PageAudioGate {
   public:
-    enum class Packet : std::uint8_t {
-        Drop,
-        Write,
-        WriteFresh, // First packet after opening. Clears a stale silence wait (#329).
-    };
+    // The daemon sends the browser to another page. The one it leaves plays on until that shows.
+    void page_leaves() noexcept { open_.store(false, std::memory_order_relaxed); }
 
-    void on_page(bool is_player) noexcept { set_playing(!is_player); }
+    // The test films never say am:state, so all they send is let in.
+    void page_shows(bool film) noexcept { open_.store(film, std::memory_order_relaxed); }
 
+    // am:ended changes nothing: the next song can follow without a gap.
     void on_event(const PageEvent& event) noexcept {
-        if (event.kind != PageEventKind::State) {
-            return;
+        if (event.kind == PageEventKind::State) {
+            open_.store(event.state == common::PlaybackState::Playing, std::memory_order_relaxed);
         }
-        set_playing(event.state == common::PlaybackState::Playing);
     }
 
-    [[nodiscard]] Packet packet() noexcept AM_NONBLOCKING {
-        if (!playing_.load(std::memory_order_acquire)) {
-            return Packet::Drop;
-        }
-        if (fresh_.exchange(false, std::memory_order_acq_rel)) {
-            return Packet::WriteFresh;
-        }
-        return Packet::Write;
+    [[nodiscard]] audio::Silence silence() const noexcept AM_NONBLOCKING {
+        return open_.load(std::memory_order_relaxed) ? audio::Silence::Keep : audio::Silence::Skip;
     }
 
   private:
-    void set_playing(bool playing) noexcept {
-        if (playing) {
-            if (!playing_.load(std::memory_order_relaxed)) {
-                // Publish fresh_ before playing_ so the first open packet always sees it.
-                fresh_.store(true, std::memory_order_relaxed);
-                playing_.store(true, std::memory_order_release);
-            }
-        } else {
-            playing_.store(false, std::memory_order_release);
-        }
-    }
-
-    std::atomic<bool> playing_{false};
-    std::atomic<bool> fresh_{false};
+    std::atomic<bool> open_{false};
 };
 
 } // namespace am::daemon

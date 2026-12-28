@@ -1,3 +1,6 @@
+// What CEF's audio does to the position and the sound while songs load (#712), with AudioPath and
+// the packets PageClient (cef_host.cpp) would pass on.
+
 #include "daemon/cef_host/page_audio_gate.hpp"
 
 #include "daemon/audio_engine/audio_path.hpp"
@@ -8,26 +11,21 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <span>
 #include <vector>
 
 namespace {
 
 using am::audio::AudioPath;
+using am::audio::Silence;
 using am::common::PlaybackState;
 using am::daemon::PageAudioGate;
 using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
 
 constexpr std::uint32_t kRate = 48000;
-constexpr std::size_t kBufferFrames = 512;
-
-PageEvent state_event(PlaybackState state) {
-    PageEvent event;
-    event.kind = PageEventKind::State;
-    event.state = state;
-    return event;
-}
+constexpr std::size_t kPacket = AudioPath::kPacketFrames;
+constexpr float kOldSong = 0.3F;
+constexpr float kNewSong = 0.4F;
 
 PageEvent event_of(PageEventKind kind) {
     PageEvent event;
@@ -35,139 +33,156 @@ PageEvent event_of(PageEventKind kind) {
     return event;
 }
 
-// Mirrors PageClient::OnAudioStreamPacket().
-std::size_t deliver(PageAudioGate& gate, AudioPath& audio, float level, std::size_t frames) {
-    const auto action = gate.packet();
-    if (action == PageAudioGate::Packet::Drop) {
-        return 0;
-    }
-    if (action == PageAudioGate::Packet::WriteFresh) {
-        audio.page_stream_started();
-    }
-    const std::vector<float> samples(frames, level);
-    const std::array<const float*, AudioPath::kChannels> channels{samples.data(), samples.data()};
-    return audio.write_planar(channels, frames);
+PageEvent state_event(PlaybackState state) {
+    PageEvent event = event_of(PageEventKind::State);
+    event.state = state;
+    return event;
 }
 
-void render_buffers(AudioPath& audio, int count) {
-    std::vector<float> out(kBufferFrames * AudioPath::kChannels);
-    for (int i = 0; i < count; ++i) {
-        audio.render(out);
+struct Page {
+    std::unique_ptr<AudioPath> audio = std::make_unique<AudioPath>(kRate);
+    PageAudioGate gate;
+    std::vector<float> out = std::vector<float>(kPacket * AudioPath::kChannels);
+
+    Page() { gate.page_shows(false); }
+
+    void says(PlaybackState state) { gate.on_event(state_event(state)); }
+
+    // Sends `packets` and plays as much. Returns the frames that got in.
+    std::size_t sends(float level, int packets = 1) {
+        const std::vector<float> samples(kPacket, level);
+        const std::array<const float*, AudioPath::kChannels> channels{samples.data(),
+                                                                      samples.data()};
+        std::size_t written = 0;
+        for (int i = 0; i < packets; ++i) {
+            written += audio->write_planar(channels, kPacket, gate.silence());
+            audio->render(out);
+        }
+        return written;
     }
-}
+
+    // As Playback lets the page back in after a switch, and PageClient after a seek.
+    void waits_for_silence(std::uint64_t position = 0) {
+        audio->let_page_write(false);
+        audio->let_page_write_after_silence();
+        audio->set_position_frames(position);
+    }
+};
 
 } // namespace
 
-TEST_CASE("the player page starts closed until am:state playing arrives", "[page_audio_gate]") {
+TEST_CASE("silence is let in only while the player page says it plays", "[page_audio_gate]") {
     PageAudioGate gate;
-    CHECK(gate.packet() == PageAudioGate::Packet::Drop);
-
-    gate.on_page(true);
-    CHECK(gate.packet() == PageAudioGate::Packet::Drop);
+    CHECK(gate.silence() == Silence::Skip);
+    gate.page_shows(false);
+    CHECK(gate.silence() == Silence::Skip);
 
     for (const auto kind : {PageEventKind::Ready, PageEventKind::Track, PageEventKind::Ended,
                             PageEventKind::Error, PageEventKind::Similar, PageEventKind::SignIn,
                             PageEventKind::SignInPage, PageEventKind::UserToken}) {
         gate.on_event(event_of(kind));
-        CHECK(gate.packet() == PageAudioGate::Packet::Drop);
+        CHECK(gate.silence() == Silence::Skip);
     }
-
-    gate.on_event(state_event(PlaybackState::Buffering));
-    CHECK(gate.packet() == PageAudioGate::Packet::Drop);
-    gate.on_event(state_event(PlaybackState::Paused));
-    CHECK(gate.packet() == PageAudioGate::Packet::Drop);
-    gate.on_event(state_event(PlaybackState::Stopped));
-    CHECK(gate.packet() == PageAudioGate::Packet::Drop);
-
-    gate.on_event(state_event(PlaybackState::Playing));
-    CHECK(gate.packet() == PageAudioGate::Packet::WriteFresh);
-    CHECK(gate.packet() == PageAudioGate::Packet::Write);
-    // Repeated playing events do not reset the silence wait again.
-    gate.on_event(state_event(PlaybackState::Playing));
-    CHECK(gate.packet() == PageAudioGate::Packet::Write);
+    for (const auto state :
+         {PlaybackState::Buffering, PlaybackState::Paused, PlaybackState::Stopped}) {
+        gate.on_event(state_event(PlaybackState::Playing));
+        CHECK(gate.silence() == Silence::Keep);
+        gate.on_event(state_event(state));
+        CHECK(gate.silence() == Silence::Skip);
+    }
 }
 
-TEST_CASE("am:ended keeps the gate open for a gapless transition", "[page_audio_gate]") {
+TEST_CASE("am:ended doesn't keep silence out, for songs that join", "[page_audio_gate]") {
     PageAudioGate gate;
-    gate.on_page(true);
+    gate.page_shows(false);
     gate.on_event(state_event(PlaybackState::Playing));
-    REQUIRE(gate.packet() == PageAudioGate::Packet::WriteFresh);
-
     gate.on_event(event_of(PageEventKind::Ended));
-    CHECK(gate.packet() == PageAudioGate::Packet::Write);
+    CHECK(gate.silence() == Silence::Keep);
 }
 
-TEST_CASE("test films stay open and switching back to the player closes the gate",
+TEST_CASE("a film's silence is let in once its page shows, not while the player page leaves",
           "[page_audio_gate]") {
     PageAudioGate gate;
-    gate.on_page(false);
-    CHECK(gate.packet() == PageAudioGate::Packet::WriteFresh);
-    CHECK(gate.packet() == PageAudioGate::Packet::Write);
+    gate.page_leaves();
+    CHECK(gate.silence() == Silence::Skip);
+    gate.page_shows(true);
+    CHECK(gate.silence() == Silence::Keep);
 
-    gate.on_page(true);
-    CHECK(gate.packet() == PageAudioGate::Packet::Drop);
+    gate.page_leaves();
+    CHECK(gate.silence() == Silence::Skip);
+    gate.page_shows(false);
+    CHECK(gate.silence() == Silence::Skip);
+    gate.on_event(state_event(PlaybackState::Playing));
+    CHECK(gate.silence() == Silence::Keep);
+
+    gate.page_leaves();
+    CHECK(gate.silence() == Silence::Skip);
+    gate.page_shows(true);
+    CHECK(gate.silence() == Silence::Keep);
 }
 
-TEST_CASE("silence sent while a song loads does not advance position", "[page_audio_gate]") {
-    auto audio = std::make_unique<AudioPath>(kRate);
-    PageAudioGate gate;
-    gate.on_page(true);
+TEST_CASE("a song that loads for a while starts at 0:00, with its first packet",
+          "[page_audio_gate]") {
+    Page page;
+    page.waits_for_silence();
+    page.says(PlaybackState::Buffering);
+    CHECK(page.sends(kOldSong, 8) == 0); // about 80 ms
+    CHECK(page.sends(0.0F, 50) == 0);
+    CHECK(page.audio->position_frames() == 0);
 
-    // Switch from a playing song: AudioPath waits for silence, then the page reloads.
-    audio->let_page_write(false);
-    audio->let_page_write_after_silence();
-    audio->set_position_frames(0);
-    audio->set_state(PlaybackState::Playing);
-
-    constexpr int kLoadBuffers = 50; // ~533 ms of silent packets during load
-    for (int i = 0; i < kLoadBuffers; ++i) {
-        CHECK(deliver(gate, *audio, 0.0f, kBufferFrames) == 0);
-        render_buffers(*audio, 1);
-    }
-    CHECK(audio->position_frames() == 0);
-
-    // Once the page starts playing, the first loud packet goes straight in without losing 250 ms.
-    gate.on_event(state_event(PlaybackState::Playing));
-    CHECK(deliver(gate, *audio, 0.4f, kBufferFrames) == kBufferFrames);
+    page.says(PlaybackState::Playing);
+    CHECK(page.sends(kNewSong) == kPacket);
 }
 
-TEST_CASE("a silent intro after am:state playing still advances position", "[page_audio_gate]") {
-    auto audio = std::make_unique<AudioPath>(kRate);
-    PageAudioGate gate;
-    gate.on_page(true);
-    gate.on_event(state_event(PlaybackState::Playing));
-    audio->set_position_frames(0);
-    audio->set_state(PlaybackState::Playing);
-
-    constexpr int kIntroBuffers = 20;
-    for (int i = 0; i < kIntroBuffers; ++i) {
-        CHECK(deliver(gate, *audio, 0.0f, kBufferFrames) == kBufferFrames);
-        render_buffers(*audio, 1);
-    }
-    CHECK(audio->position_frames() > 0);
+TEST_CASE("the old song's last sound stays out when the new one says it plays before that",
+          "[page_audio_gate]") {
+    Page page;
+    page.waits_for_silence();
+    CHECK(page.sends(kOldSong, 2) == 0);
+    page.says(PlaybackState::Playing);
+    CHECK(page.sends(kOldSong, 6) == 0);
+    CHECK(page.sends(0.0F) == kPacket);
+    CHECK(page.sends(kNewSong) == kPacket);
 }
 
-TEST_CASE("silence sent during a reload seek keeps position at the target", "[page_audio_gate]") {
-    auto audio = std::make_unique<AudioPath>(kRate);
-    PageAudioGate gate;
-    gate.on_page(true);
-    gate.on_event(state_event(PlaybackState::Playing));
-    REQUIRE(gate.packet() == PageAudioGate::Packet::WriteFresh);
+TEST_CASE("sound that comes before the page says it plays isn't lost", "[page_audio_gate]") {
+    Page page;
+    page.waits_for_silence();
+    page.says(PlaybackState::Buffering);
+    CHECK(page.sends(0.0F, 3) == 0);
+    CHECK(page.sends(kNewSong, 3) == 3 * kPacket);
+}
 
-    // Seek pauses, drops old sound, and sets the target position while the page reloads.
-    gate.on_event(state_event(PlaybackState::Paused));
-    audio->let_page_write(false);
-    audio->let_page_write_after_silence();
+TEST_CASE("sound that comes after the page says it stopped isn't lost", "[page_audio_gate]") {
+    Page page;
+    page.says(PlaybackState::Playing);
+    CHECK(page.sends(kOldSong, 20) == 20 * kPacket);
+    page.says(PlaybackState::Buffering);
+    CHECK(page.sends(kOldSong, 8) == 8 * kPacket);
+    CHECK(page.sends(0.0F, 50) == 0);
+}
+
+TEST_CASE("a silent start of a song counts as the song", "[page_audio_gate]") {
+    Page page;
+    page.says(PlaybackState::Playing);
+    CHECK(page.sends(0.0F, 20) == 20 * kPacket);
+    CHECK(page.audio->position_frames() > 0);
+}
+
+TEST_CASE("a seek that loads the song again keeps its position meanwhile", "[page_audio_gate]") {
     constexpr std::uint64_t kTarget = std::uint64_t{kRate} * 60;
-    audio->set_position_frames(kTarget);
-    audio->set_state(PlaybackState::Playing);
+    Page page;
+    page.says(PlaybackState::Playing);
+    page.audio->set_state(PlaybackState::Paused);
+    page.sends(kOldSong, 4);
+    page.says(PlaybackState::Paused);
+    page.waits_for_silence(kTarget);
+    page.audio->set_state(PlaybackState::Playing);
 
-    for (int i = 0; i < 50; ++i) {
-        CHECK(deliver(gate, *audio, 0.0f, kBufferFrames) == 0);
-        render_buffers(*audio, 1);
-    }
-    CHECK(audio->position_frames() == kTarget);
+    CHECK(page.sends(kOldSong, 4) == 0);
+    CHECK(page.sends(0.0F, 50) == 0);
+    CHECK(page.audio->position_frames() == kTarget);
 
-    gate.on_event(state_event(PlaybackState::Playing));
-    CHECK(deliver(gate, *audio, 0.4f, kBufferFrames) == kBufferFrames);
+    page.says(PlaybackState::Playing);
+    CHECK(page.sends(kNewSong) == kPacket);
 }

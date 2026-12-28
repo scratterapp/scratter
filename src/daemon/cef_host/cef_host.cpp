@@ -486,9 +486,7 @@ class PageClient final : public CefClient,
         }
         // A song or film asked for before CEF was up has already picked the page.
         first_url_ = session_.opening(url);
-        const PageSites sites = sites_for(first_url_);
-        sites_.store(sites);
-        audio_gate_.on_page(sites == PageSites::Player);
+        sites_.store(sites_for(first_url_));
         CefWindowInfo window;
         window.SetAsWindowless(kNullWindowHandle);
         CefBrowserSettings settings;
@@ -562,9 +560,8 @@ class PageClient final : public CefClient,
     // Within player.invalid, so Chromium keeps the same renderer; windowless CEF on Windows fails
     // to set up a new one.
     void navigate(const std::string& url) {
-        const PageSites sites = sites_for(url);
-        sites_.store(sites);
-        audio_gate_.on_page(sites == PageSites::Player);
+        sites_.store(sites_for(url));
+        audio_gate_.page_leaves();
         set_film_on_show(false);
         if (browser_) {
             browser_->GetMainFrame()->LoadURL(url);
@@ -625,15 +622,8 @@ class PageClient final : public CefClient,
         if (frames <= 0) {
             return;
         }
-        const auto action = audio_gate_.packet();
-        if (action == PageAudioGate::Packet::Drop) {
-            return;
-        }
-        if (action == PageAudioGate::Packet::WriteFresh) {
-            audio_.page_stream_started();
-        }
         audio_.write_planar(std::span<const float* const>(data, static_cast<std::size_t>(channels)),
-                            static_cast<std::size_t>(frames));
+                            static_cast<std::size_t>(frames), audio_gate_.silence());
     }
 
     void OnAudioStreamStopped(CefRefPtr<CefBrowser>) override {
@@ -684,9 +674,9 @@ class PageClient final : public CefClient,
     // Films' requests that arrived before this waited for it, and go on now.
     void OnLoadStart(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, TransitionType) override {
         if (frame->IsMain()) {
-            const PageSites sites = sites_for(frame->GetURL().ToString());
-            set_film_on_show(sites == PageSites::Film);
-            audio_gate_.on_page(sites == PageSites::Player);
+            const bool film = sites_for(frame->GetURL().ToString()) == PageSites::Film;
+            set_film_on_show(film);
+            audio_gate_.page_shows(film);
         }
     }
 

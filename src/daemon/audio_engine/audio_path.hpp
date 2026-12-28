@@ -37,6 +37,12 @@ enum class AtTheEnd : std::uint8_t {
     Hold, // stays at the end, like a song
 };
 
+// What write_planar() does with a packet that has no sound in it.
+enum class Silence : std::uint8_t {
+    Keep,
+    Skip, // not written, but it still ends the wait of let_page_write_after_silence()
+};
+
 class AudioPath {
   public:
     static constexpr std::size_t kChannels = 2;
@@ -132,11 +138,12 @@ class AudioPath {
         return written;
     }
 
-    std::size_t write_planar(std::span<const float* const> channels, std::size_t frames) noexcept {
+    std::size_t write_planar(std::span<const float* const> channels, std::size_t frames,
+                             Silence silence = Silence::Keep) noexcept {
         // Counted in before reading the gate, out after the last touch of the ring; see
         // let_page_write().
         page_writers_.fetch_add(1, std::memory_order_seq_cst);
-        const std::size_t written = write_planar_inside(channels, frames);
+        const std::size_t written = write_planar_inside(channels, frames, silence);
         page_writers_.fetch_sub(1, std::memory_order_release);
         return written;
     }
@@ -160,8 +167,8 @@ class AudioPath {
         return true;
     }
 
-    std::size_t write_planar_inside(std::span<const float* const> channels,
-                                    std::size_t frames) noexcept {
+    std::size_t write_planar_inside(std::span<const float* const> channels, std::size_t frames,
+                                    Silence silence) noexcept {
         if (!page_may_write_.load(std::memory_order_seq_cst) || channels.empty() ||
             state_.load(std::memory_order_acquire) != PlaybackState::Playing) {
             return 0;
@@ -176,6 +183,9 @@ class AudioPath {
                 return 0;
             }
             silence_wait_left_.store(0, std::memory_order_relaxed);
+        }
+        if (silence == Silence::Skip && silent(left, right, frames)) {
+            return 0;
         }
 
         auto space = ring_.reserve_write(frames);
