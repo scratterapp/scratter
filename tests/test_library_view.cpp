@@ -2983,7 +2983,7 @@ TEST_CASE("the song that plays is marked in its playlist (#636)", "[library][vie
 }
 
 TEST_CASE("Show playing song scrolls the playlist to it (#724)", "[library][view]") {
-    const ImVec2 size{960.0f, 600.0f};
+    ImVec2 size{960.0f, 600.0f};
     const Headless imgui{size};
     Scene scene{nullptr, false};
     scene.server.answer(
@@ -3020,8 +3020,8 @@ TEST_CASE("Show playing song scrolls the playlist to it (#724)", "[library][view
     REQUIRE(pane != nullptr);
     // Clicks the button when it's there, and says where the playlist is scrolled to.
     const auto click_it = [&] {
-        for (int y = 120; y < 330; y += 10) {
-            for (int across = 20; across < static_cast<int>(pane->Size.x); across += 40) {
+        for (int y = 120; y < 330; y += 16) { // steps that can't miss it
+            for (int across = 20; across < static_cast<int>(pane->Size.x); across += 100) {
                 const float x = pane->Pos.x + static_cast<float>(across);
                 ImGui::GetIO().AddMousePosEvent(x, static_cast<float>(y));
                 scene.frame();
@@ -3067,13 +3067,51 @@ TEST_CASE("Show playing song scrolls the playlist to it (#724)", "[library][view
         scene.state.playback = am::common::PlaybackState::Stopped;
         CHECK(click_it() == 0.0f);
     }
-    SECTION("not when the find box leaves it out") {
+    const auto find = [&](const char* words) {
         ImGuiIO& io = ImGui::GetIO();
         io.AddKeyEvent(ImGuiMod_Ctrl, true);
         scene.press(ImGuiKey_F);
         io.AddKeyEvent(ImGuiMod_Ctrl, false);
         scene.frame();
-        scene.type("song 18");
+        scene.type(words);
+    };
+    SECTION("to its place among those the find box found") {
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        SECTION("the whole width") {}
+        SECTION("the queue panel beside it") { scene.view.set_queue_open(true); }
+        scene.state.track_catalog_id = 2070; // Song 169, the 70th of all
+        find("6");
+        REQUIRE(scene.view.found());
+        CHECK(scene.view.found()->size() == 18);
+        CHECK(scene.view.found()->at(15) == 69);
+        const float row = ImGui::GetFontSize() * 2.7f;
+        const float scroll = click_it(); // "18 of 90" is beside it
+        CHECK(scroll > row * 4.0f);
+        CHECK(scroll < row * 16.0f);
+    }
+    SECTION("only the find box when there's no room") {
+        size = {640.0f, 400.0f};
+        ImGui::GetIO().DisplaySize = size;
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        scene.view.set_queue_open(true);
+        scene.frame();
+        scene.frame();
+        CHECK(click_it() == 0.0f);
+        find("song 160");
+        REQUIRE(scene.view.found());
+        CHECK(scene.view.found()->size() == 1);
+        CHECK(click_it() == 0.0f);
+    }
+    SECTION("the next song that plays") {
+        scene.state.track_catalog_id = 2031; // after a frame with another
+        const float scroll = click_it();
+        CHECK(scroll > ImGui::GetFontSize() * 2.7f * 25.0f);
+        CHECK(scroll < ImGui::GetFontSize() * 2.7f * 35.0f);
+    }
+    SECTION("not when the find box leaves it out") {
+        find("song 18");
         REQUIRE(scene.view.found());
         CHECK(scene.view.found()->size() == 11);
         CHECK(click_it() == 0.0f);

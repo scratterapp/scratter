@@ -133,16 +133,16 @@ class LibraryView {
                        DaemonLink& link);
     void follow_item_page();
     // The box above a playlist's songs (#623), and how many it found.
-    // `right` is how much to leave free next to it.
-    void draw_find_box(std::span<const net::Song> tracks, float right);
+    void draw_find_box(std::span<const net::Song> tracks);
     // The rows to list and their order, or null for all of them in the playlist's own.
     [[nodiscard]] const std::vector<std::size_t>* rows_to_list() const {
         return find_.rows ? &*find_.rows : find_.sorted ? &*find_.sorted : nullptr;
     }
+    // Keeps find_.playing_line, looking through the songs only when it can have changed.
+    void follow_playing_line(std::span<const net::Song> tracks, std::uint64_t playing);
     // The button next to it that goes to the song that plays, when it's listed
-    // and there's room. Returns the line it's on when clicked (#724).
-    [[nodiscard]] std::optional<std::size_t> draw_show_playing(std::span<const net::Song> tracks,
-                                                               std::uint64_t playing) const;
+    // and there's room (#724). Whether it was clicked.
+    [[nodiscard]] bool draw_show_playing() const;
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
                          const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
@@ -191,6 +191,10 @@ class LibraryView {
         SongOrder sorted_by;                            // `sorted` and `rows` are for this
         // Every row in that order, or none in the playlist's own.
         std::optional<std::vector<std::size_t>> sorted;
+        // The line of the song that plays among those listed, or none; for song
+        // `line_of`, and nothing there to look again.
+        std::optional<std::size_t> playing_line;
+        std::optional<std::uint64_t> line_of;
     };
     Find find_;
     FindBox playlist_find_;

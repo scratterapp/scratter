@@ -770,36 +770,55 @@ float show_playing_width() {
 
 } // namespace
 
-void LibraryView::draw_find_box(std::span<const net::Song> tracks, float right) {
+void LibraryView::draw_find_box(std::span<const net::Song> tracks) {
     const float em = ImGui::GetFontSize();
+    const float gap = em * 0.8f;
+    const std::string count =
+        find_.rows ? std::to_string(find_.rows->size()) + " of " + std::to_string(tracks.size())
+                   : std::string{};
+    // The box makes room for what's beside it, down to a width that still works.
+    const float avail = ImGui::GetContentRegionAvail().x;
+    float beside = 0.0f;
+    if (find_.rows) {
+        beside += gap + ImGui::CalcTextSize(count.c_str()).x;
+    }
+    if (find_.playing_line) {
+        beside += gap + show_playing_width();
+    }
     find_box(songs_open() ? "Find in your songs" : "Find in this playlist", find_.box,
              flags(ImGuiMod_Ctrl, ImGuiKey_F), "Ctrl+F",
-             std::clamp(ImGui::GetContentRegionAvail().x - right, em * 9.0f, em * 16.0f));
+             std::min(avail, std::clamp(avail - beside, em * 9.0f, em * 16.0f)));
     if (find_.rows) {
-        ImGui::SameLine(0.0f, em * 0.8f);
+        ImGui::SameLine(0.0f, gap);
         ImGui::AlignTextToFramePadding();
         ImGui::PushStyleColor(ImGuiCol_Text, palette::kTextDim);
-        ImGui::Text("%zu of %zu", find_.rows->size(), tracks.size());
+        ImGui::TextUnformatted(count.c_str());
         ImGui::PopStyleColor();
     }
 }
 
-std::optional<std::size_t> LibraryView::draw_show_playing(std::span<const net::Song> tracks,
-                                                          std::uint64_t playing) const {
+void LibraryView::follow_playing_line(std::span<const net::Song> tracks, std::uint64_t playing) {
+    if (find_.line_of == playing) {
+        return;
+    }
+    find_.line_of = playing;
+    find_.playing_line.reset();
     const std::vector<std::size_t>* const rows = rows_to_list();
     const std::size_t count = rows != nullptr ? rows->size() : tracks.size();
-    std::size_t line = 0;
-    while (line < count && tracks[rows != nullptr ? (*rows)[line] : line].catalog_id != playing) {
-        ++line;
+    for (std::size_t line = 0; playing != 0 && line < count; ++line) {
+        if (tracks[rows != nullptr ? (*rows)[line] : line].catalog_id == playing) {
+            find_.playing_line = line;
+            return;
+        }
     }
-    const float em = ImGui::GetFontSize();
-    ImGui::SameLine(0.0f, em * 0.8f);
-    const bool fits = show_playing_width() <= ImGui::GetContentRegionAvail().x;
-    if (line == count || !fits || !chip(kShowPlaying, false)) {
-        ImGui::NewLine();
-        return std::nullopt;
+}
+
+bool LibraryView::draw_show_playing() const {
+    if (!find_.playing_line) {
+        return false;
     }
-    return line;
+    ImGui::SameLine(0.0f, ImGui::GetFontSize() * 0.8f);
+    return show_playing_width() <= ImGui::GetContentRegionAvail().x && chip(kShowPlaying, false);
 }
 
 void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
@@ -991,12 +1010,11 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     // The box keeps its place while the songs load, so they don't jump.
     const float find_y = header_bottom + em * 1.2f;
     ImGui::SetCursorScreenPos({left, find_y});
-    std::optional<std::size_t> show_line;
+    bool show_playing = false;
     if (!tracks.empty()) {
         const std::uint64_t playing = playing_song(state);
-        const bool here =
-            playing != 0 && std::ranges::contains(tracks, playing, &net::Song::catalog_id);
-        draw_find_box(tracks, here ? show_playing_width() + em * 0.8f : 0.0f);
+        follow_playing_line(tracks, playing);
+        draw_find_box(tracks);
         // Only worked out again for other words or songs, not every frame.
         const std::string_view words = find_.box.words();
         if (words != find_.words || find_.tracks.lock() != lib.tracks ||
@@ -1004,6 +1022,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
             find_.words = words;
             find_.tracks = lib.tracks;
             find_.sorted_by = find_.order;
+            find_.line_of.reset();
             find_.sorted.reset();
             if (find_.order.by != SongColumn::Number) {
                 find_.sorted = rows_in_order(tracks, find_.order);
@@ -1021,7 +1040,8 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
                 }
             }
         }
-        show_line = here ? draw_show_playing(tracks, playing) : std::nullopt;
+        follow_playing_line(tracks, playing);
+        show_playing = draw_show_playing();
     }
 
     draw_song_heads(fonts, SongTable::Playlist, find_y + ImGui::GetFrameHeight() + em * 1.2f,
@@ -1061,8 +1081,9 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
 
     // A song that was found plays the whole playlist from there, in the order shown.
     const std::vector<std::size_t>* const only = rows_to_list();
-    if (show_line) {
-        const float y = ImGui::GetCursorPosY() + static_cast<float>(*show_line) * song_row_height();
+    if (show_playing && find_.playing_line) {
+        const float y =
+            ImGui::GetCursorPosY() + static_cast<float>(*find_.playing_line) * song_row_height();
         ImGui::SetScrollY(std::max(0.0f, y - ImGui::GetWindowHeight() * 0.4f));
         scrolled_ = true;
     }
