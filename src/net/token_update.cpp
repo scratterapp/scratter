@@ -16,6 +16,14 @@ constexpr std::chrono::hours kClockSlack{1};
 
 } // namespace
 
+std::optional<TokenSource> built_in_token_source() noexcept {
+    constexpr TokenSource kSource{.url = AM_TOKEN_URL, .team_id = AM_TOKEN_TEAM};
+    if (kSource.url.empty()) {
+        return std::nullopt;
+    }
+    return kSource;
+}
+
 std::string_view to_string(UpdateError error) noexcept {
     switch (error) {
     case UpdateError::NotAToken:
@@ -26,8 +34,6 @@ std::string_view to_string(UpdateError error) noexcept {
         return "the token lasts longer than ours do";
     case UpdateError::RanOut:
         return "the token has run out";
-    case UpdateError::NotNewer:
-        return "the token doesn't last longer than the saved one";
     }
     return "unknown error";
 }
@@ -48,9 +54,6 @@ std::expected<DeveloperToken, UpdateError> take_update(std::string_view file,
     }
     if (token->expires_at <= rules.now) {
         return std::unexpected(UpdateError::RanOut);
-    }
-    if (rules.current_end && token->expires_at <= *rules.current_end) {
-        return std::unexpected(UpdateError::NotNewer);
     }
     return std::move(*token);
 }
