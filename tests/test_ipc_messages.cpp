@@ -619,6 +619,30 @@ TEST_CASE("AuthStatusBody takes a problem and reserved bytes from a later daemon
     CHECK(static_cast<int>(later->problem) == 0xEE);
 }
 
+TEST_CASE("PlaybackProblemBody round-trips every problem", "[ipc][messages]") {
+    for (std::uint8_t value = 0; value <= static_cast<std::uint8_t>(PlaybackProblem::SongFailed);
+         ++value) {
+        const PlaybackProblem problem{value};
+        const auto received = round_trip(Opcode::PlaybackProblemEvent,
+                                         PlaybackProblemBody{.problem = problem, .reserved = {}});
+        REQUIRE(received.has_value());
+        CHECK(received->problem == problem);
+    }
+    CHECK(static_cast<int>(Opcode::PlaybackProblemEvent) == 0x83);
+    CHECK(static_cast<int>(PlaybackProblem::SongFailed) == 9);
+}
+
+TEST_CASE("PlaybackProblemBody takes a problem and reserved bytes from a later daemon",
+          "[ipc][messages]") {
+    std::array<std::byte, sizeof(PlaybackProblemBody)> payload{};
+    payload.fill(std::byte{0xEE});
+    const auto later = decode_body<PlaybackProblemBody>(payload);
+    REQUIRE(later.has_value());
+    CHECK(static_cast<int>(later->problem) == 0xEE);
+    CHECK(decode_body<PlaybackProblemBody>(std::span(payload).first(7)).error() ==
+          BodyError::WrongSize);
+}
+
 namespace {
 
 std::array<std::byte, sizeof(SignInPageBody)> raw_page(std::string_view url) {
