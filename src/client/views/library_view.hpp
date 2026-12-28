@@ -98,6 +98,7 @@ class LibraryView {
     // All the library's songs (#679), rather than a playlist's.
     [[nodiscard]] bool songs_open() const { return open_id_ == kLibrarySongsId; }
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+    [[nodiscard]] const SeekBar& seek_bar() const { return seek_; }
     [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
     [[nodiscard]] bool autoplay_shown() const { return autoplay_.shown(); }
     [[nodiscard]] const SongMenu& song_menu() const { return song_menu_; }
@@ -108,6 +109,8 @@ class LibraryView {
     void set_queue_open(bool open);
     // `request` changes the queue but not what it came from.
     void keep_active_playlist(RequestId request, const DaemonState& state);
+    // For the Shuffle beside Play, before its songs are queued.
+    void turn_shuffle_on(const DaemonState& state, DaemonLink& link);
     // Whether the time at the end of the position bar is what's left of the song (#721).
     [[nodiscard]] bool time_left() const { return time_left_; }
     void set_time_left(bool left) { time_left_ = left; }
@@ -159,7 +162,7 @@ class LibraryView {
     [[nodiscard]] bool draw_show_playing() const;
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
-                         const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
+                         std::uint64_t daemon_position, DaemonLink& link, Screen& screen);
     void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_id,
                         std::string_view playlist_name, const DaemonState& state, DaemonLink& link);
     void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);
@@ -228,12 +231,23 @@ class LibraryView {
         std::string playlist_id;
         std::string playlist_name;
         std::optional<bool> done;
+
+        // One that keeps the playlist.
+        [[nodiscard]] static QueueChange keeping(RequestId request) {
+            return {.request = request,
+                    .same_playlist = true,
+                    .playlist_id = {},
+                    .playlist_name = {},
+                    .done = {}};
+        }
     };
     std::vector<QueueChange> pending_changes_;
     std::optional<std::uint32_t> pending_before_revision_;
     std::string active_playlist_id_;
     std::string active_playlist_name_;
     std::optional<std::uint32_t> active_playlist_revision_;
+    std::uint32_t late_revisions_ = 0; // how many more of our own may come after it
+    RequestId last_change_ = 0;        // the newest change that may bring one
     std::mt19937_64 rng_;
 
     int slider_volume_ = 0;

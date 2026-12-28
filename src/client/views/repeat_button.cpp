@@ -18,15 +18,19 @@ void RepeatButton::follow(const DaemonState& state) {
     shown_ = asked_.value_or(state.repeat_mode);
 }
 
+void RepeatButton::press(DaemonLink& link) {
+    asked_ = next_repeat_mode(shown_);
+    asked_id_ = link.set_repeat_mode(*asked_);
+    shown_ = *asked_;
+}
+
 void RepeatButton::draw(const char* id, float radius, DaemonLink& link) {
     const Icon icon = shown_ == common::RepeatMode::One   ? Icon::RepeatOne
                       : shown_ == common::RepeatMode::All ? Icon::RepeatAll
                                                           : Icon::RepeatOff;
     if (round_button(id, repeat_tooltip(shown_), icon, radius, shown_ != common::RepeatMode::Off,
                      true)) {
-        asked_ = next_repeat_mode(shown_);
-        asked_id_ = link.set_repeat_mode(*asked_);
-        shown_ = *asked_;
+        press(link);
     }
 }
 

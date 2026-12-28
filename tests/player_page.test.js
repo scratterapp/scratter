@@ -192,7 +192,11 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
         };
         return made;
     };
+    let now = 0;
+    let held = false;
     const context = {
+        // Enough time passes between calls that MusicKit drops none, unless holdTime() stops it.
+        performance: { now: () => (held ? now : now += 1000) },
         fetch: (url, options) => {
             const answer = deferred();
             asks.push({ url, options, resolve: answer.resolve, reject: answer.reject });
@@ -249,6 +253,8 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
         frames,
         messages,
         warmUp,
+        holdTime() { held = true; },
+        passTime(ms) { now += ms; },
         evaluate: (code) => vm.runInContext(code, context),
         loadMusicKit() {
             context.MusicKit = musicKit;
@@ -1413,6 +1419,42 @@ test('without a token, a sign-in MusicKit kept is unauthorized before am:ready',
     await settle();
     assert.equal(music.isAuthorized, false);
     assert.deepEqual(p.am(), ['am:ready']);
+});
+
+test('a sign-out after a refused song made MusicKit forget the token still tells Apple (#767)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('user-token');
+    const music = await configure(p);
+    music.musicUserToken = ''; // as MusicKit does when Apple refuses a song
+    p.page.amSetUserToken('');
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize']);
+    assert.equal(music.musicUserToken, 'user-token'); // without it, Apple isn't asked
+    music.unauthorizes[0].resolve();
+    await settle();
+    assert.equal(music.musicUserToken, '');
+
+    p.page.amSetUserToken('');
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize']); // once is enough
+});
+
+test('a sign-out that fails doesn\'t leave the token it gave back in MusicKit (#767)', async () => {
+    for (const fail of [
+        (p, music) => music.unauthorizes[0].reject(new Error('Sign-out failed.')),
+        (p) => p.runTimers(5000), // it never finishes
+    ]) {
+        const p = openPage();
+        p.page.amSetUserToken('user-token');
+        const music = await configure(p);
+        music.musicUserToken = ''; // as MusicKit does when Apple refuses a song
+        p.page.amSetUserToken('');
+        await settle();
+        assert.equal(music.musicUserToken, 'user-token');
+        fail(p, music);
+        await settle();
+        assert.equal(music.musicUserToken, '');
+    }
 });
 
 test('an amLoad after a sign-out waits for unauthorize() before setQueue (#163, #195)', async () => {
@@ -2910,4 +2952,116 @@ test('am:similar leaves out what can\'t play, and says at most 50', async () => 
     music.addSimilar(itemOf('i.library'));
     assert.equal(similar(p).length, 2);
     assert.equal(music.items.length, 1);
+});
+
+test('a play soon after the last one waits until MusicKit takes it (#788)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amPlay();
+    await load(music);
+    p.holdTime();
+    p.page.amLoad('2', '2');
+    p.page.amPlay();
+    await settle();
+    p.passTime(500);
+    await load(music);
+    assert.equal(music.played, 2);
+    p.passTime(200);
+    p.page.amLoad('3', '3');
+    p.page.amPlay();
+    await load(music);
+    assert.equal(music.played, 2); // MusicKit would drop it
+    p.passTime(60);
+    p.runTimers(60);
+    assert.equal(music.played, 3);
+});
+
+test('a pause that waits still comes when Stop follows Next to the queued song', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '2');
+    p.passTime(1000);
+    p.holdTime();
+    p.page.amPause();
+    const { paused } = music;
+    p.passTime(100);
+    next(p, '2', '2', undefined, 'amPause');
+    await settle();
+    p.page.amStop();
+    music.changes[0].resolve(); // it plays now
+    await settle();
+    assert.equal(music.paused, paused); // MusicKit would drop it
+    p.passTime(160);
+    p.runTimers(160);
+    assert.equal(music.paused, paused + 1);
+});
+
+test('a play or pause that waits gives way to what comes after it', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amPlay();
+    await load(music);
+    p.passTime(1000);
+    p.holdTime();
+    p.page.amPause();
+    p.page.amPlay();
+    const { played, paused } = music;
+    p.passTime(100);
+    p.page.amPause(); // waits
+    p.page.amPlay();  // waits instead
+    p.passTime(160);
+    music.playbackState = S.playing;
+    p.runTimers(160);
+    assert.deepEqual([music.played, music.paused], [played, paused]); // it plays already
+    p.page.amPlay();
+    p.passTime(10);
+    p.page.amPlay(); // waits
+    assert.equal(p.pending(250), 1);
+    p.page.amLoad('2', '2');
+    p.runTimers(250);
+    assert.equal(music.played, played + 1); // it was for song 1
+});
+
+test('a pause or play that waits doesn\'t come after Stop', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amPlay();
+    await load(music);
+    for (const call of ['amPause', 'amPlay']) {
+        p.passTime(1000);
+        p.holdTime();
+        p.page[call]();
+        p.passTime(100);
+        p.page[call](); // waits
+        assert.equal(p.pending(160), 1);
+        const { played, paused } = music;
+        p.page.amStop();
+        p.passTime(160);
+        p.runTimers(160);
+        assert.deepEqual([music.played, music.paused], [played, paused]);
+    }
+});
+
+test('a play that waits isn\'t skipped when MusicKit hasn\'t shown the pause before it yet', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amPlay();
+    await load(music);
+    p.passTime(1000);
+    p.holdTime();
+    p.page.amPlay();
+    music.playbackState = S.playing;
+    p.passTime(258);
+    p.page.amPause();
+    p.page.amPlay(); // waits
+    assert.equal(p.pending(2), 1);
+    const { played } = music;
+    p.passTime(2);
+    p.runTimers(2);
+    assert.equal(music.played, played + 1);
 });

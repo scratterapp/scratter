@@ -91,11 +91,11 @@ inline common::RepeatMode next_repeat_mode(common::RepeatMode mode) {
 inline const char* repeat_tooltip(common::RepeatMode mode) {
     switch (mode) {
     case common::RepeatMode::Off:
-        return "Repeat: off (click to repeat the queue)";
+        return "Repeat (R): off (click to repeat the queue)";
     case common::RepeatMode::All:
-        return "Repeat: queue (click to repeat this song)";
+        return "Repeat (R): queue (click to repeat this song)";
     case common::RepeatMode::One:
-        return "Repeat: this song (click to turn off)";
+        return "Repeat (R): this song (click to turn off)";
     }
     return "Repeat";
 }
