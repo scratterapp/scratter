@@ -173,7 +173,8 @@ cmake --preset linux-debug -DAM_TOKEN_URL=https://example.org/token -DAM_TOKEN_T
 
 Both are empty by default, and then nothing is downloaded. The address
 has to start with `https://`. An imported token is kept until its last 5 days,
-unless Apple refuses it.
+unless Apple refuses it. Before you give an address to a build other people get, do
+the real-song test in the [release checklist](release-checklist.md#blockers).
 
 ## Windows 10/11
 
