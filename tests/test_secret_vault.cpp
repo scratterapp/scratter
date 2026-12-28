@@ -179,7 +179,7 @@ TEST_CASE("reading past a dismissed prompt is permission denied", "[vault]") {
     auto vault = CredentialVault::open("am-vault-test");
     REQUIRE(vault.has_value());
     const auto loaded = [&] {
-        const IgnoreLibsecretLeak ignore;
+        [[maybe_unused]] const IgnoreLibsecretLeak ignore;
         return vault->load(kMusicUserTokenSecret);
     }();
     REQUIRE_FALSE(loaded.has_value());
