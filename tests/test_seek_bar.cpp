@@ -159,6 +159,15 @@ TEST_CASE("a skip goes 10 seconds from the place shown, within the song (#747)",
     scene.bar.skip(99, scene.position, kLength, *scene.link);
     CHECK(scene.bar.shown(0) == kLength);
 
+    SECTION("nothing is sent from the end it goes to") {
+        const am::client::RequestId before = scene.link->stop();
+        scene.bar.skip(1, scene.position, kLength, *scene.link);
+        SeekBar at_start;
+        at_start.skip(-1, 0, kLength, *scene.link);
+        CHECK_FALSE(at_start.asked());
+        CHECK(scene.link->stop() == before + 1);
+    }
+
     SECTION("not without a song") {
         SeekBar other;
         other.skip(1, 0, 0, *scene.link);

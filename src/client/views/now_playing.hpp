@@ -52,6 +52,7 @@ class NowPlayingView {
     [[nodiscard]] bool spectrum_shown() const { return spectrum_shown_; }
 
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+    [[nodiscard]] const SeekBar& seek_bar() const { return seek_; }
     [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
     // See ShuffleButton::take_request().
     [[nodiscard]] std::optional<RequestId> take_shuffle_request() {

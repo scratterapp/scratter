@@ -172,6 +172,12 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
                        Screen& screen) {
     // The player's keys work here too: space plays or pauses, left and right
     // go back and skip ahead, up and down change the volume.
+    // The place in the song first: Next pressed in the same frame starts another.
+    const std::uint64_t daemon_position =
+        telemetry.mapped() ? telemetry.snapshot().pts_micros : state.position_micros;
+    const std::uint64_t length = has_loaded_track(state) ? state.track_duration_micros : 0;
+    seek_.follow(state, daemon_position, length);
+    seek_.skip(keys.skips, daemon_position, length, link);
     if (keys.toggle && has_loaded_track(state)) {
         link.toggle();
     }
@@ -398,7 +404,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         keep_active_playlist(*added, state);
     }
 
-    draw_player_bar(fonts, state, telemetry, link, keys, screen);
+    draw_player_bar(fonts, state, daemon_position, link, screen);
     song_menu_.draw_dialog();
     const ImVec2 window_at = ImGui::GetWindowPos();
     song_menu_.draw_note(window_at.x + size.x * 0.5f, window_at.y + gap + upper_height - em * 0.6f,
@@ -1032,8 +1038,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
 }
 
 void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
-                                  const TelemetryReader& telemetry, DaemonLink& link,
-                                  const PlayerKeys& keys, Screen& screen) {
+                                  std::uint64_t daemon_position, DaemonLink& link, Screen& screen) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     const ImVec2 window_at = ImGui::GetWindowPos();
@@ -1124,11 +1129,7 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     const float repeat_right = repeat_left + repeat_radius * 2.0f;
     ImGui::SetCursorScreenPos({repeat_left, buttons_y - repeat_radius});
     repeat_.draw("##repeat", repeat_radius, link);
-    const std::uint64_t daemon_position =
-        telemetry.mapped() ? telemetry.snapshot().pts_micros : state.position_micros;
     const std::uint64_t length = loaded ? state.track_duration_micros : 0;
-    seek_.follow(state, daemon_position, length);
-    seek_.skip(keys.skips, daemon_position, length, link);
     const std::uint64_t position = seek_.shown(daemon_position);
     const float line_y = top + bar_height * 0.80f;
     ImGui::PushFont(nullptr, kBodySize * 0.8f);

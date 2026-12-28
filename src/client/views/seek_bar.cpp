@@ -47,7 +47,12 @@ void SeekBar::skip(int skips, std::uint64_t daemon_position, std::uint64_t lengt
     }
     const std::uint64_t from = std::min(shown(daemon_position), length);
     const std::uint64_t far = static_cast<std::uint64_t>(skips < 0 ? -skips : skips) * kSkipMicros;
-    asked_ = skips < 0 ? from - std::min(from, far) : from + std::min(length - from, far);
+    const std::uint64_t to =
+        skips < 0 ? from - std::min(from, far) : from + std::min(length - from, far);
+    if (to == from) {
+        return; // at that end already
+    }
+    asked_ = to;
     asked_id_ = link.seek(*asked_);
     asked_at_ = ImGui::GetTime();
 }

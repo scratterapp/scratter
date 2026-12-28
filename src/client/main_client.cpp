@@ -275,7 +275,9 @@ struct ImGuiSession {
 // such as the sign-out question is up. Returns true when the key was the
 // player's, so ImGui doesn't see it too.
 bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys) {
-    if (!am::client::player_takes_keys() || (key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) != 0) {
+    // Win+Shift+Left moves the window to the next screen, for one.
+    constexpr SDL_Keymod kNotThePlayers = SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI;
+    if (!am::client::player_takes_keys() || (key.mod & kNotThePlayers) != 0) {
         return false;
     }
     switch (key.key) {

@@ -305,6 +305,7 @@ TEST_CASE("left and right ask for Previous and Next, one request a press", "[now
     CHECK(answer.has_value());
     if (answer) {
         CHECK(answer->command == Command::Seek);
+        CHECK(scene.view.seek_bar().shown(0) == scene.state.position_micros + 10'000'000);
     }
 
     before = scene.mark();

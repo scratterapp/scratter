@@ -202,6 +202,7 @@ TEST_CASE("the player's keys work while mini (#672)", "[mini_view]") {
     scene.keys.skips = -1; // Shift+Left (#747)
     scene.frame();
     CHECK(scene.sent(Command::Seek));
+    CHECK(scene.view.seek_bar().shown(0) == scene.state.position_micros - 10'000'000);
 }
 
 TEST_CASE("the wheel over the mini player changes the volume, which shows a while (#749)",
