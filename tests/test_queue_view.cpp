@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -281,7 +282,7 @@ TEST_CASE("the queue pane looks up the names it lacks, and never shows an id (#3
 
     am::client::CatalogSearch search{
         {.storefront = "us", .limit = 25, .origin = server.url(""), .now = {}},
-        [] { return std::expected<std::string, std::string>{"t"}; },
+        [](const std::stop_token&) { return std::expected<std::string, std::string>{"t"}; },
         {}};
     Scene scene{{960.0f, 600.0f}, &search};
     scene.state.queue_list = queue_of(kCount, 0);
