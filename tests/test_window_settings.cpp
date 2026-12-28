@@ -30,6 +30,7 @@ using am::client::ThemeId;
 using am::client::window_settings_file;
 using am::client::window_settings_folder;
 using am::client::window_settings_text;
+using am::client::WindowPlace;
 using am::client::WindowSettings;
 
 class Folder {
@@ -189,6 +190,15 @@ TEST_CASE("the screen survives being saved and read (#684)", "[window_settings]"
     CHECK(window_settings_text({.screen = LibraryScreen::Playlists}) == "theme=green\n");
 }
 
+TEST_CASE("the queue panel survives being saved and read (#727)", "[window_settings]") {
+    const Folder folder;
+    CHECK(save_window_settings(folder.path(), {.queue_open = true}).has_value());
+    CHECK(load_window_settings(folder.path()).queue_open);
+    CHECK(window_settings_text({.queue_open = true}) == "theme=green\nqueue=open\n");
+    CHECK_FALSE(read_window_settings_text("queue=closed\n").queue_open);
+    CHECK_FALSE(read_window_settings_text("").queue_open);
+}
+
 TEST_CASE("an unknown screen is the usual one (#684)", "[window_settings]") {
     for (const char* bad :
          {"screen=", "screen=settings", "screen=Albums", "screen", "screen=albums "}) {
@@ -207,6 +217,40 @@ TEST_CASE("the time left is remembered, and the length is the usual one (#721)",
     CHECK(window_settings_text({}) == "theme=green\n");
     CHECK_FALSE(read_window_settings_text("clock=right\n").time_left);
     CHECK(read_window_settings_text("clock=left\r\n").time_left);
+}
+
+TEST_CASE("only what a window changed is saved over the file (#721)", "[window_settings]") {
+    using am::client::save_window_changes;
+    const Folder folder;
+    const WindowSettings started{};
+    // Another window has saved these since this one started.
+    const WindowSettings theirs{.text_size = TextSize::Large, .queue_open = true};
+    REQUIRE(save_window_settings(folder.path(), theirs).has_value());
+
+    WindowSettings mine = started;
+    mine.time_left = true;
+    CHECK(save_window_changes(folder.path(), started, mine).has_value());
+    WindowSettings both = theirs;
+    both.time_left = true;
+    CHECK(load_window_settings(folder.path()) == both);
+
+    // Each setting is one that can change.
+    const WindowSettings all{.theme = kThemes[1].id,
+                             .text_size = TextSize::Small,
+                             .time_left = false,
+                             .place = WindowPlace{.x = 1, .y = 2, .width = 300, .height = 400},
+                             .mini_place = WindowPlace{.x = 5, .y = 6, .width = 70, .height = 80},
+                             .albums_sort = am::client::ListSort::Artist,
+                             .playlists_sort = am::client::ListSort::Added,
+                             .screen = LibraryScreen::Albums,
+                             .queue_open = false};
+    CHECK(save_window_changes(folder.path(), both, all).has_value());
+    CHECK(load_window_settings(folder.path()) == all);
+
+    // Nothing of ours changed: the file isn't touched.
+    REQUIRE(save_window_settings(folder.path(), theirs).has_value());
+    CHECK(save_window_changes(folder.path(), all, all).has_value());
+    CHECK(load_window_settings(folder.path()) == theirs);
 }
 
 TEST_CASE("the text size survives being saved and read (#683)", "[window_settings]") {

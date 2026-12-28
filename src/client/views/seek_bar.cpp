@@ -77,7 +77,15 @@ void SeekBar::draw(const char* id, ImDrawList& draw, ImVec2 at, float width, flo
             asked_at_ = ImGui::GetTime();
         }
     }
-    ImGui::SetItemTooltip("Drag to move through the track");
+    // The time under the mouse, where a click goes, right above it (#745).
+    if (hovered || (held_ && ImGui::IsMouseDown(ImGuiMouseButton_Left))) {
+        const float em = ImGui::GetFontSize();
+        const float mouse_x = std::clamp(ImGui::GetIO().MousePos.x, at.x, at.x + width);
+        ImGui::SetNextWindowPos({mouse_x, at.y - em * 0.2f}, ImGuiCond_Always, {0.5f, 1.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 0.6f, em * 0.3f});
+        ImGui::SetTooltip("%s", format_clock(bar_position(mouse_x, at.x, width, length)).c_str());
+        ImGui::PopStyleVar();
+    }
     const float fraction = std::clamp(
         static_cast<float>(shown(daemon_position)) / static_cast<float>(length), 0.0f, 1.0f);
     const float thick = hovered || held_ ? height * 0.3f : height * 0.2f;
@@ -93,13 +101,16 @@ void SeekBar::draw(const char* id, ImDrawList& draw, ImVec2 at, float width, flo
 }
 
 void draw_end_clock(ImDrawList& draw, ImVec2 at, const std::string& text, bool& left) {
-    ImGui::SetCursorScreenPos(at);
-    if (ImGui::InvisibleButton("##end clock", ImGui::CalcTextSize(text.c_str()),
+    // Taller than the small text, to be easier to hit.
+    const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+    const float more = size.y * 0.35f;
+    ImGui::SetCursorScreenPos({at.x, at.y - more});
+    if (ImGui::InvisibleButton("##end clock", {size.x, size.y + more * 2.0f},
                                ImGuiButtonFlags_EnableNav)) {
         left = !left;
     }
-    draw.AddText(at, to_u32(ImGui::IsItemHovered() ? palette::kText : palette::kTextDim),
-                 text.c_str());
+    const bool lit = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+    draw.AddText(at, to_u32(lit ? palette::kText : palette::kTextDim), text.c_str());
     ImGui::PushFont(nullptr, kBodySize); // the clock's own is small
     ImGui::SetItemTooltip("%s", left ? "Show the song's length" : "Show the time left");
     ImGui::PopFont();

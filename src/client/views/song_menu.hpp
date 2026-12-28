@@ -5,7 +5,8 @@
 // short note that says how it went: Add to queue, Play next, and for a song Add
 // to playlist (#467) with the user's playlists that can be edited and, above
 // them, New playlist..., which asks for its name in a dialog, and Copy link
-// (#637). An album and a playlist have Show songs instead (#638). Signed in,
+// (#637). An album and a playlist have Show songs (#638) and, in Apple's
+// catalog, Copy link (#722). Signed in,
 // what's in Apple's catalog also has Add to library and Favorite (#674).
 //
 // The library view owns it and hands it to the search and the Home page, so
@@ -30,6 +31,10 @@ namespace am::client {
 // The song's page at Apple. Without a country in it, it opens in the store of
 // whoever follows it.
 [[nodiscard]] std::string song_link(std::uint64_t catalog_id);
+
+// The same for an album or a playlist, by its net::HomeItem::href. Empty for one
+// nobody else can open: a library's, or a mix Apple made for this user.
+[[nodiscard]] std::string item_link(std::string_view href);
 
 // An album or a playlist whose songs are to be shown. Copies: the page it was
 // on can be replaced meanwhile.
@@ -65,6 +70,10 @@ class SongMenu {
     // it's open for that one.
     bool draw_item(const net::HomeItem& item, std::string_view name, bool signed_in,
                    UserLibrary& library);
+
+    // Copies the link to a song's page at Apple and says so in the note. `title` may
+    // be empty.
+    void copy_link(std::uint64_t catalog_id, const std::string& title);
 
     // What Show songs was picked for, once.
     [[nodiscard]] std::optional<ShownItem> take_shown() {
@@ -148,6 +157,9 @@ class SongMenu {
     void draw_playlists();
     // Add to library and Favorite, for what has a catalog id.
     void draw_save_entries(bool song);
+    void draw_copy_link(const std::string& link);
+    // Puts `link` on the clipboard and says so. `title` may be empty.
+    void copy_text(const std::string& link, const std::string& title);
     // Says how the save() under way went, once Apple answered.
     void read_saved();
     // Says how the request sent last went, once the daemon answered it.

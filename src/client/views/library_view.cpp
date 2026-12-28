@@ -81,6 +81,13 @@ void LibraryView::open_screen(LibraryScreen screen) {
     remembered_ = screen;
 }
 
+void LibraryView::set_queue_open(bool open) {
+    queue_open_ = open && queue_ != nullptr;
+    if (queue_open_) {
+        queue_->scroll_to_current();
+    }
+}
+
 void LibraryView::follow(const DaemonState& state) {
     song_menu_.follow(state);
     // A new daemon connection: any queue feedback from before it no longer applies.
@@ -382,6 +389,10 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::PopStyleVar();
         if (const std::optional<QueueEdit> edit = queue_->draw(fonts, state)) {
             send_queue_edit(*edit, state, link);
+        }
+        if (const std::optional<QueueView::Linked> song = queue_->take_linked()) {
+            song_menu_.picked_elsewhere();
+            song_menu_.copy_link(song->catalog_id, song->title);
         }
         ImGui::EndChild();
         ImGui::EndChild();
@@ -1063,6 +1074,11 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         screen = Screen::NowPlaying;
     }
     ImGui::SetItemTooltip("Open the player");
+    // The menu its row in a playlist has (#750). Only an Apple Music song has one.
+    net::Song playing_now;
+    playing_now.catalog_id = playing_song(state);
+    playing_now.title = state.track_title;
+    song_menu_.draw(playing_now, link);
     // The daemon sends the playing track's cover with its size filled in.
     draw_cover(draw, mini_at, mini, 0, covers_,
                has_loaded_track(state) ? std::string_view{state.track_artwork_url}
@@ -1140,10 +1156,9 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         const float clock_width = ImGui::CalcTextSize(clock.c_str()).x;
         draw.AddText({bar_left - em * 0.8f - clock_width, text_y}, to_u32(kTextDim), clock.c_str());
         // As wide as it gets, so the volume beside it doesn't move with the seconds.
-        const std::string widest = end_clock(0, length, time_left_);
-        middle_right =
-            std::max(middle_right, bar_left + width + em * 0.8f +
-                                       ImGui::CalcTextSize(widest.c_str()).x + em * 0.6f);
+        const std::string_view widest = widest_end_clock(length, time_left_);
+        const float end_width = ImGui::CalcTextSize(widest.data(), widest.data() + widest.size()).x;
+        middle_right = std::max(middle_right, bar_left + width + em * 0.8f + end_width + em * 0.6f);
         draw_end_clock(draw, {bar_left + width + em * 0.8f, text_y},
                        end_clock(position, length, time_left_), time_left_);
     } else {
@@ -1178,10 +1193,7 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         ImGui::SetCursorScreenPos({toggles_left, middle_y - toggle_radius});
         if (round_button("##queue toggle", queue_open_ ? "Hide the queue" : "Show the queue",
                          Icon::Queue, toggle_radius, queue_open_, true)) {
-            queue_open_ = !queue_open_;
-            if (queue_open_) {
-                queue_->scroll_to_current();
-            }
+            set_queue_open(!queue_open_);
         }
     }
 

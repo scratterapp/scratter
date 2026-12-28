@@ -1810,6 +1810,56 @@ TEST_CASE("a click on the song's length shows the time left, and back (#721)", "
     CHECK(scene.screen == Screen::Library);
 }
 
+TEST_CASE("the time left of a long song keeps clear of the volume (#721)", "[library][view]") {
+    for (const ImVec2 size : {ImVec2{640.0f, 400.0f}, ImVec2{960.0f, 640.0f}}) {
+        CAPTURE(size.x);
+        const Headless imgui{size};
+        Scene scene;
+        scene.state.track_duration_micros = 3'723'000'000; // 1:02:03
+        scene.state.position_micros = 0;
+        scene.view.set_time_left(true);
+        scene.frame();
+        const float em = ImGui::GetFontSize();
+        const PlayerBarLayout bar{size};
+        const float width = scene.view.volume_width();
+        const float gap = scene.view.volume_gap();
+        if (width > 0.0f) {
+            const float repeat_right = bar.next.x + em * (0.75f + 0.6f + 1.5f);
+            const float clock_right =
+                bar.seek_left + bar.seek_width + em * 0.8f +
+                ImGui::CalcTextSize("-8:88:88").x * am::client::kBodySize * 0.8f / em;
+            CHECK(repeat_right + gap >= clock_right);
+        }
+        // An hour less, and the minutes: nothing moves.
+        for (const std::uint64_t seconds : {123U, 3'000U, 3'722U}) {
+            scene.state.position_micros = seconds * 1'000'000;
+            scene.frame();
+            CHECK(scene.view.volume_width() == width);
+            CHECK(scene.view.volume_gap() == gap);
+        }
+    }
+}
+
+TEST_CASE("Space switches the player bar's time when it has the focus (#721)", "[library][view]") {
+    const Headless imgui{{960.0f, 640.0f}};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const auto on_clock = [] {
+        const ImGuiContext& g = *ImGui::GetCurrentContext();
+        return g.NavWindow != nullptr && g.NavId == g.NavWindow->GetID("##end clock");
+    };
+    for (int i = 0; i < 60 && !on_clock(); ++i) {
+        scene.press(ImGuiKey_Tab);
+    }
+    REQUIRE(on_clock());
+    scene.press(ImGuiKey_Space);
+    CHECK(scene.view.time_left());
+    scene.press(ImGuiKey_Space);
+    CHECK_FALSE(scene.view.time_left());
+}
+
 TEST_CASE("the full-screen button on the player bar shows the now-playing view (#376)",
           "[library][view]") {
     const ImVec2 size{960.0f, 600.0f};
@@ -1863,6 +1913,30 @@ TEST_CASE("the queue button opens the queue as a panel on the right and closes i
     s.scene.click(toggle_at(size, true));
     CHECK_FALSE(s.scene.view.queue_open());
     CHECK(s.scene.view.search_open());
+}
+
+TEST_CASE("a remembered queue panel is open from the start, at the song that plays (#727)",
+          "[library][view][queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.view.set_queue_open(true);
+    CHECK_FALSE(scene.view.queue_open()); // there's no queue to show
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    scene.view.set_queue_open(true);
+    CHECK(scene.view.queue_open());
+    set_queue_state(scene.state, 60, 40, 2);
+    REQUIRE(scene.wait_until_loaded());
+    scene.frame();
+    CHECK(queue.current_row() == std::optional<std::size_t>{40});
+    const ImGuiWindow* rows = nullptr;
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (std::string_view{window->Name}.find("##rows_") != std::string_view::npos) {
+            rows = window;
+        }
+    }
+    REQUIRE(rows != nullptr);
+    CHECK(rows->Scroll.y > 0.0f);
 }
 
 TEST_CASE("the queue panel and the player bar draw cleanly at the smallest size (#376)",
@@ -2241,6 +2315,22 @@ TEST_CASE("a queue row's menu plays it next or removes it (#466)", "[library][vi
         pick_queue_menu(scene, 3, 0);
         CHECK(last_edit(scene).kind == QueueEdit::Kind::Remove);
         CHECK(last_edit(scene).index == 3);
+    }
+    SECTION("Copy link (#746)") {
+        static std::string copied;
+        copied.clear();
+        ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+            copied = text;
+        };
+        pick_queue_menu(scene, 0, 2); // named by the open playlist
+        CHECK(copied == "https://music.apple.com/song/1001");
+        CHECK(scene.view.song_menu().note() ==
+              "Copied the link to \xE2\x80\x9CSodium Lights\xE2\x80\x9D");
+        pick_queue_menu(scene, 4, 2); // nobody has named this one
+        CHECK(copied == "https://music.apple.com/song/1005");
+        CHECK(scene.view.song_menu().note() == "Copied the link");
+        CHECK_FALSE(scene.view.last_queue_edit()); // the queue stays as it was
+        CHECK(Scene::open_popups() == 0);
     }
     SECTION("double-clicking an item does only that") {
         pick_queue_menu(scene, 3, 0, true);
@@ -3026,6 +3116,42 @@ TEST_CASE("Copy link on a song copies its page at Apple and says so (#637)", "[l
           "Copied the link to \xE2\x80\x9CSodium Lights\xE2\x80\x9D");
     CHECK_FALSE(scene.view.asked_queue_request());
     CHECK(scene.view.song_menu().last_sent().empty());
+}
+
+TEST_CASE("the song in the player bar has its menu there (#750)", "[library][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const float em = ImGui::GetFontSize();
+    const ImVec2 song{em * 8.0f, size.y - em * 2.8f};
+
+    // Nothing plays, then the test tone: neither is a song at Apple.
+    scene.right_click(song);
+    CHECK(Scene::open_popups() == 0);
+    scene.state.has_track = true;
+    scene.state.playback = am::common::PlaybackState::Playing;
+    scene.state.track_source = am::common::TrackSource::Tone;
+    scene.state.track_title = "Last Bus";
+    scene.right_click(song);
+    CHECK(Scene::open_popups() == 0);
+
+    scene.state.track_source = am::common::TrackSource::Catalog;
+    scene.state.track_catalog_id = 1004;
+    scene.right_click(song);
+    REQUIRE(Scene::open_popups() == 1);
+    CHECK(scene.screen == Screen::Library); // only a left click opens the player
+
+    // The next song starts while the menu is up: it stays about this one.
+    scene.state.track_catalog_id = 1005;
+    scene.state.track_title = "Graph Theory";
+    scene.frame();
+    REQUIRE(Scene::open_popups() == 1);
+    const ImGuiWindow* menu = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+    scene.click({menu->Pos.x + em * 1.5f, menu->Pos.y + em * 1.2f}); // Add to queue
+    CHECK(Scene::open_popups() == 0);
+    CHECK(scene.view.song_menu().last_sent() == std::vector<std::uint64_t>{1004});
+    CHECK(scene.wait_for_command(am::client::Command::AppendQueue));
 }
 
 TEST_CASE("the Menu key opens a song's menu, and Enter picks from it", "[library][queue]") {
@@ -4753,6 +4879,36 @@ TEST_CASE("an album and a playlist from the catalog can be saved (#674)", "[libr
         pick_row(s.scene, 3);
         CHECK(wait_for_saved_note(s.scene) == "\xE2\x80\x9CRoad Mix\xE2\x80\x9D is a favorite now");
     }
+}
+
+TEST_CASE("an album's and a playlist's link is their page at Apple, if they have one (#722)",
+          "[library][view]") {
+    using am::client::item_link;
+    CHECK(item_link("/v1/catalog/us/albums/55") == "https://music.apple.com/album/55");
+    CHECK(item_link("/v1/catalog/ca/playlists/pl.66") == "https://music.apple.com/playlist/pl.66");
+    CHECK(item_link("/v1/catalog/ca/playlists/pl.pm-20e9f373").empty()); // one user's mix
+    CHECK(item_link("/v1/me/library/albums/l.5").empty());
+    CHECK(item_link("/v1/me/library/playlists/p.5").empty());
+    CHECK(item_link("").empty());
+}
+
+TEST_CASE("Copy link on an album copies its page at Apple and says so (#722)", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    // Not the real clipboard.
+    static std::string copied;
+    copied.clear();
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        copied = text;
+    };
+    ItemSearchScene s;
+    s.show_items();
+    (void)s.open_album_menu();
+    pick_row(s.scene, 4); // after Favorite
+    CHECK(copied == "https://music.apple.com/album/55");
+    CHECK(Scene::open_popups() == 0);
+    CHECK(s.scene.view.song_menu().note() == "Copied the link to \xE2\x80\x9CSampler\xE2\x80\x9D");
+    CHECK_FALSE(s.scene.view.asked_queue_request());
+    CHECK_FALSE(s.scene.view.item_page_open());
 }
 
 TEST_CASE("what can't be saved has no entries for it (#674)", "[library][save]") {

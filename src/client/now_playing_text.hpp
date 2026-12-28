@@ -45,6 +45,17 @@ inline std::string end_clock(std::uint64_t position, std::uint64_t length, bool 
     return "-" + format_clock((end > now ? end - now : 0) * 1'000'000);
 }
 
+// As wide as end_clock() gets for a song this long, whichever digits it shows:
+// 8 is the widest.
+inline std::string_view widest_end_clock(std::uint64_t length, bool left) {
+    const std::uint64_t minutes = length / 60'000'000;
+    const std::string_view widest = minutes >= 600  ? "-88:88:88"
+                                    : minutes >= 60 ? "-8:88:88"
+                                    : minutes >= 10 ? "-88:88"
+                                                    : "-8:88";
+    return left ? widest : widest.substr(1);
+}
+
 // The point in a track of `length_micros` that a position bar `width` wide,
 // starting at `left`, stands for at `x`: what a click or drag there seeks to.
 // Off either end is the start or the end.
