@@ -33,6 +33,8 @@
 #include <QByteArray>
 #include <QGuiApplication>
 #include <QIODevice>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QString>
 #include <QUrl>
 #include <QWebEnginePage>
@@ -55,9 +57,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
+#include <ranges>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -65,9 +71,19 @@ namespace am::pal {
 namespace {
 
 // The most a page may send in one POST: a line is a few hundred bytes, a block
-// of audio 8 KB.
+// of audio 32 KB.
 constexpr std::size_t kMaxBody = 65536;
 constexpr std::size_t kMaxFrames = kMaxBody / (2 * sizeof(float));
+constexpr std::size_t kSliceFrames = 1024;
+
+// What of the page's downloads Chromium keeps in the daemon's memory: enough for
+// a song of about 8 minutes, so repeating it or seeking back doesn't download it
+// again. Left to itself it's up to 50 MB.
+constexpr int kHttpCacheBytes = 16'000'000;
+
+// Each block of audio leaves garbage behind in the page's process. Without this
+// about 100 MB of it piles up before JavaScript first cleans up; with it, 20.
+constexpr std::string_view kScriptEngineSwitch = "--js-flags=--initial-old-space-size=4";
 
 QString to_qstring(std::string_view text) {
     return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
@@ -91,8 +107,32 @@ bool same_origin(const QUrl& a, const QUrl& b) {
                              "QTWEBENGINE_REMOTE_DEBUGGING"}) {
         ::unsetenv(name);
     }
+    // Qt's offscreen plugin still opens an X11 GLX display if $DISPLAY is set;
+    // if that X server goes away at logout, Xlib exits during teardown (#649).
+    ::setenv("QT_QPA_OFFSCREEN_NO_GLX", "1", 1);
     return true;
 }();
+
+std::string_view environment(const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string_view(value) : std::string_view{};
+}
+
+// KDE's proxy settings: the user's, then the system's.
+std::string kde_proxy_settings() {
+    std::string_view system = environment("XDG_CONFIG_DIRS");
+    if (system.empty()) {
+        system = "/etc/xdg";
+    }
+    const std::string dirs = std::string(environment("HOME")) + "/.config:" + std::string(system);
+    std::string settings;
+    for (const auto dir : std::views::split(dirs, ':')) {
+        std::ifstream file(std::string(std::string_view(dir)) + "/kioslaverc");
+        settings.append(std::istreambuf_iterator<char>(file), {});
+        settings += '\n';
+    }
+    return settings;
+}
 
 // The one thread Qt and Chromium's browser side run on.
 class QtThread {
@@ -137,10 +177,8 @@ class QtThread {
         // threads may be reading.
         words_ = {"am", "-platform", "offscreen", "--webEngineArgs"};
         words_.insert(words_.end(), arguments.begin(), arguments.end());
-        qt_web_view::adapt_proxy_switches(words_, [](const char* name) -> std::string_view {
-            const char* value = std::getenv(name);
-            return value != nullptr ? std::string_view(value) : std::string_view{};
-        });
+        qt_web_view::adapt_proxy_switches(words_, environment, kde_proxy_settings());
+        words_.emplace_back(kScriptEngineSwitch);
         if (const auto widevine = find_widevine_cdm()) {
             words_.push_back(
                 "--widevine-path=" +
@@ -195,6 +233,7 @@ class Browser {
     explicit Browser(WebView::Options options)
         : options_(std::move(options)), origin_(to_qstring(options_.page_origin)), requests_(*this),
           posts_(*this), page_(*this, &profile_) {
+        profile_.setHttpCacheMaximumSize(kHttpCacheBytes);
         profile_.setUrlRequestInterceptor(&requests_);
         profile_.installUrlSchemeHandler(scheme_name(), &posts_);
         page_.settings()->setAttribute(QWebEngineSettings::PlaybackRequiresUserGesture, false);
@@ -219,9 +258,13 @@ class Browser {
             return;
         }
         url_ = url;
+        const QByteArray quoted =
+            QJsonDocument(QJsonArray{to_qstring(*html)}).toJson(QJsonDocument::Compact);
         std::string source(qt_web_view::kScript);
         source +=
             '(' + std::to_string(opening_) + ", " + std::to_string(options_.sample_rate_hz) + ");";
+        source += "window.amWritePage = () => { delete window.amWritePage; document.write(" +
+                  quoted.toStdString() + "[0]); };";
         QWebEngineScript script;
         script.setSourceCode(to_qstring(source));
         script.setInjectionPoint(QWebEngineScript::DocumentCreation);
@@ -229,7 +272,9 @@ class Browser {
         page_.scripts().clear();
         page_.scripts().insert(script);
         serving_ = true;
-        page_.setHtml(to_qstring(*html), QUrl(to_qstring(url)));
+        // Not the page itself: setHtml() turns it into a data: address, and
+        // Chromium copies that for every request the page makes.
+        page_.setHtml(to_qstring(qt_web_view::kShellPage), QUrl(to_qstring(url)));
     }
 
     void run_script(std::uint64_t load, std::string& script) {
@@ -305,7 +350,9 @@ class Browser {
                 if (got->size() >= wanted) {
                     return; // already handed over
                 }
-                *got += body->readAll();
+                // All that's left in one read. Of a body over 16 KB, readAll()
+                // gets the same part again and again, up to no end at all.
+                *got += body->read(wanted - got->size());
                 if (got->size() >= wanted) {
                     finish(job, what, load, *got);
                     got->fill('\0'); // a line can hold a token
@@ -391,8 +438,13 @@ class Browser {
         for (float& sample : std::span(samples_).first(frames * 2)) {
             sample = std::isnan(sample) ? 0.0F : std::clamp(sample, -1.0F, 1.0F);
         }
-        const std::array<const float*, 2> channels{samples_.data(), samples_.data() + frames};
-        options_.on_audio(channels, frames);
+        // A little at a time, so whoever looks for the silence between two
+        // songs (AudioPath) can find a short one.
+        for (std::size_t at = 0; at < frames; at += kSliceFrames) {
+            const std::array<const float*, 2> channels{samples_.data() + at,
+                                                       samples_.data() + frames + at};
+            options_.on_audio(channels, std::min(kSliceFrames, frames - at));
+        }
     }
 
     void renderer_gone(QWebEnginePage::RenderProcessTerminationStatus status, int code) {

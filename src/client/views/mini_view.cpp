@@ -7,6 +7,7 @@
 #include "common/app_name.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <string_view>
 
@@ -16,6 +17,35 @@ bool mini_chord_pressed() {
     const bool slider_held = ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput;
     return ImGui::IsKeyChordPressed(flags(ImGuiMod_Ctrl, ImGuiKey_M)) && !slider_held &&
            !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
+}
+
+bool MiniView::volume_shown() const { return ImGui::GetTime() < volume_until_; }
+
+void MiniView::follow_volume(const DaemonState& state, DaemonLink& link, PlayerKeys keys,
+                             bool connected) {
+    const bool just_opened = ImGui::GetFrameCount() != last_frame_ + 1;
+    last_frame_ = ImGui::GetFrameCount();
+    if (!connected) {
+        volume_until_ = 0.0;
+        seen_volume_ = state.volume_percent;
+        return;
+    }
+    // Anywhere over the window: there's no slider here, and nothing scrolls.
+    wheel_turned_ += ImGui::GetIO().MouseWheel;
+    const float whole = std::trunc(wheel_turned_);
+    wheel_turned_ -= whole;
+    const int steps = keys.volume_steps + static_cast<int>(whole);
+    if (steps != 0) {
+        link.set_volume(step_volume(state.volume_percent, steps));
+    }
+    if (keys.mute) {
+        link.set_volume(link.mute_or_unmute(state.volume_percent));
+    }
+    const bool changed = !just_opened && state.volume_percent != seen_volume_;
+    seen_volume_ = state.volume_percent;
+    if (changed || steps != 0) { // at 0 or 100 a step changes nothing, but still shows it
+        volume_until_ = ImGui::GetTime() + 1.5;
+    }
 }
 
 bool MiniView::draw(const Fonts& fonts, const DaemonState& state, const TelemetryReader& telemetry,
@@ -28,6 +58,7 @@ bool MiniView::draw(const Fonts& fonts, const DaemonState& state, const Telemetr
         telemetry.mapped() ? telemetry.snapshot().pts_micros : state.position_micros;
     const std::uint64_t length = loaded ? state.track_duration_micros : 0;
     seek_.follow(state, daemon_position, length);
+    seek_.skip(keys.skips, daemon_position, length, link);
 
     if (keys.toggle && loaded) {
         link.toggle();
@@ -38,12 +69,7 @@ bool MiniView::draw(const Fonts& fonts, const DaemonState& state, const Telemetr
     for (int i = 0; loaded && i < keys.next_presses; ++i) {
         link.next();
     }
-    if (connected && keys.volume_steps != 0) {
-        link.set_volume(step_volume(state.volume_percent, keys.volume_steps));
-    }
-    if (connected && keys.mute) {
-        link.set_volume(link.mute_or_unmute(state.volume_percent));
-    }
+    follow_volume(state, link, keys, connected);
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -96,10 +122,15 @@ bool MiniView::draw(const Fonts& fonts, const DaemonState& state, const Telemetr
         connected ? displayed_track_title(state) : std::string_view{"Not connected"};
     const std::string daemon =
         state.daemon_name.empty() ? std::string{common::kDaemonName} : state.daemon_name;
-    const std::string artist = !connected ? std::string{"Esc shows why"}
-                               : loaded && !state.track_artist.empty()
-                                   ? state.track_artist
-                                   : displayed_track_subtitle(state, daemon);
+    const std::string artist =
+        !connected ? std::string{"Esc shows why"}
+        : volume_shown()
+            ? (state.volume_percent == 0 ? std::string{"Muted"}
+                                         : "Volume " + std::to_string(state.volume_percent) + "%")
+        : loaded && !state.track_artist.empty() &&
+                state.playback_problem == common::PlaybackProblem::None
+            ? state.track_artist
+            : displayed_track_subtitle(state, daemon);
     const float title_size = kBodySize * 1.3f;
     fitted_line(fonts.display, title_size, edge, text_width, title, kText);
     fitted_line(fonts.body, kBodySize * 0.82f, edge + title_size * (em / kBodySize), text_width,

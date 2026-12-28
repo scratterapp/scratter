@@ -33,6 +33,9 @@ crashes. Scratter deletes those when it quits, or the next time it starts. Don't
   Scratter turns off its SmartScreen check, which would send Microsoft the addresses it
   opens. WebView2 may still send Microsoft its own crash reports and diagnostics; Windows'
   privacy settings and Microsoft's policy cover those.
+- **The site that hosts the developer token**, in a build that downloads its own. Scratter
+  fetches one small file, the same for everyone, when it starts and twice a day. The site sees
+  your IP address, as any site does, and nothing else about you.
 
 While something plays, your system's media controls show the song. Other programs on your
 computer can read that, such as one that shows it on Discord.

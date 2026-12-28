@@ -19,6 +19,31 @@ TEST_CASE("the clock reads minutes and seconds, and hours after an hour", "[now_
     CHECK(format_clock((3600 + 2 * 60 + 3) * 1'000'000ULL) == "1:02:03");
 }
 
+TEST_CASE("the end of the position bar says the length or what's left (#721)", "[now_playing]") {
+    using am::client::end_clock;
+    CHECK(end_clock(83'000'000, 263'000'000, false) == "4:23");
+    CHECK(end_clock(83'000'000, 263'000'000, true) == "-3:00");
+    CHECK(end_clock(0, 3'723'000'000, true) == "-1:02:03");
+    // 1:23 and 3:00 make 4:23, whatever is after the seconds.
+    CHECK(end_clock(83'900'000, 263'100'000, true) == "-3:00");
+    CHECK(end_clock(263'000'000, 263'000'000, true) == "-0:00");
+    CHECK(end_clock(264'000'000, 263'000'000, true) == "-0:00");
+}
+
+TEST_CASE("room is kept for the widest time a song can have at the end (#721)", "[now_playing]") {
+    using am::client::end_clock;
+    using am::client::widest_end_clock;
+    CHECK(widest_end_clock(263'000'000, false) == "8:88");
+    CHECK(widest_end_clock(263'000'000, true) == "-8:88");
+    for (const std::uint64_t seconds : {59U, 599U, 600U, 3'599U, 3'600U, 35'999U, 36'000U}) {
+        CAPTURE(seconds);
+        const std::uint64_t length = seconds * 1'000'000;
+        for (const bool left : {false, true}) {
+            CHECK(widest_end_clock(length, left).size() == end_clock(0, length, left).size());
+        }
+    }
+}
+
 TEST_CASE("up and down move the volume in steps and stay between 0 and 100", "[now_playing]") {
     CHECK(step_volume(50, 1) == 55);
     CHECK(step_volume(50, -1) == 45);
@@ -144,6 +169,66 @@ TEST_CASE("now playing text distinguishes nothing loaded from a loaded track", "
     CHECK(player_bar_subtitle(state) == "Daft Punk  \xC2\xB7  Playing");
     state.track_album = "Discovery";
     CHECK(displayed_track_subtitle(state, "daemon") == "Daft Punk - Discovery");
+}
+
+TEST_CASE("why a song isn't playing takes the artist's place", "[now_playing][problem]") {
+    using am::common::PlaybackProblem;
+    DaemonState state;
+    state.playback_problem = PlaybackProblem::NoConnection;
+    CHECK(displayed_track_subtitle(state, "daemon") == "Pick a song in Library");
+    CHECK(player_bar_subtitle(state) == "Stopped");
+
+    state.has_track = true;
+    state.track_source = am::common::TrackSource::Catalog;
+    state.playback = am::common::PlaybackState::Playing;
+    state.track_artist = "Daft Punk";
+    CHECK(displayed_track_subtitle(state, "daemon") == "No connection");
+    CHECK(player_bar_subtitle(state) == "No connection");
+
+    state.playback_problem = PlaybackProblem::GettingAccess;
+    CHECK(player_bar_subtitle(state) == "Connecting to Apple Music\xE2\x80\xA6");
+    state.playback_problem = PlaybackProblem::None;
+    CHECK(player_bar_subtitle(state) == "Daft Punk  \xC2\xB7  Playing");
+}
+
+TEST_CASE("the player bar's tooltip says all of what's wrong", "[now_playing][problem]") {
+    using am::common::PlaybackProblem;
+    DaemonState state;
+    CHECK(player_bar_tooltip(state) == "Open the player");
+    state.playback_problem = PlaybackProblem::GettingAccess;
+    CHECK(player_bar_tooltip(state) == short_problem_text(PlaybackProblem::GettingAccess));
+    state.playback_problem = PlaybackProblem::ClockWrong;
+    CHECK(player_bar_tooltip(state) == "This computer's date is wrong\n"
+                                       "Set this computer's date and time, then press Play.");
+}
+
+TEST_CASE("a build that downloads its token never names one", "[now_playing][problem]") {
+    using am::common::PlaybackProblem;
+    const auto plain = [](std::string_view text) {
+        return !text.empty() && !text.contains("token") && !text.contains("amapi") &&
+               !text.contains("daemon") && !text.contains("401");
+    };
+    CHECK(plain(kNoAccessYet));
+    CHECK(plain(access_refused_text(true)));
+    // One past the last, as a newer daemon could send.
+    const int past_last = static_cast<int>(PlaybackProblem::SongFailed) + 1;
+    for (int value = 1; value <= past_last; ++value) {
+        CAPTURE(value);
+        const auto problem = static_cast<PlaybackProblem>(value);
+        CHECK(plain(short_problem_text(problem)));
+        if (problem != PlaybackProblem::GettingAccess) {
+            CHECK(plain(problem_text(problem, true)));
+        }
+    }
+    CHECK(problem_text(PlaybackProblem::None, true).empty());
+    CHECK(problem_text(PlaybackProblem::GettingAccess, true).empty());
+}
+
+TEST_CASE("a developer's build says how to save a token", "[now_playing][problem]") {
+    using am::common::PlaybackProblem;
+    CHECK(access_refused_text(false).contains(kImportHint));
+    CHECK(problem_text(PlaybackProblem::NoToken, false).contains(kImportHint));
+    CHECK(problem_text(PlaybackProblem::AccessRefused, false).contains(kImportHint));
 }
 
 TEST_CASE("the position bar turns a mouse position into a point in the track", "[now_playing]") {

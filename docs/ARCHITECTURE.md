@@ -1,7 +1,8 @@
 # Architecture
 
-The daemon and client are separate processes. The client may attach, detach, or
-restart without interrupting playback.
+The daemon and client are separate processes. The client may attach, crash, or
+restart without interrupting playback. When the user closes the last window, the
+daemon plays on if it has a tray icon (Windows), and quits if not (Linux).
 
 ```text
 +-----------------------------+                 +------------------------------+

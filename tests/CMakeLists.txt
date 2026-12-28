@@ -48,6 +48,7 @@ set(AM_TESTS
     test_realtime
     test_frame_pacer
     test_live_redraw
+    test_quit_key
     test_now_playing_text
     test_library
     test_queue_fetch
@@ -57,6 +58,7 @@ set(AM_TESTS
     test_catalog_parser
     test_developer_token
     test_music_api
+    test_token_update
     test_player_page
     test_catalog_search
     test_user_library
@@ -73,6 +75,9 @@ set(AM_TESTS
     test_web_view_page
     test_sign_in_page_host
     test_token_reader
+    test_token_swap
+    test_page_token
+    test_token_updater
     test_play_queue
     test_tick_deadline
     test_browser_warm_up
@@ -189,7 +194,7 @@ endforeach()
 
 if(AM_WITH_QTWEBENGINE)
     target_link_libraries(test_web_view PRIVATE am_pal_qt)
-    target_link_libraries(test_qt_web_view PRIVATE am_pal_qt)
+    target_link_libraries(test_qt_web_view PRIVATE am_pal_qt PkgConfig::LIBSYSTEMD)
     target_link_libraries(test_web_view_host PRIVATE am_pal_qt)
     # Only the daemon loads QtWebEngine: am-ui and amctl start without it.
     foreach(program am-ui amctl)
@@ -216,7 +221,8 @@ if(LINUX)
     # Plays a sound card that breaks, in place of alsa-lib's playback calls.
     target_link_libraries(test_alsa_recovery PRIVATE PkgConfig::ALSA)
     # Plays a broken keyring with sd-bus, and resets libsecret between tests.
-    target_link_libraries(test_secret_vault PRIVATE PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
+    target_link_libraries(test_secret_vault PRIVATE am_client_library am_client_search am_net
+                                                    PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
 endif()
 
 # am-ui's waits for the daemon's answers, against a fake daemon.
@@ -243,6 +249,7 @@ target_link_libraries(test_window_settings PRIVATE am_client_theme)
 target_link_libraries(test_window_place PRIVATE am_client_theme SDL3::SDL3-static)
 # SDL alone: LiveRedraw is an SDL event watcher.
 target_link_libraries(test_live_redraw PRIVATE SDL3::SDL3-static)
+target_link_libraries(test_quit_key PRIVATE SDL3::SDL3-static)
 
 # The catalog parser, over the saved responses in tests/data/catalog/.
 target_link_libraries(test_catalog_parser PRIVATE am_net)
@@ -252,6 +259,13 @@ target_compile_definitions(test_catalog_parser PRIVATE
 # The developer token and the API requests, which are am_net's too.
 target_link_libraries(test_developer_token PRIVATE am_net)
 target_link_libraries(test_music_api PRIVATE am_net)
+target_link_libraries(test_token_update PRIVATE am_net)
+target_link_libraries(test_now_playing_text PRIVATE am_net)
+target_compile_definitions(test_token_update PRIVATE AM_DOWNLOADS_TOKENS=$<BOOL:${AM_TOKEN_URL}>)
+if(WIN32)
+    target_link_libraries(test_token_update PRIVATE ws2_32)
+    target_link_libraries(test_now_playing_text PRIVATE ws2_32)
+endif()
 
 # am-ui's catalog search, against the local HTTP server and the saved samples.
 target_link_libraries(test_catalog_search PRIVATE am_client_search)
@@ -311,6 +325,15 @@ target_compile_definitions(test_sign_in_page_host PRIVATE
 # Reading the developer token on its own thread (token_reader.hpp), and what
 # the daemon says about a song (song_info.hpp, in test_track_metadata).
 target_link_libraries(test_token_reader PRIVATE am_net)
+# When the player page gets a newer one (token_swap.hpp).
+target_link_libraries(test_token_swap PRIVATE am_net)
+# What a song does without a good one (page_token.hpp).
+target_link_libraries(test_page_token PRIVATE am_net am_page_events)
+# Downloading a new one (token_updater.hpp), against the local HTTP server.
+target_link_libraries(test_token_updater PRIVATE am_net)
+if(WIN32)
+    target_link_libraries(test_token_updater PRIVATE ws2_32)
+endif()
 # The Music-User-Token's vault calls (user_token.hpp).
 target_link_libraries(test_user_token PRIVATE am_net)
 # What the player page is told about sign-in (sign_in_sync.hpp).
@@ -741,6 +764,14 @@ add_test(NAME am_ui_takes_another_vault
 set_tests_properties(am_ui_opens_and_closes am_ui_takes_another_vault PROPERTIES
                      ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0;XDG_STATE_HOME=${CMAKE_CURRENT_BINARY_DIR}/state")
 
+# Asked for help, they say so on standard output and start nothing (#720).
+foreach(program ${AM_DAEMON_TARGET} am-ui)
+    add_test(NAME ${program}_help COMMAND ${program} --help)
+    add_test(NAME ${program}_help_lists_options COMMAND ${program} -h)
+    set_tests_properties(${program}_help_lists_options PROPERTIES
+                         PASS_REGULAR_EXPRESSION "--vault SERVICE")
+endforeach()
+
 # Task Manager names a process by the FileDescription in its exe's version
 # resource, and by the file name ("am-ui.exe") when there is none (#356). This
 # reads it back from the built exe; src/client/CMakeLists.txt sets the name.
@@ -801,10 +832,11 @@ endif()
 # or newer (node:test) the tests aren't added; CI's runners have it. The path
 # is resolved through symlinks so a version manager's per-shell link (fnm)
 # doesn't go stale in the cache, and a cached path that no longer exists is
-# looked up again. dump_web_audio_bridge does the same for the Windows web
-# view's audio bridge script (src/pal/win32/web_audio_bridge.hpp, #200):
-# web_audio_bridge.test.js runs it with a fake WebView2 and Web Audio. Both
-# headers are free of Windows types, so it builds and runs everywhere.
+# looked up again. dump_web_audio_bridge does the same for both web views'
+# audio bridge scripts (src/pal/win32/web_audio_bridge.hpp, #200, and
+# src/pal/linux/qt_web_view_script.hpp, #426): web_audio_bridge.test.js runs
+# them with fakes. None of those headers uses platform types, so it builds and
+# runs everywhere.
 foreach(dump dump_player_page dump_sign_in_page dump_web_audio_bridge)
     add_executable(${dump} ${dump}.cpp)
     target_link_libraries(${dump} PRIVATE am_common)
