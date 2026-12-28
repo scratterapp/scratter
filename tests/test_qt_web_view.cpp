@@ -9,6 +9,7 @@
 // nothing is heard, and nothing is saved.
 // A case skips (AM_TEST_SKIPPED) where Chromium's sandbox can't start.
 
+#include "connection_counter.hpp"
 #include "daemon/browser_host/web_view_page.hpp"
 #include "media_players.hpp"
 #include "private_bus.hpp"
@@ -732,6 +733,27 @@ TEST_CASE("the environment can't change the browser's switches") {
         CAPTURE(name);
         CHECK(std::getenv(name) == nullptr);
     }
+}
+
+// Qt's offscreen plugin would otherwise use the desktop's X server for OpenGL, and
+// Xlib ends the program when that server goes away at logout (#649).
+TEST_CASE("WebView connects to no X server") {
+    const am::test::XServerProbe server;
+    REQUIRE(server.ready());
+    const am::test::ScopedEnv display("DISPLAY", server.display());
+    Seen seen;
+    const Pages pages = test_pages();
+    WebView::Options options = options_for(seen, pages);
+    // The daemon's: without --disable-gpu, Chromium looks for a server too.
+    options.browser_arguments.assign(am::daemon::kWebViewSwitches.begin(),
+                                     am::daemon::kWebViewSwitches.end());
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "a.html"));
+    CHECK(seen.wait_line("am:a"));
+    CHECK(server.connections() == 0);
 }
 
 TEST_CASE("the browser gets the switches it was asked for") {

@@ -856,6 +856,9 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
         }
         // Nobody clicks on a headless page.
         command_line->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
+        // Headless Ozone on Linux: the daemon has no window, so CEF must not connect to X11 or
+        // Wayland (#649). Windows has no Ozone and ignores this switch.
+        command_line->AppendSwitchWithValue("ozone-platform", "headless");
         command_line->AppendSwitch("disable-gpu");
         command_line->AppendSwitch("disable-gpu-compositing");
         // Runs GPU and audio on the daemon's threads, saving about 75 MB (docs/BENCHMARKS.md).
