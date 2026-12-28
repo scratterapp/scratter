@@ -16,7 +16,7 @@
 namespace {
 
 using namespace std::chrono_literals;
-using am::daemon::NoToken;
+using am::daemon::MissingToken;
 using am::daemon::PageError;
 using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
@@ -39,7 +39,7 @@ struct Page {
     int checks = 0;
 
     am::pal::Reactor reactor = *am::pal::Reactor::create();
-    TokenReader reader{reactor, [] { return std::unexpected(NoToken{.why = "unused"}); }};
+    TokenReader reader{reactor, [] { return std::unexpected(MissingToken{.why = "unused"}); }};
     PageToken page_token{reader,
                          {.page_has_one = [this] { return token.has_value(); },
                           .set =
@@ -64,17 +64,17 @@ struct Page {
         checked[0].number = check;
         checked[0].outcome = TokenUpdater::Outcome::Saved;
         checked[0].token = *am::net::read_developer_token(text);
-        return page_token.updated(std::move(checked));
+        return page_token.updated(std::move(checked), kNow);
     }
     std::optional<TokenReader::Result> found_nothing(std::uint64_t check) {
         std::vector<TokenUpdater::Checked> checked(1);
         checked[0].number = check;
-        return page_token.updated(std::move(checked));
+        return page_token.updated(std::move(checked), kNow);
     }
 };
 
 TokenReader::Result nothing_saved(std::uint64_t request) {
-    return {.request = request, .token = std::unexpected(NoToken{.why = "nothing saved"})};
+    return {.request = request, .token = std::unexpected(MissingToken{.why = "nothing saved"})};
 }
 
 PageEvent refusal(std::uint64_t load) {
@@ -135,6 +135,41 @@ TEST_CASE("a picked song gets the newer token on a page loaded again", "[page-to
     CHECK(page.reloads == 1);
 }
 
+TEST_CASE("the page on its way out can't cost the next one its token", "[page-token]") {
+    Page page;
+    const std::string newer = token_until(kNow + days{7});
+    REQUIRE(page.page_token.give(token_until(kNow + days{3}), 1));
+    (void)page.saved(newer);
+    page.page_token.before_song(2, false, kNow);
+    REQUIRE(page.reloads == 1);
+    page.page_token.heard(refusal(0));
+    CHECK(page.token == newer);
+    SECTION("the new page's song still counts") { page.page_token.heard(refusal(2)); }
+    SECTION("and once it's ready, anything it says") {
+        page.page_token.heard(PageEvent{});
+        page.page_token.heard(refusal(0));
+    }
+    CHECK_FALSE(page.token.has_value());
+}
+
+TEST_CASE("the song before a switch can't cost the next one its token", "[page-token]") {
+    Page page;
+    constexpr std::uint64_t kLeaving = 5;
+    REQUIRE(page.page_token.give(token_until(kNow + days{6}), kLeaving + 1));
+    page.page_token.heard(refusal(kLeaving));
+    CHECK(page.token.has_value());
+    page.page_token.heard(refusal(kLeaving + 1));
+    CHECK_FALSE(page.token.has_value());
+}
+
+TEST_CASE("a waiting token that ran out sends the song to the updater", "[page-token]") {
+    Page page;
+    page.next_check = 2;
+    (void)page.saved(token_until(kNow + 1h));
+    CHECK_FALSE(page.page_token.found(nothing_saved(7), kNow + 2h).has_value());
+    CHECK(page.checks == 1);
+}
+
 TEST_CASE("the page stops playing on by itself on its token's last day", "[page-token]") {
     Page page;
     REQUIRE(page.page_token.give(token_until(kNow + 20h), 1));
@@ -155,7 +190,7 @@ TEST_CASE("a page that takes no token has none to swap", "[page-token]") {
 TEST_CASE("the keyring's token goes to the song without a check", "[page-token]") {
     Page page;
     page.next_check = 1;
-    const auto found = page.page_token.found({.request = 7, .token = std::string("a.b.c")});
+    const auto found = page.page_token.found({.request = 7, .token = std::string("a.b.c")}, kNow);
     REQUIRE(found.has_value());
     CHECK(found->token.has_value());
     CHECK(page.checks == 0);
@@ -166,7 +201,8 @@ TEST_CASE("a dismissed password prompt brings up no other", "[page-token]") {
     page.next_check = 1;
     const auto found = page.page_token.found(
         {.request = 7,
-         .token = std::unexpected(NoToken{.why = "dismissed", .keyring_shut = true})});
+         .token = std::unexpected(MissingToken{.why = "dismissed", .keyring_shut = true})},
+        kNow);
     REQUIRE(found.has_value());
     CHECK_FALSE(found->token.has_value());
     CHECK(page.checks == 0);
@@ -174,7 +210,7 @@ TEST_CASE("a dismissed password prompt brings up no other", "[page-token]") {
 
 TEST_CASE("a build that downloads no token gives up at once", "[page-token]") {
     Page page;
-    const auto found = page.page_token.found(nothing_saved(7));
+    const auto found = page.page_token.found(nothing_saved(7), kNow);
     REQUIRE(found.has_value());
     REQUIRE_FALSE(found->token.has_value());
     CHECK(found->token.error().why == "nothing saved");
@@ -185,7 +221,7 @@ TEST_CASE("a song takes the token that's already waiting", "[page-token]") {
     page.next_check = 2;
     const std::string newer = token_until(kNow + days{7});
     (void)page.saved(newer);
-    const auto found = page.page_token.found(nothing_saved(7));
+    const auto found = page.page_token.found(nothing_saved(7), kNow);
     REQUIRE(found.has_value());
     CHECK(found->request == 7);
     CHECK(found->token == newer);
@@ -195,7 +231,7 @@ TEST_CASE("a song takes the token that's already waiting", "[page-token]") {
 TEST_CASE("a song waits for the check it asked for", "[page-token]") {
     Page page;
     page.next_check = 3;
-    CHECK_FALSE(page.page_token.found(nothing_saved(7)).has_value());
+    CHECK_FALSE(page.page_token.found(nothing_saved(7), kNow).has_value());
     CHECK(page.checks == 1);
     CHECK_FALSE(page.found_nothing(2).has_value()); // was under way already
     SECTION("which finds one") {

@@ -510,15 +510,21 @@ int run_daemon(int argc, char** argv) {
 
     // Downloads new developer tokens, in a build that has an address for them (#406).
     std::optional<am::daemon::TokenUpdater> token_updater;
+    bool first_check_asked = false;
+    // Once the keyring has answered for the sign-in, so the two don't both bring up its password
+    // prompt, and never without a keyring, as there's nowhere to save a token.
     auto start_token_updater = [&] {
+        using am::common::AuthState;
         const auto source = am::net::built_in_token_source();
-        if (!source || token_updater) {
+        if (!source || token_updater || quitting || user_token.state() == AuthState::Checking ||
+            user_token.state() == AuthState::Unavailable) {
             return;
         }
         token_updater.emplace(
             am::daemon::TokenUpdater::Setup{.url = std::string(source->url),
                                             .team_id = std::string(source->team_id),
-                                            .vault = am::daemon::TokenUpdater::keyring()},
+                                            .vault = am::daemon::TokenUpdater::keyring(),
+                                            .asked = std::exchange(first_check_asked, false)},
             [&reactor] { reactor->wake(); });
     };
     am::daemon::PageToken page_token(
@@ -529,7 +535,15 @@ int run_daemon(int argc, char** argv) {
          .reload_page = [&] { cef->reload_page(); },
          .check_for_update = [&] -> std::optional<std::uint64_t> {
              start_token_updater();
-             return token_updater ? std::optional(token_updater->check_now()) : std::nullopt;
+             if (token_updater) {
+                 return token_updater->check_now();
+             }
+             if (am::net::built_in_token_source() &&
+                 user_token.state() == am::common::AuthState::Checking) {
+                 first_check_asked = true;
+                 return 1;
+             }
+             return std::nullopt;
          }});
 
     // Filled in by the steps below, and used by what plays (`playback`)
@@ -1173,11 +1187,11 @@ int run_daemon(int argc, char** argv) {
                                  user_token.state() == am::common::AuthState::SigningIn;
         const bool wanted =
             (for_this_song || for_next_song || for_sign_in) && !cef->has_developer_token();
-        if (read.token) {
+        if (read.token || !read.token.error().keyring_shut) {
             (void)user_token.read_again_if_refused(); // the keyring is open now
         }
         if (wanted && !checked_for_update) {
-            auto found = page_token.found(std::move(read));
+            auto found = page_token.found(std::move(read), std::chrono::system_clock::now());
             if (!found) {
                 sign_in_wants_token = for_sign_in;
                 return;
@@ -1214,7 +1228,9 @@ int run_daemon(int argc, char** argv) {
             go_on_with_sign_in();
             return;
         }
-        if (!page_token.give(std::move(*read.token), playback->song_load())) {
+        // The song on its way out can still fail with the last token.
+        const std::uint64_t first_load = playback->song_load() + (for_next_song ? 1 : 0);
+        if (!page_token.give(std::move(*read.token), first_load)) {
             if (for_this_song) {
                 playback
                     ->stop_song(); // the host said why; amLoad() without amConfigure() can't play
@@ -1228,13 +1244,18 @@ int run_daemon(int argc, char** argv) {
         go_on_with_sign_in();
     };
     auto take_token_updates = [&] {
-        if (!token_updater) {
-            return;
+        std::vector<am::daemon::TokenUpdater::Checked> checks;
+        if (token_updater) {
+            checks = token_updater->take_checked();
+        } else if (first_check_asked && user_token.state() == am::common::AuthState::Unavailable) {
+            first_check_asked = false;
+            checks.emplace_back().number = 1; // there won't be one
         }
-        if (auto read = page_token.updated(token_updater->take_checked())) {
+        const auto now = std::chrono::system_clock::now();
+        if (auto read = page_token.updated(std::move(checks), now)) {
             on_token(std::move(*read), true);
         }
-        playback->let_page_play_on(page_token.page_may_play_on(std::chrono::system_clock::now()));
+        playback->let_page_play_on(page_token.page_may_play_on(now));
     };
     auto on_page_event = [&](am::daemon::PageEvent& event) {
         using am::daemon::PageVerdict;
@@ -1339,14 +1360,7 @@ int run_daemon(int argc, char** argv) {
         }
     };
 
-    // Once the keyring has answered for the sign-in, so the two don't both bring up its password
-    // prompt, and never without a keyring, as there's nowhere to save a token.
     auto update_tokens = [&] {
-        using am::common::AuthState;
-        if (quitting || user_token.state() == AuthState::Checking ||
-            user_token.state() == AuthState::Unavailable) {
-            return;
-        }
         start_token_updater();
         if (token_updater && std::exchange(updater_asks_keyring_again, false)) {
             token_updater->ask_keyring_again();

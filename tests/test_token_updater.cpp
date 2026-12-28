@@ -371,6 +371,9 @@ TEST_CASE("a dismissed password prompt comes back only when asked", "[token-upda
     REQUIRE(site.server.ok());
     const auto dismissed = std::make_error_code(std::errc::permission_denied);
     SECTION("at the load") { site.keyring->refuses_to_load = dismissed; }
+    SECTION("at the load, as cancelled") {
+        site.keyring->refuses_to_load = std::make_error_code(std::errc::operation_canceled);
+    }
     SECTION("at the save") { site.keyring->refuses_to_save = dismissed; }
     site.server.answer("/token", {.body = token_until(now() + days{7})});
     Checks checks(site.setup());
@@ -560,6 +563,65 @@ TEST_CASE("a song gets a good token on its last days too", "[token-updater]") {
     CHECK(checked->outcome == Outcome::Failed);
     REQUIRE(checked->token.has_value());
     CHECK(checked->token->text == known);
+}
+
+TEST_CASE("a song gets an imported token while the server is down", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    site.server.answer("/token", {.status = 503});
+    const std::string imported = token_until(now() + days{90});
+    site.keyring->token = imported;
+    Checks checks(site.setup());
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK_FALSE(first->token.has_value()); // nobody asked
+    std::optional<std::string> expected;
+    auto outcome = Outcome::Failed; // the download is still due
+    SECTION("Apple takes") { expected = imported; }
+    SECTION("not one Apple refuses") {
+        site.server.answer_requests_with(imported, {.status = 401});
+    }
+    SECTION("not from a keyring that stays shut") {
+        const std::lock_guard lock(site.keyring->mutex);
+        site.keyring->refuses_to_load = std::make_error_code(std::errc::operation_canceled);
+        outcome = Outcome::VaultRefused;
+    }
+    (void)checks.check_now();
+    const auto second = checks.next();
+    REQUIRE(second.has_value());
+    CHECK(second->outcome == outcome);
+    CHECK((second->token ? std::optional(second->token->text) : std::nullopt) == expected);
+    CHECK(site.keyring->saves == 0);
+}
+
+TEST_CASE("the first check can be one a song waits for", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const std::string imported = token_until(now() + days{90});
+    site.keyring->token = imported;
+    site.server.answer("/token", {.body = token_until(now() + days{7})});
+    auto setup = site.setup();
+    setup.asked = true;
+    Checks checks(std::move(setup));
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK(first->number == 1);
+    REQUIRE(first->token.has_value());
+    CHECK(first->token->text == imported);
+}
+
+TEST_CASE("an answer without the time keeps the clock's last known error", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    site.server.answer("/token", {.body = token_until(now() + days{7}),
+                                  .headers = {{"Date", http_date(now() + 2h)}}});
+    Checks checks(site.setup());
+    REQUIRE(checks.next().has_value());
+    site.server.answer("/token", {.body = token_until(now() + days{7})});
+    (void)checks.check_now();
+    const auto second = checks.next();
+    REQUIRE(second.has_value());
+    CHECK(second->clock_error >= 2h - 5s);
 }
 
 TEST_CASE("retries slow down to one an hour", "[token-updater]") {

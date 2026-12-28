@@ -17,9 +17,9 @@
 namespace {
 
 using namespace std::chrono_literals;
-using am::daemon::NoToken;
+using am::daemon::MissingToken;
 using am::daemon::TokenReader;
-using Token = std::expected<std::string, NoToken>;
+using Token = std::expected<std::string, MissingToken>;
 
 bool wait_for_wake(am::pal::Reactor& reactor, bool& woke) {
     const auto deadline = std::chrono::steady_clock::now() + 5s;
@@ -78,8 +78,8 @@ TEST_CASE("a read that fails says why", "[token-reader]") {
     bool woke = false;
     reactor->set_wake_callback([&] { woke = true; });
 
-    TokenReader reader(*reactor,
-                       [] { return Token(std::unexpected(NoToken{.why = "no developer token"})); });
+    TokenReader reader(
+        *reactor, [] { return Token(std::unexpected(MissingToken{.why = "no developer token"})); });
     reader.start(7);
     REQUIRE(wait_for_wake(*reactor, woke));
     auto result = reader.take();

@@ -285,7 +285,7 @@ TEST_CASE("storing and replacing a secret succeeds", "[vault]") {
 namespace {
 
 // What a song hears when it asks a keyring like that for the developer token.
-std::optional<std::expected<std::string, am::daemon::NoToken>>
+std::optional<std::expected<std::string, am::daemon::MissingToken>>
 developer_token_from(std::string_view test, KeyringBehavior behavior) {
     if (!first_bus_test()) {
         return std::nullopt;

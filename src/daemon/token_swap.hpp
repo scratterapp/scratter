@@ -8,6 +8,7 @@
 #include "daemon/token_reader.hpp"
 #include "net/developer_token.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <expected>
@@ -54,25 +55,35 @@ class TokenSwap {
     // `plays_on`: the page went on to that song by itself.
     [[nodiscard]] std::optional<net::DeveloperToken> take(std::chrono::system_clock::time_point now,
                                                           bool plays_on) noexcept {
-        if (!next_ || plays_on || !ends_within(kSwapWithin, now)) {
+        if (plays_on || !ends_within(kSwapWithin, now)) {
             return std::nullopt;
+        }
+        return take_now(now);
+    }
+
+    // For a page without a token, which can't wait.
+    [[nodiscard]] std::optional<net::DeveloperToken>
+    take_now(std::chrono::system_clock::time_point now) noexcept {
+        if (next_ && ended(*next_, now)) {
+            drop();
         }
         return std::exchange(next_, std::nullopt);
     }
 
-    // For a page without a token, which can't wait.
-    [[nodiscard]] std::optional<net::DeveloperToken> take_now() noexcept {
-        return std::exchange(next_, std::nullopt);
-    }
-
     [[nodiscard]] bool must_not_play_on(std::chrono::system_clock::time_point now) const noexcept {
-        return next_ && ends_within(kSwapAnyway, now);
+        return next_ && !ended(*next_, now) && ends_within(kSwapAnyway, now);
     }
 
   private:
     [[nodiscard]] bool ends_within(std::chrono::days time,
                                    std::chrono::system_clock::time_point now) const noexcept {
         return page_end_ && *page_end_ - (now + clock_error_) <= time;
+    }
+
+    // MusicKit goes by the PC's clock and Apple by its own.
+    [[nodiscard]] bool ended(const net::DeveloperToken& token,
+                             std::chrono::system_clock::time_point now) const noexcept {
+        return token.expires_at <= std::max(now, now + clock_error_);
     }
 
     void drop() noexcept {
@@ -91,16 +102,17 @@ class TokenSwap {
 class WaitsForUpdate {
   public:
     // `check` is the updater's number for the check to wait for, `why` what the keyring said.
-    void start(std::uint64_t check, std::uint64_t request, NoToken why) {
+    void start(std::uint64_t check, std::uint64_t request, MissingToken why) {
         waiting_ = Waiting{.check = check, .request = request, .why = std::move(why)};
     }
 
     // After each check: the answer, once there's a token or that check is done without one.
-    [[nodiscard]] std::optional<TokenReader::Result> after(std::uint64_t check, TokenSwap& swap) {
+    [[nodiscard]] std::optional<TokenReader::Result>
+    after(std::uint64_t check, TokenSwap& swap, std::chrono::system_clock::time_point now) {
         if (!waiting_) {
             return std::nullopt;
         }
-        auto next = swap.take_now();
+        auto next = swap.take_now(now);
         if (!next && check < waiting_->check) {
             return std::nullopt;
         }
@@ -117,7 +129,7 @@ class WaitsForUpdate {
     struct Waiting {
         std::uint64_t check = 0;
         std::uint64_t request = 0;
-        NoToken why;
+        MissingToken why;
     };
     std::optional<Waiting> waiting_;
 };

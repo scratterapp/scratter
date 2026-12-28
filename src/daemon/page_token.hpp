@@ -56,7 +56,11 @@ class PageToken {
     // Takes the token from the page if this event is Apple refusing it, so the next song reads the
     // keyring again.
     void heard(const PageEvent& event) {
-        const bool about_an_earlier_one = event.load != 0 && event.load < first_load_;
+        if (event.kind == PageEventKind::Ready) {
+            old_page_may_speak_ = false;
+        }
+        const bool about_an_earlier_one =
+            event.load == 0 ? old_page_may_speak_ : event.load < first_load_;
         if (event.kind != PageEventKind::Error || event.error != PageError::Token ||
             !hooks_.page_has_one() || about_an_earlier_one) {
             return;
@@ -77,17 +81,18 @@ class PageToken {
         // Configured again without a reload, MusicKit can mix up its songs, and music.api keeps
         // the old token.
         hooks_.reload_page();
+        old_page_may_speak_ = true;
         (void)give(std::move(next->text), load);
     }
 
     // What the keyring said, or a newer token if it had none. Nothing while the updater looks for
     // one; updated() has the answer then.
-    [[nodiscard]] std::optional<TokenReader::Result> found(TokenReader::Result read) {
+    [[nodiscard]] std::optional<TokenReader::Result> found(TokenReader::Result read, Time now) {
         // Not after a dismissed password prompt: the updater would bring up another.
         if (read.token || read.token.error().keyring_shut) {
             return read;
         }
-        if (auto next = swap_.take_now()) {
+        if (auto next = swap_.take_now(now)) {
             read.token = std::move(next->text);
             return read;
         }
@@ -103,13 +108,13 @@ class PageToken {
 
     // What the updater's checks came to. The answer, if a song or a sign-in waited for one.
     [[nodiscard]] std::optional<TokenReader::Result>
-    updated(std::vector<TokenUpdater::Checked> checks) {
+    updated(std::vector<TokenUpdater::Checked> checks, Time now) {
         std::optional<TokenReader::Result> answer;
         for (TokenUpdater::Checked& checked : checks) {
             if (checked.token) {
                 swap_.offer(std::move(*checked.token), checked.clock_error);
             }
-            if (auto read = waiting_.after(checked.number, swap_)) {
+            if (auto read = waiting_.after(checked.number, swap_, now)) {
                 answer = std::move(read);
             }
         }
@@ -128,6 +133,8 @@ class PageToken {
     WaitsForUpdate waiting_;
     // An earlier song's refusal is the last token's.
     std::uint64_t first_load_ = 0;
+    // Until the page loaded again is ready, an error about no song is the last page's.
+    bool old_page_may_speak_ = false;
 };
 
 } // namespace am::daemon

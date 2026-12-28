@@ -10,6 +10,7 @@
 // with std::_Exit() if thread_under_way().
 
 #include "credential_vault.hpp"
+#include "daemon/keyring_errors.hpp"
 #include "net/developer_token.hpp"
 #include "net/http_client.hpp"
 #include "net/token_update.hpp"
@@ -66,6 +67,8 @@ class TokenUpdater {
         std::string url;
         std::string team_id;
         Vault vault;
+        // The first check is one check_now() asked for.
+        bool asked = false;
         // The tests' own.
         std::string apple_origin{net::kMusicApiOrigin};
         std::chrono::milliseconds between_checks{std::chrono::hours{12}};
@@ -115,6 +118,7 @@ class TokenUpdater {
     // take_checked() has something new.
     explicit TokenUpdater(Setup setup, std::function<void()> on_check = {})
         : shared_(std::make_shared<Shared>()) {
+        shared_->look_again = setup.asked;
         running_.fetch_add(1, std::memory_order_relaxed);
         thread_ = std::thread([shared_in = shared_, setup_in = std::move(setup),
                                on_check_in = std::move(on_check)] mutable {
@@ -227,16 +231,16 @@ class TokenUpdater {
             UpdateRetry retry(setup_.first_retry);
             while (true) {
                 std::uint64_t number = 0;
-                bool asked = false;
                 {
                     const std::lock_guard lock(shared_->mutex);
                     number = ++shared_->started;
                     shared_->check_now = false;
                     shared_->vault_refused = false; // this check may be at a new prompt
-                    asked = std::exchange(shared_->look_again, false);
+                    asked_ = std::exchange(shared_->look_again, false);
                 }
                 apple_took_saved_ = false;
-                if (asked) {
+                looked_ = false;
+                if (asked_) {
                     remember(std::nullopt);
                 }
                 const auto outcome = check();
@@ -250,7 +254,7 @@ class TokenUpdater {
                                     .outcome = *outcome,
                                     .token = std::nullopt,
                                     .clock_error = clock_error_};
-                    if (*outcome == Outcome::Saved || (asked && apple_took_saved_)) {
+                    if (*outcome == Outcome::Saved || (asked_ && apple_took_saved_)) {
                         checked.token = saved_;
                     }
                     shared_->checked.push_back(std::move(checked));
@@ -273,6 +277,26 @@ class TokenUpdater {
       private:
         // Nothing once the updater is stopping.
         [[nodiscard]] std::optional<Outcome> check() {
+            const auto outcome = check_download();
+            if (outcome != Outcome::Failed || !asked_ || looked_) {
+                return outcome;
+            }
+            // A song waits, and someone may have imported a token meanwhile.
+            const auto found = look_in_vault();
+            if (!found) {
+                return found.error();
+            }
+            if (*found) {
+                const auto verdict = try_at_apple(*saved_);
+                if (!verdict) {
+                    return std::nullopt;
+                }
+                apple_took_saved_ = *verdict == net::TokenVerdict::Accepted;
+            }
+            return outcome;
+        }
+
+        [[nodiscard]] std::optional<Outcome> check_download() {
             auto file = ask({.url = setup_.url, .want_headers = {"date"}});
             if (!file) {
                 return std::nullopt;
@@ -285,8 +309,10 @@ class TokenUpdater {
             }
             const auto pc_time =
                 std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
-            const auto now = file->server_time.value_or(pc_time);
-            clock_error_ = now - pc_time;
+            if (file->server_time) {
+                clock_error_ = *file->server_time - pc_time;
+            }
+            const auto now = pc_time + clock_error_;
             const auto update =
                 net::take_update(file->body, {.team_id = setup_.team_id, .now = now});
             if (!update) {
@@ -357,6 +383,7 @@ class TokenUpdater {
 
         // Whether there's a token other than the one last seen. The error is what check() returns.
         [[nodiscard]] std::expected<bool, std::optional<Outcome>> look_in_vault() {
+            looked_ = true;
             auto saved = unless_stopped([&] { return setup_.vault.load(); });
             if (!saved) {
                 return std::unexpected(std::nullopt);
@@ -364,7 +391,7 @@ class TokenUpdater {
             if (!*saved) {
                 remember(std::nullopt);
                 // Written over otherwise: after some password resets Windows can't ever read it.
-                if (dismissed(saved->error())) {
+                if (prompt_dismissed(saved->error())) {
                     return std::unexpected(vault_failed(saved->error()));
                 }
                 return false;
@@ -407,13 +434,9 @@ class TokenUpdater {
             return Outcome::Failed;
         }
 
-        [[nodiscard]] static bool dismissed(std::error_code error) {
-            return error == std::errc::permission_denied || error == std::errc::operation_canceled;
-        }
-
         [[nodiscard]] Outcome vault_failed(std::error_code error) {
             log_once("the keyring: " + error.message());
-            return dismissed(error) ? Outcome::VaultRefused : Outcome::Failed;
+            return prompt_dismissed(error) ? Outcome::VaultRefused : Outcome::Failed;
         }
 
         // Not again for every retry of the same problem.
@@ -506,6 +529,8 @@ class TokenUpdater {
         std::shared_ptr<Shared> shared_;
         Setup setup_;
         std::optional<net::DeveloperToken> saved_; // as last seen in the keyring
+        bool asked_ = false;                       // check_now() asked for this check
+        bool looked_ = false;                      // in the keyring, in this check
         bool apple_took_saved_ = false;            // in this check
         std::chrono::seconds clock_error_{0};
         std::string problem_;

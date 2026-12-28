@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <future>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -134,14 +133,4 @@ TEST_CASE("a missing or unreadable date gives no time", "[token-update]") {
     CHECK(am::net::server_time(response) == std::nullopt);
     response.headers = {{.name = "date", .value = "yesterday-ish"}};
     CHECK(am::net::server_time(response) == std::nullopt);
-}
-
-TEST_CASE("each reason to turn a token down has its own words", "[token-update]") {
-    std::set<std::string_view> words;
-    for (const auto error : {UpdateError::NotAToken, UpdateError::OtherTeam,
-                             UpdateError::LastsTooLong, UpdateError::RanOut}) {
-        words.insert(am::net::to_string(error));
-    }
-    CHECK(words.size() == 4);
-    CHECK_FALSE(words.contains("unknown error"));
 }

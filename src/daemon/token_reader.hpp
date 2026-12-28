@@ -5,6 +5,7 @@
 // std::_Exit() so libsecret isn't torn down under it.
 
 #include "credential_vault.hpp"
+#include "daemon/keyring_errors.hpp"
 #include "net/developer_token.hpp"
 #include "net/token_update.hpp"
 #include "reactor.hpp"
@@ -25,29 +26,29 @@
 
 namespace am::daemon {
 
-struct NoToken {
+struct MissingToken {
     std::string why;
     // There's no keyring, or the user dismissed its password prompt.
     bool keyring_shut = false;
 };
 
-[[nodiscard]] inline std::expected<std::string, NoToken> read_saved_developer_token() {
+[[nodiscard]] inline std::expected<std::string, MissingToken> read_saved_developer_token() {
     const auto no_token = [](std::string why) {
-        return std::unexpected(NoToken{.why = std::move(why)});
+        return std::unexpected(MissingToken{.why = std::move(why)});
     };
     auto vault = pal::CredentialVault::open();
     if (!vault) {
         return std::unexpected(
-            NoToken{.why = "there's no keyring to read the developer token from (" +
-                           vault.error().message() + ")",
-                    .keyring_shut = true});
+            MissingToken{.why = "there's no keyring to read the developer token from (" +
+                                vault.error().message() + ")",
+                         .keyring_shut = true});
     }
     auto saved = vault->load(pal::kDeveloperTokenSecret);
     if (!saved) {
         return std::unexpected(
-            NoToken{.why = "couldn't read the developer token from the keyring (" +
-                           saved.error().message() + ")",
-                    .keyring_shut = saved.error() == std::errc::permission_denied});
+            MissingToken{.why = "couldn't read the developer token from the keyring (" +
+                                saved.error().message() + ")",
+                         .keyring_shut = prompt_dismissed(saved.error())});
     }
     if (!*saved) {
         return no_token("no developer token is saved; import one with "
@@ -91,11 +92,11 @@ class TokenReader {
     // song Apple answers from its cache loads with a refused token and stays silent (#767).
     enum class Want : std::uint8_t { AnyToken, NewToken };
 
-    using Read = std::function<std::expected<std::string, NoToken>()>;
+    using Read = std::function<std::expected<std::string, MissingToken>()>;
 
     struct Result {
         std::uint64_t request = 0;
-        std::expected<std::string, NoToken> token;
+        std::expected<std::string, MissingToken> token;
     };
 
     explicit TokenReader(pal::Reactor& reactor, Read read = read_saved_developer_token)
@@ -161,9 +162,9 @@ class TokenReader {
             const std::size_t hash = std::hash<std::string>{}(*result->token);
             if (std::exchange(last_hash_, hash) == hash && want == Want::NewToken) {
                 net::wipe_secret(*result->token);
-                result->token = std::unexpected(
-                    NoToken{.why = "the keyring has no newer developer token; sign one and import "
-                                   "it with `amapi token import`"});
+                result->token = std::unexpected(MissingToken{
+                    .why = "the keyring has no newer developer token; sign one and import "
+                           "it with `amapi token import`"});
             }
         }
         return result;
@@ -172,7 +173,7 @@ class TokenReader {
   private:
     struct Shared;
 
-    static void finish(Shared& shared, std::expected<std::string, NoToken> token) {
+    static void finish(Shared& shared, std::expected<std::string, MissingToken> token) {
         std::lock_guard lock(shared.mutex);
         shared.reading = false;
         if (shared.reactor == nullptr) {
