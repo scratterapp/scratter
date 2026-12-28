@@ -10,7 +10,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 
 namespace am::audio {
 
@@ -35,14 +34,10 @@ class DeliverySchedule {
 
     // Producer thread: call after commit_write(frames) at `now_ns`.
     void record(std::size_t frames, std::int64_t now_ns) noexcept AM_NONBLOCKING {
-        if (frames == 0 || sample_rate_hz_ == 0) {
-            return;
-        }
-        const std::int64_t prev = due_ns_.load(std::memory_order_relaxed);
-        const std::int64_t base = prev > now_ns ? prev : now_ns;
-        const std::int64_t duration_ns = frames_to_ns_capped(frames);
-        const std::int64_t max_due = now_ns + cap_ns_;
-        const std::int64_t next = (base > max_due - duration_ns) ? max_due : (base + duration_ns);
+        const auto length =
+            static_cast<std::int64_t>(frames * std::uint64_t{1'000'000'000} / sample_rate_hz_);
+        const std::int64_t next = std::min(
+            std::max(due_ns_.load(std::memory_order_relaxed), now_ns) + length, now_ns + cap_ns_);
         due_ns_.store(next, std::memory_order_release);
     }
 
@@ -50,7 +45,7 @@ class DeliverySchedule {
     [[nodiscard]] double effective_fill(double fill_frames,
                                         std::int64_t now_ns) const noexcept AM_NONBLOCKING {
         const std::int64_t due = due_ns_.load(std::memory_order_acquire);
-        if (due <= now_ns || sample_rate_hz_ == 0) {
+        if (due <= now_ns) {
             return fill_frames;
         }
         const double early_sec = static_cast<double>(due - now_ns) * 1e-9;
@@ -58,21 +53,9 @@ class DeliverySchedule {
     }
 
   private:
-    static constexpr std::int64_t kUnset = std::numeric_limits<std::int64_t>::min();
-
-    [[nodiscard]] std::int64_t
-    frames_to_ns_capped(std::size_t frames) const noexcept AM_NONBLOCKING {
-        const auto rate = static_cast<std::uint64_t>(sample_rate_hz_);
-        const std::uint64_t cap = cap_ns_ > 0 ? static_cast<std::uint64_t>(cap_ns_) : 0;
-        const std::uint64_t max_frames = cap * rate / 1'000'000'000u + 1;
-        const std::uint64_t clamped = std::min<std::uint64_t>(frames, max_frames);
-        const std::uint64_t ns = clamped * 1'000'000'000u / rate;
-        return static_cast<std::int64_t>(std::min(ns, cap));
-    }
-
     std::uint32_t sample_rate_hz_;
     std::int64_t cap_ns_;
-    std::atomic<std::int64_t> due_ns_{kUnset};
+    std::atomic<std::int64_t> due_ns_{0};
 };
 
 class DriftController {
