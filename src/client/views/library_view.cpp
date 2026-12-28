@@ -316,7 +316,9 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
                    : std::string_view{};
     };
     // Over the pane it was opened from, which stays lit in the side bar.
-    item_page_ = item_page_ && signed_in && albums_ != nullptr && albums_->page_open();
+    const bool page_was_open = albums_ != nullptr && albums_->page_open();
+    const bool artist_was_open = search_ != nullptr && search_->artist_open();
+    item_page_ = item_page_ && signed_in && page_was_open;
     if (home_open_ && !item_page_ && home_ != nullptr && signed_in) {
         home_->draw(fonts, refused(home_->asked_id()), song_menu_);
     } else if ((albums_open_ || item_page_) && albums_ != nullptr && signed_in) {
@@ -343,8 +345,13 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     } else {
         draw_playlist(fonts, state, lib, link);
     }
+    // A page opened, or Back from one.
+    if ((albums_ != nullptr && albums_->page_open() != page_was_open) ||
+        (search_ != nullptr && search_->artist_open() != artist_was_open)) {
+        song_menu_.stay_here();
+    }
     follow_artist();
-    follow_item_page();
+    follow_item_page(signed_in);
     ImGui::EndChild();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
@@ -431,13 +438,14 @@ void LibraryView::follow_artist() {
 
 // Opens the page Show songs asked for, and puts the pane it covered back where it
 // was scrolled to once that page is closed. In the middle's window.
-void LibraryView::follow_item_page() {
+void LibraryView::follow_item_page(bool signed_in) {
     if (back_to_scroll_) {
         ImGui::SetScrollY(*back_to_scroll_);
         back_to_scroll_.reset();
         scrolled_ = true;
     }
-    if (std::optional<ShownItem> item = song_menu_.take_shown(); item && albums_ != nullptr) {
+    if (std::optional<ShownItem> item = song_menu_.take_shown();
+        item && signed_in && albums_ != nullptr) {
         covered_scroll_ = ImGui::GetScrollY();
         const bool artist = search_open_ && search_->artist_open();
         albums_->show(std::move(*item), home_open_     ? "Back to Home"

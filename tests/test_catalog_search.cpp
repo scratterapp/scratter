@@ -477,7 +477,7 @@ TEST_CASE("a song's artist and album can be looked up (#726)", "[search][parent]
         REQUIRE(found);
         CHECK(found->problem.empty());
         CHECK(found->kind == SongParent::Artist);
-        CHECK(found->id == "5");
+        CHECK(found->artist_id == 5);
         CHECK(found->name == "Five");
         CHECK_FALSE(search.take_parent()); // told once
     }
@@ -547,6 +547,17 @@ TEST_CASE("a song's artist or album that can't be had says why (#726)", "[search
         const auto found = wait_for_parent(wakes, search);
         REQUIRE(found);
         CHECK(found->problem == "Apple answered HTTP 404");
+    }
+    SECTION("an artist without a usable id") {
+        for (const std::string_view id : {"0", "r.abc", "99999999999999999999999"}) {
+            server.answer(parent_path(7, SongParent::Artist),
+                          Answer{.body = R"({"data":[{"id":")" + std::string{id} +
+                                         R"(","type":"artists","attributes":{"name":"Five"}}]})"});
+            search.find_parent(7, SongParent::Artist);
+            const auto found = wait_for_parent(wakes, search);
+            REQUIRE(found);
+            CHECK(found->problem == "Apple sent no id for the artist");
+        }
     }
     SECTION("an empty answer") {
         for (const SongParent parent : {SongParent::Artist, SongParent::Album}) {

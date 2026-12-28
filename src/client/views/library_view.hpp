@@ -131,7 +131,7 @@ class LibraryView {
     void draw_playlist(const Fonts& fonts, const DaemonState& state, const LibraryState& lib,
                        DaemonLink& link);
     void follow_artist();
-    void follow_item_page();
+    void follow_item_page(bool signed_in);
     // The box above a playlist's songs (#623), and how many it found.
     void draw_find_box(std::span<const net::Song> tracks);
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;

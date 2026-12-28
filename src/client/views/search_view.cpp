@@ -224,6 +224,9 @@ void SearchView::draw_artists(const Fonts& fonts, const SearchPage& page) {
 
 void SearchView::show_artist(std::uint64_t id, std::string_view name,
                              std::optional<float> results_scroll) {
+    if (id == 0) {
+        return;
+    }
     search_.open_artist(id, name);
     artist_open_ = true;
     // An older click's trouble stays behind; one still loading may yet say so.

@@ -4784,6 +4784,36 @@ TEST_CASE("an album and a playlist from the catalog can be saved (#674)", "[libr
     }
 }
 
+TEST_CASE("an album's and a playlist's link is their page at Apple, if they have one (#722)",
+          "[library][view]") {
+    using am::client::item_link;
+    CHECK(item_link("/v1/catalog/us/albums/55") == "https://music.apple.com/album/55");
+    CHECK(item_link("/v1/catalog/ca/playlists/pl.66") == "https://music.apple.com/playlist/pl.66");
+    CHECK(item_link("/v1/catalog/ca/playlists/pl.pm-20e9f373").empty()); // one user's mix
+    CHECK(item_link("/v1/me/library/albums/l.5").empty());
+    CHECK(item_link("/v1/me/library/playlists/p.5").empty());
+    CHECK(item_link("").empty());
+}
+
+TEST_CASE("Copy link on an album copies its page at Apple and says so (#722)", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    // Not the real clipboard.
+    static std::string copied;
+    copied.clear();
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        copied = text;
+    };
+    ItemSearchScene s;
+    s.show_items();
+    (void)s.open_album_menu();
+    pick_row(s.scene, 4); // after Favorite
+    CHECK(copied == "https://music.apple.com/album/55");
+    CHECK(Scene::open_popups() == 0);
+    CHECK(s.scene.view.song_menu().note() == "Copied the link to \xE2\x80\x9CSampler\xE2\x80\x9D");
+    CHECK_FALSE(s.scene.view.asked_queue_request());
+    CHECK_FALSE(s.scene.view.item_page_open());
+}
+
 TEST_CASE("what can't be saved has no entries for it (#674)", "[library][save]") {
     const Headless imgui{{960.0f, 600.0f}};
 
@@ -5065,6 +5095,50 @@ TEST_CASE("Go to artist in a song's menu opens the artist's page (#726)",
         s.settle();
         CHECK_FALSE(s.search_view.artist_open());
     }
+    SECTION("not when it's found in the frame another part is opened in") {
+        s.open_search(); // finds where Search is in the side bar
+        const ImVec2 search_at = ImGui::GetIO().MousePos;
+        const auto on_playlist = [&] {
+            return !s.scene.view.search_open() && !s.scene.view.songs_open();
+        };
+        for (int down = 0; down < 300 && !on_playlist(); down += 6) {
+            s.settle();
+            s.scene.click({search_at.x, search_at.y + static_cast<float>(down)});
+        }
+        REQUIRE(on_playlist());
+        s.settle();
+        s.server.answer(parent_url(SongParent::Artist),
+                        {.body = artist, .delay = std::chrono::milliseconds{300}});
+        go_to(s, SongParent::Artist);
+        s.scene.frame();
+        ImGui::GetIO().AddMousePosEvent(search_at.x, search_at.y);
+        s.scene.frame();
+        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        s.scene.frame();
+        REQUIRE_FALSE(s.scene.view.search_open());
+        REQUIRE_FALSE(s.search_view.artist_open());
+        std::this_thread::sleep_for(std::chrono::milliseconds{600});
+        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        s.scene.frame();
+        CHECK(s.scene.view.search_open());
+        s.settle();
+        CHECK_FALSE(s.search_view.artist_open());
+    }
+    SECTION("not once Back was clicked") {
+        s.artist_is(ArtistScene::kSongs);
+        for (const std::uint64_t song : {2001U, 2002U, 2003U}) {
+            const auto request =
+                am::net::catalog_song_parent_request("token", "us", song, SongParent::Artist, "");
+            s.server.answer(request.url, {.body = artist, .delay = std::chrono::milliseconds{800}});
+        }
+        s.open_artist();
+        go_to(s, SongParent::Artist);
+        s.click_back();
+        CHECK(s.scene.view.song_menu().note().empty());
+        std::this_thread::sleep_for(std::chrono::milliseconds{1000});
+        s.settle();
+        CHECK_FALSE(s.search_view.artist_open());
+    }
     SECTION("Apple doesn't say") {
         go_to(s, SongParent::Artist); // the server answers 404
         REQUIRE(frames_until(s, [&] {
@@ -5103,6 +5177,31 @@ TEST_CASE("Go to album in a song's menu opens the album (#726)", "[library][sear
         }
         CHECK_FALSE(s.scene.view.item_page_open());
         CHECK_FALSE(s.scene.view.albums_open());
+    }
+    SECTION("not once signed out") {
+        s.server.answer(parent_url(SongParent::Album),
+                        {.body = R"({"data":[{"id":"55","type":"albums",)"
+                                 R"("href":"/v1/catalog/us/albums/55",)"
+                                 R"("attributes":{"name":"Graph"}}]})",
+                         .delay = std::chrono::milliseconds{300}});
+        go_to(s, SongParent::Album);
+        s.scene.frame();
+        CHECK_FALSE(s.scene.view.song_menu().note().empty());
+        s.scene.state.auth = am::common::AuthState::SignedOut;
+        s.scene.frame();
+        CHECK(s.scene.view.song_menu().note().empty());
+        std::this_thread::sleep_for(std::chrono::milliseconds{600});
+        s.settle();
+        CHECK(albums.open_id().empty());
+        CHECK_FALSE(s.scene.view.item_page_open());
+    }
+    SECTION("Apple doesn't say") {
+        s.server.answer(parent_url(SongParent::Album), {.status = 404, .body = ""});
+        go_to(s, SongParent::Album);
+        REQUIRE(frames_until(s, [&] {
+            return s.scene.view.song_menu().note().starts_with("Couldn't find the album of ");
+        }));
+        CHECK_FALSE(s.scene.view.item_page_open());
     }
     SECTION("signed out, it says to sign in") {
         s.find_artist();

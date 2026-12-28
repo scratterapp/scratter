@@ -71,9 +71,10 @@ struct ArtistState {
 struct FoundParent {
     net::SongParent kind = net::SongParent::Artist;
     std::string problem{}; // empty: found
-    std::string id{};
+    std::uint64_t artist_id = 0;
     std::string name{};
     // An album's only.
+    std::string id{};
     std::string by{};
     std::string href{};
     std::string artwork_url{};

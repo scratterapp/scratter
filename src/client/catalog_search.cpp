@@ -770,7 +770,10 @@ struct CatalogSearch::Impl {
             if (!page) {
                 return unreadable(page.error());
             }
-            found.id = std::to_string(page->artist.id);
+            if (page->artist.id == 0) {
+                return std::unexpected(Failure{.message = "Apple sent no id for the artist"});
+            }
+            found.artist_id = page->artist.id;
             found.name = page->artist.name;
             return found;
         }
@@ -934,6 +937,10 @@ std::optional<FoundParent> CatalogSearch::take_parent() {
 void CatalogSearch::forget_parent() {
     const std::scoped_lock lock(impl_->mutex);
     ++impl_->parents_asked;
+    if (impl_->parent_request != 0) {
+        impl_->http->cancel(impl_->parent_request);
+        impl_->parent_request = 0;
+    }
     impl_->pending_parent.reset();
     impl_->found_parent.reset();
 }
