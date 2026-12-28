@@ -9,6 +9,9 @@
 // nothing is heard, and nothing is saved.
 // A case skips (AM_TEST_SKIPPED) where Chromium's sandbox can't start.
 
+#include "daemon/browser_host/web_view_page.hpp"
+#include "media_players.hpp"
+#include "private_bus.hpp"
 #include "web_view.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -192,13 +195,14 @@ Pages test_pages() {
                                   "</script>";
     // A 750 Hz sine at half scale, 22050 Hz, made into a WAV in the page and
     // played by an <audio> element, the way MusicKit plays: the bridge taps
-    // it when it plays. Looped, so it goes on until paused; 5 s long, since
+    // it when it plays. Looped, so it goes on until paused; 12 s long, since
     // the browser skips a little where a loop starts again, and the second
     // check_tone() measures mustn't have that in it.
     pages[origin + "element.html"] =
         "<!doctype html><title>t</title><script>"
         "const say = (line) => window.chrome.webview.postMessage(line);"
-        "const rate = 22050, frames = rate * 5;"
+        // Chromium gives sounds of 5 seconds or less no media controls.
+        "const rate = 22050, frames = rate * 12;"
         "const wav = new DataView(new ArrayBuffer(44 + frames * 2));"
         "const text = (at, s) => { for (let i = 0; i < 4; ++i) wav.setUint8(at + i, "
         "  s.charCodeAt(i)); };"
@@ -872,6 +876,40 @@ TEST_CASE("WebView hands over a media element's audio while it plays, and nothin
     check_tone(heard, 0, 48000, 750.0, 0.5 / std::sqrt(2.0));
     view->run_script(playing->load, "window.player.pause()");
     CHECK(heard.stays_quiet());
+}
+
+// Chromium's own would have controls that go around the daemon (#396). The same
+// for CEF is in test_daemon.cpp. It needs a process of its own, as under ctest: the first
+// view's switches count for all of them.
+TEST_CASE("a playing page adds no media player to the bus, with the daemon's switches") {
+    const am::test::PrivateBus private_bus("qt-one-player");
+    if (!private_bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    Seen seen;
+    const Pages pages = test_pages();
+    WebView::Options options = options_for(seen, pages);
+    options.browser_arguments.assign(am::daemon::kWebViewSwitches.begin(),
+                                     am::daemon::kWebViewSwitches.end());
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "element.html"));
+    REQUIRE(seen.wait_line("am:playing"));
+
+    // Chromium's shows up within a moment of the sound.
+    sd_bus* bus = nullptr;
+    REQUIRE(sd_bus_open_user(&bus) >= 0);
+    std::vector<std::string> players;
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (players.empty() && std::chrono::steady_clock::now() < deadline) {
+        players = am::test::media_players(bus);
+        std::this_thread::sleep_for(50ms);
+    }
+    CHECK(players.empty());
+    sd_bus_flush_close_unref(bus);
 }
 
 TEST_CASE("WebView's audio never goes past full scale or stops being a number") {

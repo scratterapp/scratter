@@ -100,12 +100,18 @@ without CEF, or run the CEF one from its build folder.
 
 On Arch, `packaging/linux/PKGBUILD` makes a package instead, with playback through the
 system's QtWebEngine. It builds the release tag it names (`pkgver`), so it works once that
-tag is on GitHub. Run it from a copy, since makepkg writes its files next to it:
+tag is on GitHub. Whole songs also need Widevine, from `chromium-widevine` in the AUR; without
+it only previews play. Run it from a copy, since makepkg writes its files next to it:
 
 ```sh
 mkdir -p build/arch && cp packaging/linux/PKGBUILD build/arch/ && cd build/arch
 makepkg -si
 ```
+
+To try the package before there's a tag, `packaging/linux/check-package.sh` builds it from your
+last commit, runs the Qt player's tests, and installs, opens and removes it, all in Docker
+containers (about 5 minutes). The "Arch package" job on GitHub does the same when a pull
+request changes the package, the build or the Qt player.
 
 Swap `linux-debug` for `linux-asan` (AddressSanitizer + UBSan) or `linux-tsan`
 (ThreadSanitizer) to run the same tests under a sanitizer. `linux-fuzz` also

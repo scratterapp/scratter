@@ -9,6 +9,7 @@
 #include "client/views/song_rows.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <string>
 #include <string_view>
@@ -67,6 +68,77 @@ bool side_bar_item(std::string_view label, bool open) {
 
 } // namespace
 
+std::optional<Section> LibraryView::section_pressed(const DaemonState& state) const {
+    const bool slider_held = ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput;
+    if (slider_held || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
+        return std::nullopt;
+    }
+    constexpr std::array kKeys{
+        std::pair{ImGuiKey_1, Section::Home},     std::pair{ImGuiKey_2, Section::Search},
+        std::pair{ImGuiKey_3, Section::Albums},   std::pair{ImGuiKey_4, Section::Songs},
+        std::pair{ImGuiKey_5, Section::Settings},
+    };
+    for (const auto& [key, section] : kKeys) {
+        if (ImGui::IsKeyChordPressed(flags(ImGuiMod_Ctrl, key)) && has_section(section, state)) {
+            return section;
+        }
+    }
+    return std::nullopt;
+}
+
+bool LibraryView::has_section(Section section, const DaemonState& state) const {
+    switch (section) {
+    case Section::Home:
+        return home_ != nullptr;
+    case Section::Search:
+        return search_ != nullptr;
+    case Section::Albums:
+        return albums_ != nullptr;
+    case Section::Songs:
+        return state.has_auth && state.auth == AuthState::SignedIn;
+    case Section::Settings:
+        return settings_ != nullptr;
+    }
+    return false;
+}
+
+void LibraryView::go_to(Section section, LibraryState& lib) {
+    switch (section) {
+    case Section::Home:
+        if (!home_open_ || item_page_) {
+            close_panes();
+            home_open_ = true;
+            home_->opened();
+        }
+        break;
+    case Section::Search:
+        if (!search_open_ || item_page_ || search_->artist_open()) {
+            close_panes();
+            search_open_ = true;
+        }
+        search_->focus_box();
+        break;
+    case Section::Albums:
+        albums_->show_all(); // from an album's page too
+        if (!albums_open_ || item_page_) {
+            close_panes();
+            albums_open_ = true;
+        }
+        break;
+    case Section::Songs:
+        if (!songs_open() || home_open_ || search_open_ || albums_open_ || settings_open_) {
+            open_songs_of(kLibrarySongsId, lib);
+        }
+        break;
+    case Section::Settings:
+        if (!settings_open_) {
+            close_panes();
+            settings_open_ = true;
+        }
+        break;
+    }
+}
+
 void LibraryView::open_screen(LibraryScreen screen) {
     if (screen == LibraryScreen::Home && home_ != nullptr) {
         home_open_ = true;
@@ -79,6 +151,13 @@ void LibraryView::open_screen(LibraryScreen screen) {
         return;
     }
     remembered_ = screen;
+}
+
+void LibraryView::set_queue_open(bool open) {
+    queue_open_ = open && queue_ != nullptr;
+    if (queue_open_) {
+        queue_->scroll_to_current();
+    }
 }
 
 void LibraryView::follow(const DaemonState& state) {
@@ -458,50 +537,45 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     draw_app_label(fonts);
     ImGui::Dummy({0.0f, em * 0.8f});
 
+    if (const std::optional<Section> section = section_pressed(state)) {
+        go_to(*section, lib);
+        // Or the keys pressed next stay ImGui's, not the player's.
+        ImGui::SetNavCursorVisible(false);
+    }
     if (home_ != nullptr) {
         ImGui::PushID("home");
-        if (side_bar_item("Home", home_open_) && (!home_open_ || item_page_)) {
-            close_panes();
-            home_open_ = true;
-            home_->opened();
+        if (side_bar_item("Home", home_open_)) {
+            go_to(Section::Home, lib);
         }
         ImGui::PopID();
     }
     if (search_ != nullptr) {
         ImGui::PushID("search");
-        if (side_bar_item("Search", search_open_) &&
-            (!search_open_ || item_page_ || search_->artist_open())) {
-            close_panes();
-            search_open_ = true;
-            search_->focus_box();
+        if (side_bar_item("Search", search_open_)) {
+            go_to(Section::Search, lib);
         }
         ImGui::PopID();
     }
     if (albums_ != nullptr) {
         ImGui::PushID("albums");
         if (side_bar_item("Albums", albums_open_)) {
-            albums_->show_all(); // from an album's page too
-            if (!albums_open_ || item_page_) {
-                close_panes();
-                albums_open_ = true;
-            }
+            go_to(Section::Albums, lib);
         }
         ImGui::PopID();
     }
-    const bool signed_in = state.has_auth && state.auth == AuthState::SignedIn;
+    const bool signed_in = has_section(Section::Songs, state);
     if (signed_in) {
         const bool other_pane = home_open_ || search_open_ || albums_open_ || settings_open_;
         ImGui::PushID("songs");
-        if (side_bar_item("Songs", songs_open() && !other_pane) && (!songs_open() || other_pane)) {
-            open_songs_of(kLibrarySongsId, lib);
+        if (side_bar_item("Songs", songs_open() && !other_pane)) {
+            go_to(Section::Songs, lib);
         }
         ImGui::PopID();
     }
     if (settings_ != nullptr) {
         ImGui::PushID("settings");
-        if (side_bar_item("Settings", settings_open_) && !settings_open_) {
-            close_panes();
-            settings_open_ = true;
+        if (side_bar_item("Settings", settings_open_)) {
+            go_to(Section::Settings, lib);
         }
         ImGui::PopID();
     }
@@ -775,18 +849,65 @@ void LibraryView::queue_and_play(PlaylistQueue queue, std::string_view label,
                        state);
 }
 
+namespace {
+
+constexpr const char* kShowPlaying = "Show playing song";
+
+float show_playing_width() {
+    return ImGui::CalcTextSize(kShowPlaying).x + ImGui::GetFontSize() * 1.8f; // chip()'s
+}
+
+} // namespace
+
 void LibraryView::draw_find_box(std::span<const net::Song> tracks) {
     const float em = ImGui::GetFontSize();
+    const float gap = em * 0.8f;
+    const std::string count =
+        find_.rows ? std::to_string(find_.rows->size()) + " of " + std::to_string(tracks.size())
+                   : std::string{};
+    // The box makes room for what's beside it, down to a width that still works.
+    const float avail = ImGui::GetContentRegionAvail().x;
+    float beside = 0.0f;
+    if (find_.rows) {
+        beside += gap + ImGui::CalcTextSize(count.c_str()).x;
+    }
+    if (find_.playing_line) {
+        beside += gap + show_playing_width();
+    }
     find_box(songs_open() ? "Find in your songs" : "Find in this playlist", find_.box,
              flags(ImGuiMod_Ctrl, ImGuiKey_F), "Ctrl+F",
-             std::min(ImGui::GetContentRegionAvail().x, em * 16.0f));
+             std::min(avail, std::clamp(avail - beside, em * 9.0f, em * 16.0f)));
     if (find_.rows) {
-        ImGui::SameLine(0.0f, em * 0.8f);
+        ImGui::SameLine(0.0f, gap);
         ImGui::AlignTextToFramePadding();
         ImGui::PushStyleColor(ImGuiCol_Text, palette::kTextDim);
-        ImGui::Text("%zu of %zu", find_.rows->size(), tracks.size());
+        ImGui::TextUnformatted(count.c_str());
         ImGui::PopStyleColor();
     }
+}
+
+void LibraryView::follow_playing_line(std::span<const net::Song> tracks, std::uint64_t playing) {
+    if (find_.line_of == playing) {
+        return;
+    }
+    find_.line_of = playing;
+    find_.playing_line.reset();
+    const std::vector<std::size_t>* const rows = rows_to_list();
+    const std::size_t count = rows != nullptr ? rows->size() : tracks.size();
+    for (std::size_t line = 0; playing != 0 && line < count; ++line) {
+        if (tracks[rows != nullptr ? (*rows)[line] : line].catalog_id == playing) {
+            find_.playing_line = line;
+            return;
+        }
+    }
+}
+
+bool LibraryView::draw_show_playing() const {
+    if (!find_.playing_line) {
+        return false;
+    }
+    ImGui::SameLine(0.0f, ImGui::GetFontSize() * 0.8f);
+    return show_playing_width() <= ImGui::GetContentRegionAvail().x && chip(kShowPlaying, false);
 }
 
 void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
@@ -985,7 +1106,10 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     // The box keeps its place while the songs load, so they don't jump.
     const float find_y = header_bottom + em * 1.2f;
     ImGui::SetCursorScreenPos({left, find_y});
+    bool show_playing = false;
     if (!tracks.empty()) {
+        const std::uint64_t playing = playing_song(state);
+        follow_playing_line(tracks, playing);
         draw_find_box(tracks);
         // Only worked out again for other words or songs, not every frame.
         const std::string_view words = find_.box.words();
@@ -994,6 +1118,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
             find_.words = words;
             find_.tracks = lib.tracks;
             find_.sorted_by = find_.order;
+            find_.line_of.reset();
             find_.sorted.reset();
             if (find_.order.by != SongColumn::Number) {
                 find_.sorted = rows_in_order(tracks, find_.order);
@@ -1011,6 +1136,8 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
                 }
             }
         }
+        follow_playing_line(tracks, playing);
+        show_playing = draw_show_playing();
     }
 
     draw_song_heads(fonts, SongTable::Playlist, find_y + ImGui::GetFrameHeight() + em * 1.2f,
@@ -1049,9 +1176,13 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
     }
 
     // A song that was found plays the whole playlist from there, in the order shown.
-    const std::vector<std::size_t>* const only = find_.rows     ? &*find_.rows
-                                                 : find_.sorted ? &*find_.sorted
-                                                                : nullptr;
+    const std::vector<std::size_t>* const only = rows_to_list();
+    if (show_playing && find_.playing_line) {
+        const float y =
+            ImGui::GetCursorPosY() + static_cast<float>(*find_.playing_line) * song_row_height();
+        ImGui::SetScrollY(std::max(0.0f, y - ImGui::GetWindowHeight() * 0.4f));
+        scrolled_ = true;
+    }
     if (const auto row = draw_song_rows(tracks, SongTable::Playlist, picked_, playing_song(state),
                                         song_menu_, link, only)) {
         const std::string_view title = tracks[*row].title;
@@ -1176,10 +1307,12 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         const float text_y = line_y - ImGui::GetFontSize() * 0.5f;
         const float clock_width = ImGui::CalcTextSize(clock.c_str()).x;
         draw.AddText({bar_left - em * 0.8f - clock_width, text_y}, to_u32(kTextDim), clock.c_str());
-        const std::string total = format_clock(length);
-        draw.AddText({bar_left + width + em * 0.8f, text_y}, to_u32(kTextDim), total.c_str());
-        middle_right = std::max(middle_right, bar_left + width + em * 0.8f +
-                                                  ImGui::CalcTextSize(total.c_str()).x + em * 0.6f);
+        // As wide as it gets, so the volume beside it doesn't move with the seconds.
+        const std::string_view widest = widest_end_clock(length, time_left_);
+        const float end_width = ImGui::CalcTextSize(widest.data(), widest.data() + widest.size()).x;
+        middle_right = std::max(middle_right, bar_left + width + em * 0.8f + end_width + em * 0.6f);
+        draw_end_clock(draw, {bar_left + width + em * 0.8f, text_y},
+                       end_clock(position, length, time_left_), time_left_);
     } else {
         seek_.hide();
         const float clock_width = ImGui::CalcTextSize(clock.c_str()).x;
@@ -1212,10 +1345,7 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         ImGui::SetCursorScreenPos({toggles_left, middle_y - toggle_radius});
         if (round_button("##queue toggle", queue_open_ ? "Hide the queue" : "Show the queue",
                          Icon::Queue, toggle_radius, queue_open_, true)) {
-            queue_open_ = !queue_open_;
-            if (queue_open_) {
-                queue_->scroll_to_current();
-            }
+            set_queue_open(!queue_open_);
         }
     }
 
