@@ -364,6 +364,17 @@ int parent_of(int pid) {
     return parent;
 }
 
+// The memory this program asked for itself, in MB.
+int own_megabytes() {
+    const std::string status = read_file("/proc/self/status");
+    const auto digits = status.find_first_of("0123456789", status.find("RssAnon:"));
+    int kilobytes = 0;
+    if (digits != std::string::npos) {
+        std::from_chars(status.data() + digits, status.data() + status.size(), kilobytes);
+    }
+    return kilobytes / 1024;
+}
+
 // Kills this program's renderers, as a crash would. Returns how many.
 int kill_renderers() {
     int killed = 0;
@@ -387,9 +398,11 @@ int kill_renderers() {
 }
 
 // A web server on 127.0.0.1 that sends /start on to /end and notes what it was
-// asked for.
+// asked for. Any /piece... is a download of kPieceBytes.
 class RedirectServer {
   public:
+    static constexpr std::size_t kPieceBytes = 1'000'000;
+
     // `to`: the host its redirect names, this machine either way.
     explicit RedirectServer(const std::string& to = "127.0.0.1")
         : socket_(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)) {
@@ -419,6 +432,7 @@ class RedirectServer {
     [[nodiscard]] const std::string& origin() const { return origin_; }
     [[nodiscard]] int starts() const { return starts_; }
     [[nodiscard]] int ends() const { return ends_; }
+    [[nodiscard]] int pieces() const { return pieces_; }
 
   private:
     void serve() {
@@ -434,11 +448,24 @@ class RedirectServer {
             const bool start = request.starts_with("GET /start");
             starts_ += start ? 1 : 0;
             ends_ += request.starts_with("GET /end") ? 1 : 0;
+            // A download a browser may keep for a day.
+            const bool piece = request.starts_with("GET /piece");
+            pieces_ += piece ? 1 : 0;
             const std::string answer =
-                (start ? "HTTP/1.1 302 Found\r\nLocation: " + end_ + "\r\n"
-                       : std::string("HTTP/1.1 200 OK\r\n")) +
-                "Access-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            (void)::send(client, answer.data(), answer.size(), MSG_NOSIGNAL);
+                (piece   ? "HTTP/1.1 200 OK\r\nCache-Control: max-age=86400\r\n"
+                 : start ? "HTTP/1.1 302 Found\r\nLocation: " + end_ + "\r\n"
+                         : std::string("HTTP/1.1 200 OK\r\n")) +
+                "Access-Control-Allow-Origin: *\r\nContent-Length: " +
+                std::to_string(piece ? kPieceBytes : 0) + "\r\nConnection: close\r\n\r\n" +
+                std::string(piece ? kPieceBytes : 0, 'x');
+            for (std::size_t sent = 0; sent < answer.size();) {
+                const ssize_t more =
+                    ::send(client, answer.data() + sent, answer.size() - sent, MSG_NOSIGNAL);
+                if (more <= 0) {
+                    break;
+                }
+                sent += static_cast<std::size_t>(more);
+            }
             ::close(client);
         }
     }
@@ -449,6 +476,7 @@ class RedirectServer {
     std::string end_;
     std::atomic<int> starts_ = 0;
     std::atomic<int> ends_ = 0;
+    std::atomic<int> pieces_ = 0;
     std::thread thread_;
 };
 
@@ -826,6 +854,42 @@ TEST_CASE("WebView shows a page of any size") {
     REQUIRE(big);
     CHECK(big->status == 200);
     CHECK(seen.wait_line("am:big html CSS1Compat"));
+}
+
+TEST_CASE("WebView keeps a song's worth of what a page downloads, and no more") {
+    Seen seen;
+    const RedirectServer server;
+    REQUIRE(server.ready());
+    Pages pages = test_pages();
+    pages[url("downloads.html")] = page_with("(async () => {"
+                                             "  let bytes = 0;"
+                                             "  for (let i = 0; i < 60; ++i) {"
+                                             "    const got = await fetch('" +
+                                             server.origin() +
+                                             "/piece' + i);"
+                                             "    bytes += (await got.arrayBuffer()).byteLength;"
+                                             "  }"
+                                             "  say(`am:downloaded ${bytes}`);"
+                                             "  for (let i = 52; i < 60; ++i) {"
+                                             "    await (await fetch('" +
+                                             server.origin() +
+                                             "/piece' + i)).arrayBuffer();"
+                                             "  }"
+                                             "  say('am:again');"
+                                             "})();");
+    WebView::Options options = options_for(seen, pages);
+    options.allows = [](const UrlRequest&) { return true; };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "a.html"));
+    const int before = own_megabytes();
+    REQUIRE(load_page(*view, seen, "downloads.html"));
+    REQUIRE(seen.wait_line("am:downloaded 60000000"));
+    CHECK(own_megabytes() - before < 35); // 59 without a limit
+    REQUIRE(seen.wait_line("am:again"));
+    CHECK(server.pieces() == 60); // the last 8 MB came from memory
 }
 
 TEST_CASE("WebView ends a load page() has nothing for with status 0") {

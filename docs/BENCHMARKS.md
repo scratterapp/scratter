@@ -204,6 +204,33 @@ only compare with each other.
 | 2026-12-27 | `main` at 246144b, two runs | 13.4% and 13.7% | 4.4 MB a second |
 | 2026-12-27 | The page's address no longer holds the whole page, which Chromium copied with every block of audio, and the blocks are 4096 frames instead of 1024. Two runs | 5.1% and 5.2% | 0.9 MB a second |
 
+Then for 90 seconds, all three at once, now with the most the page's process owned
+(anonymous plus shared memory) and what it kept coming back to:
+
+| Date | Change | CPU playing | Most | Later |
+| --- | --- | --- | --- | --- |
+| 2026-12-27 | `main` at 246144b | 11.8% | 212 MB | 171 to 183 MB |
+| 2026-12-27 | The line above | 3.9% | 101 MB | 32 to 49 MB (in a 9-minute run) |
+| 2026-12-27 | JavaScript cleans up sooner | 4.1% | 44 MB | 30 to 44 MB |
+
+None of the three keeps growing: it's garbage that Chromium hasn't cleaned up yet.
+
+The last line's change also limits the downloads Chromium keeps in the daemon's
+memory. The tone downloads nothing, so the table doesn't show it. After 48 MB in 150
+pieces, then the last 24 pieces (7.7 MB) again:
+
+| Limit | Daemon's own memory | Pieces downloaded twice |
+| --- | --- | --- |
+| None | 66 MB | 0 |
+| 4 MB | 25 MB | 24 |
+| 8 MB | 30 MB | 2 |
+| 12 MB | 34 MB | 0 |
+| 16 MB, the one in use | 39 MB | 0 |
+| 24 MB | 47 MB | 0 |
+
+16 MB holds about 8 minutes at 256 kbps, so most songs can repeat without being
+downloaded again.
+
 ## Windows
 
 kero's laptop, 2026-12-24: Windows 11, Core i9-13900H (14 cores), 16 GB RAM,

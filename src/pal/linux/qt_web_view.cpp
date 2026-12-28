@@ -71,6 +71,15 @@ constexpr std::size_t kMaxBody = 65536;
 constexpr std::size_t kMaxFrames = kMaxBody / (2 * sizeof(float));
 constexpr std::size_t kSliceFrames = 1024;
 
+// What of the page's downloads Chromium keeps in the daemon's memory: enough for
+// a song of about 8 minutes, so repeating it or seeking back doesn't download it
+// again. Left to itself it's up to 50 MB.
+constexpr int kHttpCacheBytes = 16'000'000;
+
+// Each block of audio leaves garbage behind in the page's process. Without this
+// about 100 MB of it piles up before JavaScript first cleans up; with it, 20.
+constexpr std::string_view kScriptEngineSwitch = "--js-flags=--initial-old-space-size=4";
+
 QString to_qstring(std::string_view text) {
     return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
 }
@@ -139,6 +148,7 @@ class QtThread {
         // threads may be reading.
         words_ = {"am", "-platform", "offscreen", "--webEngineArgs"};
         words_.insert(words_.end(), arguments.begin(), arguments.end());
+        words_.emplace_back(kScriptEngineSwitch);
         if (const auto widevine = find_widevine_cdm()) {
             words_.push_back(
                 "--widevine-path=" +
@@ -193,6 +203,7 @@ class Browser {
     explicit Browser(WebView::Options options)
         : options_(std::move(options)), origin_(to_qstring(options_.page_origin)), requests_(*this),
           posts_(*this), page_(*this, &profile_) {
+        profile_.setHttpCacheMaximumSize(kHttpCacheBytes);
         profile_.setUrlRequestInterceptor(&requests_);
         profile_.installUrlSchemeHandler(scheme_name(), &posts_);
         page_.settings()->setAttribute(QWebEngineSettings::PlaybackRequiresUserGesture, false);
