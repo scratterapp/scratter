@@ -574,7 +574,10 @@ page's one outside script (Shaka Player, at the exact address the page names,
 pinned by its hash) waits for it, without a referrer, and is dropped if another
 page comes instead. Any other request for a film host then is refused.
 It's https only, on the usual port, plus
-`data:` and `blob:`, which never leave the browser. Popups (`window.open()`,
+`data:` and `blob:`, which never leave the browser. One address of Apple's is refused while
+the page has the user's sign-in: `webPlayerLogout`, with which MusicKit signs
+the user out at Apple by itself after a refused song, also when only the
+developer token was refused (#767). Sign out in the window still asks for it. Popups (`window.open()`,
 `target="_blank"`) are refused outright. What the page logs goes through
 `loggable()`, and a refused address is logged as its origin only
 (`src/daemon/cef_host/page_log.hpp`), so neither a terminal escape nor a
