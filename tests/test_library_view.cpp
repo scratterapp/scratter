@@ -1144,6 +1144,76 @@ TEST_CASE("left and right skip from the library view", "[library][view]") {
         return std::optional<am::client::CommandResult>{};
     };
 
+    SECTION("S shuffles and R repeats (#748)") {
+        Scene scene;
+        const am::client::RequestId before = scene.link->stop();
+        draw_with(scene, {.shuffle = true});
+        CHECK(scene.view.shuffle_shown());
+        auto answer = answer_to(scene, before + 1);
+        REQUIRE(answer.has_value());
+        CHECK(answer->command == am::client::Command::SetShuffle);
+        draw_with(scene, {.repeat = true});
+        answer = answer_to(scene, before + 2);
+        REQUIRE(answer.has_value());
+        CHECK(answer->command == am::client::Command::SetRepeatMode);
+    }
+    SECTION("the playlist that plays keeps its name when S shuffles it (#748)") {
+        Scene scene;
+        scene.state.has_queue = true;
+        scene.state.queue_revision = 4;
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 180; y < 380 && !scene.view.asked_queue_request(); y += 16) {
+            scene.double_click({500.0f, static_cast<float>(y)});
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        const auto answered = [&](am::client::RequestId id, am::client::Command command) {
+            scene.state.last_result = am::client::CommandResult{
+                .id = id, .command = command, .outcome = am::client::CommandOutcome::Ok};
+            ++scene.state.queue_revision;
+        };
+        answered(*scene.view.asked_queue_request(), am::client::Command::ReplaceQueue);
+        scene.frame();
+        REQUIRE(scene.view.active_playlist_id() == "p.1");
+        const am::client::RequestId before = scene.link->stop();
+        scene.keys.shuffle = true;
+        scene.frame();
+        answered(before + 1, am::client::Command::SetShuffle);
+        scene.state.shuffle = true;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+    }
+    SECTION("Q shows and hides the queue (#748)") {
+        Scene scene;
+        draw_with(scene, {.queue = true}); // no queue to show yet
+        CHECK_FALSE(scene.view.queue_open());
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        draw_with(scene, {.queue = true});
+        CHECK(scene.view.queue_open());
+        draw_with(scene, {});
+        CHECK(scene.view.queue_open());
+        draw_with(scene, {.queue = true});
+        CHECK_FALSE(scene.view.queue_open());
+    }
+    SECTION("with Shift, 10 seconds in the song (#747)") {
+        Scene scene;
+        const am::client::RequestId before = scene.link->stop();
+        draw_with(scene, {.skips = 1});
+        const auto answer = answer_to(scene, before + 1);
+        REQUIRE(answer.has_value());
+        CHECK(answer->command == am::client::Command::Seek);
+        CHECK(scene.view.seek_bar().shown(0) == 93'000'000);
+    }
+    SECTION("the skip goes before Next in the same frame (#747)") {
+        Scene scene;
+        const am::client::RequestId before = scene.link->stop();
+        draw_with(scene, {.next_presses = 1, .skips = 1});
+        CHECK(scene.view.seek_bar().asked());
+        const auto last = answer_to(scene, before + 2);
+        REQUIRE(last.has_value());
+        CHECK(last->id == before + 2);
+        CHECK(last->command == am::client::Command::Next);
+    }
     SECTION("something loaded") {
         Scene scene;
         const am::client::RequestId before = scene.link->stop();
@@ -1494,6 +1564,147 @@ TEST_CASE("Play and double-clicking a track queue through the daemon (#258)", "[
     }
 }
 
+namespace {
+
+// Somewhere over the chip `label` beside Play, or nothing when it isn't there.
+std::optional<ImVec2> find_chip(Scene& scene, const char* label) {
+    for (int y = 60; y < 320; y += 8) {
+        for (int x = 240; x < 700; x += 12) {
+            const ImVec2 at{static_cast<float>(x), static_cast<float>(y)};
+            ImGui::GetIO().AddMousePosEvent(at.x, at.y);
+            scene.frame();
+            scene.frame();
+            const ImGuiContext& g = *ImGui::GetCurrentContext();
+            if (g.HoveredWindow != nullptr && g.HoveredIdPreviousFrame != 0 &&
+                g.HoveredIdPreviousFrame == g.HoveredWindow->GetID(label)) {
+                return at;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+TEST_CASE("Shuffle on a playlist turns shuffle on and plays it (#751)", "[library][shuffle]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.state.has_queue = true;
+    scene.state.queue_revision = 4;
+    REQUIRE(scene.wait_until_loaded());
+    const auto chip = find_chip(scene, "Shuffle");
+    REQUIRE(chip);
+    CHECK_FALSE(scene.view.shuffle_shown());
+
+    // Shuffle first, then the songs, so the daemon shuffles those.
+    am::client::RequestId before = scene.link->stop();
+    scene.click(*chip);
+    CHECK(scene.view.shuffle_shown());
+    CHECK(scene.view.asked_queue_request() == before + 2);
+    REQUIRE(scene.wait_for_command(Command::ReplaceQueue));
+    scene.state.shuffle = true;
+    scene.state.last_result = am::client::CommandResult{
+        .id = before + 2, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Ok};
+    scene.state.queue_revision = 5;
+    scene.state.playback = am::common::PlaybackState::Playing;
+    scene.frame();
+    CHECK(scene.view.active_playlist_id() == "p.1");
+
+    // While it plays, Play pauses, but Shuffle starts it over with another song.
+    // Shuffle is on by now, so only the songs are sent.
+    const auto again = find_chip(scene, "Shuffle"); // "Playing" is wider than "Play"
+    REQUIRE(again);
+    before = scene.link->stop();
+    scene.click(*again);
+    CHECK(scene.view.shuffle_shown());
+    CHECK(scene.view.asked_queue_request() == before + 1);
+}
+
+TEST_CASE("Shuffle names the playlist even when shuffle was already on (#751)",
+          "[library][shuffle]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    using am::client::CommandResult;
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.state.has_queue = true;
+    scene.state.queue_revision = 4;
+    REQUIRE(scene.wait_until_loaded());
+    const auto chip = find_chip(scene, "Shuffle");
+    REQUIRE(chip);
+    const am::client::RequestId shuffle = scene.link->stop() + 1;
+    scene.click(*chip);
+    REQUIRE(scene.view.asked_queue_request() == shuffle + 1);
+    const auto answer = [&](am::client::RequestId id, Command command) {
+        scene.state.last_result =
+            CommandResult{.id = id, .command = command, .outcome = CommandOutcome::Ok};
+    };
+    answer(shuffle, Command::SetShuffle);
+    scene.frame();
+    CHECK(scene.view.active_playlist_id().empty());
+
+    SECTION("only the songs move the revision") {
+        answer(shuffle + 1, Command::ReplaceQueue);
+        scene.frame();
+        CHECK(scene.view.active_playlist_id().empty());
+        scene.state.queue_revision = 5;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+        // The next command's answer: nothing more of ours comes, so a change is another's.
+        answer(shuffle + 2, Command::SetVolume);
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+        scene.state.queue_revision = 6;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id().empty());
+    }
+    SECTION("both move it, and the songs' comes a frame later") {
+        scene.state.queue_revision = 5;
+        answer(shuffle + 1, Command::ReplaceQueue);
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+        scene.state.queue_revision = 6;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+        scene.state.queue_revision = 7;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id().empty());
+    }
+}
+
+TEST_CASE("Shuffle does nothing without a song to play (#751)", "[library][shuffle]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.server.answer(
+        am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "")->url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"i.1","type":"library-songs","attributes":{"name":"No id","durationInMillis":1000}}]})"});
+    REQUIRE(scene.wait_until_loaded());
+    const auto chip = find_chip(scene, "Shuffle");
+    REQUIRE(chip);
+    const am::client::RequestId before = scene.link->stop();
+    scene.click(*chip);
+    CHECK_FALSE(scene.view.asked_queue_request().has_value());
+    CHECK_FALSE(scene.view.shuffle_shown());
+    CHECK(scene.link->stop() == before + 1); // nothing was sent
+}
+
+TEST_CASE("Refresh goes under Shuffle in a narrow window with large text (#751)",
+          "[library][shuffle]") {
+    const Headless imgui{{640.0f, 600.0f}};
+    ImGui::GetStyle().FontScaleDpi = am::client::text_factor(am::client::TextSize::Larger);
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const auto shuffle = find_chip(scene, "Shuffle");
+    REQUIRE(shuffle);
+    const auto refresh = find_chip(scene, "Refresh");
+    REQUIRE(refresh);
+    CHECK(refresh->y > shuffle->y + ImGui::GetFontSize());
+}
+
 // The player bar has the same repeat button as the now-playing view (#318),
 // right of the middle: a click asks for the next mode and shows it at once.
 TEST_CASE("the player bar's repeat button asks for the next mode", "[library][repeat]") {
@@ -1787,6 +1998,79 @@ TEST_CASE("dragging the player bar's position sends one seek (#345)", "[library]
     CHECK(scene.screen == Screen::Library);
 }
 
+TEST_CASE("a click on the song's length shows the time left, and back (#721)", "[library][view]") {
+    const ImVec2 size{960.0f, 640.0f};
+    const Headless imgui{size};
+    Scene scene; // 1:23 into a 4:23 track
+    scene.frame();
+    const PlayerBarLayout bar{size};
+    const float em = ImGui::GetFontSize();
+    const ImVec2 end{bar.seek_left + bar.seek_width + em * 1.2f, bar.seek_y};
+    const am::client::RequestId before = scene.link->stop();
+    CHECK_FALSE(scene.view.time_left());
+    scene.click(end);
+    CHECK(scene.view.time_left());
+    // The volume beside it stays where it is as the seconds go by.
+    const float gap = scene.view.volume_gap();
+    scene.state.position_micros = 262'000'000;
+    scene.frame();
+    CHECK(scene.view.volume_gap() == gap);
+    scene.click(end);
+    CHECK_FALSE(scene.view.time_left());
+    CHECK(scene.link->stop() == before + 1); // it asked the daemon for nothing
+    CHECK(scene.screen == Screen::Library);
+}
+
+TEST_CASE("the time left of a long song keeps clear of the volume (#721)", "[library][view]") {
+    for (const ImVec2 size : {ImVec2{640.0f, 400.0f}, ImVec2{960.0f, 640.0f}}) {
+        CAPTURE(size.x);
+        const Headless imgui{size};
+        Scene scene;
+        scene.state.track_duration_micros = 3'723'000'000; // 1:02:03
+        scene.state.position_micros = 0;
+        scene.view.set_time_left(true);
+        scene.frame();
+        const float em = ImGui::GetFontSize();
+        const PlayerBarLayout bar{size};
+        const float width = scene.view.volume_width();
+        const float gap = scene.view.volume_gap();
+        if (width > 0.0f) {
+            const float repeat_right = bar.next.x + em * (0.75f + 0.6f + 1.5f);
+            const float clock_right =
+                bar.seek_left + bar.seek_width + em * 0.8f +
+                ImGui::CalcTextSize("-8:88:88").x * am::client::kBodySize * 0.8f / em;
+            CHECK(repeat_right + gap >= clock_right);
+        }
+        // An hour less, and the minutes: nothing moves.
+        for (const std::uint64_t seconds : {123U, 3'000U, 3'722U}) {
+            scene.state.position_micros = seconds * 1'000'000;
+            scene.frame();
+            CHECK(scene.view.volume_width() == width);
+            CHECK(scene.view.volume_gap() == gap);
+        }
+    }
+}
+
+TEST_CASE("Space switches the player bar's time when it has the focus (#721)", "[library][view]") {
+    const Headless imgui{{960.0f, 640.0f}};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const auto on_clock = [] {
+        const ImGuiContext& g = *ImGui::GetCurrentContext();
+        return g.NavWindow != nullptr && g.NavId == g.NavWindow->GetID("##end clock");
+    };
+    for (int i = 0; i < 60 && !on_clock(); ++i) {
+        scene.press(ImGuiKey_Tab);
+    }
+    REQUIRE(on_clock());
+    scene.press(ImGuiKey_Space);
+    CHECK(scene.view.time_left());
+    scene.press(ImGuiKey_Space);
+    CHECK_FALSE(scene.view.time_left());
+}
+
 TEST_CASE("the full-screen button on the player bar shows the now-playing view (#376)",
           "[library][view]") {
     const ImVec2 size{960.0f, 600.0f};
@@ -1840,6 +2124,44 @@ TEST_CASE("the queue button opens the queue as a panel on the right and closes i
     s.scene.click(toggle_at(size, true));
     CHECK_FALSE(s.scene.view.queue_open());
     CHECK(s.scene.view.search_open());
+}
+
+TEST_CASE("a remembered queue panel is open from the start, at the song that plays (#727)",
+          "[library][view][queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.view.set_queue_open(true);
+    CHECK_FALSE(scene.view.queue_open()); // there's no queue to show
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    scene.view.set_queue_open(true);
+    CHECK(scene.view.queue_open());
+    set_queue_state(scene.state, 60, 40, 2);
+    REQUIRE(scene.wait_until_loaded());
+    scene.frame();
+    CHECK(queue.current_row() == std::optional<std::size_t>{40});
+    ImGuiWindow* rows = nullptr;
+    for (ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (std::string_view{window->Name}.find("##rows_") != std::string_view::npos) {
+            rows = window;
+        }
+    }
+    REQUIRE(rows != nullptr);
+    const float at_current = rows->Scroll.y;
+    CHECK(at_current > 0.0f);
+
+    // Scrolled away, closed and opened again, it's back at that song.
+    ImGui::SetScrollY(rows, 0.0f);
+    scene.frame();
+    scene.frame();
+    REQUIRE(rows->Scroll.y == 0.0f);
+    scene.view.set_queue_open(false);
+    scene.frame();
+    CHECK_FALSE(scene.view.queue_open());
+    scene.view.set_queue_open(true);
+    scene.frame();
+    scene.frame();
+    CHECK(rows->Scroll.y == at_current);
 }
 
 TEST_CASE("the queue panel and the player bar draw cleanly at the smallest size (#376)",
@@ -2218,6 +2540,22 @@ TEST_CASE("a queue row's menu plays it next or removes it (#466)", "[library][vi
         pick_queue_menu(scene, 3, 0);
         CHECK(last_edit(scene).kind == QueueEdit::Kind::Remove);
         CHECK(last_edit(scene).index == 3);
+    }
+    SECTION("Copy link (#746)") {
+        static std::string copied;
+        copied.clear();
+        ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+            copied = text;
+        };
+        pick_queue_menu(scene, 0, 2); // named by the open playlist
+        CHECK(copied == "https://music.apple.com/song/1001");
+        CHECK(scene.view.song_menu().note() ==
+              "Copied the link to \xE2\x80\x9CSodium Lights\xE2\x80\x9D");
+        pick_queue_menu(scene, 4, 2); // nobody has named this one
+        CHECK(copied == "https://music.apple.com/song/1005");
+        CHECK(scene.view.song_menu().note() == "Copied the link");
+        CHECK_FALSE(scene.view.last_queue_edit()); // the queue stays as it was
+        CHECK(Scene::open_popups() == 0);
     }
     SECTION("double-clicking an item does only that") {
         pick_queue_menu(scene, 3, 0, true);
@@ -2624,8 +2962,9 @@ TEST_CASE("the settings list the keyboard shortcuts (#640)", "[library][settings
     ImGui::LogFinish();
     ImGui::End();
     ImGui::Render();
-    for (const char* keys : {"Space", "Left, Right", "Up, Down", "Mute", "Ctrl+F", "Ctrl+Shift+F",
-                             "Ctrl+M", "Tab", "Esc"}) {
+    for (const char* keys :
+         {"Space", "Left, Right", "Shift+Left, Right", "Up, Down", "Mute", "S, R", "Q", "Ctrl+F",
+          "Ctrl+Shift+F", "Ctrl+1 to 5", "Ctrl+M", "Tab", "Esc"}) {
         CHECK(words.find(keys) != std::string::npos);
     }
 }
@@ -2942,6 +3281,143 @@ TEST_CASE("the song that plays is marked in its playlist (#636)", "[library][vie
     CHECK(drawn(1001, PlaybackState::Stopped) == drawn(9999, PlaybackState::Stopped));
 }
 
+TEST_CASE("Show playing song scrolls the playlist to it (#724)", "[library][view]") {
+    ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{nullptr, false};
+    scene.server.answer(
+        am::net::library_playlists_request("dev", "usr", 100, "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"p.1","type":"library-playlists","attributes":{"name":"Long"}}]})"});
+    std::string body = R"({"data":[)";
+    for (int i = 0; i < 90; ++i) {
+        const std::string id = std::to_string(2001 + i);
+        body += i == 0 ? "" : ",";
+        body += R"({"id":"i.)";
+        body += id;
+        body += R"(","type":"library-songs","attributes":{"name":"Song )";
+        body += std::to_string(100 + i);
+        body += R"(","playParams":{"id":"i.1","kind":"song","catalogId":")";
+        body += id;
+        body += R"("}}})";
+    }
+    body += "]}";
+    scene.server.answer(am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "")->url,
+                        am::test::Answer{.body = body});
+    REQUIRE(scene.wait_until_loaded());
+    scene.state.track_source = am::common::TrackSource::Catalog;
+    scene.state.track_catalog_id = 2061;
+    scene.frame();
+
+    const ImGuiWindow* pane = nullptr;
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (std::string_view{window->Name}.find("##playlist_") != std::string_view::npos) {
+            pane = window;
+        }
+    }
+    REQUIRE(pane != nullptr);
+    // Clicks the button when it's there, and says where the playlist is scrolled to.
+    const auto click_it = [&] {
+        for (int y = 120; y < 330; y += 16) { // steps that can't miss it
+            for (int across = 20; across < static_cast<int>(pane->Size.x); across += 100) {
+                const float x = pane->Pos.x + static_cast<float>(across);
+                ImGui::GetIO().AddMousePosEvent(x, static_cast<float>(y));
+                scene.frame();
+                scene.frame();
+                const ImGuiContext& g = *ImGui::GetCurrentContext();
+                if (g.HoveredWindow == pane &&
+                    g.HoveredIdPreviousFrame == g.HoveredWindow->GetID("Show playing song")) {
+                    scene.click({x, static_cast<float>(y)});
+                    scene.frame();
+                    return pane->Scroll.y;
+                }
+            }
+        }
+        return pane->Scroll.y;
+    };
+
+    SECTION("far down") {
+        const float row = ImGui::GetFontSize() * 2.7f;
+        const float scroll = click_it();
+        CHECK(scroll > row * 55.0f);
+        CHECK(scroll < row * 65.0f);
+        CHECK_FALSE(scene.view.asked_queue_request());
+        CHECK(scene.view.take_scrolled());
+        CHECK_FALSE(scene.view.take_scrolled()); // told once
+    }
+    SECTION("with the queue panel beside it") {
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        scene.click(toggle_at(size, true));
+        REQUIRE(scene.view.queue_open());
+        CHECK(click_it() > 0.0f);
+    }
+    SECTION("near the top") {
+        scene.state.track_catalog_id = 2003;
+        CHECK(click_it() < ImGui::GetFontSize() * 2.7f * 4.0f);
+    }
+    SECTION("a song that isn't in it has no button") {
+        scene.state.track_catalog_id = 9999;
+        CHECK(click_it() == 0.0f);
+        CHECK_FALSE(scene.view.take_scrolled());
+    }
+    SECTION("nothing plays") {
+        scene.state.playback = am::common::PlaybackState::Stopped;
+        CHECK(click_it() == 0.0f);
+    }
+    const auto find = [&](const char* words) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        scene.press(ImGuiKey_F);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        scene.frame();
+        scene.type(words);
+    };
+    SECTION("to its place among those the find box found") {
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        SECTION("the whole width") {}
+        SECTION("the queue panel beside it") { scene.view.set_queue_open(true); }
+        scene.state.track_catalog_id = 2070; // Song 169, the 70th of all
+        find("6");
+        REQUIRE(scene.view.found());
+        CHECK(scene.view.found()->size() == 18);
+        CHECK(scene.view.found()->at(15) == 69);
+        const float row = ImGui::GetFontSize() * 2.7f;
+        const float scroll = click_it(); // "18 of 90" is beside it
+        CHECK(scroll > row * 4.0f);
+        CHECK(scroll < row * 16.0f);
+    }
+    SECTION("only the find box when there's no room") {
+        size = {640.0f, 400.0f};
+        ImGui::GetIO().DisplaySize = size;
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        scene.view.set_queue_open(true);
+        scene.frame();
+        scene.frame();
+        CHECK(click_it() == 0.0f);
+        find("song 160");
+        REQUIRE(scene.view.found());
+        CHECK(scene.view.found()->size() == 1);
+        CHECK(click_it() == 0.0f);
+    }
+    SECTION("the next song that plays") {
+        scene.state.track_catalog_id = 2031; // after a frame with another
+        const float scroll = click_it();
+        CHECK(scroll > ImGui::GetFontSize() * 2.7f * 25.0f);
+        CHECK(scroll < ImGui::GetFontSize() * 2.7f * 35.0f);
+    }
+    SECTION("not when the find box leaves it out") {
+        find("song 18");
+        REQUIRE(scene.view.found());
+        CHECK(scene.view.found()->size() == 11);
+        CHECK(click_it() == 0.0f);
+        CHECK_FALSE(scene.view.take_scrolled());
+    }
+}
+
 TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[library][queue]") {
     using am::client::Command;
     using am::client::CommandOutcome;
@@ -3003,6 +3479,42 @@ TEST_CASE("Copy link on a song copies its page at Apple and says so (#637)", "[l
           "Copied the link to \xE2\x80\x9CSodium Lights\xE2\x80\x9D");
     CHECK_FALSE(scene.view.asked_queue_request());
     CHECK(scene.view.song_menu().last_sent().empty());
+}
+
+TEST_CASE("the song in the player bar has its menu there (#750)", "[library][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const float em = ImGui::GetFontSize();
+    const ImVec2 song{em * 8.0f, size.y - em * 2.8f};
+
+    // Nothing plays, then the test tone: neither is a song at Apple.
+    scene.right_click(song);
+    CHECK(Scene::open_popups() == 0);
+    scene.state.has_track = true;
+    scene.state.playback = am::common::PlaybackState::Playing;
+    scene.state.track_source = am::common::TrackSource::Tone;
+    scene.state.track_title = "Last Bus";
+    scene.right_click(song);
+    CHECK(Scene::open_popups() == 0);
+
+    scene.state.track_source = am::common::TrackSource::Catalog;
+    scene.state.track_catalog_id = 1004;
+    scene.right_click(song);
+    REQUIRE(Scene::open_popups() == 1);
+    CHECK(scene.screen == Screen::Library); // only a left click opens the player
+
+    // The next song starts while the menu is up: it stays about this one.
+    scene.state.track_catalog_id = 1005;
+    scene.state.track_title = "Graph Theory";
+    scene.frame();
+    REQUIRE(Scene::open_popups() == 1);
+    const ImGuiWindow* menu = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+    scene.click({menu->Pos.x + em * 1.5f, menu->Pos.y + em * 1.2f}); // Add to queue
+    CHECK(Scene::open_popups() == 0);
+    CHECK(scene.view.song_menu().last_sent() == std::vector<std::uint64_t>{1004});
+    CHECK(scene.wait_for_command(am::client::Command::AppendQueue));
 }
 
 TEST_CASE("the Menu key opens a song's menu, and Enter picks from it", "[library][queue]") {
@@ -4186,6 +4698,61 @@ TEST_CASE("Albums lists the library's, and a click opens one with its songs (#60
     }
 }
 
+TEST_CASE("a chip goes under the one before it when there's no room beside it (#751)",
+          "[library][view]") {
+    const Headless imgui{{640.0f, 400.0f}};
+    // How far down the second chip is from the first, in a window `width` wide.
+    const auto drop = [](float width) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize({width, 200.0f});
+        ImGui::Begin("chips", nullptr, ImGuiWindowFlags_NoSavedSettings);
+        am::client::chip("Play###play", true);
+        const float first = ImGui::GetItemRectMin().y;
+        am::client::chip_beside("Shuffle");
+        am::client::chip("Shuffle", false);
+        const float down = ImGui::GetItemRectMin().y - first;
+        CHECK(ImGui::GetItemRectMax().x <= ImGui::GetWindowPos().x + width);
+        ImGui::End();
+        ImGui::Render();
+        return down;
+    };
+    CHECK(drop(400.0f) == 0.0f);
+    CHECK(drop(110.0f) > 0.0f);
+}
+
+TEST_CASE("Shuffle on an album turns shuffle on and plays it (#751)",
+          "[library][albums][shuffle]") {
+    using am::client::Command;
+    AlbumsScene s;
+    s.open();
+    s.open_first();
+    const auto chip = find_chip(s.scene, "Shuffle");
+    REQUIRE(chip);
+    CHECK_FALSE(s.scene.view.shuffle_shown());
+    const am::client::RequestId before = s.scene.link->stop();
+    s.scene.click(*chip);
+    CHECK(s.scene.view.shuffle_shown());
+    CHECK(s.scene.view.asked_queue_request() == before + 2);
+    CHECK(s.scene.wait_for_command(Command::ReplaceQueue));
+
+    // While it plays, Shuffle starts it over; shuffle is on by now.
+    s.scene.state.shuffle = true;
+    s.scene.state.has_queue = true;
+    s.scene.state.queue_revision = 5;
+    s.scene.state.playback = am::common::PlaybackState::Playing;
+    s.scene.state.last_result =
+        am::client::CommandResult{.id = before + 2,
+                                  .command = Command::ReplaceQueue,
+                                  .outcome = am::client::CommandOutcome::Ok};
+    s.scene.frame();
+    REQUIRE(s.scene.view.active_playlist_id() == "l.1");
+    const auto again = find_chip(s.scene, "Shuffle"); // "Playing" is wider than "Play"
+    REQUIRE(again);
+    const am::client::RequestId stopped = s.scene.link->stop();
+    s.scene.click(*again);
+    CHECK(s.scene.view.asked_queue_request() == stopped + 1);
+}
+
 TEST_CASE("an album plays from Play and from a double-clicked song (#607)", "[library][albums]") {
     using am::client::Command;
     using am::client::CommandOutcome;
@@ -4732,6 +5299,36 @@ TEST_CASE("an album and a playlist from the catalog can be saved (#674)", "[libr
     }
 }
 
+TEST_CASE("an album's and a playlist's link is their page at Apple, if they have one (#722)",
+          "[library][view]") {
+    using am::client::item_link;
+    CHECK(item_link("/v1/catalog/us/albums/55") == "https://music.apple.com/album/55");
+    CHECK(item_link("/v1/catalog/ca/playlists/pl.66") == "https://music.apple.com/playlist/pl.66");
+    CHECK(item_link("/v1/catalog/ca/playlists/pl.pm-20e9f373").empty()); // one user's mix
+    CHECK(item_link("/v1/me/library/albums/l.5").empty());
+    CHECK(item_link("/v1/me/library/playlists/p.5").empty());
+    CHECK(item_link("").empty());
+}
+
+TEST_CASE("Copy link on an album copies its page at Apple and says so (#722)", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    // Not the real clipboard.
+    static std::string copied;
+    copied.clear();
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        copied = text;
+    };
+    ItemSearchScene s;
+    s.show_items();
+    (void)s.open_album_menu();
+    pick_row(s.scene, 4); // after Favorite
+    CHECK(copied == "https://music.apple.com/album/55");
+    CHECK(Scene::open_popups() == 0);
+    CHECK(s.scene.view.song_menu().note() == "Copied the link to \xE2\x80\x9CSampler\xE2\x80\x9D");
+    CHECK_FALSE(s.scene.view.asked_queue_request());
+    CHECK_FALSE(s.scene.view.item_page_open());
+}
+
 TEST_CASE("what can't be saved has no entries for it (#674)", "[library][save]") {
     const Headless imgui{{960.0f, 600.0f}};
 
@@ -5126,6 +5723,161 @@ TEST_CASE("a screen there's no view for leaves the playlists (#684)", "[library]
     }
     REQUIRE(scene.wait_until_loaded());
     CHECK(scene.library.state().tracks_status == am::client::TracksStatus::Ready);
+}
+
+namespace {
+
+// Presses `key` with Ctrl, and `other` if there's one, and draws until it's done.
+void press_with_ctrl(Scene& scene, ImGuiKey key, ImGuiKey other = ImGuiKey_None) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    if (other != ImGuiKey_None) {
+        io.AddKeyEvent(other, true);
+    }
+    io.AddKeyEvent(key, true);
+    scene.frame();
+    io.AddKeyEvent(key, false);
+    if (other != ImGuiKey_None) {
+        io.AddKeyEvent(other, false);
+    }
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    scene.frame();
+    scene.frame();
+}
+
+} // namespace
+
+TEST_CASE("Ctrl+1 to Ctrl+5 open the side bar's screens (#723)", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    SearchScene s;
+    Scene& scene = s.scene;
+    am::client::HomeView home{scene.library};
+    am::client::AlbumsView albums{scene.library};
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    scene.view.set_home(&home);
+    scene.view.set_albums(&albums);
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    const auto ctrl = [&](ImGuiKey key) { press_with_ctrl(scene, key); };
+
+    SECTION("each opens its own") {
+        ctrl(ImGuiKey_1);
+        CHECK(scene.view.home_open());
+        CHECK(am::client::player_takes_keys());
+        ctrl(ImGuiKey_3);
+        CHECK(scene.view.albums_open());
+        CHECK_FALSE(scene.view.home_open());
+        ctrl(ImGuiKey_5);
+        CHECK(scene.view.settings_open());
+        CHECK_FALSE(scene.view.albums_open());
+        ctrl(ImGuiKey_4);
+        CHECK(scene.view.songs_open());
+        CHECK_FALSE(scene.view.settings_open());
+        CHECK(am::client::player_takes_keys());
+    }
+    SECTION("Search takes the keyboard, and gives it back") {
+        ctrl(ImGuiKey_2);
+        CHECK(scene.view.search_open());
+        CHECK(io.WantTextInput);
+        scene.press(ImGuiKey_Escape);
+        CHECK_FALSE(io.WantTextInput);
+        CHECK(am::client::player_takes_keys());
+        ctrl(ImGuiKey_2); // open already
+        CHECK(io.WantTextInput);
+        // From the box, too.
+        ctrl(ImGuiKey_3);
+        CHECK(scene.view.albums_open());
+        CHECK_FALSE(io.WantTextInput);
+        CHECK(am::client::player_takes_keys());
+    }
+    SECTION("signed out there are no songs to open") {
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        ctrl(ImGuiKey_4);
+        CHECK_FALSE(scene.view.songs_open());
+        ctrl(ImGuiKey_5);
+        CHECK(scene.view.settings_open());
+    }
+    SECTION("the player only makes way for one that can be opened") {
+        // What Ctrl+`key` says to the window while Now playing is up.
+        const auto pressed = [&](ImGuiKey key) {
+            io.AddKeyEvent(ImGuiMod_Ctrl, true);
+            io.AddKeyEvent(key, true);
+            ImGui::NewFrame();
+            const auto section = scene.view.section_pressed(scene.state);
+            ImGui::Render();
+            io.AddKeyEvent(key, false);
+            io.AddKeyEvent(ImGuiMod_Ctrl, false);
+            scene.frame();
+            scene.frame();
+            return section;
+        };
+        CHECK(pressed(ImGuiKey_4) == am::client::Section::Songs);
+        scene.state.auth = am::common::AuthState::SignedOut;
+        CHECK_FALSE(pressed(ImGuiKey_4));
+        CHECK(pressed(ImGuiKey_1) == am::client::Section::Home);
+        scene.state.has_auth = false; // not known yet
+        CHECK_FALSE(pressed(ImGuiKey_4));
+    }
+    SECTION("not while a slider is held") {
+        const PlayerBarLayout bar{{960.0f, 600.0f}};
+        io.AddMousePosEvent(bar.seek_left + bar.seek_width * 0.5f, bar.seek_y);
+        scene.frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        scene.frame();
+        REQUIRE(ImGui::IsAnyItemActive());
+        ctrl(ImGuiKey_5);
+        CHECK_FALSE(scene.view.settings_open());
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        scene.frame();
+        scene.frame();
+        ctrl(ImGuiKey_5);
+        CHECK(scene.view.settings_open());
+    }
+    SECTION("not with Shift or Alt too") {
+        for (const ImGuiKey other : {ImGuiMod_Shift, ImGuiMod_Alt}) {
+            press_with_ctrl(scene, ImGuiKey_1, other);
+            CHECK_FALSE(scene.view.home_open());
+        }
+    }
+    SECTION("not under a menu") {
+        REQUIRE(scene.open_song_menu(500.0f, 200, 420));
+        ctrl(ImGuiKey_5);
+        CHECK_FALSE(scene.view.settings_open());
+    }
+    SECTION("without Ctrl they do nothing") {
+        scene.press(ImGuiKey_5);
+        CHECK_FALSE(scene.view.settings_open());
+    }
+}
+
+TEST_CASE("Ctrl+2 goes back to Search from the pages opened over it (#723)", "[library][view]") {
+    SECTION("an artist's") {
+        ArtistScene s;
+        s.artist_is(ArtistScene::kSongs);
+        s.open_artist();
+        press_with_ctrl(s.scene, ImGuiKey_2);
+        CHECK_FALSE(s.search_view.artist_open());
+        CHECK(s.scene.view.search_open());
+        CHECK(ImGui::GetIO().WantTextInput);
+    }
+    SECTION("an album's") {
+        const Headless imgui{{960.0f, 600.0f}};
+        ItemSearchScene s;
+        am::client::AlbumsView albums{s.scene.library};
+        s.scene.view.set_albums(&albums);
+        s.songs_at("albums", "55", kTracksP1Json);
+        s.show_items();
+        (void)s.open_album_menu();
+        s.scene.click(last_in_menu());
+        REQUIRE(s.scene.view.item_page_open());
+        press_with_ctrl(s.scene, ImGuiKey_2);
+        CHECK_FALSE(s.scene.view.item_page_open());
+        CHECK(s.scene.view.search_open());
+        CHECK(ImGui::GetIO().WantTextInput);
+    }
 }
 
 TEST_CASE("the screen to remember follows the side bar, but not to Settings (#684)",

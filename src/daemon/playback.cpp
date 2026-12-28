@@ -427,6 +427,10 @@ bool Playback::set_state(PlaybackState wanted) noexcept {
         seeking_->resume = wanted;
     } else {
         audio_.set_state(wanted);
+        if (wanted == PlaybackState::Stopped) {
+            // render() rewinds too, but not if Play comes before it has faded out.
+            audio_.set_position_frames(0);
+        }
     }
     return true;
 }
@@ -507,6 +511,14 @@ std::chrono::steady_clock::time_point Playback::now() const {
 void Playback::page_asked() {
     if (!silent_since_) {
         silent_since_ = now();
+    }
+    if (std::exchange(retried_load_, 0) != song_load_ || !uses_page(source_)) {
+        return;
+    }
+    const microseconds at =
+        seeking_ ? seeking_->to : microseconds{static_cast<std::int64_t>(audio_.position_micros())};
+    if (at > microseconds::zero()) {
+        call(hooks_.seek_page, at);
     }
 }
 
@@ -605,9 +617,13 @@ void Playback::let_page_back_in(const Switch& done) noexcept {
 void Playback::finish_seek() {
     const Seek done = *seeking_;
     seeking_.reset();
-    audio_.set_position_frames(frames_in(done.to, audio_.sample_rate_hz()));
-    if (source_ == TrackSource::Tone) {
-        audio_.top_up(sine_);
+    if (done.resume == PlaybackState::Stopped) {
+        audio_.set_position_frames(0); // as in set_state()
+    } else {
+        audio_.set_position_frames(frames_in(done.to, audio_.sample_rate_hz()));
+        if (source_ == TrackSource::Tone) {
+            audio_.top_up(sine_);
+        }
     }
     audio_.set_state(done.resume);
     call(hooks_.seeked);
@@ -630,17 +646,13 @@ void Playback::request_song(bool again) {
 }
 
 // The reloaded page starts the song at 0 but the audio position didn't move (#382), so seek it
-// there too, after the load.
+// there too, after the load. That's in page_asked(): the keyring may have to be read before it.
 void Playback::retry_song() {
     song_retried_ = true;
-    const microseconds at =
-        seeking_ ? seeking_->to : microseconds{static_cast<std::int64_t>(audio_.position_micros())};
     call(hooks_.reload_page);
     silent_since_.reset();
+    retried_load_ = song_load_ + 1; // request_song()'s
     request_song(false);
-    if (at > microseconds::zero() && uses_page(source_)) {
-        call(hooks_.seek_page, at);
-    }
 }
 
 void Playback::stop_song() {
@@ -808,8 +820,9 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
             return PageVerdict::PlayNext;
         }
         // Skip an unplayable song. Other errors would fail every song, except that one network
-        // error may be MusicKit wedged (#373).
-        if (event.error == PageError::Network && !song_retried_) {
+        // error may be MusicKit wedged (#373), and the keyring may have a newer token (#765).
+        if ((event.error == PageError::Network || event.error == PageError::Token) &&
+            !song_retried_) {
             return PageVerdict::Retry;
         }
         return event.error == PageError::NotFound || event.error == PageError::NotPlayable

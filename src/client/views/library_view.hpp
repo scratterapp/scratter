@@ -37,6 +37,9 @@ namespace am::client {
 
 class CoverArt;
 
+// The side bar's own entries, in its order: Ctrl+1 to Ctrl+5 open them (#723).
+enum class Section : std::uint8_t { Home, Search, Albums, Songs, Settings };
+
 class LibraryView {
   public:
     // Everything passed in, here or to the setters below, must outlive the view.
@@ -95,14 +98,22 @@ class LibraryView {
     // All the library's songs (#679), rather than a playlist's.
     [[nodiscard]] bool songs_open() const { return open_id_ == kLibrarySongsId; }
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+    [[nodiscard]] const SeekBar& seek_bar() const { return seek_; }
     [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
     [[nodiscard]] bool autoplay_shown() const { return autoplay_.shown(); }
     [[nodiscard]] const SongMenu& song_menu() const { return song_menu_; }
 
     [[nodiscard]] bool note_shown() const { return !song_menu_.note().empty(); }
     [[nodiscard]] bool queue_open() const { return queue_open_; }
+    // Opened, it starts at the song that plays. Call after set_queue().
+    void set_queue_open(bool open);
     // `request` changes the queue but not what it came from.
     void keep_active_playlist(RequestId request, const DaemonState& state);
+    // For the Shuffle beside Play, before its songs are queued.
+    void turn_shuffle_on(const DaemonState& state, DaemonLink& link);
+    // Whether the time at the end of the position bar is what's left of the song (#721).
+    [[nodiscard]] bool time_left() const { return time_left_; }
+    void set_time_left(bool left) { time_left_ = left; }
     [[nodiscard]] float volume_width() const { return volume_width_; }
     [[nodiscard]] float volume_gap() const { return volume_gap_; }
     struct SentQueueEdit {
@@ -122,8 +133,16 @@ class LibraryView {
     [[nodiscard]] std::string_view active_playlist_id() const { return active_playlist_id_; }
     [[nodiscard]] std::string_view active_playlist_name() const { return active_playlist_name_; }
 
+    // The section whose keys were pressed, if it can be opened. Not while a question
+    // is up or a slider is held, as for mini_chord_pressed(). Only during a frame.
+    [[nodiscard]] std::optional<Section> section_pressed(const DaemonState& state) const;
+
   private:
     void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib);
+    // Whether the side bar has it: Songs only when signed in.
+    [[nodiscard]] bool has_section(Section section, const DaemonState& state) const;
+    // What a click on it in the side bar does. It has to have it.
+    void go_to(Section section, LibraryState& lib);
     // The box and the sort menu over the playlists, and the rows they leave.
     [[nodiscard]] const std::vector<std::size_t>&
     draw_playlist_tools(const std::shared_ptr<const PlaylistListPage>& page);
@@ -132,9 +151,18 @@ class LibraryView {
     void follow_item_page();
     // The box above a playlist's songs (#623), and how many it found.
     void draw_find_box(std::span<const net::Song> tracks);
+    // The rows to list and their order, or null for all of them in the playlist's own.
+    [[nodiscard]] const std::vector<std::size_t>* rows_to_list() const {
+        return find_.rows ? &*find_.rows : find_.sorted ? &*find_.sorted : nullptr;
+    }
+    // Keeps find_.playing_line, looking through the songs only when it can have changed.
+    void follow_playing_line(std::span<const net::Song> tracks, std::uint64_t playing);
+    // The button next to it that goes to the song that plays, when it's listed
+    // and there's room (#724). Whether it was clicked.
+    [[nodiscard]] bool draw_show_playing() const;
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
-                         const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
+                         std::uint64_t daemon_position, DaemonLink& link, Screen& screen);
     void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_id,
                         std::string_view playlist_name, const DaemonState& state, DaemonLink& link);
     void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);
@@ -180,6 +208,10 @@ class LibraryView {
         SongOrder sorted_by;                            // `sorted` and `rows` are for this
         // Every row in that order, or none in the playlist's own.
         std::optional<std::vector<std::size_t>> sorted;
+        // The line of the song that plays among those listed, or none; for song
+        // `line_of`, and nothing there to look again.
+        std::optional<std::size_t> playing_line;
+        std::optional<std::uint64_t> line_of;
     };
     Find find_;
     FindBox playlist_find_;
@@ -199,12 +231,23 @@ class LibraryView {
         std::string playlist_id;
         std::string playlist_name;
         std::optional<bool> done;
+
+        // One that keeps the playlist.
+        [[nodiscard]] static QueueChange keeping(RequestId request) {
+            return {.request = request,
+                    .same_playlist = true,
+                    .playlist_id = {},
+                    .playlist_name = {},
+                    .done = {}};
+        }
     };
     std::vector<QueueChange> pending_changes_;
     std::optional<std::uint32_t> pending_before_revision_;
     std::string active_playlist_id_;
     std::string active_playlist_name_;
     std::optional<std::uint32_t> active_playlist_revision_;
+    std::uint32_t late_revisions_ = 0; // how many more of our own may come after it
+    RequestId last_change_ = 0;        // the newest change that may bring one
     std::mt19937_64 rng_;
 
     int slider_volume_ = 0;
@@ -218,6 +261,7 @@ class LibraryView {
     AutoplayButton autoplay_;
 
     SeekBar seek_;
+    bool time_left_ = false;
     float volume_width_ = 0.0f;
     float volume_gap_ = 0.0f;
 };

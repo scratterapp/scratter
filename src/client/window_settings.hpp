@@ -1,23 +1,27 @@
 #pragma once
 
 // What the window remembers for next time: the theme (#464), the text size
-// (#683), where it was (#610), where the mini player was (#672), how albums and
-// playlists are sorted (#666) and which screen of the library was open (#684).
+// (#683), whether the player shows the time left (#721), where it was (#610),
+// where the mini player was (#672), how albums and playlists are sorted (#666),
+// which screen of the library was open (#684) and whether the queue was (#727).
 // Lines of key=value in window.ini, in the folder pal::settings_dir() gives,
 // next to the daemon's settings.ini:
 //
 //   theme=midnight
 //   text_size=large
+//   clock=left
 //   place=200,120,1024,600
 //   maximized=yes
 //   mini=1500,40,400,160
 //   screen=albums
+//   queue=open
 //
 // `place` is x, y, width and height, as SDL counts them, and `maximized` is only
 // there for a window that was. `mini` is the mini player's, apart from the big
 // window's so that neither takes the other's. `text_size` is only there when it
 // isn't normal, `albums_sort` and `playlists_sort` when it isn't by name, and
-// `screen` isn't there for the playlists.
+// `screen` isn't there for the playlists. `clock` and `queue` are only there
+// like this.
 //
 // A file of its own, since the window and the daemon run and save at the same
 // time. Someone may have edited it, or a newer window written it: a line it
@@ -73,11 +77,13 @@ struct WindowPlace {
 struct WindowSettings {
     ThemeId theme = kThemes[0].id;
     TextSize text_size = TextSize::Normal;
+    bool time_left = false;                               // rather than the song's length (#721)
     std::optional<WindowPlace> place = std::nullopt;      // none before the first close
     std::optional<WindowPlace> mini_place = std::nullopt; // never maximized
     ListSort albums_sort = ListSort::Name;
     ListSort playlists_sort = ListSort::Name; // never by artist
     LibraryScreen screen = LibraryScreen::Playlists;
+    bool queue_open = false; // the panel (#727)
 
     friend bool operator==(const WindowSettings&, const WindowSettings&) = default;
 };
@@ -90,6 +96,9 @@ struct WindowSettings {
             text += size.key;
             text += '\n';
         }
+    }
+    if (settings.time_left) {
+        text += "clock=left\n";
     }
     if (const auto& place = settings.place) {
         text += "place=" + std::to_string(place->x) + "," + std::to_string(place->y) + "," +
@@ -114,6 +123,9 @@ struct WindowSettings {
             text += screen.key;
             text += '\n';
         }
+    }
+    if (settings.queue_open) {
+        text += "queue=open\n";
     }
     return text;
 }
@@ -163,6 +175,8 @@ struct WindowSettings {
         }
         if (line == "maximized=yes") {
             maximized = true;
+        } else if (line == "clock=left") {
+            settings.time_left = true;
         } else if (line.starts_with(kPlaceKey)) {
             settings.place = read_window_place(line.substr(kPlaceKey.size()));
         } else if (line.starts_with(kMiniKey)) {
@@ -172,6 +186,8 @@ struct WindowSettings {
         } else if (line.starts_with(kPlaylistsKey)) {
             const ListSort sort = sort_from_key(line.substr(kPlaylistsKey.size()));
             settings.playlists_sort = sort == ListSort::Added ? sort : ListSort::Name;
+        } else if (line == "queue=open") {
+            settings.queue_open = true;
         } else if (line.starts_with(kScreenKey)) {
             for (const LibraryScreenKey& screen : kLibraryScreens) {
                 if (line.substr(kScreenKey.size()) == screen.key) {
@@ -214,6 +230,32 @@ window_settings_file(const std::filesystem::path& folder) {
 [[nodiscard]] inline std::expected<void, std::error_code>
 save_window_settings(const std::filesystem::path& folder, const WindowSettings& settings) {
     return replace_small_file(window_settings_file(folder), window_settings_text(settings));
+}
+
+// Saves what's different in `now` from `before`. The rest stays as the file has it:
+// another window may have saved something meanwhile.
+[[nodiscard]] inline std::expected<void, std::error_code>
+save_window_changes(const std::filesystem::path& folder, const WindowSettings& before,
+                    const WindowSettings& now) {
+    if (now == before) {
+        return {};
+    }
+    WindowSettings saved = load_window_settings(folder);
+    const auto take = [&](auto WindowSettings::* setting) {
+        if (now.*setting != before.*setting) {
+            saved.*setting = now.*setting;
+        }
+    };
+    take(&WindowSettings::theme);
+    take(&WindowSettings::text_size);
+    take(&WindowSettings::time_left);
+    take(&WindowSettings::place);
+    take(&WindowSettings::mini_place);
+    take(&WindowSettings::albums_sort);
+    take(&WindowSettings::playlists_sort);
+    take(&WindowSettings::screen);
+    take(&WindowSettings::queue_open);
+    return save_window_settings(folder, saved);
 }
 
 } // namespace am::client

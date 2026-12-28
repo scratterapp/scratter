@@ -38,6 +38,8 @@ enum class Opcode : std::uint8_t {
     Pong = 0x04,
     AuthEscalationReq = 0x05,
     AuthStatusEvent = 0x06,
+    QuitReq = 0x07,
+    WindowClosingReq = 0x08,
 
     // Playback transport control (0x10 - 0x1F)
     LoadTrackReq = 0x10,
@@ -69,7 +71,7 @@ enum class Opcode : std::uint8_t {
     CommandAck = 0x80,
     CommandNak = 0x81,
     TrackChangedEvent = 0x82,
-    EmeErrorEvent = 0x83,
+    PlaybackProblemEvent = 0x83,
     PlaybackStateEvent = 0x84,
     RaiseWindowEvent = 0x85,
     QueueChangedEvent = 0x86,
@@ -77,6 +79,7 @@ enum class Opcode : std::uint8_t {
     SignInPageEvent = 0x88,
     EqualizerEvent = 0x89,
     StationResultEvent = 0x8A,
+    QuitEvent = 0x8B,
 };
 
 [[nodiscard]] constexpr bool is_known_opcode(Opcode opcode) noexcept {
@@ -87,6 +90,8 @@ enum class Opcode : std::uint8_t {
     case Opcode::Pong:
     case Opcode::AuthEscalationReq:
     case Opcode::AuthStatusEvent:
+    case Opcode::QuitReq:
+    case Opcode::WindowClosingReq:
     case Opcode::LoadTrackReq:
     case Opcode::PlayReq:
     case Opcode::PauseReq:
@@ -112,7 +117,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::CommandAck:
     case Opcode::CommandNak:
     case Opcode::TrackChangedEvent:
-    case Opcode::EmeErrorEvent:
+    case Opcode::PlaybackProblemEvent:
     case Opcode::PlaybackStateEvent:
     case Opcode::RaiseWindowEvent:
     case Opcode::QueueChangedEvent:
@@ -120,6 +125,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::SignInPageEvent:
     case Opcode::EqualizerEvent:
     case Opcode::StationResultEvent:
+    case Opcode::QuitEvent:
         return true;
     }
     return false;
