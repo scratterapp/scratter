@@ -2,7 +2,7 @@
 //
 //   scratterd [--name NAME] [--no-audio | --exclusive] [--tone-length SECONDS]
 //             [--tone | --test-film | --clear-film] [--widevine-dir DIR]
-//             [--no-sandbox] [--ui PROGRAM] [--vault SERVICE] [--crash-dumps]
+//             [--no-sandbox] [--ui PROGRAM] [--vault SERVICE] [--crash-dumps] [--help]
 //
 //   --name NAME   listen on endpoint NAME and publish telemetry as
 //                 NAME_telemetry_v2 (default: the daemon's own name, which is
@@ -53,6 +53,7 @@
 //   --crash-dumps keep the system's crash dumps, for finding out why a release
 //                 build crashed. A dump can hold the sign-in, so a release
 //                 build turns them off (#299); a debug build never does.
+//   --help, -h    print the options and quit.
 //
 // Exit codes: 0 after a clean shutdown (Ctrl-C or SIGTERM), 1 if setting
 // something up failed, 2 for bad arguments, 3 if a daemon is already running.
@@ -111,11 +112,13 @@
 #include "daemon/tick_deadline.hpp"
 #include "daemon/tray_actions.hpp"
 #include "daemon/token_reader.hpp"
+#include "daemon/token_updater.hpp"
 #include "daemon/user_token.hpp"
 #include "ipc_channel.hpp"
 #include "browser_files.hpp"
 #include "crash_dumps.hpp"
 #include "media_controls.hpp"
+#include "net/token_update.hpp"
 #include "process_launch.hpp"
 #include "reactor.hpp"
 #include "realtime.hpp"
@@ -185,8 +188,27 @@ struct Options {
     std::string ui_program;                 // --ui; empty: am-ui next to the daemon
     std::string vault_service{am::pal::kVaultService}; // --vault
     bool crash_dumps = false;                          // --crash-dumps
+    bool help = false;                                 // --help
     am::daemon::BrowserHostOptions cef;
 };
+
+// %s is the program's name.
+constexpr const char* kUsage =
+    "usage: %s [OPTIONS]\n"
+    "\n"
+    "  --name NAME            the name amctl and am-ui find this daemon by\n"
+    "  --no-audio             don't open the sound card\n"
+    "  --exclusive            take the sound card for this daemon alone\n"
+    "  --tone                 play a 440 Hz test tone from the start\n"
+    "  --tone-length SECONDS  give the tone an end\n"
+    "  --test-film            play the Widevine test film from the start\n"
+    "  --clear-film           the same film without encryption\n"
+    "  --widevine-dir DIR     where the Widevine module is installed\n"
+    "  --no-sandbox           run the browser without its sandbox, to find a fault\n"
+    "  --ui PROGRAM           the window to start when the desktop asks for it\n"
+    "  --vault SERVICE        keep the Apple ID sign-in in this keyring entry\n"
+    "  --crash-dumps          keep crash dumps in a release build\n"
+    "  --help, -h             print this\n";
 
 std::optional<Options> parse_arguments(std::span<char*> args) {
     Options options;
@@ -224,6 +246,9 @@ std::optional<Options> parse_arguments(std::span<char*> args) {
             options.vault_service = args[++i];
         } else if (arg == "--crash-dumps") {
             options.crash_dumps = true;
+        } else if (arg == "--help" || arg == "-h") {
+            options.help = true;
+            return options;
         } else {
             return std::nullopt;
         }
@@ -298,12 +323,12 @@ std::expected<am::pal::AudioSink, std::error_code> open_sink(bool exclusive,
 int run_daemon(int argc, char** argv) {
     const auto options = parse_arguments(std::span(argv, static_cast<std::size_t>(argc)));
     if (!options) {
-        std::fprintf(stderr,
-                     "usage: %s [--name NAME] [--no-audio | --exclusive] [--tone-length SECONDS] "
-                     "[--tone | --test-film | --clear-film] [--widevine-dir DIR] [--no-sandbox] "
-                     "[--ui PROGRAM] [--vault SERVICE] [--crash-dumps]\n",
-                     argv[0]);
+        std::fprintf(stderr, kUsage, argv[0]);
         return kExitBadArguments;
+    }
+    if (options->help) {
+        std::printf(kUsage, argv[0]);
+        return 0;
     }
 #ifdef NDEBUG
     if (!options->crash_dumps) {
@@ -440,6 +465,7 @@ int run_daemon(int argc, char** argv) {
     // Whether a sign-in is waiting for the developer token, which the
     // sign-in page needs before MusicKit can sign in.
     bool sign_in_wants_token = false;
+    bool updater_asks_keyring_again = false;
     // The clients that asked to sign in, oldest first, each waiting for an
     // address of the sign-in page. The host makes one for each
     // BrowserHost::sign_in() call, in order, so the next one is the front's.
@@ -603,7 +629,9 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         std::fprintf(stderr, "reading the developer token from the keyring\n");
-        token_reader.start(load); // on_token() loads the song if this is still its load
+        using Want = am::daemon::TokenReader::Want;
+        // on_token() loads the song if this is still its load.
+        token_reader.start(load, playback->song_retried() ? Want::NewToken : Want::AnyToken);
     };
 
     playback.emplace(
@@ -829,6 +857,7 @@ int run_daemon(int argc, char** argv) {
                     case AuthAction::Query:
                         // A keyring that wouldn't open last time may now.
                         (void)user_token.read_again_if_refused();
+                        updater_asks_keyring_again = true;
                         return AuthAnswer{.status = CommandStatus::Ok, .answer_now = true};
                     case AuthAction::SignOut: {
                         const auto signed_out = page_sign_in.sign_out();
@@ -1207,7 +1236,7 @@ int run_daemon(int argc, char** argv) {
             return;
         case PageVerdict::Retry:
             std::fprintf(stderr,
-                         "Apple Music song %llu failed on the network; loading the "
+                         "Apple Music song %llu failed; loading the "
                          "page again and trying once more\n",
                          static_cast<unsigned long long>(playback->song_id()));
             playback->retry_song();
@@ -1274,6 +1303,28 @@ int run_daemon(int argc, char** argv) {
         }
     };
 
+    // Starts once the keyring has answered for the sign-in, so the two don't both bring up its
+    // password prompt, and never without a keyring, as there's nowhere to save a token.
+    std::optional<am::daemon::TokenUpdater> token_updater;
+    auto start_token_updater = [&] {
+        using am::common::AuthState;
+        const auto source = am::net::built_in_token_source();
+        if (!source || quitting || user_token.state() == AuthState::Checking ||
+            user_token.state() == AuthState::Unavailable) {
+            return;
+        }
+        if (token_updater) {
+            if (std::exchange(updater_asks_keyring_again, false)) {
+                token_updater->ask_keyring_again();
+            }
+            return;
+        }
+        token_updater.emplace(
+            am::daemon::TokenUpdater::Setup{.url = std::string(source->url),
+                                            .team_id = std::string(source->team_id),
+                                            .vault = am::daemon::TokenUpdater::keyring()});
+    };
+
     if (playback->source() == TrackSource::None) {
         std::fprintf(stderr, "%s: stopped, nothing loaded, listening as %s. Ctrl-C quits.\n",
                      am::common::kDaemonName.data(), name);
@@ -1304,6 +1355,7 @@ int run_daemon(int argc, char** argv) {
         ran = reactor->run_once(kIdleTickInterval);
         take_from_other_threads();
         warm_up_if_due();
+        start_token_updater();
         settings_keeper.update(current_settings(), am::daemon::SettingsKeeper::Clock::now());
     }
     // A change made just before quitting.
@@ -1320,6 +1372,7 @@ int run_daemon(int argc, char** argv) {
     if (sink) {
         (void)sink->stop();
     }
+    token_updater.reset(); // after the sound, in case it takes a moment
     if (locked) {
         (void)am::pal::unlock_memory(audio->ring_bytes());
     }
@@ -1347,11 +1400,12 @@ int run_daemon(int argc, char** argv) {
 int main(int argc, char** argv) {
     const int code = run_daemon(argc, argv);
     // Everything of ours is closed and cleaned up by now. A keyring read
-    // still waiting on a password prompt can't be stopped, so leave without
+    // still waiting on a password prompt, or a download on DNS, can't be stopped, so leave without
     // the global destructors that would run under it (token_reader.hpp,
-    // user_token.hpp).
-    if (am::daemon::TokenReader::reads_under_way() || am::daemon::UserToken::calls_under_way()) {
-        std::fprintf(stderr, "not waiting for the keyring's password prompt\n");
+    // user_token.hpp, token_updater.hpp).
+    if (am::daemon::TokenReader::reads_under_way() || am::daemon::UserToken::calls_under_way() ||
+        am::daemon::TokenUpdater::thread_under_way()) {
+        std::fprintf(stderr, "not waiting for the keyring or the network\n");
         std::fflush(stderr);
         std::_Exit(code);
     }
