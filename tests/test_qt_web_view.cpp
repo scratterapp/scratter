@@ -1080,27 +1080,6 @@ TEST_CASE("WebView takes very quiet music for sound, not for its end") {
     CHECK(cut_short.load() == 0);
 }
 
-TEST_CASE("WebView hands over a media element's audio while it plays, and nothing once paused") {
-    Seen seen;
-    Heard heard;
-    const Pages pages = test_pages();
-    WebView::Options options = options_for(seen, pages);
-    options.on_audio = [&heard](std::span<const float* const> channels,
-                                std::size_t frames) noexcept { heard.take(channels, frames); };
-    auto view = start(std::move(options));
-    if (!view) {
-        return;
-    }
-
-    const auto playing = load_page(*view, seen, "element.html");
-    REQUIRE(playing);
-    REQUIRE(seen.wait_line("am:playing"));
-    REQUIRE(heard.wait_for(48000 * 3 / 2));
-    check_tone(heard, 0, 48000, 750.0, 0.5 / std::sqrt(2.0));
-    view->run_script(playing->load, "window.player.pause()");
-    CHECK(heard.stays_quiet());
-}
-
 // The page only says so once its main thread gets to it, and the sound that came
 // before would be missing from the start of the song.
 TEST_CASE("WebView hands over a media element's audio before the page says it plays") {
@@ -1124,6 +1103,27 @@ TEST_CASE("WebView hands over a media element's audio before the page says it pl
     REQUIRE(load_page(*view, seen, "untold.html"));
     REQUIRE(heard.wait_for(48000 * 3 / 2));
     check_tone(heard, 0, 48000, 750.0, 0.5 / std::sqrt(2.0));
+}
+
+TEST_CASE("WebView hands over a media element's audio while it plays, and nothing once paused") {
+    Seen seen;
+    Heard heard;
+    const Pages pages = test_pages();
+    WebView::Options options = options_for(seen, pages);
+    options.on_audio = [&heard](std::span<const float* const> channels,
+                                std::size_t frames) noexcept { heard.take(channels, frames); };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+
+    const auto playing = load_page(*view, seen, "element.html");
+    REQUIRE(playing);
+    REQUIRE(seen.wait_line("am:playing"));
+    REQUIRE(heard.wait_for(48000 * 3 / 2));
+    check_tone(heard, 0, 48000, 750.0, 0.5 / std::sqrt(2.0));
+    view->run_script(playing->load, "window.player.pause()");
+    CHECK(heard.stays_quiet());
 }
 
 TEST_CASE("WebView's audio never goes past full scale or stops being a number") {
