@@ -2,7 +2,7 @@
 //
 //   scratterd [--name NAME] [--no-audio | --exclusive] [--tone-length SECONDS]
 //             [--tone | --test-film | --clear-film] [--widevine-dir DIR]
-//             [--no-sandbox] [--ui PROGRAM] [--vault SERVICE] [--crash-dumps]
+//             [--no-sandbox] [--ui PROGRAM] [--vault SERVICE] [--crash-dumps] [--help]
 //
 //   --name NAME   listen on endpoint NAME and publish telemetry as
 //                 NAME_telemetry_v2 (default: the daemon's own name, which is
@@ -53,6 +53,7 @@
 //   --crash-dumps keep the system's crash dumps, for finding out why a release
 //                 build crashed. A dump can hold the sign-in, so a release
 //                 build turns them off (#299); a debug build never does.
+//   --help, -h    print the options and quit.
 //
 // Exit codes: 0 after a clean shutdown (Ctrl-C or SIGTERM), 1 if setting
 // something up failed, 2 for bad arguments, 3 if a daemon is already running.
@@ -185,8 +186,27 @@ struct Options {
     std::string ui_program;                 // --ui; empty: am-ui next to the daemon
     std::string vault_service{am::pal::kVaultService}; // --vault
     bool crash_dumps = false;                          // --crash-dumps
+    bool help = false;                                 // --help
     am::daemon::BrowserHostOptions cef;
 };
+
+// %s is the program's name.
+constexpr const char* kUsage =
+    "usage: %s [OPTIONS]\n"
+    "\n"
+    "  --name NAME            the name amctl and am-ui find this daemon by\n"
+    "  --no-audio             don't open the sound card\n"
+    "  --exclusive            take the sound card for this daemon alone\n"
+    "  --tone                 play a 440 Hz test tone from the start\n"
+    "  --tone-length SECONDS  give the tone an end\n"
+    "  --test-film            play the Widevine test film from the start\n"
+    "  --clear-film           the same film without encryption\n"
+    "  --widevine-dir DIR     where the Widevine module is installed\n"
+    "  --no-sandbox           run the browser without its sandbox, to find a fault\n"
+    "  --ui PROGRAM           the window to start when the desktop asks for it\n"
+    "  --vault SERVICE        keep the Apple ID sign-in in this keyring entry\n"
+    "  --crash-dumps          keep crash dumps in a release build\n"
+    "  --help, -h             print this\n";
 
 std::optional<Options> parse_arguments(std::span<char*> args) {
     Options options;
@@ -224,6 +244,9 @@ std::optional<Options> parse_arguments(std::span<char*> args) {
             options.vault_service = args[++i];
         } else if (arg == "--crash-dumps") {
             options.crash_dumps = true;
+        } else if (arg == "--help" || arg == "-h") {
+            options.help = true;
+            return options;
         } else {
             return std::nullopt;
         }
@@ -298,12 +321,12 @@ std::expected<am::pal::AudioSink, std::error_code> open_sink(bool exclusive,
 int run_daemon(int argc, char** argv) {
     const auto options = parse_arguments(std::span(argv, static_cast<std::size_t>(argc)));
     if (!options) {
-        std::fprintf(stderr,
-                     "usage: %s [--name NAME] [--no-audio | --exclusive] [--tone-length SECONDS] "
-                     "[--tone | --test-film | --clear-film] [--widevine-dir DIR] [--no-sandbox] "
-                     "[--ui PROGRAM] [--vault SERVICE] [--crash-dumps]\n",
-                     argv[0]);
+        std::fprintf(stderr, kUsage, argv[0]);
         return kExitBadArguments;
+    }
+    if (options->help) {
+        std::printf(kUsage, argv[0]);
+        return 0;
     }
 #ifdef NDEBUG
     if (!options->crash_dumps) {
@@ -603,7 +626,9 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         std::fprintf(stderr, "reading the developer token from the keyring\n");
-        token_reader.start(load); // on_token() loads the song if this is still its load
+        using Want = am::daemon::TokenReader::Want;
+        // on_token() loads the song if this is still its load.
+        token_reader.start(load, playback->song_retried() ? Want::NewToken : Want::AnyToken);
     };
 
     playback.emplace(
@@ -1207,7 +1232,7 @@ int run_daemon(int argc, char** argv) {
             return;
         case PageVerdict::Retry:
             std::fprintf(stderr,
-                         "Apple Music song %llu failed on the network; loading the "
+                         "Apple Music song %llu failed; loading the "
                          "page again and trying once more\n",
                          static_cast<unsigned long long>(playback->song_id()));
             playback->retry_song();
