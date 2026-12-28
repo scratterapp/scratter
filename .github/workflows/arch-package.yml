@@ -19,9 +19,17 @@ on:
       - "src/pal/interfaces/web_view.hpp"
       - "src/pal/linux/qt_*"
       - "src/pal/linux/browser_*"
+      - "src/client/CMakeLists.txt"
       - "src/daemon/browser_host/**"
+      - "tests/CMakeLists.txt"
+      - "tests/daemon_process.hpp"
+      - "tests/private_bus.hpp"
+      - "tests/test_daemon_link.cpp"
+      - "tests/test_keyring.hpp"
       - "tests/test_qt_web_view.cpp"
+      - "tests/test_web_view.cpp"
       - "tests/test_web_view_host.cpp"
+      - "tests/test_web_view_page.cpp"
 
 permissions:
   contents: read

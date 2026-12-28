@@ -60,7 +60,8 @@ in_build_container() {
 
     step "Check its dependencies"
     pacman -S --noconfirm --noprogressbar --needed namcap desktop-file-utils
-    namcap PKGBUILD "$package" | tee /tmp/namcap
+    # The PKGBUILD as people get it, not the copy here with another source.
+    namcap src/scratter/packaging/linux/PKGBUILD "$package" | tee /tmp/namcap
     # The licenses it misses are in THIRD_PARTY_NOTICES.txt.
     if grep ' E: ' /tmp/namcap | grep -v 'Uncommon license identifiers'; then
         fail "namcap found the errors above"
@@ -73,8 +74,10 @@ in_build_container() {
     # lists the tests of programs that weren't built, so it gets the names of these.
     local test
     for test in "${browser_tests[@]}"; do
-        "src/build/tests/$test" --list-tests --verbosity quiet
+        runuser -u builder -- "src/build/tests/$test" --list-tests --verbosity quiet
     done > /tmp/tests
+    # These are only in tests/CMakeLists.txt.
+    printf '%s\n' am-ui_loads_no_qt amctl_loads_no_qt qt_web_view_ignores_environment >> /tmp/tests
     runuser -u builder -- env LANG=C.UTF-8 XDG_RUNTIME_DIR="$(runuser -u builder -- mktemp -d)" \
         dbus-run-session -- ctest --test-dir src/build --tests-from-file /tmp/tests \
         -j "$(nproc)" --timeout 120 --output-on-failure
@@ -102,8 +105,8 @@ in_plain_container() {
     step "Remove the package"
     pacman -R --noconfirm --noprogressbar scratter
     local file
-    while read -r file; do
-        [ ! -e "$file" ] || fail "removing the package left $file"
+    while IFS= read -r file; do
+        if [ -e "$file" ] || [ -L "$file" ]; then fail "removing the package left $file"; fi
     done < /tmp/files
 }
 
@@ -121,10 +124,10 @@ as_listener() {
     local log=~/.local/state/scratter/scratterd.log
     # The window starts the daemon.
     timeout 20 bash -c 'until amctl ping 2> /dev/null; do sleep 0.2; done' ||
-        { cat "$log"; fail "the window didn't start the daemon"; }
+        { cat "$log" 2> /dev/null || true; fail "the window didn't start the daemon"; }
     daemon=$(pgrep -x scratterd)
     timeout 20 bash -c 'until grep -q "web view started" "$0"; do sleep 0.2; done' "$log" ||
-        { cat "$log"; fail "the daemon didn't start QtWebEngine"; }
+        { cat "$log" 2> /dev/null || true; fail "the daemon didn't start QtWebEngine"; }
     amctl status
 
     kill "$window"
@@ -132,7 +135,7 @@ as_listener() {
     amctl ping || fail "closing the window stopped the daemon"
     kill "$daemon"
     timeout 20 bash -c 'until grep -q "stopped cleanly" "$0"; do sleep 0.2; done' "$log" ||
-        { cat "$log"; fail "the daemon didn't stop cleanly"; }
+        { cat "$log" 2> /dev/null || true; fail "the daemon didn't stop cleanly"; }
     cat "$log"
     kill "$screen"
 }
