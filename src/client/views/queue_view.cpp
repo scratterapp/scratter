@@ -64,6 +64,13 @@ bool QueueView::draw_menu(std::size_t index, std::optional<std::size_t> current,
                                  .revision = revision,
                                  .from_menu = true};
             }
+            const common::QueueItem& item = shown_list_->items[index];
+            if (item.source == common::TrackSource::Catalog && item.catalog_id != 0 &&
+                ImGui::MenuItem("Copy link")) {
+                const KnownSong* const song = known_.find(item.catalog_id);
+                linked_ = Linked{.catalog_id = item.catalog_id,
+                                 .title = song != nullptr ? song->title : std::string{}};
+            }
         }
         ImGui::EndPopup();
     }
@@ -226,7 +233,9 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
         const float view_bottom = view_top + ImGui::GetWindowHeight();
         const bool in_view = row_y >= view_top && row_y + row_height <= view_bottom;
         if (scroll_to_current_ || (moved_on && !in_view)) {
-            ImGui::SetScrollY(std::max(0.0f, row_y - ImGui::GetWindowHeight() * 0.3f));
+            // From the top when it's in sight there, so the heading is too (#744).
+            const bool from_top = row_y + row_height <= ImGui::GetWindowHeight();
+            ImGui::SetScrollY(from_top ? 0.0f : row_y - ImGui::GetWindowHeight() * 0.3f);
         }
     }
     scroll_to_current_ = false;

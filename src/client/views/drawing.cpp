@@ -193,11 +193,24 @@ void shade_behind(const char* popup) {
     behind.PopClipRect();
 }
 
+// Left and right of a chip's label.
+constexpr float kChipPadEms = 0.9f;
+
+void chip_beside(const char* label) {
+    const float em = ImGui::GetFontSize();
+    const float width = ImGui::CalcTextSize(label, nullptr, true).x + 2.0f * kChipPadEms * em;
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const float apart = em * 0.7f;
+    if (ImGui::GetItemRectMax().x + apart + width <= right) {
+        ImGui::SameLine(0.0f, apart);
+    }
+}
+
 bool chip(const char* label, bool lit) {
     using namespace palette;
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ImGui::GetFrameHeight() * 0.5f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
-                        {ImGui::GetFontSize() * 0.9f, ImGui::GetStyle().FramePadding.y});
+                        {ImGui::GetFontSize() * kChipPadEms, ImGui::GetStyle().FramePadding.y});
     // Lit chips are the text color with dark ink, like the primary round button.
     const ImVec4 dimmed{kText.x, kText.y, kText.z, 0.85f};
     ImGui::PushStyleColor(ImGuiCol_Button, lit ? kText : kRaised);

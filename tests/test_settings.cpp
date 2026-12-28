@@ -118,6 +118,14 @@ TEST_CASE("a line that makes no sense leaves its setting alone", "[settings]") {
     CHECK(read_settings_text("shuffle=on\nvolume=7") ==
           Settings{.volume_percent = 7, .shuffle = true});
     CHECK(read_settings_text("volume=500\nrepeat=all\n") == Settings{.repeat = RepeatMode::All});
+    CHECK(read_settings_text("volume=50\nvolume=100\n").volume_percent == 100);
+    CHECK_FALSE(read_settings_text("shuffle=on\nshuffle=off\n").shuffle);
+    CHECK(read_settings_text("shuffle=on\nshuffle=maybe\n").shuffle);
+    CHECK_FALSE(read_settings_text("autoplay=on\nautoplay=off\n").autoplay);
+    CHECK(read_settings_text("autoplay=on\nautoplay=maybe\n").autoplay);
+    CHECK_FALSE(read_settings_text("equalizer=on\nequalizer=off\n").equalizer_on);
+    CHECK(read_settings_text("equalizer=on\nequalizer=maybe\n").equalizer_on);
+    CHECK(read_settings_text("other=1,2,3,4,5,6,7,8,9,10\n") == defaults);
 }
 
 TEST_CASE("the equalizer reads back, and gains that make no sense are left out (#422)",
@@ -152,6 +160,17 @@ TEST_CASE("settings are kept in a file, and saving again replaces it", "[setting
     REQUIRE(save_settings(folder.path(), second));
     CHECK(load_settings(folder.path()) == second);
     CHECK(folder.files() == 1);
+}
+
+TEST_CASE("a failed rename cleans up the temporary settings file", "[settings]") {
+    const Folder folder;
+    std::error_code error;
+    std::filesystem::create_directory(settings_file(folder.path()), error);
+    REQUIRE_FALSE(error);
+    CHECK_FALSE(save_settings(folder.path(), {.volume_percent = 40}));
+    std::filesystem::path temp = settings_file(folder.path());
+    temp += ".new";
+    CHECK_FALSE(std::filesystem::exists(temp, error));
 }
 
 TEST_CASE("a file too big to be ours isn't read", "[settings]") {

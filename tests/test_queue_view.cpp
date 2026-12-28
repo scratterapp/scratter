@@ -185,6 +185,25 @@ TEST_CASE("the queue pane scrolls to the song that plays, and follows it out of 
     CHECK(scene.frame() == at_10);
 }
 
+TEST_CASE("the queue opens at its heading when the song that plays fits below it (#744)",
+          "[queue]") {
+    const ImVec2 size{300.0f, 400.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    scene.state.queue_list = queue_of(50, 4);
+    scene.play(4);
+    scene.frame();
+    CHECK(scene.frame() == 0.0f);
+    // Further down it takes scrolling.
+    scene.play(20);
+    scene.frame();
+    CHECK(scene.frame() > 0.0f);
+    // Back in sight from the top, it goes all the way there.
+    scene.play(3);
+    scene.frame();
+    CHECK(scene.frame() == 0.0f);
+}
+
 TEST_CASE("a list a revision behind is drawn with its own index", "[queue]") {
     const Headless imgui{{960.0f, 600.0f}};
     Scene scene{{960.0f, 600.0f}};
