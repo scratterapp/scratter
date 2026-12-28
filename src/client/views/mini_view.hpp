@@ -34,6 +34,7 @@ class MiniView {
     // Whether the volume is up instead of the artist, after a change (#749). The
     // window has to draw again to take it away.
     [[nodiscard]] bool volume_shown() const;
+    [[nodiscard]] const SeekBar& seek_bar() const { return seek_; }
 
   private:
     // Reads the keys and the wheel, and what they or anything else did.

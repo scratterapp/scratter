@@ -35,17 +35,21 @@ struct Shortcut {
 constexpr std::array kShortcuts{
     Shortcut{.keys = "Space", .what = "Play or pause"},
     Shortcut{.keys = "Left, Right", .what = "Previous or next song"},
+    Shortcut{.keys = "Shift+Left, Right", .what = "10 seconds back or forward"},
     Shortcut{.keys = "Up, Down", .what = "Volume"},
     Shortcut{.keys = "M", .what = "Mute"},
+    Shortcut{.keys = "S, R", .what = "Shuffle, repeat"},
+    Shortcut{.keys = "Q", .what = "Show or hide the queue"},
     Shortcut{.keys = "Ctrl+F", .what = "Find a song in the open playlist, or an album"},
     Shortcut{.keys = "Ctrl+Shift+F", .what = "Find a playlist"},
+    Shortcut{.keys = "Ctrl+1 to 5", .what = "Home, Search, Albums, Songs and Settings"},
     Shortcut{.keys = "Ctrl+M", .what = "Mini player, and back; the wheel over it is the volume"},
     Shortcut{.keys = "Tab", .what = "Move between buttons, then Space presses one"},
     Shortcut{.keys = "Esc", .what = "Give the keys back to the player, or leave Now playing"},
 };
 
 void draw_shortcuts() {
-    const float what_x = ImGui::GetCursorPosX() + ImGui::GetFontSize() * 7.0f;
+    const float what_x = ImGui::GetCursorPosX() + ImGui::GetFontSize() * 8.5f;
     for (const Shortcut& shortcut : kShortcuts) {
         ImGui::TextUnformatted(shortcut.keys);
         ImGui::SameLine(what_x);

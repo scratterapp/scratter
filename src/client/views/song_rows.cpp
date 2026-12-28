@@ -45,6 +45,8 @@ Columns columns_of(SongTable table) {
 
 } // namespace
 
+float song_row_height() { return ImGui::GetFontSize() * 2.7f; }
+
 void draw_song_heads(const Fonts& fonts, SongTable table, float y, SongOrder* order) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
@@ -106,7 +108,7 @@ std::optional<std::size_t> draw_song_rows(std::span<const net::Song> songs, Song
     ImDrawList& draw = *ImGui::GetWindowDrawList();
     // The songs. Only the rows on screen are laid out (ImGuiListClipper), so
     // a playlist of thousands costs the same per frame as one of ten.
-    const float row_height = em * 2.7f;
+    const float row_height = song_row_height();
     std::optional<std::size_t> play;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     ImGuiListClipper clipper;

@@ -14,6 +14,9 @@ class RepeatButton {
 
     void draw(const char* id, float radius, DaemonLink& link);
 
+    // As a click does. After follow().
+    void press(DaemonLink& link);
+
     [[nodiscard]] common::RepeatMode shown() const noexcept { return shown_; }
 
   private:
