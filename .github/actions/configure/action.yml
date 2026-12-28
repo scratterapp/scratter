@@ -66,8 +66,9 @@ runs:
         fi
         if [ "$DEPS_HIT" != true ]; then
           mkdir -p "$kept"
-          cp -R "$deps"/*-src cmake/Dependencies.cmake "$kept"
-          rm -rf "$kept"/*/.git
+          # Xcode's folders hold symlinks, which Windows can't always make.
+          (cd "$deps" && tar --exclude=.git --exclude=Xcode -cf - -- *-src) | tar -C "$kept" -xf -
+          cp cmake/Dependencies.cmake "$kept"
         fi
     - if: steps.deps.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
