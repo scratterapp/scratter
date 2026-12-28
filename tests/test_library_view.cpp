@@ -1787,6 +1787,79 @@ TEST_CASE("dragging the player bar's position sends one seek (#345)", "[library]
     CHECK(scene.screen == Screen::Library);
 }
 
+TEST_CASE("a click on the song's length shows the time left, and back (#721)", "[library][view]") {
+    const ImVec2 size{960.0f, 640.0f};
+    const Headless imgui{size};
+    Scene scene; // 1:23 into a 4:23 track
+    scene.frame();
+    const PlayerBarLayout bar{size};
+    const float em = ImGui::GetFontSize();
+    const ImVec2 end{bar.seek_left + bar.seek_width + em * 1.2f, bar.seek_y};
+    const am::client::RequestId before = scene.link->stop();
+    CHECK_FALSE(scene.view.time_left());
+    scene.click(end);
+    CHECK(scene.view.time_left());
+    // The volume beside it stays where it is as the seconds go by.
+    const float gap = scene.view.volume_gap();
+    scene.state.position_micros = 262'000'000;
+    scene.frame();
+    CHECK(scene.view.volume_gap() == gap);
+    scene.click(end);
+    CHECK_FALSE(scene.view.time_left());
+    CHECK(scene.link->stop() == before + 1); // it asked the daemon for nothing
+    CHECK(scene.screen == Screen::Library);
+}
+
+TEST_CASE("the time left of a long song keeps clear of the volume (#721)", "[library][view]") {
+    for (const ImVec2 size : {ImVec2{640.0f, 400.0f}, ImVec2{960.0f, 640.0f}}) {
+        CAPTURE(size.x);
+        const Headless imgui{size};
+        Scene scene;
+        scene.state.track_duration_micros = 3'723'000'000; // 1:02:03
+        scene.state.position_micros = 0;
+        scene.view.set_time_left(true);
+        scene.frame();
+        const float em = ImGui::GetFontSize();
+        const PlayerBarLayout bar{size};
+        const float width = scene.view.volume_width();
+        const float gap = scene.view.volume_gap();
+        if (width > 0.0f) {
+            const float repeat_right = bar.next.x + em * (0.75f + 0.6f + 1.5f);
+            const float clock_right =
+                bar.seek_left + bar.seek_width + em * 0.8f +
+                ImGui::CalcTextSize("-8:88:88").x * am::client::kBodySize * 0.8f / em;
+            CHECK(repeat_right + gap >= clock_right);
+        }
+        // An hour less, and the minutes: nothing moves.
+        for (const std::uint64_t seconds : {123U, 3'000U, 3'722U}) {
+            scene.state.position_micros = seconds * 1'000'000;
+            scene.frame();
+            CHECK(scene.view.volume_width() == width);
+            CHECK(scene.view.volume_gap() == gap);
+        }
+    }
+}
+
+TEST_CASE("Space switches the player bar's time when it has the focus (#721)", "[library][view]") {
+    const Headless imgui{{960.0f, 640.0f}};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    Scene scene;
+    REQUIRE(scene.wait_until_loaded());
+    const auto on_clock = [] {
+        const ImGuiContext& g = *ImGui::GetCurrentContext();
+        return g.NavWindow != nullptr && g.NavId == g.NavWindow->GetID("##end clock");
+    };
+    for (int i = 0; i < 60 && !on_clock(); ++i) {
+        scene.press(ImGuiKey_Tab);
+    }
+    REQUIRE(on_clock());
+    scene.press(ImGuiKey_Space);
+    CHECK(scene.view.time_left());
+    scene.press(ImGuiKey_Space);
+    CHECK_FALSE(scene.view.time_left());
+}
+
 TEST_CASE("the full-screen button on the player bar shows the now-playing view (#376)",
           "[library][view]") {
     const ImVec2 size{960.0f, 600.0f};

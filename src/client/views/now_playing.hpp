@@ -46,6 +46,10 @@ class NowPlayingView {
 
     [[nodiscard]] bool spectrum_shown() const { return spectrum_shown_; }
 
+    // As LibraryView::time_left().
+    [[nodiscard]] bool time_left() const { return time_left_; }
+    void set_time_left(bool left) { time_left_ = left; }
+
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
     [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
     // See ShuffleButton::take_request().
@@ -67,6 +71,7 @@ class NowPlayingView {
     RequestId results_after_ = 0;
 
     SeekBar seek_;
+    bool time_left_ = false;
 
     int slider_volume_ = 0;
     float wheel_turned_ = 0.0f; // the part of a step the wheel has turned over it
