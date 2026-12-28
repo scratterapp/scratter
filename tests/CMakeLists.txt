@@ -190,7 +190,7 @@ endforeach()
 
 if(AM_WITH_QTWEBENGINE)
     target_link_libraries(test_web_view PRIVATE am_pal_qt)
-    target_link_libraries(test_qt_web_view PRIVATE am_pal_qt)
+    target_link_libraries(test_qt_web_view PRIVATE am_pal_qt PkgConfig::LIBSYSTEMD)
     target_link_libraries(test_web_view_host PRIVATE am_pal_qt)
     # Only the daemon loads QtWebEngine: am-ui and amctl start without it.
     foreach(program am-ui amctl)
