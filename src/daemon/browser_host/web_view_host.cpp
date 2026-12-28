@@ -226,7 +226,7 @@ void BrowserHost::find_similar(std::uint64_t load) {
 
 void BrowserHost::ask_station(std::string_view id, std::uint64_t number) {
     if (auto script = station_script(id, number)) {
-        impl_->page.ask_station(std::move(*script));
+        impl_->page.ask_station(std::move(*script), number);
     }
 }
 

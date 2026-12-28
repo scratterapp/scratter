@@ -145,7 +145,7 @@ TEST_CASE("a station is asked for again until the page answers (#484)") {
     FakeBrowser browser;
     PageSession<FakeBrowser> session(browser);
     const auto now = Clock::now();
-    session.ask_station("amStation(1)"); // before the page is up
+    session.ask_station("amStation(1)", 1); // before the page is up
     CHECK(session.opening(kPlayerUrl) == kPlayer);
     CHECK(browser.take().empty());
     session.page_loaded(kPlayerUrl, now);
@@ -161,7 +161,13 @@ TEST_CASE("a station is asked for again until the page answers (#484)") {
     session.page_loaded(kPlayerUrl, now);
     CHECK(browser.take().empty());
 
-    session.ask_station("amStation(2)"); // a page that's up is asked at once
+    session.ask_station("amStation(2)", 2); // a page that's up is asked at once
+    CHECK(browser.take() == Strings{"run amStation(2)"});
+    answer = "am:station 1 5"; // the older one's, late
+    session.page_line(answer);
+    session.reload_now();
+    browser.take();
+    session.page_loaded(kPlayerUrl, now);
     CHECK(browser.take() == Strings{"run amStation(2)"});
     session.load_film("amLoadFilm()", true); // and a film's can't be asked
     session.show_player();
