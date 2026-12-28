@@ -89,6 +89,7 @@ add_library(am_net STATIC
     developer_token.cpp
     http_client.cpp
     music_api.cpp
+    token_update.cpp
 )
 target_link_libraries(am_net PUBLIC am_pal am_common PRIVATE ${AM_CURL_TARGET} simdjson::simdjson)
 am_enable_warnings(am_net)
