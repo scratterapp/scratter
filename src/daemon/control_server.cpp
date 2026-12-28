@@ -108,6 +108,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         send_track(client);
         send_queue_status(client);
         send_equalizer(client);
+        send_problem(client);
         send_auth(client);
         return;
     }
@@ -461,6 +462,12 @@ void ControlServer::send_auth(Client& client) {
     send(client, common::encode_message(next_header(Opcode::AuthStatusEvent), auth_.current()));
 }
 
+void ControlServer::send_problem(Client& client) {
+    send(client, common::encode_message(
+                     next_header(Opcode::PlaybackProblemEvent),
+                     common::PlaybackProblemBody{.problem = tracks_.problem(), .reserved = {}}));
+}
+
 void ControlServer::send_equalizer(Client& client) {
     send(client, common::encode_message(next_header(Opcode::EqualizerEvent), equalizer_));
 }
@@ -481,6 +488,14 @@ void ControlServer::broadcast_auth() {
     for (auto& client : clients_) {
         if (!client->closed) {
             send_auth(*client);
+        }
+    }
+}
+
+void ControlServer::broadcast_problem() {
+    for (auto& client : clients_) {
+        if (!client->closed) {
+            send_problem(*client);
         }
     }
 }

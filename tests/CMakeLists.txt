@@ -1,16 +1,7 @@
 # Tests use Catch2 v3, fetched and built with the rest of the project so it gets
 # the same sanitizer flags. Exceptions are off project-wide, so a failed REQUIRE
 # aborts the test case instead of throwing.
-include(FetchContent)
-
 set(CATCH_CONFIG_DISABLE_EXCEPTIONS ON CACHE BOOL "" FORCE)
-FetchContent_Declare(
-    Catch2
-    # v3.9.1, by commit: a tag can be moved to other code, a commit can't.
-    URL https://github.com/catchorg/Catch2/archive/644821ce28cb25d7992a4d0375b1d83214392592.tar.gz
-    URL_HASH SHA256=5536f5e936466e3d0ef6350630d17d976fee2dee3cc44940e77a769cafab1904
-    SYSTEM
-)
 FetchContent_MakeAvailable(Catch2)
 
 # Build Catch2 itself without exceptions too, so it matches the code it tests.
@@ -220,7 +211,8 @@ if(LINUX)
     # Plays a sound card that breaks, in place of alsa-lib's playback calls.
     target_link_libraries(test_alsa_recovery PRIVATE PkgConfig::ALSA)
     # Plays a broken keyring with sd-bus, and resets libsecret between tests.
-    target_link_libraries(test_secret_vault PRIVATE am_net PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
+    target_link_libraries(test_secret_vault PRIVATE am_client_library am_client_search am_net
+                                                    PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
 endif()
 
 # am-ui's waits for the daemon's answers, against a fake daemon.
@@ -258,9 +250,11 @@ target_compile_definitions(test_catalog_parser PRIVATE
 target_link_libraries(test_developer_token PRIVATE am_net)
 target_link_libraries(test_music_api PRIVATE am_net)
 target_link_libraries(test_token_update PRIVATE am_net)
+target_link_libraries(test_now_playing_text PRIVATE am_net)
 target_compile_definitions(test_token_update PRIVATE AM_DOWNLOADS_TOKENS=$<BOOL:${AM_TOKEN_URL}>)
 if(WIN32)
     target_link_libraries(test_token_update PRIVATE ws2_32)
+    target_link_libraries(test_now_playing_text PRIVATE ws2_32)
 endif()
 
 # am-ui's catalog search, against the local HTTP server and the saved samples.
@@ -809,6 +803,10 @@ if(Python3_FOUND)
     # The CI numbers (tools/ci_report/ci_report.py), on made-up runs.
     add_test(NAME ci_report_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/ci_report/test_ci_report.py")
+    # Build speedups (cmake/BuildSpeed.cmake): compiler cache, lld and deps reuse.
+    add_test(NAME build_speed_tests
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/test_build_speed.py")
+    set_tests_properties(build_speed_tests PROPERTIES ENVIRONMENT "AM_CMAKE=${CMAKE_COMMAND}")
     # What footprint.py and soak.py make of memory that's swapped out. Both read /proc.
     if(LINUX)
         add_test(NAME footprint_tests

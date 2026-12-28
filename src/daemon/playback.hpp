@@ -21,6 +21,7 @@
 namespace am::daemon {
 
 using common::CommandStatus;
+using common::PlaybackProblem;
 using common::PlaybackState;
 using common::TrackSource;
 
@@ -65,9 +66,25 @@ struct PlaybackHooks {
     std::function<void()> stopped_itself;
     std::function<void()> reload_page;
     std::function<void()> page_silent;
+    std::function<void()> problem_changed;
     // Without it, nothing settles. Tests set it to move time by hand.
     std::function<std::chrono::steady_clock::time_point()> now;
 };
+
+[[nodiscard]] constexpr PlaybackProblem problem_of(PageError error) noexcept {
+    switch (error) {
+    case PageError::Token:
+        return PlaybackProblem::AccessRefused;
+    case PageError::Network:
+        return PlaybackProblem::NoConnection;
+    case PageError::NotFound:
+    case PageError::NotPlayable:
+    case PageError::License:
+    case PageError::Other:
+        return PlaybackProblem::SongFailed;
+    }
+    return PlaybackProblem::SongFailed;
+}
 
 inline constexpr std::chrono::seconds kEndOfSongGrace{3};
 
@@ -156,10 +173,15 @@ class Playback {
     void page_asked();
     void page_heard();
 
-    void stop_song();
+    void stop_song(PlaybackProblem why = PlaybackProblem::SongFailed);
     // Once per song, so a real outage can't loop.
     void retry_song();
     void next_or_stop();
+    // Why the song asked for last isn't playing.
+    [[nodiscard]] PlaybackProblem problem() const noexcept { return problem_; }
+    void song_waits_for_token();
+    // There's a token Apple takes, so what stopped the last song may be over. It stays stopped.
+    void token_is_fine(bool keyring_opened);
     // A song that can't play goes to next_or_stop() instead, so an unplayable queue doesn't go
     // round forever.
     void song_ended();
@@ -217,6 +239,7 @@ class Playback {
     void end_song_if_stuck();
     void reload_page_if_silent();
     void find_similar_if_last();
+    void set_problem(PlaybackProblem problem);
     [[nodiscard]] std::chrono::steady_clock::time_point now() const;
     void request_song(bool again);
     [[nodiscard]] bool note_press();
@@ -254,6 +277,7 @@ class Playback {
     bool settle_next_ = false;
     std::optional<std::chrono::steady_clock::time_point> last_press_;
     bool song_retried_ = false;
+    PlaybackProblem problem_ = PlaybackProblem::None;
     bool song_plays_on_ = false;
     bool page_may_play_on_ = true;
     bool song_may_play_on_ = true; // page_may_play_on_ when the song was asked for

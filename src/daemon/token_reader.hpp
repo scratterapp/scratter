@@ -4,6 +4,7 @@
 // (#4). A read can't be cancelled: check reads_under_way() before exit() and leave with
 // std::_Exit() so libsecret isn't torn down under it.
 
+#include "common/ipc_messages.hpp"
 #include "credential_vault.hpp"
 #include "daemon/keyring_errors.hpp"
 #include "net/developer_token.hpp"
@@ -28,8 +29,12 @@ namespace am::daemon {
 
 struct MissingToken {
     std::string why;
-    // There's no keyring, or the user dismissed its password prompt.
-    bool keyring_shut = false;
+    common::PlaybackProblem problem = common::PlaybackProblem::NoToken;
+
+    [[nodiscard]] bool keyring_shut() const noexcept {
+        return problem == common::PlaybackProblem::KeyringLocked ||
+               problem == common::PlaybackProblem::NoKeyring;
+    }
 };
 
 [[nodiscard]] inline std::expected<std::string, MissingToken> read_saved_developer_token() {
@@ -41,14 +46,14 @@ struct MissingToken {
         return std::unexpected(
             MissingToken{.why = "there's no keyring to read the developer token from (" +
                                 vault.error().message() + ")",
-                         .keyring_shut = true});
+                         .problem = common::PlaybackProblem::NoKeyring});
     }
     auto saved = vault->load(pal::kDeveloperTokenSecret);
     if (!saved) {
-        return std::unexpected(
-            MissingToken{.why = "couldn't read the developer token from the keyring (" +
-                                saved.error().message() + ")",
-                         .keyring_shut = prompt_dismissed(saved.error())});
+        return std::unexpected(MissingToken{
+            .why = "couldn't read the developer token from the keyring (" +
+                   saved.error().message() + ")",
+            .problem = keyring_problem(saved.error()).value_or(common::PlaybackProblem::NoToken)});
     }
     if (!*saved) {
         return no_token("no developer token is saved; import one with "
@@ -164,7 +169,8 @@ class TokenReader {
                 net::wipe_secret(*result->token);
                 result->token = std::unexpected(MissingToken{
                     .why = "the keyring has no newer developer token; sign one and import "
-                           "it with `amapi token import`"});
+                           "it with `amapi token import`",
+                    .problem = common::PlaybackProblem::AccessRefused});
             }
         }
         return result;

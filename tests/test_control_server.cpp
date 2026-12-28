@@ -152,6 +152,7 @@ struct Fixture {
                                          .items = playback->queue().items(),
                                          .revision = playback->queue().revision()};
         };
+        hooks.problem = [this] { return playback->problem(); };
         return hooks;
     }
 
@@ -614,6 +615,22 @@ TEST_CASE("load, append, next, previous and seek drive Playback", "[server][play
     CHECK(f.answer(f.send(Opcode::SeekReq, SeekBody{.position_micros = 4'500'000})) ==
           CommandStatus::NotSupported);
     CHECK(f.last_seek == std::chrono::microseconds{4'500'000});
+}
+
+TEST_CASE("clients hear why a song isn't playing", "[server][problem]") {
+    Fixture f;
+    f.playback->stop_song(PlaybackProblem::NoConnection);
+    f.server->broadcast_problem();
+    const auto event = f.wait_for(Opcode::PlaybackProblemEvent);
+    REQUIRE(event);
+    CHECK(decode_body<PlaybackProblemBody>(event->payload)->problem ==
+          PlaybackProblem::NoConnection);
+
+    (void)f.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("again")});
+    const auto greeting = f.wait_for(Opcode::PlaybackProblemEvent);
+    REQUIRE(greeting);
+    CHECK(decode_body<PlaybackProblemBody>(greeting->payload)->problem ==
+          PlaybackProblem::NoConnection);
 }
 
 TEST_CASE("auth escalation, sign-in page, window raising and bad frames", "[server][auth]") {

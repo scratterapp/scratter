@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <initializer_list>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -505,4 +506,16 @@ TEST_CASE("amctl words every sign-in state", "[amctl]") {
     CHECK(auth_state_text(AuthState::SignedOut, AuthProblem::None).starts_with("signed out"));
     CHECK(auth_state_text(AuthState::SigningIn, AuthProblem::None) == "signing in");
     CHECK(auth_state_text(AuthState::SignedIn, AuthProblem::None).starts_with("signed in"));
+}
+
+TEST_CASE("every playback problem has its own words", "[amctl]") {
+    using am::amctl::problem_name;
+    using am::common::PlaybackProblem;
+    std::set<std::string_view> names;
+    for (std::uint8_t value = 0; value <= static_cast<std::uint8_t>(PlaybackProblem::SongFailed);
+         ++value) {
+        names.insert(problem_name(PlaybackProblem{value}));
+    }
+    CHECK(names.size() == 10);
+    CHECK(problem_name(PlaybackProblem{200}) == problem_name(PlaybackProblem::SongFailed));
 }
