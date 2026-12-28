@@ -189,6 +189,15 @@ TEST_CASE("the screen survives being saved and read (#684)", "[window_settings]"
     CHECK(window_settings_text({.screen = LibraryScreen::Playlists}) == "theme=green\n");
 }
 
+TEST_CASE("the queue panel survives being saved and read (#727)", "[window_settings]") {
+    const Folder folder;
+    CHECK(save_window_settings(folder.path(), {.queue_open = true}).has_value());
+    CHECK(load_window_settings(folder.path()).queue_open);
+    CHECK(window_settings_text({.queue_open = true}) == "theme=green\nqueue=open\n");
+    CHECK_FALSE(read_window_settings_text("queue=closed\n").queue_open);
+    CHECK_FALSE(read_window_settings_text("").queue_open);
+}
+
 TEST_CASE("an unknown screen is the usual one (#684)", "[window_settings]") {
     for (const char* bad :
          {"screen=", "screen=settings", "screen=Albums", "screen", "screen=albums "}) {
