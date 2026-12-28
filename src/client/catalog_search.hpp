@@ -4,6 +4,7 @@
 // keeping start-up fast (#89). The keyring read can block on an unlock prompt. A published page
 // never changes, so the window reads it without locks.
 
+#include "client/access_text.hpp"
 #include "common/arena_allocator.hpp"
 #include "net/catalog_parser.hpp"
 #include "net/music_api.hpp"
@@ -13,7 +14,9 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -66,6 +69,20 @@ struct ArtistState {
     std::shared_ptr<const LoadedArtist> page;
 };
 
+// What find_parent() came to: the song's artist or album, or why there's none.
+struct FoundParent {
+    net::SongParent kind = net::SongParent::Artist;
+    std::string problem{}; // empty: found
+    std::uint64_t artist_id = 0;
+    std::string name{};
+    // An album's only.
+    std::string id{};
+    std::string by{};
+    std::string href{};
+    std::string artwork_url{};
+    std::uint32_t artwork_width = 0;
+};
+
 // A failure that may pass isn't reported: that id is asked again later.
 struct LookedUpSong {
     std::uint64_t catalog_id = 0;
@@ -89,12 +106,25 @@ struct Charts {
     bool failed = false;                    // the last try to get them
 };
 
-using TokenSource = std::function<std::expected<std::string, std::string>()>;
-
-[[nodiscard]] std::expected<std::string, std::string> developer_token_from_keyring();
+// Asked to stop when the window closes. It can't stop a password prompt.
+using TokenSource = std::function<std::expected<std::string, std::string>(std::stop_token)>;
 
 [[nodiscard]] std::expected<std::string, std::string>
-developer_token_from_vault(pal::CredentialVault& vault);
+developer_token_from_keyring(std::stop_token stop);
+
+// At the first start, and after a week off, the daemon is still downloading the token when the
+// window wants it, so a build that downloads one looks again for a while.
+struct TokenWait {
+    bool downloads = downloads_token();
+    int tries = 20;
+    // With one saved that has run out by this computer's clock: Apple may still take it.
+    int tries_with_old_one = 5;
+    std::chrono::milliseconds pause{1000};
+    std::stop_token stop{};
+};
+
+[[nodiscard]] std::expected<std::string, std::string>
+developer_token_from_vault(pal::CredentialVault& vault, const TokenWait& wait = {});
 
 [[nodiscard]] std::string search_status_line(const SearchState& state);
 
@@ -118,6 +148,13 @@ class CatalogSearch {
     // call them until then.
     void open_artist(std::uint64_t id, std::string_view name);
     [[nodiscard]] ArtistState artist() const;
+
+    // Looks up which artist or album `song_id` is from (#726), instead of the one asked
+    // for before. take_parent() has the answer, once.
+    void find_parent(std::uint64_t song_id, net::SongParent kind);
+    [[nodiscard]] std::optional<FoundParent> take_parent();
+    // Nobody waits for it anymore.
+    void forget_parent();
 
     // Empty or invalid means the options' storefront.
     void set_storefront(std::string_view storefront);

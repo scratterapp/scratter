@@ -4,6 +4,7 @@
 // kept apart from the drawing so tests can check them without a window
 // (tests/test_now_playing_text.cpp).
 
+#include "client/access_text.hpp"
 #include "client/ui_state.hpp"
 #include "common/telemetry_shm.hpp"
 
@@ -32,6 +33,28 @@ inline std::string format_clock(std::uint64_t micros) {
         std::snprintf(text, sizeof text, "%llu:%02llu", minutes, seconds);
     }
     return text;
+}
+
+// The time at the end of the position bar: "4:23", or with `left` what's left of
+// the song, "-3:00". It and the clock at the start of the bar add up to the length.
+inline std::string end_clock(std::uint64_t position, std::uint64_t length, bool left) {
+    if (!left) {
+        return format_clock(length);
+    }
+    const std::uint64_t end = length / 1'000'000;
+    const std::uint64_t now = position / 1'000'000;
+    return "-" + format_clock((end > now ? end - now : 0) * 1'000'000);
+}
+
+// As wide as end_clock() gets for a song this long, whichever digits it shows:
+// 8 is the widest.
+inline std::string_view widest_end_clock(std::uint64_t length, bool left) {
+    const std::uint64_t minutes = length / 60'000'000;
+    const std::string_view widest = minutes >= 600  ? "-88:88:88"
+                                    : minutes >= 60 ? "-8:88:88"
+                                    : minutes >= 10 ? "-88:88"
+                                                    : "-8:88";
+    return left ? widest : widest.substr(1);
 }
 
 // The point in a track of `length_micros` that a position bar `width` wide,
@@ -69,11 +92,11 @@ inline common::RepeatMode next_repeat_mode(common::RepeatMode mode) {
 inline const char* repeat_tooltip(common::RepeatMode mode) {
     switch (mode) {
     case common::RepeatMode::Off:
-        return "Repeat: off (click to repeat the queue)";
+        return "Repeat (R): off (click to repeat the queue)";
     case common::RepeatMode::All:
-        return "Repeat: queue (click to repeat this song)";
+        return "Repeat (R): queue (click to repeat this song)";
     case common::RepeatMode::One:
-        return "Repeat: this song (click to turn off)";
+        return "Repeat (R): this song (click to turn off)";
     }
     return "Repeat";
 }
@@ -218,6 +241,12 @@ inline std::string command_failure_text(const CommandResult& result,
         break;
     case Command::SetEqualizer:
         verb = "set the equalizer";
+        break;
+    case Command::Quit:
+        verb = "quit";
+        break;
+    case Command::WindowClosing:
+        verb = "say that the window closed";
         break;
     case Command::GetQueue: // the link's own, never in last_result
         verb = "read the queue";
@@ -429,6 +458,10 @@ inline const char* source_label(common::TrackSource source) {
     if (!has_loaded_track(state)) {
         return "Pick a song in Library";
     }
+    if (const std::string_view problem = short_problem_text(state.playback_problem);
+        !problem.empty()) {
+        return std::string{problem};
+    }
     if (!state.track_artist.empty()) {
         std::string from = state.track_artist;
         if (!state.track_album.empty()) {
@@ -439,10 +472,26 @@ inline const char* source_label(common::TrackSource source) {
     return "from " + std::string{daemon};
 }
 
+// Over the player bar's song. The bar cuts its subtitle short, so all of a problem is here.
+[[nodiscard]] inline std::string player_bar_tooltip(const DaemonState& state) {
+    std::string text{short_problem_text(state.playback_problem)};
+    if (text.empty()) {
+        return "Open the player";
+    }
+    if (const std::string_view advice = problem_text(state.playback_problem); !advice.empty()) {
+        text += "\n" + std::string{advice};
+    }
+    return text;
+}
+
 // Subtitle in the library view's bottom player bar.
 [[nodiscard]] inline std::string player_bar_subtitle(const DaemonState& state) {
     if (!has_loaded_track(state)) {
         return playback_word(state.playback);
+    }
+    if (const std::string_view problem = short_problem_text(state.playback_problem);
+        !problem.empty()) {
+        return std::string{problem};
     }
     const std::string_view label = !state.track_artist.empty()
                                        ? std::string_view{state.track_artist}

@@ -39,6 +39,7 @@ class AlbumsView {
         std::string label; // what was clicked: the album, or a song on it
         std::shared_ptr<const PlaylistTracksPage> songs;
         std::optional<std::size_t> row;
+        bool shuffled = false; // Shuffle: turn it on, and start with any song
     };
 
     // Draws into the current ImGui window, from the cursor down, and starts

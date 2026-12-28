@@ -4,7 +4,7 @@
 // a search of the Apple Music catalog (views/search_view.cpp) and the play queue
 // (views/queue_view.cpp), or a waiting screen while the daemon isn't there.
 // Ctrl+M turns it into a small mini player kept on top (views/mini_view.cpp).
-// Closing it only disconnects: the music keeps playing in the daemon. SDL3
+// Closing it tells the daemon, which quits too if it has no tray icon. SDL3
 // makes the window and reads input, Dear ImGui decides what goes in it, and
 // SDL_Renderer draws it with whatever the machine has (OpenGL or Vulkan on
 // Linux, Direct3D on Windows), so there is no platform code here.
@@ -28,6 +28,8 @@
 //   am-ui --crash-dumps
 //                      keep crash dumps in a release build, like
 //                      scratterd --crash-dumps.
+//   am-ui --help       print the options, and open no window. A release build on
+//                      Windows has no console to print to, only a pipe or a file.
 
 #include "client/catalog_search.hpp"
 #include "client/daemon_link.hpp"
@@ -36,6 +38,8 @@
 #include "client/live_redraw.hpp"
 #include "client/mini_window.hpp"
 #include "client/now_playing_text.hpp"
+#include "client/quit_key.hpp"
+#include "client/quit_request.hpp"
 #include "client/start_daemon.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
@@ -81,7 +85,18 @@
 
 namespace {
 
+constexpr const char* kUsage =
+    "usage: am-ui [OPTIONS]\n"
+    "\n"
+    "  --name NAME           connect to the daemon started with this --name\n"
+    "  --vault SERVICE       read the Apple ID sign-in from this keyring entry\n"
+    "  --crash-dumps         keep crash dumps in a release build\n"
+    "  --frames N            draw N frames, then quit\n"
+    "  --print-startup-time  print how long the first frame took\n"
+    "  --help, -h            print this\n";
+
 struct Options {
+    bool help = false; // --help
     // Set by --frames: draw this many frames, then quit.
     std::optional<int> frame_limit;
     // Set by --name: the daemon's endpoint name.
@@ -110,6 +125,9 @@ std::optional<Options> parse_options(int argc, char** argv) {
             options.daemon_name = argv[++i];
         } else if (arg == "--vault" && i + 1 < argc) {
             options.vault_service = argv[++i];
+        } else if (arg == "--help" || arg == "-h") {
+            options.help = true;
+            return options;
         } else if (arg == "--print-startup-time") {
             options.print_startup_time = true;
         } else if (arg == "--crash-dumps") {
@@ -118,10 +136,7 @@ std::optional<Options> parse_options(int argc, char** argv) {
             std::fprintf(stderr, "am-ui: %s needs a value\n", argv[i]);
             return std::nullopt;
         } else {
-            std::fprintf(stderr,
-                         "am-ui: unknown option '%s' (try --frames N, --name NAME, "
-                         "--vault SERVICE, --print-startup-time or --crash-dumps)\n",
-                         argv[i]);
+            std::fprintf(stderr, "am-ui: unknown option '%s'\n\n%s", argv[i], kUsage);
             return std::nullopt;
         }
     }
@@ -252,8 +267,10 @@ struct ImGuiSession {
     bool renderer_backend_started = false;
 };
 
-// Space, up/down, left/right and M belong to the player (space plays or pauses,
-// up and down change the volume, left and right go back and skip ahead, M mutes),
+// Space, up/down, left/right, M, S, R and Q belong to the player (space plays or
+// pauses, up and down change the volume, left and right go back and skip ahead, with
+// Shift 10 seconds in the song, M mutes, S shuffles, R repeats, Q shows or hides the
+// queue panel),
 // except when player_takes_keys() says ImGui needs them:
 // while the keyboard is moving between buttons (after Tab, ImGui shows a
 // highlight on the focused item and these keys work it, like in any other
@@ -261,7 +278,9 @@ struct ImGuiSession {
 // such as the sign-out question is up. Returns true when the key was the
 // player's, so ImGui doesn't see it too.
 bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys) {
-    if (!am::client::player_takes_keys() || (key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) != 0) {
+    // Win+Shift+Left moves the window to the next screen, for one.
+    constexpr SDL_Keymod kNotThePlayers = SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI;
+    if (!am::client::player_takes_keys() || (key.mod & kNotThePlayers) != 0) {
         return false;
     }
     switch (key.key) {
@@ -275,17 +294,22 @@ bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys)
     case SDLK_DOWN:
         --keys.volume_steps;
         return true;
-    // Left and right go back and skip ahead. Holding one down moves once,
-    // not through the whole queue.
     case SDLK_LEFT:
-        keys.previous_presses += key.repeat ? 0 : 1;
-        return true;
     case SDLK_RIGHT:
-        keys.next_presses += key.repeat ? 0 : 1;
+        keys.press_sideways(key.key == SDLK_RIGHT, (key.mod & SDL_KMOD_SHIFT) != 0, key.repeat);
         return true;
     case SDLK_M:
         // Shift+M too, but holding it down is one press.
         keys.mute = keys.mute || !key.repeat;
+        return true;
+    case SDLK_S:
+        keys.shuffle = keys.shuffle || !key.repeat;
+        return true;
+    case SDLK_R:
+        keys.repeat = keys.repeat || !key.repeat;
+        return true;
+    case SDLK_Q:
+        keys.queue = keys.queue || !key.repeat;
         return true;
     default:
         return false;
@@ -300,6 +324,10 @@ int run_window(int argc, char** argv) {
     const std::optional<Options> options = parse_options(argc, argv);
     if (!options) {
         return 2;
+    }
+    if (options->help) {
+        std::fputs(kUsage, stdout);
+        return 0;
     }
 #ifdef NDEBUG
     if (!options->crash_dumps) {
@@ -462,6 +490,9 @@ int run_window(int argc, char** argv) {
                                            settings.text_size};
     library.set_settings(&settings_view);
     library.open_screen(settings.screen);
+    library.set_time_left(settings.time_left);
+    now_playing.set_time_left(settings.time_left);
+    library.set_queue_open(settings.queue_open);
     am::client::Screen screen = am::client::kStartScreen;
     // The mini player is over whichever screen is open, and leaves it as it was.
     am::client::MiniWindow mini_window{settings.mini_place, scale};
@@ -483,8 +514,21 @@ int run_window(int argc, char** argv) {
     am::client::FramePacer pacer;
     int frames_drawn = 0;
     bool quit = false;
+    am::client::QuitRequest quit_request;
 
     // Brings the window up to date and draws a frame if the pacer wants one.
+    // `settings` with what was picked in the window since.
+    const auto chosen_settings = [&] {
+        am::client::WindowSettings chosen = settings;
+        chosen.theme = settings_view.theme();
+        chosen.text_size = settings_view.text_size();
+        chosen.albums_sort = albums_view.sort();
+        chosen.playlists_sort = library.playlist_sort();
+        // Clicked in either view, it's for both.
+        chosen.time_left = library.time_left() != settings.time_left ? library.time_left()
+                                                                     : now_playing.time_left();
+        return chosen;
+    };
     const auto update_window = [&](const am::client::PlayerKeys& keys) {
         // A copy, so the connection thread can carry on while this frame is
         // drawn from a state that doesn't change under it.
@@ -517,6 +561,16 @@ int run_window(int argc, char** argv) {
         starter.follow(state);
         if (starter.status() != before) {
             pacer.on_event(); // a daemon that ended wakes nothing by itself
+        }
+        switch (quit_request.follow(state, starter.status().phase)) {
+        case am::client::QuitRequest::Step::Nothing:
+            break;
+        case am::client::QuitRequest::Step::AskDaemon:
+            quit_request.asked_with((*link)->quit());
+            break;
+        case am::client::QuitRequest::Step::CloseWindow:
+            quit = true;
+            return;
         }
         telemetry.update(state);
         // Every frame, whichever view is shown: a playlist opened and left
@@ -557,7 +611,9 @@ int run_window(int argc, char** argv) {
         // The clock on screen moves once a second while music plays.
         // While a daemon starts, the same tick checks that it hasn't ended.
         // And while the library shows a note, it takes the note away in time.
+        // So does the mini player's volume.
         pacer.set_ticking((connected && state.playback == am::common::PlaybackState::Playing) ||
+                          (mini_window.on() && mini_view.volume_shown()) ||
                           (connected && !mini_window.on() &&
                            screen == am::client::Screen::Library && library.note_shown()) ||
                           starter.status().phase == am::client::StartStatus::Phase::Starting);
@@ -589,26 +645,24 @@ int run_window(int argc, char** argv) {
             return;
         }
 
-        const bool look_changed = settings_view.theme() != settings.theme ||
-                                  settings_view.text_size() != settings.text_size;
-        if (look_changed || albums_view.sort() != settings.albums_sort ||
-            library.playlist_sort() != settings.playlists_sort) {
-            settings.theme = settings_view.theme();
-            settings.text_size = settings_view.text_size();
-            settings.albums_sort = albums_view.sort();
-            settings.playlists_sort = library.playlist_sort();
-            if (look_changed) {
+        const am::client::WindowSettings chosen = chosen_settings();
+        if (chosen != settings) {
+            library.set_time_left(chosen.time_left);
+            now_playing.set_time_left(chosen.time_left);
+            if (chosen.theme != settings.theme || chosen.text_size != settings.text_size) {
                 // Here, between frames, where the style may change.
-                am::client::use_theme(settings.theme);
-                am::client::apply_style(scale * am::client::text_factor(settings.text_size));
+                am::client::use_theme(chosen.theme);
+                am::client::apply_style(scale * am::client::text_factor(chosen.text_size));
             }
             if (settings_folder) {
-                if (auto saved = am::client::save_window_settings(*settings_folder, settings);
+                if (auto saved =
+                        am::client::save_window_changes(*settings_folder, settings, chosen);
                     !saved) {
                     std::fprintf(stderr, "am-ui: couldn't save the settings: %s\n",
                                  saved.error().message().c_str());
                 }
             }
+            settings = chosen;
         }
 
         ImGui_ImplSDLRenderer3_NewFrame();
@@ -617,6 +671,9 @@ int run_window(int argc, char** argv) {
         am::client::restart_tab_after_escape();
         if (am::client::mini_chord_pressed()) {
             switch_window = true;
+        }
+        if (connected && !mini_window.on() && library.section_pressed(state)) {
+            screen = am::client::Screen::Library; // which opens it, in this frame
         }
         if (mini_window.on()) {
             if (connected) {
@@ -662,10 +719,12 @@ int run_window(int argc, char** argv) {
         const std::uint64_t drawn_at = SDL_GetTicks();
         pacer.on_frame_drawn(drawn_at);
         const bool page_scrolled = library.take_scrolled();
-        if (albums_view.take_scrolled() || page_scrolled) {
+        const bool queue_scrolled = queue_view.take_scrolled();
+        if (albums_view.take_scrolled() || page_scrolled || queue_scrolled) {
             pacer.on_event(); // ImGui only scrolls in the frame after it's asked to
         }
-        if (search_view.take_scrolled()) {
+        const bool search_scrolled = search_view.take_scrolled();
+        if (search_view.take_focus_asked() || search_scrolled) {
             pacer.on_event(); // the same
         }
         // A cover that got no answer is asked for again by a frame drawn once its
@@ -707,6 +766,9 @@ int run_window(int argc, char** argv) {
         while (have_event) {
             const bool players_key =
                 event.type == SDL_EVENT_KEY_DOWN && take_player_key(event.key, keys);
+            if (event.type == SDL_EVENT_KEY_DOWN && am::client::is_quit_key(event.key)) {
+                quit_request.ask();
+            }
             if (!players_key) {
                 ImGui_ImplSDL3_ProcessEvent(&event);
             }
@@ -732,18 +794,16 @@ int run_window(int argc, char** argv) {
     }
     mini_window.follow(window.get(), place);
     // Not after --frames, which is a measurement and not someone's window.
-    const am::client::LibraryScreen last_screen = library.screen_to_remember();
-    if (settings_folder && !options->frame_limit &&
-        (place != settings.place || mini_window.place() != settings.mini_place ||
-         last_screen != settings.screen)) {
-        // Read again: another window may have saved a theme meanwhile.
-        settings = am::client::load_window_settings(*settings_folder);
-        settings.place = place;
+    if (settings_folder && !options->frame_limit) {
+        am::client::WindowSettings last = chosen_settings();
+        last.place = place;
         if (mini_window.place()) {
-            settings.mini_place = mini_window.place();
+            last.mini_place = mini_window.place();
         }
-        settings.screen = last_screen;
-        if (auto saved = am::client::save_window_settings(*settings_folder, settings); !saved) {
+        last.screen = library.screen_to_remember();
+        last.queue_open = library.queue_open();
+        if (auto saved = am::client::save_window_changes(*settings_folder, settings, last);
+            !saved) {
             std::fprintf(stderr, "am-ui: couldn't save where the window was: %s\n",
                          saved.error().message().c_str());
         }
@@ -752,6 +812,9 @@ int run_window(int argc, char** argv) {
     // A song just added to a playlist is still on its way to Apple. The window
     // goes at once; its answer doesn't show anywhere any more.
     SDL_HideWindow(window.get());
+    if (!options->frame_limit) {
+        am::client::tell_daemon_window_closed(**link, starter, std::chrono::seconds{10});
+    }
     if (!user_library.wait_for_add(std::chrono::seconds{3})) {
         std::fprintf(stderr, "am-ui: quit before a song was added to a playlist\n");
     }
