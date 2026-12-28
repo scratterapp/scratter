@@ -2419,6 +2419,38 @@ test('a song left before it played from a seek\'s spot starts at its beginning l
     assert.equal(music.laters.at(-1).song, '1');
 });
 
+test('a pause MusicKit ignored while the song was starting comes again (#798)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    p.page.amPause();
+    assert.equal(music.paused, 1);
+    music.state(S.playing);
+    assert.equal(music.paused, 2);
+    music.state(S.paused);
+    assert.equal(music.paused, 2);
+
+    p.page.amPlay();
+    music.state(S.playing);
+    assert.equal(music.paused, 2);
+});
+
+test('a pause that comes again waits until MusicKit takes it (#798)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    p.holdTime();
+    p.page.amPause();
+    p.passTime(100);
+    music.state(S.playing);
+    assert.equal(music.paused, 1);
+    p.passTime(160);
+    p.runTimers(160);
+    assert.equal(music.paused, 2);
+});
+
 test('MusicKit moving on to the queued song without an end still ends the song', async () => {
     const p = openPage();
     const music = await configure(p);
