@@ -170,6 +170,8 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
     case Opcode::PreviousTrackReq:
     case Opcode::QueueGetReq:
     case Opcode::QueueClearReq:
+    case Opcode::QuitReq:
+    case Opcode::QuitEvent:
         if (expect_no_body(payload).has_value() != payload.empty()) {
             std::abort();
         }
