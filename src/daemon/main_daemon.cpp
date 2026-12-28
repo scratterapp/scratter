@@ -984,6 +984,7 @@ int run_daemon(int argc, char** argv) {
                 state == PlaybackState::Playing ? PlaybackState::Paused : PlaybackState::Playing;
             break;
         case Kind::Stop:
+        case Kind::Quit: // nothing asks for it yet (#803)
             state = PlaybackState::Stopped;
             break;
         case Kind::SetVolume:
@@ -1006,8 +1007,6 @@ int run_daemon(int argc, char** argv) {
         case Kind::Raise:
             raise_window();
             return;
-        case Kind::Quit:
-            return; // nothing asks for it yet (#803)
         }
         const bool state_changed = playback->set_state(state);
         if (!state_changed && volume == audio->volume()) {
