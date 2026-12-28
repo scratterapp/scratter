@@ -19,6 +19,31 @@ TEST_CASE("the clock reads minutes and seconds, and hours after an hour", "[now_
     CHECK(format_clock((3600 + 2 * 60 + 3) * 1'000'000ULL) == "1:02:03");
 }
 
+TEST_CASE("the end of the position bar says the length or what's left (#721)", "[now_playing]") {
+    using am::client::end_clock;
+    CHECK(end_clock(83'000'000, 263'000'000, false) == "4:23");
+    CHECK(end_clock(83'000'000, 263'000'000, true) == "-3:00");
+    CHECK(end_clock(0, 3'723'000'000, true) == "-1:02:03");
+    // 1:23 and 3:00 make 4:23, whatever is after the seconds.
+    CHECK(end_clock(83'900'000, 263'100'000, true) == "-3:00");
+    CHECK(end_clock(263'000'000, 263'000'000, true) == "-0:00");
+    CHECK(end_clock(264'000'000, 263'000'000, true) == "-0:00");
+}
+
+TEST_CASE("room is kept for the widest time a song can have at the end (#721)", "[now_playing]") {
+    using am::client::end_clock;
+    using am::client::widest_end_clock;
+    CHECK(widest_end_clock(263'000'000, false) == "8:88");
+    CHECK(widest_end_clock(263'000'000, true) == "-8:88");
+    for (const std::uint64_t seconds : {59U, 599U, 600U, 3'599U, 3'600U, 35'999U, 36'000U}) {
+        CAPTURE(seconds);
+        const std::uint64_t length = seconds * 1'000'000;
+        for (const bool left : {false, true}) {
+            CHECK(widest_end_clock(length, left).size() == end_clock(0, length, left).size());
+        }
+    }
+}
+
 TEST_CASE("up and down move the volume in steps and stay between 0 and 100", "[now_playing]") {
     CHECK(step_volume(50, 1) == 55);
     CHECK(step_volume(50, -1) == 45);

@@ -619,6 +619,28 @@ TEST_CASE("AuthStatusBody takes a problem and reserved bytes from a later daemon
     CHECK(static_cast<int>(later->problem) == 0xEE);
 }
 
+TEST_CASE("PlaybackProblemBody round-trips every problem", "[ipc][messages]") {
+    for (std::uint8_t value = 0; value <= static_cast<std::uint8_t>(PlaybackProblem::SongFailed);
+         ++value) {
+        const PlaybackProblem problem{value};
+        const auto received = round_trip(Opcode::PlaybackProblemEvent,
+                                         PlaybackProblemBody{.problem = problem, .reserved = {}});
+        REQUIRE(received.has_value());
+        CHECK(received->problem == problem);
+    }
+    CHECK(static_cast<int>(Opcode::PlaybackProblemEvent) == 0x83);
+    CHECK(static_cast<int>(PlaybackProblem::SongFailed) == 9);
+}
+
+TEST_CASE("PlaybackProblemBody takes a problem and reserved bytes from a later daemon",
+          "[ipc][messages]") {
+    std::array<std::byte, sizeof(PlaybackProblemBody)> payload{};
+    payload.fill(std::byte{0xEE});
+    const auto later = decode_body<PlaybackProblemBody>(payload);
+    REQUIRE(later.has_value());
+    CHECK(static_cast<int>(later->problem) == 0xEE);
+}
+
 namespace {
 
 std::array<std::byte, sizeof(SignInPageBody)> raw_page(std::string_view url) {
@@ -743,6 +765,7 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     check_sizes(std::type_identity<QueueShuffleBody>{});
     check_sizes(std::type_identity<AuthEscalationBody>{});
     check_sizes(std::type_identity<AuthStatusBody>{});
+    check_sizes(std::type_identity<PlaybackProblemBody>{});
 
     // SignInPageBody refuses an empty address, so give it a real one.
     std::vector<std::byte> page(sizeof(SignInPageBody) + 1);
@@ -753,11 +776,13 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     CHECK(decode_body<SignInPageBody>(page).error() == BodyError::WrongSize);
 }
 
-TEST_CASE("Play, Pause, Stop, Next, Previous, QueueGet and QueueClear are header-only frames",
+TEST_CASE("Play, Pause, Stop, Next, Previous, QueueGet, QueueClear, Quit and WindowClosing are "
+          "header-only",
           "[ipc][messages]") {
     for (const Opcode opcode :
          {Opcode::PlayReq, Opcode::PauseReq, Opcode::StopReq, Opcode::NextTrackReq,
-          Opcode::PreviousTrackReq, Opcode::QueueGetReq, Opcode::QueueClearReq}) {
+          Opcode::PreviousTrackReq, Opcode::QueueGetReq, Opcode::QueueClearReq, Opcode::QuitReq,
+          Opcode::QuitEvent, Opcode::WindowClosingReq}) {
         const auto frame = encode_header(header_for(opcode));
         const auto header = validate_frame(frame);
         REQUIRE(header.has_value());
