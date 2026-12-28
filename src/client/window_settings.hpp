@@ -78,6 +78,7 @@ struct WindowSettings {
     ListSort albums_sort = ListSort::Name;
     ListSort playlists_sort = ListSort::Name; // never by artist
     LibraryScreen screen = LibraryScreen::Playlists;
+    bool queue_open = false; // the panel (#727)
 
     friend bool operator==(const WindowSettings&, const WindowSettings&) = default;
 };
@@ -114,6 +115,9 @@ struct WindowSettings {
             text += screen.key;
             text += '\n';
         }
+    }
+    if (settings.queue_open) {
+        text += "queue=open\n";
     }
     return text;
 }
@@ -172,6 +176,8 @@ struct WindowSettings {
         } else if (line.starts_with(kPlaylistsKey)) {
             const ListSort sort = sort_from_key(line.substr(kPlaylistsKey.size()));
             settings.playlists_sort = sort == ListSort::Added ? sort : ListSort::Name;
+        } else if (line == "queue=open") {
+            settings.queue_open = true;
         } else if (line.starts_with(kScreenKey)) {
             for (const LibraryScreenKey& screen : kLibraryScreens) {
                 if (line.substr(kScreenKey.size()) == screen.key) {
