@@ -2558,22 +2558,30 @@ TEST_CASE("a seek while a load waits to settle is refused and goes nowhere",
 TEST_CASE("a retry asks the reloaded page to seek to the current position",
           "[playback][retry][seek]") {
     SongFixture f({song(7), song(8)});
-    f.move_to(40s);
+    f.move_to(45s);
     f.playback->retry_song();
     CHECK(f.calls == std::vector<std::string>{"reload_page", "request_song", "seek_page"});
-    CHECK(f.page_seeks == std::vector<microseconds>{40s});
-    CHECK(f.position() == 40s);
+    CHECK(f.page_seeks == std::vector<microseconds>{45s});
+    CHECK(f.position() == 45s);
+}
+
+TEST_CASE("a retry between two parts of the song seeks to just before the next (#810)",
+          "[playback][retry][seek]") {
+    SongFixture f({song(7), song(8)});
+    f.move_to(40'010ms);
+    f.playback->retry_song();
+    CHECK(f.page_seeks == std::vector<microseconds>{39'990ms});
 }
 
 TEST_CASE("a retry that has to read the keyring first seeks after the load",
           "[playback][retry][seek]") {
     SongFixture f({song(7), song(8)});
-    f.move_to(40s);
+    f.move_to(45s);
     f.page_has_token = false;
     f.playback->retry_song();
     CHECK(f.calls == std::vector<std::string>{"reload_page", "request_song"});
     f.playback->page_asked(); // the token has come, and the song was sent with it
-    CHECK(f.page_seeks == std::vector<microseconds>{40s});
+    CHECK(f.page_seeks == std::vector<microseconds>{45s});
     f.playback->page_asked();
     CHECK(f.page_seeks.size() == 1);
 }
@@ -2588,10 +2596,10 @@ TEST_CASE("a retry during a seek goes to the seek's target", "[playback][retry][
     SongFixture f({song(7), song(8)});
     f.playback->take_song(track_of(7).track);
     f.move_to(10s);
-    REQUIRE(f.playback->seek(90s) == CommandStatus::Ok);
+    REQUIRE(f.playback->seek(95s) == CommandStatus::Ok);
     f.page_seeks.clear();
     f.playback->retry_song();
-    CHECK(f.page_seeks == std::vector<microseconds>{90s});
+    CHECK(f.page_seeks == std::vector<microseconds>{95s});
 }
 
 TEST_CASE("20 fast Nexts end on the last song", "[playback][settle]") {
@@ -3366,14 +3374,15 @@ TEST_CASE("a client's songs are the user's, whoever it says added them", "[playb
 
 namespace {
 
-// Song 7 has played to 1:40 when the connection goes, and has failed twice.
+// Song 7 has played to 1:45 when the connection goes, and has failed twice.
 struct OutageFixture : SongFixture {
-    static constexpr microseconds kSpot = 100s;
+    static constexpr microseconds kSpot = 105s;
 
-    OutageFixture() : SongFixture({song(7), song(8), song(9)}, 0, true) {
+    explicit OutageFixture(microseconds spot = kSpot)
+        : SongFixture({song(7), song(8), song(9)}, 0, true) {
         advance(1s); // past the queue's own settling
         playback->take_song(track_of(7, playback->song_load()).track);
-        move_to(kSpot);
+        move_to(spot);
         fail();
         fail();
         forget();
@@ -3467,6 +3476,16 @@ TEST_CASE("a song the connection stopped goes on from where it was (#810)", "[pl
     CHECK(f.audio->state() == PlaybackState::Playing);
     CHECK(f.position() == f.kSpot);
     CHECK(f.songs_requested.empty());
+}
+
+TEST_CASE("a song that stopped between two parts goes on just before the next (#810)",
+          "[playback][outage]") {
+    const auto [spot, from] = GENERATE(table<microseconds, microseconds>(
+        {{20s, 19'990ms}, {20'099ms, 19'990ms}, {20'100ms, 20'100ms}, {50ms, 50ms}}));
+    OutageFixture f(spot);
+    f.connection_returns();
+    CHECK(f.page_seeks == std::vector{from});
+    CHECK(f.position() == from);
 }
 
 TEST_CASE("after five minutes a song the connection stopped stays stopped (#810)",

@@ -36,6 +36,17 @@ std::vector<common::QueueItem> users(std::span<const common::QueueItem> items) {
     return own;
 }
 
+// MusicKit takes every part of a song for exactly 10 seconds long, but they aren't quite. Asked to
+// start just past a multiple of 10, it can fetch the part after the right one and wait for good. A
+// song whose next part didn't arrive stops right there (#810).
+microseconds resume_from(microseconds spot) noexcept {
+    constexpr std::chrono::seconds kPart{10};
+    const microseconds past = spot % kPart;
+    return spot >= kPart && past < std::chrono::milliseconds{100}
+               ? spot - past - std::chrono::milliseconds{10}
+               : spot;
+}
+
 } // namespace
 
 Playback::Playback(audio::AudioPath& audio, audio::SineGenerator& sine, const PlaybackSetup& setup,
@@ -539,7 +550,7 @@ void Playback::page_asked() {
     if (std::exchange(retried_load_, 0) != song_load_ || !uses_page(source_)) {
         return;
     }
-    const microseconds at = spot();
+    const microseconds at = resume_from(spot());
     if (at > microseconds::zero()) {
         call(hooks_.seek_page, at);
     }
@@ -737,7 +748,7 @@ void Playback::wait_for_connection() {
             return;
         }
         Outage outage = outage_.value_or(Outage{.since = now(), .wall_since = wall_now()});
-        outage.at = spot();
+        outage.at = resume_from(spot());
         stop_song(PlaybackProblem::NoConnection);
         outage_ = outage;
         set_audio_length();
