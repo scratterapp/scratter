@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -161,8 +162,9 @@ template <typename Browser> class PageSession {
 
     // Kept until the page answers, so one that goes away meanwhile is asked again. Only for the
     // player page: the caller shows it first.
-    void ask_station(std::string script) {
+    void ask_station(std::string script, std::uint64_t number) {
         station_script_ = std::move(script);
+        station_number_ = number;
         if (loaded_ && url_ == kPlayerUrl) {
             browser_.run(station_script_);
         }
@@ -234,7 +236,8 @@ template <typename Browser> class PageSession {
         if (!secret) {
             std::fprintf(stderr, "page: %s\n", loggable(line, 300).c_str());
         }
-        if (event->kind == PageEventKind::Station) {
+        // An older one's answer can still be on its way.
+        if (event->kind == PageEventKind::Station && event->load == station_number_) {
             station_script_.clear();
         }
         browser_.hand_over(std::move(*event));
@@ -285,6 +288,7 @@ template <typename Browser> class PageSession {
     std::string user_token_script_;
     std::string seek_script_;
     std::string station_script_;
+    std::uint64_t station_number_ = 0;
     ReloadBackoff backoff_;
 };
 

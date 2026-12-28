@@ -290,10 +290,15 @@ std::optional<Frame> wait_for(Connection& c, Opcode opcode,
 
 // Waits for how the station of PlayStationReq `seq_id` ended.
 std::optional<CommandResultBody> wait_for_station(Connection& c, std::uint64_t seq_id) {
+    const auto deadline = Clock::now() + kStationTimeout;
     for (;;) {
-        const auto event = wait_for(c, Opcode::StationResultEvent, kStationTimeout);
+        const auto event = next_frame(c, deadline);
         if (!event) {
+            report(event.error());
             return std::nullopt;
+        }
+        if (event->header.opcode != Opcode::StationResultEvent) {
+            continue;
         }
         const auto body = decode_body<CommandResultBody>(event->payload);
         if (!body) {
