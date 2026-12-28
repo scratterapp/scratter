@@ -1,16 +1,7 @@
 # Tests use Catch2 v3, fetched and built with the rest of the project so it gets
 # the same sanitizer flags. Exceptions are off project-wide, so a failed REQUIRE
 # aborts the test case instead of throwing.
-include(FetchContent)
-
 set(CATCH_CONFIG_DISABLE_EXCEPTIONS ON CACHE BOOL "" FORCE)
-FetchContent_Declare(
-    Catch2
-    # v3.9.1, by commit: a tag can be moved to other code, a commit can't.
-    URL https://github.com/catchorg/Catch2/archive/644821ce28cb25d7992a4d0375b1d83214392592.tar.gz
-    URL_HASH SHA256=5536f5e936466e3d0ef6350630d17d976fee2dee3cc44940e77a769cafab1904
-    SYSTEM
-)
 FetchContent_MakeAvailable(Catch2)
 
 # Build Catch2 itself without exceptions too, so it matches the code it tests.
@@ -121,7 +112,8 @@ if(LINUX)
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
          test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
-         test_loopback_listener_linux test_settings_files test_crash_dumps_linux test_alsa_recovery)
+         test_loopback_listener_linux test_settings_files test_crash_dumps_linux test_alsa_recovery
+         test_qt_web_view_proxy)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -812,6 +804,10 @@ if(Python3_FOUND)
     # The CI numbers (tools/ci_report/ci_report.py), on made-up runs.
     add_test(NAME ci_report_tests
              COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/ci_report/test_ci_report.py")
+    # Build speedups (cmake/BuildSpeed.cmake): compiler cache, lld and deps reuse.
+    add_test(NAME build_speed_tests
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/test_build_speed.py")
+    set_tests_properties(build_speed_tests PROPERTIES ENVIRONMENT "AM_CMAKE=${CMAKE_COMMAND}")
     # What footprint.py and soak.py make of memory that's swapped out. Both read /proc.
     if(LINUX)
         add_test(NAME footprint_tests
