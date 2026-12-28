@@ -156,6 +156,14 @@ open_pipewire_backend(const AudioFormat& requested, AudioSink::RenderCallback& r
     pw_properties* props = pw_properties_new(
         PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback", PW_KEY_MEDIA_ROLE, "Music",
         PW_KEY_APP_NAME, AM_APP_NAME "d", PW_KEY_NODE_NAME, AM_APP_NAME "d", nullptr);
+#ifdef AM_WITH_QTWEBENGINE
+    // PipeWire runs at the smallest step any stream asks for. The web view asks
+    // for a big one (qt_web_view.cpp), and without ours render() would take that
+    // much of the ring at once. It rounds down to a power of two, at the sound
+    // card's rate: 1115 comes to 1024 at 48 kHz and at 44.1 kHz, where 1024
+    // would be 512.
+    pw_properties_setf(props, PW_KEY_NODE_LATENCY, "1115/%u", requested.sample_rate_hz);
+#endif
 
     impl->stream_events.version = PW_VERSION_STREAM_EVENTS;
     impl->stream_events.state_changed = &PipeWireBackend::on_state_changed;
