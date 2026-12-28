@@ -390,9 +390,10 @@ ever holds the songs the daemon named, in order:
   (`queue.remove`) and adds the new one. Left there, MusicKit would start it
   for a moment when this one ends. But MusicKit keeps the audio it had already
   joined on for that song until another song's takes its place, and would play
-  about half a second of it. So unless that swap was done 4 seconds before
-  the end (the browser decodes ahead, further after a stall), the page pauses
-  at the end by itself and says `am:ended` (#706).
+  about half a second of it. So if it's still there when this song ends, the
+  page pauses by itself and says `am:ended`. If it was replaced less than 4
+  seconds before the end, the browser may have decoded its start already, so
+  the page seeks to the same spot, which throws that away (#706).
 - A `playLater` that fails is only logged; the song's own `amLoad` reports
   the error.
 - `changeToMediaAtIndex` plays the song at once, so a song that should stay

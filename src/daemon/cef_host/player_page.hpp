@@ -298,6 +298,7 @@ function sayEnded() {
 // Not before this one has been heard: until then nothing is queued to move on to,
 // and MusicKit can still be finishing the start of the song before (#791).
 function onItemChanged() {
+  watchEnd();
   const now = nowPlaying();
   if (ready && underway && item && now &&
       (now.id !== item.id || (queued && music.nowPlayingItemIndex === queued.index))) {
@@ -372,33 +373,30 @@ function onTimeChanged() {
     queueNext(loads);
     askForSimilar();
   }
-  watchEnd();
   onItemChanged();
 }
 
-// How long before a song ends MusicKit has to have joined another song on in place of a
-// removed one. Later, the browser plays the removed one's start all the same: it decodes
-// ahead, further for encrypted songs and after each time playback ran dry. Measured with
-// ClearKey: about 1 s after one stall, 2 after two, 3.2 after three.
-const kSwapMillis = 4000;
+// The most the browser decodes ahead, further for encrypted songs and after each time
+// playback ran dry. Measured with ClearKey: 1 s after one stall, 3.2 s after three.
+const kDecodedMillis = 4000;
 
-// Ends the song before audio left over from a removed one plays (#706), unless MusicKit
-// has thrown that away for another song's.
-// Called at every tick, change of state and seek, and again when the end is due, so a
-// pause, a seek or buffering doesn't cut the song short.
+// Deals with audio left over from a removed song (#706). Once MusicKit has joined another
+// song on in its place, only what the browser had decoded of it is left, which a seek to
+// the same spot throws away. Otherwise the page ends the song itself before it plays.
+// Called at every tick, change of song or state and seek, and again when the end is due,
+// so a pause, a seek or buffering doesn't cut the song short.
 function watchEnd(due = false) {
   clearTimeout(endTimer);
-  if (!dropped || !ready || atEnd || songEnd <= 0 || wanted !== 'play' ||
-      music.playbackState !== MusicKit.PlaybackStates.playing) {
-    return;
-  }
+  if (!dropped || !ready || atEnd || songEnd <= 0) return;
   const e = songElement();
   const now = e ? e.currentTime - songStart() : music.currentPlaybackTime;
   const left = songEnd - now * 1000;
-  if (left > kSwapMillis && queued?.item && buffer()?.currentItem === queued.item) {
+  if (queued?.item && buffer()?.currentItem === queued.item) {
     dropped = false;
+    if (e && left < kDecodedMillis) e.currentTime = e.currentTime;
     return;
   }
+  if (wanted !== 'play' || music.playbackState !== MusicKit.PlaybackStates.playing) return;
   // MusicKit's own clock is in whole seconds, so up to one behind.
   if (left > (due && !e ? 1000 : 0.5)) {
     endTimer = setTimeout(() => watchEnd(true), Math.ceil(left));
