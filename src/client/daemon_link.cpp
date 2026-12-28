@@ -446,7 +446,11 @@ struct DaemonLink::Impl {
                 return false;
             }
             // Before the hello's answer, it's meant for the windows open until now.
-            publish([](DaemonState& s) { s.daemon_quits = s.status == LinkStatus::Connected; });
+            publish([](DaemonState& s) {
+                if (s.status == LinkStatus::Connected) {
+                    s.daemon_quits = true;
+                }
+            });
             return true;
         }
         case Opcode::CommandAck:
