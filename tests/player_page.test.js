@@ -3180,17 +3180,14 @@ async function withNextJoined(at = 195) {
     return { p, music, element };
 }
 
-// From withNextJoined()'s 5 seconds before the end to the page's last look for a song joined on in time.
-const kLastLook = 5000 - 650;
-
 test('a removed next song ends this one at its length before leftover audio plays (#706)', async () => {
     const { p, music, element } = await withNextJoined();
     p.page.amNext();
-    assert.equal(p.pending(kLastLook), 1);
+    assert.equal(p.pending(5000), 1);
 
     // A timer that fires a little early waits again instead of cutting off the song.
     element.currentTime = 199.9;
-    p.runTimers(kLastLook);
+    p.runTimers(5000);
     assert.equal(element.paused, false);
     assert.equal(music.paused, 0);
     assert.deepEqual(endings(p), []);
@@ -3243,7 +3240,7 @@ test('the pause at the end counts for the one after it (#706, #787)', async () =
     p.passTime(1000);
     p.holdTime();
     element.currentTime = 200;
-    p.runTimers(kLastLook);
+    p.runTimers(5000);
     assert.equal(music.paused, 1);
     p.page.amLoad('3', '2');
     p.passTime(100);
@@ -3263,7 +3260,7 @@ test('replacing the next song ends before leftover audio, and starts it from its
         music.laters.at(-1).resolve();
         await settle();
         element.currentTime = 200;
-        p.runTimers(kLastLook);
+        p.runTimers(5000);
         assert.equal(element.paused, true);
         assert.equal(music.paused, 1);
         assert.deepEqual(endings(p), ['am:ended 1']);
@@ -3286,10 +3283,9 @@ test('a song joined on in place of the removed one still follows without a gap (
     music.laters.at(-1).resolve();
     await settle();
     buffer.currentItem = music.items[1];
-    element.currentTime = 199.35;
-    p.runTimers(kLastLook);
+    music.fire('playbackTimeDidChange', {});
     element.currentTime = 200;
-    p.runTimers(650);
+    p.runTimers(5000);
     assert.equal(element.paused, false);
     assert.deepEqual(endings(p), []);
 
@@ -3299,45 +3295,31 @@ test('a song joined on in place of the removed one still follows without a gap (
     assert.equal(music.calls.length, length); // MusicKit already plays it
 });
 
-test('a song joined on less than 0.6 s before the end can\'t stop the removed one\'s start (#706)', async () => {
-    const { p, music, element } = await withNextJoined();
-    const buffer = { currentTimestampOffset: 0, currentItem: music.items[1] };
-    music._playbackController = { _mediaItemPlayback: { _currentPlayer: { _buffer: buffer } } };
-    p.page.amNext('3');
-    music.laters.at(-1).resolve();
-    await settle();
-    element.currentTime = 199.35;
-    p.runTimers(kLastLook);
-    assert.equal(p.pending(650), 1);
+test('a song joined on less than 4 s before the end, or after it, is started (#706)', async () => {
+    for (const at of [196.1, 200]) {
+        const { p, music, element } = await withNextJoined();
+        const buffer = { currentTimestampOffset: 0, currentItem: music.items[1] };
+        music._playbackController = { _mediaItemPlayback: { _currentPlayer: { _buffer: buffer } } };
+        p.page.amNext('3');
+        music.laters.at(-1).resolve();
+        await settle();
+        music.fire('playbackTimeDidChange', {});
+        element.currentTime = at;
+        music.fire('playbackTimeDidChange', {});
+        buffer.currentItem = music.items[1];
+        music.fire('playbackTimeDidChange', {});
+        element.currentTime = 200;
+        p.runTimers(3900);
+        assert.equal(element.paused, true);
+        assert.deepEqual(endings(p), ['am:ended 1']);
 
-    buffer.currentItem = music.items[1];
-    element.currentTime = 199.5;
-    music.fire('playbackTimeDidChange', {});
-    element.currentTime = 200;
-    p.runTimers(500);
-    assert.equal(element.paused, true);
-    assert.deepEqual(endings(p), ['am:ended 1']);
-});
-
-test('a song joined on only after the page paused at the end is started (#706)', async () => {
-    const { p, music, element } = await withNextJoined();
-    const buffer = { currentTimestampOffset: 0, currentItem: music.items[1] };
-    music._playbackController = { _mediaItemPlayback: { _currentPlayer: { _buffer: buffer } } };
-    p.page.amNext('3');
-    music.laters.at(-1).resolve();
-    await settle();
-    element.currentTime = 200;
-    p.runTimers(kLastLook);
-    assert.equal(element.paused, true);
-    assert.deepEqual(endings(p), ['am:ended 1']);
-
-    buffer.currentItem = music.items[1];
-    music.position = 1;
-    music.playbackState = S.playing; // MusicKit dropped the pause
-    p.page.amLoad('3', '2');
-    p.page.amPlay();
-    await settle();
-    assert.equal(music.calls.at(-1), 'change 1');
+        music.position = 1;
+        music.playbackState = S.playing; // MusicKit dropped the pause
+        p.page.amLoad('3', '2');
+        p.page.amPlay();
+        await settle();
+        assert.equal(music.calls.at(-1), 'change 1');
+    }
 });
 
 test('a next song that isn\'t in the queue doesn\'t hide a removed one\'s audio (#706)', async () => {
@@ -3346,10 +3328,9 @@ test('a next song that isn\'t in the queue doesn\'t hide a removed one\'s audio 
     music.changeItems = () => { music.items = []; };
     music.laters.at(-1).resolve();
     await settle();
-    element.currentTime = 199.35;
-    p.runTimers(kLastLook);
+    music.fire('playbackTimeDidChange', {});
     element.currentTime = 200;
-    p.runTimers(650);
+    p.runTimers(5000);
     assert.equal(element.paused, true);
     assert.deepEqual(endings(p), ['am:ended 1']);
 });
@@ -3365,35 +3346,35 @@ test('adding a next song when none was queued before doesn\'t pause at the end (
     p.page.amNext('2');
     music.laters.at(-1).resolve();
     await settle();
-    assert.equal(p.pending(kLastLook), 0);
+    assert.equal(p.pending(5000), 0);
 });
 
 test('a pause, buffering or a seek backwards doesn\'t end a song early (#706)', async () => {
     const { p, music, element } = await withNextJoined();
     p.page.amNext();
-    assert.equal(p.pending(kLastLook), 1);
+    assert.equal(p.pending(5000), 1);
 
     p.page.amPause();
-    p.runTimers(kLastLook); // before MusicKit says it's paused
+    p.runTimers(5000); // before MusicKit says it's paused
     music.state(S.paused);
-    p.runTimers(kLastLook);
+    p.runTimers(5000);
     p.page.amPlay();
     music.state(S.playing);
-    assert.equal(p.pending(kLastLook), 1);
+    assert.equal(p.pending(5000), 1);
 
     music.state(S.waiting);
-    p.runTimers(kLastLook);
+    p.runTimers(5000);
     music.state(S.playing);
-    assert.equal(p.pending(kLastLook), 1);
+    assert.equal(p.pending(5000), 1);
 
     p.page.amSeek(100);
-    assert.equal(p.pending(kLastLook), 0);
-    assert.equal(p.pending(95000 + kLastLook), 1);
+    assert.equal(p.pending(5000), 0);
+    assert.equal(p.pending(100000), 1);
 
     element.currentTime = 199;
     music.fire('playbackTimeDidChange', {});
-    assert.equal(p.pending(95000 + kLastLook), 0);
-    assert.equal(p.pending(350), 1);
+    assert.equal(p.pending(100000), 0);
+    assert.equal(p.pending(1000), 1);
     assert.deepEqual(endings(p), []);
 });
 
@@ -3408,10 +3389,10 @@ test('a joined song whose next song was removed counts from its own start (#706)
     element.currentTime = 361.6; // 295 s into 300 s song 2
     music.currentPlaybackTime = 295;
     p.page.amNext();
-    assert.equal(p.pending(kLastLook), 1);
+    assert.equal(p.pending(5000), 1);
 
     element.currentTime = 366.6;
-    p.runTimers(kLastLook);
+    p.runTimers(5000);
     assert.equal(element.paused, true);
     assert.deepEqual(endings(p), ['am:ended 1', 'am:ended 2']);
 });
@@ -3420,7 +3401,7 @@ test('an unbuffered seek after removing the next song reloads cleanly (#706)', a
     const { p, music, element } = await withNextJoined(40);
     element.buffered = loadedRanges([0, 50]);
     p.page.amNext();
-    assert.equal(p.pending(155000 + kLastLook), 1);
+    assert.equal(p.pending(160000), 1);
 
     p.page.amSeek(120);
     await settle();
@@ -3441,7 +3422,7 @@ test('nothing ends early after a stop, a seek to the end, another song or amConf
         p.page.amNext();
         how(p.page);
         element.currentTime = 200;
-        p.runTimers(kLastLook);
+        p.runTimers(5000);
         assert.equal(element.paused, false);
         assert.equal(music.paused, 0);
         assert.deepEqual(endings(p), []);
@@ -3454,7 +3435,7 @@ test('the song after one that ended this way is joined on again (#706)', async (
     music.laters.at(-1).resolve();
     await settle();
     element.currentTime = 200;
-    p.runTimers(kLastLook);
+    p.runTimers(5000);
     p.page.amLoad('3', '2', '4');
     p.page.amPlay();
     await settle();

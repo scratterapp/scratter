@@ -378,8 +378,9 @@ function onTimeChanged() {
 
 // How long before a song ends MusicKit has to have joined another song on in place of a
 // removed one. Later, the browser plays the removed one's start all the same: it decodes
-// ahead, about 0.45 s when measured.
-const kSwapMillis = 600;
+// ahead, further for encrypted songs and after each time playback ran dry. Measured with
+// ClearKey: about 1 s after one stall, 2 after two, 3.2 after three.
+const kSwapMillis = 4000;
 
 // Ends the song before audio left over from a removed one plays (#706), unless MusicKit
 // has thrown that away for another song's.
@@ -400,8 +401,7 @@ function watchEnd(due = false) {
   }
   // MusicKit's own clock is in whole seconds, so up to one behind.
   if (left > (due && !e ? 1000 : 0.5)) {
-    const lastLook = left - kSwapMillis - 50;
-    endTimer = setTimeout(() => watchEnd(true), Math.ceil(e && lastLook > 0 ? lastLook : left));
+    endTimer = setTimeout(() => watchEnd(true), Math.ceil(left));
     return;
   }
   e?.pause(); // MusicKit may drop the pause() below
