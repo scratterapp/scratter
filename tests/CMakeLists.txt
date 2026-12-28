@@ -48,6 +48,7 @@ set(AM_TESTS
     test_realtime
     test_frame_pacer
     test_live_redraw
+    test_quit_key
     test_now_playing_text
     test_library
     test_queue_fetch
@@ -244,6 +245,7 @@ target_link_libraries(test_window_settings PRIVATE am_client_theme)
 target_link_libraries(test_window_place PRIVATE am_client_theme SDL3::SDL3-static)
 # SDL alone: LiveRedraw is an SDL event watcher.
 target_link_libraries(test_live_redraw PRIVATE SDL3::SDL3-static)
+target_link_libraries(test_quit_key PRIVATE SDL3::SDL3-static)
 
 # The catalog parser, over the saved responses in tests/data/catalog/.
 target_link_libraries(test_catalog_parser PRIVATE am_net)

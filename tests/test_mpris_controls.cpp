@@ -216,6 +216,26 @@ TEST_CASE("MPRIS Raise reaches the callback, and the desktop knows our .desktop 
     CHECK(h.requests[0].kind == Kind::Raise);
 }
 
+TEST_CASE("MPRIS Quit reaches the callback", "[mpris]") {
+    Harness h("quit");
+    if (!h.controls) {
+        return;
+    }
+    constexpr const char* kRoot = "org.mpris.MediaPlayer2";
+    bool answered = false;
+    int can_quit = 0;
+    REQUIRE(h.run_client([&](const Client& c) {
+        const char* bus = c.bus_name.c_str();
+        (void)sd_bus_get_property_trivial(c.bus, bus, kPath, kRoot, "CanQuit", nullptr, 'b',
+                                          &can_quit);
+        answered = sd_bus_call_method(c.bus, bus, kPath, kRoot, "Quit", nullptr, nullptr, "") >= 0;
+    }));
+    CHECK(can_quit == 1);
+    CHECK(answered);
+    REQUIRE(h.requests.size() == 1);
+    CHECK(h.requests[0].kind == Kind::Quit);
+}
+
 TEST_CASE("MPRIS clients see what the daemon sets", "[mpris]") {
     Harness h("properties");
     if (!h.controls) {
@@ -412,14 +432,13 @@ TEST_CASE("a name that's already taken is refused", "[mpris]") {
     CHECK(second.error() == std::errc::address_in_use);
 }
 
-TEST_CASE("Quit, OpenUri and the fixed properties answer the way MPRIS says", "[mpris]") {
+TEST_CASE("OpenUri and the fixed properties answer the way MPRIS says", "[mpris]") {
     Harness h("fixed");
     if (!h.controls) {
         return;
     }
     constexpr const char* kRoot = "org.mpris.MediaPlayer2";
     constexpr const char* kProperties = "org.freedesktop.DBus.Properties";
-    bool quit = false;
     bool open_uri_refused = false;
     std::string identity = "(error)";
     std::optional<double> rate;
@@ -427,7 +446,6 @@ TEST_CASE("Quit, OpenUri and the fixed properties answer the way MPRIS says", "[
     bool got_all_player = false;
     REQUIRE(h.run_client([&](const Client& c) {
         const char* bus = c.bus_name.c_str();
-        quit = sd_bus_call_method(c.bus, bus, kPath, kRoot, "Quit", nullptr, nullptr, "") >= 0;
         sd_bus_error error{};
         open_uri_refused = sd_bus_call_method(c.bus, bus, kPath, kPlayer, "OpenUri", &error,
                                               nullptr, "s", "file:///song.m4a") < 0 &&
@@ -444,7 +462,6 @@ TEST_CASE("Quit, OpenUri and the fixed properties answer the way MPRIS says", "[
         got_all_player = sd_bus_call_method(c.bus, bus, kPath, kProperties, "GetAll", nullptr,
                                             nullptr, "s", kPlayer) >= 0;
     }));
-    CHECK(quit);
     CHECK(open_uri_refused);
     CHECK(identity == h.name);
     CHECK(rate == 1.0);
