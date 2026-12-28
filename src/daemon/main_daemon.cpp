@@ -797,7 +797,8 @@ int run_daemon(int argc, char** argv) {
     telemetry = std::construct_at(reinterpret_cast<TelemetryPage*>(shm->writable_bytes().data()));
     telemetry->write(make_snapshot(*audio, *spectrum, sink, *playback));
 
-    // Asked for by a client or MPRIS. The windows close too, unlike on Ctrl-C.
+    // Asked for by a client or MPRIS, or by closing the last window. The windows close too, unlike
+    // on Ctrl-C.
     auto quit_everything = [&] {
         std::fprintf(stderr, "quitting (asked to)\n");
         server->broadcast_quit();
@@ -928,7 +929,13 @@ int run_daemon(int argc, char** argv) {
                                                       .problem = user_token.problem(),
                                                       .reserved = {}};
                 }},
-        quit_everything);
+        am::daemon::QuitHooks{.quit = quit_everything, .last_window_closed = [&] {
+                                  // The tray icon can open a window again; without one, music
+                                  // left playing couldn't be stopped.
+                                  if (!tray) {
+                                      quit_everything();
+                                  }
+                              }});
 
     // MPRIS Raise: bring the open window forward, or start one. A second
     // click while the new window is still starting (it takes a moment to

@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <expected>
 #include <filesystem>
 #include <optional>
@@ -13,6 +14,7 @@
 #include <system_error>
 #include <vector>
 
+using namespace std::chrono_literals;
 using am::client::DaemonStarter;
 using am::client::DaemonState;
 using am::client::LinkStatus;
@@ -21,18 +23,20 @@ using Phase = am::client::StartStatus::Phase;
 namespace {
 
 struct Fake {
+    std::chrono::milliseconds retry_after = 1h;
     int launches = 0;
-    std::optional<int> exit_code;
-    std::error_code error;
+    std::optional<int> exit_code = {};
+    std::error_code error = {};
 
     DaemonStarter starter{[this] -> std::expected<DaemonStarter::Started, std::error_code> {
-        ++launches;
-        if (error) {
-            return std::unexpected(error);
-        }
-        return DaemonStarter::Started{.exit_code = [this] { return exit_code; },
-                                      .log_path = "the.log"};
-    }};
+                              ++launches;
+                              if (error) {
+                                  return std::unexpected(error);
+                              }
+                              return DaemonStarter::Started{
+                                  .exit_code = [this] { return exit_code; }, .log_path = "the.log"};
+                          },
+                          retry_after};
 };
 
 DaemonState not_running() {
@@ -94,9 +98,45 @@ TEST_CASE("another daemon winning the race is fine", "[daemon_starter]") {
     fake.starter.follow(not_running());
     fake.exit_code = am::client::kDaemonAlreadyRunning;
     fake.starter.follow(not_running());
+    fake.starter.follow(connected());
     CHECK(fake.starter.status().phase == Phase::Idle);
-    fake.starter.follow(not_running());
     CHECK(fake.launches == 1);
+}
+
+TEST_CASE("a daemon still quitting is waited for, but not forever (#803)", "[daemon_starter]") {
+    SECTION("not all the time") {
+        Fake fake;
+        fake.starter.follow(not_running());
+        fake.exit_code = am::client::kDaemonAlreadyRunning;
+        fake.starter.follow(not_running());
+        fake.starter.follow(not_running());
+        CHECK(fake.launches == 1);
+        CHECK(fake.starter.status().phase == Phase::Starting);
+        CHECK_FALSE(fake.starter.can_start()); // so no "Start it again" meanwhile
+    }
+    SECTION("until it's gone") {
+        Fake fake{.retry_after = 0ms};
+        fake.starter.follow(not_running());
+        fake.exit_code = am::client::kDaemonAlreadyRunning;
+        fake.starter.follow(not_running());
+        CHECK(fake.launches == 2);
+        fake.exit_code.reset();
+        fake.starter.follow(not_running());
+        CHECK(fake.launches == 2);
+        fake.starter.follow(connected());
+        CHECK(fake.starter.status().phase == Phase::Idle);
+    }
+    SECTION("it never goes") {
+        Fake fake{.retry_after = 0ms};
+        fake.starter.follow(not_running());
+        fake.exit_code = am::client::kDaemonAlreadyRunning;
+        for (int i = 0; i < 100; ++i) {
+            fake.starter.follow(not_running());
+        }
+        CHECK(fake.launches == 20);
+        CHECK(fake.starter.status().phase == Phase::Stopped);
+        CHECK(fake.starter.status().exit_code == am::client::kDaemonAlreadyRunning);
+    }
 }
 
 TEST_CASE("a daemon that stops straight away is reported and not retried", "[daemon_starter]") {

@@ -187,6 +187,8 @@ class DaemonLink {
     RequestId check_sign_in();
     // Ends the daemon. DaemonState::daemon_quits says when it's on its way.
     RequestId quit();
+    // The user closed this window. The daemon decides whether to quit with it.
+    RequestId window_closing();
 
   private:
     std::uint64_t sign_outs_ = 0;

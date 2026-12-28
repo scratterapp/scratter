@@ -4,7 +4,7 @@
 // a search of the Apple Music catalog (views/search_view.cpp) and the play queue
 // (views/queue_view.cpp), or a waiting screen while the daemon isn't there.
 // Ctrl+M turns it into a small mini player kept on top (views/mini_view.cpp).
-// Closing it only disconnects: the music keeps playing in the daemon. SDL3
+// Closing it tells the daemon, which quits too if it has no tray icon. SDL3
 // makes the window and reads input, Dear ImGui decides what goes in it, and
 // SDL_Renderer draws it with whatever the machine has (OpenGL or Vulkan on
 // Linux, Direct3D on Windows), so there is no platform code here.
@@ -788,6 +788,9 @@ int run_window(int argc, char** argv) {
     // A song just added to a playlist is still on its way to Apple. The window
     // goes at once; its answer doesn't show anywhere any more.
     SDL_HideWindow(window.get());
+    if (!options->frame_limit) {
+        am::client::tell_daemon_window_closed(**link, starter, std::chrono::seconds{10});
+    }
     if (!user_library.wait_for_add(std::chrono::seconds{3})) {
         std::fprintf(stderr, "am-ui: quit before a song was added to a playlist\n");
     }

@@ -9,6 +9,9 @@ This is the spec's phase 5 gate (section 6, issue #43): closing am-ui and
 starting it again must never make the daemon's sound skip, because the window
 is only a remote control and the music lives in the daemon.
 
+On Linux, where there's no tray icon, closing the last window quits the daemon
+(#803), so one more window stays open during the whole run there.
+
 It starts the daemon (by default build/linux-cef-release/scratterd
 --clear-film; a Release build, so the start-up times mean something) and
 waits until it plays. Then, 50 times in a row, it starts am-ui with
@@ -260,6 +263,28 @@ def post_close(pid: int) -> bool:
     return bool(found)
 
 
+def open_spare_window(am_ui: Path, args, ui_log) -> subprocess.Popen | None:
+    """A window that stays open, so that no other one is the last to close.
+
+    None if it never showed the daemon's state.
+    """
+    spare = subprocess.Popen(
+        with_name(am_ui, args.name, "--print-startup-time"), stdout=subprocess.PIPE, stderr=ui_log
+    )
+    lines: queue.Queue = queue.Queue()
+    threading.Thread(target=read_lines, args=(spare.stdout, lines), daemon=True).start()
+    deadline = now() + args.window_timeout
+    try:
+        while (line := lines.get(timeout=max(0.0, deadline - now()))) is not None:
+            if CONNECTED_FRAME.search(line):
+                return spare
+    except queue.Empty:
+        pass
+    spare.kill()
+    spare.wait()
+    return None
+
+
 def close_window(ui: subprocess.Popen, clean: bool) -> str:
     """Closes am-ui cleanly or kills it. Returns a problem, or ""."""
     if not clean:
@@ -477,12 +502,15 @@ def main() -> int:
         rows = []
         before = after = (0, 0)
         played = None
+        spare = None
         try:
             status = wait_until_playing(daemon, amctl, args)
             if status is None:
                 print(f"the daemon didn't start playing. The end of {log_path}:")
                 log.flush()
                 print("".join(log_path.read_text(errors="replace").splitlines(True)[-10:]))
+            elif not WINDOWS and (spare := open_spare_window(am_ui, args, ui_log)) is None:
+                print("the window that stays open never showed the daemon's state; see ui.log")
             else:
                 before = settled_glitches(log_path)
                 start_status = playback_status(amctl, args.name)
@@ -511,6 +539,9 @@ def main() -> int:
         except KeyboardInterrupt:
             print("stopped early (Ctrl-C)")
         shutdown = stop_daemon(daemon, log_path)
+        if spare:
+            spare.kill()
+            spare.wait()
 
     columns = [
         "how",

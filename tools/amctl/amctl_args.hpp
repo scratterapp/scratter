@@ -650,6 +650,7 @@ struct Coverage {
         Command,    // `command` sends it
         Automatic,  // every command sends it (the HelloReq)
         FromDaemon, // only the daemon sends this one; nothing for amctl to do
+        FromWindow, // only a window has a use for it
         NotYet,     // the daemon can't do it yet
     };
     Kind kind;
@@ -714,10 +715,11 @@ struct Coverage {
         return {Kind::Command, "autoplay"};
     case Opcode::QuitReq:
         return {Kind::Command, "quit"};
+    case Opcode::WindowClosingReq:
+        return {Kind::FromWindow, {}};
 
     // The audio mode and stations (#484): not in the daemon yet.
     case Opcode::SetAudioModeReq:
-    case Opcode::WindowClosingReq:
     case Opcode::PlayStationReq:
         return {Kind::NotYet, {}};
 

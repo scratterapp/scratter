@@ -222,7 +222,8 @@ inline std::string command_failure_text(const CommandResult& result,
     case Command::Quit:
         verb = "quit";
         break;
-    case Command::GetQueue: // the link's own, never in last_result
+    case Command::WindowClosing: // never seen: the window is gone by then
+    case Command::GetQueue:      // the link's own, never in last_result
         verb = "read the queue";
         break;
     }

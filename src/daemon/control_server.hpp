@@ -73,12 +73,17 @@ struct AuthHooks {
     std::function<common::AuthStatusBody()> current;
 };
 
+struct QuitHooks {
+    std::function<void()> quit;
+    std::function<void()> last_window_closed;
+};
+
 class ControlServer {
   public:
     // main() opens the listener first: address_in_use means another daemon is running.
     ControlServer(pal::IpcListener listener, audio::AudioPath& audio,
                   std::function<void()> on_change, TrackHooks tracks, AuthHooks auth,
-                  std::function<void()> on_quit);
+                  QuitHooks quitting);
 
     // Its callbacks point back at this object.
     ControlServer(const ControlServer&) = delete;
@@ -105,6 +110,7 @@ class ControlServer {
 
     bool send_sign_in_page(ClientId asker, std::string_view url);
 
+    // Windows still open for their user.
     [[nodiscard]] int window_count() const;
 
   private:
@@ -113,8 +119,10 @@ class ControlServer {
         ClientId id = 0;
         std::string name = "a client (no hello yet)";
         bool closed = false;
+        bool window_closing = false; // still connected, but its user closed it
     };
 
+    [[nodiscard]] static bool is_open_window(const Client& client);
     void accept_clients();
     void read_from(Client& client);
     void handle(Client& client, const common::FrameHeader& header,
@@ -142,7 +150,7 @@ class ControlServer {
     std::function<void()> on_change_;
     TrackHooks tracks_;
     AuthHooks auth_;
-    std::function<void()> on_quit_;
+    QuitHooks quitting_;
     // unique_ptr because each readable callback holds a pointer to its Client.
     std::vector<std::unique_ptr<Client>> clients_;
     std::vector<std::byte> receive_buffer_;

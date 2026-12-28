@@ -49,6 +49,7 @@ enum class Command : std::uint8_t {
     SetAutoplay,
     SetEqualizer,
     Quit,
+    WindowClosing,
     GetQueue,
 };
 

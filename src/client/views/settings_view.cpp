@@ -42,8 +42,7 @@ constexpr std::array kShortcuts{
     Shortcut{.keys = "Ctrl+M", .what = "Mini player, and back; the wheel over it is the volume"},
     Shortcut{.keys = "Tab", .what = "Move between buttons, then Space presses one"},
     Shortcut{.keys = "Esc", .what = "Give the keys back to the player, or leave Now playing"},
-    Shortcut{.keys = "Ctrl+Q",
-             .what = "Quit and stop the music. Closing the window keeps it playing"},
+    Shortcut{.keys = "Ctrl+Q", .what = "Quit and stop the music"},
 };
 
 void draw_shortcuts() {

@@ -615,6 +615,8 @@ struct DaemonLink::Impl {
                                                .reserved = {}}));
         case Command::Quit:
             return transmit(encode_header(make_header(Opcode::QuitReq, r.id)));
+        case Command::WindowClosing:
+            return transmit(encode_header(make_header(Opcode::WindowClosingReq, r.id)));
         case Command::ClearQueue:
             return transmit(encode_header(make_header(Opcode::QueueClearReq, r.id)));
         case Command::MoveInQueue:
@@ -812,6 +814,7 @@ RequestId DaemonLink::sign_out() {
 }
 RequestId DaemonLink::check_sign_in() { return ask(Command::CheckSignIn, 0); }
 RequestId DaemonLink::quit() { return ask(Command::Quit, 0); }
+RequestId DaemonLink::window_closing() { return ask(Command::WindowClosing, 0); }
 RequestId DaemonLink::seek(std::uint64_t position_micros) {
     // More than SeekBody takes would only come back as BadRequest.
     return ask(Command::Seek, 0, TrackSource::Tone,

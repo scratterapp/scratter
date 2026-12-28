@@ -808,7 +808,7 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-TEST_CASE("quitting ends the daemon and tells the window, by amctl or MPRIS (#803)", "[daemon]") {
+TEST_CASE("quitting ends the daemon and tells the window (#803)", "[daemon]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-quit";
     Daemon daemon(name, {"--tone"});
@@ -825,6 +825,10 @@ TEST_CASE("quitting ends the daemon and tells the window, by amctl or MPRIS (#80
     }
     SECTION("amctl quit") {
         CHECK(run_amctl({"--name", name, "quit"}) == 0);
+        CHECK(window.wait_for(Opcode::QuitEvent).has_value());
+    }
+    SECTION("closing the last window, with no tray icon to open it again") {
+        window.send(Opcode::WindowClosingReq);
         CHECK(window.wait_for(Opcode::QuitEvent).has_value());
     }
     SECTION("MPRIS Quit") {

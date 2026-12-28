@@ -173,7 +173,13 @@ class TryWindow:
 
     def close(self) -> list[str]:
         """Stops everything, and returns the names of what didn't stop cleanly."""
-        for process in reversed(self.processes.values()):
+        unclean = []
+        for name, process in reversed(self.processes.items()):
+            if name == "daemon" and "window" in self.processes and self.processes["window"].returncode == 0:
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    unclean.append("the daemon kept running after its last window closed; it")
             if process.poll() is None:
                 process.send_signal(signal.SIGTERM)
                 try:
@@ -181,7 +187,7 @@ class TryWindow:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
-        return [name for name, process in self.processes.items() if process.returncode != 0]
+        return unclean + [name for name, process in self.processes.items() if process.returncode != 0]
 
 
 def main() -> int:

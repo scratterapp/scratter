@@ -67,6 +67,7 @@ struct Fixture {
     std::vector<std::pair<AuthAction, am::daemon::ClientId>> auth_requests;
     std::string socket_name;
     int quits = 0;
+    int last_window_closed = 0;
 
     Fixture() {
         auto made = Reactor::create();
@@ -89,10 +90,12 @@ struct Fixture {
                                           return auth_answer;
                                       },
                                   .current = [this] { return auth_status; }},
-            [this] {
-                ++quits;
-                server->broadcast_quit();
-            });
+            am::daemon::QuitHooks{.quit =
+                                      [this] {
+                                          ++quits;
+                                          server->broadcast_quit();
+                                      },
+                                  .last_window_closed = [this] { ++last_window_closed; }});
         auto connected = IpcChannel::connect(*reactor, socket_name);
         REQUIRE(connected);
         client.emplace(std::move(*connected));
@@ -721,4 +724,70 @@ TEST_CASE("a quit is answered, then told to every client", "[control_server]") {
     REQUIRE(told);
     CHECK(told->opcode == Opcode::QuitEvent);
     CHECK(told->payload.empty());
+}
+
+TEST_CASE("the last window to close is told apart from the others", "[control_server]") {
+    Fixture f;
+    const auto open_window = [&f] {
+        const int before = f.server->window_count();
+        auto channel = IpcChannel::connect(*f.reactor, f.socket_name);
+        REQUIRE(channel);
+        CHECK(channel->send(encode_message(f.next_header(Opcode::HelloReq),
+                                           HelloBody{.name = make_peer_name(kWindowPeerName)})) ==
+              IoStatus::Done);
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (f.server->window_count() == before && std::chrono::steady_clock::now() < deadline) {
+            REQUIRE(f.reactor->run_once(10ms));
+        }
+        REQUIRE(f.server->window_count() == before + 1);
+        return std::move(*channel);
+    };
+    const auto say_closing = [&f](IpcChannel& window) {
+        CHECK(window.send(encode_header(f.next_header(Opcode::WindowClosingReq))) ==
+              IoStatus::Done);
+    };
+    // The server reads everything sent before a ping by the time it answers it.
+    const auto settle = [&f] {
+        (void)f.send(Opcode::Ping);
+        REQUIRE(f.wait_for(Opcode::Pong));
+    };
+
+    SECTION("only a window counts") {
+        CHECK(f.answer(f.send(Opcode::WindowClosingReq, SetVolumeBody{.volume_percent = 1})) ==
+              CommandStatus::BadRequest);
+        CHECK(f.answer(f.send(Opcode::WindowClosingReq)) == CommandStatus::Ok);
+        CHECK(f.last_window_closed == 0);
+    }
+    SECTION("the first of two leaves the other open") {
+        IpcChannel first = open_window();
+        IpcChannel second = open_window();
+        say_closing(first);
+        settle();
+        CHECK(f.last_window_closed == 0);
+        CHECK(f.server->window_count() == 1);
+        // Closed at the same time as the first, which is still connected.
+        say_closing(second);
+        settle();
+        CHECK(f.last_window_closed == 1);
+        CHECK(f.server->raise_windows() == 0);
+    }
+    SECTION("a window that doesn't wait for the answer") {
+        {
+            IpcChannel window = open_window();
+            // Closing a socket with something unread loses what was just sent.
+            while (window.receive(f.buffer)->status == IoStatus::Done) {
+            }
+            say_closing(window);
+        }
+        settle();
+        CHECK(f.last_window_closed == 1);
+    }
+    SECTION("a window that is lost without a word") {
+        {
+            const IpcChannel window = open_window();
+        }
+        settle();
+        CHECK(f.server->window_count() == 0);
+        CHECK(f.last_window_closed == 0);
+    }
 }
