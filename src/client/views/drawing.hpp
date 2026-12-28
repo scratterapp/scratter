@@ -51,6 +51,10 @@ void shade_behind(const char* popup);
 // A pill-shaped button, filled with the text color when `lit`.
 bool chip(const char* label, bool lit);
 
+// Puts the chip drawn next, `label`, beside the item just drawn, or under it when
+// there's no room.
+void chip_beside(const char* label);
+
 // `text` at `pos` in the font pushed now, cut short with "…" to fit `width`.
 // Returns true when it had to be cut, so the caller can offer the whole of it
 // in a tooltip.

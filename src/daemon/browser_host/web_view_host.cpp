@@ -47,7 +47,7 @@ struct BrowserHost::Impl {
     Impl(const BrowserHostOptions& host_options, audio::AudioPath& host_audio)
         : options(host_options), audio(host_audio), inbox(host_options.on_page_event),
           page(inbox, [this](std::uint32_t view) {
-              return pal::WebView::create(web_view_options(options, inbox, view, audio));
+              return pal::WebView::create(web_view_options(options, inbox, view, audio, sign_out));
           }) {}
     ~Impl() {
         stop_sign_in(); // a token that came in just before quitting is still in here
@@ -84,6 +84,7 @@ struct BrowserHost::Impl {
     // The page's audio goes here (BrowserHost::start() says it outlives us).
     audio::AudioPath& audio;
     WebViewInbox inbox;
+    SignOutGuard sign_out;
     // After the inbox: it goes first, and closes the web view, whose
     // callbacks post to the inbox, before the inbox goes.
     WebViewPage<pal::WebView> page;
@@ -162,12 +163,14 @@ void BrowserHost::reload_page() { impl_->page.reload_now(); }
 
 bool BrowserHost::set_user_token(std::string&& token) {
     auto script = user_token_script(token);
+    const bool signed_in = !token.empty();
     net::wipe_secret(token);
     if (!script) {
         std::fprintf(stderr, "the saved Apple ID sign-in has characters a token can't have; "
                              "not used\n");
         return false;
     }
+    impl_->sign_out.set_signed_in(signed_in);
     impl_->page.set_user_token(std::move(*script));
     return true;
 }
