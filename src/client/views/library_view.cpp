@@ -275,6 +275,21 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
 
     follow(state);
 
+    shuffle_.follow(state);
+    if (keys.shuffle) {
+        shuffle_.press(link);
+        if (const std::optional<RequestId> asked = shuffle_.take_request()) {
+            keep_active_playlist(*asked, state);
+        }
+    }
+    repeat_.follow(state);
+    if (keys.repeat) {
+        repeat_.press(link);
+    }
+    if (keys.queue) {
+        set_queue_open(!queue_open_);
+    }
+
     // Keep the user library in sync with the daemon's sign-in state.
     if (state.has_auth) {
         if (state.auth == AuthState::SignedIn) {
@@ -1228,7 +1243,6 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     // view (#345), with where playback is under them.
     const float buttons_y = top + bar_height * 0.40f;
     // Shuffle left of Previous (#468), as far out as repeat is on the right.
-    shuffle_.follow(state);
     ImGui::SetCursorScreenPos({shuffle_left, buttons_y - small});
     shuffle_.draw("##shuffle", small, link);
     if (const std::optional<RequestId> asked = shuffle_.take_request()) {
@@ -1253,7 +1267,6 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     }
     // Repeat to the right of the middle (#318), where it stays clear of
     // Previous and Next (#345) on either side of play/pause.
-    repeat_.follow(state);
     const float repeat_radius = em * 0.75f;
     // Close to Next, so a short volume slider still fits in the smallest window.
     const float repeat_left = center_x + skip_apart + small + em * 0.6f;
@@ -1317,8 +1330,9 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     if (queue_ != nullptr) {
         toggles_left -= toggle_gap + toggle_radius * 2.0f;
         ImGui::SetCursorScreenPos({toggles_left, middle_y - toggle_radius});
-        if (round_button("##queue toggle", queue_open_ ? "Hide the queue" : "Show the queue",
-                         Icon::Queue, toggle_radius, queue_open_, true)) {
+        if (round_button("##queue toggle",
+                         queue_open_ ? "Hide the queue (Q)" : "Show the queue (Q)", Icon::Queue,
+                         toggle_radius, queue_open_, true)) {
             set_queue_open(!queue_open_);
         }
     }
