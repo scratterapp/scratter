@@ -1144,6 +1144,76 @@ TEST_CASE("left and right skip from the library view", "[library][view]") {
         return std::optional<am::client::CommandResult>{};
     };
 
+    SECTION("S shuffles and R repeats (#748)") {
+        Scene scene;
+        const am::client::RequestId before = scene.link->stop();
+        draw_with(scene, {.shuffle = true});
+        CHECK(scene.view.shuffle_shown());
+        auto answer = answer_to(scene, before + 1);
+        REQUIRE(answer.has_value());
+        CHECK(answer->command == am::client::Command::SetShuffle);
+        draw_with(scene, {.repeat = true});
+        answer = answer_to(scene, before + 2);
+        REQUIRE(answer.has_value());
+        CHECK(answer->command == am::client::Command::SetRepeatMode);
+    }
+    SECTION("the playlist that plays keeps its name when S shuffles it (#748)") {
+        Scene scene;
+        scene.state.has_queue = true;
+        scene.state.queue_revision = 4;
+        REQUIRE(scene.wait_until_loaded());
+        for (int y = 180; y < 380 && !scene.view.asked_queue_request(); y += 16) {
+            scene.double_click({500.0f, static_cast<float>(y)});
+        }
+        REQUIRE(scene.view.asked_queue_request());
+        const auto answered = [&](am::client::RequestId id, am::client::Command command) {
+            scene.state.last_result = am::client::CommandResult{
+                .id = id, .command = command, .outcome = am::client::CommandOutcome::Ok};
+            ++scene.state.queue_revision;
+        };
+        answered(*scene.view.asked_queue_request(), am::client::Command::ReplaceQueue);
+        scene.frame();
+        REQUIRE(scene.view.active_playlist_id() == "p.1");
+        const am::client::RequestId before = scene.link->stop();
+        scene.keys.shuffle = true;
+        scene.frame();
+        answered(before + 1, am::client::Command::SetShuffle);
+        scene.state.shuffle = true;
+        scene.frame();
+        CHECK(scene.view.active_playlist_id() == "p.1");
+    }
+    SECTION("Q shows and hides the queue (#748)") {
+        Scene scene;
+        draw_with(scene, {.queue = true}); // no queue to show yet
+        CHECK_FALSE(scene.view.queue_open());
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        draw_with(scene, {.queue = true});
+        CHECK(scene.view.queue_open());
+        draw_with(scene, {});
+        CHECK(scene.view.queue_open());
+        draw_with(scene, {.queue = true});
+        CHECK_FALSE(scene.view.queue_open());
+    }
+    SECTION("with Shift, 10 seconds in the song (#747)") {
+        Scene scene;
+        const am::client::RequestId before = scene.link->stop();
+        draw_with(scene, {.skips = 1});
+        const auto answer = answer_to(scene, before + 1);
+        REQUIRE(answer.has_value());
+        CHECK(answer->command == am::client::Command::Seek);
+        CHECK(scene.view.seek_bar().shown(0) == 93'000'000);
+    }
+    SECTION("the skip goes before Next in the same frame (#747)") {
+        Scene scene;
+        const am::client::RequestId before = scene.link->stop();
+        draw_with(scene, {.next_presses = 1, .skips = 1});
+        CHECK(scene.view.seek_bar().asked());
+        const auto last = answer_to(scene, before + 2);
+        REQUIRE(last.has_value());
+        CHECK(last->id == before + 2);
+        CHECK(last->command == am::client::Command::Next);
+    }
     SECTION("something loaded") {
         Scene scene;
         const am::client::RequestId before = scene.link->stop();
@@ -2070,14 +2140,28 @@ TEST_CASE("a remembered queue panel is open from the start, at the song that pla
     REQUIRE(scene.wait_until_loaded());
     scene.frame();
     CHECK(queue.current_row() == std::optional<std::size_t>{40});
-    const ImGuiWindow* rows = nullptr;
-    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+    ImGuiWindow* rows = nullptr;
+    for (ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
         if (std::string_view{window->Name}.find("##rows_") != std::string_view::npos) {
             rows = window;
         }
     }
     REQUIRE(rows != nullptr);
-    CHECK(rows->Scroll.y > 0.0f);
+    const float at_current = rows->Scroll.y;
+    CHECK(at_current > 0.0f);
+
+    // Scrolled away, closed and opened again, it's back at that song.
+    ImGui::SetScrollY(rows, 0.0f);
+    scene.frame();
+    scene.frame();
+    REQUIRE(rows->Scroll.y == 0.0f);
+    scene.view.set_queue_open(false);
+    scene.frame();
+    CHECK_FALSE(scene.view.queue_open());
+    scene.view.set_queue_open(true);
+    scene.frame();
+    scene.frame();
+    CHECK(rows->Scroll.y == at_current);
 }
 
 TEST_CASE("the queue panel and the player bar draw cleanly at the smallest size (#376)",
@@ -2878,8 +2962,9 @@ TEST_CASE("the settings list the keyboard shortcuts (#640)", "[library][settings
     ImGui::LogFinish();
     ImGui::End();
     ImGui::Render();
-    for (const char* keys : {"Space", "Left, Right", "Up, Down", "Mute", "Ctrl+F", "Ctrl+Shift+F",
-                             "Ctrl+1 to 5", "Ctrl+M", "Tab", "Esc"}) {
+    for (const char* keys :
+         {"Space", "Left, Right", "Shift+Left, Right", "Up, Down", "Mute", "S, R", "Q", "Ctrl+F",
+          "Ctrl+Shift+F", "Ctrl+1 to 5", "Ctrl+M", "Tab", "Esc"}) {
         CHECK(words.find(keys) != std::string::npos);
     }
 }

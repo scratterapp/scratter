@@ -98,6 +98,7 @@ class LibraryView {
     // All the library's songs (#679), rather than a playlist's.
     [[nodiscard]] bool songs_open() const { return open_id_ == kLibrarySongsId; }
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+    [[nodiscard]] const SeekBar& seek_bar() const { return seek_; }
     [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
     [[nodiscard]] bool autoplay_shown() const { return autoplay_.shown(); }
     [[nodiscard]] const SongMenu& song_menu() const { return song_menu_; }
@@ -161,7 +162,7 @@ class LibraryView {
     [[nodiscard]] bool draw_show_playing() const;
     void draw_signed_out(const Fonts& fonts, const DaemonState& state, DaemonLink& link) const;
     void draw_player_bar(const Fonts& fonts, const DaemonState& state,
-                         const TelemetryReader& telemetry, DaemonLink& link, Screen& screen);
+                         std::uint64_t daemon_position, DaemonLink& link, Screen& screen);
     void queue_and_play(PlaylistQueue queue, std::string_view label, std::string_view playlist_id,
                         std::string_view playlist_name, const DaemonState& state, DaemonLink& link);
     void send_queue_edit(const QueueEdit& edit, const DaemonState& state, DaemonLink& link);

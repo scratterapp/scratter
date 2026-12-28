@@ -267,6 +267,12 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
                        Screen& screen) {
     // The player's keys work here too: space plays or pauses, left and right
     // go back and skip ahead, up and down change the volume.
+    // The place in the song first: Next pressed in the same frame starts another.
+    const std::uint64_t daemon_position =
+        telemetry.mapped() ? telemetry.snapshot().pts_micros : state.position_micros;
+    const std::uint64_t length = has_loaded_track(state) ? state.track_duration_micros : 0;
+    seek_.follow(state, daemon_position, length);
+    seek_.skip(keys.skips, daemon_position, length, link);
     if (keys.toggle && has_loaded_track(state)) {
         link.toggle();
     }
@@ -285,6 +291,20 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
 
     follow(state);
     shuffle_.follow(state); // before the panes, which may turn it on
+
+    if (keys.shuffle) {
+        shuffle_.press(link);
+        if (const std::optional<RequestId> asked = shuffle_.take_request()) {
+            keep_active_playlist(*asked, state);
+        }
+    }
+    repeat_.follow(state);
+    if (keys.repeat) {
+        repeat_.press(link);
+    }
+    if (keys.queue) {
+        set_queue_open(!queue_open_);
+    }
 
     // Keep the user library in sync with the daemon's sign-in state.
     if (state.has_auth) {
@@ -497,7 +517,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         keep_active_playlist(*added, state);
     }
 
-    draw_player_bar(fonts, state, telemetry, link, screen);
+    draw_player_bar(fonts, state, daemon_position, link, screen);
     song_menu_.draw_dialog();
     const ImVec2 window_at = ImGui::GetWindowPos();
     song_menu_.draw_note(window_at.x + size.x * 0.5f, window_at.y + gap + upper_height - em * 0.6f,
@@ -1192,8 +1212,7 @@ void LibraryView::draw_playlist(const Fonts& fonts, const DaemonState& state,
 }
 
 void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
-                                  const TelemetryReader& telemetry, DaemonLink& link,
-                                  Screen& screen) {
+                                  std::uint64_t daemon_position, DaemonLink& link, Screen& screen) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     const ImVec2 window_at = ImGui::GetWindowPos();
@@ -1276,17 +1295,13 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     }
     // Repeat to the right of the middle (#318), where it stays clear of
     // Previous and Next (#345) on either side of play/pause.
-    repeat_.follow(state);
     const float repeat_radius = em * 0.75f;
     // Close to Next, so a short volume slider still fits in the smallest window.
     const float repeat_left = center_x + skip_apart + small + em * 0.6f;
     const float repeat_right = repeat_left + repeat_radius * 2.0f;
     ImGui::SetCursorScreenPos({repeat_left, buttons_y - repeat_radius});
     repeat_.draw("##repeat", repeat_radius, link);
-    const std::uint64_t daemon_position =
-        telemetry.mapped() ? telemetry.snapshot().pts_micros : state.position_micros;
     const std::uint64_t length = loaded ? state.track_duration_micros : 0;
-    seek_.follow(state, daemon_position, length);
     const std::uint64_t position = seek_.shown(daemon_position);
     const float line_y = top + bar_height * 0.80f;
     ImGui::PushFont(nullptr, kBodySize * 0.8f);
@@ -1343,8 +1358,9 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     if (queue_ != nullptr) {
         toggles_left -= toggle_gap + toggle_radius * 2.0f;
         ImGui::SetCursorScreenPos({toggles_left, middle_y - toggle_radius});
-        if (round_button("##queue toggle", queue_open_ ? "Hide the queue" : "Show the queue",
-                         Icon::Queue, toggle_radius, queue_open_, true)) {
+        if (round_button("##queue toggle",
+                         queue_open_ ? "Hide the queue (Q)" : "Show the queue (Q)", Icon::Queue,
+                         toggle_radius, queue_open_, true)) {
             set_queue_open(!queue_open_);
         }
     }
