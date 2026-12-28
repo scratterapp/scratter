@@ -2419,6 +2419,60 @@ test('a song left before it played from a seek\'s spot starts at its beginning l
     assert.equal(music.laters.at(-1).song, '1');
 });
 
+test('a seek in a stopped song loads it again from there (#799)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    heard(music);
+    p.page.amStop();
+    music.state(S.stopped);
+    p.page.amPause();
+    p.page.amSeek(33);
+    await settle();
+    assert.equal(music.queues.length, 2);
+    assert.equal(music.queues[1].startTime, 33);
+    assert.deepEqual(music.seeks, []);
+    p.page.amPlay();
+    const played = music.played;
+    await load(music);
+    assert.equal(music.played, played + 1);
+
+    const seeks = music.seeks.length;
+    // Once it's heard again, a seek needs no new load.
+    music.state(S.playing);
+    heard(music);
+    p.page.amSeek(40);
+    await settle();
+    assert.equal(music.queues.length, 2);
+    assert.deepEqual(music.seeks.slice(seeks), [40]);
+});
+
+test('a seek right after Play in a stopped song loads it again too (#799)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    heard(music);
+    p.page.amStop();
+    p.page.amPlay();
+    p.page.amSeek(33);
+    await settle();
+    assert.equal(music.queues.at(-1).startTime, 33);
+
+    // Without a seek, it plays on as it was once it's heard.
+    await load(music);
+    heard(music);
+    p.page.amStop();
+    p.page.amPlay();
+    music.state(S.playing);
+    heard(music);
+    const queues = music.queues.length;
+    p.page.amSeek(40);
+    await settle();
+    assert.equal(music.queues.length, queues);
+});
+
 test('MusicKit moving on to the queued song without an end still ends the song', async () => {
     const p = openPage();
     const music = await configure(p);
