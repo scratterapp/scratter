@@ -2555,6 +2555,78 @@ test('a newer amStation takes the place of one not answered yet', async () => {
     assert.deepEqual(stations(p), ['am:station 2 21']);
 });
 
+test('am:station has 50 songs at most, and no more are asked for then (#484)', async () => {
+    const some = (count, from) => Array.from({ length: count }, (_, i) => itemOf(from + i));
+    for (const [rounds, songs, asked] of [
+        [[some(49, 100), some(1, 200), some(1, 300)], 50, 2],
+        [[some(49, 100), some(2, 200), some(1, 300)], 50, 2],
+        [[some(51, 100), some(1, 300)], 50, 1],
+        [[some(49, 100), []], 49, 2],
+    ]) {
+        const p = openPage();
+        await configure(p);
+        p.page.amStation('ra.5', '1');
+        const { station } = await tuneIn(p, rounds);
+        assert.equal(stations(p).length, 1);
+        assert.equal(stations(p)[0].split(' ').length - 2, songs);
+        assert.equal(station.asked.length, asked);
+    }
+});
+
+test('a station not wanted any more never gets to Apple (#484)', async () => {
+    const p = openPage();
+    await configure(p);
+    p.page.amStation('ra.5', '1');
+    await settle();
+    p.page.amStation('ra.6', '2');
+    p.frames[0].loadMusicKit(); // its script was already on its way
+    await settle();
+    assert.equal(p.frames[0].configures.length, 0);
+
+    p.frames[1].loadMusicKit();
+    await settle();
+    assert.equal(p.frames[1].configures.length, 1);
+    p.page.amStation('ra.7', '3');
+    const late = new FakeStation([[itemOf(21)]]);
+    p.frames[1].configures[0].resolve(late);
+    await settle();
+    assert.deepEqual(late.asked, []);
+    assert.deepEqual(stations(p), []);
+});
+
+test('signing out ends a station, and signing in doesn\'t (#484)', async () => {
+    const p = openPage();
+    await configure(p);
+    p.page.amStation('ra.5', '1');
+    await settle();
+    p.page.amSetUserToken('user-token');
+    await settle();
+    assert.equal(p.frames[0].inPage, true);
+    p.page.amSetUserToken('');
+    assert.deepEqual(stations(p), ['am:station 1']);
+    assert.equal(p.frames[0].inPage, false);
+    p.frames[0].loadMusicKit();
+    await settle();
+    assert.equal(p.frames[0].configures.length, 0);
+});
+
+test('a new developer token asks for the station again with that one (#484)', async () => {
+    const p = openPage();
+    await configure(p);
+    p.page.amStation('ra.5', '1');
+    await settle();
+    p.page.amConfigure('newer-token');
+    await settle();
+    assert.equal(p.frames[0].inPage, false);
+    assert.equal(p.frames.length, 1); // not before MusicKit has the token
+    p.configures.at(-1).resolve(new FakeMusic());
+    await settle();
+    assert.equal(p.frames.length, 2);
+    await tuneIn(p, [[itemOf(21)], []]);
+    assert.equal(p.frames[1].configures[0].options.developerToken, 'newer-token');
+    assert.deepEqual(stations(p), ['am:station 1 21']);
+});
+
 test('amStation waits for amConfigure, and fails with it', async () => {
     const p = openPage();
     p.page.amStation('ra.5', '1');

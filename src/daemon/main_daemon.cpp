@@ -1189,7 +1189,10 @@ int run_daemon(int argc, char** argv) {
         // Or for a sign-in, whose page needs it as much as a song does.
         const bool for_sign_in = cef && std::exchange(sign_in_wants_token, false) &&
                                  user_token.state() == am::common::AuthState::SigningIn;
-        const auto station = std::exchange(station_wants_token, std::nullopt);
+        auto station = std::exchange(station_wants_token, std::nullopt);
+        if (station && !playback->asks_station(station->number)) {
+            station.reset(); // a sign-out or something newer took its place meanwhile
+        }
         const bool wanted = (for_this_song || for_next_song || for_sign_in || station) &&
                             !cef->has_developer_token();
         // A sign-in goes on once the host has the developer token (this one,

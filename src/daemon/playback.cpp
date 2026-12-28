@@ -512,16 +512,16 @@ CommandStatus Playback::play_station(std::string_view id) {
     if (const CommandStatus ready = ready_for(TrackSource::Catalog); ready != CommandStatus::Ok) {
         return ready;
     }
-    if (station_ask_ && station_ask_->first) {
+    if (station_ask_ && station_ask_->wanted) {
         call(hooks_.station_done, CommandStatus::Failed);
     }
-    station_wanted_ = id;
-    ask_station(station_wanted_, true);
+    ask_station(id, std::string{id});
     return CommandStatus::Ok;
 }
 
-void Playback::ask_station(std::string_view id, bool first) {
-    station_ask_ = StationAsk{.number = ++station_number_, .first = first, .at = now()};
+void Playback::ask_station(std::string_view id, std::optional<std::string> wanted) {
+    station_ask_ =
+        StationAsk{.number = ++station_number_, .wanted = std::move(wanted), .at = now()};
     call(hooks_.ask_station, id, station_number_);
 }
 
@@ -529,10 +529,10 @@ std::size_t Playback::take_station(std::span<const std::uint64_t> songs) {
     if (!station_ask_) {
         return 0;
     }
-    const bool first = station_ask_->first;
+    std::optional<std::string> wanted = std::move(station_ask_->wanted);
     station_ask_.reset();
-    const auto to_come = first ? std::span<const common::QueueItem>{}
-                               : queue_.items().subspan(std::min(queue_.index(), queue_.size()));
+    const auto to_come = wanted ? std::span<const common::QueueItem>{}
+                                : queue_.items().subspan(std::min(queue_.index(), queue_.size()));
     std::vector<common::QueueItem> items;
     items.reserve(songs.size());
     for (const std::uint64_t id : songs) {
@@ -543,7 +543,7 @@ std::size_t Playback::take_station(std::span<const std::uint64_t> songs) {
                              .reserved = {}});
         }
     }
-    if (!first) {
+    if (!wanted) {
         if (items.empty() || !queue_.append(items)) {
             station_dry_ = song_load_;
             return 0;
@@ -551,13 +551,12 @@ std::size_t Playback::take_station(std::span<const std::uint64_t> songs) {
         refresh_next_song();
         return items.size();
     }
-    std::string wanted = std::exchange(station_wanted_, {});
     if (items.empty() || is_film(heading_to()) ||
         ready_for(TrackSource::Catalog) != CommandStatus::Ok) {
         call(hooks_.station_done, CommandStatus::Failed);
         return 0;
     }
-    station_ = std::move(wanted);
+    station_ = std::move(*wanted);
     station_dry_ = 0;
     queue_.replace(items, 0, shuffle_rng_);
     playing_index_.reset();
@@ -566,7 +565,8 @@ std::size_t Playback::take_station(std::span<const std::uint64_t> songs) {
     return items.size();
 }
 
-// One question at a time. After an empty answer, not before another song loads.
+// One question at a time, and only while it plays, as for autoplay. After an empty answer, not
+// before another song loads.
 void Playback::top_up_station() {
     if (station_ask_) {
         if (now() - station_ask_->at >= kStationWait) {
@@ -574,17 +574,18 @@ void Playback::top_up_station() {
         }
         return;
     }
-    if (station_.empty() || queue_.empty() || switching_ || station_dry_ == song_load_ ||
-        queue_.size() - queue_.index() > kStationAhead) {
+    if (station_.empty() || queue_.empty() || switching_ || song_needs_reload_ ||
+        station_dry_ == song_load_ || queue_.size() - queue_.index() > kStationAhead ||
+        audio_.state() != PlaybackState::Playing) {
         return;
     }
-    ask_station(station_, false);
+    ask_station(station_, std::nullopt);
 }
 
 // The queue goes on without more of the station's songs. One still being asked for isn't affected.
 void Playback::stop_station() {
     station_.clear();
-    if (station_ask_ && !station_ask_->first) {
+    if (station_ask_ && !station_ask_->wanted) {
         station_ask_.reset();
     }
 }
@@ -593,7 +594,6 @@ void Playback::end_station() {
     stop_station();
     if (station_ask_) {
         station_ask_.reset();
-        station_wanted_.clear();
         call(hooks_.station_done, CommandStatus::Failed);
     }
 }
@@ -877,8 +877,7 @@ bool Playback::on_signed_out() {
 PageVerdict Playback::judge(const PageEvent& event) const noexcept {
     // About no song, so also during a switch.
     if (event.kind == PageEventKind::Station) {
-        return station_ask_ && event.load == station_ask_->number ? PageVerdict::TakeStation
-                                                                  : PageVerdict::Ignore;
+        return asks_station(event.load) ? PageVerdict::TakeStation : PageVerdict::Ignore;
     }
     // During a switch the page still speaks for the old source; after a load is invalidated, its
     // late events must not advance the queue.

@@ -187,6 +187,10 @@ class Playback {
     [[nodiscard]] CommandStatus play_station(std::string_view id);
     // How many of `songs` went into the queue. None means the station had none to give.
     [[nodiscard]] std::size_t take_station(std::span<const std::uint64_t> songs);
+    // Whether ask_station()'s question `number` still needs an answer.
+    [[nodiscard]] bool asks_station(std::uint64_t number) const noexcept {
+        return station_ask_ && station_ask_->number == number;
+    }
 
     // MusicKit keeps a loaded song as it was, so a preview reloads in full from 0 (#163).
     [[nodiscard]] CommandStatus on_signed_in();
@@ -231,7 +235,7 @@ class Playback {
     void end_song_if_stuck();
     void reload_page_if_silent();
     void find_similar_if_last();
-    void ask_station(std::string_view id, bool first);
+    void ask_station(std::string_view id, std::optional<std::string> wanted);
     void top_up_station();
     void stop_station();
     void end_station();
@@ -258,11 +262,10 @@ class Playback {
     std::uint64_t similar_added_ = 0; // the load they were last added after
     struct StationAsk {
         std::uint64_t number;
-        bool first; // for station_wanted_, or else more songs for station_
+        std::optional<std::string> wanted; // to replace the queue; none: more songs for station_
         std::chrono::steady_clock::time_point at;
     };
-    std::string station_;        // the queue goes on with its songs; empty for none
-    std::string station_wanted_; // asked for, and to replace the queue
+    std::string station_; // the queue goes on with its songs; empty for none
     std::optional<StationAsk> station_ask_;
     std::uint64_t station_number_ = 0;
     std::uint64_t station_dry_ = 0; // the load during which it had no more songs

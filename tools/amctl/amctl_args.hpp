@@ -585,7 +585,8 @@ parse_arguments(std::span<const std::string_view> args) {
         return "this daemon has no browser to play stations with";
     }
     if (command == Command::Station && status == CommandStatus::Failed) {
-        return "there are no songs to play from it, or something else took its place";
+        return "a film plays, it has no songs to give, something else took its place, or "
+               "Apple Music couldn't be asked (see the daemon's output)";
     }
     if (command == Command::Seek && status == CommandStatus::NotSupported) {
         return "nothing is loaded, or what plays has no length to seek in";
