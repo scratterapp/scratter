@@ -244,7 +244,8 @@ These are from a cloud container, before the fixes to the worklet that came with
 same change, and without the daemon's own PipeWire stream, which keeps PipeWire at
 1024 frames a step. After the fixes, three runs each in the same container, which was
 busier: 6.3%, 6.6% and 6.2%, against 8.0%, 8.4% and 8.6% without the change. On
-robbie's PC with Apple Music, before the fixes: 4.0% and 4.2%, against 4.4% and 4.8%.
+robbie's PC with Apple Music: 4.0% and 4.2% before the fixes and 4.1% to 4.3% with all
+but the last of them, against 4.4% and 4.8% without the change.
 
 ## Windows
 
