@@ -9,8 +9,8 @@
 // nothing is heard, and nothing is saved.
 // A case skips (AM_TEST_SKIPPED) where Chromium's sandbox can't start.
 
-#include "daemon/audio_engine/audio_path.hpp"
 #include "connection_counter.hpp"
+#include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/browser_host/web_view_page.hpp"
 #include "media_players.hpp"
 #include "private_bus.hpp"
