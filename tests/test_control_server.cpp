@@ -47,6 +47,7 @@ std::vector<QueueItem> songs(std::size_t count) {
 
 struct Message {
     Opcode opcode;
+    std::uint64_t seq_id = 0;
     std::vector<std::byte> payload;
 };
 
@@ -60,6 +61,14 @@ struct Fixture {
     std::vector<std::byte> buffer = std::vector<std::byte>(kMaxFrameBytes);
     std::uint64_t seq_id = 0;
     int published = 0; // on_change
+    std::optional<std::chrono::microseconds> last_seek;
+    am::daemon::AuthAnswer auth_answer{};
+    AuthStatusBody auth_status{};
+    std::vector<std::pair<AuthAction, am::daemon::ClientId>> auth_requests;
+    std::string socket_name;
+    int quits = 0;
+    int last_window_closed = 0;
+    bool quit_with_last_window = false;
 
     Fixture() {
         auto made = Reactor::create();
@@ -71,17 +80,30 @@ struct Fixture {
                          am::daemon::PlaybackSetup{.first = TrackSource::Tone, .has_output = false},
                          std::move(playback_hooks));
         std::random_device random;
-        const std::string name =
-            "am-test-control-" + std::to_string(random()) + std::to_string(random());
-        auto listener = IpcListener::listen(*reactor, name);
+        socket_name = "am-test-control-" + std::to_string(random()) + std::to_string(random());
+        auto listener = IpcListener::listen(*reactor, socket_name);
         REQUIRE(listener);
         server.emplace(
             std::move(*listener), *audio, [this] { ++published; }, hooks(),
-            am::daemon::AuthHooks{
-                .request = [](AuthAction,
-                              am::daemon::ClientId) { return am::daemon::AuthAnswer{}; },
-                .current = [] { return AuthStatusBody{}; }});
-        auto connected = IpcChannel::connect(*reactor, name);
+            am::daemon::AuthHooks{.request =
+                                      [this](AuthAction action, am::daemon::ClientId asker) {
+                                          auth_requests.emplace_back(action, asker);
+                                          return auth_answer;
+                                      },
+                                  .current = [this] { return auth_status; }},
+            am::daemon::QuitHooks{.quit =
+                                      [this] {
+                                          ++quits;
+                                          server->broadcast_quit();
+                                      },
+                                  .last_window_closed =
+                                      [this] {
+                                          ++last_window_closed;
+                                          if (quit_with_last_window) {
+                                              server->broadcast_quit();
+                                          }
+                                      }});
+        auto connected = IpcChannel::connect(*reactor, socket_name);
         REQUIRE(connected);
         client.emplace(std::move(*connected));
         (void)send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test")});
@@ -109,11 +131,22 @@ struct Fixture {
         hooks.play_item = [this](const QueuePlayItemBody& body) {
             return playback->play_from_queue(body.index, body.revision);
         };
+        hooks.set_repeat = [this](RepeatMode mode) { return playback->set_repeat(mode); };
         hooks.repeat = [this] { return playback->repeat(); };
         hooks.set_shuffle = [this](bool on) { return playback->set_shuffle(on); };
         hooks.shuffled = [this] { return playback->shuffled(); };
         hooks.set_autoplay = [this](bool on) { return playback->set_autoplay(on); };
         hooks.autoplay = [this] { return playback->autoplay(); };
+        hooks.next = [this] {
+            const auto got = playback->press_next();
+            return am::daemon::TrackHooks::NextAnswer{
+                .status = got.status, .at_end = got.at_end, .stopped = got.stopped};
+        };
+        hooks.previous = [this] { return playback->press_previous(); };
+        hooks.seek = [this](std::chrono::microseconds to) {
+            last_seek = to;
+            return playback->seek(to);
+        };
         hooks.queue = [this] {
             return am::daemon::QueueView{.current_index = playback->queue().index(),
                                          .items = playback->queue().items(),
@@ -159,6 +192,7 @@ struct Fixture {
                 REQUIRE(header);
                 const auto payload = frame.subspan(kFrameHeaderBytes);
                 return Message{.opcode = header->opcode,
+                               .seq_id = header->seq_id,
                                .payload = std::vector<std::byte>(payload.begin(), payload.end())};
             }
             REQUIRE(got->status == IoStatus::WouldBlock);
@@ -493,4 +527,305 @@ TEST_CASE("the equalizer changes what plays (#422)", "[server][equalizer]") {
     const double again = loudness();
     CHECK(again > flat * 0.9);
     CHECK(again < flat * 1.1);
+}
+
+TEST_CASE("play, pause, stop, volume and repeat broadcast only on changes", "[server][state]") {
+    Fixture f;
+    f.audio->set_position_frames(kRate * 5);
+
+    CHECK(f.answer(f.send(Opcode::PauseReq)) == CommandStatus::Ok);
+    CHECK(f.published == 1);
+    auto state = f.state_event();
+    CHECK(state.state == PlaybackState::Paused);
+    CHECK(state.position_micros == 5'000'000);
+    CHECK(f.answer(f.send(Opcode::PauseReq)) == CommandStatus::Ok); // already paused
+    f.nothing_more();
+    CHECK(f.published == 1);
+
+    CHECK(f.answer(f.send(Opcode::StopReq)) == CommandStatus::Ok);
+    CHECK(f.published == 2);
+    CHECK(f.state_event().state == PlaybackState::Stopped);
+
+    CHECK(f.answer(f.send(Opcode::PlayReq)) == CommandStatus::Ok);
+    CHECK(f.published == 3);
+    CHECK(f.state_event().state == PlaybackState::Playing);
+
+    CHECK(f.answer(f.send(Opcode::SetVolumeReq, SetVolumeBody{.volume_percent = 35})) ==
+          CommandStatus::Ok);
+    CHECK(f.published == 4);
+    CHECK(f.audio->volume() == 35);
+    CHECK(f.state_event().volume_percent == 35);
+    CHECK(f.answer(f.send(Opcode::SetVolumeReq, SetVolumeBody{.volume_percent = 35})) ==
+          CommandStatus::Ok);
+    f.nothing_more();
+    CHECK(f.published == 4);
+
+    CHECK(f.answer(f.send(Opcode::SetRepeatModeReq, SetRepeatModeBody{.mode = RepeatMode::One})) ==
+          CommandStatus::Ok);
+    CHECK(f.published == 5);
+    CHECK(f.state_event().repeat_mode == RepeatMode::One);
+    CHECK(f.answer(f.send(Opcode::SetRepeatModeReq, SetRepeatModeBody{.mode = RepeatMode::One})) ==
+          CommandStatus::Ok);
+    f.nothing_more();
+    CHECK(f.published == 5);
+}
+
+TEST_CASE("load, append, next, previous and seek drive Playback", "[server][playback]") {
+    Fixture f;
+    CHECK(f.answer(f.send(Opcode::LoadTrackReq,
+                          LoadTrackBody{.catalog_id = 9, .source = TrackSource::Catalog})) ==
+          CommandStatus::Ok);
+    const std::uint32_t rev = f.queue_changed();
+    f.playback->tick();
+    CHECK(f.track_event().catalog_id == 9);
+
+    CHECK(f.answer(f.send_queue(Opcode::QueueAppendReq, songs(1))) == CommandStatus::Ok);
+    CHECK(f.queue_changed() == rev + 1);
+    CHECK(f.ids() == Ids{9, 1});
+
+    CHECK(f.answer(f.send(Opcode::NextTrackReq)) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.track_event().catalog_id == 1);
+
+    CHECK(f.answer(f.send(Opcode::PreviousTrackReq)) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.track_event().catalog_id == 9);
+
+    // Move to the last item, then Next stops and broadcasts; a second Next sends state only to us.
+    CHECK(f.answer(f.send(Opcode::NextTrackReq)) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.track_event().catalog_id == 1);
+    const int before_stop = f.published;
+    CHECK(f.answer(f.send(Opcode::NextTrackReq)) == CommandStatus::Ok);
+    CHECK(f.published == before_stop + 1);
+    CHECK(f.state_event().state == PlaybackState::Stopped);
+
+    CHECK(f.answer(f.send(Opcode::NextTrackReq)) == CommandStatus::Ok);
+    CHECK(f.published == before_stop + 1);
+    CHECK(f.state_event().state == PlaybackState::Stopped);
+
+    // The position asked for reaches Playback, which refuses it: the tone has no length.
+    CHECK(f.answer(f.send(Opcode::LoadTrackReq,
+                          LoadTrackBody{.catalog_id = 0, .source = TrackSource::Tone})) ==
+          CommandStatus::Ok);
+    (void)f.queue_changed();
+    f.playback->tick();
+    (void)f.track_event();
+    CHECK(f.answer(f.send(Opcode::SeekReq, SeekBody{.position_micros = 4'500'000})) ==
+          CommandStatus::NotSupported);
+    CHECK(f.last_seek == std::chrono::microseconds{4'500'000});
+}
+
+TEST_CASE("auth escalation, sign-in page, window raising and bad frames", "[server][auth]") {
+    Fixture f;
+    f.auth_status.state = AuthState::SignedIn;
+    f.auth_answer = {.status = CommandStatus::Ok, .answer_now = true};
+    CHECK(f.answer(f.send(Opcode::AuthEscalationReq,
+                          AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}})) ==
+          CommandStatus::Ok);
+    REQUIRE(f.auth_requests.size() == 1);
+    const auto client_id = f.auth_requests[0].second;
+    const auto auth_event = f.next_message();
+    REQUIRE(auth_event);
+    CHECK(auth_event->opcode == Opcode::AuthStatusEvent);
+    CHECK(decode_body<AuthStatusBody>(auth_event->payload)->state == AuthState::SignedIn);
+
+    f.auth_answer = {.status = CommandStatus::Ok, .answer_now = false};
+    CHECK(f.answer(f.send(Opcode::AuthEscalationReq,
+                          AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}})) ==
+          CommandStatus::Ok);
+    f.nothing_more();
+
+    f.server->broadcast_auth();
+    const auto broadcast = f.next_message();
+    REQUIRE(broadcast);
+    CHECK(broadcast->opcode == Opcode::AuthStatusEvent);
+
+    CHECK_FALSE(f.server->send_sign_in_page(client_id, "https://evil.example/"));
+    CHECK_FALSE(f.server->send_sign_in_page(client_id + 99, "http://127.0.0.1:41917/"));
+    CHECK(f.server->send_sign_in_page(client_id, "http://127.0.0.1:41917/"));
+    const auto sign_in = f.next_message();
+    REQUIRE(sign_in);
+    CHECK(sign_in->opcode == Opcode::SignInPageEvent);
+
+    // Connect a window peer and check window_count() and raise_windows().
+    CHECK(f.server->window_count() == 0);
+    CHECK(f.server->raise_windows() == 0);
+    auto window_ch = IpcChannel::connect(*f.reactor, f.socket_name);
+    REQUIRE(window_ch);
+    CHECK(window_ch->send(encode_message(f.next_header(Opcode::HelloReq),
+                                         HelloBody{.name = make_peer_name(kWindowPeerName)})) ==
+          IoStatus::Done);
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (f.server->window_count() == 0 && std::chrono::steady_clock::now() < deadline) {
+        REQUIRE(f.reactor->run_once(10ms));
+    }
+    CHECK(f.server->window_count() == 1);
+    CHECK(f.server->raise_windows() == 1);
+    bool got_raise = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto got = window_ch->receive(f.buffer);
+        REQUIRE(got);
+        if (got->status == IoStatus::Done) {
+            const auto header = validate_frame({f.buffer.data(), got->bytes});
+            REQUIRE(header);
+            if (header->opcode == Opcode::RaiseWindowEvent) {
+                got_raise = true;
+                break;
+            }
+        } else {
+            REQUIRE(f.reactor->run_once(10ms));
+        }
+    }
+    CHECK(got_raise);
+    f.nothing_more(); // non-window client was not sent RaiseWindowEvent
+
+    // Sending a broken frame disconnects that client without hurting the other.
+    const std::array<std::byte, 4> junk{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
+    CHECK(window_ch->send(junk) == IoStatus::Done);
+    while (f.server->window_count() > 0 && std::chrono::steady_clock::now() < deadline) {
+        REQUIRE(f.reactor->run_once(10ms));
+    }
+    CHECK(f.server->window_count() == 0);
+    f.nothing_more();
+}
+
+TEST_CASE("bad payloads and unknown opcodes are refused cleanly", "[server][errors]") {
+    Fixture f;
+    const SetVolumeBody extra{.volume_percent = 1};
+    // Requests that take no body refuse one.
+    for (const Opcode opcode :
+         {Opcode::Ping, Opcode::PlayReq, Opcode::PauseReq, Opcode::StopReq, Opcode::NextTrackReq,
+          Opcode::PreviousTrackReq, Opcode::QueueGetReq}) {
+        INFO(static_cast<int>(opcode));
+        CHECK(f.answer(f.send(opcode, extra)) == CommandStatus::BadRequest);
+    }
+    // Requests that require a body refuse an empty one.
+    for (const Opcode opcode :
+         {Opcode::HelloReq, Opcode::SetVolumeReq, Opcode::SetRepeatModeReq, Opcode::LoadTrackReq,
+          Opcode::QueueReplaceReq, Opcode::QueueAppendReq, Opcode::SeekReq,
+          Opcode::AuthEscalationReq}) {
+        INFO(static_cast<int>(opcode));
+        CHECK(f.answer(f.send(opcode)) == CommandStatus::BadRequest);
+    }
+    // Unknown/unhandled opcodes get NotSupported.
+    CHECK(f.answer(f.send(Opcode::Pong)) == CommandStatus::NotSupported);
+
+    // Ping echoes seq_id in Pong.
+    const std::uint64_t ping_seq = f.send(Opcode::Ping);
+    const auto pong = f.next_message();
+    REQUIRE(pong);
+    CHECK(pong->opcode == Opcode::Pong);
+    CHECK(pong->seq_id == ping_seq);
+    f.nothing_more();
+}
+
+TEST_CASE("a quit is answered, then told to every client", "[control_server]") {
+    Fixture f;
+    CHECK(f.answer(f.send(Opcode::QuitReq, SetVolumeBody{.volume_percent = 1})) ==
+          CommandStatus::BadRequest);
+    CHECK(f.quits == 0);
+    CHECK(f.answer(f.send(Opcode::QuitReq)) == CommandStatus::Ok);
+    CHECK(f.quits == 1);
+    const auto told = f.next_message();
+    REQUIRE(told);
+    CHECK(told->opcode == Opcode::QuitEvent);
+    CHECK(told->payload.empty());
+}
+
+TEST_CASE("the last window to close is told apart from the others", "[control_server]") {
+    Fixture f;
+    const auto open_window = [&f] {
+        const int before = f.server->window_count();
+        auto channel = IpcChannel::connect(*f.reactor, f.socket_name);
+        REQUIRE(channel);
+        CHECK(channel->send(encode_message(f.next_header(Opcode::HelloReq),
+                                           HelloBody{.name = make_peer_name(kWindowPeerName)})) ==
+              IoStatus::Done);
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (f.server->window_count() == before && std::chrono::steady_clock::now() < deadline) {
+            REQUIRE(f.reactor->run_once(10ms));
+        }
+        REQUIRE(f.server->window_count() == before + 1);
+        return std::move(*channel);
+    };
+    const auto say_closing = [&f](IpcChannel& window) {
+        CHECK(window.send(encode_header(f.next_header(Opcode::WindowClosingReq))) ==
+              IoStatus::Done);
+    };
+    // The server reads everything sent before a ping by the time it answers it.
+    const auto settle = [&f] {
+        (void)f.send(Opcode::Ping);
+        REQUIRE(f.wait_for(Opcode::Pong));
+    };
+
+    SECTION("only a window counts") {
+        CHECK(f.answer(f.send(Opcode::WindowClosingReq, SetVolumeBody{.volume_percent = 1})) ==
+              CommandStatus::BadRequest);
+        CHECK(f.answer(f.send(Opcode::WindowClosingReq)) == CommandStatus::Ok);
+        CHECK(f.last_window_closed == 0);
+    }
+    SECTION("not a window that hasn't said hello yet") {
+        auto early = IpcChannel::connect(*f.reactor, f.socket_name);
+        REQUIRE(early);
+        say_closing(*early);
+        settle();
+        CHECK(f.last_window_closed == 0);
+        // Saying so too early doesn't count against it.
+        CHECK(early->send(encode_message(f.next_header(Opcode::HelloReq),
+                                         HelloBody{.name = make_peer_name(kWindowPeerName)})) ==
+              IoStatus::Done);
+        settle();
+        CHECK(f.server->window_count() == 1);
+        say_closing(*early);
+        settle();
+        CHECK(f.last_window_closed == 1);
+    }
+    SECTION("one that opens at that moment isn't told to close, and isn't welcomed") {
+        f.quit_with_last_window = true;
+        IpcChannel closing = open_window();
+        auto opening = IpcChannel::connect(*f.reactor, f.socket_name);
+        REQUIRE(opening);
+        settle(); // both connected, one without its hello
+        say_closing(closing);
+        CHECK(opening->send(encode_message(f.next_header(Opcode::HelloReq),
+                                           HelloBody{.name = make_peer_name(kWindowPeerName)})) ==
+              IoStatus::Done);
+        settle();
+        CHECK(f.last_window_closed == 1);
+        const auto got = opening->receive(f.buffer);
+        CHECK((!got || got->status == IoStatus::PeerClosed));
+    }
+    SECTION("the first of two leaves the other open") {
+        IpcChannel first = open_window();
+        IpcChannel second = open_window();
+        say_closing(first);
+        settle();
+        CHECK(f.last_window_closed == 0);
+        CHECK(f.server->window_count() == 1);
+        // Closed at the same time as the first, which is still connected.
+        say_closing(second);
+        settle();
+        CHECK(f.last_window_closed == 1);
+        CHECK(f.server->raise_windows() == 0);
+    }
+    SECTION("a window that doesn't wait for the answer") {
+        {
+            IpcChannel window = open_window();
+            // Closing a socket with something unread loses what was just sent.
+            while (window.receive(f.buffer)->status == IoStatus::Done) {
+            }
+            say_closing(window);
+        }
+        settle();
+        CHECK(f.last_window_closed == 1);
+    }
+    SECTION("a window that is lost without a word") {
+        {
+            const IpcChannel window = open_window();
+        }
+        settle();
+        CHECK(f.server->window_count() == 0);
+        CHECK(f.last_window_closed == 0);
+    }
 }

@@ -172,8 +172,14 @@ class TryWindow:
         self.check_alive()
 
     def close(self) -> list[str]:
-        """Stops everything, and returns the names of what didn't stop cleanly."""
-        for process in reversed(self.processes.values()):
+        """Stops everything, and returns what went wrong."""
+        problems = []
+        for name, process in reversed(self.processes.items()):
+            if name == "daemon" and "window" in self.processes and self.processes["window"].returncode == 0:
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    problems.append("the daemon kept running after its last window closed")
             if process.poll() is None:
                 process.send_signal(signal.SIGTERM)
                 try:
@@ -181,7 +187,8 @@ class TryWindow:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
-        return [name for name, process in self.processes.items() if process.returncode != 0]
+        return problems + [f"{name} didn't stop cleanly"
+                           for name, process in self.processes.items() if process.returncode != 0]
 
 
 def main() -> int:
@@ -215,10 +222,10 @@ def main() -> int:
             print(f"FAIL: {error}")
             return 1
         finally:
-            unclean = attempt.close()
-    if unclean:
-        print(f"FAIL: {', '.join(unclean)} didn't stop cleanly; logs are in {args.out}")
-    return 1 if unclean else 0
+            problems = attempt.close()
+    if problems:
+        print(f"FAIL: {', '.join(problems)}; logs are in {args.out}")
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":

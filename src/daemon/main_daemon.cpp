@@ -106,17 +106,20 @@
 #include "daemon/browser_host.hpp"
 #include "daemon/browser_warm_up.hpp"
 #include "daemon/control_server.hpp"
+#include "daemon/page_token.hpp"
 #include "daemon/playback.hpp"
 #include "daemon/settings.hpp"
 #include "daemon/sign_in_sync.hpp"
 #include "daemon/tick_deadline.hpp"
 #include "daemon/tray_actions.hpp"
 #include "daemon/token_reader.hpp"
+#include "daemon/token_updater.hpp"
 #include "daemon/user_token.hpp"
 #include "ipc_channel.hpp"
 #include "browser_files.hpp"
 #include "crash_dumps.hpp"
 #include "media_controls.hpp"
+#include "net/token_update.hpp"
 #include "process_launch.hpp"
 #include "reactor.hpp"
 #include "realtime.hpp"
@@ -408,9 +411,8 @@ int run_daemon(int argc, char** argv) {
         sample_rate = opened->format().sample_rate_hz;
         sink.emplace(std::move(*opened));
     }
-    // As full as the browser host's audio needs it (#316): deeper for WebView2.
-    audio =
-        std::make_unique<AudioPath>(sample_rate, am::daemon::BrowserHost::audio_target_frames());
+    // As full as the browser host's audio needs it (#316, #340): deeper for WebView2.
+    audio = std::make_unique<AudioPath>(sample_rate, am::daemon::BrowserHost::audio_target());
     // The volume, the repeat mode, shuffle and the equalizer from last time (#385). Only for the
     // real daemon: one under another name is a test's or a developer's, and starts the same every
     // time.
@@ -463,6 +465,7 @@ int run_daemon(int argc, char** argv) {
     // Whether a sign-in is waiting for the developer token, which the
     // sign-in page needs before MusicKit can sign in.
     bool sign_in_wants_token = false;
+    bool updater_asks_keyring_again = false;
     // The clients that asked to sign in, oldest first, each waiting for an
     // address of the sign-in page. The host makes one for each
     // BrowserHost::sign_in() call, in order, so the next one is the front's.
@@ -504,17 +507,43 @@ int run_daemon(int argc, char** argv) {
         return true;
     };
 
-    // Apple refused the developer token: read the keyring again next time, in
-    // case a new one has been imported.
-    auto forget_refused_token = [&](const am::daemon::PageEvent& event) {
-        if (event.kind != am::daemon::PageEventKind::Error ||
-            event.error != am::daemon::PageError::Token || !cef->has_developer_token()) {
+    // Downloads new developer tokens, in a build that has an address for them (#406).
+    std::optional<am::daemon::TokenUpdater> token_updater;
+    bool first_check_asked = false;
+    // Once the keyring has answered for the sign-in, so the two don't both bring up its password
+    // prompt, and never without a keyring, as there's nowhere to save a token.
+    auto start_token_updater = [&] {
+        using am::common::AuthState;
+        const auto source = am::net::built_in_token_source();
+        if (!source || token_updater || quitting || user_token.state() == AuthState::Checking ||
+            user_token.state() == AuthState::Unavailable) {
             return;
         }
-        cef->forget_developer_token();
-        std::fprintf(stderr, "Apple refused the developer token; sign a new one and "
-                             "import it with `amapi token import`\n");
+        token_updater.emplace(
+            am::daemon::TokenUpdater::Setup{.url = std::string(source->url),
+                                            .team_id = std::string(source->team_id),
+                                            .vault = am::daemon::TokenUpdater::keyring(),
+                                            .asked = std::exchange(first_check_asked, false)},
+            [&reactor] { reactor->wake(); });
     };
+    am::daemon::PageToken page_token(
+        token_reader,
+        {.page_has_one = [&] { return cef->has_developer_token(); },
+         .set = [&](std::string&& token) { return cef->set_developer_token(std::move(token)); },
+         .forget = [&] { cef->forget_developer_token(); },
+         .reload_page = [&] { cef->reload_page(); },
+         .check_for_update = [&] -> std::optional<std::uint64_t> {
+             start_token_updater();
+             if (token_updater) {
+                 return token_updater->check_now();
+             }
+             if (am::net::built_in_token_source() &&
+                 user_token.state() == am::common::AuthState::Checking) {
+                 first_check_asked = true;
+                 return 1;
+             }
+             return std::nullopt;
+         }});
 
     // Filled in by the steps below, and used by what plays (`playback`)
     // once the daemon runs.
@@ -622,11 +651,15 @@ int run_daemon(int argc, char** argv) {
                          static_cast<unsigned long long>(catalog_id));
         }
         if (cef->has_developer_token()) {
+            page_token.before_song(load, playback->song_plays_on(),
+                                   std::chrono::system_clock::now());
             send_song(catalog_id, load);
             return;
         }
         std::fprintf(stderr, "reading the developer token from the keyring\n");
-        token_reader.start(load); // on_token() loads the song if this is still its load
+        using Want = am::daemon::TokenReader::Want;
+        // on_token() loads the song if this is still its load.
+        token_reader.start(load, playback->song_retried() ? Want::NewToken : Want::AnyToken);
     };
 
     playback.emplace(
@@ -670,7 +703,7 @@ int run_daemon(int argc, char** argv) {
                         if (is_sign_in_event(event)) {
                             on_sign_in_event(event);
                         } else {
-                            forget_refused_token(event);
+                            page_token.heard(event);
                         }
                     }
                 },
@@ -792,6 +825,16 @@ int run_daemon(int argc, char** argv) {
     telemetry = std::construct_at(reinterpret_cast<TelemetryPage*>(shm->writable_bytes().data()));
     telemetry->write(make_snapshot(*audio, *spectrum, sink, *playback));
 
+    // Asked for by a client or MPRIS, or by closing the last window. The windows close too, unlike
+    // on Ctrl-C.
+    auto quit_everything = [&] {
+        if (quitting) {
+            return;
+        }
+        std::fprintf(stderr, "quitting (asked to)\n");
+        server->broadcast_quit();
+        quitting = true;
+    };
     server.emplace(
         std::move(*listener), *audio, publish,
         am::daemon::TrackHooks{
@@ -852,6 +895,7 @@ int run_daemon(int argc, char** argv) {
                     case AuthAction::Query:
                         // A keyring that wouldn't open last time may now.
                         (void)user_token.read_again_if_refused();
+                        updater_asks_keyring_again = true;
                         return AuthAnswer{.status = CommandStatus::Ok, .answer_now = true};
                     case AuthAction::SignOut: {
                         const auto signed_out = page_sign_in.sign_out();
@@ -915,7 +959,15 @@ int run_daemon(int argc, char** argv) {
                     return am::common::AuthStatusBody{.state = user_token.state(),
                                                       .problem = user_token.problem(),
                                                       .reserved = {}};
-                }});
+                }},
+        am::daemon::QuitHooks{.quit = quit_everything, .last_window_closed = [&] {
+                                  // The tray icon can open a window again; without one, music
+                                  // left playing couldn't be stopped. An icon that Windows isn't
+                                  // showing yet, as before Explorer starts, counts too.
+                                  if (!tray) {
+                                      quit_everything();
+                                  }
+                              }});
 
     // MPRIS Raise: bring the open window forward, or start one. A second
     // click while the new window is still starting (it takes a moment to
@@ -999,6 +1051,9 @@ int run_daemon(int argc, char** argv) {
             return;
         case Kind::Raise:
             raise_window();
+            return;
+        case Kind::Quit:
+            quit_everything();
             return;
         }
         const bool state_changed = playback->set_state(state);
@@ -1137,7 +1192,7 @@ int run_daemon(int argc, char** argv) {
     // 8. What arrives from other threads: the developer token (token_reader),
     // the Apple ID sign-in (user_token) and the player page's events
     // (BrowserHost). All of them wake the reactor, and this runs on its thread.
-    auto on_token = [&](am::daemon::TokenReader::Result read) {
+    auto on_token = [&](am::daemon::TokenReader::Result read, bool checked_for_update) {
         // For the song playing now, or for one a switch is on its way to: a
         // token that lands while a song-to-song switch fades out is kept, and
         // the end of the switch then finds it rather than reading the keyring (and
@@ -1152,6 +1207,17 @@ int run_daemon(int argc, char** argv) {
                                  user_token.state() == am::common::AuthState::SigningIn;
         const bool wanted =
             (for_this_song || for_next_song || for_sign_in) && !cef->has_developer_token();
+        if (read.token || !read.token.error().keyring_shut) {
+            (void)user_token.read_again_if_refused(); // the keyring is open now
+        }
+        if (wanted && !checked_for_update) {
+            auto found = page_token.found(std::move(read), std::chrono::system_clock::now());
+            if (!found) {
+                sign_in_wants_token = for_sign_in;
+                return;
+            }
+            read = std::move(*found);
+        }
         // A sign-in goes on once the host has the developer token (this one,
         // or one a song read meanwhile), with an address for each client that
         // asked meanwhile, and can't without it.
@@ -1170,7 +1236,7 @@ int run_daemon(int argc, char** argv) {
         };
         if (!read.token) {
             std::fprintf(stderr, "can't %s: %s\n", for_sign_in ? "sign in" : "play the song",
-                         read.token.error().c_str());
+                         read.token.error().why.c_str());
             if (wanted && for_this_song) {
                 playback->stop_song();
             }
@@ -1182,7 +1248,9 @@ int run_daemon(int argc, char** argv) {
             go_on_with_sign_in();
             return;
         }
-        if (!cef->set_developer_token(std::move(*read.token))) { // wipes ours either way
+        // The song on its way out can still fail with the last token.
+        const std::uint64_t first_load = playback->song_load() + (for_next_song ? 1 : 0);
+        if (!page_token.give(std::move(*read.token), first_load)) {
             if (for_this_song) {
                 playback
                     ->stop_song(); // the host said why; amLoad() without amConfigure() can't play
@@ -1195,6 +1263,20 @@ int run_daemon(int argc, char** argv) {
         }
         go_on_with_sign_in();
     };
+    auto take_token_updates = [&] {
+        std::vector<am::daemon::TokenUpdater::Checked> checks;
+        if (token_updater) {
+            checks = token_updater->take_checked();
+        } else if (first_check_asked && user_token.state() == am::common::AuthState::Unavailable) {
+            first_check_asked = false;
+            checks.emplace_back().number = 1; // there won't be one
+        }
+        const auto now = std::chrono::system_clock::now();
+        if (auto read = page_token.updated(std::move(checks), now)) {
+            on_token(std::move(*read), true);
+        }
+        playback->let_page_play_on(page_token.page_may_play_on(now));
+    };
     auto on_page_event = [&](am::daemon::PageEvent& event) {
         using am::daemon::PageVerdict;
         if (is_sign_in_event(event)) {
@@ -1205,7 +1287,7 @@ int run_daemon(int argc, char** argv) {
         // A refused token is refused for every song, so it counts even
         // during a switch, when the page still speaks for the source on its
         // way out.
-        forget_refused_token(event);
+        page_token.heard(event);
         switch (playback->judge(event)) {
         case PageVerdict::Ignore:
             return; // the host logged it
@@ -1230,7 +1312,7 @@ int run_daemon(int argc, char** argv) {
             return;
         case PageVerdict::Retry:
             std::fprintf(stderr,
-                         "Apple Music song %llu failed on the network; loading the "
+                         "Apple Music song %llu failed; loading the "
                          "page again and trying once more\n",
                          static_cast<unsigned long long>(playback->song_id()));
             playback->retry_song();
@@ -1251,8 +1333,9 @@ int run_daemon(int argc, char** argv) {
     // (shutdown_signal.hpp). Their wake() still ends the pass that's waiting.
     auto take_from_other_threads = [&] {
         if (auto read = token_reader.take()) {
-            on_token(std::move(*read));
+            on_token(std::move(*read), false);
         }
+        take_token_updates();
         if (cef) {
             for (auto& event : cef->take_page_events()) {
                 on_page_event(event);
@@ -1297,6 +1380,13 @@ int run_daemon(int argc, char** argv) {
         }
     };
 
+    auto update_tokens = [&] {
+        start_token_updater();
+        if (token_updater && std::exchange(updater_asks_keyring_again, false)) {
+            token_updater->ask_keyring_again();
+        }
+    };
+
     if (playback->source() == TrackSource::None) {
         std::fprintf(stderr, "%s: stopped, nothing loaded, listening as %s. Ctrl-C quits.\n",
                      am::common::kDaemonName.data(), name);
@@ -1327,6 +1417,7 @@ int run_daemon(int argc, char** argv) {
         ran = reactor->run_once(kIdleTickInterval);
         take_from_other_threads();
         warm_up_if_due();
+        update_tokens();
         settings_keeper.update(current_settings(), am::daemon::SettingsKeeper::Clock::now());
     }
     // A change made just before quitting.
@@ -1343,6 +1434,7 @@ int run_daemon(int argc, char** argv) {
     if (sink) {
         (void)sink->stop();
     }
+    token_updater.reset(); // after the sound, in case it takes a moment
     if (locked) {
         (void)am::pal::unlock_memory(audio->ring_bytes());
     }
@@ -1370,11 +1462,12 @@ int run_daemon(int argc, char** argv) {
 int main(int argc, char** argv) {
     const int code = run_daemon(argc, argv);
     // Everything of ours is closed and cleaned up by now. A keyring read
-    // still waiting on a password prompt can't be stopped, so leave without
+    // still waiting on a password prompt, or a download on DNS, can't be stopped, so leave without
     // the global destructors that would run under it (token_reader.hpp,
-    // user_token.hpp).
-    if (am::daemon::TokenReader::reads_under_way() || am::daemon::UserToken::calls_under_way()) {
-        std::fprintf(stderr, "not waiting for the keyring's password prompt\n");
+    // user_token.hpp, token_updater.hpp).
+    if (am::daemon::TokenReader::reads_under_way() || am::daemon::UserToken::calls_under_way() ||
+        am::daemon::TokenUpdater::thread_under_way()) {
+        std::fprintf(stderr, "not waiting for the keyring or the network\n");
         std::fflush(stderr);
         std::_Exit(code);
     }
