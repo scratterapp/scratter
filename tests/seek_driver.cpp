@@ -136,6 +136,7 @@ class Driver {
             .stopped_itself = [this] { publish(); },
             .reload_page = [this] { page_.reload_now(); },
             .page_silent = nullptr,
+            .problem_changed = nullptr,
             .now = [this] { return clock_; },
         };
     }

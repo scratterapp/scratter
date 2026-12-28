@@ -12,6 +12,7 @@
 #include "common/app_name.hpp"
 #include "common/ipc_messages.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -27,6 +28,7 @@
 namespace am::amctl {
 
 enum class Command : std::uint8_t {
+    Help, // prints kUsage
     Play,
     Pause,
     Stop,
@@ -46,12 +48,14 @@ enum class Command : std::uint8_t {
     QueuePlay,     // needs queue_index
     Ping,          // checks the daemon is alive and answering
     Status,        // reads the telemetry page, no IPC
+    Current,       // prints the track that's loaded
     Watch,         // prints every state change until the daemon quits
     Auth,          // needs auth_action: where the Apple ID sign-in stands, or a change to it
     Repeat,        // needs repeat_mode
     Shuffle,       // needs shuffle
     Autoplay,      // needs autoplay
     Equalizer,     // needs equalizer: show it, on, off, or on with these gains
+    Quit,          // ends the daemon and closes the windows
 };
 
 // The equalizer's bands, as `amctl equalizer` shows them.
@@ -61,6 +65,7 @@ inline constexpr std::array<int, am::common::kEqualizerBands> kBandHz{
 struct Arguments {
     Command command = Command::Status;
     std::uint8_t volume_percent = 0;  // only for Command::Volume
+    int volume_direction = 0;         // Volume: 0 sets it, +1 or -1 changes it by that much
     am::common::TrackSource source{}; // only for Command::Load
     std::uint64_t catalog_id = 0;     // Load of a song (TrackSource::Catalog) only
     std::uint64_t seek_seconds = 0;   // only for Command::Seek
@@ -75,7 +80,7 @@ struct Arguments {
     // Only for Command::Equalizer: neither shows it. In tenths of a dB.
     std::optional<bool> equalizer_on;
     std::optional<std::array<std::int16_t, am::common::kEqualizerBands>> equalizer_gains;
-    bool json = false;                         // only for Status and Watch
+    bool json = false;                         // only for Status, Current, Watch and ShowQueue
     std::string name{am::common::kDaemonName}; // the daemon's --name
 };
 
@@ -87,7 +92,8 @@ inline constexpr std::string_view kUsage =
     "  pause            pause playback\n"
     "  stop             stop playback\n"
     "  toggle           pause if playing, otherwise play\n"
-    "  volume PERCENT   set the volume, 0 to 100\n"
+    "  volume PERCENT   set the volume, 0 to 100, or change it by that much with\n"
+    "                   +PERCENT or -PERCENT (volume +5)\n"
     "  load SOURCE      switch to tone, clear-film or widevine-film\n"
     "  load song ID     play the Apple Music song with catalog id ID\n"
     "                   (the films and songs need a daemon built with CEF)\n"
@@ -105,7 +111,7 @@ inline constexpr std::string_view kUsage =
     "  equalizer on|off turn it on or off; it keeps its gains\n"
     "  equalizer DB...  turn it on with these ten gains in dB, -12 to 12, for 31,\n"
     "                   62, 125, 250, 500, 1000, 2000, 4000, 8000 and 16000 Hz\n"
-    "  queue            show the play queue, with what plays marked\n"
+    "  queue [--json]   show the play queue, with what plays marked\n"
     "  queue ITEM...    play these, one after the other, from the first\n"
     "  queue add ITEM...\n"
     "                   add these to the end of the play queue\n"
@@ -117,9 +123,11 @@ inline constexpr std::string_view kUsage =
     "  queue remove N   take item N out of the play queue\n"
     "  queue move N TO  move item N, so that it's item TO\n"
     "  queue clear      take every item out of the play queue except what plays\n"
+    "  quit             stop playback, and end the daemon and any open window\n"
     "  ping             check the daemon is answering, and how fast\n"
     "  status [--json]  show the play state, position, volume, repeat mode and\n"
     "                   shuffle\n"
+    "  current [--json] show the title, artist and album of what plays\n"
     "  watch [--json]   print what's playing, then each change of track, play\n"
     "                   state, volume, repeat mode or shuffle until the daemon quits\n"
     "                   (Ctrl-C stops)\n"
@@ -128,6 +136,7 @@ inline constexpr std::string_view kUsage =
     "  auth sign-in     sign in with an Apple ID: prints a page to open in a browser\n"
     "  auth sign-out    forget the Apple ID sign-in\n"
     "\n"
+    "help, --help or -h prints this.\n"
     "--name NAME talks to a daemon started with the same --name.\n"
     "--json prints JSON instead of text, one object per line.\n";
 
@@ -248,6 +257,16 @@ parse_gains(std::span<const std::string_view> words) {
     return value - 1;
 }
 
+// What `amctl volume` sets it to, from `now`. A change stops at 0 and at 100.
+[[nodiscard]] constexpr std::uint8_t volume_target(const Arguments& args,
+                                                   std::uint8_t now) noexcept {
+    if (args.volume_direction == 0) {
+        return args.volume_percent;
+    }
+    const int wanted = int{now} + args.volume_direction * int{args.volume_percent};
+    return static_cast<std::uint8_t>(std::clamp(wanted, 0, int{am::common::kMaxVolumePercent}));
+}
+
 // The items of `amctl queue`, `amctl queue add` and `amctl queue next`: tone, clear-film,
 // widevine-film, or song followed by one or more catalog ids. At least one,
 // and no more than the daemon's queue holds.
@@ -318,7 +337,9 @@ parse_arguments(std::span<const std::string_view> args) {
     const std::string_view command = args[i++];
     std::size_t operands = 0; // how many words the command takes after itself
 
-    if (command == "play") {
+    if (command == "help" || command == "--help" || command == "-h") {
+        parsed.command = Command::Help;
+    } else if (command == "play") {
         parsed.command = Command::Play;
     } else if (command == "pause") {
         parsed.command = Command::Pause;
@@ -326,6 +347,8 @@ parse_arguments(std::span<const std::string_view> args) {
         parsed.command = Command::Stop;
     } else if (command == "toggle") {
         parsed.command = Command::Toggle;
+    } else if (command == "quit") {
+        parsed.command = Command::Quit;
     } else if (command == "ping") {
         parsed.command = Command::Ping;
     } else if (command == "next") {
@@ -355,6 +378,10 @@ parse_arguments(std::span<const std::string_view> args) {
         }
         parsed.queue_index = *index;
         parsed.move_to = move ? *to : 0;
+    } else if (command == "queue" && i < args.size() && args[i] == "--json") {
+        parsed.command = Command::ShowQueue;
+        parsed.json = true;
+        operands = 1;
     } else if (command == "queue") {
         // queue, queue ITEM..., queue add ITEM..., queue next ITEM...
         const bool add = i < args.size() && args[i] == "add";
@@ -372,8 +399,10 @@ parse_arguments(std::span<const std::string_view> args) {
             }
             parsed.queue_items = std::move(*items);
         }
-    } else if (command == "status" || command == "watch") {
-        parsed.command = command == "status" ? Command::Status : Command::Watch;
+    } else if (command == "status" || command == "current" || command == "watch") {
+        parsed.command = command == "status"    ? Command::Status
+                         : command == "current" ? Command::Current
+                                                : Command::Watch;
         if (i < args.size() && args[i] == "--json") {
             parsed.json = true;
             operands = 1;
@@ -384,14 +413,19 @@ parse_arguments(std::span<const std::string_view> args) {
         if (i >= args.size()) {
             return std::unexpected("volume needs a number from 0 to 100");
         }
+        std::string_view text = args[i];
+        if (text.starts_with('+') || text.starts_with('-')) {
+            parsed.volume_direction = text.front() == '+' ? 1 : -1;
+            text.remove_prefix(1);
+        }
         // from_chars takes plain digits only: no sign, no spaces, no "%".
-        const std::string_view text = args[i];
         unsigned value = 0;
         const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
         if (error != std::errc{} || end != text.data() + text.size() ||
             value > am::common::kMaxVolumePercent) {
-            return std::unexpected("volume needs a number from 0 to 100, not \"" +
-                                   std::string(text) + "\"");
+            return std::unexpected("volume needs a number from 0 to 100, or +5 / -5 to change "
+                                   "it, not \"" +
+                                   std::string(args[i]) + "\"");
         }
         parsed.volume_percent = static_cast<std::uint8_t>(value);
     } else if (command == "load") {
@@ -616,11 +650,40 @@ struct Coverage {
         Command,    // `command` sends it
         Automatic,  // every command sends it (the HelloReq)
         FromDaemon, // only the daemon sends this one; nothing for amctl to do
+        FromWindow, // only a window has a use for it
         NotYet,     // the daemon can't do it yet
     };
     Kind kind;
     std::string_view command; // the amctl word, for Kind::Command only
 };
+
+// What `amctl watch` calls it. A later daemon's own reads as a song that failed.
+[[nodiscard]] constexpr std::string_view problem_name(am::common::PlaybackProblem problem) {
+    using am::common::PlaybackProblem;
+    switch (problem) {
+    case PlaybackProblem::None:
+        return "none";
+    case PlaybackProblem::GettingAccess:
+        return "getting access to Apple Music";
+    case PlaybackProblem::NoConnection:
+        return "no connection";
+    case PlaybackProblem::ServiceFailed:
+        return "no usable developer token to download";
+    case PlaybackProblem::ClockWrong:
+        return "this computer's clock is wrong";
+    case PlaybackProblem::AccessRefused:
+        return "Apple refused the developer token";
+    case PlaybackProblem::KeyringLocked:
+        return "the keyring didn't open";
+    case PlaybackProblem::NoKeyring:
+        return "no keyring";
+    case PlaybackProblem::NoToken:
+        return "no developer token";
+    case PlaybackProblem::SongFailed:
+        break;
+    }
+    return "the song failed";
+}
 
 // One line per opcode. There's no `default:`, so adding an opcode to
 // ipc_protocol.hpp without deciding its line here is a compile error with
@@ -678,6 +741,10 @@ struct Coverage {
 
     case Opcode::SetAutoplayReq:
         return {Kind::Command, "autoplay"};
+    case Opcode::QuitReq:
+        return {Kind::Command, "quit"};
+    case Opcode::WindowClosingReq:
+        return {Kind::FromWindow, {}};
 
     // The audio mode and stations (#484): not in the daemon yet.
     case Opcode::SetAudioModeReq:
@@ -690,7 +757,7 @@ struct Coverage {
     case Opcode::CommandAck:
     case Opcode::CommandNak:
     case Opcode::TrackChangedEvent:
-    case Opcode::EmeErrorEvent:
+    case Opcode::PlaybackProblemEvent:
     case Opcode::PlaybackStateEvent:
     case Opcode::RaiseWindowEvent:
     case Opcode::QueueChangedEvent:
@@ -698,6 +765,7 @@ struct Coverage {
     case Opcode::SignInPageEvent:
     case Opcode::EqualizerEvent:
     case Opcode::StationResultEvent:
+    case Opcode::QuitEvent:
         return {Kind::FromDaemon, {}};
     }
     return {Kind::FromDaemon, {}}; // not a listed opcode at all

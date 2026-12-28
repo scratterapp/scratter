@@ -31,6 +31,7 @@ struct MediaRequest {
         Seek,
         SetVolume,
         Raise, // MPRIS only; SMTC has nothing like it.
+        Quit,  // MPRIS only too.
     };
 
     Kind kind = Kind::Play;

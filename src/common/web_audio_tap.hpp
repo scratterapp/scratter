@@ -3,7 +3,8 @@
 // The part of a web view's audio bridge that doesn't depend on how the
 // samples get to us (#200, #426): a script that taps every media element the
 // page plays into an AudioWorklet of the platform's own. Windows' bridge
-// (pal/win32/web_audio_bridge.hpp) puts it in front of its shared-memory ring.
+// (pal/win32/web_audio_bridge.hpp) puts it in front of its shared-memory ring,
+// and Linux's (pal/linux/qt_web_view_script.hpp) in front of its worker POSTs.
 //
 // It isn't a script by itself but the middle of one: a platform joins its own
 // parts around it with join_web_audio_tap(), all inside one function. The part
@@ -17,12 +18,13 @@
 // The node has one stereo input and no outputs, so nothing it gets plays out
 // loud, and its port is sent true while something tapped is playing and false
 // while nothing is. The context is suspended while nothing has played for a
-// couple of seconds. What the worklet does with its blocks is the platform's
+// couple of seconds, and resumed if the browser suspends it while something
+// plays (#613, #648). What the worklet does with its blocks is the platform's
 // business, but they only ever go to our own output: never kept, saved or
 // sent anywhere else.
 //
-// tests/web_audio_bridge.test.js runs it under Node as part of Windows'
-// script. Each literal stays under MSVC's 16 KB.
+// tests/web_audio_bridge.test.js runs it under Node as part of both bridges'
+// scripts. Each literal stays under MSVC's 16 KB.
 
 #include <algorithm>
 #include <array>
@@ -91,6 +93,31 @@ function wake() {
     graph.context.resume().catch(() => {});
   }
   if (playing.size === 0 && nodes === 0) rest(); // in case it never plays
+}
+
+// Keeps the context going when Chromium suspends it by itself. It does when it
+// loses the sound card (as when another program takes it exclusively, or an
+// output call fails), and never resumes it: the song would stay silent (#613,
+// #648). A resume while the card is still gone fails, so this tries until one
+// holds. After a failed one the next does nothing, unless the context is
+// suspended again first.
+const kReviveMillis = 1000;
+function keepAlive(context) {
+  let again = null;
+  const revive = () => {
+    again = null;
+    if (context.state !== 'suspended' || suspended || !busy()) return;
+    again = setTimeout(revive, kReviveMillis);
+    context.suspend().then(() => {
+      if (!suspended && busy()) return context.resume();
+    }).catch(() => {});
+  };
+  const lost = () => {
+    if (again === null) revive();
+  };
+  context.addEventListener('statechange', lost);
+  // Play pressed while the card is gone: wake()'s resume fails with only this.
+  context.addEventListener('error', lost);
 }
 
 // Tells the worklet whether anything tapped is playing.
@@ -179,6 +206,7 @@ async function makeGraph(rate, worklet) {
 function startTap(rate, worklet, ready) {
   return makeGraph(rate, worklet).then((made) => {
     graph = made;
+    keepAlive(made.context);
     ready(made.node);
     for (const what of waiting.splice(0)) connect(what);
     update();

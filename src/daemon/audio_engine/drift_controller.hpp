@@ -76,15 +76,31 @@ class DeliverySchedule {
 
 class DriftController {
   public:
+    static constexpr double kReferenceSampleRateHz = 48'000.0;
+
     struct Config {
         double target_fill_frames = 4096.0; // ~85 ms at 48 kHz
         double ema_alpha = 0.005;
         // Gains chosen by simulation (tests/test_resampler_drift.cpp) for 128 to 1024 frame
-        // callbacks; higher ones oscillate with the larger sizes.
+        // callbacks at 48 kHz; higher ones oscillate with the larger sizes.
         double kp = 3e-6;
         double ki = 3e-10;
         double max_ppm = 1000.0;
     };
+
+    // Scales the 48 kHz reference gains by 48000 / sample_rate_hz so the closed-loop gain stays
+    // invariant across sample rates (spec 3.1.4).
+    [[nodiscard]] static constexpr Config for_rate(std::uint32_t sample_rate_hz,
+                                                   double target_fill_frames) noexcept {
+        Config config;
+        config.target_fill_frames = target_fill_frames;
+        if (sample_rate_hz > 0) {
+            const double scale = kReferenceSampleRateHz / static_cast<double>(sample_rate_hz);
+            config.kp *= scale;
+            config.ki *= scale;
+        }
+        return config;
+    }
 
     DriftController() noexcept : DriftController(Config{}) {}
     explicit DriftController(const Config& config) noexcept : config_(config) {}

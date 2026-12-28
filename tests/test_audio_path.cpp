@@ -22,9 +22,34 @@ namespace {
 using am::audio::AudioPath;
 using am::audio::PlaybackState;
 using am::audio::SineGenerator;
+using namespace std::chrono_literals;
 
 constexpr std::uint32_t kRate = 48000;
 constexpr std::size_t kBufferFrames = 256;
+
+static_assert(AudioPath::capacity_for(44100) == 16384);
+static_assert(AudioPath::capacity_for(48000) == 16384);
+static_assert(AudioPath::capacity_for(88200) == 32768);
+static_assert(AudioPath::capacity_for(96000) == 32768);
+static_assert(AudioPath::capacity_for(176400) == 65536);
+static_assert(AudioPath::capacity_for(192000) == 65536);
+static_assert(AudioPath::capacity_for(352800) == 131072);
+static_assert(AudioPath::capacity_for(384000) == 131072);
+static_assert(AudioPath::capacity_for(768000) == AudioPath::kMaxCapacityFrames);
+
+static_assert(AudioPath::target_for(44100, AudioPath::kTarget) == 3748);
+static_assert(AudioPath::target_for(48000, AudioPath::kTarget) == 4080);
+static_assert(AudioPath::target_for(96000, AudioPath::kTarget) == 8160);
+static_assert(AudioPath::target_for(192000, AudioPath::kTarget) == 16320);
+static_assert(AudioPath::target_for(44100, 170ms) == 7497);
+static_assert(AudioPath::target_for(48000, 170ms) == 8160);
+static_assert(AudioPath::target_for(96000, 170ms) == 16320);
+static_assert(AudioPath::target_for(192000, 170ms) == 32640);
+static_assert(AudioPath::target_for(384000, 170ms) == 65280);
+static_assert(AudioPath::target_for(48000, 0ms) == 1);
+static_assert(AudioPath::target_for(48000, -10ms) == 1);
+static_assert(AudioPath::target_for(48000, std::chrono::milliseconds::max()) == 8192);
+static_assert(AudioPath::target_for(96000, std::chrono::milliseconds::max()) == 16384);
 
 float loudest(const std::vector<float>& samples) {
     float peak = 0.0f;
@@ -53,15 +78,14 @@ constexpr int kVolumeBuffers = static_cast<int>(
 struct Fixture {
     std::atomic<std::int64_t> clock_ns{0};
     std::unique_ptr<AudioPath> audio =
-        std::make_unique<AudioPath>(kRate, AudioPath::kTargetFrames, &clock_ns);
+        std::make_unique<AudioPath>(kRate, AudioPath::kTarget, &clock_ns);
     SineGenerator sine{kRate};
     std::vector<float> out = std::vector<float>(kBufferFrames * AudioPath::kChannels);
 
     Fixture() { audio->top_up(sine); }
 
     void render(int buffers = 1) {
-        const std::int64_t step_ns =
-            static_cast<std::int64_t>(kBufferFrames) * 1'000'000'000 / kRate;
+        const std::int64_t step_ns = std::int64_t{kBufferFrames} * 1'000'000'000 / kRate;
         for (int i = 0; i < buffers; ++i) {
             clock_ns.fetch_add(step_ns, std::memory_order_relaxed);
             audio->render(out);
@@ -75,7 +99,7 @@ struct Fixture {
 TEST_CASE("top_up fills the ring buffer to the target and no further", "[audio_path]") {
     auto audio = std::make_unique<AudioPath>(kRate);
     SineGenerator sine(kRate);
-    CHECK(audio->top_up(sine) == AudioPath::kTargetFrames);
+    CHECK(audio->top_up(sine) == audio->target_frames());
     CHECK(audio->top_up(sine) == 0);
 }
 
@@ -85,7 +109,7 @@ TEST_CASE("write_tone writes what it's asked for, up to a full ring", "[audio_pa
     CHECK(audio->write_tone(sine, 1000) == 1000);
     CHECK(audio->write_tone(sine, 0) == 0);
     CHECK(audio->dropped_frames() == 0);
-    CHECK(audio->write_tone(sine, AudioPath::kCapacityFrames) == AudioPath::kCapacityFrames - 1000);
+    CHECK(audio->write_tone(sine, audio->capacity_frames()) == audio->capacity_frames() - 1000);
     CHECK(audio->dropped_frames() == 1000);
     CHECK(audio->write_tone(sine, 10) == 0);
     CHECK(audio->dropped_frames() == 1010);
@@ -122,7 +146,7 @@ namespace {
 
 float settled_drift_ppm(bool paced, double producer_ppm, int callbacks, int seconds) {
     std::atomic<std::int64_t> clock_ns{0};
-    auto audio = std::make_unique<AudioPath>(kRate, AudioPath::kTargetFrames, &clock_ns);
+    auto audio = std::make_unique<AudioPath>(kRate, AudioPath::kTarget, &clock_ns);
     SineGenerator sine(kRate);
     std::vector<float> out(static_cast<std::size_t>(480 / callbacks) * AudioPath::kChannels);
     audio->top_up(sine);
@@ -286,10 +310,11 @@ TEST_CASE("render waits for the ring buffer to fill before playing", "[audio_pat
     CHECK(audio->position_frames() == 0);
 
     SineGenerator sine(kRate);
-    std::vector<float> tone((AudioPath::kTargetFrames - 1) * AudioPath::kChannels);
+    const std::size_t target = audio->target_frames();
+    std::vector<float> tone((target - 1) * AudioPath::kChannels);
     sine.fill(tone);
     const float* left = tone.data();
-    audio->write_planar(std::span(&left, 1), AudioPath::kTargetFrames - 1);
+    audio->write_planar(std::span(&left, 1), target - 1);
     audio->render(out);
     CHECK(audio->position_frames() == 0);
 
@@ -301,7 +326,7 @@ TEST_CASE("render waits for the ring buffer to fill before playing", "[audio_pat
 TEST_CASE("running dry counts a late buffer, then waits to fill again", "[audio_path]") {
     Fixture f;
     f.render(4);
-    std::vector<float> big(2 * AudioPath::kTargetFrames * AudioPath::kChannels);
+    std::vector<float> big(2 * f.audio->target_frames() * AudioPath::kChannels);
     f.audio->render(big);
     CHECK(f.audio->late_buffers() == 1);
 
@@ -319,10 +344,11 @@ TEST_CASE("running dry counts a late buffer, then waits to fill again", "[audio_
 
 TEST_CASE("write_planar interleaves the channels", "[audio_path]") {
     auto audio = std::make_unique<AudioPath>(kRate);
-    std::vector<float> left(AudioPath::kTargetFrames, 0.25f);
-    std::vector<float> right(AudioPath::kTargetFrames, -0.5f);
+    const std::size_t target = audio->target_frames();
+    std::vector<float> left(target, 0.25f);
+    std::vector<float> right(target, -0.5f);
     const float* channels[] = {left.data(), right.data()};
-    CHECK(audio->write_planar(channels, AudioPath::kTargetFrames) == AudioPath::kTargetFrames);
+    CHECK(audio->write_planar(channels, target) == target);
 
     std::vector<float> out(kBufferFrames * AudioPath::kChannels);
     for (int i = 0; i <= kFadeBuffers; ++i) {
@@ -336,9 +362,10 @@ TEST_CASE("write_planar interleaves the channels", "[audio_path]") {
 
 TEST_CASE("write_planar drops what doesn't fit and counts it", "[audio_path]") {
     auto audio = std::make_unique<AudioPath>(kRate);
-    std::vector<float> silence(AudioPath::kCapacityFrames + 100);
+    const std::size_t capacity = audio->capacity_frames();
+    std::vector<float> silence(capacity + 100);
     const float* channels[] = {silence.data(), silence.data()};
-    CHECK(audio->write_planar(channels, silence.size()) == AudioPath::kCapacityFrames);
+    CHECK(audio->write_planar(channels, silence.size()) == capacity);
     CHECK(audio->dropped_frames() == 100);
     CHECK(audio->write_planar(channels, 10) == 0);
     CHECK(audio->dropped_frames() == 110);
@@ -346,7 +373,7 @@ TEST_CASE("write_planar drops what doesn't fit and counts it", "[audio_path]") {
 
 TEST_CASE("pause throws away what the page sends and refills on play", "[audio_path]") {
     auto audio = std::make_unique<AudioPath>(kRate);
-    std::vector<float> page(AudioPath::kTargetFrames, 0.5f);
+    std::vector<float> page(audio->target_frames(), 0.5f);
     const float* channels[] = {page.data(), page.data()};
     audio->write_planar(channels, page.size());
     std::vector<float> out(kBufferFrames * AudioPath::kChannels);
@@ -412,50 +439,100 @@ TEST_CASE("a fade lasts 10 ms", "[audio_path]") {
     CHECK(std::make_unique<AudioPath>(44100)->fade_frames() == 441);
 }
 
-TEST_CASE("the target is 4096 frames unless the source asks for another", "[audio_path]") {
-    CHECK(std::make_unique<AudioPath>(kRate)->target_frames() == AudioPath::kTargetFrames);
-    CHECK(std::make_unique<AudioPath>(kRate, 8192)->target_frames() == 8192);
-    CHECK(std::make_unique<AudioPath>(kRate, AudioPath::kCapacityFrames)->target_frames() ==
-          AudioPath::kMaxTargetFrames);
+TEST_CASE("the target and ring capacity scale with the sample rate (#340, #358)", "[audio_path]") {
+    struct RateCase {
+        std::uint32_t rate;
+        std::size_t capacity;
+        std::size_t default_target;
+        std::size_t deep_target;
+    };
+    for (const RateCase& c : {
+             RateCase{
+                 .rate = 44100, .capacity = 16384, .default_target = 3748, .deep_target = 7497},
+             RateCase{
+                 .rate = 48000, .capacity = 16384, .default_target = 4080, .deep_target = 8160},
+             RateCase{
+                 .rate = 96000, .capacity = 32768, .default_target = 8160, .deep_target = 16320},
+             RateCase{
+                 .rate = 192000, .capacity = 65536, .default_target = 16320, .deep_target = 32640},
+             RateCase{
+                 .rate = 384000, .capacity = 131072, .default_target = 32640, .deep_target = 65280},
+         }) {
+        CAPTURE(c.rate);
+        auto normal = std::make_unique<AudioPath>(c.rate);
+        CHECK(normal->capacity_frames() == c.capacity);
+        CHECK(normal->target_frames() == c.default_target);
+        const std::size_t expected_sample_bytes = c.capacity * AudioPath::kChannels * sizeof(float);
+        CHECK(normal->ring_bytes().size() >= expected_sample_bytes);
+        CHECK(normal->ring_bytes().size() < expected_sample_bytes + 4096);
 
-    auto deep = std::make_unique<AudioPath>(kRate, 8192);
-    SineGenerator sine(kRate);
-    CHECK(deep->top_up(sine) == 8192);
+        SineGenerator sine(c.rate);
+        CHECK(normal->top_up(sine) == c.default_target);
+        CHECK(normal->top_up(sine) == 0);
+
+        auto deep = std::make_unique<AudioPath>(c.rate, 170ms);
+        CHECK(deep->capacity_frames() == c.capacity);
+        CHECK(deep->target_frames() == c.deep_target);
+        CHECK(deep->top_up(sine) == c.deep_target);
+
+        auto clamped_high = std::make_unique<AudioPath>(c.rate, 1000ms);
+        CHECK(clamped_high->capacity_frames() == c.capacity);
+        CHECK(clamped_high->target_frames() == c.capacity / 2);
+
+        auto clamped_low = std::make_unique<AudioPath>(c.rate, 0ms);
+        CHECK(clamped_low->target_frames() == 1);
+    }
+
+    // At 96 kHz the ring actually holds 32768 frames and reports fill against that capacity.
+    auto audio96 = std::make_unique<AudioPath>(96000, 170ms);
+    const std::vector<float> full(audio96->capacity_frames() + 100, 0.25f);
+    const float* channels[] = {full.data(), full.data()};
+    CHECK(audio96->write_planar(channels, full.size()) == 32768);
+    CHECK(audio96->dropped_frames() == 100);
+    std::vector<float> out(kBufferFrames * AudioPath::kChannels);
+    audio96->render(out);
+    CHECK(std::abs(audio96->ring_fill() - 1.0f) < 1e-4f);
 }
 
 TEST_CASE("a deeper target waits for that much before playing", "[audio_path]") {
-    auto audio = std::make_unique<AudioPath>(kRate, 8192);
-    std::vector<float> page(8192, 0.5f);
-    const float* channels[] = {page.data(), page.data()};
-    std::vector<float> out(kBufferFrames * AudioPath::kChannels);
+    for (const std::uint32_t rate : {44100u, 48000u, 96000u}) {
+        CAPTURE(rate);
+        auto audio = std::make_unique<AudioPath>(rate, 170ms);
+        const std::size_t target = audio->target_frames();
+        std::vector<float> page(target, 0.5f);
+        const float* channels[] = {page.data(), page.data()};
+        std::vector<float> out(kBufferFrames * AudioPath::kChannels);
 
-    audio->write_planar(channels, 8191);
-    audio->render(out);
-    CHECK(audio->position_frames() == 0);
+        audio->write_planar(channels, target - 1);
+        audio->render(out);
+        CHECK(audio->position_frames() == 0);
 
-    audio->write_planar(channels, 1);
-    audio->render(out);
-    CHECK(audio->position_frames() == kBufferFrames);
+        audio->write_planar(channels, 1);
+        audio->render(out);
+        CHECK(audio->position_frames() == kBufferFrames);
+    }
 }
 
 TEST_CASE("the drift controller aims at the source's target", "[audio_path]") {
-    std::atomic<std::int64_t> clock_ns{0};
-    auto audio = std::make_unique<AudioPath>(kRate, 8192, &clock_ns);
-    std::vector<float> page(8192, 0.5f);
-    const float* channels[] = {page.data(), page.data()};
-    std::vector<float> out(kBufferFrames * AudioPath::kChannels);
+    for (const std::uint32_t rate : {44100u, 48000u, 96000u}) {
+        CAPTURE(rate);
+        // From after the first fill's 20 ms on the schedule.
+        std::atomic<std::int64_t> clock_ns{0};
+        auto audio = std::make_unique<AudioPath>(rate, 170ms, &clock_ns);
+        const std::size_t target = audio->target_frames();
+        std::vector<float> page(target, 0.5f);
+        const float* channels[] = {page.data(), page.data()};
+        std::vector<float> out(kBufferFrames * AudioPath::kChannels);
 
-    audio->write_planar(channels, 8192);
-    // Start after the initial pre-fill's schedule window has passed.
-    std::int64_t now_ns = 100'000'000;
-    const std::int64_t step_ns = static_cast<std::int64_t>(kBufferFrames) * 1'000'000'000 / kRate;
-    for (int i = 0; i < 100; ++i) {
-        clock_ns.store(now_ns, std::memory_order_relaxed);
-        audio->render(out);
-        audio->write_planar(channels, kBufferFrames);
-        now_ns += step_ns;
+        audio->write_planar(channels, target);
+        const std::int64_t step_ns = std::int64_t{kBufferFrames} * 1'000'000'000 / rate;
+        for (int i = 0; i < 100; ++i) {
+            clock_ns.store(100'000'000 + i * step_ns, std::memory_order_relaxed);
+            audio->render(out);
+            audio->write_planar(channels, kBufferFrames);
+        }
+        CHECK(std::abs(audio->drift_ppm()) < 20.0f);
     }
-    CHECK(std::abs(audio->drift_ppm()) < 20.0f);
 }
 
 TEST_CASE("AudioPath settles with 480/480 and 512/512 packet-callback beats (#341)",
@@ -471,12 +548,12 @@ TEST_CASE("AudioPath settles with 480/480 and 512/512 packet-callback beats (#34
          }) {
         CAPTURE(c.packet, c.callback, c.skew_ppm);
         std::atomic<std::int64_t> clock_ns{0};
-        auto audio = std::make_unique<AudioPath>(kRate, AudioPath::kTargetFrames, &clock_ns);
+        auto audio = std::make_unique<AudioPath>(kRate, AudioPath::kTarget, &clock_ns);
         const std::vector<float> plane(c.packet, 0.25f);
         const float* channels[] = {plane.data(), plane.data()};
         std::vector<float> out(c.callback * AudioPath::kChannels);
 
-        for (std::size_t filled = 0; filled < AudioPath::kTargetFrames; filled += c.packet) {
+        for (std::size_t filled = 0; filled < audio->target_frames(); filled += c.packet) {
             audio->write_planar(channels, c.packet);
         }
 
@@ -512,9 +589,9 @@ TEST_CASE("AudioPath settles with 480/480 and 512/512 packet-callback beats (#34
 
 namespace {
 
-// WebView2's deliveries (#316): real time on a clock 375 ppm fast, with holes of 90 to 135 ms after
-// which the backlog arrives at once. `hole_while_filling` puts one just before the target is
-// reached, the most the ring has to hold.
+// WebView2's deliveries (#316, #340): real time on a clock 375 ppm fast, with holes of 90 to
+// 135 ms after which the backlog arrives at once. `hole_while_filling` puts one just before the
+// target is reached, the most the ring has to hold.
 struct WebViewRun {
     std::uint64_t late_buffers = 0;
     std::uint64_t dropped_frames = 0;
@@ -522,17 +599,18 @@ struct WebViewRun {
     double mean_ppm = 0.0;
 };
 
-WebViewRun play_webview_shaped(std::size_t target, int seconds, bool hole_while_filling) {
+WebViewRun play_webview_shaped(std::uint32_t rate, std::chrono::milliseconds target, int seconds,
+                               bool hole_while_filling) {
     constexpr double kSourcePpm = 375.0;
-    constexpr std::size_t kCallbackFrames = 480;
     constexpr int kHoleMillis[] = {135, 90, 112};
     constexpr int kHoleEveryMillis = 1500;
 
     std::atomic<std::int64_t> clock_ns{0};
-    auto audio = std::make_unique<AudioPath>(kRate, target, &clock_ns);
-    const std::vector<float> page(AudioPath::kCapacityFrames, 0.5f);
+    auto audio = std::make_unique<AudioPath>(rate, target, &clock_ns);
+    const std::size_t callback_frames = rate / 100;
+    const std::vector<float> page(audio->capacity_frames(), 0.5f);
     const float* channels[] = {page.data(), page.data()};
-    std::vector<float> out(kCallbackFrames * AudioPath::kChannels);
+    std::vector<float> out(callback_frames * AudioPath::kChannels);
 
     WebViewRun run;
     double made = 0.0;
@@ -543,8 +621,8 @@ WebViewRun play_webview_shaped(std::size_t target, int seconds, bool hole_while_
     int ppm_samples = 0;
 
     for (int ms = 0; ms < seconds * 1000; ++ms) {
-        clock_ns.store(static_cast<std::int64_t>(ms) * 1'000'000, std::memory_order_relaxed);
-        made += kRate / 1000.0 * (1.0 + kSourcePpm * 1e-6);
+        clock_ns.store(std::int64_t{ms} * 1'000'000, std::memory_order_relaxed);
+        made += static_cast<double>(rate) / 1000.0 * (1.0 + kSourcePpm * 1e-6);
         if (ms == next_hole) {
             hole_until = ms + kHoleMillis[holes++ % std::size(kHoleMillis)];
             next_hole += kHoleEveryMillis;
@@ -573,38 +651,62 @@ WebViewRun play_webview_shaped(std::size_t target, int seconds, bool hole_while_
 
 // [slow], like settled_drift_ppm above (#475).
 
-TEST_CASE("WebView2's 135 ms holes run the ring dry at the 4096 target", "[audio_path][slow]") {
-    const WebViewRun run = play_webview_shaped(AudioPath::kTargetFrames, 30, false);
-    CHECK(run.late_buffers > 0);
-    CHECK(run.dropped_frames == 0);
+TEST_CASE("WebView2's 135 ms holes run the ring dry at the 85 ms target", "[audio_path][slow]") {
+    for (const std::uint32_t rate : {48000u, 96000u}) {
+        CAPTURE(rate);
+        const WebViewRun run = play_webview_shaped(rate, AudioPath::kTarget, 30, false);
+        CHECK(run.late_buffers > 0);
+        CHECK(run.dropped_frames == 0);
+    }
 }
 
-TEST_CASE("the 8192 target rides out WebView2's holes without a gap", "[audio_path][slow]") {
-    const WebViewRun run = play_webview_shaped(8192, 60, false);
+TEST_CASE("the 170 ms target rides out WebView2's holes at 44.1 kHz (#340)", "[audio_path][slow]") {
+    const WebViewRun run = play_webview_shaped(44100, 170ms, 60, false);
     CHECK(run.late_buffers == 0);
     CHECK(run.dropped_frames == 0);
     INFO("mean drift " << run.mean_ppm << " ppm");
     CHECK(std::abs(run.mean_ppm - 375.0) < 50.0);
 }
 
-TEST_CASE("a hole's backlog on top of the 8192 target still fits in the ring",
-          "[audio_path][slow]") {
-    const WebViewRun run = play_webview_shaped(8192, 30, true);
-    INFO("fullest " << run.fullest * AudioPath::kCapacityFrames << " frames");
-    CHECK(run.dropped_frames == 0);
+TEST_CASE("the 170 ms target rides out WebView2's holes at 48 kHz", "[audio_path][slow]") {
+    const WebViewRun run = play_webview_shaped(48000, 170ms, 60, false);
     CHECK(run.late_buffers == 0);
-    CHECK(run.fullest < 1.0f);
+    CHECK(run.dropped_frames == 0);
+    INFO("mean drift " << run.mean_ppm << " ppm");
+    CHECK(std::abs(run.mean_ppm - 375.0) < 50.0);
+}
+
+TEST_CASE("the 170 ms target rides out WebView2's holes at 96 kHz (#340)", "[audio_path][slow]") {
+    const WebViewRun run = play_webview_shaped(96000, 170ms, 60, false);
+    CHECK(run.late_buffers == 0);
+    CHECK(run.dropped_frames == 0);
+    INFO("mean drift " << run.mean_ppm << " ppm");
+    CHECK(std::abs(run.mean_ppm - 375.0) < 50.0);
+}
+
+TEST_CASE("a hole's backlog on top of the 170 ms target still fits at 44.1, 48, 96 and 192 kHz "
+          "(#340, #358)",
+          "[audio_path][slow]") {
+    for (const std::uint32_t rate : {44100u, 48000u, 96000u, 192000u}) {
+        CAPTURE(rate);
+        const WebViewRun run = play_webview_shaped(rate, 170ms, 10, true);
+        INFO("fullest " << run.fullest * static_cast<float>(AudioPath::capacity_for(rate))
+                        << " frames");
+        CHECK(run.dropped_frames == 0);
+        CHECK(run.late_buffers == 0);
+        CHECK(run.fullest < 1.0f);
+    }
 }
 
 namespace {
 
 struct ConstantPage {
     std::unique_ptr<AudioPath> audio = std::make_unique<AudioPath>(kRate);
-    std::vector<float> page = std::vector<float>(AudioPath::kTargetFrames, 0.5f);
+    std::vector<float> page = std::vector<float>(audio->target_frames(), 0.5f);
     std::vector<float> out = std::vector<float>(kBufferFrames * AudioPath::kChannels);
     std::vector<float> heard;
 
-    ConstantPage() { send(AudioPath::kTargetFrames); }
+    ConstantPage() { send(audio->target_frames()); }
 
     void send(std::size_t frames) {
         const float* channels[] = {page.data(), page.data()};
@@ -638,7 +740,7 @@ TEST_CASE("pause fades out, and play fades back in", "[audio_path]") {
     CHECK(loudest(page.out) == 0.0f);
 
     page.audio->set_state(PlaybackState::Playing);
-    page.send(AudioPath::kTargetFrames);
+    page.send(page.audio->target_frames());
     page.render(kFadeBuffers + 2);
     CHECK(std::abs(page.out[0] - 0.5f) < 1e-4f);
     CHECK(biggest_jump(page.heard) < 0.01f);
@@ -722,7 +824,7 @@ TEST_CASE("running dry mid-sound sinks to silence instead of clicking (#333)", "
 
 TEST_CASE("sound that comes back at once fades in over what's still sinking", "[audio_path]") {
     auto audio = std::make_unique<AudioPath>(kRate);
-    const std::vector<float> page(AudioPath::kTargetFrames + 200, 0.5f);
+    const std::vector<float> page(audio->target_frames() + 200, 0.5f);
     const float* channels[] = {page.data(), page.data()};
     std::vector<float> all;
     std::vector<float> out(64 * AudioPath::kChannels);
@@ -747,7 +849,7 @@ TEST_CASE("sound that comes back at once fades in over what's still sinking", "[
 
 TEST_CASE("a pause just after running dry isn't quiet until it has sunk", "[audio_path]") {
     auto audio = std::make_unique<AudioPath>(kRate);
-    const std::vector<float> page(AudioPath::kTargetFrames, 0.5f);
+    const std::vector<float> page(audio->target_frames(), 0.5f);
     const float* channels[] = {page.data(), page.data()};
     std::vector<float> out(64 * AudioPath::kChannels);
     std::vector<float> all;
@@ -897,7 +999,7 @@ TEST_CASE("the ring buffer changes hands between the page and the tone", "[audio
     done.store(true, std::memory_order_relaxed);
     page.join();
 
-    CHECK(tone_frames == 500 * AudioPath::kTargetFrames);
+    CHECK(tone_frames == 500 * audio->target_frames());
     CHECK(page_frames.load() > 0);
 }
 
@@ -960,7 +1062,7 @@ TEST_CASE("a volume change while paused is there at once on play", "[audio_path]
 
     page.audio->set_volume(50);
     page.audio->set_state(PlaybackState::Playing);
-    page.send(AudioPath::kTargetFrames);
+    page.send(page.audio->target_frames());
     page.render(kFadeBuffers + 2);
     CHECK(std::abs(page.out.back() - 0.25f) < 1e-4f);
     CHECK(biggest_jump(page.heard) < 0.01f);
@@ -1055,7 +1157,7 @@ TEST_CASE("nothing from before a pause is left in the equalizer", "[audio_path]"
     Gains gains{};
     gains.front() = 12.0;
     audio->set_equalizer(gains);
-    std::vector<float> page(AudioPath::kTargetFrames, 0.5f);
+    std::vector<float> page(audio->target_frames(), 0.5f);
     const float* channels[] = {page.data(), page.data()};
     std::vector<float> out(kBufferFrames * AudioPath::kChannels);
     audio->write_planar(channels, page.size());
@@ -1091,10 +1193,11 @@ TEST_CASE("the tap has the equalizer in it", "[audio_path][spectrum]") {
 
 TEST_CASE("the tap mixes left and right", "[audio_path][spectrum]") {
     auto audio = std::make_unique<AudioPath>(kRate);
-    const std::vector<float> left(AudioPath::kTargetFrames, 0.8f);
-    const std::vector<float> right(AudioPath::kTargetFrames, 0.2f);
+    const std::size_t target = audio->target_frames();
+    const std::vector<float> left(target, 0.8f);
+    const std::vector<float> right(target, 0.2f);
     const float* channels[] = {left.data(), right.data()};
-    audio->write_planar(channels, AudioPath::kTargetFrames);
+    audio->write_planar(channels, target);
     std::vector<float> out(kBufferFrames * AudioPath::kChannels);
     for (int i = 0; i < kFadeBuffers + 2; ++i) {
         audio->render(out);

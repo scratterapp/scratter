@@ -8,7 +8,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <new>
@@ -108,21 +110,24 @@ TEST_CASE("writing and reading the audio ring buffer allocates nothing", "[alloc
     CHECK(count == 0);
 }
 
-TEST_CASE("AudioPath write_planar and render allocate nothing with delivery schedule (#341)",
+TEST_CASE("AudioPath write_planar and render allocate nothing at 48 kHz and 96 kHz",
           "[allocations]") {
     using am::audio::AudioPath;
-    auto audio = std::make_unique<AudioPath>(48'000);
-    const std::vector<float> plane(AudioPath::kTargetFrames, 0.25F);
-    const float* channels[2] = {plane.data(), plane.data()};
-    std::vector<float> out(256 * AudioPath::kChannels);
+    for (const std::uint32_t rate : {48'000u, 96'000u}) {
+        CAPTURE(rate);
+        auto audio = std::make_unique<AudioPath>(rate, std::chrono::milliseconds{170});
+        const std::vector<float> plane(audio->target_frames(), 0.25F);
+        const float* channels[2] = {plane.data(), plane.data()};
+        std::vector<float> out(256 * AudioPath::kChannels);
 
-    const auto count = allocations_during([&] {
-        audio->write_planar(channels, AudioPath::kTargetFrames);
-        for (int i = 0; i < 8; ++i) {
-            audio->render(out);
-            audio->write_planar(channels, 256);
-        }
-    });
-    CHECK(audio->position_frames() == 8 * 256);
-    CHECK(count == 0);
+        const auto count = allocations_during([&] {
+            audio->write_planar(channels, audio->target_frames());
+            for (int i = 0; i < 8; ++i) {
+                audio->render(out);
+                audio->write_planar(channels, 256);
+            }
+        });
+        CHECK(audio->position_frames() == 8 * 256);
+        CHECK(count == 0);
+    }
 }

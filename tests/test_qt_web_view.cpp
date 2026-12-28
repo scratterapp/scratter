@@ -9,6 +9,9 @@
 // nothing is heard, and nothing is saved.
 // A case skips (AM_TEST_SKIPPED) where Chromium's sandbox can't start.
 
+#include "daemon/browser_host/web_view_page.hpp"
+#include "media_players.hpp"
+#include "private_bus.hpp"
 #include "web_view.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -168,6 +171,50 @@ Pages test_pages() {
                                   "  say(`am:tone ${context.sampleRate}`);"
                                   "}, (e) => say(`am:no tone ${e}`));"
                                   "</script>";
+    // Lines of several sizes, each its own length and then letters in a
+    // pattern that doesn't repeat every 16 KB.
+    pages[origin + "long.html"] =
+        page_with("for (const size of [16384, 16392, 20000, 32768, 40000, 65536]) {"
+                  "  let line = `${size} `;"
+                  "  for (let i = line.length; i < size; ++i) {"
+                  "    line += String.fromCharCode(97 + (i + Math.floor(i / 1000)) % 26);"
+                  "  }"
+                  "  say(line);"
+                  "}"
+                  "say('am:done');");
+    // The tone for about a second, only on the right, then silence.
+    pages[origin + "stops.html"] =
+        page_with("window.amAudioBridge.context().then((context) => {"
+                  "  const tone = new OscillatorNode(context, { frequency: 1000 });"
+                  "  const half = new GainNode(context, { gain: 0.5 });"
+                  "  const awake = new ConstantSourceNode(context, { offset: 0 });"
+                  "  const sides = new ChannelMergerNode(context, { numberOfInputs: 2 });"
+                  "  tone.connect(half);"
+                  "  awake.connect(half);"
+                  "  half.connect(sides, 0, 1);"
+                  "  window.amAudioBridge.tap(sides);"
+                  "  awake.start();"
+                  "  tone.start();"
+                  "  tone.stop(context.currentTime + 1.01);"
+                  "});");
+    // Very quiet noise, nine in ten of its samples 0.
+    pages[origin + "faint.html"] =
+        page_with("window.amAudioBridge.context().then((context) => {"
+                  "  const buffer = context.createBuffer(2, 48000, context.sampleRate);"
+                  "  for (const side of [0, 1]) {"
+                  "    const samples = buffer.getChannelData(side);"
+                  "    for (let i = 0; i < samples.length; ++i) {"
+                  "      samples[i] = Math.random() < 0.1 ? 1 / 32768 : 0;"
+                  "    }"
+                  "  }"
+                  "  const source = new AudioBufferSourceNode(context, { buffer, loop: true });"
+                  "  window.amAudioBridge.tap(source);"
+                  "  source.start();"
+                  "});");
+    // Over the 2 MB Chromium takes in an address.
+    pages[origin + "big.html"] =
+        page_with("say(`am:big ${document.doctype.name} ${document.compatMode}`);") + "<!--" +
+        std::string(3'000'000, 'x') + "-->";
     // The tone again, in a page whose main thread is busy for 250 ms once a
     // second, five times, as MusicKit's is now and then (#316). It says
     // each time it's done.
@@ -192,13 +239,14 @@ Pages test_pages() {
                                   "</script>";
     // A 750 Hz sine at half scale, 22050 Hz, made into a WAV in the page and
     // played by an <audio> element, the way MusicKit plays: the bridge taps
-    // it when it plays. Looped, so it goes on until paused; 5 s long, since
+    // it when it plays. Looped, so it goes on until paused; 12 s long, since
     // the browser skips a little where a loop starts again, and the second
     // check_tone() measures mustn't have that in it.
     pages[origin + "element.html"] =
         "<!doctype html><title>t</title><script>"
         "const say = (line) => window.chrome.webview.postMessage(line);"
-        "const rate = 22050, frames = rate * 5;"
+        // Chromium gives sounds of 5 seconds or less no media controls.
+        "const rate = 22050, frames = rate * 12;"
         "const wav = new DataView(new ArrayBuffer(44 + frames * 2));"
         "const text = (at, s) => { for (let i = 0; i < 4; ++i) wav.setUint8(at + i, "
         "  s.charCodeAt(i)); };"
@@ -316,6 +364,17 @@ int parent_of(int pid) {
     return parent;
 }
 
+// The memory this program asked for itself, in MB.
+int own_megabytes() {
+    const std::string status = read_file("/proc/self/status");
+    const auto digits = status.find_first_of("0123456789", status.find("RssAnon:"));
+    int kilobytes = 0;
+    if (digits != std::string::npos) {
+        std::from_chars(status.data() + digits, status.data() + status.size(), kilobytes);
+    }
+    return kilobytes / 1024;
+}
+
 // Kills this program's renderers, as a crash would. Returns how many.
 int kill_renderers() {
     int killed = 0;
@@ -339,9 +398,11 @@ int kill_renderers() {
 }
 
 // A web server on 127.0.0.1 that sends /start on to /end and notes what it was
-// asked for.
+// asked for. Any /piece... is a download of kPieceBytes.
 class RedirectServer {
   public:
+    static constexpr std::size_t kPieceBytes = 1'000'000;
+
     // `to`: the host its redirect names, this machine either way.
     explicit RedirectServer(const std::string& to = "127.0.0.1")
         : socket_(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)) {
@@ -371,6 +432,7 @@ class RedirectServer {
     [[nodiscard]] const std::string& origin() const { return origin_; }
     [[nodiscard]] int starts() const { return starts_; }
     [[nodiscard]] int ends() const { return ends_; }
+    [[nodiscard]] int pieces() const { return pieces_; }
 
   private:
     void serve() {
@@ -386,11 +448,24 @@ class RedirectServer {
             const bool start = request.starts_with("GET /start");
             starts_ += start ? 1 : 0;
             ends_ += request.starts_with("GET /end") ? 1 : 0;
+            // A download a browser may keep for a day.
+            const bool piece = request.starts_with("GET /piece");
+            pieces_ += piece ? 1 : 0;
             const std::string answer =
-                (start ? "HTTP/1.1 302 Found\r\nLocation: " + end_ + "\r\n"
-                       : std::string("HTTP/1.1 200 OK\r\n")) +
-                "Access-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            (void)::send(client, answer.data(), answer.size(), MSG_NOSIGNAL);
+                (piece   ? "HTTP/1.1 200 OK\r\nCache-Control: max-age=86400\r\n"
+                 : start ? "HTTP/1.1 302 Found\r\nLocation: " + end_ + "\r\n"
+                         : std::string("HTTP/1.1 200 OK\r\n")) +
+                "Access-Control-Allow-Origin: *\r\nContent-Length: " +
+                std::to_string(piece ? kPieceBytes : 0) + "\r\nConnection: close\r\n\r\n" +
+                std::string(piece ? kPieceBytes : 0, 'x');
+            for (std::size_t sent = 0; sent < answer.size();) {
+                const ssize_t more =
+                    ::send(client, answer.data() + sent, answer.size() - sent, MSG_NOSIGNAL);
+                if (more <= 0) {
+                    break;
+                }
+                sent += static_cast<std::size_t>(more);
+            }
             ::close(client);
         }
     }
@@ -401,13 +476,14 @@ class RedirectServer {
     std::string end_;
     std::atomic<int> starts_ = 0;
     std::atomic<int> ends_ = 0;
+    std::atomic<int> pieces_ = 0;
     std::thread thread_;
 };
 
 // The audio on_audio() hands over, kept in memory only, never on disk. The
 // first kMax frames are kept; every frame is counted.
 struct Heard {
-    static constexpr std::size_t kMax = 48000 * 4;
+    static constexpr std::size_t kMax = 48000 * 6;
     std::vector<float> left = std::vector<float>(kMax);
     std::vector<float> right = std::vector<float>(kMax);
     std::atomic<std::size_t> frames = 0;
@@ -725,6 +801,25 @@ TEST_CASE("WebView takes lines only from the page on show") {
     }
 }
 
+TEST_CASE("WebView gets a long line whole") {
+    Seen seen;
+    const Pages pages = test_pages();
+    auto view = start(options_for(seen, pages));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "long.html"));
+    REQUIRE(seen.wait_line("am:done"));
+    for (const std::size_t size : {16384U, 16392U, 20000U, 32768U, 40000U, 65536U}) {
+        std::string line = std::to_string(size) + ' ';
+        for (std::size_t i = line.size(); i < size; ++i) {
+            line += static_cast<char>('a' + (i + i / 1000) % 26);
+        }
+        CAPTURE(size);
+        CHECK(seen.line(line).has_value()); // not the line itself, which would be printed
+    }
+}
+
 TEST_CASE("WebView stays on its page and opens no window") {
     Seen seen;
     const Pages pages = test_pages();
@@ -744,6 +839,57 @@ TEST_CASE("WebView stays on its page and opens no window") {
     CHECK(seen.wait_line("am:stayed"));
     const std::lock_guard guard(seen.lock);
     CHECK(seen.starts.size() == 1);
+}
+
+// A page's size doesn't count in its address, which goes along with everything
+// it asks for.
+TEST_CASE("WebView shows a page of any size") {
+    Seen seen;
+    const Pages pages = test_pages();
+    auto view = start(options_for(seen, pages));
+    if (!view) {
+        return;
+    }
+    const auto big = load_page(*view, seen, "big.html");
+    REQUIRE(big);
+    CHECK(big->status == 200);
+    CHECK(seen.wait_line("am:big html CSS1Compat"));
+}
+
+TEST_CASE("WebView keeps a song's worth of what a page downloads, and no more") {
+    Seen seen;
+    const RedirectServer server;
+    REQUIRE(server.ready());
+    Pages pages = test_pages();
+    pages[url("downloads.html")] = page_with("(async () => {"
+                                             "  let bytes = 0;"
+                                             "  for (let i = 0; i < 60; ++i) {"
+                                             "    const got = await fetch('" +
+                                             server.origin() +
+                                             "/piece' + i);"
+                                             "    bytes += (await got.arrayBuffer()).byteLength;"
+                                             "  }"
+                                             "  say(`am:downloaded ${bytes}`);"
+                                             "  for (let i = 52; i < 60; ++i) {"
+                                             "    await (await fetch('" +
+                                             server.origin() +
+                                             "/piece' + i)).arrayBuffer();"
+                                             "  }"
+                                             "  say('am:again');"
+                                             "})();");
+    WebView::Options options = options_for(seen, pages);
+    options.allows = [](const UrlRequest&) { return true; };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "a.html"));
+    const int before = own_megabytes();
+    REQUIRE(load_page(*view, seen, "downloads.html"));
+    REQUIRE(seen.wait_line("am:downloaded 60000000"));
+    CHECK(own_megabytes() - before < 35); // 59 without a limit
+    REQUIRE(seen.wait_line("am:again"));
+    CHECK(server.pieces() == 60); // the last 8 MB came from memory
 }
 
 TEST_CASE("WebView ends a load page() has nothing for with status 0") {
@@ -853,6 +999,60 @@ TEST_CASE("WebView hands a page's Web Audio to on_audio() at the rate asked for"
     CHECK(heard.stays_quiet());
 }
 
+// Held back until the block is full, the sound before a seek would be heard
+// after it.
+TEST_CASE("WebView hands over the last of a sound as soon as it stops") {
+    Seen seen;
+    Heard heard;
+    const Pages pages = test_pages();
+    WebView::Options options = options_for(seen, pages);
+    std::array<std::size_t, 1024> cuts{}; // where a block ended before it was full
+    std::atomic<std::size_t> cut_count = 0;
+    options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) noexcept {
+        heard.take(channels, frames);
+        const std::size_t cut = cut_count.load();
+        if (frames < 1024 && cut < cuts.size()) {
+            cuts[cut] = heard.frames.load();
+            cut_count = cut + 1;
+        }
+    };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "stops.html"));
+    REQUIRE(heard.wait_for(48000 * 3 / 2));
+
+    const auto sound = std::span(heard.right).first(48000 * 3 / 2);
+    const auto last = std::ranges::find_if(sound.rbegin(), sound.rend(),
+                                           [](float sample) { return sample != 0.0F; });
+    REQUIRE(last != sound.rend());
+    const auto end = static_cast<std::size_t>(last.base() - sound.begin());
+    REQUIRE(end < sound.size());
+    // The worklet gets 128 frames at a time.
+    CHECK(std::ranges::any_of(std::span(cuts).first(cut_count.load()),
+                              [&](std::size_t cut) { return cut >= end && cut <= end + 128; }));
+}
+
+TEST_CASE("WebView takes very quiet music for sound, not for its end") {
+    Seen seen;
+    Heard heard;
+    const Pages pages = test_pages();
+    WebView::Options options = options_for(seen, pages);
+    std::atomic<int> cut_short = 0;
+    options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) noexcept {
+        cut_short += frames < 1024 ? 1 : 0;
+        heard.take(channels, frames);
+    };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "faint.html"));
+    REQUIRE(heard.wait_for(48000));
+    CHECK(cut_short.load() == 0);
+}
+
 TEST_CASE("WebView hands over a media element's audio while it plays, and nothing once paused") {
     Seen seen;
     Heard heard;
@@ -874,6 +1074,40 @@ TEST_CASE("WebView hands over a media element's audio while it plays, and nothin
     CHECK(heard.stays_quiet());
 }
 
+// Chromium's own would have controls that go around the daemon (#396). The same
+// for CEF is in test_daemon.cpp. It needs a process of its own, as under ctest: the first
+// view's switches count for all of them.
+TEST_CASE("a playing page adds no media player to the bus, with the daemon's switches") {
+    const am::test::PrivateBus private_bus("qt-one-player");
+    if (!private_bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    Seen seen;
+    const Pages pages = test_pages();
+    WebView::Options options = options_for(seen, pages);
+    options.browser_arguments.assign(am::daemon::kWebViewSwitches.begin(),
+                                     am::daemon::kWebViewSwitches.end());
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "element.html"));
+    REQUIRE(seen.wait_line("am:playing"));
+
+    // Chromium's shows up within a moment of the sound.
+    sd_bus* bus = nullptr;
+    REQUIRE(sd_bus_open_user(&bus) >= 0);
+    std::vector<std::string> players;
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (players.empty() && std::chrono::steady_clock::now() < deadline) {
+        players = am::test::media_players(bus);
+        std::this_thread::sleep_for(50ms);
+    }
+    CHECK(players.empty());
+    sd_bus_flush_close_unref(bus);
+}
+
 TEST_CASE("WebView's audio never goes past full scale or stops being a number") {
     Seen seen;
     Heard heard;
@@ -891,4 +1125,33 @@ TEST_CASE("WebView's audio never goes past full scale or stops being a number") 
     const auto right = std::span(heard.right).first(24000);
     CHECK(std::ranges::max(left) == 1.0F);
     CHECK(std::ranges::all_of(right, [](float sample) { return sample == 0.0F; }));
+}
+
+TEST_CASE("WebView resumes a playing page's audio after the context suspends (#648)") {
+    Seen seen;
+    Heard heard;
+    const Pages pages = test_pages();
+    WebView::Options options = options_for(seen, pages);
+    options.on_audio = [&heard](std::span<const float* const> channels,
+                                std::size_t frames) noexcept { heard.take(channels, frames); };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+
+    const auto playing = load_page(*view, seen, "element.html");
+    REQUIRE(playing);
+    REQUIRE(seen.wait_line("am:playing"));
+    REQUIRE(heard.wait_for(48000 / 2));
+
+    // Simulate Chromium suspending the context mid-song when the sound card
+    // fails: the element is still playing, so the bridge must resume it.
+    view->run_script(playing->load,
+                     "window.amAudioBridge.context().then((c) => c.suspend())"
+                     "  .then(() => window.chrome.webview.postMessage('am:suspended'));");
+    REQUIRE(seen.wait_line("am:suspended"));
+
+    const std::size_t after_suspend = heard.frames.load(std::memory_order_acquire);
+    REQUIRE(heard.wait_for(after_suspend + 48000 * 3 / 2));
+    check_tone(heard, after_suspend, 48000, 750.0, 0.5 / std::sqrt(2.0));
 }

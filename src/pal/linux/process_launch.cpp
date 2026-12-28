@@ -11,6 +11,7 @@
 #include <system_error>
 #include <utility>
 
+#include <fcntl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -43,7 +44,12 @@ std::error_code from_errno(int value) noexcept { return {value, std::system_cate
 std::expected<void, std::error_code> launch_ui(Reactor& reactor,
                                                const std::filesystem::path& program,
                                                std::span<const std::string> args) {
-    const child_process::SpawnOptions options;
+    child_process::SpawnOptions options;
+    // Not ours: our log counts as in use for as long as anyone has it open (daemon_launch.cpp), and
+    // the window can outlive us.
+    for (const int output : {STDOUT_FILENO, STDERR_FILENO}) {
+        ::posix_spawn_file_actions_addopen(&options.actions, output, "/dev/null", O_WRONLY, 0);
+    }
     const auto started = child_process::start(program, args, options);
     if (!started) {
         return std::unexpected(started.error());
