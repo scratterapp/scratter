@@ -5693,6 +5693,43 @@ TEST_CASE("Go to album in a song's menu opens the album (#726)", "[library][sear
         CHECK_FALSE(s.scene.view.item_page_open());
         CHECK_FALSE(s.scene.view.albums_open());
     }
+    SECTION("not once Albums was clicked on another album's page") {
+        const auto click_down = [&](const auto& done) {
+            for (int y = 20; y < 320 && !done(); y += 6) {
+                s.settle();
+                s.scene.click({80.0f, static_cast<float>(y)});
+            }
+        };
+        click_down([&] { return s.scene.view.albums_open(); });
+        REQUIRE(s.scene.view.albums_open());
+        const ImVec2 albums_at = ImGui::GetIO().MousePos;
+        s.server.answer(parent_url(SongParent::Album),
+                        {.body = R"({"data":[{"id":"55","type":"albums",)"
+                                 R"("href":"/v1/catalog/us/albums/55",)"
+                                 R"("attributes":{"name":"Graph"}}]})",
+                         .delay = std::chrono::milliseconds{300}});
+        s.scene.server.answer("/v1/catalog/us/albums/44/tracks?limit=100",
+                              {.body = R"({"data":[{"id":"1001","type":"songs",)"
+                                       R"("attributes":{"name":"Sodium Lights"}}]})"});
+        albums.show({.id = "44",
+                     .name = "Paper",
+                     .by = "",
+                     .href = "/v1/catalog/us/albums/44",
+                     .artwork_url = ""},
+                    "All albums");
+        REQUIRE(albums.page_open());
+        REQUIRE(frames_until(s, [&] { return s.scene.open_song_menu(500.0f, 200, 420); }));
+        s.scene.press(ImGuiKey_Escape);
+        go_to(s, SongParent::Album);
+        s.scene.frame();
+        CHECK_FALSE(s.scene.view.song_menu().note().empty());
+        s.scene.click(albums_at);
+        CHECK_FALSE(albums.page_open());
+        CHECK(s.scene.view.song_menu().note().empty());
+        std::this_thread::sleep_for(std::chrono::milliseconds{600});
+        s.settle();
+        CHECK_FALSE(albums.page_open());
+    }
     SECTION("not once signed out") {
         s.server.answer(parent_url(SongParent::Album),
                         {.body = R"({"data":[{"id":"55","type":"albums",)"

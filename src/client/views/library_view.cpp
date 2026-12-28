@@ -120,6 +120,7 @@ void LibraryView::go_to(Section section, LibraryState& lib) {
         break;
     case Section::Albums:
         albums_->show_all(); // from an album's page too
+        song_menu_.stay_here();
         if (!albums_open_ || item_page_) {
             close_panes();
             albums_open_ = true;
