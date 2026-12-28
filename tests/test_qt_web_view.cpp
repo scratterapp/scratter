@@ -18,8 +18,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -1176,4 +1179,197 @@ TEST_CASE("WebView resumes a playing page's audio after the context suspends (#6
     const std::size_t after_suspend = heard.frames.load(std::memory_order_acquire);
     REQUIRE(heard.wait_for(after_suspend + 48000 * 3 / 2));
     check_tone(heard, after_suspend, 48000, 750.0, 0.5 / std::sqrt(2.0));
+}
+
+namespace {
+
+// Counts the UDP packets it gets at `host`.
+class PacketCounter {
+  public:
+    explicit PacketCounter(in_addr_t host)
+        : socket_(::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) {
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(host);
+        socklen_t size = sizeof(address);
+        auto* any = reinterpret_cast<sockaddr*>(&address);
+        const timeval wait{.tv_sec = 0, .tv_usec = 50'000};
+        ready_ = ::setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait)) == 0 &&
+                 ::bind(socket_, any, size) == 0 && ::getsockname(socket_, any, &size) == 0;
+        port_ = ntohs(address.sin_port);
+        thread_ = std::thread([this] {
+            std::array<char, 2048> buffer{};
+            while (!stop_) {
+                packets_ += ::recv(socket_, buffer.data(), buffer.size(), 0) > 0 ? 1 : 0;
+            }
+        });
+    }
+    ~PacketCounter() {
+        stop_ = true;
+        thread_.join();
+        ::close(socket_);
+    }
+    PacketCounter(const PacketCounter&) = delete;
+    PacketCounter& operator=(const PacketCounter&) = delete;
+    PacketCounter(PacketCounter&&) = delete;
+    PacketCounter& operator=(PacketCounter&&) = delete;
+
+    [[nodiscard]] bool ready() const { return ready_; }
+    [[nodiscard]] std::uint16_t port() const { return port_; }
+    [[nodiscard]] int packets() const { return packets_; }
+
+  private:
+    int socket_;
+    bool ready_ = false;
+    std::uint16_t port_ = 0;
+    std::atomic<int> packets_ = 0;
+    std::atomic<bool> stop_ = false;
+    std::thread thread_;
+};
+
+// Servers at `host` the player may not reach, and a page that tries to, with
+// what never asks allows().
+struct RefusedServers {
+    explicit RefusedServers(in_addr_t host) : preconnect(host), stun(host), turn(host) {
+        const in_addr address{.s_addr = htonl(host)};
+        std::array<char, INET_ADDRSTRLEN> text{};
+        ::inet_ntop(AF_INET, &address, text.data(), text.size());
+        name = text.data();
+    }
+
+    [[nodiscard]] bool ready() const { return preconnect.ready() && stun.ready() && turn.ready(); }
+
+    // Says am:done once everything had a second to get out.
+    [[nodiscard]] std::string page() const {
+        const auto at = [this](std::uint16_t port) { return name + ":" + std::to_string(port); };
+        return "<!doctype html><link rel=\"preconnect\" href=\"http://" + at(preconnect.port()) +
+               "\">" +
+               page_with("const ask = async (server) => {"
+                         "  const peer = new RTCPeerConnection({ iceServers: [server] });"
+                         "  peer.createDataChannel('x');"
+                         "  await peer.setLocalDescription(await peer.createOffer());"
+                         "};"
+                         "Promise.allSettled(["
+                         "  ask({ urls: 'stun:" +
+                         at(stun.port()) +
+                         "' }),"
+                         "  ask({ urls: 'turn:" +
+                         at(turn.port()) +
+                         "?transport=tcp', username: 'u', credential: 'p' }),"
+                         "]).then(() => setTimeout(() => say('am:done'), 1000));");
+    }
+
+    void check_none_reached() const {
+        CHECK(preconnect.connections() == 0);
+        CHECK(stun.packets() == 0);
+        CHECK(turn.connections() == 0);
+    }
+
+    am::test::ConnectionCounter preconnect;
+    PacketCounter stun;
+    am::test::ConnectionCounter turn;
+    std::string name;
+};
+
+// This machine's IPv4 address on a network, if it's on one.
+std::optional<in_addr_t> network_address() {
+    ifaddrs* all = nullptr;
+    if (::getifaddrs(&all) != 0) {
+        return std::nullopt;
+    }
+    std::optional<in_addr_t> found;
+    for (const ifaddrs* one = all; one != nullptr && !found; one = one->ifa_next) {
+        if (one->ifa_addr != nullptr && one->ifa_addr->sa_family == AF_INET &&
+            (one->ifa_flags & IFF_LOOPBACK) == 0 && (one->ifa_flags & IFF_UP) != 0) {
+            found = ntohl(reinterpret_cast<const sockaddr_in*>(one->ifa_addr)->sin_addr.s_addr);
+        }
+    }
+    ::freeifaddrs(all);
+    return found;
+}
+
+// The player's switches against the sites it may not reach.
+void add_site_rules(WebView::Options& options) {
+    for (const std::string_view argument : am::daemon::kWebViewSwitches) {
+        options.browser_arguments.emplace_back(argument);
+    }
+    options.browser_arguments.emplace_back(am::daemon::kOfflineSwitch);
+    options.browser_arguments.push_back("--proxy-bypass-list=" +
+                                        am::daemon::player_proxy_bypass_list());
+}
+
+// No proxy but the one a test sets, while it lives.
+struct NoProxySettings {
+    std::array<am::test::ScopedEnv, 11> unset{{
+        {"auto_proxy", std::nullopt},
+        {"AUTO_PROXY", std::nullopt},
+        {"all_proxy", std::nullopt},
+        {"ALL_PROXY", std::nullopt},
+        {"https_proxy", std::nullopt},
+        {"HTTPS_PROXY", std::nullopt},
+        {"http_proxy", std::nullopt},
+        {"HTTP_PROXY", std::nullopt},
+        {"no_proxy", std::nullopt},
+        {"NO_PROXY", std::nullopt},
+        {"SOCKS_SERVER", std::nullopt},
+    }};
+    // Nor KDE's.
+    am::test::ScopedEnv home{"HOME", "/nonexistent"};
+    am::test::ScopedEnv config{"XDG_CONFIG_DIRS", "/nonexistent"};
+};
+
+} // namespace
+
+TEST_CASE("preconnect and WebRTC don't reach refused sites (#531)") {
+    const NoProxySettings none;
+    const RefusedServers servers(INADDR_LOOPBACK);
+    REQUIRE(servers.ready());
+    Seen seen;
+    Pages pages = test_pages();
+    pages[url("leak.html")] = servers.page();
+    WebView::Options options = options_for(seen, pages);
+    add_site_rules(options);
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "leak.html"));
+    CHECK(seen.wait_line("am:done"));
+    servers.check_none_reached();
+}
+
+// Needs Chromium to read our script: with one it can't parse, it goes direct.
+TEST_CASE("the player's sites go through the person's proxy, and refused ones nowhere (#531)") {
+    const auto host = network_address(); // a script can't stop what goes to 127.0.0.1
+    if (!host) {
+        std::puts("AM_TEST_SKIPPED: this machine isn't on a network");
+        return;
+    }
+    const NoProxySettings none;
+    const am::test::ConnectionCounter proxy;
+    const RefusedServers servers(*host);
+    REQUIRE(proxy.ready());
+    REQUIRE(servers.ready());
+    const am::test::ScopedEnv setting("https_proxy",
+                                      "http://127.0.0.1:" + std::to_string(proxy.port()));
+    Seen seen;
+    Pages pages = test_pages();
+    pages[url("leak.html")] = servers.page();
+    pages[url("song.html")] = page_with("fetch('https://music.apple.com/', { mode: 'no-cors' })"
+                                        "  .then(() => say('am:got it'), () => say('am:failed'));");
+    WebView::Options options = options_for(seen, pages);
+    options.allows = [](const UrlRequest&) { return true; };
+    add_site_rules(options);
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "leak.html"));
+    CHECK(seen.wait_line("am:done"));
+    servers.check_none_reached();
+    CHECK(proxy.connections() == 0);
+
+    REQUIRE(load_page(*view, seen, "song.html"));
+    CHECK(seen.wait_line("am:failed")); // this proxy hangs up
+    CHECK(proxy.connections() > 0);
 }

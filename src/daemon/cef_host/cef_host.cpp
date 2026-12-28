@@ -862,6 +862,9 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
             "AudioServiceOutOfProcess,PartitionAllocDanglingPtr,HardwareMediaKeyHandling");
         command_line->AppendSwitch("disable-extensions");
         command_line->AppendSwitch("disable-background-networking");
+        // WebRTC bypasses our site list and nothing here uses it. This stops it over UDP (#531).
+        command_line->AppendSwitchWithValue("force-webrtc-ip-handling-policy",
+                                            "disable_non_proxied_udp");
         // The spare renderer Chromium keeps ready costs about 45 MB.
         command_line->AppendSwitchWithValue("renderer-process-limit", "1");
         // Only use the Widevine already installed (spec 3.1.1).
