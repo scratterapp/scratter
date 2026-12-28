@@ -1181,6 +1181,57 @@ TEST_CASE("a song that starts loud is let in whole after a switch") {
     CHECK(dropped.load() == 0);
 }
 
+// Chromium still has a little of the old song when the page says it stopped,
+// and as the next song goes in the page says so once more.
+TEST_CASE("the last bit of a song isn't let in after a switch") {
+    Seen seen;
+    const auto audio = std::make_unique<am::audio::AudioPath>(48000);
+    std::vector<float> out(2048);
+    std::atomic<std::size_t> sound = 0; // slices with sound in them
+    std::atomic<int> leaked = 0;
+    std::atomic<bool> switched = false;
+    const Pages pages = test_pages();
+    WebView::Options options = options_for(seen, pages);
+    options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) noexcept {
+        const bool loud = std::ranges::any_of(std::span(channels[0], frames), [](float sample) {
+            return std::abs(sample) >= am::audio::AudioPath::kSilentPeak;
+        });
+        sound += loud ? 1 : 0;
+        leaked += audio->write_planar(channels, frames) > 0 && loud && switched ? 1 : 0;
+    };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    const auto page = load_page(*view, seen, "element.html");
+    REQUIRE(page);
+    REQUIRE(seen.wait_line("am:playing"));
+    for (int i = 0; i < 20; ++i) {
+        const std::size_t before = sound;
+        const auto until = std::chrono::steady_clock::now() + kWait;
+        while (sound < before + 8 && std::chrono::steady_clock::now() < until) {
+            std::this_thread::sleep_for(5ms);
+        }
+        REQUIRE(sound >= before + 8);
+        // As Playback switches songs.
+        audio->let_page_write(false);
+        audio->set_state(am::common::PlaybackState::Stopped);
+        audio->discard();
+        while (!audio->quiet()) {
+            audio->render(out);
+        }
+        audio->let_page_write_after_silence();
+        audio->set_state(am::common::PlaybackState::Playing);
+        switched = true;
+        view->run_script(page->load,
+                         "player.pause(); setTimeout(() => { player.src = url; }, 20);");
+        std::this_thread::sleep_for(200ms);
+        switched = false;
+        view->run_script(page->load, "player.play();");
+    }
+    CHECK(leaked == 0);
+}
+
 TEST_CASE("WebView hands over a media element's audio while it plays, and nothing once paused") {
     Seen seen;
     Heard heard;

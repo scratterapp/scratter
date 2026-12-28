@@ -78,8 +78,13 @@ Object.defineProperty(window.chrome, 'webview', { value: host });
 // After a switch the daemon takes sound for the old song's until some silence
 // comes (AudioPath::let_page_write_after_silence()), so a bit of the silence
 // before a sound always goes ahead of it, in a block of its own.
+// Once the page says a song stopped, Chromium still has up to 512 frames of it
+// (what it was resampling), and gives them out the next time it runs. Those
+// are left out. They can come after a run of nothing but zeros, as Chromium
+// also gives those while the page is changing the element.
 const kWorklet = `
 const kFrames = 4096;
+const kLeftOver = 512;
 class AmTap extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -90,15 +95,20 @@ class AmTap extends AudioWorkletProcessor {
     this.held = 0; // to here
     this.quiet = true;
     this.told = false; // the silence before the next sound has gone
-    this.over = false; // the page says it stopped, but the sound hasn't yet
+    this.over = false; // the page says it stopped, but what's left hasn't come yet
+    this.dropped = 0; // frames of that
+    this.gone = 0; // from this frame on, silence means nothing was left
     this.port.onmessage = (e) => {
       if (typeof e.data === 'boolean') {
         this.on = e.data;
-        this.over = !this.on && !this.quiet;
-        if (!this.on) { // the end of a song, or up to the pause
+        if (!this.on) { // the end of a song, or up to the pause; can come more than once
           this.send();
-          this.quiet = true;
           this.told = false;
+          if (!this.quiet && !this.over) {
+            this.over = true;
+            this.dropped = 0;
+            this.gone = Infinity;
+          }
         }
       } else {
         this.out = e.data.out;
@@ -118,13 +128,25 @@ class AmTap extends AudioWorkletProcessor {
     this.out.postMessage(block, [block.buffer]);
     if (block === this.block) this.block = new Float32Array(kFrames * 2);
   }
+  // Whether these frames are still from before the page said it stopped.
+  leftOver(quiet, frames) {
+    if (quiet) {
+      this.gone = Math.min(this.gone, currentFrame + kFrames);
+      this.over = this.dropped === 0 && currentFrame < this.gone;
+    } else if (this.on && this.dropped >= kLeftOver) {
+      this.over = false;
+      this.quiet = true;
+    } else {
+      this.dropped += frames;
+    }
+    return this.over;
+  }
   process(inputs) {
     const input = inputs[0];
     if (!this.out || !input || input.length === 0) return true;
     // Every sample, as very quiet music has zeros here and there.
     const quiet = input.every((side) => side.every((sample) => sample === 0));
-    if (quiet) this.over = false;
-    if (this.over) return true;
+    if (this.over && this.leftOver(quiet, input[0].length)) return true;
     if (quiet !== this.quiet) this.send();
     if (!quiet && this.quiet && !this.told) {
       const silence = new Float32Array(input[0].length * 2);
