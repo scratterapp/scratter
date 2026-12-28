@@ -185,6 +185,8 @@ class DaemonLink {
     // over (Unavailable with VaultRefused), the daemon reads it again:
     // DaemonState::auth goes to Checking, then to what it found.
     RequestId check_sign_in();
+    // Ends the daemon. DaemonState::daemon_quits says when it's on its way.
+    RequestId quit();
 
   private:
     std::uint64_t sign_outs_ = 0;

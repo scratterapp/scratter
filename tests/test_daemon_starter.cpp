@@ -1,4 +1,5 @@
 #include "client/daemon_starter.hpp"
+#include "client/quit_request.hpp"
 #include "client/start_daemon.hpp"
 #include "credential_vault.hpp"
 #include "ipc_channel.hpp"
@@ -165,4 +166,43 @@ TEST_CASE("the window tells its daemon only what isn't usual (#283)", "[daemon_s
     CHECK(am::client::daemon_args(name, "test-entry") == Args{"--vault", "test-entry"});
     CHECK(am::client::daemon_args("other", "test-entry") ==
           Args{"--name", "other", "--vault", "test-entry"});
+}
+
+TEST_CASE("Ctrl+Q quits the daemon, also one that's still starting", "[quit_request]") {
+    using am::client::QuitRequest;
+    using Step = QuitRequest::Step;
+    QuitRequest quit;
+    CHECK(quit.follow(connected(), Phase::Idle) == Step::Nothing);
+    quit.ask();
+
+    SECTION("a daemon that's there is asked once, and the window waits for it") {
+        CHECK(quit.follow(connected(), Phase::Idle) == Step::AskDaemon);
+        CHECK(quit.follow(connected(), Phase::Idle) == Step::Nothing);
+        DaemonState state = connected();
+        state.daemon_quits = true;
+        CHECK(quit.follow(state, Phase::Idle) == Step::CloseWindow);
+    }
+    SECTION("one that's starting is asked once it's up") {
+        CHECK(quit.follow(DaemonState{}, Phase::Idle) == Step::Nothing);
+        CHECK(quit.follow(not_running(), Phase::Starting) == Step::Nothing);
+        DaemonState connecting = not_running();
+        connecting.status = LinkStatus::Connecting;
+        CHECK(quit.follow(connecting, Phase::Idle) == Step::Nothing);
+        CHECK(quit.follow(connected(), Phase::Idle) == Step::AskDaemon);
+    }
+    SECTION("with none, or one that can't be reached, only the window closes") {
+        CHECK(quit.follow(not_running(), Phase::Idle) == Step::CloseWindow);
+        quit.ask();
+        DaemonState failed = not_running();
+        failed.status = LinkStatus::Failed;
+        CHECK(quit.follow(failed, Phase::Idle) == Step::CloseWindow);
+    }
+}
+
+TEST_CASE("a quit asked for elsewhere closes the window too", "[quit_request]") {
+    using am::client::QuitRequest;
+    QuitRequest quit;
+    DaemonState state = connected();
+    state.daemon_quits = true;
+    CHECK(quit.follow(state, Phase::Idle) == QuitRequest::Step::CloseWindow);
 }

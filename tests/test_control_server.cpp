@@ -66,6 +66,7 @@ struct Fixture {
     AuthStatusBody auth_status{};
     std::vector<std::pair<AuthAction, am::daemon::ClientId>> auth_requests;
     std::string socket_name;
+    int quits = 0;
 
     Fixture() {
         auto made = Reactor::create();
@@ -87,7 +88,11 @@ struct Fixture {
                                           auth_requests.emplace_back(action, asker);
                                           return auth_answer;
                                       },
-                                  .current = [this] { return auth_status; }});
+                                  .current = [this] { return auth_status; }},
+            [this] {
+                ++quits;
+                server->broadcast_quit();
+            });
         auto connected = IpcChannel::connect(*reactor, socket_name);
         REQUIRE(connected);
         client.emplace(std::move(*connected));
@@ -703,4 +708,17 @@ TEST_CASE("bad payloads and unknown opcodes are refused cleanly", "[server][erro
     CHECK(pong->opcode == Opcode::Pong);
     CHECK(pong->seq_id == ping_seq);
     f.nothing_more();
+}
+
+TEST_CASE("a quit is answered, then told to every client", "[control_server]") {
+    Fixture f;
+    CHECK(f.answer(f.send(Opcode::QuitReq, SetVolumeBody{.volume_percent = 1})) ==
+          CommandStatus::BadRequest);
+    CHECK(f.quits == 0);
+    CHECK(f.answer(f.send(Opcode::QuitReq)) == CommandStatus::Ok);
+    CHECK(f.quits == 1);
+    const auto told = f.next_message();
+    REQUIRE(told);
+    CHECK(told->opcode == Opcode::QuitEvent);
+    CHECK(told->payload.empty());
 }

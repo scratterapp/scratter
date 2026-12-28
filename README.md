@@ -30,7 +30,8 @@
 
 Scratter is a native Apple Music player for Linux and Windows. Playback runs in a
 background process, so closing the window doesn't stop the music, and the window
-itself is plain C++ rather than a web page.
+itself is plain C++ rather than a web page. To stop everything, press Quit in the
+window's settings or Ctrl+Q.
 
 **Where it is today:**
 

@@ -549,6 +549,21 @@ TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]
     CHECK(l.state().auth == settled);
 }
 
+TEST_CASE("the window's link quits the daemon", "[daemon_link]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-quit";
+    Daemon daemon(name);
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    REQUIRE(window.wait_for(**link, connected, 10s));
+    CHECK_FALSE((*link)->state().daemon_quits);
+
+    CHECK(outcome_of(window, **link, (*link)->quit()) == CommandOutcome::Ok);
+    CHECK(window.wait_for(**link, [](const DaemonState& s) { return s.daemon_quits; }));
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
 TEST_CASE("the window's link says when the daemon isn't running and reconnects", "[daemon_link]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-link-restart";

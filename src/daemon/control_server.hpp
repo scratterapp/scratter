@@ -77,7 +77,8 @@ class ControlServer {
   public:
     // main() opens the listener first: address_in_use means another daemon is running.
     ControlServer(pal::IpcListener listener, audio::AudioPath& audio,
-                  std::function<void()> on_change, TrackHooks tracks, AuthHooks auth);
+                  std::function<void()> on_change, TrackHooks tracks, AuthHooks auth,
+                  std::function<void()> on_quit);
 
     // Its callbacks point back at this object.
     ControlServer(const ControlServer&) = delete;
@@ -99,6 +100,8 @@ class ControlServer {
     [[nodiscard]] const common::EqualizerBody& equalizer() const { return equalizer_; }
 
     int raise_windows();
+
+    void broadcast_quit();
 
     bool send_sign_in_page(ClientId asker, std::string_view url);
 
@@ -139,6 +142,7 @@ class ControlServer {
     std::function<void()> on_change_;
     TrackHooks tracks_;
     AuthHooks auth_;
+    std::function<void()> on_quit_;
     // unique_ptr because each readable callback holds a pointer to its Client.
     std::vector<std::unique_ptr<Client>> clients_;
     std::vector<std::byte> receive_buffer_;

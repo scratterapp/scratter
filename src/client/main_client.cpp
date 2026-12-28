@@ -38,6 +38,7 @@
 #include "client/live_redraw.hpp"
 #include "client/mini_window.hpp"
 #include "client/now_playing_text.hpp"
+#include "client/quit_request.hpp"
 #include "client/start_daemon.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
@@ -500,6 +501,7 @@ int run_window(int argc, char** argv) {
     am::client::FramePacer pacer;
     int frames_drawn = 0;
     bool quit = false;
+    am::client::QuitRequest quit_request;
 
     // Brings the window up to date and draws a frame if the pacer wants one.
     const auto update_window = [&](const am::client::PlayerKeys& keys) {
@@ -534,6 +536,16 @@ int run_window(int argc, char** argv) {
         starter.follow(state);
         if (starter.status() != before) {
             pacer.on_event(); // a daemon that ended wakes nothing by itself
+        }
+        switch (quit_request.follow(state, starter.status().phase)) {
+        case am::client::QuitRequest::Step::Nothing:
+            break;
+        case am::client::QuitRequest::Step::AskDaemon:
+            (*link)->quit();
+            break;
+        case am::client::QuitRequest::Step::CloseWindow:
+            quit = true;
+            return;
         }
         telemetry.update(state);
         // Every frame, whichever view is shown: a playlist opened and left
@@ -727,6 +739,10 @@ int run_window(int argc, char** argv) {
         while (have_event) {
             const bool players_key =
                 event.type == SDL_EVENT_KEY_DOWN && take_player_key(event.key, keys);
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_Q && !event.key.repeat &&
+                (event.key.mod & SDL_KMOD_CTRL) != 0) {
+                quit_request.ask();
+            }
             if (!players_key) {
                 ImGui_ImplSDL3_ProcessEvent(&event);
             }

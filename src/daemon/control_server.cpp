@@ -19,9 +19,11 @@ using common::Opcode;
 using common::PlaybackState;
 
 ControlServer::ControlServer(pal::IpcListener listener, audio::AudioPath& audio,
-                             std::function<void()> on_change, TrackHooks tracks, AuthHooks auth)
+                             std::function<void()> on_change, TrackHooks tracks, AuthHooks auth,
+                             std::function<void()> on_quit)
     : listener_(std::move(listener)), audio_(audio), on_change_(std::move(on_change)),
-      tracks_(std::move(tracks)), auth_(std::move(auth)), receive_buffer_(common::kMaxFrameBytes) {
+      tracks_(std::move(tracks)), auth_(std::move(auth)), on_quit_(std::move(on_quit)),
+      receive_buffer_(common::kMaxFrameBytes) {
     listener_.set_accept_callback([this] { accept_clients(); });
 }
 
@@ -342,6 +344,14 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         }
         return;
     }
+    case Opcode::QuitReq:
+        if (!common::expect_no_body(payload)) {
+            reply(client, header, CommandStatus::BadRequest);
+            return;
+        }
+        reply(client, header, CommandStatus::Ok);
+        on_quit_();
+        return;
     default:
         reply(client, header, CommandStatus::NotSupported);
         return;
@@ -484,6 +494,14 @@ int ControlServer::raise_windows() {
         }
     }
     return raised;
+}
+
+void ControlServer::broadcast_quit() {
+    for (auto& client : clients_) {
+        if (!client->closed) {
+            send(*client, common::encode_header(next_header(Opcode::QuitEvent)));
+        }
+    }
 }
 
 bool ControlServer::send_sign_in_page(ClientId asker, std::string_view url) {

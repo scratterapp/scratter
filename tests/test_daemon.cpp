@@ -808,6 +808,43 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
+TEST_CASE("quitting ends the daemon and tells the window, by amctl or MPRIS (#803)", "[daemon]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-quit";
+    Daemon daemon(name, {"--tone"});
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client window(std::move(*reactor));
+    REQUIRE(window.connect(name));
+    window.send(Opcode::HelloReq, HelloBody{.name = make_peer_name(kWindowPeerName)});
+    REQUIRE(window.wait_for(Opcode::AuthStatusEvent).has_value());
+
+    SECTION("SIGTERM doesn't tell the window") {
+        REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+        CHECK_FALSE(window.wait_for(Opcode::QuitEvent).has_value());
+    }
+    SECTION("amctl quit") {
+        CHECK(run_amctl({"--name", name, "quit"}) == 0);
+        CHECK(window.wait_for(Opcode::QuitEvent).has_value());
+    }
+    SECTION("MPRIS Quit") {
+        sd_bus* bus = nullptr;
+        if (sd_bus_open_user(&bus) < 0) {
+            WARN("no D-Bus session bus here, skipping");
+            return;
+        }
+        // The desktop gets its answer though the daemon is on its way out.
+        CHECK(sd_bus_call_method(bus, ("org.mpris.MediaPlayer2." + name).c_str(),
+                                 "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Quit",
+                                 nullptr, nullptr, "") >= 0);
+        sd_bus_flush_close_unref(bus);
+        CHECK(window.wait_for(Opcode::QuitEvent).has_value());
+    }
+    CHECK(daemon.wait_for_exit(10s) == 0);
+    CHECK_FALSE(std::filesystem::exists(dir.path / (name + ".sock")));
+    CHECK_FALSE(std::filesystem::exists("/dev/shm" + daemon.telemetry));
+}
+
 // $XDG_RUNTIME_DIR has to be private: anyone who can write to it could swap
 // the socket for their own. The daemon must refuse to start rather than use it.
 // Otherwise a daemon that starts in between has its page's name removed.
@@ -2851,8 +2888,8 @@ TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][
             continue;
         }
         const Coverage c = am::amctl::coverage(opcode);
-        if (c.kind == Coverage::Kind::FromDaemon) {
-            continue;
+        if (c.kind == Coverage::Kind::FromDaemon || opcode == Opcode::QuitReq) {
+            continue; // a quit ends the daemon, so it comes last
         }
         INFO("opcode 0x" << std::hex << byte);
         const auto seq = client.send(opcode);
@@ -2891,6 +2928,8 @@ TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][
         }
     }
 
-    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(am::amctl::coverage(Opcode::QuitReq).kind == Coverage::Kind::Command);
+    const auto quit = client.send(Opcode::QuitReq);
+    CHECK(client.wait_for_result(Opcode::CommandAck, quit).has_value());
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
