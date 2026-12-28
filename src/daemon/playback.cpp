@@ -454,6 +454,7 @@ void Playback::tick() {
         hooks_.now() - *last_press_ >= kSettleTime) {
         settling_ = false;
         audio_.let_page_write(true);
+        song_may_play_on_ = page_may_play_on_;
         page_next_ = next_song_id();
         call(hooks_.request_song, song_id_, song_load_, false);
         call(hooks_.sync_outputs);
@@ -647,9 +648,17 @@ void Playback::finish_seek() {
     call(hooks_.seeked);
 }
 
+void Playback::let_page_play_on(bool on) {
+    page_may_play_on_ = on;
+    if (on && !song_may_play_on_) {
+        song_may_play_on_ = true;
+        refresh_next_song();
+    }
+}
+
 std::uint64_t Playback::next_song_id() const noexcept {
     // With Repeat One this song comes again, and a song queued in the page would play first.
-    if (!queue_.has_next() || repeat_ == common::RepeatMode::One) {
+    if (!song_may_play_on_ || !queue_.has_next() || repeat_ == common::RepeatMode::One) {
         return 0;
     }
     const common::QueueItem& next = queue_.at(queue_.index() + 1);
@@ -659,6 +668,7 @@ std::uint64_t Playback::next_song_id() const noexcept {
 void Playback::request_song(bool again) {
     ++song_load_;
     set_audio_length();
+    song_may_play_on_ = page_may_play_on_;
     page_next_ = next_song_id();
     call(hooks_.request_song, song_id_, song_load_, again);
 }
@@ -800,7 +810,9 @@ void Playback::play_on_into(std::size_t index) {
     song_retried_ = false;
     end_outage();
     at_end_since_.reset();
+    song_plays_on_ = true;
     request_song(false);
+    song_plays_on_ = false;
     audio_.set_position_frames(0);
     call(hooks_.switched);
 }

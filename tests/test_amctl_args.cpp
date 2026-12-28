@@ -356,6 +356,7 @@ TEST_CASE("queue's edits take items, or places counted from 1 (#466)", "[amctl][
     CHECK_FALSE(parse({"queue", "remove"}).has_value());
     CHECK_FALSE(parse({"queue", "remove", "1", "2"}).has_value());
     CHECK(parse({"queue", "clear"})->command == Command::QueueClear);
+    CHECK(parse({"quit"})->command == Command::Quit);
     CHECK_FALSE(parse({"queue", "clear", "1"}).has_value());
     CHECK_FALSE(parse({"queue", "move", "1"}).has_value());
     CHECK_FALSE(parse({"queue", "move", "1", "2", "3"}).has_value());

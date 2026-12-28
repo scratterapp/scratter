@@ -48,6 +48,7 @@ class LibraryView {
         : library_(library), search_(search), covers_(covers), rng_(std::random_device{}()) {
         if (search_ != nullptr) {
             search_->set_library(library_);
+            song_menu_.set_catalog(&search_->catalog());
         }
     }
 
@@ -148,7 +149,8 @@ class LibraryView {
     draw_playlist_tools(const std::shared_ptr<const PlaylistListPage>& page);
     void draw_playlist(const Fonts& fonts, const DaemonState& state, const LibraryState& lib,
                        DaemonLink& link);
-    void follow_item_page();
+    void follow_artist();
+    void follow_item_page(bool signed_in);
     // The box above a playlist's songs (#623), and how many it found.
     void draw_find_box(std::span<const net::Song> tracks);
     // The rows to list and their order, or null for all of them in the playlist's own.

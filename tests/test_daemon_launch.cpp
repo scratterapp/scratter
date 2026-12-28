@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using namespace std::chrono_literals;
@@ -97,6 +98,32 @@ TEST_CASE("launch_daemon logs what it prints and gives its exit code", "[daemon_
     CHECK(wait_for_exit(*daemon) == 0);
     CHECK(read(state.log) == "three\n");
     CHECK(read(state.old) == "one\ntwo\n");
+}
+
+TEST_CASE("a second daemon doesn't push out the running one's log", "[daemon_launch]") {
+    const StateFolder state;
+    REQUIRE(::mkfifo((state.root / "go").c_str(), 0600) == 0);
+    auto running =
+        launch_script("echo first; read x < " + (state.root / "go").string() + "; echo last");
+    REQUIRE(running.has_value());
+    for (int i = 0; i < 2; ++i) {
+        auto second = launch_script("echo second; exit 3");
+        REQUIRE(second.has_value());
+        CHECK(wait_for_exit(*second) == 3);
+    }
+    CHECK_FALSE(fs::exists(state.old));
+    std::ofstream(state.root / "go") << "\n";
+    CHECK(wait_for_exit(*running) == 0);
+    const std::string kept = read(state.log);
+    CHECK(kept.contains("first\n"));
+    CHECK(kept.ends_with("last\n"));
+
+    // Once it's gone, the next start keeps its log as .old.
+    auto next = launch_script("echo next");
+    REQUIRE(next.has_value());
+    CHECK(wait_for_exit(*next) == 0);
+    CHECK(read(state.log) == "next\n");
+    CHECK(read(state.old) == kept);
 }
 
 TEST_CASE("a daemon that was killed gives a code of its own", "[daemon_launch]") {

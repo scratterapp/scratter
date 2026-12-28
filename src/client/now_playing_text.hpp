@@ -241,6 +241,12 @@ inline std::string command_failure_text(const CommandResult& result,
     case Command::SetEqualizer:
         verb = "set the equalizer";
         break;
+    case Command::Quit:
+        verb = "quit";
+        break;
+    case Command::WindowClosing:
+        verb = "say that the window closed";
+        break;
     case Command::GetQueue: // the link's own, never in last_result
         verb = "read the queue";
         break;

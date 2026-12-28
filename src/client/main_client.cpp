@@ -4,7 +4,7 @@
 // a search of the Apple Music catalog (views/search_view.cpp) and the play queue
 // (views/queue_view.cpp), or a waiting screen while the daemon isn't there.
 // Ctrl+M turns it into a small mini player kept on top (views/mini_view.cpp).
-// Closing it only disconnects: the music keeps playing in the daemon. SDL3
+// Closing it tells the daemon, which quits too if it has no tray icon. SDL3
 // makes the window and reads input, Dear ImGui decides what goes in it, and
 // SDL_Renderer draws it with whatever the machine has (OpenGL or Vulkan on
 // Linux, Direct3D on Windows), so there is no platform code here.
@@ -38,6 +38,8 @@
 #include "client/live_redraw.hpp"
 #include "client/mini_window.hpp"
 #include "client/now_playing_text.hpp"
+#include "client/quit_key.hpp"
+#include "client/quit_request.hpp"
 #include "client/start_daemon.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
@@ -512,6 +514,7 @@ int run_window(int argc, char** argv) {
     am::client::FramePacer pacer;
     int frames_drawn = 0;
     bool quit = false;
+    am::client::QuitRequest quit_request;
 
     // Brings the window up to date and draws a frame if the pacer wants one.
     // `settings` with what was picked in the window since.
@@ -558,6 +561,16 @@ int run_window(int argc, char** argv) {
         starter.follow(state);
         if (starter.status() != before) {
             pacer.on_event(); // a daemon that ended wakes nothing by itself
+        }
+        switch (quit_request.follow(state, starter.status().phase)) {
+        case am::client::QuitRequest::Step::Nothing:
+            break;
+        case am::client::QuitRequest::Step::AskDaemon:
+            quit_request.asked_with((*link)->quit());
+            break;
+        case am::client::QuitRequest::Step::CloseWindow:
+            quit = true;
+            return;
         }
         telemetry.update(state);
         // Every frame, whichever view is shown: a playlist opened and left
@@ -752,6 +765,9 @@ int run_window(int argc, char** argv) {
         while (have_event) {
             const bool players_key =
                 event.type == SDL_EVENT_KEY_DOWN && take_player_key(event.key, keys);
+            if (event.type == SDL_EVENT_KEY_DOWN && am::client::is_quit_key(event.key)) {
+                quit_request.ask();
+            }
             if (!players_key) {
                 ImGui_ImplSDL3_ProcessEvent(&event);
             }
@@ -795,6 +811,9 @@ int run_window(int argc, char** argv) {
     // A song just added to a playlist is still on its way to Apple. The window
     // goes at once; its answer doesn't show anywhere any more.
     SDL_HideWindow(window.get());
+    if (!options->frame_limit) {
+        am::client::tell_daemon_window_closed(**link, starter, std::chrono::seconds{10});
+    }
     if (!user_library.wait_for_add(std::chrono::seconds{3})) {
         std::fprintf(stderr, "am-ui: quit before a song was added to a playlist\n");
     }
