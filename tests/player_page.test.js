@@ -3126,3 +3126,233 @@ test('a play that waits isn\'t skipped when MusicKit hasn\'t shown the pause bef
     p.runTimers(2);
     assert.equal(music.played, played + 1);
 });
+
+const pausableElement = (currentTime, from = 0, to = 200) => ({
+    ...elementAt(currentTime, from, to),
+    paused: false,
+    pause() { this.paused = true; },
+});
+
+// Song 1 of 200 seconds, `at` seconds in, with song 2's audio joined on.
+async function withNextJoined(at = 195) {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '2');
+    music.state(S.playing);
+    const element = pausableElement(at);
+    p.elements.push(element);
+    music.currentPlaybackTime = Math.floor(at);
+    return { p, music, element };
+}
+
+test('a removed next song ends this one at its length before leftover audio plays (#706)', async () => {
+    const { p, music, element } = await withNextJoined();
+    p.page.amNext();
+    assert.equal(p.pending(5000), 1);
+
+    // A timer that fires a little early waits again instead of cutting off the song.
+    element.currentTime = 199.9;
+    p.runTimers(5000);
+    assert.equal(element.paused, false);
+    assert.equal(music.paused, 0);
+    assert.deepEqual(endings(p), []);
+    assert.equal(p.pending(100), 1);
+
+    element.currentTime = 200;
+    p.runTimers(100);
+    assert.equal(element.paused, true);
+    assert.equal(music.paused, 1);
+    assert.deepEqual(endings(p), ['am:ended 1']);
+
+    const { played } = music;
+    p.page.amPlay(); // before the daemon has heard of the end
+    await settle();
+    assert.equal(music.played, played);
+    assert.deepEqual(endings(p), ['am:ended 1']);
+});
+
+test('without an audio element, a removed next song ends this one only while it plays (#706)', async () => {
+    const { p, music } = await withNextJoined();
+    p.elements.length = 0;
+    p.page.amNext();
+    music.currentPlaybackTime = 196; // MusicKit was stuck for 4 seconds
+    p.runTimers(5000);
+    assert.equal(p.pending(4000), 1);
+    music.currentPlaybackTime = 199;
+    music.playbackState = S.waiting;
+    p.runTimers(4000);
+    assert.deepEqual(endings(p), []);
+    music.state(S.playing);
+    assert.deepEqual(endings(p), []);
+    p.runTimers(1000); // its clock is in whole seconds
+    assert.equal(music.paused, 1);
+    assert.deepEqual(endings(p), ['am:ended 1']);
+});
+
+test('a removed next song doesn\'t end a preview whose length isn\'t known yet (#706)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    music.state(S.playing);
+    assert.deepEqual(p.tracks(), []);
+    p.page.amNext();
+    assert.deepEqual(endings(p), []);
+});
+
+test('the pause at the end counts for the one after it (#706, #787)', async () => {
+    const { p, music, element } = await withNextJoined();
+    p.page.amNext();
+    p.passTime(1000);
+    p.holdTime();
+    element.currentTime = 200;
+    p.runTimers(5000);
+    assert.equal(music.paused, 1);
+    p.page.amLoad('3', '2');
+    p.passTime(100);
+    await load(music);
+    p.page.amPause();
+    assert.equal(music.paused, 1); // MusicKit would drop it
+    p.passTime(160);
+    p.runTimers(160);
+    assert.equal(music.paused, 2);
+});
+
+test('replacing the next song ends before leftover audio, and starts it from its own (#706)', async () => {
+    // Repeat One on and off again, and another song.
+    for (const ids of [[undefined, '2'], ['3']]) {
+        const { p, music, element } = await withNextJoined();
+        for (const id of ids) p.page.amNext(id);
+        music.laters.at(-1).resolve();
+        await settle();
+        element.currentTime = 200;
+        p.runTimers(5000);
+        assert.equal(element.paused, true);
+        assert.equal(music.paused, 1);
+        assert.deepEqual(endings(p), ['am:ended 1']);
+
+        // Even if MusicKit went on to it, the song is started, as the leftover audio isn't its own.
+        music.position = 1;
+        music.playbackState = S.playing;
+        p.page.amLoad(ids.at(-1), '2');
+        p.page.amPlay();
+        await settle();
+        assert.equal(music.calls.at(-1), 'change 1');
+    }
+});
+
+test('adding a next song when none was queued before doesn\'t pause at the end (#706)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    p.page.amLoad('1', '1');
+    await load(music);
+    p.elements.push(pausableElement(195));
+    music.currentPlaybackTime = 195;
+    p.page.amNext('2');
+    music.laters.at(-1).resolve();
+    await settle();
+    assert.equal(p.pending(5000), 0);
+});
+
+test('a pause, buffering or a seek backwards doesn\'t end a song early (#706)', async () => {
+    const { p, music, element } = await withNextJoined();
+    p.page.amNext();
+    assert.equal(p.pending(5000), 1);
+
+    p.page.amPause();
+    p.runTimers(5000); // before MusicKit says it's paused
+    music.state(S.paused);
+    p.runTimers(5000);
+    p.page.amPlay();
+    music.state(S.playing);
+    assert.equal(p.pending(5000), 1);
+
+    music.state(S.waiting);
+    p.runTimers(5000);
+    music.state(S.playing);
+    assert.equal(p.pending(5000), 1);
+
+    p.page.amSeek(100);
+    assert.equal(p.pending(5000), 0);
+    assert.equal(p.pending(100000), 1);
+
+    element.currentTime = 199;
+    music.fire('playbackTimeDidChange', {});
+    assert.equal(p.pending(100000), 0);
+    assert.equal(p.pending(1000), 1);
+    assert.deepEqual(endings(p), []);
+});
+
+test('a joined song whose next song was removed counts from its own start (#706)', async () => {
+    const { p, music, element } = await withNextJoined();
+    element.buffered = loadedRanges([0, 400]);
+    element.currentTime = 66.6;
+    await goOn(p, music, '2', '2', '3', 66.6);
+    heard(music);
+    music.laters.at(-1).resolve();
+    await settle();
+    element.currentTime = 361.6; // 295 s into 300 s song 2
+    music.currentPlaybackTime = 295;
+    p.page.amNext();
+    assert.equal(p.pending(5000), 1);
+
+    element.currentTime = 366.6;
+    p.runTimers(5000);
+    assert.equal(element.paused, true);
+    assert.deepEqual(endings(p), ['am:ended 1', 'am:ended 2']);
+});
+
+test('an unbuffered seek after removing the next song reloads cleanly (#706)', async () => {
+    const { p, music, element } = await withNextJoined(40);
+    element.buffered = loadedRanges([0, 50]);
+    p.page.amNext();
+    assert.equal(p.pending(160000), 1);
+
+    p.page.amSeek(120);
+    await settle();
+    assert.deepEqual(music.seeks, []);
+    assert.equal(music.queues.length, 2);
+    assert.equal(music.queues[1].startTime, 120);
+});
+
+test('nothing ends early after a stop, a seek to the end, another song or amConfigure (#706)', async () => {
+    const leave = [
+        (page) => page.amStop(),
+        (page) => page.amSeek(200),
+        (page) => page.amLoad('5', '2'),
+        (page) => page.amConfigure('new-token'),
+    ];
+    for (const how of leave) {
+        const { p, music, element } = await withNextJoined();
+        p.page.amNext();
+        how(p.page);
+        element.currentTime = 200;
+        p.runTimers(5000);
+        assert.equal(element.paused, false);
+        assert.equal(music.paused, 0);
+        assert.deepEqual(endings(p), []);
+    }
+});
+
+test('the song after one that ended this way is joined on again (#706)', async () => {
+    const { p, music, element } = await withNextJoined();
+    p.page.amNext('3');
+    music.laters.at(-1).resolve();
+    await settle();
+    element.currentTime = 200;
+    p.runTimers(5000);
+    p.page.amLoad('3', '2', '4');
+    p.page.amPlay();
+    await settle();
+    music.changes.at(-1).resolve();
+    await settle();
+    element.currentTime = 1;
+    heard(music);
+    music.laters.at(-1).resolve();
+    await settle();
+    const { calls: { length } } = music;
+    await goOn(p, music, '4', '3');
+    assert.deepEqual(endings(p), ['am:ended 1', 'am:ended 2']);
+    assert.equal(music.calls.length, length); // MusicKit already plays it
+});

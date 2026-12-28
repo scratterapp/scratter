@@ -127,6 +127,8 @@ let queued = null;        // nextId in MusicKit's queue: { id, index, item }
 let queueing = false;     // a playLater() for this load hasn't answered yet
 let joined = false;       // MusicKit went on to this load's song by itself
 let underway = false;     // this load has been heard, so the next song can be queued
+let dropped = false;      // a queued song was taken out, so its audio may follow this one
+let endTimer = null;      // ...and ends this load before it does
 const lateStarts = new Set(); // songs MusicKit would start at an old amSeek()'s spot
 let similarFor = null;    // the amLoad number amSimilar() asked for, until am:similar
 let asking = false;       // MusicKit's autoplay is on, to hear which songs it adds
@@ -321,6 +323,7 @@ function onPlaybackState(state) {
              state === S.seeking) {
     sayState('buffering');
   }
+  watchEnd();
 }
 )html"
                                                 R"html(
@@ -369,11 +372,36 @@ function onTimeChanged() {
     queueNext(loads);
     askForSimilar();
   }
+  watchEnd();
   onItemChanged();
 }
 
+// Ends the song before the audio MusicKit had joined on for a removed song plays (#706).
+// Called at every tick, change of state and seek, and again when the end is due, so a
+// pause, a seek or buffering doesn't cut the song short.
+function watchEnd(due = false) {
+  clearTimeout(endTimer);
+  if (!dropped || !ready || atEnd || songEnd <= 0 || wanted !== 'play' ||
+      music.playbackState !== MusicKit.PlaybackStates.playing) {
+    return;
+  }
+  const e = songElement();
+  const now = e ? e.currentTime - songStart() : music.currentPlaybackTime;
+  const left = songEnd - now * 1000;
+  // MusicKit's own clock is in whole seconds, so up to one behind.
+  if (left > (due && !e ? 1000 : 0.5)) {
+    endTimer = setTimeout(() => watchEnd(true), Math.ceil(left));
+    return;
+  }
+  e?.pause(); // MusicKit may drop the pause() below
+  pauseNow();
+  sayEnded();
+  atEnd = true; // an amPlay() before the next amLoad() would play that audio after all
+}
+
 // Takes the queued song out of MusicKit's queue, or MusicKit would move on to it
-// when this one ends.
+// when this one ends. MusicKit keeps any audio it already joined on, so the page
+// watches for the song's end itself from here (#706).
 function dropNext() {
   const old = queued;
   queued = null;
@@ -381,6 +409,7 @@ function dropNext() {
       music.queue?.item?.(old.index) === old.item) {
     try {
       music.queue.remove(old.index);
+      dropped = true;
     } catch (e) {
       console.log(`next song ${old.id}: ${clean(e?.message ?? e)}`);
     }
@@ -389,6 +418,7 @@ function dropNext() {
 
 function replaceNext(mine) {
   dropNext();
+  watchEnd();
   queueNext(mine);
 }
 
@@ -535,12 +565,13 @@ async function load() {
   trackSent = false;
   trackDone = false;
   lastState = null;
-  const wentOn = endSent && !stopped;
+  const wentOn = endSent && !stopped && !dropped;
   const playAfterStop = wasPlaying;
   wasPlaying = false;
   held = false;
   stopped = false;
   endSent = false;
+  dropped = false;
   const next = queued;
   queued = null;
   queueing = false;
@@ -1032,7 +1063,8 @@ window.amSeek = (seconds) => {
              hasLoaded(element, songStart() + seconds)) {
     moving = null;
     element.currentTime = songStart() + seconds;
-  } else if (music && ready && (!underway || queued || queueing || joined)) {
+    watchEnd();
+  } else if (music && ready && (!underway || queued || queueing || joined || dropped)) {
     queued = null;
     seekTo = seconds;
     load();
