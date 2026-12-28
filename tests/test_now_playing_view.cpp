@@ -222,6 +222,19 @@ TEST_CASE("the now-playing view draws every Apple ID state cleanly", "[now_playi
     }
 }
 
+TEST_CASE("what's wrong with a song draws at every window size", "[now_playing][view]") {
+    using am::common::PlaybackProblem;
+    for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{320.0f, 240.0f}}) {
+        const Headless imgui{size};
+        Scene scene{size};
+        for (int value = 0; value <= static_cast<int>(PlaybackProblem::SongFailed); ++value) {
+            scene.state.playback_problem = static_cast<PlaybackProblem>(value);
+            scene.frame();
+        }
+        CHECK(scene.screen == Screen::NowPlaying);
+    }
+}
+
 TEST_CASE("the Previous and Next buttons ask the daemon to skip", "[now_playing][view]") {
     const ImVec2 size{960.0f, 600.0f};
     const Headless imgui{size};

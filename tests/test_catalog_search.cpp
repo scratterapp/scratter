@@ -17,6 +17,8 @@
 #include <mutex>
 #include <set>
 #include <span>
+#include <semaphore>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -43,7 +45,7 @@ std::string path_for(std::string_view term) {
 class Keyring {
   public:
     am::client::TokenSource source() {
-        return [this] {
+        return [this](const std::stop_token&) {
             using Read = std::expected<std::string, std::string>;
             ++reads_;
             return has_token_ ? Read{std::string{kToken}}
@@ -954,7 +956,7 @@ TEST_CASE("the newest call's ids are sent first", "[search][lookup]") {
     std::mutex gate;
     gate.lock();
     CatalogSearch search{options_for(server),
-                         [&] -> std::expected<std::string, std::string> {
+                         [&](const std::stop_token&) -> std::expected<std::string, std::string> {
                              const std::scoped_lock wait(gate);
                              return std::string{kToken};
                          },
@@ -985,7 +987,7 @@ TEST_CASE("closing during a keyring read doesn't wait for the keyring", "[search
         bool answered = false;
     };
     auto prompt = std::make_shared<Prompt>();
-    auto source = [prompt] -> std::expected<std::string, std::string> {
+    auto source = [prompt](const std::stop_token&) -> std::expected<std::string, std::string> {
         std::unique_lock lock(prompt->mutex);
         prompt->reading = true;
         prompt->cv.notify_all();
@@ -1015,6 +1017,28 @@ TEST_CASE("closing during a keyring read doesn't wait for the keyring", "[search
     }
     CHECK_FALSE(CatalogSearch::token_reads_under_way());
     CHECK(wakes.count() == wakes_before);
+}
+
+TEST_CASE("closing the window stops the wait for a download", "[search]") {
+    Wakes wakes;
+    std::binary_semaphore waiting{0};
+    const auto start = std::chrono::steady_clock::now();
+    {
+        CatalogSearch search{
+            {},
+            [&](const std::stop_token& stop) -> std::expected<std::string, std::string> {
+                std::binary_semaphore stopped{0};
+                const std::stop_callback on_stop(stop, [&] { stopped.release(); });
+                waiting.release();
+                (void)stopped.try_acquire_for(10s);
+                return std::unexpected("closed");
+            },
+            wakes.callback()};
+        search.search("rooms");
+        REQUIRE(waiting.try_acquire_for(5s));
+    }
+    CHECK_FALSE(CatalogSearch::token_reads_under_way());
+    CHECK(std::chrono::steady_clock::now() - start < 5s);
 }
 
 } // namespace

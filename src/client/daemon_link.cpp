@@ -137,6 +137,7 @@ struct DaemonLink::Impl {
             s.status = status;
             s.error = error;
             s.looked = true;
+            s.playback_problem = common::PlaybackProblem::None;
         });
     }
 
@@ -408,6 +409,14 @@ struct DaemonLink::Impl {
                 s.auth = body->state;
                 s.auth_problem = body->problem;
             });
+            return true;
+        }
+        case Opcode::PlaybackProblemEvent: {
+            auto body = decode_body<PlaybackProblemBody>(payload);
+            if (!body) {
+                return false;
+            }
+            publish([&](DaemonState& s) { s.playback_problem = body->problem; });
             return true;
         }
         case Opcode::EqualizerEvent: {

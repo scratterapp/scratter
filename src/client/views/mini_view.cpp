@@ -126,8 +126,10 @@ bool MiniView::draw(const Fonts& fonts, const DaemonState& state, const Telemetr
         : volume_shown()
             ? (state.volume_percent == 0 ? std::string{"Muted"}
                                          : "Volume " + std::to_string(state.volume_percent) + "%")
-        : loaded && !state.track_artist.empty() ? state.track_artist
-                                                : displayed_track_subtitle(state, daemon);
+        : loaded && !state.track_artist.empty() &&
+                state.playback_problem == common::PlaybackProblem::None
+            ? state.track_artist
+            : displayed_track_subtitle(state, daemon);
     const float title_size = kBodySize * 1.3f;
     fitted_line(fonts.display, title_size, edge, text_width, title, kText);
     fitted_line(fonts.body, kBodySize * 0.82f, edge + title_size * (em / kBodySize), text_width,

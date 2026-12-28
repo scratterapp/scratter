@@ -178,6 +178,9 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         !keyring_refused(state.auth, state.auth_problem)) {
         problems.push_back(auth_problem_text(state.auth_problem));
     }
+    if (const auto problem = problem_text(state.playback_problem); !problem.empty()) {
+        problems.emplace_back(problem);
+    }
     if (fresh_result) {
         std::string failure = command_failure_text(*state.last_result, state.auth);
         if (!failure.empty()) {

@@ -146,6 +146,66 @@ TEST_CASE("now playing text distinguishes nothing loaded from a loaded track", "
     CHECK(displayed_track_subtitle(state, "daemon") == "Daft Punk - Discovery");
 }
 
+TEST_CASE("why a song isn't playing takes the artist's place", "[now_playing][problem]") {
+    using am::common::PlaybackProblem;
+    DaemonState state;
+    state.playback_problem = PlaybackProblem::NoConnection;
+    CHECK(displayed_track_subtitle(state, "daemon") == "Pick a song in Library");
+    CHECK(player_bar_subtitle(state) == "Stopped");
+
+    state.has_track = true;
+    state.track_source = am::common::TrackSource::Catalog;
+    state.playback = am::common::PlaybackState::Playing;
+    state.track_artist = "Daft Punk";
+    CHECK(displayed_track_subtitle(state, "daemon") == "No connection");
+    CHECK(player_bar_subtitle(state) == "No connection");
+
+    state.playback_problem = PlaybackProblem::GettingAccess;
+    CHECK(player_bar_subtitle(state) == "Connecting to Apple Music\xE2\x80\xA6");
+    state.playback_problem = PlaybackProblem::None;
+    CHECK(player_bar_subtitle(state) == "Daft Punk  \xC2\xB7  Playing");
+}
+
+TEST_CASE("the player bar's tooltip says all of what's wrong", "[now_playing][problem]") {
+    using am::common::PlaybackProblem;
+    DaemonState state;
+    CHECK(player_bar_tooltip(state) == "Open the player");
+    state.playback_problem = PlaybackProblem::GettingAccess;
+    CHECK(player_bar_tooltip(state) == short_problem_text(PlaybackProblem::GettingAccess));
+    state.playback_problem = PlaybackProblem::ClockWrong;
+    CHECK(player_bar_tooltip(state) == "This computer's date is wrong\n"
+                                       "Set this computer's date and time, then press Play.");
+}
+
+TEST_CASE("a build that downloads its token never names one", "[now_playing][problem]") {
+    using am::common::PlaybackProblem;
+    const auto plain = [](std::string_view text) {
+        return !text.empty() && !text.contains("token") && !text.contains("amapi") &&
+               !text.contains("daemon") && !text.contains("401");
+    };
+    CHECK(plain(kNoAccessYet));
+    CHECK(plain(access_refused_text(true)));
+    // One past the last, as a newer daemon could send.
+    const int past_last = static_cast<int>(PlaybackProblem::SongFailed) + 1;
+    for (int value = 1; value <= past_last; ++value) {
+        CAPTURE(value);
+        const auto problem = static_cast<PlaybackProblem>(value);
+        CHECK(plain(short_problem_text(problem)));
+        if (problem != PlaybackProblem::GettingAccess) {
+            CHECK(plain(problem_text(problem, true)));
+        }
+    }
+    CHECK(problem_text(PlaybackProblem::None, true).empty());
+    CHECK(problem_text(PlaybackProblem::GettingAccess, true).empty());
+}
+
+TEST_CASE("a developer's build says how to save a token", "[now_playing][problem]") {
+    using am::common::PlaybackProblem;
+    CHECK(access_refused_text(false).contains(kImportHint));
+    CHECK(problem_text(PlaybackProblem::NoToken, false).contains(kImportHint));
+    CHECK(problem_text(PlaybackProblem::AccessRefused, false).contains(kImportHint));
+}
+
 TEST_CASE("the position bar turns a mouse position into a point in the track", "[now_playing]") {
     constexpr std::uint64_t kLength = 734'000'000; // the test film
     CHECK(bar_position(100.0f, 100.0f, 200.0f, kLength) == 0);

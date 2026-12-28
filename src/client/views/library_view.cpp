@@ -1066,7 +1066,7 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
     if (ImGui::InvisibleButton("##now playing", {info_width, mini}, ImGuiButtonFlags_EnableNav)) {
         screen = Screen::NowPlaying;
     }
-    ImGui::SetItemTooltip("Open the player");
+    ImGui::SetItemTooltip("%s", player_bar_tooltip(state).c_str());
     // The menu its row in a playlist has (#750). Only an Apple Music song has one.
     net::Song playing_now;
     playing_now.catalog_id = playing_song(state);

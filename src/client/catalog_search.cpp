@@ -1,5 +1,7 @@
 #include "client/catalog_search.hpp"
 
+#include "client/access_text.hpp"
+
 #include "credential_vault.hpp"
 #include "net/developer_token.hpp"
 #include "net/http_client.hpp"
@@ -68,8 +70,6 @@ bool may_pass(const net::HttpResponse& response) {
            (response.status >= 500 && response.status <= 599);
 }
 
-constexpr std::string_view kImportHint = "amapi token import <file> (docs/SETUP.md)";
-
 // "2027-05-28", in UTC.
 std::string date_of(std::chrono::sys_seconds time) {
     const std::chrono::year_month_day day{std::chrono::floor<std::chrono::days>(time)};
@@ -93,39 +93,69 @@ struct Failure {
     std::string message;
 };
 
-} // namespace
-
-std::expected<std::string, std::string> developer_token_from_vault(pal::CredentialVault& vault) {
-    auto saved = vault.load(pal::kDeveloperTokenSecret);
-    if (!saved) {
-        return std::unexpected("Can't read the keyring: " + saved.error().message());
-    }
-    if (!*saved) {
-        return std::unexpected("No developer token saved. Save one with " +
-                               std::string{kImportHint});
-    }
-    auto token = net::read_developer_token(**saved);
-    net::wipe_secret(**saved);
-    if (!token) {
-        return std::unexpected("The saved developer token is broken (" +
-                               std::string{net::to_string(token.error())} +
-                               "). Save it again with " + std::string{kImportHint});
-    }
-    const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
-    if (net::freshness(token->expires_at, now) == net::Freshness::Expired) {
-        net::wipe_secret(token->text);
-        return std::unexpected("The developer token expired on " + date_of(token->expires_at) +
-                               ". Sign a new one and save it with " + std::string{kImportHint});
-    }
-    return std::move(token->text);
+// False if told to stop meanwhile.
+[[nodiscard]] bool pause(const TokenWait& wait) {
+    std::mutex mutex;
+    std::condition_variable_any stopped;
+    std::unique_lock lock(mutex);
+    (void)stopped.wait_for(lock, wait.stop, wait.pause, [] { return false; });
+    return !wait.stop.stop_requested();
 }
 
-std::expected<std::string, std::string> developer_token_from_keyring() {
+} // namespace
+
+std::expected<std::string, std::string> developer_token_from_vault(pal::CredentialVault& vault,
+                                                                   const TokenWait& wait) {
+    for (int tries = 1;; ++tries) {
+        bool last = !wait.downloads || tries >= wait.tries;
+        auto saved = vault.load(pal::kDeveloperTokenSecret);
+        if (!saved) {
+            return std::unexpected("Can't read the keyring: " + saved.error().message());
+        }
+        if (*saved) {
+            auto token = net::read_developer_token(**saved);
+            net::wipe_secret(**saved);
+            const auto now =
+                std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+            const bool good =
+                token && net::freshness(token->expires_at, now) != net::Freshness::Expired;
+            last = last || (token && tries >= wait.tries_with_old_one);
+            // Only Apple can say for sure: this computer's clock may be wrong.
+            if (good || (token && wait.downloads && last)) {
+                return std::move(token->text);
+            }
+            if (!wait.downloads) {
+                if (!token) {
+                    return std::unexpected("The saved developer token is broken (" +
+                                           std::string{net::to_string(token.error())} +
+                                           "). Save it again with " + std::string{kImportHint});
+                }
+                net::wipe_secret(token->text);
+                return std::unexpected(
+                    "The developer token expired on " + date_of(token->expires_at) +
+                    ". Sign a new one and save it with " + std::string{kImportHint});
+            }
+            if (token) {
+                net::wipe_secret(token->text);
+            }
+        }
+        if (last) {
+            return std::unexpected(wait.downloads ? std::string{kNoAccessYet}
+                                                  : "No developer token saved. Save one with " +
+                                                        std::string{kImportHint});
+        }
+        if (!pause(wait)) {
+            return std::unexpected(std::string{kNoAccessYet});
+        }
+    }
+}
+
+std::expected<std::string, std::string> developer_token_from_keyring(std::stop_token stop) {
     auto vault = pal::CredentialVault::open();
     if (!vault) {
         return std::unexpected("Can't open the keyring: " + vault.error().message());
     }
-    return developer_token_from_vault(*vault);
+    return developer_token_from_vault(*vault, {.stop = std::move(stop)});
 }
 
 std::string search_status_line(const SearchState& state) {
@@ -169,6 +199,7 @@ struct CatalogSearch::Impl {
     std::uint64_t store_changes = 0;    // how often store() became another one
     std::optional<std::string> pending; // words waiting for the search thread
     bool stopping = false;
+    std::stop_source stop; // for token_source()
     // The search thread is in token_source(), which can wait on the
     // keyring's unlock prompt for as long as the person takes. The window
     // doesn't wait for that when it closes (see ~CatalogSearch).
@@ -339,10 +370,11 @@ struct CatalogSearch::Impl {
                 reading_token = true;
                 token_reads.fetch_add(1, std::memory_order_relaxed);
                 lock.unlock();
-                auto read = token_source();
+                auto read = token_source(stop.get_token());
                 lock.lock();
                 reading_token = false;
                 if (stopping) {
+                    work_changed.notify_all();
                     // The window closed meanwhile and didn't wait: nobody
                     // wants the token, and nothing may be called back. The
                     // thread's lambda counts this read done once it has let
@@ -641,10 +673,7 @@ struct CatalogSearch::Impl {
                                       std::string{to_string(response.error)} + ")"};
         }
         if (response.status == 401) {
-            return Failure{SearchStatus::NoToken,
-                           "Apple refused the developer token (401): it's expired, revoked, or "
-                           "wasn't signed by a MusicKit key. Save a new one with " +
-                               std::string{kImportHint}};
+            return Failure{SearchStatus::NoToken, std::string{access_refused_text()}};
         }
         if (response.status == 429) {
             return Failure{.message = "Apple says too many searches (429). Wait a moment and "
@@ -708,11 +737,14 @@ CatalogSearch::CatalogSearch(CatalogSearchOptions options, TokenSource token,
 CatalogSearch::~CatalogSearch() {
     bool reading_token = false;
     {
-        const std::scoped_lock lock(impl_->mutex);
+        std::unique_lock lock(impl_->mutex);
         impl_->stopping = true;
-        reading_token = impl_->reading_token;
+        impl_->stop.request_stop();
+        impl_->work_changed.notify_all();
+        // Long enough to stop waiting for a download, but not for a password prompt.
+        reading_token = !impl_->work_changed.wait_for(lock, std::chrono::milliseconds{100},
+                                                      [&] { return !impl_->reading_token; });
     }
-    impl_->work_changed.notify_all();
     if (impl_->thread.joinable()) {
         // A thread waiting on the keyring's unlock prompt could keep the
         // window frozen on screen until someone answers it. So it's let go:
