@@ -639,8 +639,6 @@ TEST_CASE("PlaybackProblemBody takes a problem and reserved bytes from a later d
     const auto later = decode_body<PlaybackProblemBody>(payload);
     REQUIRE(later.has_value());
     CHECK(static_cast<int>(later->problem) == 0xEE);
-    CHECK(decode_body<PlaybackProblemBody>(std::span(payload).first(7)).error() ==
-          BodyError::WrongSize);
 }
 
 namespace {
@@ -767,6 +765,7 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     check_sizes(std::type_identity<QueueShuffleBody>{});
     check_sizes(std::type_identity<AuthEscalationBody>{});
     check_sizes(std::type_identity<AuthStatusBody>{});
+    check_sizes(std::type_identity<PlaybackProblemBody>{});
 
     // SignInPageBody refuses an empty address, so give it a real one.
     std::vector<std::byte> page(sizeof(SignInPageBody) + 1);
