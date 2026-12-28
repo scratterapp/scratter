@@ -163,6 +163,17 @@ PageEvent renewal(std::string token) {
 
 } // namespace
 
+TEST_CASE("MusicKit signing itself out forgets the saved token (#767)", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedIn);
+    f.read();
+    f.sign_in->signed_out();
+    f.finish();
+    CHECK(f.calls->removes == 1);
+    CHECK(f.user_token->state() == AuthState::SignedOut);
+    CHECK(f.user_token->problem() == AuthProblem::TokenRefused);
+    CHECK(f.user_token->token().empty());
+}
+
 TEST_CASE("the page hears nothing until the keyring has been read", "[sign-in-sync]") {
     Fixture f(AuthState::SignedIn);
     CHECK(f.sign_in->sync() == Action::None);

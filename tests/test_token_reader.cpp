@@ -133,6 +133,42 @@ TEST_CASE("a read for a new token doesn't take the last one again", "[token-read
     CHECK(read(4, TokenReader::Want::NewToken) == "n.e.w");
 }
 
+TEST_CASE("asking for any token during a NewToken read still keeps NewToken (#767)",
+          "[token-reader]") {
+    auto reactor = am::pal::Reactor::create();
+    REQUIRE(reactor.has_value());
+    bool woke = false;
+    reactor->set_wake_callback([&] { woke = true; });
+
+    auto gate = std::make_shared<Gate>();
+    TokenReader reader(*reactor, [gate] {
+        gate->wait();
+        return std::expected<std::string, std::string>("o.l.d");
+    });
+    gate->release();
+    reader.start(1, TokenReader::Want::AnyToken);
+    REQUIRE(wait_for_wake(*reactor, woke));
+    REQUIRE(reader.take()->token == "o.l.d");
+
+    gate = std::make_shared<Gate>();
+    woke = false;
+    reader.start(2, TokenReader::Want::NewToken);
+    reader.start(3, TokenReader::Want::AnyToken); // e.g. Sign in while retry waits
+    gate->release();
+    REQUIRE(wait_for_wake(*reactor, woke));
+    const auto result = reader.take();
+    REQUIRE(result.has_value());
+    CHECK(result->request == 3);
+    REQUIRE_FALSE(result->token.has_value());
+    CHECK(result->token.error().contains("no newer developer token"));
+
+    // After take(), a later AnyToken read can reuse the token again.
+    woke = false;
+    reader.start(4, TokenReader::Want::AnyToken);
+    REQUIRE(wait_for_wake(*reactor, woke));
+    CHECK(reader.take()->token == "o.l.d");
+}
+
 TEST_CASE("a reader that goes away first never touches the reactor", "[token-reader]") {
     auto reactor = am::pal::Reactor::create();
     REQUIRE(reactor.has_value());

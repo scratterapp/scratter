@@ -141,6 +141,7 @@ let trackDone = false;    // ...with the length that actually plays
 let errorSent = 0;        // the load an am:error was last printed for
 let userToken = '';       // the Music-User-Token amSetUserToken() gave; '' signed out
 let appliedToken = '';    // the one of those MusicKit has been given; '' none
+let wasAuthorized = false; // MusicKit was signed in with appliedToken
 let turn = Promise.resolve(); // done once the MusicKit calls so far that stop or change the song are
 let stuck = 0;            // how many of those are past kCallLimitSeconds
 let tokenApplied = Promise.resolve(); // the sign-in changes queued so far; a load waits for them
@@ -212,9 +213,20 @@ function tokenRanOut() {
 
 // MusicKit renews the Music-User-Token by itself, and the daemon keeps the one
 // in the keyring, so it has to hear of the new one (#300). Only once MusicKit
-// has the daemon's latest: before that, what it holds is an earlier one.
+// has the daemon's latest: before that, what it holds is an earlier one. If
+// MusicKit signed itself out (e.g. a refused Music-User-Token, #767), tell the
+// daemon so it forgets the token and says so instead of playing previews.
 function checkRenewedToken() {
-  if (!music || !userToken || appliedToken !== userToken || !music.isAuthorized) return;
+  if (!music || !userToken || appliedToken !== userToken) return;
+  if (!music.isAuthorized) {
+    if (!wasAuthorized) return;
+    wasAuthorized = false;
+    userToken = '';
+    appliedToken = '';
+    say('signed-out');
+    return;
+  }
+  wasAuthorized = true;
   const now = music.musicUserToken;
   if (typeof now !== 'string' || !now || now === userToken) return;
   userToken = now;
@@ -296,6 +308,10 @@ function onPlaybackState(state) {
     sayState('paused');
   } else if (state === S.stopped || state === S.none) {
     sayState('stopped');
+    // MusicKit can stop by itself without an error when Apple refuses a song (#767).
+    if (ready && wanted === 'play' && !endSent && !stopped) {
+      songError(loads, new Error('MusicKit stopped playback'), 'other');
+    }
   } else if (state === S.ended || state === S.completed) {
     sayEnded();
   } else if (state === S.loading || state === S.waiting || state === S.stalled ||
@@ -610,6 +626,7 @@ async function applyUserToken() {
     if (userToken) {
       instance.musicUserToken = userToken;
       appliedToken = userToken;
+      wasAuthorized = Boolean(instance.isAuthorized);
     } else if (instance.isAuthorized) {
       // MusicKit can take forever (a network stall), and am:ready, loads and
       // sign-ins wait for this, so it gets 5 seconds (#243).
@@ -700,6 +717,7 @@ window.amConfigure = async (developerToken) => {
   asking = false;
   queued = null;
   appliedToken = '';
+  wasAuthorized = false;
   unconfigured = null;
   ready = false;
   ++loads;
@@ -833,6 +851,7 @@ window.amSetUserToken = (token) => {
     return;
   }
   userToken = given;
+  if (!given) wasAuthorized = false;
   queued = null; // queued under the sign-in before
   if (music) queueUserToken();
 };

@@ -137,6 +137,7 @@ class UserToken {
     // Ok with nothing to do when nobody is signed in. During SigningIn it's SignedOut at once; a
     // token already being saved is removed once it lands, never reporting SignedIn (#155).
     [[nodiscard]] common::CommandStatus sign_out() {
+        remove_was_refusal_ = false;
         if (job_ == Job::Remove) {
             return common::CommandStatus::Ok;
         }
@@ -201,6 +202,22 @@ class UserToken {
         return true;
     }
 
+    // Apple refused the saved token (#767). Removes it like sign_out(), and reports TokenRefused
+    // so the window says why instead of playing previews.
+    bool forget_refused() {
+        if (state_ != common::AuthState::SignedIn || sign_out_after_save_ ||
+            (job_ != Job::None && job_ != Job::Renew)) {
+            return false;
+        }
+        remove_was_refusal_ = true;
+        if (job_ == Job::Renew) {
+            sign_out_after_save_ = true;
+        } else {
+            run(Job::Remove);
+        }
+        return true;
+    }
+
     [[nodiscard]] bool busy() const { return job_ != Job::None; }
 
     [[nodiscard]] bool awaiting_sign_in() const {
@@ -258,11 +275,15 @@ class UserToken {
             }
             return true;
         }
+        const bool refused = std::exchange(remove_was_refusal_, false);
         if (done->written) {
             net::wipe_secret(token_);
             state_ = common::AuthState::SignedOut;
-            problem_ = common::AuthProblem::None;
-            std::fprintf(stderr, "signed out of the Apple ID: songs play as 30-second previews\n");
+            problem_ = refused ? common::AuthProblem::TokenRefused : common::AuthProblem::None;
+            std::fprintf(stderr, "%s\n",
+                         refused ? "Apple stopped taking the saved sign-in; forgotten, so songs "
+                                   "play as 30-second previews"
+                                 : "signed out of the Apple ID: songs play as 30-second previews");
         } else {
             // Still saved, so still signed in.
             state_ = common::AuthState::SignedIn;
@@ -381,6 +402,7 @@ class UserToken {
     std::string token_;
     bool changed_ = false;
     bool sign_out_after_save_ = false;
+    bool remove_was_refusal_ = false;
     bool renew_again_ = false;
 
     static inline std::atomic<int> running_{0};

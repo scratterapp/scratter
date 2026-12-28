@@ -788,6 +788,7 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
     case PageEventKind::SignIn:
     case PageEventKind::SignInPage:
     case PageEventKind::UserToken:
+    case PageEventKind::SignedOut:
         return PageVerdict::Ignore;
     case PageEventKind::Similar:
         // The queue may have changed since they were asked for.

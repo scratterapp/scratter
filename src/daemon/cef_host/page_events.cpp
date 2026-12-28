@@ -350,6 +350,9 @@ std::expected<PageEvent, std::string_view> parse_page_event(std::string_view lin
     if (name == "token") {
         return renewed_token(rest);
     }
+    if (name == "signed-out") {
+        return simple(PageEventKind::SignedOut, more);
+    }
     if (name == "ended") {
         return ended(rest);
     }

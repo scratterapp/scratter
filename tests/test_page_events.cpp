@@ -315,3 +315,10 @@ TEST_CASE("am:token carries a renewed Music-User-Token (#300)") {
     CHECK_FALSE(parse_page_event("am:token " + std::string(am::daemon::kMaxUserTokenBytes + 1, 'a'))
                     .has_value());
 }
+
+TEST_CASE("am:signed-out takes no arguments (#767)", "[page]") {
+    const auto event = parse_page_event("am:signed-out");
+    REQUIRE(event.has_value());
+    CHECK(event->kind == am::daemon::PageEventKind::SignedOut);
+    CHECK_FALSE(parse_page_event("am:signed-out extra").has_value());
+}

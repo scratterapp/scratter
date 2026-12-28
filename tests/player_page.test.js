@@ -2476,3 +2476,85 @@ test('am:similar leaves out what can\'t play, and says at most 50', async () => 
     assert.equal(similar(p).length, 2);
     assert.equal(music.items.length, 1);
 });
+
+test('MusicKit stopping by itself sends am:error other, or token when refused (#767)', async () => {
+    for (const stopped of [S.stopped, S.none]) {
+        const p = openPage();
+        const music = await configure(p);
+        p.page.amLoad('1', '1');
+        await load(music);
+        music.state(stopped);
+        await takeToken(p);
+        assert.deepEqual(p.events(), [
+            'am:ready',
+            'am:state stopped',
+            'am:error 1 other MusicKit stopped playback',
+        ]);
+    }
+
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    music.state(S.stopped);
+    await settle();
+    refuseToken(p.asks[0]);
+    await settle();
+    assert.deepEqual(p.events(), [
+        'am:ready',
+        'am:state stopped',
+        'am:error 1 token MusicKit stopped playback',
+    ]);
+});
+
+test('stopping after amStop, amPause, ended or before ready sends no am:error (#767)', async () => {
+    {
+        const p = openPage();
+        const music = await configure(p);
+        p.page.amLoad('1', '1');
+        await settle();
+        music.state(S.stopped);
+        await load(music);
+        p.page.amStop();
+        music.state(S.stopped);
+        await settle();
+        assert.deepEqual(p.events(), ['am:ready', 'am:state stopped']);
+    }
+    {
+        const p = openPage();
+        const music = await configure(p);
+        p.page.amLoad('1', '1');
+        await load(music);
+        p.page.amPause();
+        music.state(S.stopped);
+        await settle();
+        assert.deepEqual(p.events(), ['am:ready', 'am:state stopped']);
+    }
+    {
+        const p = openPage();
+        const music = await configure(p);
+        p.page.amLoad('1', '1');
+        await load(music);
+        music.state(S.ended);
+        music.state(S.stopped);
+        await settle();
+        assert.deepEqual(p.events(), ['am:ready', 'am:ended 1', 'am:state stopped']);
+    }
+});
+
+test('MusicKit signing itself out sends am:signed-out once (#767)', async () => {
+    const { p, music } = await signedIn();
+    music.isAuthorized = false;
+    music.fire('userTokenDidChange', {});
+    music.fire('userTokenDidChange', {});
+    assert.deepEqual(p.events(), ['am:ready', 'am:signed-out']);
+
+    // An explicit sign-out doesn't send am:signed-out.
+    const { p: q, music: other } = await signedIn();
+    q.page.amSetUserToken('');
+    await settle();
+    other.unauthorizes.at(-1).resolve();
+    await settle();
+    other.fire('userTokenDidChange', {});
+    assert.deepEqual(q.events(), ['am:ready']);
+});

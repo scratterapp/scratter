@@ -530,11 +530,16 @@ int run_daemon(int argc, char** argv) {
     auto is_sign_in_event = [](const am::daemon::PageEvent& event) {
         return event.kind == am::daemon::PageEventKind::SignIn ||
                event.kind == am::daemon::PageEventKind::SignInPage ||
-               event.kind == am::daemon::PageEventKind::UserToken;
+               event.kind == am::daemon::PageEventKind::UserToken ||
+               event.kind == am::daemon::PageEventKind::SignedOut;
     };
     auto on_sign_in_event = [&](am::daemon::PageEvent& event) {
         if (event.kind == am::daemon::PageEventKind::UserToken) {
             page_sign_in.renewed(event);
+            return;
+        }
+        if (event.kind == am::daemon::PageEventKind::SignedOut) {
+            page_sign_in.signed_out();
             return;
         }
         if (event.kind != am::daemon::PageEventKind::SignInPage) {

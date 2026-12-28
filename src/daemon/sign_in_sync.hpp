@@ -95,6 +95,13 @@ class SignInSync {
         }
     }
 
+    void signed_out() {
+        if (!user_token_.forget_refused()) {
+            return;
+        }
+        std::fprintf(stderr, "MusicKit signed out of the Apple ID; forgetting the saved token\n");
+    }
+
     // Nobody signed in: nothing to remove. A token being saved keeps the page up to hear it wasn't
     // kept.
     [[nodiscard]] SignOutAnswer sign_out() {

@@ -26,6 +26,7 @@ enum class PageEventKind : std::uint8_t {
     // Never from a page line. PageEvent::text holds the sign-in page's address, a secret (#165).
     SignInPage,
     UserToken,
+    SignedOut,
     Similar,
 };
 

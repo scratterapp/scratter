@@ -594,3 +594,22 @@ TEST_CASE("PageAuthSync distinguishes cold boot from sign-out and refused tokens
         CHECK(step.playback == Action::SignedIn);
     }
 }
+
+TEST_CASE("forget_refused removes the token and reports TokenRefused (#767)", "[user-token]") {
+    auto reactor = am::pal::Reactor::create();
+    REQUIRE(reactor.has_value());
+    auto removes = std::make_shared<std::atomic<int>>(0);
+    UserToken user_token(*reactor, vault_with(signed_in(), removes));
+    user_token.start_reading();
+    REQUIRE(wait_for_finish(*reactor, user_token));
+    REQUIRE(user_token.state() == AuthState::SignedIn);
+
+    CHECK(user_token.forget_refused());
+    CHECK_FALSE(user_token.forget_refused()); // already removing
+    REQUIRE(wait_for_finish(*reactor, user_token));
+    CHECK(*removes == 1);
+    CHECK(user_token.state() == AuthState::SignedOut);
+    CHECK(user_token.problem() == AuthProblem::TokenRefused);
+    CHECK(user_token.token().empty());
+    CHECK_FALSE(user_token.forget_refused()); // ignored while signed out
+}
