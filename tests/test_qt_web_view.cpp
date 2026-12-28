@@ -10,6 +10,7 @@
 // A case skips (AM_TEST_SKIPPED) where Chromium's sandbox can't start.
 
 #include "connection_counter.hpp"
+#include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/browser_host/web_view_page.hpp"
 #include "media_players.hpp"
 #include "private_bus.hpp"
@@ -23,6 +24,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -42,6 +44,7 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -186,7 +189,8 @@ Pages test_pages() {
                   "  say(line);"
                   "}"
                   "say('am:done');");
-    // The tone for about a second, only on the right, then silence.
+    // The tone for about a second, only on the right, then silence, from the
+    // 3424th frame of one of the context's 4096.
     pages[origin + "stops.html"] =
         page_with("window.amAudioBridge.context().then((context) => {"
                   "  const tone = new OscillatorNode(context, { frequency: 1000 });"
@@ -199,7 +203,8 @@ Pages test_pages() {
                   "  window.amAudioBridge.tap(sides);"
                   "  awake.start();"
                   "  tone.start();"
-                  "  tone.stop(context.currentTime + 1.01);"
+                  "  const blocks = Math.ceil(context.currentTime * 48000 / 4096) + 11;"
+                  "  tone.stop((blocks * 4096 + 3424) / 48000);"
                   "});");
     // Very quiet noise, nine in ten of its samples 0.
     pages[origin + "faint.html"] =
@@ -1024,6 +1029,57 @@ TEST_CASE("WebView hands a page's Web Audio to on_audio() at the rate asked for"
     CHECK(heard.stays_quiet());
 }
 
+namespace {
+
+// Whether the browser's output has a PulseAudio server to play to. Without one
+// Chromium uses a fake output, which keeps its own step. A socket file alone
+// isn't enough: a server that crashed leaves it behind.
+bool pulse_server_answers() {
+    std::string path;
+    if (const char* server = std::getenv("PULSE_SERVER")) {
+        path = server;
+        if (path.starts_with("unix:")) {
+            path.erase(0, 5);
+        }
+    } else if (const char* runtime = std::getenv("XDG_RUNTIME_DIR")) {
+        path = std::string(runtime) + "/pulse/native";
+    }
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    if (path.empty() || path.size() >= sizeof(address.sun_path)) {
+        return false;
+    }
+    std::ranges::copy(path, address.sun_path);
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return false;
+    }
+    const bool answers =
+        connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+    close(fd);
+    return answers;
+}
+
+} // namespace
+
+TEST_CASE("WebView has the browser ask a page for a whole block of audio at a time") {
+    if (!pulse_server_answers()) {
+        std::puts("AM_TEST_SKIPPED: no PulseAudio server for the browser's output");
+        return;
+    }
+    Seen seen;
+    Pages pages = test_pages();
+    pages[url("step.html")] =
+        page_with("window.amAudioBridge.context().then((context) =>"
+                  "  say(`am:step ${Math.round(context.baseLatency * context.sampleRate)}`));");
+    auto view = start(options_for(seen, pages));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "step.html"));
+    CHECK(seen.wait_line("am:step 4096"));
+}
+
 // Held back until the block is full, the sound before a seek would be heard
 // after it.
 TEST_CASE("WebView hands over the last of a sound as soon as it stops") {
@@ -1054,9 +1110,15 @@ TEST_CASE("WebView hands over the last of a sound as soon as it stops") {
     REQUIRE(last != sound.rend());
     const auto end = static_cast<std::size_t>(last.base() - sound.begin());
     REQUIRE(end < sound.size());
-    // The worklet gets 128 frames at a time.
-    CHECK(std::ranges::any_of(std::span(cuts).first(cut_count.load()),
-                              [&](std::size_t cut) { return cut >= end && cut <= end + 128; }));
+    // The worklet gets 128 frames at a time, so it notices at the 3456th.
+    const auto ends = std::span(cuts).first(cut_count.load());
+    const auto early =
+        std::ranges::find_if(ends, [&](std::size_t cut) { return cut >= end && cut <= end + 128; });
+    REQUIRE(early != ends.end());
+    // The next block ends where it would have anyway. Otherwise what Chromium
+    // renders in one go never fills a block again, and the rest waits.
+    REQUIRE(std::next(early) != ends.end());
+    CHECK(*std::next(early) - *early == 4096 - 3456);
 }
 
 TEST_CASE("WebView takes very quiet music for sound, not for its end") {
@@ -1064,9 +1126,19 @@ TEST_CASE("WebView takes very quiet music for sound, not for its end") {
     Heard heard;
     const Pages pages = test_pages();
     WebView::Options options = options_for(seen, pages);
+    constexpr std::size_t kNone = SIZE_MAX;
+    std::atomic<std::size_t> sound_from = kNone;
     std::atomic<int> cut_short = 0;
     options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) noexcept {
-        cut_short += frames < 1024 ? 1 : 0;
+        // The first block of sound may be short, as it starts wherever the
+        // sound does.
+        const std::size_t at = heard.frames;
+        if (sound_from == kNone &&
+            std::ranges::any_of(std::span(channels[0], frames),
+                                [](float sample) { return sample != 0.0F; })) {
+            sound_from = at;
+        }
+        cut_short += frames < 1024 && sound_from != kNone && at >= sound_from + 4096 ? 1 : 0;
         heard.take(channels, frames);
     };
     auto view = start(std::move(options));
@@ -1076,6 +1148,113 @@ TEST_CASE("WebView takes very quiet music for sound, not for its end") {
     REQUIRE(load_page(*view, seen, "faint.html"));
     REQUIRE(heard.wait_for(48000));
     CHECK(cut_short.load() == 0);
+}
+
+// The page only says so once its main thread gets to it, and the sound that came
+// before would be missing from the start of the song.
+TEST_CASE("WebView hands over a media element's audio before the page says it plays") {
+    Seen seen;
+    Heard heard;
+    Pages pages = test_pages();
+    pages[url("untold.html")] =
+        "<!doctype html><script>const Real = Audio; window.Audio = function (address) {"
+        "  const element = new Real(address);"
+        "  element.addEventListener('playing', (e) => e.stopImmediatePropagation());"
+        "  return element;"
+        "};</script>" +
+        pages[url("element.html")];
+    WebView::Options options = options_for(seen, pages);
+    options.on_audio = [&heard](std::span<const float* const> channels,
+                                std::size_t frames) noexcept { heard.take(channels, frames); };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "untold.html"));
+    REQUIRE(heard.wait_for(48000 * 3 / 2));
+    check_tone(heard, 0, 48000, 750.0, 0.5 / std::sqrt(2.0));
+}
+
+// After a switch, AudioPath drops sound as the old song's until it gets a
+// silent block. A song that is loud from its first sample has none of its own.
+TEST_CASE("a song that starts loud is let in whole after a switch") {
+    Seen seen;
+    const auto audio = std::make_unique<am::audio::AudioPath>(48000);
+    audio->let_page_write(false);
+    audio->let_page_write_after_silence();
+    std::atomic<bool> let_in = false;
+    std::atomic<std::size_t> dropped = 0;
+    const Pages pages = test_pages();
+    WebView::Options options = options_for(seen, pages);
+    options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) noexcept {
+        if (audio->write_planar(channels, frames) > 0) {
+            let_in = true;
+        } else if (!let_in) {
+            dropped += frames;
+        }
+    };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "element.html"));
+    const auto until = std::chrono::steady_clock::now() + kWait;
+    while (!let_in && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(20ms);
+    }
+    CHECK(let_in);
+    CHECK(dropped.load() == 0);
+}
+
+// Chromium still has a little of the old song when the page says it stopped,
+// and as the next song goes in the page says so once more.
+TEST_CASE("the last bit of a song isn't let in after a switch") {
+    Seen seen;
+    const auto audio = std::make_unique<am::audio::AudioPath>(48000);
+    std::vector<float> out(2048);
+    std::atomic<std::size_t> sound = 0; // slices with sound in them
+    std::atomic<int> leaked = 0;
+    std::atomic<bool> switched = false;
+    const Pages pages = test_pages();
+    WebView::Options options = options_for(seen, pages);
+    options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) noexcept {
+        const bool loud = std::ranges::any_of(std::span(channels[0], frames), [](float sample) {
+            return std::abs(sample) >= am::audio::AudioPath::kSilentPeak;
+        });
+        sound += loud ? 1 : 0;
+        leaked += audio->write_planar(channels, frames) > 0 && loud && switched ? 1 : 0;
+    };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    const auto page = load_page(*view, seen, "element.html");
+    REQUIRE(page);
+    REQUIRE(seen.wait_line("am:playing"));
+    for (int i = 0; i < 20; ++i) {
+        const std::size_t before = sound;
+        const auto until = std::chrono::steady_clock::now() + kWait;
+        while (sound < before + 8 && std::chrono::steady_clock::now() < until) {
+            std::this_thread::sleep_for(5ms);
+        }
+        REQUIRE(sound >= before + 8);
+        // As Playback switches songs.
+        audio->let_page_write(false);
+        audio->set_state(am::common::PlaybackState::Stopped);
+        audio->discard();
+        while (!audio->quiet()) {
+            audio->render(out);
+        }
+        audio->let_page_write_after_silence();
+        audio->set_state(am::common::PlaybackState::Playing);
+        switched = true;
+        view->run_script(page->load,
+                         "player.pause(); setTimeout(() => { player.src = url; }, 20);");
+        std::this_thread::sleep_for(200ms);
+        switched = false;
+        view->run_script(page->load, "player.play();");
+    }
+    CHECK(leaked == 0);
 }
 
 TEST_CASE("WebView hands over a media element's audio while it plays, and nothing once paused") {
