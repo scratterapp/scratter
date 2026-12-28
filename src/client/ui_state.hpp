@@ -48,6 +48,8 @@ enum class Command : std::uint8_t {
     SetShuffle,
     SetAutoplay,
     SetEqualizer,
+    Quit,
+    WindowClosing,
     GetQueue,
 };
 
@@ -121,6 +123,9 @@ struct DaemonState {
 
     // A count, not a flag, so clicks between frames aren't lost.
     std::uint64_t raise_count = 0;
+
+    // Someone asked to quit Scratter, here or in the desktop's media controls.
+    bool daemon_quits = false;
 
     // The address works once, so never show or log it (spec 3.3.3).
     std::string sign_in_page_url;

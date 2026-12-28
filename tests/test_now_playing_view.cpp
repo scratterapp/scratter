@@ -201,6 +201,25 @@ struct Scene {
 
 } // namespace
 
+TEST_CASE("Left and Right change the song, and with Shift the place in it (#747)",
+          "[now_playing][keys]") {
+    am::client::PlayerKeys keys;
+    keys.press_sideways(true, false, false);
+    keys.press_sideways(true, false, true); // held down
+    keys.press_sideways(false, false, false);
+    CHECK(keys.next_presses == 1);
+    CHECK(keys.previous_presses == 1);
+    CHECK(keys.skips == 0);
+    keys.press_sideways(true, true, false);
+    keys.press_sideways(true, true, false);
+    keys.press_sideways(true, true, true);
+    CHECK(keys.skips == 2);
+    keys.press_sideways(false, true, false);
+    CHECK(keys.skips == 1);
+    CHECK(keys.next_presses == 1);
+    CHECK(keys.previous_presses == 1);
+}
+
 TEST_CASE("the now-playing view draws every Apple ID state cleanly", "[now_playing][view]") {
     for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{640.0f, 400.0f},
                               ImVec2{320.0f, 240.0f}, ImVec2{1920.0f, 1080.0f}}) {
@@ -276,6 +295,37 @@ TEST_CASE("left and right ask for Previous and Next, one request a press", "[now
     CHECK(answer.has_value());
     if (answer) {
         CHECK(answer->command == Command::Next);
+    }
+
+    before = scene.mark();
+    scene.keys.shuffle = true; // S (#748)
+    scene.frame();
+    CHECK(scene.view.shuffle_shown());
+    answer = scene.answer_to(before + 1);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::SetShuffle);
+    }
+
+    before = scene.mark();
+    scene.keys.repeat = true; // R
+    scene.frame();
+    CHECK(scene.view.repeat_shown() == am::common::RepeatMode::All);
+    answer = scene.answer_to(before + 1);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::SetRepeatMode);
+    }
+
+    before = scene.mark();
+    scene.state.track_duration_micros = 200'000'000;
+    scene.keys.skips = 1; // Shift+Right (#747)
+    scene.frame();
+    answer = scene.answer_to(before + 1);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::Seek);
+        CHECK(scene.view.seek_bar().shown(0) == scene.state.position_micros + 10'000'000);
     }
 
     before = scene.mark();
@@ -816,6 +866,27 @@ TEST_CASE("the position bar comes after Library for the keyboard", "[now_playing
     CHECK(scene.screen == Screen::NowPlaying);
     scene.press(ImGuiKey_Escape);
     CHECK(scene.screen == Screen::Library);
+}
+
+TEST_CASE("the time after the position bar switches to the time left (#721)",
+          "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    Scene scene{size};
+    scene.state.has_auth = false;
+    scene.state.track_duration_micros = 263'000'000;
+    scene.state.position_micros = 83'000'000;
+    const RequestId before = scene.mark();
+    for (int i = 0; i < 4; ++i) { // the one after the bar
+        scene.press(ImGuiKey_Tab);
+    }
+    scene.press(ImGuiKey_Space);
+    CHECK(scene.view.time_left());
+    scene.press(ImGuiKey_Space);
+    CHECK_FALSE(scene.view.time_left());
+    CHECK(scene.link->stop() == before + 1); // it asked the daemon for nothing
 }
 
 TEST_CASE("focus_repeat says when the focus is somewhere else", "[now_playing][repeat]") {

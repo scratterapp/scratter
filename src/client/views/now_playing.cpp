@@ -23,6 +23,17 @@ using common::PlaybackState;
 
 } // namespace
 
+void PlayerKeys::press_sideways(bool right, bool shift, bool held) {
+    if (held) {
+        return;
+    }
+    if (shift) {
+        skips += right ? 1 : -1;
+    } else {
+        ++(right ? next_presses : previous_presses);
+    }
+}
+
 bool player_takes_keys() {
     const ImGuiIO& io = ImGui::GetIO();
     // io.WantTextInput is a frame behind, and the window may sleep before that frame.
@@ -73,12 +84,19 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
 
     repeat_.follow(state);
     shuffle_.follow(state);
+    if (keys.repeat) {
+        repeat_.press(link);
+    }
+    if (keys.shuffle) {
+        shuffle_.press(link);
+    }
 
     const bool loaded = has_loaded_track(state);
     const std::uint64_t daemon_position =
         telemetry.mapped() ? snapshot.pts_micros : state.position_micros;
     const std::uint64_t length = loaded ? state.track_duration_micros : 0;
     seek_.follow(state, daemon_position, length);
+    seek_.skip(keys.skips, daemon_position, length, link);
 
     if (keys.toggle && loaded) {
         link.toggle();
@@ -261,9 +279,14 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     const std::string clock = format_clock(position);
     draw.AddText({origin.x + left, origin.y + y},
                  to_u32(telemetry.fresh() || seek_.asked() ? kText : kTextDim), clock.c_str());
-    const std::string end = length > 0 ? format_clock(length) : playback_word(state.playback);
-    draw.AddText({origin.x + right - ImGui::CalcTextSize(end.c_str()).x, origin.y + y},
-                 to_u32(kTextDim), end.c_str());
+    const std::string end =
+        length > 0 ? end_clock(position, length, time_left_) : playback_word(state.playback);
+    const ImVec2 end_at{origin.x + right - ImGui::CalcTextSize(end.c_str()).x, origin.y + y};
+    if (length > 0) {
+        draw_end_clock(draw, end_at, end, time_left_);
+    } else {
+        draw.AddText(end_at, to_u32(kTextDim), end.c_str());
+    }
     ImGui::PopFont();
     y += em + em * 0.9f;
 

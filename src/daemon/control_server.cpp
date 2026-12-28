@@ -19,9 +19,11 @@ using common::Opcode;
 using common::PlaybackState;
 
 ControlServer::ControlServer(pal::IpcListener listener, audio::AudioPath& audio,
-                             std::function<void()> on_change, TrackHooks tracks, AuthHooks auth)
+                             std::function<void()> on_change, TrackHooks tracks, AuthHooks auth,
+                             QuitHooks quitting)
     : listener_(std::move(listener)), audio_(audio), on_change_(std::move(on_change)),
-      tracks_(std::move(tracks)), auth_(std::move(auth)), receive_buffer_(common::kMaxFrameBytes) {
+      tracks_(std::move(tracks)), auth_(std::move(auth)), quitting_(std::move(quitting)),
+      receive_buffer_(common::kMaxFrameBytes) {
     listener_.set_accept_callback([this] { accept_clients(); });
 }
 
@@ -91,7 +93,12 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
             reply(client, header, CommandStatus::BadRequest);
             return;
         }
+        if (quit_told_) {
+            client.closed = true;
+            return;
+        }
         client.name = common::peer_name(*hello);
+        client.greeted = true;
         std::fprintf(stderr, "%s connected\n", client.name.c_str());
         const auto ack = common::encode_message(
             next_header(Opcode::HelloAck),
@@ -343,6 +350,28 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         }
         return;
     }
+    case Opcode::QuitReq:
+        if (!common::expect_no_body(payload)) {
+            reply(client, header, CommandStatus::BadRequest);
+            return;
+        }
+        reply(client, header, CommandStatus::Ok);
+        quitting_.quit();
+        return;
+    case Opcode::WindowClosingReq: {
+        if (!common::expect_no_body(payload)) {
+            reply(client, header, CommandStatus::BadRequest);
+            return;
+        }
+        // Before the reply, which finds out that a window which didn't wait is gone.
+        const bool was_open = is_open_window(client);
+        client.window_closing = was_open;
+        reply(client, header, CommandStatus::Ok);
+        if (was_open && window_count() == 0) {
+            quitting_.last_window_closed();
+        }
+        return;
+    }
     default:
         reply(client, header, CommandStatus::NotSupported);
         return;
@@ -490,7 +519,7 @@ void ControlServer::broadcast_state() {
 int ControlServer::raise_windows() {
     int raised = 0;
     for (auto& client : clients_) {
-        if (client->closed || client->name != common::kWindowPeerName) {
+        if (!is_open_window(*client)) {
             continue;
         }
         send(*client, common::encode_header(next_header(Opcode::RaiseWindowEvent)));
@@ -499,6 +528,15 @@ int ControlServer::raise_windows() {
         }
     }
     return raised;
+}
+
+void ControlServer::broadcast_quit() {
+    quit_told_ = true;
+    for (auto& client : clients_) {
+        if (!client->closed && client->greeted) {
+            send(*client, common::encode_header(next_header(Opcode::QuitEvent)));
+        }
+    }
 }
 
 bool ControlServer::send_sign_in_page(ClientId asker, std::string_view url) {
@@ -517,9 +555,12 @@ bool ControlServer::send_sign_in_page(ClientId asker, std::string_view url) {
 }
 
 int ControlServer::window_count() const {
-    return static_cast<int>(std::ranges::count_if(clients_, [](const auto& client) {
-        return !client->closed && client->name == common::kWindowPeerName;
-    }));
+    return static_cast<int>(std::ranges::count_if(
+        clients_, [](const auto& client) { return is_open_window(*client); }));
+}
+
+bool ControlServer::is_open_window(const Client& client) {
+    return !client.closed && !client.window_closing && client.name == common::kWindowPeerName;
 }
 
 void ControlServer::send(Client& client, std::span<const std::byte> frame) {

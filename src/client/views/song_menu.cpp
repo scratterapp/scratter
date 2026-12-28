@@ -40,6 +40,16 @@ std::string song_link(std::uint64_t catalog_id) {
     return "https://music.apple.com/song/" + std::to_string(catalog_id);
 }
 
+std::string item_link(std::string_view href) {
+    const std::optional<net::CatalogRef> item = net::catalog_ref_from_href(href);
+    if (!item || item->id.starts_with("pl.pm-")) {
+        return {};
+    }
+    const bool album = item->kind == net::CatalogKind::Album;
+    return std::string{"https://music.apple.com/"} + (album ? "album/" : "playlist/") +
+           std::string{item->id};
+}
+
 void SongMenu::picked_elsewhere() { picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left); }
 
 void SongMenu::follow(const DaemonState& state) {
@@ -99,6 +109,59 @@ void SongMenu::follow(const DaemonState& state) {
         }
     }
     read_answer(state);
+    if (going_to_album_ && !signed_in_) {
+        stay_here(); // an album's songs need the sign-in
+    }
+    read_found();
+}
+
+void SongMenu::read_found() {
+    if (catalog_ == nullptr || going_from_.empty()) {
+        return;
+    }
+    std::optional<FoundParent> found = catalog_->take_parent();
+    if (!found) {
+        return;
+    }
+    const bool album = found->kind == net::SongParent::Album;
+    const std::string from = std::exchange(going_from_, {});
+    going_to_album_ = false;
+    if (!note_failed_) {
+        note_.clear(); // "Looking for ..."
+    }
+    if (!found->problem.empty()) {
+        say(std::string{album ? "Couldn't find the album of " : "Couldn't find the artist of "} +
+                from + ": " + found->problem,
+            true);
+    } else if (!album) {
+        artist_ = Artist{.id = found->artist_id, .name = std::move(found->name)};
+    } else {
+        found_album_ = ShownItem{.kind = net::HomeItemKind::Album,
+                                 .id = std::move(found->id),
+                                 .name = std::move(found->name),
+                                 .by = std::move(found->by),
+                                 .href = std::move(found->href),
+                                 .artwork_url = std::move(found->artwork_url),
+                                 .artwork_width = found->artwork_width};
+    }
+}
+
+std::optional<ShownItem> SongMenu::take_shown() {
+    return std::exchange(shown_ ? shown_ : found_album_, std::nullopt);
+}
+
+void SongMenu::stay_here() {
+    artist_.reset(); // found this very frame
+    found_album_.reset();
+    if (catalog_ == nullptr || going_from_.empty()) {
+        return;
+    }
+    going_from_.clear();
+    going_to_album_ = false;
+    catalog_->forget_parent();
+    if (!note_failed_) {
+        note_.clear();
+    }
 }
 
 void SongMenu::read_saved() {
@@ -203,13 +266,14 @@ SongMenu::Menu SongMenu::menu(bool song, std::string_view href) {
         draw_save_entries(song);
         if (song) {
             draw_playlists();
-            if (ImGui::MenuItem("Copy link")) {
+            draw_go_to();
+            draw_copy_link(song_link(opened_id_));
+        } else {
+            draw_copy_link(item_link(save_href_));
+            if (ImGui::MenuItem("Show songs")) {
                 picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-                copy_link(opened_id_, opened_title_);
+                result.show = true;
             }
-        } else if (ImGui::MenuItem("Show songs")) {
-            picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-            result.show = true;
         }
         ImGui::EndPopup();
     }
@@ -218,10 +282,22 @@ SongMenu::Menu SongMenu::menu(bool song, std::string_view href) {
     return result;
 }
 
+void SongMenu::draw_copy_link(const std::string& link) {
+    if (link.empty() || !ImGui::MenuItem("Copy link")) {
+        return;
+    }
+    picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    copy_text(link, opened_title_);
+}
+
 void SongMenu::copy_link(std::uint64_t catalog_id, const std::string& title) {
+    copy_text(song_link(catalog_id), title);
+}
+
+void SongMenu::copy_text(const std::string& link, const std::string& title) {
     note_failed_ = false;
     note_.clear();
-    ImGui::SetClipboardText(song_link(catalog_id).c_str());
+    ImGui::SetClipboardText(link.c_str());
     say(title.empty() ? std::string{"Copied the link"} : "Copied the link to " + in_quotes(title),
         false);
 }
@@ -268,6 +344,7 @@ bool SongMenu::draw_item(const net::HomeItem& item, std::string_view name, bool 
         opened_title_ = opened_item_.name;
     }
     if (shown.show) {
+        stay_here(); // instead of what a Go to finds
         note_failed_ = false;
         note_.clear();
         if (signed_in) {
@@ -423,6 +500,32 @@ void SongMenu::draw_playlists() {
         ImGui::PopID();
     }
     ImGui::EndMenu();
+}
+
+void SongMenu::draw_go_to() {
+    if (catalog_ == nullptr) {
+        return;
+    }
+    for (const net::SongParent parent : {net::SongParent::Artist, net::SongParent::Album}) {
+        const bool album = parent == net::SongParent::Album;
+        if (!ImGui::MenuItem(album ? "Go to album" : "Go to artist")) {
+            continue;
+        }
+        picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+        stay_here(); // the one picked before
+        note_failed_ = false;
+        note_.clear();
+        if (album && !signed_in_) {
+            say("Sign in to see the songs of albums and playlists", true);
+            continue;
+        }
+        going_from_ = in_quotes(opened_title_);
+        going_to_album_ = album;
+        catalog_->find_parent(opened_id_, parent);
+        say(std::string{album ? "Looking for the album of " : "Looking for the artist of "} +
+                going_from_ + "\xE2\x80\xA6",
+            false, 60.0);
+    }
 }
 
 void SongMenu::draw_save_entries(bool song) {

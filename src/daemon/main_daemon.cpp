@@ -833,6 +833,16 @@ int run_daemon(int argc, char** argv) {
     telemetry = std::construct_at(reinterpret_cast<TelemetryPage*>(shm->writable_bytes().data()));
     telemetry->write(make_snapshot(*audio, *spectrum, sink, *playback));
 
+    // Asked for by a client or MPRIS, or by closing the last window. The windows close too, unlike
+    // on Ctrl-C.
+    auto quit_everything = [&] {
+        if (quitting) {
+            return;
+        }
+        std::fprintf(stderr, "quitting (asked to)\n");
+        server->broadcast_quit();
+        quitting = true;
+    };
     server.emplace(
         std::move(*listener), *audio, publish,
         am::daemon::TrackHooks{
@@ -958,7 +968,15 @@ int run_daemon(int argc, char** argv) {
                     return am::common::AuthStatusBody{.state = user_token.state(),
                                                       .problem = user_token.problem(),
                                                       .reserved = {}};
-                }});
+                }},
+        am::daemon::QuitHooks{.quit = quit_everything, .last_window_closed = [&] {
+                                  // The tray icon can open a window again; without one, music
+                                  // left playing couldn't be stopped. An icon that Windows isn't
+                                  // showing yet, as before Explorer starts, counts too.
+                                  if (!tray) {
+                                      quit_everything();
+                                  }
+                              }});
 
     // MPRIS Raise: bring the open window forward, or start one. A second
     // click while the new window is still starting (it takes a moment to
@@ -1042,6 +1060,9 @@ int run_daemon(int argc, char** argv) {
             return;
         case Kind::Raise:
             raise_window();
+            return;
+        case Kind::Quit:
+            quit_everything();
             return;
         }
         const bool state_changed = playback->set_state(state);

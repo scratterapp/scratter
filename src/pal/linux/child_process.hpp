@@ -4,6 +4,7 @@
 
 #include <expected>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <system_error>
@@ -21,11 +22,12 @@ namespace am::pal::child_process {
 
 // For a program that outlives us: no blocked signals (the daemon blocks SIGINT and SIGTERM for its
 // signalfd), a session of its own, nothing on standard input and none of our open files.
+// Given an `output` file, it prints there.
 struct SpawnOptions {
     posix_spawn_file_actions_t actions{};
     posix_spawnattr_t attributes{};
 
-    SpawnOptions() {
+    explicit SpawnOptions(std::optional<int> output = std::nullopt) {
         ::posix_spawn_file_actions_init(&actions);
         ::posix_spawnattr_init(&attributes);
         sigset_t none;
@@ -37,6 +39,10 @@ struct SpawnOptions {
         ::posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF |
                                                     POSIX_SPAWN_SETSID);
         ::posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        if (output) {
+            ::posix_spawn_file_actions_adddup2(&actions, *output, STDOUT_FILENO);
+            ::posix_spawn_file_actions_adddup2(&actions, *output, STDERR_FILENO);
+        }
         ::posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1);
     }
     ~SpawnOptions() {
