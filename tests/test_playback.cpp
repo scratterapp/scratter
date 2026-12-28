@@ -3435,7 +3435,8 @@ TEST_CASE("after five minutes a song the connection stopped stays stopped (#810)
             }
             f.fail();
         }
-        CHECK(f.songs_requested.size() == kReconnectLimit / kReconnectEvery - 1);
+        constexpr std::size_t kTries = kReconnectLimit / kReconnectEvery - 1;
+        CHECK(f.songs_requested.size() == kTries);
     }
     SECTION("a try that was under way") {
         f.wait(kReconnectLimit - 1s);
