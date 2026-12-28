@@ -22,10 +22,15 @@ struct PlayerKeys {
     int next_presses = 0;
     int previous_presses = 0;
     int volume_steps = 0;
+    int skips = 0; // Shift+Right less Shift+Left, each kSkipMicros
     bool mute = false;
     bool shuffle = false;
     bool repeat = false;
     bool queue = false; // show or hide the queue panel; only the library has one
+
+    // Left and right go back and skip ahead, or with Shift 10 seconds in the song.
+    // A key `held` down moves once, not through the whole queue.
+    void press_sideways(bool right, bool shift, bool held);
 };
 
 // Ask before taking these keys: ImGui needs them for keyboard navigation, text fields and popups.
@@ -54,6 +59,7 @@ class NowPlayingView {
     void set_time_left(bool left) { time_left_ = left; }
 
     [[nodiscard]] common::RepeatMode repeat_shown() const { return repeat_.shown(); }
+    [[nodiscard]] const SeekBar& seek_bar() const { return seek_; }
     [[nodiscard]] bool shuffle_shown() const { return shuffle_.shown(); }
     // See ShuffleButton::take_request().
     [[nodiscard]] std::optional<RequestId> take_shuffle_request() {

@@ -23,6 +23,17 @@ using common::PlaybackState;
 
 } // namespace
 
+void PlayerKeys::press_sideways(bool right, bool shift, bool held) {
+    if (held) {
+        return;
+    }
+    if (shift) {
+        skips += right ? 1 : -1;
+    } else {
+        ++(right ? next_presses : previous_presses);
+    }
+}
+
 bool player_takes_keys() {
     const ImGuiIO& io = ImGui::GetIO();
     // io.WantTextInput is a frame behind, and the window may sleep before that frame.
@@ -85,6 +96,7 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
         telemetry.mapped() ? snapshot.pts_micros : state.position_micros;
     const std::uint64_t length = loaded ? state.track_duration_micros : 0;
     seek_.follow(state, daemon_position, length);
+    seek_.skip(keys.skips, daemon_position, length, link);
 
     if (keys.toggle && loaded) {
         link.toggle();
