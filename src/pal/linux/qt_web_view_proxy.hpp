@@ -178,6 +178,30 @@ struct ProxyTarget {
     return hosts;
 }
 
+// Where Chromium looks for KDE's proxy settings: the user's, then the system's.
+// Not in $XDG_CONFIG_HOME, which Chromium doesn't read for them: going by a file
+// it doesn't use could hide a proxy it does.
+template <typename EnvLookup>
+[[nodiscard]] std::vector<std::string> kioslaverc_paths(const EnvLookup& env) {
+    std::vector<std::string> paths;
+    const auto add = [&paths](std::string_view dir, std::string_view file) {
+        if (dir.starts_with('/')) {
+            paths.push_back(std::string(dir).append(file));
+        }
+    };
+    add(env("HOME"), "/.config/kioslaverc");
+    std::string_view system = env("XDG_CONFIG_DIRS");
+    if (system.empty()) {
+        system = "/etc/xdg";
+    }
+    while (!system.empty()) {
+        const std::size_t end = std::min(system.find(':'), system.size());
+        add(system.substr(0, end), "/kioslaverc");
+        system.remove_prefix(std::min(end + 1, system.size()));
+    }
+    return paths;
+}
+
 // ProxyType from KDE's kioslaverc, which QtWebEngine follows on KDE: "0" is no
 // proxy. The first one counts. Nothing if it isn't set.
 [[nodiscard]] inline std::optional<std::string_view> kde_proxy_type(std::string_view file) {

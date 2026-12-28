@@ -61,7 +61,6 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
-#include <ranges>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -118,16 +117,10 @@ std::string_view environment(const char* name) {
     return value != nullptr ? std::string_view(value) : std::string_view{};
 }
 
-// KDE's proxy settings: the user's, then the system's.
 std::string kde_proxy_settings() {
-    std::string_view system = environment("XDG_CONFIG_DIRS");
-    if (system.empty()) {
-        system = "/etc/xdg";
-    }
-    const std::string dirs = std::string(environment("HOME")) + "/.config:" + std::string(system);
     std::string settings;
-    for (const auto dir : std::views::split(dirs, ':')) {
-        std::ifstream file(std::string(std::string_view(dir)) + "/kioslaverc");
+    for (const std::string& path : qt_web_view::kioslaverc_paths(environment)) {
+        std::ifstream file(path);
         settings.append(std::istreambuf_iterator<char>(file), {});
         settings += '\n';
     }

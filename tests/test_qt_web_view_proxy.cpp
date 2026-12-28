@@ -15,6 +15,7 @@ using am::pal::qt_web_view::adapt_proxy_switches;
 using am::pal::qt_web_view::kBlockProxySwitch;
 using am::pal::qt_web_view::kBypassPrefix;
 using am::pal::qt_web_view::kde_proxy_type;
+using am::pal::qt_web_view::kioslaverc_paths;
 using am::pal::qt_web_view::kPacPrefix;
 using am::pal::qt_web_view::parse_no_proxy;
 using am::pal::qt_web_view::parse_proxy_env;
@@ -104,6 +105,19 @@ TEST_CASE("parse_no_proxy keeps the hosts that can matter to an https site",
     CHECK(parse_no_proxy("music.apple.com:443,js-cdn.music.apple.com:8080") ==
           Hosts{"music.apple.com"});
     CHECK(parse_no_proxy("10.0.0.0/8,::1,[::1]:443,bad\"host").empty());
+}
+
+TEST_CASE("kioslaverc_paths looks in the user's folder, then the system's", "[qt_web_view_proxy]") {
+    using Paths = std::vector<std::string>;
+    const auto paths = [](const EnvMap& env) { return kioslaverc_paths(lookup_in(env)); };
+    CHECK(paths({{"HOME", "/home/dana"}}) ==
+          Paths{"/home/dana/.config/kioslaverc", "/etc/xdg/kioslaverc"});
+    CHECK(paths({{"HOME", "/home/dana"}, {"XDG_CONFIG_DIRS", "/etc/kde::etc:/etc/xdg:"}}) ==
+          Paths{"/home/dana/.config/kioslaverc", "/etc/kde/kioslaverc", "/etc/xdg/kioslaverc"});
+    // Chromium doesn't look there.
+    CHECK(paths({{"HOME", "/home/dana"}, {"XDG_CONFIG_HOME", "/config"}}) ==
+          Paths{"/home/dana/.config/kioslaverc", "/etc/xdg/kioslaverc"});
+    CHECK(paths({}) == Paths{"/etc/xdg/kioslaverc"});
 }
 
 TEST_CASE("kde_proxy_type reads the first ProxyType in the right section", "[qt_web_view_proxy]") {
