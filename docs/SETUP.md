@@ -56,7 +56,7 @@ Later, by module:
 | Tooling | `lldb` (debugger), `playerctl` (testing MPRIS) |
 
 SDL3, Dear ImGui and CEF aren't installed from pacman: CMake fetches SDL3 and
-ImGui itself (`src/client/CMakeLists.txt`). CEF is built from source with AAC turned on (the prebuilt
+ImGui itself (versions in `cmake/Dependencies.cmake`). CEF is built from source with AAC turned on (the prebuilt
 downloads can't decode Apple Music's audio) and unpacked into `third_party/cef/`
 (git-ignored). [`CEF.md`](CEF.md) has the build recipe (spec section 3.1.1 says
 why). Once it's there, the `linux-cef` preset builds the daemon with it, and CEF needs a Widevine CDM that a browser installed
