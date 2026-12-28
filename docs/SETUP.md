@@ -100,7 +100,8 @@ without CEF, or run the CEF one from its build folder.
 
 On Arch, `packaging/linux/PKGBUILD` makes a package instead, with playback through the
 system's QtWebEngine. It builds the release tag it names (`pkgver`), so it works once that
-tag is on GitHub. Run it from a copy, since makepkg writes its files next to it:
+tag is on GitHub. Whole songs also need Widevine, from `chromium-widevine` in the AUR; without
+it only previews play. Run it from a copy, since makepkg writes its files next to it:
 
 ```sh
 mkdir -p build/arch && cp packaging/linux/PKGBUILD build/arch/ && cd build/arch
