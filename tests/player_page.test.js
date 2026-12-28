@@ -169,7 +169,11 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
     const loadedListeners = [];
     const configures = [];
     const asks = [];
+    let now = 0;
+    let held = false;
     const context = {
+        // Enough time passes between calls that MusicKit drops none, unless holdTime() stops it.
+        performance: { now: () => (held ? now : now += 1000) },
         fetch: (url, options) => {
             const answer = deferred();
             asks.push({ url, options, resolve: answer.resolve, reject: answer.reject });
@@ -222,6 +226,8 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
         elements,
         messages,
         warmUp,
+        holdTime() { held = true; },
+        passTime(ms) { now += ms; },
         evaluate: (code) => vm.runInContext(code, context),
         loadMusicKit() {
             context.MusicKit = musicKit;
@@ -2735,4 +2741,116 @@ test('am:similar leaves out what can\'t play, and says at most 50', async () => 
     music.addSimilar(itemOf('i.library'));
     assert.equal(similar(p).length, 2);
     assert.equal(music.items.length, 1);
+});
+
+test('a play soon after the last one waits until MusicKit takes it (#788)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amPlay();
+    await load(music);
+    p.holdTime();
+    p.page.amLoad('2', '2');
+    p.page.amPlay();
+    await settle();
+    p.passTime(500);
+    await load(music);
+    assert.equal(music.played, 2);
+    p.passTime(200);
+    p.page.amLoad('3', '3');
+    p.page.amPlay();
+    await load(music);
+    assert.equal(music.played, 2); // MusicKit would drop it
+    p.passTime(60);
+    p.runTimers(60);
+    assert.equal(music.played, 3);
+});
+
+test('a pause that waits still comes when Stop follows Next to the queued song', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '2');
+    p.passTime(1000);
+    p.holdTime();
+    p.page.amPause();
+    const { paused } = music;
+    p.passTime(100);
+    next(p, '2', '2', undefined, 'amPause');
+    await settle();
+    p.page.amStop();
+    music.changes[0].resolve(); // it plays now
+    await settle();
+    assert.equal(music.paused, paused); // MusicKit would drop it
+    p.passTime(160);
+    p.runTimers(160);
+    assert.equal(music.paused, paused + 1);
+});
+
+test('a play or pause that waits gives way to what comes after it', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amPlay();
+    await load(music);
+    p.passTime(1000);
+    p.holdTime();
+    p.page.amPause();
+    p.page.amPlay();
+    const { played, paused } = music;
+    p.passTime(100);
+    p.page.amPause(); // waits
+    p.page.amPlay();  // waits instead
+    p.passTime(160);
+    music.playbackState = S.playing;
+    p.runTimers(160);
+    assert.deepEqual([music.played, music.paused], [played, paused]); // it plays already
+    p.page.amPlay();
+    p.passTime(10);
+    p.page.amPlay(); // waits
+    assert.equal(p.pending(250), 1);
+    p.page.amLoad('2', '2');
+    p.runTimers(250);
+    assert.equal(music.played, played + 1); // it was for song 1
+});
+
+test('a pause or play that waits doesn\'t come after Stop', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amPlay();
+    await load(music);
+    for (const call of ['amPause', 'amPlay']) {
+        p.passTime(1000);
+        p.holdTime();
+        p.page[call]();
+        p.passTime(100);
+        p.page[call](); // waits
+        assert.equal(p.pending(160), 1);
+        const { played, paused } = music;
+        p.page.amStop();
+        p.passTime(160);
+        p.runTimers(160);
+        assert.deepEqual([music.played, music.paused], [played, paused]);
+    }
+});
+
+test('a play that waits isn\'t skipped when MusicKit hasn\'t shown the pause before it yet', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amPlay();
+    await load(music);
+    p.passTime(1000);
+    p.holdTime();
+    p.page.amPlay();
+    music.playbackState = S.playing;
+    p.passTime(258);
+    p.page.amPause();
+    p.page.amPlay(); // waits
+    assert.equal(p.pending(2), 1);
+    const { played } = music;
+    p.passTime(2);
+    p.runTimers(2);
+    assert.equal(music.played, played + 1);
 });

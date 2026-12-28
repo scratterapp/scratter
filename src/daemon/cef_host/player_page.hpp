@@ -576,7 +576,7 @@ async function load() {
   setTimeout(() => { if (mine === loads) sendTrack(true); }, 2000);
   if (started && wanted !== 'play') {
     // Left where a load in this state leaves a song: at its start, not playing.
-    music.pause();
+    pause();
     if (seekTo === null) seekTo = 0;
   }
   if (seekTo !== null) {
@@ -593,6 +593,31 @@ async function load() {
   sendTrack();
 }
 
+// MusicKit drops a play() or pause() that comes within 250 ms of the last one, dropped or not, and
+// answers it as if it had worked (#787, #788). So one that would be dropped waits, unless another
+// play() or pause() comes first. A little over 250, as MusicKit counts in whole ms.
+const kRepeatMillis = 260;
+const calledAt = { play: -Infinity, pause: -Infinity };
+let waitingCall = null;
+
+function wouldDrop(name, again) {
+  clearTimeout(waitingCall);
+  const left = calledAt[name] + kRepeatMillis - performance.now();
+  if (left <= 0) {
+    calledAt[name] = performance.now();
+    return false;
+  }
+  const mine = loads;
+  // A song that loads after amStop() is paused, so a waiting pause() is for that too.
+  const stillWanted = () => mine === loads && (name === 'play') === (wanted === 'play');
+  waitingCall = setTimeout(() => { if (stillWanted()) again(); }, left);
+  return true;
+}
+
+function pause() {
+  if (!wouldDrop('pause', pause)) music.pause();
+}
+
 async function play() {
   // Playing an element that is at its end starts it over from 0.
   if (atEnd || element?.ended) {
@@ -605,6 +630,13 @@ async function play() {
     songError(mine, kRanOut);
     return;
   }
+  const again = () => {
+    // pause() takes a few ms to show in playbackState.
+    const paused = calledAt.pause > calledAt.play ||
+      music.playbackState !== MusicKit.PlaybackStates.playing;
+    if (!moving && paused) play();
+  };
+  if (wouldDrop('play', again)) return;
   starting = music.play();
   try {
     await starting;
@@ -845,7 +877,7 @@ window.amPlay = () => {
 
 window.amPause = () => {
   wanted = 'pause';
-  if (music && ready) music.pause();
+  if (music && ready) pause();
 };
 
 window.amStop = () => {
@@ -854,6 +886,7 @@ window.amStop = () => {
   atEnd = false;
   stopped = true;
   if (!music || !ready) return;
+  clearTimeout(waitingCall);
   const instance = music;
   const late = lateStarts.has(songId);
   const start = late ? starting : null;
