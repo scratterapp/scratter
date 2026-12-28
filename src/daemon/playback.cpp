@@ -116,6 +116,7 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
     song_retried_ = false;
     settling_ = false;
     started_quiet_ = false;
+    set_problem(PlaybackProblem::None);
     // An am:ended or am:error still waiting must not stop the new source.
     call(hooks_.drop_page_events);
     seeking_.reset();
@@ -506,6 +507,7 @@ std::chrono::steady_clock::time_point Playback::now() const {
 }
 
 void Playback::page_asked() {
+    set_problem(PlaybackProblem::None);
     if (!silent_since_) {
         silent_since_ = now();
     }
@@ -522,6 +524,37 @@ void Playback::page_asked() {
 void Playback::page_heard() {
     if (silent_since_) {
         silent_since_ = now();
+    }
+}
+
+void Playback::set_problem(PlaybackProblem problem) {
+    if (problem_ != problem) {
+        problem_ = problem;
+        call(hooks_.problem_changed);
+    }
+}
+
+void Playback::song_waits_for_token() { set_problem(PlaybackProblem::GettingAccess); }
+
+void Playback::token_is_fine(bool keyring_opened) {
+    switch (problem_) {
+    case PlaybackProblem::KeyringLocked:
+    case PlaybackProblem::NoKeyring:
+        if (keyring_opened) {
+            set_problem(PlaybackProblem::None);
+        }
+        return;
+    case PlaybackProblem::NoConnection:
+    case PlaybackProblem::ServiceFailed:
+    case PlaybackProblem::ClockWrong:
+    case PlaybackProblem::AccessRefused:
+    case PlaybackProblem::NoToken:
+        set_problem(PlaybackProblem::None);
+        return;
+    case PlaybackProblem::None:
+    case PlaybackProblem::GettingAccess:
+    case PlaybackProblem::SongFailed:
+        return;
     }
 }
 
@@ -641,6 +674,7 @@ std::uint64_t Playback::next_song_id() const noexcept {
 
 void Playback::request_song(bool again) {
     ++song_load_;
+    set_problem(PlaybackProblem::None);
     set_audio_length();
     song_may_play_on_ = page_may_play_on_;
     page_next_ = next_song_id();
@@ -657,10 +691,11 @@ void Playback::retry_song() {
     request_song(false);
 }
 
-void Playback::stop_song() {
+void Playback::stop_song(PlaybackProblem why) {
     if (switching_) {
         return;
     }
+    set_problem(why);
     // The page has no song now, so Play asks again rather than showing Playing at 0:00 (#425).
     song_needs_reload_ = true;
     silent_since_.reset();
@@ -695,7 +730,9 @@ void Playback::move_on(bool page_said_so) {
     if (to && page_said_so && page_plays_on_into(*to) &&
         ready_for(TrackSource::Catalog) == CommandStatus::Ok) {
         play_on_into(*to);
-    } else if (!to || play_item(*to) != CommandStatus::Ok) {
+    } else if (!to) {
+        stop_song(PlaybackProblem::None);
+    } else if (play_item(*to) != CommandStatus::Ok) {
         stop_song();
     }
 }
@@ -770,7 +807,7 @@ bool Playback::on_signed_out() {
         audio_.let_page_write(true);
     }
     if (state() != PlaybackState::Stopped) {
-        stop_song();
+        stop_song(PlaybackProblem::None);
         return true;
     }
     // MusicKit still holds the full song, so Play must reload it as a preview. song_stopped_itself_

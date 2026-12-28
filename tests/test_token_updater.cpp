@@ -30,6 +30,7 @@ using am::test::TestServer;
 using std::chrono::days;
 using std::chrono::sys_seconds;
 using Outcome = TokenUpdater::Outcome;
+using am::common::PlaybackProblem;
 
 constexpr std::string_view kTeam = "TEAM456XYZ";
 
@@ -537,9 +538,13 @@ TEST_CASE("asking for a check looks at the keyring's token again", "[token-updat
     SECTION("not if Apple doesn't say") {
         site.server.answer_requests_with(imported, {.status = 503});
         (void)checks.check_now();
-        const auto second = checks.next(Outcome::UpToDate);
+        const auto second = checks.next();
         REQUIRE(second.has_value());
+        CHECK(second->outcome == Outcome::Failed);
+        CHECK(second->problem == PlaybackProblem::ServiceFailed);
         CHECK_FALSE(second->token.has_value());
+        CHECK_FALSE(second->token_works);
+        CHECK(site.keyring->saved() == imported);
     }
     SECTION("one Apple refuses is replaced") {
         site.server.answer_requests_with(imported, {.status = 401});
@@ -591,6 +596,7 @@ TEST_CASE("a song gets an imported token while the server is down", "[token-upda
     REQUIRE(second.has_value());
     CHECK(second->outcome == outcome);
     CHECK((second->token ? std::optional(second->token->text) : std::nullopt) == expected);
+    CHECK(second->token_works == expected.has_value());
     CHECK(site.keyring->saves == 0);
 }
 
@@ -684,4 +690,138 @@ TEST_CASE("quitting doesn't wait for the keyring's password prompt", "[token-upd
     site.keyring->changed.notify_all();
     CHECK(thread_ends());
     CHECK(site.keyring->saves == 0);
+}
+
+TEST_CASE("a check says what keeps a song from playing", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    site.server.answer("/token", {.body = token_until(now() + days{7})});
+    PlaybackProblem expected = PlaybackProblem::None;
+    TokenUpdater::Setup setup = site.setup();
+    SECTION("nothing") {}
+    SECTION("the server has no token") {
+        site.server.answer("/token", {.status = 503});
+        expected = PlaybackProblem::ServiceFailed;
+    }
+    SECTION("what it has isn't one") {
+        site.server.answer("/token", {.body = "<!doctype html>"});
+        expected = PlaybackProblem::ServiceFailed;
+    }
+    SECTION("Apple refuses it") {
+        site.server.answer("/v1/test", {.status = 401});
+        expected = PlaybackProblem::AccessRefused;
+    }
+    SECTION("Apple can't be asked") {
+        setup.apple_origin = "http://127.0.0.1:1";
+        expected = PlaybackProblem::NoConnection;
+    }
+    SECTION("the password prompt was dismissed") {
+        site.keyring->refuses_to_load = std::make_error_code(std::errc::permission_denied);
+        expected = PlaybackProblem::KeyringLocked;
+    }
+    SECTION("Apple is having trouble") {
+        site.server.answer("/v1/test", {.status = 503});
+        expected = PlaybackProblem::ServiceFailed;
+    }
+    SECTION("Apple wants fewer requests") {
+        site.server.answer("/v1/test", {.status = 429});
+        expected = PlaybackProblem::ServiceFailed;
+    }
+    SECTION("far too much") {
+        site.server.answer("/token", {.body = std::string(100'000, ' ')});
+        expected = PlaybackProblem::ServiceFailed;
+    }
+    SECTION("the password prompt was cancelled") {
+        site.keyring->refuses_to_save = std::make_error_code(std::errc::operation_canceled);
+        expected = PlaybackProblem::KeyringLocked;
+    }
+    SECTION("nothing to save it in") {
+        site.keyring->refuses_to_save = std::make_error_code(std::errc::function_not_supported);
+        expected = PlaybackProblem::NoKeyring;
+    }
+    SECTION("the keyring failed at it") {
+        site.keyring->refuses_to_save = std::make_error_code(std::errc::io_error);
+        expected = PlaybackProblem::SongFailed;
+    }
+    SECTION("the PC's clock is ahead, so the player takes it for an expired one") {
+        const auto real_time = now() - days{20};
+        site.server.answer("/token", {.body = token_until(real_time + days{7}),
+                                      .headers = {{"Date", http_date(real_time)}}});
+        expected = PlaybackProblem::ClockWrong;
+    }
+    Checks checks(std::move(setup));
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK(first->problem == expected);
+    CHECK(first->token_works == (expected == PlaybackProblem::None));
+}
+
+TEST_CASE("a check says whether it's sure of the saved token, and opened the keyring",
+          "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const std::string saved = token_until(now() + days{12});
+    site.keyring->token = saved;
+    site.server.answer("/token", {.body = token_until(now() + days{7})});
+    auto setup = site.setup();
+    setup.between_checks = 20ms;
+    Checks checks(std::move(setup));
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK(first->token_works);
+    CHECK(first->keyring_opened);
+    const auto second = checks.next();
+    REQUIRE(second.has_value());
+    CHECK(second->token_works);
+    CHECK_FALSE(second->keyring_opened);
+    site.server.answer_requests_with(saved, {.status = 503});
+    (void)checks.next(); // may have asked before that
+    const auto unsure = checks.next();
+    REQUIRE(unsure.has_value());
+    CHECK(unsure->outcome == Outcome::UpToDate);
+    CHECK_FALSE(unsure->token_works);
+}
+
+TEST_CASE("Apple's clock counts when the server doesn't give its own", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const auto real_time = now() - days{20};
+    site.server.answer("/token", {.body = token_until(real_time + days{7})});
+    site.server.answer("/v1/test", {.status = 200, .headers = {{"Date", http_date(real_time)}}});
+    Checks checks(site.setup());
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK(first->outcome == Outcome::Saved);
+    CHECK(first->problem == PlaybackProblem::ClockWrong);
+    CHECK_FALSE(first->token_works);
+}
+
+TEST_CASE("a song that waits hears whether it's the server or the connection", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    TokenUpdater::Setup setup = site.setup();
+    setup.url = "http://127.0.0.1:1/token";
+    PlaybackProblem expected = PlaybackProblem::ServiceFailed;
+    SECTION("Apple answers") { site.server.answer("/v1/test", {.status = 401}); }
+    SECTION("Apple has trouble itself") { site.server.answer("/v1/test", {.status = 503}); }
+    SECTION("a captive portal does") {
+        site.server.answer("/v1/test", {.status = 200, .body = "<!doctype html>"});
+        expected = PlaybackProblem::NoConnection;
+    }
+    SECTION("a proxy does") {
+        site.server.answer("/v1/test", {.status = 502});
+        expected = PlaybackProblem::NoConnection;
+    }
+    SECTION("nobody does") {
+        setup.apple_origin = "http://127.0.0.1:1";
+        expected = PlaybackProblem::NoConnection;
+    }
+    Checks checks(std::move(setup));
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK(first->problem == PlaybackProblem::NoConnection); // nobody waits, so it didn't ask Apple
+    (void)checks.check_now();
+    const auto asked = checks.next();
+    REQUIRE(asked.has_value());
+    CHECK(asked->problem == expected);
 }

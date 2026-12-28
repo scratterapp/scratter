@@ -500,7 +500,8 @@ and a cut never splits a character.
   left: the page is loaded again and configured with it before `amLoad()`. On the
   token's last day the page isn't told the next song, so that song is loaded, after
   a short gap (`src/daemon/token_swap.hpp`). With no usable token in the keyring, a
-  song or a sign-in waits for a download first.
+  song or a sign-in waits for a download first. Clients hear why a song isn't
+  playing in a `PlaybackProblemEvent`, which `amctl watch` prints.
 - **Starting before CEF is up.** A song asked for before CEF's context is
   ready picks the page the browser is created on, so it isn't lost behind the
   film the daemon started with.

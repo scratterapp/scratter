@@ -57,6 +57,7 @@ struct TrackHooks {
     std::function<bool(bool)> set_shuffle;
     std::function<bool()> shuffled;
     std::function<QueueView()> queue;
+    std::function<common::PlaybackProblem()> problem;
 };
 
 struct AuthAnswer {
@@ -94,6 +95,8 @@ class ControlServer {
 
     void broadcast_auth();
 
+    void broadcast_problem();
+
     // Tells no client: main() calls it before any connects.
     void set_equalizer(const common::EqualizerBody& wanted);
     [[nodiscard]] const common::EqualizerBody& equalizer() const { return equalizer_; }
@@ -127,6 +130,7 @@ class ControlServer {
     void send_queue_status(Client& client);
     void send_queue_list(Client& client);
     void send_auth(Client& client);
+    void send_problem(Client& client);
     void send_equalizer(Client& client);
     void send(Client& client, std::span<const std::byte> frame);
     void remove_closed_clients();
