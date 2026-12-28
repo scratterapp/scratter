@@ -388,6 +388,34 @@ TEST_CASE("a dismissed password prompt comes back only when asked", "[token-upda
     CHECK(site.server.requests() == asked);
 }
 
+TEST_CASE("asking while the second password prompt is open doesn't bring a third",
+          "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    site.keyring->refuses_to_load = std::make_error_code(std::errc::permission_denied);
+    site.server.answer("/token", {.body = token_until(now() + days{7})});
+    Checks checks(site.setup());
+    REQUIRE(checks.next(Outcome::VaultRefused).has_value());
+    {
+        std::unique_lock lock(site.keyring->mutex);
+        site.keyring->hold = true;
+        lock.unlock();
+        checks.ask_keyring_again();
+        lock.lock();
+        REQUIRE(
+            site.keyring->changed.wait_for(lock, 10s, [&] { return site.keyring->loads == 2; }));
+        lock.unlock();
+        checks.ask_keyring_again();
+        lock.lock();
+        site.keyring->hold = false;
+    }
+    site.keyring->changed.notify_all();
+    REQUIRE(checks.next(Outcome::VaultRefused).has_value());
+    std::this_thread::sleep_for(50ms);
+    const std::lock_guard lock(site.keyring->mutex);
+    CHECK(site.keyring->loads == 2);
+}
+
 TEST_CASE("a keyring that refuses isn't asked again soon", "[token-updater]") {
     Site site;
     REQUIRE(site.server.ok());
