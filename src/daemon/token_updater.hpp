@@ -240,11 +240,11 @@ class TokenUpdater {
                 }
             }
             // Someone may have imported one since the last look.
-            const std::string known = saved_ ? saved_->text : std::string();
-            if (const auto looked = look_in_vault(); !looked) {
-                return looked.error();
+            const auto other = look_in_vault();
+            if (!other) {
+                return other.error();
             }
-            if (saved_ && saved_->text != known) {
+            if (*other) {
                 const auto next = compare(*update, now);
                 if (next != Next::Save) {
                     return finish(next);
@@ -286,28 +286,30 @@ class TokenUpdater {
             return Outcome::UpToDate;
         }
 
-        // The error is what check() returns.
-        [[nodiscard]] std::expected<void, std::optional<Outcome>> look_in_vault() {
+        // Whether there's a token other than the one last seen. The error is what check() returns.
+        [[nodiscard]] std::expected<bool, std::optional<Outcome>> look_in_vault() {
             auto saved = unless_stopped([&] { return setup_.vault.load(); });
             if (!saved) {
                 return std::unexpected(std::nullopt);
             }
-            remember(std::nullopt);
             if (!*saved) {
+                remember(std::nullopt);
                 // Written over otherwise: after some password resets Windows can't ever read it.
                 if (dismissed(saved->error())) {
                     return std::unexpected(vault_failed(saved->error()));
                 }
-                return {};
+                return false;
             }
+            std::optional<net::DeveloperToken> found;
             if (std::optional<std::string>& text = **saved; text) {
-                auto token = net::read_developer_token(*text);
-                net::wipe_secret(*text);
-                if (token) {
-                    remember(std::move(*token));
+                if (auto token = net::read_developer_token(*text)) {
+                    found = std::move(*token);
                 }
+                net::wipe_secret(*text);
             }
-            return {};
+            const bool other = found && !(saved_ && saved_->text == found->text);
+            remember(std::move(found));
+            return other;
         }
 
         [[nodiscard]] std::optional<Outcome> save(const net::DeveloperToken& update) {
@@ -427,6 +429,7 @@ class TokenUpdater {
                 shared_->changed.wait_for(lock, std::min(wait, kLookAtClocks));
             }
             shared_->check_now = false;
+            shared_->vault_refused = false; // this check may be at a new prompt
             return !shared_->stopping;
         }
 
