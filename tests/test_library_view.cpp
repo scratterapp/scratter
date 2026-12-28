@@ -2982,6 +2982,143 @@ TEST_CASE("the song that plays is marked in its playlist (#636)", "[library][vie
     CHECK(drawn(1001, PlaybackState::Stopped) == drawn(9999, PlaybackState::Stopped));
 }
 
+TEST_CASE("Show playing song scrolls the playlist to it (#724)", "[library][view]") {
+    ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene{nullptr, false};
+    scene.server.answer(
+        am::net::library_playlists_request("dev", "usr", 100, "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"p.1","type":"library-playlists","attributes":{"name":"Long"}}]})"});
+    std::string body = R"({"data":[)";
+    for (int i = 0; i < 90; ++i) {
+        const std::string id = std::to_string(2001 + i);
+        body += i == 0 ? "" : ",";
+        body += R"({"id":"i.)";
+        body += id;
+        body += R"(","type":"library-songs","attributes":{"name":"Song )";
+        body += std::to_string(100 + i);
+        body += R"(","playParams":{"id":"i.1","kind":"song","catalogId":")";
+        body += id;
+        body += R"("}}})";
+    }
+    body += "]}";
+    scene.server.answer(am::net::library_playlist_tracks_request("dev", "usr", "p.1", 100, "")->url,
+                        am::test::Answer{.body = body});
+    REQUIRE(scene.wait_until_loaded());
+    scene.state.track_source = am::common::TrackSource::Catalog;
+    scene.state.track_catalog_id = 2061;
+    scene.frame();
+
+    const ImGuiWindow* pane = nullptr;
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (std::string_view{window->Name}.find("##playlist_") != std::string_view::npos) {
+            pane = window;
+        }
+    }
+    REQUIRE(pane != nullptr);
+    // Clicks the button when it's there, and says where the playlist is scrolled to.
+    const auto click_it = [&] {
+        for (int y = 120; y < 330; y += 16) { // steps that can't miss it
+            for (int across = 20; across < static_cast<int>(pane->Size.x); across += 100) {
+                const float x = pane->Pos.x + static_cast<float>(across);
+                ImGui::GetIO().AddMousePosEvent(x, static_cast<float>(y));
+                scene.frame();
+                scene.frame();
+                const ImGuiContext& g = *ImGui::GetCurrentContext();
+                if (g.HoveredWindow == pane &&
+                    g.HoveredIdPreviousFrame == g.HoveredWindow->GetID("Show playing song")) {
+                    scene.click({x, static_cast<float>(y)});
+                    scene.frame();
+                    return pane->Scroll.y;
+                }
+            }
+        }
+        return pane->Scroll.y;
+    };
+
+    SECTION("far down") {
+        const float row = ImGui::GetFontSize() * 2.7f;
+        const float scroll = click_it();
+        CHECK(scroll > row * 55.0f);
+        CHECK(scroll < row * 65.0f);
+        CHECK_FALSE(scene.view.asked_queue_request());
+        CHECK(scene.view.take_scrolled());
+        CHECK_FALSE(scene.view.take_scrolled()); // told once
+    }
+    SECTION("with the queue panel beside it") {
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        scene.click(toggle_at(size, true));
+        REQUIRE(scene.view.queue_open());
+        CHECK(click_it() > 0.0f);
+    }
+    SECTION("near the top") {
+        scene.state.track_catalog_id = 2003;
+        CHECK(click_it() < ImGui::GetFontSize() * 2.7f * 4.0f);
+    }
+    SECTION("a song that isn't in it has no button") {
+        scene.state.track_catalog_id = 9999;
+        CHECK(click_it() == 0.0f);
+        CHECK_FALSE(scene.view.take_scrolled());
+    }
+    SECTION("nothing plays") {
+        scene.state.playback = am::common::PlaybackState::Stopped;
+        CHECK(click_it() == 0.0f);
+    }
+    const auto find = [&](const char* words) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        scene.press(ImGuiKey_F);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        scene.frame();
+        scene.type(words);
+    };
+    SECTION("to its place among those the find box found") {
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        SECTION("the whole width") {}
+        SECTION("the queue panel beside it") { scene.view.set_queue_open(true); }
+        scene.state.track_catalog_id = 2070; // Song 169, the 70th of all
+        find("6");
+        REQUIRE(scene.view.found());
+        CHECK(scene.view.found()->size() == 18);
+        CHECK(scene.view.found()->at(15) == 69);
+        const float row = ImGui::GetFontSize() * 2.7f;
+        const float scroll = click_it(); // "18 of 90" is beside it
+        CHECK(scroll > row * 4.0f);
+        CHECK(scroll < row * 16.0f);
+    }
+    SECTION("only the find box when there's no room") {
+        size = {640.0f, 400.0f};
+        ImGui::GetIO().DisplaySize = size;
+        am::client::QueueView queue{&scene.library};
+        scene.view.set_queue(&queue);
+        scene.view.set_queue_open(true);
+        scene.frame();
+        scene.frame();
+        CHECK(click_it() == 0.0f);
+        find("song 160");
+        REQUIRE(scene.view.found());
+        CHECK(scene.view.found()->size() == 1);
+        CHECK(click_it() == 0.0f);
+    }
+    SECTION("the next song that plays") {
+        scene.state.track_catalog_id = 2031; // after a frame with another
+        const float scroll = click_it();
+        CHECK(scroll > ImGui::GetFontSize() * 2.7f * 25.0f);
+        CHECK(scroll < ImGui::GetFontSize() * 2.7f * 35.0f);
+    }
+    SECTION("not when the find box leaves it out") {
+        find("song 18");
+        REQUIRE(scene.view.found());
+        CHECK(scene.view.found()->size() == 11);
+        CHECK(click_it() == 0.0f);
+        CHECK_FALSE(scene.view.take_scrolled());
+    }
+}
+
 TEST_CASE("Add to queue on a playlist's song adds it and says so (#466)", "[library][queue]") {
     using am::client::Command;
     using am::client::CommandOutcome;
