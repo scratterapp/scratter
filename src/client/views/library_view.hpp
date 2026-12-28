@@ -37,6 +37,9 @@ namespace am::client {
 
 class CoverArt;
 
+// The side bar's own entries, in its order: Ctrl+1 to Ctrl+5 open them (#723).
+enum class Section : std::uint8_t { Home, Search, Albums, Songs, Settings };
+
 class LibraryView {
   public:
     // Everything passed in, here or to the setters below, must outlive the view.
@@ -127,8 +130,16 @@ class LibraryView {
     [[nodiscard]] std::string_view active_playlist_id() const { return active_playlist_id_; }
     [[nodiscard]] std::string_view active_playlist_name() const { return active_playlist_name_; }
 
+    // The section whose keys were pressed, if it can be opened. Not while a question
+    // is up or a slider is held, as for mini_chord_pressed(). Only during a frame.
+    [[nodiscard]] std::optional<Section> section_pressed(const DaemonState& state) const;
+
   private:
     void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib);
+    // Whether the side bar has it: Songs only when signed in.
+    [[nodiscard]] bool has_section(Section section, const DaemonState& state) const;
+    // What a click on it in the side bar does. It has to have it.
+    void go_to(Section section, LibraryState& lib);
     // The box and the sort menu over the playlists, and the rows they leave.
     [[nodiscard]] const std::vector<std::size_t>&
     draw_playlist_tools(const std::shared_ptr<const PlaylistListPage>& page);

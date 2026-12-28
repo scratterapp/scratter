@@ -9,6 +9,7 @@
 #include "client/views/song_rows.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <string>
 #include <string_view>
@@ -66,6 +67,77 @@ bool side_bar_item(std::string_view label, bool open) {
 }
 
 } // namespace
+
+std::optional<Section> LibraryView::section_pressed(const DaemonState& state) const {
+    const bool slider_held = ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput;
+    if (slider_held || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
+        return std::nullopt;
+    }
+    constexpr std::array kKeys{
+        std::pair{ImGuiKey_1, Section::Home},     std::pair{ImGuiKey_2, Section::Search},
+        std::pair{ImGuiKey_3, Section::Albums},   std::pair{ImGuiKey_4, Section::Songs},
+        std::pair{ImGuiKey_5, Section::Settings},
+    };
+    for (const auto& [key, section] : kKeys) {
+        if (ImGui::IsKeyChordPressed(flags(ImGuiMod_Ctrl, key)) && has_section(section, state)) {
+            return section;
+        }
+    }
+    return std::nullopt;
+}
+
+bool LibraryView::has_section(Section section, const DaemonState& state) const {
+    switch (section) {
+    case Section::Home:
+        return home_ != nullptr;
+    case Section::Search:
+        return search_ != nullptr;
+    case Section::Albums:
+        return albums_ != nullptr;
+    case Section::Songs:
+        return state.has_auth && state.auth == AuthState::SignedIn;
+    case Section::Settings:
+        return settings_ != nullptr;
+    }
+    return false;
+}
+
+void LibraryView::go_to(Section section, LibraryState& lib) {
+    switch (section) {
+    case Section::Home:
+        if (!home_open_ || item_page_) {
+            close_panes();
+            home_open_ = true;
+            home_->opened();
+        }
+        break;
+    case Section::Search:
+        if (!search_open_ || item_page_ || search_->artist_open()) {
+            close_panes();
+            search_open_ = true;
+        }
+        search_->focus_box();
+        break;
+    case Section::Albums:
+        albums_->show_all(); // from an album's page too
+        if (!albums_open_ || item_page_) {
+            close_panes();
+            albums_open_ = true;
+        }
+        break;
+    case Section::Songs:
+        if (!songs_open() || home_open_ || search_open_ || albums_open_ || settings_open_) {
+            open_songs_of(kLibrarySongsId, lib);
+        }
+        break;
+    case Section::Settings:
+        if (!settings_open_) {
+            close_panes();
+            settings_open_ = true;
+        }
+        break;
+    }
+}
 
 void LibraryView::open_screen(LibraryScreen screen) {
     if (screen == LibraryScreen::Home && home_ != nullptr) {
@@ -445,50 +517,45 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     draw_app_label(fonts);
     ImGui::Dummy({0.0f, em * 0.8f});
 
+    if (const std::optional<Section> section = section_pressed(state)) {
+        go_to(*section, lib);
+        // Or the keys pressed next stay ImGui's, not the player's.
+        ImGui::SetNavCursorVisible(false);
+    }
     if (home_ != nullptr) {
         ImGui::PushID("home");
-        if (side_bar_item("Home", home_open_) && (!home_open_ || item_page_)) {
-            close_panes();
-            home_open_ = true;
-            home_->opened();
+        if (side_bar_item("Home", home_open_)) {
+            go_to(Section::Home, lib);
         }
         ImGui::PopID();
     }
     if (search_ != nullptr) {
         ImGui::PushID("search");
-        if (side_bar_item("Search", search_open_) &&
-            (!search_open_ || item_page_ || search_->artist_open())) {
-            close_panes();
-            search_open_ = true;
-            search_->focus_box();
+        if (side_bar_item("Search", search_open_)) {
+            go_to(Section::Search, lib);
         }
         ImGui::PopID();
     }
     if (albums_ != nullptr) {
         ImGui::PushID("albums");
         if (side_bar_item("Albums", albums_open_)) {
-            albums_->show_all(); // from an album's page too
-            if (!albums_open_ || item_page_) {
-                close_panes();
-                albums_open_ = true;
-            }
+            go_to(Section::Albums, lib);
         }
         ImGui::PopID();
     }
-    const bool signed_in = state.has_auth && state.auth == AuthState::SignedIn;
+    const bool signed_in = has_section(Section::Songs, state);
     if (signed_in) {
         const bool other_pane = home_open_ || search_open_ || albums_open_ || settings_open_;
         ImGui::PushID("songs");
-        if (side_bar_item("Songs", songs_open() && !other_pane) && (!songs_open() || other_pane)) {
-            open_songs_of(kLibrarySongsId, lib);
+        if (side_bar_item("Songs", songs_open() && !other_pane)) {
+            go_to(Section::Songs, lib);
         }
         ImGui::PopID();
     }
     if (settings_ != nullptr) {
         ImGui::PushID("settings");
-        if (side_bar_item("Settings", settings_open_) && !settings_open_) {
-            close_panes();
-            settings_open_ = true;
+        if (side_bar_item("Settings", settings_open_)) {
+            go_to(Section::Settings, lib);
         }
         ImGui::PopID();
     }
