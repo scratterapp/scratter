@@ -733,13 +733,7 @@ int run_daemon(int argc, char** argv) {
                     station_wants_token = {.id = std::string(id), .number = number};
                     token_reader.start(playback->song_load()); // and for a song waiting on it
                 },
-            .station_done =
-                [&](CommandStatus status) {
-                    if (status != CommandStatus::Ok) {
-                        std::fprintf(stderr, "the station isn't played\n");
-                    }
-                    server->station_result(status);
-                },
+            .station_done = [&](CommandStatus status) { server->station_result(status); },
             .seek_page =
                 [&](microseconds to) {
                     if (cef) {
