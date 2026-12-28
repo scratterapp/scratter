@@ -2431,6 +2431,62 @@ test('MusicKit moving on to the queued song without an end still ends the song',
     assert.deepEqual(p.events(), ['am:ready', 'am:state playing', 'am:ended 1']);
 });
 
+test('MusicKit finishing the start of the song before isn\'t an end (#791)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await load(music);
+    const ends = () => p.events().filter((line) => line.startsWith('am:ended'));
+
+    // Next, before that one is heard.
+    next(p, '2', '2', '2');
+    await settle();
+    music.queues.at(-1).resolve({ items: [itemOf(2)] });
+    await settle();
+    const loaded = music.items;
+    const laters = music.laters.length;
+    music.items = [itemOf(1)];
+    music.fire('nowPlayingItemDidChange', {});
+    music.fire('mediaItemDidChange', {});
+    music.currentPlaybackTime = 0.2;
+    music.fire('playbackTimeDidChange', {});
+    assert.deepEqual(ends(), []);
+    assert.equal(music.laters.length, laters); // nor is this one heard yet
+
+    // It plays, and then MusicKit goes on to the one after, the same song again.
+    music.items = loaded;
+    heard(music);
+    music.laters.at(-1).resolve();
+    await settle();
+    assert.deepEqual(ends(), []);
+    music.position = music.items.length - 1;
+    music.fire('nowPlayingItemDidChange', {});
+    assert.deepEqual(ends(), ['am:ended 2']);
+});
+
+test('a preview isn\'t given the length of the song before (#791)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    next(p, '2', '2', '');
+    await settle();
+    music.queues.at(-1).resolve({ items: [itemOf(2)] });
+    await settle();
+    const loaded = music.items;
+    const lengths = () => p.tracks().filter((t) => t.id === '2').map((t) => t.duration_ms);
+
+    music.items = [itemOf(1)];
+    music.currentPlaybackDuration = 20;
+    music.fire('nowPlayingItemDidChange', {});
+    assert.deepEqual(lengths(), []);
+
+    music.items = loaded;
+    music.currentPlaybackDuration = 30.5;
+    music.fire('nowPlayingItemDidChange', {});
+    assert.deepEqual(lengths(), [30500]);
+});
+
 test('the same item changing again isn\'t an end', async () => {
     const p = openPage();
     const music = await configure(p);

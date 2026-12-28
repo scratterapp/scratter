@@ -255,7 +255,10 @@ function sendTrack(fallback = false) {
   const a = item.attributes ?? {};
   const preview = !music.isAuthorized;
   const full = Number(a.durationInMillis ?? item.playbackDuration) || 0;
-  const playing = Math.round(playingSeconds() * 1000);
+  // Until this song is heard, MusicKit can still be on the one before (#791).
+  const now = nowPlaying();
+  const before = !underway && now && item.id && now.id !== item.id;
+  const playing = before ? 0 : Math.round(playingSeconds() * 1000);
   // A preview's length has arrived once it's clearly shorter than the song.
   const known = !preview || (playing > 0 && (full <= 0 || playing < full - 1000));
   if (!known && (!fallback || trackSent)) return;
@@ -288,9 +291,11 @@ function sayEnded() {
 // MusicKit's song changed. Moving on to another item (the queued song) means
 // this one is over, even without the ended state: a seamless transition has
 // none. The queued song can be this one again, so its place in the queue counts too.
+// Not before this one has been heard: until then nothing is queued to move on to,
+// and MusicKit can still be finishing the start of the song before (#791).
 function onItemChanged() {
   const now = nowPlaying();
-  if (ready && item && now &&
+  if (ready && underway && item && now &&
       (now.id !== item.id || (queued && music.nowPlayingItemIndex === queued.index))) {
     sayEnded();
   }
