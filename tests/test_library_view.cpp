@@ -3185,9 +3185,10 @@ TEST_CASE("Home plays a station, once at a time (#484)", "[library][home]") {
         const am::client::CommandResult result{
             .id = sent->id, .command = Command::PlayStation, .outcome = outcome};
         scene.state.station_result = result;
-        if (at_once) {
-            scene.state.last_result = result;
-        }
+        scene.state.station_refused = at_once;
+        // Another command can have finished since.
+        scene.state.last_result = am::client::CommandResult{
+            .id = sent->id + 1, .command = Command::Pause, .outcome = CommandOutcome::Ok};
     };
     static std::string drawn;
     ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* words) {
@@ -3220,6 +3221,28 @@ TEST_CASE("Home plays a station, once at a time (#484)", "[library][home]") {
     SECTION("the daemon goes away meanwhile") {
         fails(CommandOutcome::ConnectionLost, false);
         CHECK(says("Couldn't play the station: the connection dropped"));
+    }
+    SECTION("a playlist was played meanwhile") {
+        // The lowest one in the side bar has no songs.
+        for (int at = 300; at > 0 && !scene.view.asked_queue_request(); at -= 12) {
+            scene.click({80.0f, static_cast<float>(at)});
+            scene.screen = Screen::Library;
+            for (int row = 180; row < 480 && !scene.view.home_open() &&
+                                !scene.view.asked_queue_request() && scene.wait_until_loaded();
+                 row += 32) {
+                scene.double_click({500.0f, static_cast<float>(row)});
+            }
+        }
+        REQUIRE_FALSE(scene.view.home_open());
+        REQUIRE(scene.view.asked_queue_request());
+        fails(CommandOutcome::Failed, false);
+        for (int at = 0; at < 300 && !scene.view.home_open(); at += 6) {
+            scene.click({80.0f, static_cast<float>(at)});
+            scene.screen = Screen::Library;
+        }
+        REQUIRE(scene.view.home_open());
+        CHECK_FALSE(says(kProblem));
+        return;
     }
     SECTION("signed out meanwhile") {
         scene.state.auth = am::common::AuthState::SignedOut;

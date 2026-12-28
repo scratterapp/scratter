@@ -51,12 +51,10 @@ void HomeView::follow_station(const DaemonState& state) {
         refresh_at_ = std::chrono::steady_clock::now() + refresh_after_play_;
         return;
     }
-    // The daemon refused to ask Apple, or it asked and got no songs.
-    const bool refused = state.last_result && state.last_result->id == asked &&
-                         state.last_result->outcome != CommandOutcome::Ok;
-    player_.refuse(player_.name(), result.outcome == CommandOutcome::Failed && !refused
-                                       ? "it has no songs to play right now"
-                                       : command_failure_text(result));
+    player_.refuse(player_.name(),
+                   result.outcome == CommandOutcome::Failed && !state.station_refused
+                       ? "it has no songs to play right now"
+                       : command_failure_text(result));
 }
 
 void HomeView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link,

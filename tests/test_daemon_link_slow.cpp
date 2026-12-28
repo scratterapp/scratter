@@ -304,7 +304,9 @@ TEST_CASE("the window's link plays a station and hears how it ended (#484)", "[d
     // Nothing was playing, so it's told to.
     CHECK(wait_for(l, [&](const DaemonState&) { return daemon->plays.load() == 1; }));
     CHECK(ended(l.play_station("ra.empty")) == CommandOutcome::Failed);
+    CHECK_FALSE(l.state().station_refused); // Apple was asked
     CHECK(ended(l.play_station("ra.no")) == CommandOutcome::NotSupported);
+    CHECK(l.state().station_refused);
     CHECK(ended(l.play_station("not a station")) == CommandOutcome::BadRequest);
 
     const RequestId last = l.play_station("ra.silent");

@@ -147,6 +147,7 @@ struct DaemonLink::Impl {
             s.last_result = CommandResult{id, command, outcome};
             if (command == Command::PlayStation && outcome != CommandOutcome::Ok) {
                 s.station_result = s.last_result; // no StationResultEvent follows
+                s.station_refused = true;
             }
         });
     }
@@ -216,6 +217,7 @@ struct DaemonLink::Impl {
     void finish_station(RequestId id, CommandOutcome outcome) {
         publish([&](DaemonState& s) {
             s.station_result = CommandResult{id, Command::PlayStation, outcome};
+            s.station_refused = false;
         });
     }
 
