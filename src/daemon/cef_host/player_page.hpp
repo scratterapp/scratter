@@ -177,7 +177,11 @@ function sayError(number, kind, error) {
 async function songError(mine, error, kind = errorKind(error)) {
   if (mine !== loads || errorSent === mine) return;
   errorSent = mine;
-  if ((kind === 'other' || kind === 'license') && await tokenRefused()) kind = 'token';
+  if (kind === 'other' || kind === 'license') {
+    // A request without an answer ends like this in Chromium, also the licence's (#810).
+    const noAnswer = /Failed to fetch/.test(`${error?.description} ${error?.message}`);
+    if (await tokenRefused()) kind = 'token'; else if (noAnswer) kind = 'network';
+  }
   if (mine !== loads) return;
   if (mine === stopLoad && wanted !== 'play') {
     stopLoadFailed = true;

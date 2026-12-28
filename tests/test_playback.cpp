@@ -7,6 +7,7 @@
 #include "daemon/audio_engine/sine_generator.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -35,6 +36,9 @@ using am::daemon::frames_in;
 using am::daemon::is_film;
 using am::daemon::kEndOfSongGrace;
 using am::daemon::kPageSilence;
+using am::daemon::kReconnectedAfter;
+using am::daemon::kReconnectEvery;
+using am::daemon::kReconnectLimit;
 using am::daemon::PageError;
 using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
@@ -115,6 +119,7 @@ struct Fixture {
     PlaybackState state_when_done = PlaybackState::Stopped;
     // Only given to Playback when `timed`, so other tests see every press load at once.
     std::chrono::steady_clock::time_point clock{};
+    std::chrono::system_clock::time_point wall_clock{};
     bool timed;
     int page_reloads = 0;
     bool page_has_token = true;
@@ -124,7 +129,10 @@ struct Fixture {
         playback.emplace(*audio, sine, setup, hooks());
     }
 
-    void advance(std::chrono::milliseconds by) { clock += by; }
+    void advance(std::chrono::milliseconds by) {
+        clock += by;
+        wall_clock += by;
+    }
 
     PlaybackHooks hooks() {
         return PlaybackHooks{
@@ -177,6 +185,7 @@ struct Fixture {
             .now = timed ? std::function<std::chrono::steady_clock::time_point()>(
                                [this] { return clock; })
                          : nullptr,
+            .wall_now = [this] { return wall_clock; },
         };
     }
 
@@ -2471,7 +2480,8 @@ TEST_CASE("a network error reloads the page and retries the song once", "[playba
     const std::uint64_t second = f.playback->song_load();
     CHECK(second != first);
     CHECK(f.playback->judge(error_of(PageError::Network, first)) == PageVerdict::Ignore);
-    CHECK(f.playback->judge(error_of(PageError::Network, second)) == PageVerdict::Stop);
+    CHECK(f.playback->judge(error_of(PageError::Network, second)) ==
+          PageVerdict::WaitForConnection);
     CHECK(f.page_reloads == 1);
 }
 
@@ -3308,4 +3318,277 @@ TEST_CASE("a client's songs are the user's, whoever it says added them", "[playb
     CHECK(f.playback->append(std::vector{posing}) == CommandStatus::Ok);
     CHECK(f.playback->play_next(std::vector{posing}) == CommandStatus::Ok);
     CHECK(f.added_by() == std::vector{User, User, User});
+}
+
+namespace {
+
+// Song 7 has played to 1:40 when the connection goes, and has failed twice.
+struct OutageFixture : SongFixture {
+    static constexpr microseconds kSpot = 100s;
+
+    OutageFixture() : SongFixture({song(7), song(8), song(9)}, 0, true) {
+        advance(1s); // past the queue's own settling
+        playback->take_song(track_of(7, playback->song_load()).track);
+        move_to(kSpot);
+        fail();
+        fail();
+        forget();
+    }
+
+    // As main_daemon.cpp does.
+    void hear(PageEvent event) {
+        switch (playback->judge(event)) {
+        case PageVerdict::TakeTrack:
+            playback->take_song(std::move(event.track));
+            playback->after_state_change();
+            return;
+        case PageVerdict::Retry:
+            playback->retry_song();
+            return;
+        case PageVerdict::WaitForConnection:
+            playback->wait_for_connection();
+            return;
+        case PageVerdict::Stop:
+            playback->stop_song();
+            return;
+        case PageVerdict::Skip:
+            playback->next_or_stop();
+            return;
+        case PageVerdict::PlayNext:
+            playback->song_ended();
+            return;
+        case PageVerdict::Ignore:
+        case PageVerdict::AddSimilar:
+            return;
+        }
+    }
+
+    void fail(PageError why = PageError::Network) { hear(error_of(why, playback->song_load())); }
+    void load_works() { hear(track_of(playback->song_id(), playback->song_load())); }
+
+    void wait(std::chrono::milliseconds time) {
+        advance(time);
+        playback->tick();
+    }
+
+    void forget() {
+        calls.clear();
+        songs_requested.clear();
+        page_seeks.clear();
+        page_reloads = 0;
+    }
+
+    void connection_returns() {
+        wait(kReconnectEvery);
+        load_works();
+        playback->tick();
+    }
+
+    [[nodiscard]] bool stays_stopped() {
+        forget();
+        for (auto waited = 0s; waited < 2 * kReconnectLimit; waited += 1s) {
+            wait(1s);
+            load_works();
+        }
+        return songs_requested.empty() && playback->state() != PlaybackState::Playing;
+    }
+};
+
+} // namespace
+
+TEST_CASE("a song the connection stopped goes on from where it was (#810)", "[playback][outage]") {
+    OutageFixture f;
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    f.wait(kReconnectEvery - 1ms);
+    CHECK(f.songs_requested.empty());
+    f.wait(1ms);
+    CHECK(f.calls == std::vector<std::string>{"reload_page", "request_song"});
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+
+    f.fail();
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    f.wait(kReconnectEvery - 1ms);
+    CHECK(f.songs_requested.size() == 1);
+    f.wait(1ms);
+    CHECK(f.songs_requested.size() == 2);
+
+    f.forget();
+    f.load_works();
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    CHECK(f.page_seeks == std::vector<microseconds>{f.kSpot});
+    f.playback->tick();
+    CHECK(f.called("seeked"));
+    CHECK(f.audio->state() == PlaybackState::Playing);
+    CHECK(f.position() == f.kSpot);
+    CHECK(f.songs_requested.empty());
+}
+
+TEST_CASE("after five minutes a song the connection stopped stays stopped (#810)",
+          "[playback][outage]") {
+    OutageFixture f;
+    SECTION("tried all along") {
+        while (f.songs_requested.size() < 100) {
+            const std::size_t before = f.songs_requested.size();
+            f.wait(kReconnectEvery);
+            if (f.songs_requested.size() == before) {
+                break;
+            }
+            f.fail();
+        }
+        CHECK(f.songs_requested.size() == kReconnectLimit / kReconnectEvery - 1);
+    }
+    SECTION("a try that was under way") {
+        f.wait(kReconnectLimit - 1s);
+        REQUIRE(f.songs_requested.size() == 1);
+        f.advance(1s);
+        f.load_works();
+        CHECK(f.playback->state() == PlaybackState::Stopped);
+    }
+    SECTION("while the computer slept, when only the wall clock goes on") {
+        f.wait(kReconnectEvery);
+        REQUIRE(f.songs_requested.size() == 1);
+        f.wall_clock += 8h;
+        f.load_works();
+        CHECK(f.playback->state() == PlaybackState::Stopped);
+    }
+    CHECK(f.stays_stopped());
+
+    f.forget();
+    f.command(PlaybackState::Playing);
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+}
+
+TEST_CASE("what the user does meanwhile keeps a song from starting by itself (#810)",
+          "[playback][outage]") {
+    OutageFixture f;
+    const bool trying = GENERATE(false, true);
+    CAPTURE(trying);
+    if (trying) {
+        f.wait(kReconnectEvery);
+    }
+    SECTION("Stop") {
+        f.command(PlaybackState::Stopped);
+        CHECK(f.stays_stopped());
+    }
+    SECTION("Pause") {
+        f.command(PlaybackState::Paused);
+        CHECK(f.stays_stopped());
+        CHECK(f.playback->state() == PlaybackState::Paused);
+    }
+    SECTION("signing out") {
+        (void)f.playback->on_signed_out();
+        CHECK(f.stays_stopped());
+    }
+    SECTION("another song, then Stop") {
+        REQUIRE(f.playback->play_from_queue(2, f.playback->queue().revision()) ==
+                CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 9);
+        f.command(PlaybackState::Stopped);
+        CHECK(f.stays_stopped());
+    }
+    SECTION("removing the song") {
+        REQUIRE(f.playback->remove(0, f.playback->queue().revision()) == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.stays_stopped());
+    }
+    SECTION("a seek") {
+        if (f.playback->seek(5s) == CommandStatus::Ok) { // refused while the length isn't known
+            f.playback->tick();
+            CHECK(f.stays_stopped());
+        }
+    }
+}
+
+TEST_CASE("a pause before the song failed for good keeps it from starting (#810)",
+          "[playback][outage]") {
+    SongFixture f({song(7), song(8)}, 0, true);
+    f.playback->retry_song();
+    f.command(PlaybackState::Paused);
+    REQUIRE(f.playback->judge(error_of(PageError::Network, f.playback->song_load())) ==
+            PageVerdict::WaitForConnection);
+    f.playback->wait_for_connection();
+    f.songs_requested.clear();
+    f.advance(kReconnectEvery);
+    f.playback->tick();
+    CHECK(f.songs_requested.empty());
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+}
+
+TEST_CASE("only a lost connection makes a song start by itself (#810)", "[playback][outage]") {
+    OutageFixture f;
+    const PageError why = GENERATE(PageError::Token, PageError::License, PageError::NotFound,
+                                   PageError::NotPlayable, PageError::Other);
+    SECTION("the song stops for another reason") {
+        f.wait(kReconnectEvery);
+        f.load_works();
+        f.playback->tick();
+        if (why != PageError::NotFound && why != PageError::NotPlayable) { // those are skipped
+            f.fail(why);
+            CHECK(f.stays_stopped());
+        }
+    }
+    SECTION("a try ends in one") {
+        f.wait(kReconnectEvery);
+        f.fail(why);
+        CHECK(f.playback->song_id() == 7);
+        CHECK(f.stays_stopped());
+    }
+}
+
+TEST_CASE("a page that says nothing during a try counts as a failed one (#810)",
+          "[playback][outage]") {
+    OutageFixture f;
+    f.wait(kReconnectEvery);
+    f.wait(kPageSilence);
+    CHECK(f.called("page_silent"));
+    f.wait(kReconnectEvery);
+    CHECK(f.songs_requested.size() == 2);
+    f.load_works();
+    CHECK(f.playback->state() == PlaybackState::Playing);
+}
+
+TEST_CASE("a song that keeps failing after it came back still ends (#810)", "[playback][outage]") {
+    OutageFixture f;
+    int starts = 0;
+    for (auto waited = 0s; waited < 3 * kReconnectLimit; waited += kReconnectEvery) {
+        f.wait(kReconnectEvery);
+        f.load_works();
+        f.playback->tick();
+        if (f.playback->state() == PlaybackState::Playing) {
+            ++starts;
+            f.wait(1s);
+            f.fail();
+        }
+    }
+    CHECK(starts > 1);
+    CHECK(f.stays_stopped());
+}
+
+TEST_CASE("a second drop later in the song gets five minutes of its own (#810)",
+          "[playback][outage]") {
+    OutageFixture f;
+    f.wait(kReconnectLimit - 2 * kReconnectEvery);
+    f.load_works();
+    f.playback->tick();
+    REQUIRE(f.playback->state() == PlaybackState::Playing);
+    f.move_to(f.kSpot + kReconnectedAfter);
+    f.wait(kReconnectedAfter);
+    f.fail();
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    f.connection_returns();
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    CHECK(f.position() == f.kSpot + kReconnectedAfter);
+}
+
+TEST_CASE("queue changes during a try reach the page once the song is back (#810)",
+          "[playback][outage]") {
+    OutageFixture f;
+    f.wait(kReconnectEvery);
+    f.next_songs.clear();
+    REQUIRE(f.playback->remove(1, f.playback->queue().revision()) == CommandStatus::Ok);
+    CHECK(f.next_songs.empty());
+    f.load_works();
+    CHECK(f.next_songs == std::vector<std::uint64_t>{9});
+    CHECK(f.playback->state() == PlaybackState::Playing);
 }

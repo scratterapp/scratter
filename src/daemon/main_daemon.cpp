@@ -759,7 +759,8 @@ int run_daemon(int argc, char** argv) {
                                  "%llu\n",
                                  static_cast<unsigned long long>(playback->song_id()));
                 },
-            .now = [] { return std::chrono::steady_clock::now(); }});
+            .now = [] { return std::chrono::steady_clock::now(); },
+            .wall_now = [] { return std::chrono::system_clock::now(); }});
 
     // A swapped-out page of the ring buffer would make the audio thread wait
     // for the disk. Not fatal if the OS says no, just less safe.
@@ -1008,7 +1009,8 @@ int run_daemon(int argc, char** argv) {
             raise_window();
             return;
         }
-        const bool state_changed = playback->set_state(state);
+        // A volume change mustn't count as a choice of what plays.
+        const bool state_changed = request.kind != Kind::SetVolume && playback->set_state(state);
         if (!state_changed && volume == audio->volume()) {
             return;
         }
@@ -1244,6 +1246,17 @@ int run_daemon(int argc, char** argv) {
             return;
         case PageVerdict::Stop:
             playback->stop_song();
+            return;
+        case PageVerdict::WaitForConnection:
+            if (playback->state() == PlaybackState::Playing) {
+                std::fprintf(stderr,
+                             "no connection; trying Apple Music song %llu again every %lld s for "
+                             "%lld minutes\n",
+                             static_cast<unsigned long long>(playback->song_id()),
+                             static_cast<long long>(am::daemon::kReconnectEvery.count()),
+                             static_cast<long long>(am::daemon::kReconnectLimit.count()));
+            }
+            playback->wait_for_connection();
             return;
         case PageVerdict::AddSimilar:
             if (const std::size_t added = playback->add_similar(event.songs); added > 0) {

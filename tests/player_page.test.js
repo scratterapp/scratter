@@ -989,6 +989,30 @@ test('after a refused developer token, a new one plays and is the one asked abou
     assert.equal(p.events().at(-1), 'am:error 2 other Something broke');
 });
 
+// What MusicKit reports when the licence's request gets no answer.
+const kNoLicenceAnswer = { errorCode: 'MEDIA_SESSION',
+                           message: 'MEDIA_KEY: TypeError: Failed to fetch' };
+
+test('a licence request that got no answer is a network error (#810)', async () => {
+    const answers = [
+        [(ask) => ask.reject(new TypeError('Failed to fetch')), 'network'],
+        [(ask) => ask.resolve({ status: 200 }), 'network'], // back by the time the page asks
+        [refuseToken, 'token'], // a 401 without CORS headers fails to fetch too
+    ];
+    for (const [answer, kind] of answers) {
+        const p = openPage();
+        const music = await configure(p);
+        p.page.amLoad('1', '1');
+        await load(music);
+        music.fire('mediaPlaybackError', kNoLicenceAnswer);
+        await settle();
+        answer(p.asks[0]);
+        await settle();
+        assert.equal(p.events().at(-1), `am:error 1 ${kind} MEDIA_SESSION: ` +
+                                        kNoLicenceAnswer.message);
+    }
+});
+
 test('a load that fails with a good developer token, or no answer, keeps its own error', async () => {
     const answers = [
         (ask) => ask.resolve({ status: 200 }),

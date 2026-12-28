@@ -519,7 +519,12 @@ and a cut never splits a character.
     not-found` and `am:error not-playable`, which skip the song, as Apple Music
     does. A song's first `am:error network` or `am:error token` loads the page
     again and asks for the song once more (#373, #765), after a refused
-    token only if the keyring has a different one. After the last item, and on
+    token only if the keyring has a different one. After a second `network`
+    error playback stops too, but the daemon loads the page and the song again
+    every `kReconnectEvery` (10 seconds) for up to `kReconnectLimit` (5 minutes),
+    with the page told to stop, and plays on from the same spot at the first
+    `am:track` (#810). A failed request for the licence counts as `network`, a
+    refused one doesn't. After the last item, and on
     any other `am:error` (which would fail for every song after it too),
     playback stops: clients see a
     `PlaybackStateEvent` with Stopped, and the queue stays. Whatever loads

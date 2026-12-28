@@ -119,6 +119,7 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
     // An am:ended or am:error still waiting must not stop the new source.
     call(hooks_.drop_page_events);
     seeking_.reset();
+    end_outage();
     switching_ = Switch{.to = to,
                         .catalog_id = item.catalog_id,
                         .queue_index = index,
@@ -373,6 +374,12 @@ CommandStatus Playback::seek(microseconds to) {
     if (resume == PlaybackState::Stopped) {
         resume = PlaybackState::Paused;
     }
+    end_outage();
+    start_seek(to, resume);
+    return CommandStatus::Ok;
+}
+
+void Playback::start_seek(microseconds to, PlaybackState resume) {
     seeking_ = Seek{.to = to, .resume = resume};
     audio_.set_state(PlaybackState::Paused);
     audio_.discard();
@@ -381,7 +388,6 @@ CommandStatus Playback::seek(microseconds to) {
         call(hooks_.seek_page, to);
     }
     call(hooks_.tick_soon);
-    return CommandStatus::Ok;
 }
 
 // Play after a song stopped by itself asks the page for it again from 0, or clients would see
@@ -416,6 +422,7 @@ bool Playback::set_state(PlaybackState wanted) noexcept {
     if (heading_to() == TrackSource::None) {
         return false;
     }
+    end_outage(); // also for a Stop while it's stopped
     if (state() == wanted) {
         return false;
     }
@@ -453,6 +460,7 @@ void Playback::tick() {
     }
     end_song_if_stuck();
     reload_page_if_silent();
+    check_connection();
     find_similar_if_last();
 }
 
@@ -508,6 +516,15 @@ std::chrono::steady_clock::time_point Playback::now() const {
     return hooks_.now ? hooks_.now() : std::chrono::steady_clock::now();
 }
 
+std::chrono::system_clock::time_point Playback::wall_now() const {
+    return hooks_.wall_now ? hooks_.wall_now() : std::chrono::system_clock::now();
+}
+
+microseconds Playback::spot() const noexcept {
+    return seeking_ ? seeking_->to
+                    : microseconds{static_cast<std::int64_t>(audio_.position_micros())};
+}
+
 void Playback::page_asked() {
     if (!silent_since_) {
         silent_since_ = now();
@@ -515,8 +532,7 @@ void Playback::page_asked() {
     if (std::exchange(retried_load_, 0) != song_load_ || !uses_page(source_)) {
         return;
     }
-    const microseconds at =
-        seeking_ ? seeking_->to : microseconds{static_cast<std::int64_t>(audio_.position_micros())};
+    const microseconds at = spot();
     if (at > microseconds::zero()) {
         call(hooks_.seek_page, at);
     }
@@ -534,7 +550,9 @@ void Playback::reload_page_if_silent() {
         return;
     }
     call(hooks_.page_silent);
-    if (song_retried_) {
+    if (trying_again()) {
+        wait_for_connection();
+    } else if (song_retried_) {
         stop_song();
     } else {
         retry_song();
@@ -655,10 +673,77 @@ void Playback::retry_song() {
     request_song(false);
 }
 
+void Playback::wait_for_connection() {
+    if (switching_) {
+        return;
+    }
+    if (!trying_again()) {
+        if (state() != PlaybackState::Playing) {
+            stop_song();
+            return;
+        }
+        Outage outage = outage_.value_or(Outage{.since = now(), .wall_since = wall_now()});
+        outage.at = spot();
+        stop_song();
+        outage_ = outage;
+    }
+    outage_->trying = false;
+    outage_->next_try = now() + kReconnectEvery;
+    silent_since_.reset();
+}
+
+void Playback::end_outage() noexcept {
+    if (outage_ && outage_->trying) {
+        silent_since_.reset(); // the page's answer doesn't count any more
+    }
+    outage_.reset();
+}
+
+bool Playback::outage_too_long() const {
+    return outage_ && (now() - outage_->since >= kReconnectLimit ||
+                       wall_now() - outage_->wall_since >= kReconnectLimit);
+}
+
+bool Playback::trying_again() const { return outage_ && outage_->trying && !outage_too_long(); }
+
+// The page is loaded again for each try, as MusicKit may not have loaded either. It's told to stop
+// meanwhile, so nothing is heard and clients go on seeing Stopped.
+void Playback::check_connection() {
+    if (!outage_ || switching_) {
+        return;
+    }
+    if (!song_needs_reload_) { // it plays again
+        if (!seeking_ && spot() >= outage_->at + kReconnectedAfter) {
+            end_outage();
+        }
+        return;
+    }
+    if (outage_too_long()) {
+        end_outage();
+        return;
+    }
+    if (!outage_->trying && now() >= outage_->next_try) {
+        outage_->trying = true;
+        call(hooks_.reload_page);
+        request_song(false);
+    }
+}
+
+void Playback::play_on_after_outage() {
+    outage_->trying = false;
+    song_needs_reload_ = false;
+    song_stopped_itself_ = false;
+    refresh_next_song(); // the queue may have changed since the page was asked
+    const microseconds whole = length();
+    start_seek(whole > microseconds::zero() ? std::min(outage_->at, whole) : outage_->at,
+               PlaybackState::Playing);
+}
+
 void Playback::stop_song() {
     if (switching_) {
         return;
     }
+    end_outage();
     // The page has no song now, so Play asks again rather than showing Playing at 0:00 (#425).
     song_needs_reload_ = true;
     silent_since_.reset();
@@ -713,6 +798,7 @@ void Playback::play_on_into(std::size_t index) {
     song_ = {};
     song_track_load_ = 0;
     song_retried_ = false;
+    end_outage();
     at_end_since_.reset();
     request_song(false);
     audio_.set_position_frames(0);
@@ -769,6 +855,7 @@ bool Playback::on_signed_out() {
         stop_song();
         return true;
     }
+    end_outage();
     // MusicKit still holds the full song, so Play must reload it as a preview. song_stopped_itself_
     // stays false so a manual Stop carries over to the next switch.
     song_needs_reload_ = true;
@@ -783,10 +870,11 @@ bool Playback::on_signed_out() {
     return false;
 }
 
-PageVerdict Playback::judge(const PageEvent& event) const noexcept {
+PageVerdict Playback::judge(const PageEvent& event) const {
     // During a switch the page still speaks for the old source; after a load is invalidated, its
     // late events must not advance the queue.
-    if (switching_ || song_needs_reload_) {
+    const bool trying = trying_again();
+    if (switching_ || (song_needs_reload_ && !trying)) {
         return PageVerdict::Ignore;
     }
     const bool song_plays = source_ == TrackSource::Catalog;
@@ -817,13 +905,19 @@ PageVerdict Playback::judge(const PageEvent& event) const noexcept {
             return PageVerdict::Ignore;
         }
         if (event.kind == PageEventKind::Ended) {
-            return PageVerdict::PlayNext;
+            return trying ? PageVerdict::Ignore : PageVerdict::PlayNext;
         }
         // Skip an unplayable song. Other errors would fail every song, except that one network
         // error may be MusicKit wedged (#373), and the keyring may have a newer token (#765).
         if ((event.error == PageError::Network || event.error == PageError::Token) &&
             !song_retried_) {
             return PageVerdict::Retry;
+        }
+        if (event.error == PageError::Network) {
+            return PageVerdict::WaitForConnection;
+        }
+        if (trying) {
+            return PageVerdict::Stop; // the connection is back, and something else is wrong
         }
         return event.error == PageError::NotFound || event.error == PageError::NotPlayable
                    ? PageVerdict::Skip
@@ -837,6 +931,9 @@ void Playback::take_song(PageTrack song) {
     song_track_load_ = song_load_;
     silent_since_.reset();
     set_audio_length();
+    if (trying_again()) {
+        play_on_after_outage();
+    }
 }
 
 } // namespace am::daemon
