@@ -1001,6 +1001,64 @@ test('a load that fails with a good developer token, or no answer, keeps its own
     }
 });
 
+// A song whose details came from Apple's cache, which MusicKit then doesn't start: no error.
+async function loadSilently(p) {
+    const music = await configure(p);
+    music.playbackState = S.none;
+    p.page.amLoad('1', '1');
+    await settle();
+    music.queues[0].resolve(queueOf());
+    await settle();
+    assert.equal(music.played, 1);
+    assert.equal(p.asks.length, 1);
+    return music;
+}
+
+test('a song that silently doesn\'t start with a refused developer token is am:error token (#767)',
+     async () => {
+    for (const state of [S.none, S.stopped]) {
+        const p = openPage();
+        const music = await loadSilently(p);
+        music.playbackState = state;
+        refuseToken(p.asks[0]);
+        await settle();
+        assert.equal(p.events().at(-1),
+                     'am:error 1 token NOT_STARTED: MusicKit did not start the song');
+    }
+});
+
+test('a song that hasn\'t started yet is no error with a good developer token', async () => {
+    const p = openPage();
+    await loadSilently(p);
+    await takeToken(p);
+    assert.deepEqual(p.events(), ['am:ready']);
+});
+
+test('a song that starts, or is paused or replaced, while Apple is asked is no error', async () => {
+    const changes = [
+        (p, music) => music.state(S.playing),
+        (p) => p.page.amPause(),
+        (p) => p.page.amStop(),
+        (p) => p.page.amLoad('2', '2'),
+    ];
+    for (const change of changes) {
+        const p = openPage();
+        change(p, await loadSilently(p));
+        refuseToken(p.asks[0]);
+        await settle();
+        assert.deepEqual(p.events().filter((line) => line.startsWith('am:error')), []);
+    }
+});
+
+test('a song that plays doesn\'t ask about the developer token', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.playbackState = S.playing;
+    p.page.amLoad('1', '1');
+    await load(music);
+    assert.deepEqual(p.asks, []);
+});
+
 test('an answer about the developer token after the next amLoad is ignored', async () => {
     const p = openPage();
     await failLoad(p, refusedLoads()[0]);
@@ -1754,6 +1812,21 @@ test('a changeToMediaAtIndex() that fails falls back to setQueue', async () => {
     assert.equal(music.played, 2);
     assert.deepEqual(p.tracks().map((t) => [t.load, t.id]), [['1', '1'], ['2', '2']]);
     assert.ok(!p.am().some((line) => line.startsWith('am:error')));
+});
+
+test('a queued song that silently doesn\'t start with a refused token is am:error token (#767)',
+     async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    next(p, '2', '2');
+    await settle();
+    music.playbackState = S.stopped;
+    music.changes[0].resolve();
+    await settle();
+    refuseToken(p.asks[0]);
+    await settle();
+    assert.equal(p.events().at(-1), 'am:error 2 token NOT_STARTED: MusicKit did not start the song');
 });
 
 test('MusicKit moving past the queued song falls back to setQueue, which says why', async () => {

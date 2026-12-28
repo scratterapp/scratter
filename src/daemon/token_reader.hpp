@@ -101,7 +101,9 @@ class TokenReader {
 
     // A read already under way answers this request instead.
     void start(std::uint64_t request, Want want = Want::AnyToken) {
-        want_ = want;
+        if (want == Want::NewToken) {
+            want_ = want; // until take(), also when a sign-in asks for any token meanwhile
+        }
         std::lock_guard lock(shared_->mutex);
         shared_->wanted = request;
         if (shared_->reading) {
@@ -131,9 +133,13 @@ class TokenReader {
             std::lock_guard lock(shared_->mutex);
             result = std::exchange(shared_->result, std::nullopt);
         }
-        if (result && result->token) {
+        if (!result) {
+            return result;
+        }
+        const Want want = std::exchange(want_, Want::AnyToken);
+        if (result->token) {
             const std::size_t hash = std::hash<std::string>{}(*result->token);
-            if (std::exchange(last_hash_, hash) == hash && want_ == Want::NewToken) {
+            if (std::exchange(last_hash_, hash) == hash && want == Want::NewToken) {
                 net::wipe_secret(*result->token);
                 result->token = std::unexpected("the keyring has no newer developer token; sign "
                                                 "one and import it with `amapi token import`");
