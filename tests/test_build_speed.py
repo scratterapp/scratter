@@ -149,8 +149,12 @@ message(STATUS "RESULT:IMGUI=${{FETCHCONTENT_SOURCE_DIR_IMGUI}}")
         ccache = make_executable(tools / "ccache")
         args = ["-DAM_USE_FAST_LINKER=OFF", "-DCMAKE_FIND_USE_CMAKE_SYSTEM_PATH=OFF"]
         found = {"PATH": str(tools)}
+        # An empty folder: on Windows CMake doesn't configure without a PATH.
+        empty = self.root / "empty"
+        empty.mkdir()
+        none = {"PATH": str(empty)}
         # CI names its launcher in the environment.
-        named = {"PATH": "", "CMAKE_C_COMPILER_LAUNCHER": "ccache", "CMAKE_CXX_COMPILER_LAUNCHER": "ccache"}
+        named = {**none, "CMAKE_C_COMPILER_LAUNCHER": "ccache", "CMAKE_CXX_COMPILER_LAUNCHER": "ccache"}
         for env, launcher in ((found, ccache), (named, "ccache")):
             with self.subTest(launcher=launcher):
                 values, _ = self.configure_none(args, env, preamble="set(MSVC TRUE)")
@@ -166,7 +170,7 @@ message(STATUS "RESULT:IMGUI=${{FETCHCONTENT_SOURCE_DIR_IMGUI}}")
         self.assertEqual(values["MSVC_DBG"], "")
 
         # Without a cache, or with another launcher, MSVC's own defaults stay.
-        for env in ({"PATH": ""}, {"PATH": "", "CMAKE_CXX_COMPILER_LAUNCHER": "other"}):
+        for env in (none, {**none, "CMAKE_CXX_COMPILER_LAUNCHER": "other"}):
             with self.subTest(env=env):
                 values, _ = self.configure_none(args, env, preamble="set(MSVC TRUE)")
                 self.assertEqual(values["MSVC_DBG"], "")
