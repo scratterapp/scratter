@@ -1842,6 +1842,30 @@ TEST_CASE("the queue button opens the queue as a panel on the right and closes i
     CHECK(s.scene.view.search_open());
 }
 
+TEST_CASE("a remembered queue panel is open from the start, at the song that plays (#727)",
+          "[library][view][queue]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    Scene scene;
+    scene.view.set_queue_open(true);
+    CHECK_FALSE(scene.view.queue_open()); // there's no queue to show
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    scene.view.set_queue_open(true);
+    CHECK(scene.view.queue_open());
+    set_queue_state(scene.state, 60, 40, 2);
+    REQUIRE(scene.wait_until_loaded());
+    scene.frame();
+    CHECK(queue.current_row() == std::optional<std::size_t>{40});
+    const ImGuiWindow* rows = nullptr;
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (std::string_view{window->Name}.find("##rows_") != std::string_view::npos) {
+            rows = window;
+        }
+    }
+    REQUIRE(rows != nullptr);
+    CHECK(rows->Scroll.y > 0.0f);
+}
+
 TEST_CASE("the queue panel and the player bar draw cleanly at the smallest size (#376)",
           "[library][view][queue]") {
     for (const ImVec2 size : {ImVec2{640.0f, 400.0f}, ImVec2{960.0f, 600.0f}}) {
@@ -4782,6 +4806,36 @@ TEST_CASE("an album and a playlist from the catalog can be saved (#674)", "[libr
         pick_row(s.scene, 3);
         CHECK(wait_for_saved_note(s.scene) == "\xE2\x80\x9CRoad Mix\xE2\x80\x9D is a favorite now");
     }
+}
+
+TEST_CASE("an album's and a playlist's link is their page at Apple, if they have one (#722)",
+          "[library][view]") {
+    using am::client::item_link;
+    CHECK(item_link("/v1/catalog/us/albums/55") == "https://music.apple.com/album/55");
+    CHECK(item_link("/v1/catalog/ca/playlists/pl.66") == "https://music.apple.com/playlist/pl.66");
+    CHECK(item_link("/v1/catalog/ca/playlists/pl.pm-20e9f373").empty()); // one user's mix
+    CHECK(item_link("/v1/me/library/albums/l.5").empty());
+    CHECK(item_link("/v1/me/library/playlists/p.5").empty());
+    CHECK(item_link("").empty());
+}
+
+TEST_CASE("Copy link on an album copies its page at Apple and says so (#722)", "[library][view]") {
+    const Headless imgui{{960.0f, 600.0f}};
+    // Not the real clipboard.
+    static std::string copied;
+    copied.clear();
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        copied = text;
+    };
+    ItemSearchScene s;
+    s.show_items();
+    (void)s.open_album_menu();
+    pick_row(s.scene, 4); // after Favorite
+    CHECK(copied == "https://music.apple.com/album/55");
+    CHECK(Scene::open_popups() == 0);
+    CHECK(s.scene.view.song_menu().note() == "Copied the link to \xE2\x80\x9CSampler\xE2\x80\x9D");
+    CHECK_FALSE(s.scene.view.asked_queue_request());
+    CHECK_FALSE(s.scene.view.item_page_open());
 }
 
 TEST_CASE("what can't be saved has no entries for it (#674)", "[library][save]") {
