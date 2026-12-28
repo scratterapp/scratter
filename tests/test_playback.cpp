@@ -192,7 +192,9 @@ struct Fixture {
             .now = timed ? std::function<std::chrono::steady_clock::time_point()>(
                                [this] { return clock; })
                          : nullptr,
-            .wall_now = [this] { return wall_clock; },
+            .wall_now = timed ? std::function<std::chrono::system_clock::time_point()>(
+                                    [this] { return wall_clock; })
+                              : nullptr,
         };
     }
 
@@ -3446,8 +3448,10 @@ TEST_CASE("a song the connection stopped goes on from where it was (#810)", "[pl
     f.wait(1ms);
     CHECK(f.calls == std::vector<std::string>{"reload_page", "request_song"});
     CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.playback->length() == 200s);
 
     f.fail();
+    CHECK(f.playback->length() == 200s);
     CHECK(f.playback->state() == PlaybackState::Stopped);
     f.wait(kReconnectEvery - 1ms);
     CHECK(f.songs_requested.size() == 1);
@@ -3536,10 +3540,9 @@ TEST_CASE("what the user does meanwhile keeps a song from starting by itself (#8
         CHECK(f.stays_stopped());
     }
     SECTION("a seek") {
-        if (f.playback->seek(5s) == CommandStatus::Ok) { // refused while the length isn't known
-            f.playback->tick();
-            CHECK(f.stays_stopped());
-        }
+        REQUIRE(f.playback->seek(5s) == CommandStatus::Ok);
+        f.playback->tick();
+        CHECK(f.stays_stopped());
     }
 }
 
@@ -3593,6 +3596,8 @@ TEST_CASE("a page that says nothing during a try counts as a failed one (#810)",
 
 TEST_CASE("a song that keeps failing after it came back still ends (#810)", "[playback][outage]") {
     OutageFixture f;
+    // So it also plays when the five minutes are up, which mustn't start them over.
+    const auto plays_for = GENERATE(1s, 25s);
     int starts = 0;
     for (auto waited = 0s; waited < 3 * kReconnectLimit; waited += kReconnectEvery) {
         f.wait(kReconnectEvery);
@@ -3600,7 +3605,9 @@ TEST_CASE("a song that keeps failing after it came back still ends (#810)", "[pl
         f.playback->tick();
         if (f.playback->state() == PlaybackState::Playing) {
             ++starts;
-            f.wait(1s);
+            for (auto played = 0s; played < plays_for; played += 1s) {
+                f.wait(1s);
+            }
             f.fail();
         }
     }

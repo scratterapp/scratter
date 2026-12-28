@@ -62,7 +62,9 @@ microseconds Playback::length_of(TrackSource of) const noexcept {
         return microseconds{0};
     }
     if (of == TrackSource::Catalog) {
-        return song_known() ? song_length(song_) : microseconds{0};
+        // During an outage every try has a new load number, but it's still the song we know.
+        const bool known = song_known() || (outage_ && song_.catalog_id == song_id_);
+        return known ? song_length(song_) : microseconds{0};
     }
     return is_film(of) ? kTestFilmLength : tone_length_;
 }
@@ -590,7 +592,7 @@ void Playback::reload_page_if_silent() {
         return;
     }
     call(hooks_.page_silent);
-    if (trying_again()) {
+    if (outage_ && outage_->trying) {
         wait_for_connection();
     } else if (song_retried_) {
         stop_song();
@@ -738,6 +740,7 @@ void Playback::wait_for_connection() {
         outage.at = spot();
         stop_song(PlaybackProblem::NoConnection);
         outage_ = outage;
+        set_audio_length();
     }
     set_problem(PlaybackProblem::NoConnection); // a good token can have ended it (token_is_fine())
     outage_->trying = false;
