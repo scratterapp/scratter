@@ -27,9 +27,9 @@ const kStep = 10; // seek_driver.cpp's too
 const kSongSeconds = 200;
 const kAheadSeconds = 60; // how far ahead MusicKit loads
 const kMusicKitSeek = 250;
+const kRepeat = 250; // MusicKit drops a play() or pause() this soon after the last one (#787)
 const kFetch = 400;
 const kLoad = 400;
-const kLeftoverSeconds = 0.5;
 
 const S = {
     none: 0, loading: 1, playing: 2, paused: 3, stopped: 4, ended: 5,
@@ -73,13 +73,10 @@ class FakeElement {
         this.loaded = [0, 0];
         this.playing = false;
         this.endless = false;
-        this.leftover = null;
     }
-    get paused() { return !this.playing; }
-    pause() { this.playing = false; }
     get currentTime() { return this.time; }
     set currentTime(seconds) { this.time = Math.min(seconds, kSongSeconds); }
-    get duration() { return this.endless || this.leftover ? Infinity : kSongSeconds; }
+    get duration() { return this.endless ? Infinity : kSongSeconds; }
     get ended() { return this.time >= this.duration; }
     get buffered() { return { length: 1, start: () => this.loaded[0], end: () => this.loaded[1] }; }
     get sounding() {
@@ -93,13 +90,12 @@ class FakeElement {
         }
         this.playing = true;
     }
-    // True once it has played to the end (past any leftover joined audio).
+    // True once it has played to the end.
     advance(ms) {
         if (!this.sounding) return false;
-        const limit = this.leftover ? kSongSeconds + kLeftoverSeconds : kSongSeconds;
         this.time += ms / 1000;
-        this.loaded[1] = Math.min(Math.max(this.loaded[1], this.time + kAheadSeconds), limit);
-        return this.time >= limit;
+        this.loaded[1] = Math.min(Math.max(this.loaded[1], this.time + kAheadSeconds), kSongSeconds);
+        return this.time >= kSongSeconds;
     }
 }
 
@@ -119,6 +115,12 @@ class FakeMusic {
         this.isAuthorized = false;
         this.token = '';
         this.currentPlaybackDuration = kSongSeconds;
+        this.calledAt = {};
+    }
+    drops(name) {
+        const last = this.calledAt[name] ?? -Infinity;
+        this.calledAt[name] = this.clock.now;
+        return this.clock.now < last + kRepeat;
     }
     get musicUserToken() { return this.token; }
     set musicUserToken(token) {
@@ -133,24 +135,20 @@ class FakeMusic {
             items: this.items,
             item: (index) => this.items[index],
             remove: (index) => {
-                const [removed] = this.items.splice(index, 1);
-                // MusicKit keeps the already-joined next song's audio in the buffer (#706).
-                if (removed && !this.element.leftover) {
-                    this.element.leftover = Number(removed.id);
-                    this.element.loaded[1] = Math.max(this.element.loaded[1],
-                                                      kSongSeconds + kLeftoverSeconds);
-                }
+                this.items.splice(index, 1);
                 this.updateEnd();
             },
         };
     }
     addEventListener(name, listener) { (this.listeners[name] ??= []).push(listener); }
     fire(name, event = {}) { for (const listener of this.listeners[name] ?? []) listener(event); }
-    state(state) { this.fire('playbackStateDidChange', { state }); }
+    state(state) {
+        this.playbackState = state;
+        this.fire('playbackStateDidChange', { state });
+    }
     updateEnd() { this.element.endless = this.nowPlayingItemIndex + 1 < this.items.length; }
     goTo(index, at = 0) {
         this.nowPlayingItemIndex = index;
-        this.element.leftover = null;
         this.element.time = at;
         this.element.load(at);
         this.updateEnd();
@@ -171,13 +169,17 @@ class FakeMusic {
         this.element.playing = false;
         await this.clock.wait(kLoad);
         this.goTo(index);
-        await this.play();
+        this.start();
     }
     async play() {
+        if (!this.drops('play')) this.start();
+    }
+    start() {
         this.element.play();
         this.state(S.playing);
     }
     pause() {
+        if (this.drops('pause')) return;
         this.element.playing = false;
         this.state(S.paused);
     }
@@ -225,6 +227,7 @@ class Player {
         this.page = {
             console: { log: (line) => this.lines.push(String(line)) },
             document: { addEventListener() {}, querySelectorAll: () => [this.music.element] },
+            performance: { now: () => this.clock.now },
             setTimeout: (run, ms) => this.clock.after(ms, run),
             clearTimeout: (id) => this.clock.cancel(id),
             MusicKit: { PlaybackStates: S, configure: async () => this.music },
@@ -280,11 +283,7 @@ class Player {
             await new Promise((next) => setImmediate(next));
             this.music.advance(kStep);
             const { element, nowPlayingItem } = this.music;
-            const past = element.leftover && element.time >= kSongSeconds;
-            const level = element.sounding
-                ? levelOf(past ? element.leftover : Number(nowPlayingItem.id),
-                          past ? element.time - kSongSeconds : element.time)
-                : 0;
+            const level = element.sounding ? levelOf(Number(nowPlayingItem.id), element.time) : 0;
             const before = this.level;
             const status = await this.command(`step ${level.toFixed(6)}`);
             this.level = status.level;
@@ -427,6 +426,33 @@ test('of several quick seeks the last one plays on', async () => {
     }
 });
 
+test('a seek soon after Play from pause is heard (#787)', async () => {
+    for (const wait of [20, 60, 120, 200, 300]) {
+        await withPlayer({ at: 40 }, async (player) => {
+            await player.command('pause');
+            await player.listen(600);
+            await player.command('play');
+            await player.listen(wait);
+            playsOn(await player.seek(60), { limit: kLoadedLimit + kRepeat });
+        });
+    }
+});
+
+test('Pause soon after a seek stops MusicKit too (#787)', async () => {
+    await withPlayer({ at: 40 }, async (player) => {
+        await player.listen(600);
+        await player.seek(60, 100);
+        await player.command('pause');
+        await player.listen(3000);
+        assert.ok(!player.music.isPlaying, 'MusicKit plays on behind the pause');
+        await player.command('play');
+        const sounds = await player.listen(1000);
+        const back = firstHeard(sounds, -1);
+        playsWithoutGap(sounds.slice(back),
+                        { what: 'after the pause', song: 1, from: sounds[back].position });
+    });
+});
+
 test('a seek while paused stays silent, and play goes on from there', async () => {
     for (const [to, limit] of [[70, kLoadedLimit], [150, kLoadLimit]]) {
         for (const wait of [0, 2000]) {
@@ -442,32 +468,48 @@ test('a seek while paused stays silent, and play goes on from there', async () =
     }
 });
 
-test('removing the next song mid-song never plays its leftover audio (#706)', async () => {
-    // Repeat One turned on: repeats song 1 without playing any of song 2.
-    await withPlayer({ at: 199 }, async (player) => {
-        await player.command('repeat-one');
-        const sounds = await player.listen(3000);
-        assert.ok(sounds.every(({ spot }) => spot?.song !== 2), 'song 2 is never heard');
-        const restart = sounds.findIndex(({ spot }) => spot?.song === 1 && spot.at < 5);
-        assert.notEqual(restart, -1, 'song 1 repeats from its start');
-        playsWithoutGap(sounds.slice(restart), { what: 'repeat-one', song: 1, from: 0 });
-    });
-
-    // Last song removed: stops without playing any of song 2.
-    await withPlayer({ at: 199 }, async (player) => {
-        await player.command('remove 1');
-        const sounds = await player.listen(2000);
-        assert.ok(sounds.every(({ spot }) => spot?.song !== 2), 'song 2 is never heard');
-        assert.equal(sounds.at(-1).state, 'stopped');
-    });
-
-    // Repeat One on then off again: song 2 starts once from 0, with no false start.
-    await withPlayer({ at: 199 }, async (player) => {
-        await player.command('repeat-one');
-        await player.command('repeat-off');
-        const sounds = await player.listen(3000);
-        const first2 = sounds.findIndex(({ spot }) => spot?.song === 2);
-        assert.notEqual(first2, -1, 'song 2 plays');
-        playsWithoutGap(sounds.slice(first2), { what: 'repeat-one then off', song: 2, from: 0 });
-    });
+test('Pause right before am:ended at a joined change, then Play, starts the next song at 0 (#711)', async () => {
+    // With a Pause and Play just before it, MusicKit drops this Pause (#787).
+    for (const [wait, first] of [[200, []], [750, []], [1200, []], [200, ['pause', 'play']]]) {
+        await withPlayer({ at: 198 }, async (player) => {
+            // Real MusicKit starts playing before changeToMediaAtIndex() resolves, and ignores
+            // seekToTime() on a full song before it has been heard.
+            const { music } = player;
+            music.changeToMediaAtIndex = async (index) => {
+                music.element.playing = false;
+                await music.clock.wait(100);
+                music.goTo(index);
+                music.start();
+                await music.clock.wait(600);
+            };
+            const seek = music.seekToTime.bind(music);
+            music.seekToTime = async (seconds) => {
+                if (music.currentPlaybackTime === 0) {
+                    await music.clock.wait(kMusicKitSeek);
+                    return;
+                }
+                await seek(seconds);
+            };
+            await player.listen(1000);
+            for (const press of first) await player.command(press);
+            await player.listen(50);
+            // MusicKit crosses into song 2 and posts am:ended 1 while Pause arrives at the daemon.
+            music.element.time = 199.99;
+            player.clock.advance(kStep);
+            music.advance(kStep);
+            await player.send('pause');
+            await player.command('step 0');
+            const paused = await player.listen(wait);
+            assert.ok(paused.slice(5).every(({ spot, state }) => !spot && state === 'paused'),
+                      `sound leaked while paused (${wait} ms wait)`);
+            await player.command('play');
+            const sounds = await player.listen(2000);
+            const back = sounds.findIndex(({ spot }) => spot);
+            assert.notEqual(back, -1, `silent after Play (${wait} ms wait)`);
+            assert.ok(sounds[back].passed <= kLoadLimit,
+                      `${sounds[back].passed} ms of silence after Play (${wait} ms wait)`);
+            playsWithoutGap(sounds.slice(back),
+                            { what: `after Pause before am:ended (${wait} ms)`, song: 2, from: 0 });
+        });
+    }
 });

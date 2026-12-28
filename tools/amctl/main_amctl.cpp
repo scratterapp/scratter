@@ -4,7 +4,7 @@
 // amctl_args.hpp).
 //
 //   amctl pause          sends PauseReq and prints the daemon's answer
-//   amctl volume 30      sends SetVolumeReq
+//   amctl volume 30      sends SetVolumeReq (volume +5 changes it from what it is)
 //   amctl load tone      sends LoadTrackReq
 //   amctl seek 1:23      sends SeekReq (seek +10 jumps from where it is)
 //   amctl next           sends NextTrackReq (previous: PreviousTrackReq)
@@ -20,16 +20,18 @@
 //                        QueueRemoveReq (queue move: QueueMoveReq, queue play:
 //                        QueuePlayItemReq)
 //   amctl queue clear    sends QueueClearReq
+//   amctl quit           sends QuitReq
 //   amctl ping           sends Ping and prints how long the Pong took
 //   amctl auth           sends AuthEscalationReq and prints where the Apple
 //                        ID sign-in stands (auth sign-out forgets it)
+//   amctl current        prints the TrackChangedEvent the daemon sends after its hello
 //   amctl watch          prints each PlaybackStateEvent and TrackChangedEvent
 //                        as it arrives, and the queue (asked for with
 //                        QueueGetReq) each time a QueueChangedEvent says it
 //                        changed
 //   amctl status         reads the telemetry page; no IPC at all
 //
-// Run it with no arguments for the full list. Exit codes: 0 when the daemon
+// `amctl help` prints the full list. Exit codes: 0 when the daemon
 // did what was asked, 1 when it said no or couldn't be reached, 2 for bad
 // arguments.
 //
@@ -391,7 +393,7 @@ int ping(Connection& c) {
     }
 }
 
-// ---- amctl watch -------------------------------------------------------------
+// ---- amctl watch and amctl current -------------------------------------------------------------
 
 void print_state(const PlaybackStateBody& state, bool json) {
     if (json) {
@@ -460,6 +462,16 @@ void print_track(const TrackChangedBody& track, bool json) {
     std::fflush(stdout);
 }
 
+void print_problem(PlaybackProblem problem, bool had_one, bool json) {
+    const std::string name(am::amctl::problem_name(problem));
+    if (json) {
+        std::printf("{\"problem\":\"%s\"}\n", name.c_str());
+    } else if (problem != PlaybackProblem::None || had_one) {
+        std::printf("problem   %s\n", name.c_str());
+    }
+    std::fflush(stdout);
+}
+
 // "tone", "song 1440833098": the words `amctl queue` takes.
 std::string item_name(const QueueItem& item) {
     std::string name(am::amctl::source_name(item.source));
@@ -491,6 +503,21 @@ void print_queue(const QueueList& queue, bool json) {
     std::fflush(stdout);
 }
 
+// What's loaded comes after the hello, by itself.
+int show_track(Connection& c, bool json) {
+    const auto event = wait_for(c, Opcode::TrackChangedEvent);
+    if (!event) {
+        return kExitFailed;
+    }
+    const auto track = decode_body<TrackChangedBody>(event->payload);
+    if (!track) {
+        std::fprintf(stderr, "the daemon sent a track amctl can't read\n");
+        return kExitFailed;
+    }
+    print_track(*track, json);
+    return kExitOk;
+}
+
 std::optional<QueueList> read_queue(const Frame& frame) {
     auto queue = decode_queue_list(frame.header.opcode, frame.payload);
     if (!queue) {
@@ -515,6 +542,7 @@ int watch(Connection& c, bool json) {
     std::optional<std::uint32_t> printed_revision;
     std::optional<std::uint32_t> newest_revision; // from the last QueueChangedEvent
     bool list_asked_for = false;
+    bool had_problem = false;
     auto ask_if_behind = [&] {
         if (list_asked_for || newest_revision == printed_revision) {
             return true;
@@ -570,6 +598,16 @@ int watch(Connection& c, bool json) {
             }
             continue;
         }
+        if (frame->header.opcode == Opcode::PlaybackProblemEvent) {
+            const auto body = decode_body<PlaybackProblemBody>(frame->payload);
+            if (!body) {
+                std::fprintf(stderr, "the daemon sent a problem amctl can't read\n");
+                return kExitFailed;
+            }
+            print_problem(body->problem, had_problem, json);
+            had_problem = body->problem != PlaybackProblem::None;
+            continue;
+        }
         if (frame->header.opcode != Opcode::PlaybackStateEvent) {
             continue;
         }
@@ -603,12 +641,12 @@ std::optional<QueueList> get_queue(Connection& c) {
     return read_queue(*frame);
 }
 
-int show_queue(Connection& c) {
+int show_queue(Connection& c, bool json) {
     const auto queue = get_queue(c);
     if (!queue) {
         return kExitFailed;
     }
-    print_queue(*queue, false);
+    print_queue(*queue, json);
     return kExitOk;
 }
 
@@ -895,12 +933,24 @@ int send_request(Connection& c, const Arguments& args) {
         what = "stop";
         sent = send_frame(*c.channel, encode_header(make_header(Opcode::StopReq, kRequestSeqId)));
         break;
-    case Command::Volume:
-        what = "volume " + std::to_string(args.volume_percent);
-        sent = send_frame(*c.channel,
-                          encode_message(make_header(Opcode::SetVolumeReq, kRequestSeqId),
-                                         SetVolumeBody{.volume_percent = args.volume_percent}));
+    case Command::Volume: {
+        std::uint8_t now = 0;
+        if (args.volume_direction != 0) {
+            // From what it is in the event that follows the HelloAck.
+            const auto event = wait_for(c, Opcode::PlaybackStateEvent);
+            const auto state = event ? read_state(*event) : std::nullopt;
+            if (!state) {
+                return kExitFailed;
+            }
+            now = state->volume_percent;
+        }
+        const std::uint8_t percent = am::amctl::volume_target(args, now);
+        what = "volume " + std::to_string(percent);
+        sent =
+            send_frame(*c.channel, encode_message(make_header(Opcode::SetVolumeReq, kRequestSeqId),
+                                                  SetVolumeBody{.volume_percent = percent}));
         break;
+    }
     case Command::Repeat:
         what = "repeat " + std::string(am::amctl::repeat_name(args.repeat_mode));
         sent = send_frame(*c.channel,
@@ -959,6 +1009,10 @@ int send_request(Connection& c, const Arguments& args) {
         sent =
             send_frame(*c.channel, encode_header(make_header(Opcode::NextTrackReq, kRequestSeqId)));
         break;
+    case Command::Quit:
+        what = "quit";
+        sent = send_frame(*c.channel, encode_header(make_header(Opcode::QuitReq, kRequestSeqId)));
+        break;
     case Command::QueueClear:
         what = "queue clear";
         sent = send_frame(*c.channel,
@@ -993,7 +1047,9 @@ int send_request(Connection& c, const Arguments& args) {
     }
     case Command::Toggle: // turned into Play or Pause above
     case Command::Ping:   // main() sends these elsewhere; listed to keep the switch complete
+    case Command::Help:
     case Command::Status:
+    case Command::Current:
     case Command::Watch:
     case Command::ShowQueue:
     case Command::QueueRemove:
@@ -1036,6 +1092,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "amctl: %s\n\n%s", args.error().c_str(), am::amctl::kUsage.data());
         return kExitBadArguments;
     }
+    if (args->command == Command::Help) {
+        std::fputs(am::amctl::kUsage.data(), stdout);
+        return kExitOk;
+    }
     if (args->command == Command::Status) {
         return show_status(*args);
     }
@@ -1047,10 +1107,12 @@ int main(int argc, char** argv) {
     switch (args->command) {
     case Command::Ping:
         return ping(*connection);
+    case Command::Current:
+        return show_track(*connection, args->json);
     case Command::Watch:
         return watch(*connection, args->json);
     case Command::ShowQueue:
-        return show_queue(*connection);
+        return show_queue(*connection, args->json);
     case Command::QueueRemove:
     case Command::QueueMove:
     case Command::QueuePlay:

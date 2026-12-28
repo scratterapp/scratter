@@ -9,12 +9,14 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const html = execFileSync(process.argv[2], { encoding: 'utf8' });
-const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-assert.equal(inline.length, 2, 'the page has two inline scripts');
+assert.equal(html.includes('<script>'), false, 'no inline script without a nonce');
+const inline = [...html.matchAll(/<script nonce="([^"]+)">([\s\S]*?)<\/script>/g)];
+assert.equal(inline.length, 2, 'the page has two inline scripts with nonces');
+assert.equal(inline[0][1], inline[1][1], 'both inline scripts carry the same nonce');
 assert.ok(inline[0].index < html.indexOf('musickit.js'), 'the stand-in comes before MusicKit JS');
 assert.ok(inline[1].index > html.indexOf('musickit.js'), 'the page\'s script comes after it');
-const storageScript = new vm.Script(inline[0][1], { filename: 'sign_in_server.hpp (storage)' });
-const pageScript = new vm.Script(inline[1][1], { filename: 'sign_in_server.hpp (page)' });
+const storageScript = new vm.Script(inline[0][2], { filename: 'sign_in_server.hpp (storage)' });
+const pageScript = new vm.Script(inline[1][2], { filename: 'sign_in_server.hpp (page)' });
 
 const kUserToken = 'user-token';
 

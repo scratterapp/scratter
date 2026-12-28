@@ -1,5 +1,7 @@
 #include "client/user_library.hpp"
 
+#include "client/access_text.hpp"
+
 #include "client/catalog_search.hpp"
 #include "net/developer_token.hpp"
 #include "net/http_client.hpp"
@@ -38,8 +40,6 @@ std::size_t arena_bytes_for(std::size_t body_bytes, std::size_t max_bytes) noexc
     return std::clamp(doubled, kMinPageArenaBytes, max_bytes);
 }
 
-constexpr std::string_view kImportHint = "amapi token import <file> (docs/SETUP.md)";
-
 void wipe_tokens(LibraryTokens& tokens) noexcept {
     net::wipe_secret(tokens.developer_token);
     net::wipe_secret(tokens.user_token);
@@ -66,15 +66,12 @@ std::optional<Failure> check_http_status(const net::HttpResponse& response) {
     if (response.status == 401) {
         return Failure{.status = LibraryStatus::NoToken,
                        .wipe_cached_tokens = true,
-                       .message = "Apple refused the developer token (401): it's expired, "
-                                  "revoked, or wasn't signed by a MusicKit key. Save a new one "
-                                  "with " +
-                                  std::string{kImportHint}};
+                       .message = std::string{access_refused_text()}};
     }
     if (response.status == 403) {
         return Failure{.status = LibraryStatus::NoToken,
                        .wipe_cached_tokens = true,
-                       .message = "Apple refused the sign-in token (403). Sign out and sign in "
+                       .message = "Apple refused the sign-in (403). Sign out and sign in "
                                   "again with an Apple Music subscription"};
     }
     if (response.status == 429) {
@@ -94,7 +91,8 @@ std::string not_added_reason(const net::HttpResponse& response, std::string_view
     }
     switch (response.status) {
     case 401:
-        return "Apple refused the developer token (401)";
+        return downloads_token() ? "Couldn't get access to Apple Music"
+                                 : "Apple refused the developer token (401)";
     case 403:
         return "Apple didn't allow it (403)";
     case 404:
@@ -137,7 +135,8 @@ struct PendingFetch {
 } // namespace
 
 std::expected<LibraryTokens, std::string>
-library_tokens_from_keyring(std::string_view user_service, std::string_view developer_service) {
+library_tokens_from_keyring(std::string_view user_service, std::string_view developer_service,
+                            std::stop_token stop) {
     auto developer_vault = pal::CredentialVault::open(developer_service);
     if (!developer_vault) {
         return std::unexpected("Can't open the keyring: " + developer_vault.error().message());
@@ -146,25 +145,26 @@ library_tokens_from_keyring(std::string_view user_service, std::string_view deve
     if (!vault) {
         return std::unexpected("Can't open the keyring: " + vault.error().message());
     }
-    auto dev = developer_token_from_vault(*developer_vault);
-    if (!dev) {
-        return std::unexpected(std::move(dev.error()));
-    }
+    // First, so someone signed out isn't kept waiting for a token still being downloaded.
     auto user = vault->load(pal::kMusicUserTokenSecret);
     if (!user) {
-        net::wipe_secret(*dev);
         return std::unexpected("Can't read the keyring: " + user.error().message());
     }
     if (!*user || (*user)->empty()) {
-        net::wipe_secret(*dev);
         return std::unexpected("Sign in with your Apple ID to view your library");
+    }
+    auto dev = developer_token_from_vault(*developer_vault, {.stop = std::move(stop)});
+    if (!dev) {
+        net::wipe_secret(**user);
+        return std::unexpected(std::move(dev.error()));
     }
     return LibraryTokens{.developer_token = std::move(*dev), .user_token = std::move(**user)};
 }
 
 LibraryTokenSource keyring_token_source(std::string user_service, std::string developer_service) {
-    return [user = std::move(user_service), developer = std::move(developer_service)] {
-        return library_tokens_from_keyring(user, developer);
+    return [user = std::move(user_service),
+            developer = std::move(developer_service)](std::stop_token stop) {
+        return library_tokens_from_keyring(user, developer, std::move(stop));
     };
 }
 
@@ -191,6 +191,7 @@ struct UserLibrary::Impl {
     std::condition_variable add_done; // state.add isn't Adding any more
     LibraryState state;
     bool stopping = false;
+    std::stop_source stop; // for token_source()
     bool reading_tokens = false;
     LibraryTokens tokens;
 
@@ -397,10 +398,11 @@ struct UserLibrary::Impl {
                 reading_tokens = true;
                 token_reads.fetch_add(1, std::memory_order_relaxed);
                 lock.unlock();
-                auto read = token_source();
+                auto read = token_source(stop.get_token());
                 lock.lock();
                 reading_tokens = false;
                 if (stopping) {
+                    work_changed.notify_all();
                     if (read) {
                         wipe_tokens(*read);
                     }
@@ -427,7 +429,8 @@ struct UserLibrary::Impl {
                 }
                 if (!read || !has_tokens(*read)) {
                     std::string err =
-                        read ? std::string{"Missing Apple Music token"} : std::move(read.error());
+                        read ? std::string{"Sign in with your Apple ID to view your library"}
+                             : std::move(read.error());
                     if (read) {
                         wipe_tokens(*read);
                     }
@@ -664,7 +667,7 @@ struct UserLibrary::Impl {
                     return true;
                 }
                 failure =
-                    Failure{.message = request ? "The sign-in token was cleared; try again"
+                    Failure{.message = request ? "The sign-in was cleared; try again"
                                                : "Can't read Apple's answer (invalid next link)"};
             }
             if (failure && failure->wipe_cached_tokens) {
@@ -763,7 +766,7 @@ struct UserLibrary::Impl {
                     return true;
                 }
                 failure =
-                    Failure{.message = request ? "The sign-in token was cleared; try again"
+                    Failure{.message = request ? "The sign-in was cleared; try again"
                                                : "Can't read Apple's answer (invalid next link)"};
             }
             if (failure) {
@@ -1073,7 +1076,7 @@ struct UserLibrary::Impl {
             }
             publish_failure(fetch, Failure{.status = LibraryStatus::NoToken,
                                            .wipe_cached_tokens = false,
-                                           .message = "The sign-in token was cleared; try again"});
+                                           .message = "The sign-in was cleared; try again"});
             return;
         }
 
@@ -1218,11 +1221,14 @@ UserLibrary::UserLibrary(UserLibraryOptions options, LibraryTokenSource tokens,
 UserLibrary::~UserLibrary() {
     bool reading = false;
     {
-        const std::scoped_lock lock(impl_->mutex);
+        std::unique_lock lock(impl_->mutex);
         impl_->stopping = true;
-        reading = impl_->reading_tokens;
+        impl_->stop.request_stop();
+        impl_->work_changed.notify_all();
+        // Long enough to stop waiting for a download, but not for a password prompt.
+        reading = !impl_->work_changed.wait_for(lock, std::chrono::milliseconds{100},
+                                                [&] { return !impl_->reading_tokens; });
     }
-    impl_->work_changed.notify_all();
     if (impl_->thread.joinable()) {
         if (reading) {
             impl_->thread.detach();

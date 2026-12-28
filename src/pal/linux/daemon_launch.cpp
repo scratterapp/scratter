@@ -13,6 +13,8 @@
 #include <utility>
 
 #include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -24,6 +26,67 @@ std::error_code last_error() noexcept { return {errno, std::system_category()}; 
 bool is_plain_file_name(std::string_view name) {
     return !name.empty() && name != "." && name != ".." &&
            name.find_first_of(std::string_view("/\0", 2)) == std::string_view::npos;
+}
+
+class UniqueFd {
+  public:
+    explicit UniqueFd(int fd) noexcept : fd_(fd) {}
+    UniqueFd(UniqueFd&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
+    UniqueFd& operator=(UniqueFd&& other) noexcept {
+        std::swap(fd_, other.fd_);
+        return *this;
+    }
+    UniqueFd(const UniqueFd&) = delete;
+    UniqueFd& operator=(const UniqueFd&) = delete;
+    ~UniqueFd() {
+        if (fd_ >= 0) {
+            ::close(fd_);
+        }
+    }
+    [[nodiscard]] int get() const noexcept { return fd_; }
+
+  private:
+    int fd_;
+};
+
+// Keeps the last run's log as .old and starts a new one. A daemon that's still running keeps its
+// log, and what the new one prints is added to it. The lock tells: the daemon's standard output
+// holds it for as long as it lives.
+std::expected<UniqueFd, std::error_code> open_log(const std::filesystem::path& log_path) {
+    const auto open_file = [&] -> std::expected<UniqueFd, std::error_code> {
+        UniqueFd log(::open(log_path.c_str(),
+                            join_flags<int>(O_WRONLY, O_CREAT, O_APPEND, O_CLOEXEC), 0600));
+        if (log.get() < 0) {
+            return std::unexpected(last_error());
+        }
+        return log;
+    };
+    auto log = open_file();
+    if (!log) {
+        return log;
+    }
+    struct stat info{};
+    if (::fstat(log->get(), &info) != 0) {
+        return std::unexpected(last_error());
+    }
+    if (::flock(log->get(), LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK) {
+        return log;
+    }
+    if (info.st_size == 0) {
+        return log;
+    }
+    std::filesystem::path old = log_path;
+    old += ".old";
+    std::error_code error;
+    std::filesystem::rename(log_path, old, error);
+    if (error) {
+        return std::unexpected(error);
+    }
+    log = open_file();
+    if (log) {
+        (void)::flock(log->get(), LOCK_EX | LOCK_NB);
+    }
+    return log;
 }
 
 bool has_zero_byte(const std::string& arg) { return arg.contains('\0'); }
@@ -76,20 +139,13 @@ std::expected<LaunchedDaemon, std::error_code> launch_daemon(const std::filesyst
     if (!folder) {
         return std::unexpected(folder.error());
     }
-    // If two daemons start at once, the first one's log goes on in the .old file.
     std::filesystem::path log_path = *folder / log_name;
-    std::filesystem::path old = log_path;
-    old += ".old";
-    std::error_code error;
-    std::filesystem::rename(log_path, old, error);
-    if (error && error != std::errc::no_such_file_or_directory) {
-        return std::unexpected(error);
+    const auto log = open_log(log_path);
+    if (!log) {
+        return std::unexpected(log.error());
     }
 
-    child_process::SpawnOptions options;
-    ::posix_spawn_file_actions_addopen(&options.actions, STDOUT_FILENO, log_path.c_str(),
-                                       join_flags<int>(O_WRONLY, O_CREAT, O_TRUNC, O_APPEND), 0600);
-    ::posix_spawn_file_actions_adddup2(&options.actions, STDOUT_FILENO, STDERR_FILENO);
+    child_process::SpawnOptions options(log->get());
     // So it doesn't keep the folder the window was started from in use.
     ::posix_spawn_file_actions_addchdir_np(&options.actions, program.parent_path().c_str());
     const auto pid = child_process::start(program, args, options);

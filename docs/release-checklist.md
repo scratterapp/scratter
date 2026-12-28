@@ -8,8 +8,9 @@ the first three items are open questions, not chores. None of this is legal advi
 
 ## Making the draft
 
-Set the version in the root `CMakeLists.txt` and in `packaging/linux/PKGBUILD`, merge
-that, then tag it on `main` with a signed tag and push the tag:
+Set the version in the root `CMakeLists.txt` and in `packaging/linux/PKGBUILD` and merge
+that. Run the "Arch package" workflow by hand on `main` and wait for it to pass. Then tag
+that commit with a signed tag and push the tag:
 
 ```sh
 git tag -s v0.1.0 -m "Scratter 0.1.0"

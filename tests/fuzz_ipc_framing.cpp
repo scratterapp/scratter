@@ -155,6 +155,9 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
     case Opcode::AuthStatusEvent:
         check_body<AuthStatusBody>(payload);
         break;
+    case Opcode::PlaybackProblemEvent:
+        check_body<PlaybackProblemBody>(payload);
+        break;
     case Opcode::SignInPageEvent:
         check_body<SignInPageBody>(payload);
         if (const auto body = decode_body<SignInPageBody>(payload)) {
@@ -170,6 +173,9 @@ void check_payload(Opcode opcode, std::span<const std::byte> payload) {
     case Opcode::PreviousTrackReq:
     case Opcode::QueueGetReq:
     case Opcode::QueueClearReq:
+    case Opcode::QuitReq:
+    case Opcode::WindowClosingReq:
+    case Opcode::QuitEvent:
         if (expect_no_body(payload).has_value() != payload.empty()) {
             std::abort();
         }

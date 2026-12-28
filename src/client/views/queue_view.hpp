@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
+#include <utility>
 
 namespace am::client {
 
@@ -34,7 +36,19 @@ class QueueView {
 
     [[nodiscard]] std::optional<QueueEdit> draw(const Fonts& fonts, const DaemonState& state);
 
+    // The song Copy link was picked for, once.
+    struct Linked {
+        std::uint64_t catalog_id = 0;
+        std::string title; // empty while it isn't known
+    };
+    [[nodiscard]] std::optional<Linked> take_linked() {
+        return std::exchange(linked_, std::nullopt);
+    }
+
     void scroll_to_current() { scroll_to_current_ = true; }
+
+    // True once after asking ImGui to scroll, which only takes effect on the next frame.
+    [[nodiscard]] bool take_scrolled() { return std::exchange(scrolled_, false); }
 
     // While true the window has to keep drawing, though the mouse doesn't move.
     [[nodiscard]] bool scrolling() const { return scrolling_; }
@@ -69,7 +83,9 @@ class QueueView {
     // row under the mouse is another song's, so they're dropped.
     std::shared_ptr<const common::QueueList> edited_list_;
     std::optional<std::size_t> dragged_;
+    std::optional<Linked> linked_;
     bool scrolling_ = false;
+    bool scrolled_ = false;
     float grabbed_at_ = 0.0f; // how far below the row's top the mouse took it
     bool moved_ = false;      // this press became a drag, so letting go isn't a click
 };
