@@ -68,6 +68,7 @@ struct Fixture {
     std::string socket_name;
     int quits = 0;
     int last_window_closed = 0;
+    bool quit_with_last_window = false;
 
     Fixture() {
         auto made = Reactor::create();
@@ -95,7 +96,13 @@ struct Fixture {
                                           ++quits;
                                           server->broadcast_quit();
                                       },
-                                  .last_window_closed = [this] { ++last_window_closed; }});
+                                  .last_window_closed =
+                                      [this] {
+                                          ++last_window_closed;
+                                          if (quit_with_last_window) {
+                                              server->broadcast_quit();
+                                          }
+                                      }});
         auto connected = IpcChannel::connect(*reactor, socket_name);
         REQUIRE(connected);
         client.emplace(std::move(*connected));
@@ -757,6 +764,37 @@ TEST_CASE("the last window to close is told apart from the others", "[control_se
               CommandStatus::BadRequest);
         CHECK(f.answer(f.send(Opcode::WindowClosingReq)) == CommandStatus::Ok);
         CHECK(f.last_window_closed == 0);
+    }
+    SECTION("not a window that hasn't said hello yet") {
+        auto early = IpcChannel::connect(*f.reactor, f.socket_name);
+        REQUIRE(early);
+        say_closing(*early);
+        settle();
+        CHECK(f.last_window_closed == 0);
+        // Saying so too early doesn't count against it.
+        CHECK(early->send(encode_message(f.next_header(Opcode::HelloReq),
+                                         HelloBody{.name = make_peer_name(kWindowPeerName)})) ==
+              IoStatus::Done);
+        settle();
+        CHECK(f.server->window_count() == 1);
+        say_closing(*early);
+        settle();
+        CHECK(f.last_window_closed == 1);
+    }
+    SECTION("one that opens at that moment isn't told to close, and isn't welcomed") {
+        f.quit_with_last_window = true;
+        IpcChannel closing = open_window();
+        auto opening = IpcChannel::connect(*f.reactor, f.socket_name);
+        REQUIRE(opening);
+        settle(); // both connected, one without its hello
+        say_closing(closing);
+        CHECK(opening->send(encode_message(f.next_header(Opcode::HelloReq),
+                                           HelloBody{.name = make_peer_name(kWindowPeerName)})) ==
+              IoStatus::Done);
+        settle();
+        CHECK(f.last_window_closed == 1);
+        const auto got = opening->receive(f.buffer);
+        CHECK((!got || got->status == IoStatus::PeerClosed));
     }
     SECTION("the first of two leaves the other open") {
         IpcChannel first = open_window();

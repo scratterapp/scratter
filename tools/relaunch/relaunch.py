@@ -263,7 +263,7 @@ def post_close(pid: int) -> bool:
     return bool(found)
 
 
-def open_spare_window(am_ui: Path, args, ui_log) -> subprocess.Popen | None:
+def open_spare_window(am_ui: Path, args, ui_log) -> tuple[subprocess.Popen, threading.Thread] | None:
     """A window that stays open, so that no other one is the last to close.
 
     None if it never showed the daemon's state.
@@ -272,17 +272,24 @@ def open_spare_window(am_ui: Path, args, ui_log) -> subprocess.Popen | None:
         with_name(am_ui, args.name, "--print-startup-time"), stdout=subprocess.PIPE, stderr=ui_log
     )
     lines: queue.Queue = queue.Queue()
-    threading.Thread(target=read_lines, args=(spare.stdout, lines), daemon=True).start()
+    reader = threading.Thread(target=read_lines, args=(spare.stdout, lines), daemon=True)
+    reader.start()
     deadline = now() + args.window_timeout
     try:
         while (line := lines.get(timeout=max(0.0, deadline - now()))) is not None:
             if CONNECTED_FRAME.search(line):
-                return spare
+                return spare, reader
     except queue.Empty:
         pass
+    end_spare_window(spare, reader)
+    return None
+
+
+def end_spare_window(spare: subprocess.Popen, reader: threading.Thread):
     spare.kill()
     spare.wait()
-    return None
+    reader.join(timeout=5)
+    spare.stdout.close()
 
 
 def close_window(ui: subprocess.Popen, clean: bool) -> str:
@@ -538,10 +545,10 @@ def main() -> int:
                     played = (moved, elapsed)
         except KeyboardInterrupt:
             print("stopped early (Ctrl-C)")
-        shutdown = stop_daemon(daemon, log_path)
-        if spare:
-            spare.kill()
-            spare.wait()
+        finally:
+            shutdown = stop_daemon(daemon, log_path)
+            if spare:
+                end_spare_window(*spare)
 
     columns = [
         "how",

@@ -628,6 +628,11 @@ TEST_CASE("a closed window tells its daemon, and doesn't wait for one that isn't
             exit_code = 1;
             tell_daemon_window_closed(**link, starter, 10s);
         }
+        SECTION("while one is still on its way out") {
+            exit_code = am::client::kDaemonAlreadyRunning;
+            tell_daemon_window_closed(**link, starter, 10s);
+            CHECK(launches == 1);
+        }
         SECTION("and that hangs") { tell_daemon_window_closed(**link, starter, 200ms); }
     }
     CHECK(std::chrono::steady_clock::now() - began < 9s);

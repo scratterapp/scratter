@@ -8,8 +8,8 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <thread>
-#include <utility>
 
 namespace am::client {
 
@@ -23,9 +23,20 @@ class QuitRequest {
 
     void ask() { asked_ = true; }
 
+    // What the daemon was asked with, after AskDaemon.
+    void asked_with(RequestId id) { sent_ = id; }
+
     [[nodiscard]] Step follow(const DaemonState& state, StartStatus::Phase start) {
         if (state.daemon_quits) {
             return Step::CloseWindow;
+        }
+        if (sent_) {
+            const bool refused = state.last_result && state.last_result->id == *sent_ &&
+                                 state.last_result->outcome != CommandOutcome::Ok;
+            if (refused || state.status != LinkStatus::Connected) {
+                sent_.reset();
+                return Step::CloseWindow;
+            }
         }
         if (!asked_) {
             return Step::Nothing;
@@ -41,28 +52,28 @@ class QuitRequest {
 
   private:
     bool asked_ = false;
+    std::optional<RequestId> sent_;
 };
 
 // The daemon may be starting, or stuck, so this gives up after `limit`.
 inline void tell_daemon_window_closed(DaemonLink& link, DaemonStarter& starter,
                                       std::chrono::milliseconds limit) {
+    starter.start_no_more();
     QuitRequest closing;
     closing.ask();
-    RequestId sent = 0;
+    std::optional<RequestId> sent;
     const auto deadline = std::chrono::steady_clock::now() + limit;
     while (std::chrono::steady_clock::now() < deadline) {
         const DaemonState state = link.state();
-        if (starter.status().phase == StartStatus::Phase::Starting) {
-            starter.follow(state);
-        }
+        starter.follow(state);
         const QuitRequest::Step step = closing.follow(state, starter.status().phase);
         if (step == QuitRequest::Step::CloseWindow) {
             return;
         }
         if (step == QuitRequest::Step::AskDaemon) {
             sent = link.window_closing();
-        } else if (sent != 0 && (state.status != LinkStatus::Connected ||
-                                 (state.last_result && state.last_result->id == sent))) {
+            closing.asked_with(*sent);
+        } else if (sent && state.last_result && state.last_result->id == *sent) {
             return;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds{5});

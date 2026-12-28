@@ -38,6 +38,7 @@
 #include "client/live_redraw.hpp"
 #include "client/mini_window.hpp"
 #include "client/now_playing_text.hpp"
+#include "client/quit_key.hpp"
 #include "client/quit_request.hpp"
 #include "client/start_daemon.hpp"
 #include "client/theme.hpp"
@@ -542,7 +543,7 @@ int run_window(int argc, char** argv) {
         case am::client::QuitRequest::Step::Nothing:
             break;
         case am::client::QuitRequest::Step::AskDaemon:
-            (*link)->quit();
+            quit_request.asked_with((*link)->quit());
             break;
         case am::client::QuitRequest::Step::CloseWindow:
             quit = true;
@@ -740,8 +741,7 @@ int run_window(int argc, char** argv) {
         while (have_event) {
             const bool players_key =
                 event.type == SDL_EVENT_KEY_DOWN && take_player_key(event.key, keys);
-            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_Q && !event.key.repeat &&
-                (event.key.mod & SDL_KMOD_CTRL) != 0) {
+            if (event.type == SDL_EVENT_KEY_DOWN && am::client::is_quit_key(event.key)) {
                 quit_request.ask();
             }
             if (!players_key) {

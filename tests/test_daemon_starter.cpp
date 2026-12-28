@@ -126,6 +126,40 @@ TEST_CASE("a daemon still quitting is waited for, but not forever (#803)", "[dae
         fake.starter.follow(connected());
         CHECK(fake.starter.status().phase == Phase::Idle);
     }
+    SECTION("but not by a window that's closing") {
+        Fake fake;
+        fake.starter.follow(not_running());
+        fake.exit_code = am::client::kDaemonAlreadyRunning;
+        SECTION("before the answer") {}
+        SECTION("while waiting to try again") { fake.starter.follow(not_running()); }
+        fake.starter.start_no_more();
+        fake.starter.follow(not_running());
+        fake.starter.follow(not_running());
+        CHECK(fake.launches == 1);
+        CHECK(fake.starter.status().phase == Phase::Idle);
+    }
+    SECTION("counting anew after a connection or a press of the button") {
+        Fake fake{.retry_after = 0ms};
+        const auto use_up = [&fake] {
+            fake.exit_code = am::client::kDaemonAlreadyRunning;
+            const int before = fake.launches;
+            for (int i = 0; i < 100; ++i) {
+                fake.starter.follow(not_running());
+            }
+            CHECK(fake.starter.status().phase == Phase::Stopped);
+            return fake.launches - before;
+        };
+        CHECK(use_up() == 20);
+        fake.starter.start();
+        CHECK(use_up() == 19);
+        fake.starter.start();
+        for (int i = 0; i < 10; ++i) {
+            fake.starter.follow(not_running());
+        }
+        fake.starter.follow(connected());
+        fake.starter.start();
+        CHECK(use_up() == 19);
+    }
     SECTION("it never goes") {
         Fake fake{.retry_after = 0ms};
         fake.starter.follow(not_running());
@@ -236,6 +270,35 @@ TEST_CASE("Ctrl+Q quits the daemon, also one that's still starting", "[quit_requ
         DaemonState failed = not_running();
         failed.status = LinkStatus::Failed;
         CHECK(quit.follow(failed, Phase::Idle) == Step::CloseWindow);
+    }
+}
+
+TEST_CASE("Ctrl+Q closes the window when the daemon doesn't do it", "[quit_request]") {
+    using am::client::CommandOutcome;
+    using am::client::QuitRequest;
+    using Step = QuitRequest::Step;
+    QuitRequest quit;
+    quit.ask();
+    REQUIRE(quit.follow(connected(), Phase::Idle) == Step::AskDaemon);
+    quit.asked_with(7);
+    DaemonState state = connected();
+
+    SECTION("it said no") {
+        state.last_result = {
+            .id = 7, .command = am::client::Command::Quit, .outcome = CommandOutcome::NotSupported};
+        CHECK(quit.follow(state, Phase::Idle) == Step::CloseWindow);
+    }
+    SECTION("the connection dropped") {
+        CHECK(quit.follow(not_running(), Phase::Idle) == Step::CloseWindow);
+    }
+    SECTION("not while it's on its way, or for another command's answer") {
+        CHECK(quit.follow(state, Phase::Idle) == Step::Nothing);
+        state.last_result = {
+            .id = 6, .command = am::client::Command::Play, .outcome = CommandOutcome::Failed};
+        CHECK(quit.follow(state, Phase::Idle) == Step::Nothing);
+        state.last_result = {
+            .id = 7, .command = am::client::Command::Quit, .outcome = CommandOutcome::Ok};
+        CHECK(quit.follow(state, Phase::Idle) == Step::Nothing);
     }
 }
 

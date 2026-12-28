@@ -800,6 +800,9 @@ int run_daemon(int argc, char** argv) {
     // Asked for by a client or MPRIS, or by closing the last window. The windows close too, unlike
     // on Ctrl-C.
     auto quit_everything = [&] {
+        if (quitting) {
+            return;
+        }
         std::fprintf(stderr, "quitting (asked to)\n");
         server->broadcast_quit();
         quitting = true;
@@ -931,7 +934,8 @@ int run_daemon(int argc, char** argv) {
                 }},
         am::daemon::QuitHooks{.quit = quit_everything, .last_window_closed = [&] {
                                   // The tray icon can open a window again; without one, music
-                                  // left playing couldn't be stopped.
+                                  // left playing couldn't be stopped. An icon that Windows isn't
+                                  // showing yet, as before Explorer starts, counts too.
                                   if (!tray) {
                                       quit_everything();
                                   }

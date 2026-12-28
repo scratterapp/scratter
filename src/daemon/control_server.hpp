@@ -106,6 +106,8 @@ class ControlServer {
 
     int raise_windows();
 
+    // Tells every client that has said hello, and answers no more hellos: a window opened just now
+    // starts a daemon of its own instead of showing that this one stopped.
     void broadcast_quit();
 
     bool send_sign_in_page(ClientId asker, std::string_view url);
@@ -118,6 +120,7 @@ class ControlServer {
         pal::IpcChannel channel;
         ClientId id = 0;
         std::string name = "a client (no hello yet)";
+        bool greeted = false; // sent its HelloReq
         bool closed = false;
         bool window_closing = false; // still connected, but its user closed it
     };
@@ -151,6 +154,7 @@ class ControlServer {
     TrackHooks tracks_;
     AuthHooks auth_;
     QuitHooks quitting_;
+    bool quit_told_ = false;
     // unique_ptr because each readable callback holds a pointer to its Client.
     std::vector<std::unique_ptr<Client>> clients_;
     std::vector<std::byte> receive_buffer_;

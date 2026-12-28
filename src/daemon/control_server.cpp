@@ -93,7 +93,12 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
             reply(client, header, CommandStatus::BadRequest);
             return;
         }
+        if (quit_told_) {
+            client.closed = true;
+            return;
+        }
         client.name = common::peer_name(*hello);
+        client.greeted = true;
         std::fprintf(stderr, "%s connected\n", client.name.c_str());
         const auto ack = common::encode_message(
             next_header(Opcode::HelloAck),
@@ -359,7 +364,7 @@ void ControlServer::handle(Client& client, const FrameHeader& header,
         }
         // Before the reply, which finds out that a window which didn't wait is gone.
         const bool was_open = is_open_window(client);
-        client.window_closing = true;
+        client.window_closing = was_open;
         reply(client, header, CommandStatus::Ok);
         if (was_open && window_count() == 0) {
             quitting_.last_window_closed();
@@ -511,8 +516,9 @@ int ControlServer::raise_windows() {
 }
 
 void ControlServer::broadcast_quit() {
+    quit_told_ = true;
     for (auto& client : clients_) {
-        if (!client->closed) {
+        if (!client->closed && client->greeted) {
             send(*client, common::encode_header(next_header(Opcode::QuitEvent)));
         }
     }
