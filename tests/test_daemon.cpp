@@ -665,6 +665,13 @@ TEST_CASE("the daemon seeks, clamps at the end and tells everyone", "[daemon][se
     CHECK(run_amctl({"--name", name, "seek", "-5:00"}) == 0); // stops at 0
     CHECK(page.read().pts_micros == 0);
 
+    // The volume the same way.
+    CHECK(run_amctl({"--name", name, "volume", "40"}) == 0);
+    CHECK(run_amctl({"--name", name, "volume", "+5"}) == 0);
+    CHECK(page.read().volume_percent == 45);
+    CHECK(run_amctl({"--name", name, "volume", "-50"}) == 0); // stops at 0
+    CHECK(page.read().volume_percent == 0);
+
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
@@ -1060,6 +1067,10 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
                                    ">    2  tone\n"
                                    "     3  tone\n"
                                    "     4  tone\n");
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "queue", "--json"}, queue_file)) == 0);
+    const std::string queue_json = read_file(queue_file);
+    CHECK(queue_json.starts_with("{\"queue\":{\"current_index\":1,\"revision\":"));
+    CHECK(queue_json.ends_with(",{\"source\":\"tone\",\"catalog_id\":0}]}}\n"));
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
@@ -1664,6 +1675,10 @@ TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", 
     CHECK(wait_for_amctl(start_amctl({"--name", name, "queue"}, queue_file)) == 0);
     CHECK(read_file(queue_file) == "queue     0 items\n");
 
+    const auto track_file = dir.path / "quiet-track.txt";
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "current"}, track_file)) == 0);
+    CHECK(read_file(track_file) == "track     nothing loaded\n");
+
     const auto watch_file = dir.path / "quiet-watch.txt";
     const pid_t watcher = start_amctl({"--name", name, "watch"}, watch_file);
     REQUIRE(watcher > 0);
@@ -1732,11 +1747,20 @@ TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", 
     CHECK(page.read().playback_state == PlaybackState::Stopped);
     CHECK(run_amctl({"--name", name, "play"}) == 0);
     CHECK(page.read().playback_state == PlaybackState::Playing);
+    CHECK(wait_for_amctl(start_amctl({"--name", name, "current", "--json"}, track_file)) == 0);
+    CHECK(read_file(track_file).starts_with("{\"track\":{\"source\":\"tone\",\"catalog_id\":0,"));
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
     CHECK(wait_for_amctl(watcher) == 0);
     CHECK(wait_for_amctl(json_watcher) == 0);
+}
+
+TEST_CASE("amctl help needs no daemon", "[daemon][amctl]") {
+    RuntimeDir dir;
+    const auto file = dir.path / "help.txt";
+    CHECK(wait_for_amctl(start_amctl({"--name", unique_name(), "--help"}, file)) == 0);
+    CHECK(read_file(file) == am::amctl::kUsage);
 }
 
 TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {

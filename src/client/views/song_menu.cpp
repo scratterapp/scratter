@@ -40,6 +40,16 @@ std::string song_link(std::uint64_t catalog_id) {
     return "https://music.apple.com/song/" + std::to_string(catalog_id);
 }
 
+std::string item_link(std::string_view href) {
+    const std::optional<net::CatalogRef> item = net::catalog_ref_from_href(href);
+    if (!item || item->id.starts_with("pl.pm-")) {
+        return {};
+    }
+    const bool album = item->kind == net::CatalogKind::Album;
+    return std::string{"https://music.apple.com/"} + (album ? "album/" : "playlist/") +
+           std::string{item->id};
+}
+
 void SongMenu::picked_elsewhere() { picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left); }
 
 void SongMenu::follow(const DaemonState& state) {
@@ -203,22 +213,39 @@ SongMenu::Menu SongMenu::menu(bool song, std::string_view href) {
         draw_save_entries(song);
         if (song) {
             draw_playlists();
-            if (ImGui::MenuItem("Copy link")) {
+            draw_copy_link(song_link(opened_id_));
+        } else {
+            draw_copy_link(item_link(save_href_));
+            if (ImGui::MenuItem("Show songs")) {
                 picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-                note_failed_ = false;
-                note_.clear();
-                ImGui::SetClipboardText(song_link(opened_id_).c_str());
-                say("Copied the link to " + in_quotes(opened_title_), false);
+                result.show = true;
             }
-        } else if (ImGui::MenuItem("Show songs")) {
-            picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-            result.show = true;
         }
         ImGui::EndPopup();
     }
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);
     return result;
+}
+
+void SongMenu::draw_copy_link(const std::string& link) {
+    if (link.empty() || !ImGui::MenuItem("Copy link")) {
+        return;
+    }
+    picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    copy_text(link, opened_title_);
+}
+
+void SongMenu::copy_link(std::uint64_t catalog_id, const std::string& title) {
+    copy_text(song_link(catalog_id), title);
+}
+
+void SongMenu::copy_text(const std::string& link, const std::string& title) {
+    note_failed_ = false;
+    note_.clear();
+    ImGui::SetClipboardText(link.c_str());
+    say(title.empty() ? std::string{"Copied the link"} : "Copied the link to " + in_quotes(title),
+        false);
 }
 
 bool SongMenu::draw(const net::Song& song, DaemonLink& link) {

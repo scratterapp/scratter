@@ -460,3 +460,25 @@ TEST_CASE("a renewed token the keyring won't keep is still used (#300)", "[sign-
     CHECK(f.user_token->problem() == AuthProblem::None);
     CHECK(f.user_token->token() == "renewed-token");
 }
+
+TEST_CASE("a renewed token or sign-out without a browser touches no page", "[sign-in-sync]") {
+    SECTION("renewal with no page saves to the keyring without calling set_page_token") {
+        Fixture f(AuthState::SignedIn);
+        f.read();
+        f.page.there = false;
+        PageEvent event = renewal("renewed-token");
+        f.sign_in->renewed(event);
+        CHECK(f.page.given.empty());
+        CHECK(wait_until_idle(*f.reactor, *f.user_token) == 0);
+        CHECK(f.calls->saved == Tokens{"renewed-token"});
+    }
+    SECTION("sign-out during sign-in with no page cancels nothing on the page") {
+        Fixture f(AuthState::SignedOut);
+        f.open_sign_in();
+        f.page.there = false;
+        const auto signed_out = f.sign_in->sign_out();
+        CHECK(signed_out.status == CommandStatus::Ok);
+        CHECK(f.page.cancels == 0);
+        CHECK(f.page.forgets == 0);
+    }
+}
