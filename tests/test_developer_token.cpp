@@ -1,3 +1,4 @@
+#include "made_up_token.hpp"
 #include "net/developer_token.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -15,43 +16,10 @@ namespace {
 using am::net::Freshness;
 using am::net::read_developer_token;
 using am::net::TokenError;
+using am::test::base64url;
+using am::test::dotted;
+using am::test::make_token;
 using std::chrono::sys_seconds;
-
-std::string base64url(std::string_view bytes) {
-    constexpr std::string_view kAlphabet =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    std::string out;
-    std::uint32_t bits = 0;
-    int bit_count = 0;
-    for (const char c : bytes) {
-        bits = (bits << 8U) | static_cast<unsigned char>(c);
-        bit_count += 8;
-        while (bit_count >= 6) {
-            bit_count -= 6;
-            out.push_back(kAlphabet[(bits >> static_cast<unsigned>(bit_count)) & 0x3FU]);
-        }
-    }
-    if (bit_count > 0) {
-        out.push_back(kAlphabet[(bits << static_cast<unsigned>(6 - bit_count)) & 0x3FU]);
-    }
-    return out;
-}
-
-std::string dotted(std::initializer_list<std::string_view> pieces) {
-    std::string out;
-    for (bool first = true; const std::string_view piece : pieces) {
-        if (!first) {
-            out += '.';
-        }
-        out += piece;
-        first = false;
-    }
-    return out;
-}
-
-std::string make_token(std::string_view header, std::string_view payload) {
-    return dotted({base64url(header), base64url(payload), "sig"});
-}
 
 constexpr std::string_view kHeader = R"({"alg":"ES256","kid":"ABC123DEFG"})";
 constexpr std::string_view kPayload = R"({"iss":"TEAM456XYZ","iat":1764000000,"exp":1779000000})";

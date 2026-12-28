@@ -479,6 +479,7 @@ int run_window(int argc, char** argv) {
                                            settings.text_size};
     library.set_settings(&settings_view);
     library.open_screen(settings.screen);
+    library.set_queue_open(settings.queue_open);
     am::client::Screen screen = am::client::kStartScreen;
     // The mini player is over whichever screen is open, and leaves it as it was.
     am::client::MiniWindow mini_window{settings.mini_place, scale};
@@ -758,7 +759,7 @@ int run_window(int argc, char** argv) {
     const am::client::LibraryScreen last_screen = library.screen_to_remember();
     if (settings_folder && !options->frame_limit &&
         (place != settings.place || mini_window.place() != settings.mini_place ||
-         last_screen != settings.screen)) {
+         last_screen != settings.screen || library.queue_open() != settings.queue_open)) {
         // Read again: another window may have saved a theme meanwhile.
         settings = am::client::load_window_settings(*settings_folder);
         settings.place = place;
@@ -766,6 +767,7 @@ int run_window(int argc, char** argv) {
             settings.mini_place = mini_window.place();
         }
         settings.screen = last_screen;
+        settings.queue_open = library.queue_open();
         if (auto saved = am::client::save_window_settings(*settings_folder, settings); !saved) {
             std::fprintf(stderr, "am-ui: couldn't save where the window was: %s\n",
                          saved.error().message().c_str());

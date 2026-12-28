@@ -14,6 +14,13 @@
 #include <system_error>
 #include <utility>
 
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
+#if __has_feature(address_sanitizer)
+#include <sanitizer/lsan_interface.h>
+#endif
+
 using am::pal::CredentialVault;
 using am::pal::kMusicUserTokenSecret;
 using am::test::KeyringBehavior;
@@ -41,6 +48,14 @@ struct ForgetSecretService {
     ~ForgetSecretService() { secret_service_disconnect(); }
     ForgetSecretService(const ForgetSecretService&) = delete;
     ForgetSecretService& operator=(const ForgetSecretService&) = delete;
+};
+
+// libsecret 0.21.4 leaks 24 bytes in a lookup whose prompt was dismissed. Not in lsan.supp, which
+// would hide a secret load() forgets to free.
+struct IgnoreLibsecretLeak {
+#if __has_feature(address_sanitizer)
+    __lsan::ScopedDisabler disabled;
+#endif
 };
 
 bool bus_or_skip(const PrivateBus& bus) {
@@ -145,6 +160,30 @@ TEST_CASE("a cancelled call is reported as cancelled", "[vault]") {
 
 TEST_CASE("any other keyring error is an I/O error", "[vault]") {
     check_every_call_fails_with("other", "org.example.Broken", std::errc::io_error);
+}
+
+TEST_CASE("reading past a dismissed prompt is permission denied", "[vault]") {
+    if (!first_bus_test()) {
+        return;
+    }
+    const PrivateBus bus("dismissed-read");
+    if (!bus_or_skip(bus)) {
+        return;
+    }
+    KeyringBehavior behavior;
+    behavior.locked = true;
+    behavior.secret = "token";
+    const TestKeyring keyring(bus, std::move(behavior));
+    REQUIRE(keyring.running());
+    const ForgetSecretService forget;
+    auto vault = CredentialVault::open("am-vault-test");
+    REQUIRE(vault.has_value());
+    const auto loaded = [&] {
+        [[maybe_unused]] const IgnoreLibsecretLeak ignore;
+        return vault->load(kMusicUserTokenSecret);
+    }();
+    REQUIRE_FALSE(loaded.has_value());
+    CHECK(loaded.error() == std::errc::permission_denied);
 }
 
 TEST_CASE("storing past a dismissed prompt is permission denied", "[vault]") {
