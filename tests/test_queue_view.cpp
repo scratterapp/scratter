@@ -204,6 +204,38 @@ TEST_CASE("the queue opens at its heading when the song that plays fits below it
     CHECK(scene.frame() == 0.0f);
 }
 
+TEST_CASE("asking the queue to scroll asks the window for another frame (#768)", "[queue]") {
+    const ImVec2 size{300.0f, 400.0f};
+    const Headless imgui{size};
+    Scene scene{size};
+    scene.state.playback = am::common::PlaybackState::Paused;
+    scene.state.queue_list = queue_of(18, 3);
+
+    scene.play(3);
+    CHECK(scene.frame() == 0.0f);
+    CHECK(scene.view.take_scrolled());
+    CHECK_FALSE(scene.view.take_scrolled());
+
+    // Nothing scrolls on a steady frame.
+    CHECK(scene.frame() == 0.0f);
+    CHECK_FALSE(scene.view.take_scrolled());
+
+    // Moving to a song out of sight while paused scrolls on the next frame, so the view asks for
+    // one.
+    scene.play(13);
+    CHECK(scene.frame() == 0.0f);
+    CHECK(scene.view.take_scrolled());
+    CHECK_FALSE(scene.view.take_scrolled());
+    CHECK(scene.frame() > 0.0f);
+    CHECK_FALSE(scene.view.take_scrolled());
+
+    // Reopening the queue with scroll_to_current() also asks for that frame.
+    scene.view.scroll_to_current();
+    static_cast<void>(scene.frame());
+    CHECK(scene.view.take_scrolled());
+    CHECK_FALSE(scene.view.take_scrolled());
+}
+
 TEST_CASE("a list a revision behind is drawn with its own index", "[queue]") {
     const Headless imgui{{960.0f, 600.0f}};
     Scene scene{{960.0f, 600.0f}};
