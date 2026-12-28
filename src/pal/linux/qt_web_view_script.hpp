@@ -117,7 +117,7 @@ class AmTap extends AudioWorkletProcessor {
   }
   send() {
     const frames = this.held - this.sent;
-    if (frames === 0 || !this.out) return;
+    if (frames === 0) return;
     let block = this.block;
     if (frames < kFrames) {
       block = new Float32Array(frames * 2);
