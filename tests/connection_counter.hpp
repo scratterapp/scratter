@@ -1,6 +1,6 @@
 #pragma once
 
-// A server on 127.0.0.1 that hangs up on everyone and counts them: what a test
+// A server on this machine that hangs up on everyone and counts them: what a test
 // points a browser at to see that it stays away.
 
 #include <arpa/inet.h>
@@ -17,15 +17,16 @@ namespace am::test {
 
 class ConnectionCounter {
   public:
-    // On the first port from `first` to `last` nobody uses. 0 is any.
-    explicit ConnectionCounter(std::uint16_t first = 0, std::uint16_t last = 0)
+    // At `host`, on the first port from `first` to `last` nobody uses. 0 is any.
+    explicit ConnectionCounter(in_addr_t host = INADDR_LOOPBACK, std::uint16_t first = 0,
+                               std::uint16_t last = 0)
         : socket_(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)) {
         sockaddr_in address{};
         socklen_t size = sizeof(address);
         auto* any = reinterpret_cast<sockaddr*>(&address);
         for (unsigned port = first; port <= last && !ready_; ++port) {
             address.sin_family = AF_INET;
-            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            address.sin_addr.s_addr = htonl(host);
             address.sin_port = htons(static_cast<std::uint16_t>(port));
             ready_ = ::bind(socket_, any, size) == 0;
         }
@@ -69,7 +70,7 @@ class ConnectionCounter {
 // Listens where an X server would, away from the numbers real ones take.
 class XServerProbe : public ConnectionCounter {
   public:
-    XServerProbe() : ConnectionCounter(kFirstPort + 100, kFirstPort + 199) {}
+    XServerProbe() : ConnectionCounter(INADDR_LOOPBACK, kFirstPort + 100, kFirstPort + 199) {}
 
     // What $DISPLAY has to be for a program to find it.
     [[nodiscard]] std::string display() const {
