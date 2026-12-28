@@ -1388,6 +1388,24 @@ test('without a token, a sign-in MusicKit kept is unauthorized before am:ready',
     assert.deepEqual(p.am(), ['am:ready']);
 });
 
+test('a sign-out after a refused song made MusicKit forget the token still tells Apple (#767)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('user-token');
+    const music = await configure(p);
+    music.musicUserToken = ''; // as MusicKit does when Apple refuses a song
+    p.page.amSetUserToken('');
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize']);
+    assert.equal(music.musicUserToken, 'user-token'); // without it, Apple isn't asked
+    music.unauthorizes[0].resolve();
+    await settle();
+    assert.equal(music.musicUserToken, '');
+
+    p.page.amSetUserToken('');
+    await settle();
+    assert.deepEqual(music.calls, ['unauthorize']); // once is enough
+});
+
 test('an amLoad after a sign-out waits for unauthorize() before setQueue (#163, #195)', async () => {
     const p = openPage();
     p.page.amSetUserToken('user-token');

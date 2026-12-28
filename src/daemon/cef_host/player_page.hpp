@@ -629,7 +629,11 @@ async function applyUserToken() {
     if (userToken) {
       instance.musicUserToken = userToken;
       appliedToken = userToken;
-    } else if (instance.isAuthorized) {
+    } else if (instance.isAuthorized || appliedToken) {
+      // MusicKit forgets the token when Apple refuses a song, and unauthorize() without one doesn't
+      // tell Apple. The user's own sign-out has to get there (#767).
+      if (!instance.isAuthorized) instance.musicUserToken = appliedToken;
+      appliedToken = '';
       // MusicKit can take forever (a network stall), and am:ready, loads and
       // sign-ins wait for this, so it gets 5 seconds (#243).
       let late = false;
