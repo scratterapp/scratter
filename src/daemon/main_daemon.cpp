@@ -106,6 +106,7 @@
 #include "daemon/browser_host.hpp"
 #include "daemon/browser_warm_up.hpp"
 #include "daemon/control_server.hpp"
+#include "daemon/keyring_errors.hpp"
 #include "daemon/page_token.hpp"
 #include "daemon/playback.hpp"
 #include "daemon/settings.hpp"
@@ -1262,7 +1263,9 @@ int run_daemon(int argc, char** argv) {
             checks = token_updater->take_checked();
         } else if (first_check_asked && user_token.state() == am::common::AuthState::Unavailable) {
             first_check_asked = false;
-            checks.emplace_back().number = 1; // there won't be one
+            am::daemon::TokenUpdater::Checked& none = checks.emplace_back(); // there won't be one
+            none.number = 1;
+            none.problem = am::daemon::keyring_problem(user_token.problem());
         }
         const auto now = std::chrono::system_clock::now();
         const bool works = !checks.empty() && checks.back().token_works;

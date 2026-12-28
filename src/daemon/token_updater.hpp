@@ -355,7 +355,9 @@ class TokenUpdater {
                 if (!apple) {
                     return std::nullopt;
                 }
-                server_time = apple->server_time;
+                if (apple_answered(*apple)) {
+                    server_time = apple->server_time;
+                }
             }
             if (server_time) {
                 clock_error_ = *server_time - pc_time;

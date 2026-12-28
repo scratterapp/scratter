@@ -775,8 +775,10 @@ TEST_CASE("a check says whether it's sure of the saved token, and opened the key
     CHECK(second->token_works);
     CHECK_FALSE(second->keyring_opened);
     site.server.answer_requests_with(saved, {.status = 503});
-    (void)checks.next(); // may have asked before that
-    const auto unsure = checks.next();
+    auto unsure = checks.next();
+    while (unsure && unsure->token_works) { // those asked before that
+        unsure = checks.next();
+    }
     REQUIRE(unsure.has_value());
     CHECK(unsure->outcome == Outcome::UpToDate);
     CHECK_FALSE(unsure->token_works);
@@ -786,14 +788,32 @@ TEST_CASE("Apple's clock counts when the server doesn't give its own", "[token-u
     Site site;
     REQUIRE(site.server.ok());
     const auto real_time = now() - days{20};
-    site.server.answer("/token", {.body = token_until(real_time + days{7})});
-    site.server.answer("/v1/test", {.status = 200, .headers = {{"Date", http_date(real_time)}}});
+    const std::string token = token_until(real_time + days{7});
+    site.server.answer("/token", {.body = token});
+    site.server.answer("/v1/test", {.status = 401, .headers = {{"Date", http_date(real_time)}}});
+    site.server.answer_requests_with(token, {.status = 200});
     Checks checks(site.setup());
     const auto first = checks.next();
     REQUIRE(first.has_value());
     CHECK(first->outcome == Outcome::Saved);
     CHECK(first->problem == PlaybackProblem::ClockWrong);
     CHECK_FALSE(first->token_works);
+}
+
+TEST_CASE("a captive portal's clock doesn't count", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const std::string token = token_until(now() + days{7});
+    site.server.answer("/token", {.body = token});
+    site.server.answer("/v1/test",
+                       {.status = 200, .headers = {{"Date", http_date(now() - days{20})}}});
+    site.server.answer_requests_with(token, {.status = 200});
+    Checks checks(site.setup());
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK(first->outcome == Outcome::Saved);
+    CHECK(first->problem == PlaybackProblem::None);
+    CHECK(first->clock_error == 0s);
 }
 
 TEST_CASE("a song that waits hears whether it's the server or the connection", "[token-updater]") {

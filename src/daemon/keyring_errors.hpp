@@ -24,4 +24,11 @@ keyring_problem(std::error_code error) noexcept {
     return std::nullopt;
 }
 
+// The same for a sign-in that couldn't be read (AuthState::Unavailable).
+[[nodiscard]] constexpr common::PlaybackProblem
+keyring_problem(common::AuthProblem problem) noexcept {
+    return problem == common::AuthProblem::VaultRefused ? common::PlaybackProblem::KeyringLocked
+                                                        : common::PlaybackProblem::NoKeyring;
+}
+
 } // namespace am::daemon

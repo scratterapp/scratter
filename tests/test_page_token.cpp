@@ -1,3 +1,4 @@
+#include "daemon/keyring_errors.hpp"
 #include "daemon/page_token.hpp"
 
 #include "reactor.hpp"
@@ -250,6 +251,23 @@ TEST_CASE("a song waits for the check it asked for", "[page-token]") {
         CHECK(answer->token.error().why == "nothing saved");
     }
     CHECK_FALSE(page.found_nothing(4).has_value());
+}
+
+TEST_CASE("a song that waits hears that the keyring never opened", "[page-token]") {
+    using am::common::AuthProblem;
+    CHECK(am::daemon::keyring_problem(AuthProblem::VaultRefused) == PlaybackProblem::KeyringLocked);
+    CHECK(am::daemon::keyring_problem(AuthProblem::None) == PlaybackProblem::NoKeyring);
+
+    Page page;
+    page.next_check = 1;
+    CHECK_FALSE(page.page_token.found(nothing_saved(7), kNow).has_value());
+    std::vector<TokenUpdater::Checked> checked(1);
+    checked[0].number = 1;
+    checked[0].problem = am::daemon::keyring_problem(AuthProblem::None);
+    const auto answer = page.page_token.updated(std::move(checked), kNow);
+    REQUIRE(answer.has_value());
+    REQUIRE_FALSE(answer->token.has_value());
+    CHECK(answer->token.error().problem == PlaybackProblem::NoKeyring);
 }
 
 TEST_CASE("a clock that makes good tokens look expired is told, not tried", "[page-token]") {
