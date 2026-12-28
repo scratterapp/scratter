@@ -27,17 +27,6 @@ void dim_text(const char* text) {
     ImGui::PopStyleColor();
 }
 
-void alert_text(const std::string& text) {
-    if (text.empty()) {
-        return;
-    }
-    ImGui::PushStyleColor(ImGuiCol_Text, palette::kAlert);
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(text.c_str());
-    ImGui::PopTextWrapPos();
-    ImGui::PopStyleColor();
-}
-
 // What the keys do (take_player_key() in main_client.cpp, and ImGui's own).
 struct Shortcut {
     const char* keys;
@@ -78,7 +67,6 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     ImGui::PushFont(fonts.display, kBodySize * 2.6f);
     ImGui::TextUnformatted("Settings");
     ImGui::PopFont();
-    draw_quit(state, link);
     ImGui::Dummy({0.0f, em * 0.8f});
     heading(fonts, "THEME");
     draw_themes();
@@ -123,24 +111,6 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     confirm_sign_out(state, link, new_connection);
 }
 
-// Beside the page's title.
-void SettingsView::draw_quit(const DaemonState& state, DaemonLink& link) const {
-    constexpr const char* kLabel = "Quit";
-    const float wide = ImGui::CalcTextSize(kLabel).x + ImGui::GetFontSize() * 1.8f; // chip()'s
-    ImGui::SameLine();
-    const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - wide;
-    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), right));
-    if (chip(kLabel, false)) {
-        link.quit();
-    }
-    ImGui::SetItemTooltip("Stops the music and closes the app completely (Ctrl+Q).\n"
-                          "Closing the window keeps the music playing.");
-    if (state.last_result && state.last_result->id > results_after_ &&
-        state.last_result->command == Command::Quit) {
-        alert_text(command_failure_text(*state.last_result, state.auth));
-    }
-}
-
 void SettingsView::draw_auth_problems(const DaemonState& state) const {
     std::string problem;
     if (state.auth_problem != common::AuthProblem::None &&
@@ -162,7 +132,11 @@ void SettingsView::draw_auth_problems(const DaemonState& state) const {
         return;
     }
     ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.3f});
-    alert_text(problem);
+    ImGui::PushStyleColor(ImGuiCol_Text, palette::kAlert);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(problem.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
 }
 
 void SettingsView::draw_themes() {

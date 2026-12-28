@@ -2556,31 +2556,6 @@ TEST_CASE("the settings say why a sign-in or sign-out didn't work (#464)", "[lib
     }
 }
 
-TEST_CASE("the settings have a Quit that asks the daemon (#803)", "[library][settings]") {
-    using am::client::Command;
-    const ImVec2 size{960.0f, 600.0f};
-    const Headless imgui{size};
-    Scene scene;
-    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
-    scene.view.set_settings(&settings);
-    REQUIRE(scene.wait_until_loaded());
-    for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
-        scene.click({80.0f, static_cast<float>(y)});
-        scene.screen = Screen::Library;
-    }
-    REQUIRE(scene.view.settings_open());
-    const auto asked = [&scene] {
-        const auto result = scene.link->state().last_result;
-        return result && result->command == Command::Quit;
-    };
-    // Top right, on the title's line.
-    for (int y = 0; y < 120 && !asked(); y += 6) {
-        scene.click({size.x - ImGui::GetFontSize() * 4.0f, static_cast<float>(y)});
-        std::this_thread::sleep_for(std::chrono::milliseconds{5});
-    }
-    CHECK(asked());
-}
-
 TEST_CASE("the settings sign in, and ask before signing out (#464)", "[library][settings]") {
     using am::client::Command;
     const ImVec2 size{960.0f, 600.0f};

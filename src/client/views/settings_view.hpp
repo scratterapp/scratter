@@ -28,7 +28,6 @@ class SettingsView {
   private:
     void draw_themes();
     void draw_text_sizes();
-    void draw_quit(const DaemonState& state, DaemonLink& link) const;
     void draw_auth_problems(const DaemonState& state) const;
 
     ThemeId theme_;
