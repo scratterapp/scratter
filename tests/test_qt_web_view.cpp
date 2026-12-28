@@ -179,7 +179,8 @@ Pages test_pages() {
                   "  say(line);"
                   "}"
                   "say('am:done');");
-    // The tone for about a second, only on the right, then silence.
+    // The tone for about a second, only on the right, then silence, from the
+    // 3424th frame of one of the context's 4096.
     pages[origin + "stops.html"] =
         page_with("window.amAudioBridge.context().then((context) => {"
                   "  const tone = new OscillatorNode(context, { frequency: 1000 });"
@@ -192,7 +193,8 @@ Pages test_pages() {
                   "  window.amAudioBridge.tap(sides);"
                   "  awake.start();"
                   "  tone.start();"
-                  "  tone.stop(context.currentTime + 1.01);"
+                  "  const blocks = Math.ceil(context.currentTime * 48000 / 4096) + 11;"
+                  "  tone.stop((blocks * 4096 + 3424) / 48000);"
                   "});");
     // Very quiet noise, nine in ten of its samples 0.
     pages[origin + "faint.html"] =
@@ -1048,9 +1050,15 @@ TEST_CASE("WebView hands over the last of a sound as soon as it stops") {
     REQUIRE(last != sound.rend());
     const auto end = static_cast<std::size_t>(last.base() - sound.begin());
     REQUIRE(end < sound.size());
-    // The worklet gets 128 frames at a time.
-    CHECK(std::ranges::any_of(std::span(cuts).first(cut_count.load()),
-                              [&](std::size_t cut) { return cut >= end && cut <= end + 128; }));
+    // The worklet gets 128 frames at a time, so it notices at the 3456th.
+    const auto ends = std::span(cuts).first(cut_count.load());
+    const auto early =
+        std::ranges::find_if(ends, [&](std::size_t cut) { return cut >= end && cut <= end + 128; });
+    REQUIRE(early != ends.end());
+    // The next block ends where it would have anyway. Otherwise what Chromium
+    // renders in one go never fills a block again, and the rest waits.
+    REQUIRE(std::next(early) != ends.end());
+    CHECK(*std::next(early) - *early == 4096 - 3456);
 }
 
 TEST_CASE("WebView takes very quiet music for sound, not for its end") {
@@ -1091,6 +1099,31 @@ TEST_CASE("WebView hands over a media element's audio while it plays, and nothin
     check_tone(heard, 0, 48000, 750.0, 0.5 / std::sqrt(2.0));
     view->run_script(playing->load, "window.player.pause()");
     CHECK(heard.stays_quiet());
+}
+
+// The page only says so once its main thread gets to it, and the sound that came
+// before would be missing from the start of the song.
+TEST_CASE("WebView hands over a media element's audio before the page says it plays") {
+    Seen seen;
+    Heard heard;
+    Pages pages = test_pages();
+    pages[url("untold.html")] =
+        "<!doctype html><script>const Real = Audio; window.Audio = function (address) {"
+        "  const element = new Real(address);"
+        "  element.addEventListener('playing', (e) => e.stopImmediatePropagation());"
+        "  return element;"
+        "};</script>" +
+        pages[url("element.html")];
+    WebView::Options options = options_for(seen, pages);
+    options.on_audio = [&heard](std::span<const float* const> channels,
+                                std::size_t frames) noexcept { heard.take(channels, frames); };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "untold.html"));
+    REQUIRE(heard.wait_for(48000 * 3 / 2));
+    check_tone(heard, 0, 48000, 750.0, 0.5 / std::sqrt(2.0));
 }
 
 TEST_CASE("WebView's audio never goes past full scale or stops being a number") {

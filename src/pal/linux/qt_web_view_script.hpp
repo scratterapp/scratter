@@ -71,15 +71,20 @@ Object.defineProperty(window.chrome, 'webview', { value: host });
 // (web_view_host.cpp); blocks as big as that would run it dry.
 // Where the sound stops, as in a seek, what's held goes at once, or it would
 // be heard after the jump.
+// Blocks end at every 4096th frame of the context, also after one that went
+// early. Chromium runs the worklet for 4096 frames in one go (qt_web_view.cpp),
+// so what's left over at the end of a go waits up to 85 ms for the next, while
+// the daemon's ring runs low.
 const kWorklet = `
 const kFrames = 4096;
 class AmTap extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.on = false;
+    this.on = false; // whether silence goes too; sound can come before the page says it plays
     this.out = null; // to the worker
     this.block = new Float32Array(kFrames * 2);
-    this.held = 0;
+    this.sent = 0; // the block holds the frames from here
+    this.held = 0; // to here
     this.quiet = true;
     this.port.onmessage = (e) => {
       if (typeof e.data === 'boolean') {
@@ -91,28 +96,38 @@ class AmTap extends AudioWorkletProcessor {
     };
   }
   send() {
-    if (this.held === 0 || !this.out) return;
+    const frames = this.held - this.sent;
+    if (frames === 0 || !this.out) return;
     let block = this.block;
-    if (this.held < kFrames) {
-      block = new Float32Array(this.held * 2);
-      block.set(this.block.subarray(0, this.held), 0);
-      block.set(this.block.subarray(kFrames, kFrames + this.held), this.held);
+    if (frames < kFrames) {
+      block = new Float32Array(frames * 2);
+      block.set(this.block.subarray(this.sent, this.held), 0);
+      block.set(this.block.subarray(kFrames + this.sent, kFrames + this.held), frames);
     }
-    this.held = 0;
+    this.sent = this.held;
     this.out.postMessage(block, [block.buffer]);
     if (block === this.block) this.block = new Float32Array(kFrames * 2);
   }
   process(inputs) {
     const input = inputs[0];
-    if (!this.on || !this.out || !input || input.length === 0) return true;
+    if (!this.out || !input || input.length === 0) return true;
     // Every sample, as very quiet music has zeros here and there.
     const quiet = input.every((side) => side.every((sample) => sample === 0));
     if (quiet && !this.quiet) this.send();
     this.quiet = quiet;
-    this.block.set(input[0], this.held);
-    this.block.set(input[input.length > 1 ? 1 : 0], kFrames + this.held);
-    this.held += input[0].length;
-    if (this.held >= kFrames) this.send();
+    if (quiet && !this.on) return true;
+    const at = currentFrame % kFrames;
+    if (this.held !== at) {
+      this.send();
+      this.sent = at;
+    }
+    this.block.set(input[0], at);
+    this.block.set(input[input.length > 1 ? 1 : 0], kFrames + at);
+    this.held = at + input[0].length;
+    if (this.held === kFrames) {
+      this.send();
+      this.sent = this.held = 0;
+    }
     return true;
   }
 }
