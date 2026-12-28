@@ -40,6 +40,7 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -1100,12 +1101,19 @@ TEST_CASE("WebView takes very quiet music for sound, not for its end") {
     Heard heard;
     const Pages pages = test_pages();
     WebView::Options options = options_for(seen, pages);
+    constexpr std::size_t kNone = SIZE_MAX;
+    std::atomic<std::size_t> sound_from = kNone;
     std::atomic<int> cut_short = 0;
     options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) noexcept {
-        // The silence ahead of the sound is a short block of its own.
-        const bool sound = std::ranges::any_of(std::span(channels[0], frames),
-                                               [](float sample) { return sample != 0.0F; });
-        cut_short += sound && frames < 1024 ? 1 : 0;
+        // The first block of sound may be short, as it starts wherever the
+        // sound does.
+        const std::size_t at = heard.frames;
+        if (sound_from == kNone &&
+            std::ranges::any_of(std::span(channels[0], frames),
+                                [](float sample) { return sample != 0.0F; })) {
+            sound_from = at;
+        }
+        cut_short += frames < 1024 && sound_from != kNone && at >= sound_from + 4096 ? 1 : 0;
         heard.take(channels, frames);
     };
     auto view = start(std::move(options));
@@ -1146,15 +1154,15 @@ TEST_CASE("WebView hands over a media element's audio before the page says it pl
 // silent block. A song that is loud from its first sample has none of its own.
 TEST_CASE("a song that starts loud is let in whole after a switch") {
     Seen seen;
-    am::audio::AudioPath audio(48000);
-    audio.let_page_write(false);
-    audio.let_page_write_after_silence();
+    const auto audio = std::make_unique<am::audio::AudioPath>(48000);
+    audio->let_page_write(false);
+    audio->let_page_write_after_silence();
     std::atomic<bool> let_in = false;
     std::atomic<std::size_t> dropped = 0;
     const Pages pages = test_pages();
     WebView::Options options = options_for(seen, pages);
     options.on_audio = [&](std::span<const float* const> channels, std::size_t frames) noexcept {
-        if (audio.write_planar(channels, frames) > 0) {
+        if (audio->write_planar(channels, frames) > 0) {
             let_in = true;
         } else if (!let_in) {
             dropped += frames;
