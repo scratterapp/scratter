@@ -474,9 +474,10 @@ async function changeToNext(mine, next, wentOn, playAfterStop) {
     joined = true;
     return true;
   }
-  // Changing to it plays it. Skip it when the song isn't meant to play.
+  // Changing to it plays it. Skip it when the song isn't meant to play, or would be loaded
+  // again for a pause or stop that has come already.
   // An amStop() from a switch comes before amLoad(), and its amPlay() after.
-  if (wanted !== 'play' && !(wanted === 'stop' && playAfterStop)) return false;
+  if (held || (wanted !== 'play' && !(wanted === 'stop' && playAfterStop))) return false;
   try {
     await music.changeToMediaAtIndex(next.index);
   } catch (e) {
@@ -606,7 +607,7 @@ async function load() {
     if (mine !== loads) return;
   }
   if (wanted === 'play') {
-    if (started) checkStarted(mine); else play();
+    if (started) checkStarted(mine); else if (!moving) play(); // a newer amSeek() plays it then
   } else {
     sayState(wanted === 'stop' ? 'stopped' : 'paused');
   }
