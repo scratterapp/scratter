@@ -171,7 +171,11 @@ Because Chromium pushes packets on the system monotonic clock (`CLOCK_MONOTONIC`
 
    $$e[n] = \text{fill}[n] - \max(0,\; \text{due} - \text{now}) \cdot f_s - W_{\text{target}}$$
 
-   That removes packet-versus-callback sawtooth aliasing (such as 480-frame packets against 480-frame callbacks, or 512 against 512 and 1024), while the 20 ms cap stops a burst backlog after a hole from looking early forever. The error $e[n]$ then goes through a single-pole Exponential Moving Average (EMA) low-pass filter ($\alpha = 0.005$) to strip remaining arrival jitter while isolating secular clock drift.
+   That removes packet-versus-callback sawtooth aliasing (such as 480-frame packets against 480-frame callbacks, or 512 against 512 and 1024), while the 20 ms cap stops a burst backlog after a hole from looking early forever.
+
+   The cap has two costs. First, the ring settles above $W_{\text{target}}$ by the average early portion. With a producer clock faster than the sink's (`skew_ppm > 0`), `due` climbs to the cap and stays there, so the ring holds 20 ms less half a packet more: 15 ms (720 frames at 48 kHz) with 10 ms packets. With a slower one it's half a packet (5 ms). That much more delay comes with it, and it still fits: 170 ms, a 135 ms backlog and 20 ms make 325 ms, under the 340 ms minimum capacity. Second, 20 ms doesn't cover QtWebEngine's 4,096-frame blocks (85 ms). Their sawtooth is only partly subtracted: against 1,024-frame callbacks the smoothed error still reaches about 7% of the target (nearly 9% without the schedule) and the ratio still swings, though nothing runs dry, and the ring holds about 2.5 ms more. A cap longer than those blocks isn't the answer: at 100 ms the ring holds up to 58 ms more, and the error grows with a slow producer.
+
+   The error $e[n]$ then goes through a single-pole Exponential Moving Average (EMA) low-pass filter ($\alpha = 0.005$) to strip remaining arrival jitter while isolating secular clock drift.
     
 3. **Proportional-Integral (PI) Ratio Control:** The smoothed error $\bar{e}[n]$ drives a PI controller computing the resampling ratio $\rho[n]$:
     

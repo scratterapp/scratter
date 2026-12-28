@@ -26,6 +26,7 @@ using am::audio::PolyphaseResampler;
 
 constexpr double kSampleRate = 48'000.0;
 constexpr std::uint32_t kSampleRateHz = 48'000;
+constexpr double kCapFrames = 960.0; // DeliverySchedule's 20 ms at 48 kHz
 
 static_assert(DriftController::for_rate(48'000, 4080.0).kp == DriftController::Config{}.kp);
 static_assert(DriftController::for_rate(48'000, 4080.0).ki == DriftController::Config{}.ki);
@@ -346,6 +347,43 @@ TEST_CASE("CEF-sized 512-frame packets stay within 3% with 512- and 1024-frame c
     check_drift(simulate(150.0, 512, 60.0, 60.0, 4096.0, 48'000, 512), 150.0);
     check_drift(simulate(-150.0, 512, 60.0, 60.0, 4096.0, 48'000, 512), -150.0);
     check_drift(simulate(150.0, 1024, 60.0, 60.0, 4096.0, 48'000, 512), 150.0);
+}
+
+// PipeWire takes 1024 frames at a time from the QtWebEngine build (#789).
+TEST_CASE("1024-frame packets stay within 3% with 1024-frame callbacks (#341)", "[drift]") {
+    for (const double skew_ppm : {375.0, 150.0, -150.0, -375.0}) {
+        CAPTURE(skew_ppm);
+        const DriftResult r = simulate(skew_ppm, 1024, 60.0, 60.0, 8160.0, 48'000, 1024);
+        check_drift(r, skew_ppm);
+        CHECK(r.peak_fill_frames < 8160.0 + 512.0 + kCapFrames);
+    }
+}
+
+// Known limit: the schedule covers 20 ms of a block's 85, so some of the beat is left. See spec
+// 3.1.4 for why the cap isn't longer.
+TEST_CASE("QtWebEngine's 4096-frame packets lose no audio with 1024-frame callbacks (#341)",
+          "[drift]") {
+    for (const double skew_ppm : {375.0, 150.0, -150.0, -375.0}) {
+        CAPTURE(skew_ppm);
+        const DriftResult r = simulate(skew_ppm, 1024, 60.0, 60.0, 8160.0, 48'000, 4096);
+        CHECK(r.underruns == 0);
+        CHECK(r.overruns == 0);
+        CHECK(r.worst_error_pct < 7.0);
+        CHECK(r.peak_fill_frames < 8160.0 + 2048.0 + kCapFrames);
+    }
+}
+
+TEST_CASE("the delivery schedule holds the ring over the target by up to 20 ms (#341)", "[drift]") {
+    // Spec 3.1.4: 20 ms less half a packet when the producer is fast, half a packet when it's slow.
+    const DriftResult fast = simulate(150.0, 480, 60.0);
+    CHECK(std::abs(fast.mean_fill_frames - (4096.0 + kCapFrames - 240.0)) < 24.0);
+    CHECK(fast.peak_fill_frames < 4096.0 + 240.0 + kCapFrames);
+    const DriftResult slow = simulate(-150.0, 480, 60.0);
+    CHECK(std::abs(slow.mean_fill_frames - (4096.0 + 240.0)) < 24.0);
+
+    // 4096-frame blocks are early for only 20 ms of every 85.
+    const DriftResult blocks = simulate(150.0, 1024, 60.0, 60.0, 8160.0, 48'000, 4096);
+    CHECK(std::abs(blocks.mean_fill_frames - 8160.0) < 240.0);
 }
 
 TEST_CASE("WebView2-shaped 256-frame jittered drains stay within 3% (#341)", "[drift]") {

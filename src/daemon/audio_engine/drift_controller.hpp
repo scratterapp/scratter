@@ -21,7 +21,8 @@ namespace am::audio {
 class DeliverySchedule {
   public:
     // Caps how far ahead of now a burst can look, so a backlog after a hole does not look early
-    // forever.
+    // forever. The ring holds up to this much over the target: about 15 ms with 10 ms packets from
+    // a clock faster than the sink's. QtWebEngine's 85 ms blocks are only partly subtracted.
     static constexpr std::chrono::milliseconds kDefaultCap{20};
 
     static_assert(std::atomic<std::int64_t>::is_always_lock_free,
