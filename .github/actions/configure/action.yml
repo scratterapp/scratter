@@ -64,13 +64,13 @@ runs:
             "build/$PRESET/CMakeCache.txt" > .checks.cmake
           echo "$(wc -l < .checks.cmake) answers kept"
         fi
-        if [ "$DEPS_HIT" != true ]; then
+        if [ "$DEPS_HIT" != true ] && [ "$GITHUB_REF" = refs/heads/main ]; then
           mkdir -p "$kept"
           # Xcode's folders hold symlinks, which Windows can't always make.
           (cd "$deps" && tar --exclude=.git --exclude=Xcode -cf - -- *-src) | (cd "$kept" && tar -xf -)
           cp cmake/Dependencies.cmake "$kept"
         fi
-    - if: steps.deps.outputs.cache-hit != 'true'
+    - if: github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/deps-cache
