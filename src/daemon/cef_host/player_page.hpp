@@ -599,7 +599,9 @@ function wouldDrop(name, again) {
     return false;
   }
   const mine = loads;
-  waitingCall = setTimeout(() => { if (mine === loads && wanted === name) again(); }, left);
+  // A song that loads after amStop() is paused, so a waiting pause() is for that too.
+  const stillWanted = () => mine === loads && (name === 'play') === (wanted === 'play');
+  waitingCall = setTimeout(() => { if (stillWanted()) again(); }, left);
   return true;
 }
 

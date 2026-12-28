@@ -2579,6 +2579,27 @@ test('a play soon after the last one waits until MusicKit takes it (#788)', asyn
     assert.equal(music.played, 3);
 });
 
+test('a pause that waits still comes when Stop follows Next to the queued song', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '2');
+    p.passTime(1000);
+    p.holdTime();
+    p.page.amPause();
+    const { paused } = music;
+    p.passTime(100);
+    next(p, '2', '2', undefined, 'amPause');
+    await settle();
+    p.page.amStop();
+    music.changes[0].resolve(); // it plays now
+    await settle();
+    assert.equal(music.paused, paused); // MusicKit would drop it
+    p.passTime(160);
+    p.runTimers(160);
+    assert.equal(music.paused, paused + 1);
+});
+
 test('a play or pause that waits gives way to what comes after it', async () => {
     const p = openPage();
     const music = await configure(p);
