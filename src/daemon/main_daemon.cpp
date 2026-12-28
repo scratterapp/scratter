@@ -1178,13 +1178,7 @@ int run_daemon(int argc, char** argv) {
                                             .vault = am::daemon::TokenUpdater::keyring()},
             [&reactor] { reactor->wake(); });
     };
-    // A song or a sign-in the keyring had no good token for, waiting for that check.
-    struct WaitsForUpdate {
-        std::uint64_t check = 0;
-        std::uint64_t request = 0;
-        std::string why; // what the keyring said
-    };
-    std::optional<WaitsForUpdate> waits_for_update;
+    am::daemon::WaitsForUpdate waits_for_update;
 
     // 8. What arrives from other threads: the developer token (token_reader),
     // the Apple ID sign-in (user_token) and the player page's events
@@ -1211,10 +1205,8 @@ int run_daemon(int argc, char** argv) {
             } else if (token_updater) {
                 std::fprintf(stderr, "looking for a new developer token: %s\n",
                              read.token.error().c_str());
-                waits_for_update =
-                    WaitsForUpdate{.check = token_updater->check_now(playback->song_retried()),
-                                   .request = read.request,
-                                   .why = std::move(read.token.error())};
+                waits_for_update.start(token_updater->check_now(playback->song_retried()),
+                                       read.request, std::move(read.token.error()));
                 sign_in_wants_token = for_sign_in;
                 return;
             }
@@ -1270,17 +1262,9 @@ int run_daemon(int argc, char** argv) {
             if (checked.saved) {
                 token_swap.offer(std::move(*checked.saved), checked.clock_error);
             }
-            if (!waits_for_update || (!checked.saved && checked.number < waits_for_update->check)) {
-                continue;
+            if (auto read = waits_for_update.after(checked.number, token_swap)) {
+                on_token(std::move(*read), true);
             }
-            am::daemon::TokenReader::Result read{
-                .request = waits_for_update->request,
-                .token = std::unexpected(std::move(waits_for_update->why))};
-            waits_for_update.reset();
-            if (auto next = token_swap.take_now()) {
-                read.token = std::move(next->text);
-            }
-            on_token(std::move(read), true);
         }
         playback->let_page_play_on(!token_swap.must_not_play_on(std::chrono::system_clock::now()));
     };

@@ -10,6 +10,7 @@ namespace {
 
 using namespace std::chrono_literals;
 using am::daemon::TokenSwap;
+using am::daemon::WaitsForUpdate;
 using std::chrono::days;
 using std::chrono::sys_seconds;
 
@@ -94,4 +95,40 @@ TEST_CASE("a page without a token gets the waiting one at once", "[token-swap]")
     REQUIRE(next.has_value());
     CHECK(next->text == "new");
     CHECK_FALSE(swap.take_now().has_value());
+}
+
+TEST_CASE("a song waits for its own check, not one that was under way", "[token-swap]") {
+    TokenSwap swap;
+    WaitsForUpdate waits;
+    CHECK_FALSE(waits.after(1, swap).has_value()); // nothing waits
+    waits.start(3, 7, "no token is saved");
+    CHECK_FALSE(waits.after(2, swap).has_value());
+    const auto read = waits.after(3, swap);
+    REQUIRE(read.has_value());
+    CHECK(read->request == 7);
+    REQUIRE_FALSE(read->token.has_value());
+    CHECK(read->token.error() == "no token is saved");
+    CHECK_FALSE(waits.after(4, swap).has_value()); // once
+}
+
+TEST_CASE("a song takes the token of any check that finds one", "[token-swap]") {
+    TokenSwap swap;
+    WaitsForUpdate waits;
+    waits.start(3, 7, "no token is saved");
+    swap.offer(token("new", kNow + days{7}), 0s);
+    const auto read = waits.after(2, swap);
+    REQUIRE(read.has_value());
+    CHECK(read->request == 7);
+    REQUIRE(read->token.has_value());
+    CHECK(*read->token == "new");
+    CHECK_FALSE(swap.take_now().has_value());
+}
+
+TEST_CASE("a token nobody waits for is kept for the next song", "[token-swap]") {
+    TokenSwap swap;
+    WaitsForUpdate waits;
+    swap.page_has(kNow + days{1});
+    swap.offer(token("new", kNow + days{7}), 0s);
+    CHECK_FALSE(waits.after(1, swap).has_value());
+    CHECK(swap.take(kNow, false).has_value());
 }

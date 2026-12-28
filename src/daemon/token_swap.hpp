@@ -5,9 +5,12 @@
 // picks, never one the page went on to by itself. With a day left it can't wait for the user any
 // longer, so must_not_play_on() has the page load a song: a short gap instead of a dead token.
 
+#include "daemon/token_reader.hpp"
 #include "net/developer_token.hpp"
 
 #include <chrono>
+#include <cstdint>
+#include <expected>
 #include <optional>
 #include <string>
 #include <utility>
@@ -82,6 +85,41 @@ class TokenSwap {
     std::optional<std::chrono::sys_seconds> page_end_; // none while the page has no token
     std::optional<net::DeveloperToken> next_;
     std::chrono::seconds clock_error_{0};
+};
+
+// A song or a sign-in the keyring had no good token for, until the updater has looked for one.
+class WaitsForUpdate {
+  public:
+    // `check` is the updater's number for the check to wait for, `why` what the keyring said.
+    void start(std::uint64_t check, std::uint64_t request, std::string why) {
+        waiting_ = Waiting{.check = check, .request = request, .why = std::move(why)};
+    }
+
+    // After each check: the answer, once there's a token or that check is done without one.
+    [[nodiscard]] std::optional<TokenReader::Result> after(std::uint64_t check, TokenSwap& swap) {
+        if (!waiting_) {
+            return std::nullopt;
+        }
+        auto next = swap.take_now();
+        if (!next && check < waiting_->check) {
+            return std::nullopt;
+        }
+        TokenReader::Result result{.request = waiting_->request,
+                                   .token = std::unexpected(std::move(waiting_->why))};
+        if (next) {
+            result.token = std::move(next->text);
+        }
+        waiting_.reset();
+        return result;
+    }
+
+  private:
+    struct Waiting {
+        std::uint64_t check = 0;
+        std::uint64_t request = 0;
+        std::string why;
+    };
+    std::optional<Waiting> waiting_;
 };
 
 } // namespace am::daemon

@@ -62,6 +62,7 @@ struct Keyring {
     std::condition_variable changed;
     std::optional<std::string> token;
     std::error_code refuses;
+    std::error_code refuses_to_save;
     bool hold = false;
     int loads = 0;
     int saves = 0;
@@ -86,6 +87,9 @@ TokenUpdater::Vault vault_of(const std::shared_ptr<Keyring>& keyring) {
             .save = [keyring](const std::string& token) -> std::expected<void, std::error_code> {
                 const std::lock_guard lock(keyring->mutex);
                 ++keyring->saves;
+                if (keyring->refuses_to_save) {
+                    return std::unexpected(keyring->refuses_to_save);
+                }
                 keyring->token = token;
                 return {};
             }};
@@ -267,6 +271,18 @@ TEST_CASE("a keyring that refuses isn't asked again soon", "[token-updater]") {
     CHECK(site.keyring->saves == 0);
 }
 
+TEST_CASE("a token the keyring won't save isn't handed on", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    site.keyring->refuses_to_save = std::make_error_code(std::errc::permission_denied);
+    site.server.answer("/token", {.body = token_until(now() + days{7})});
+    Checks checks(site.setup());
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK(first->outcome == Outcome::VaultRefused);
+    CHECK_FALSE(first->saved.has_value());
+}
+
 TEST_CASE("a failed check is tried again, and later ones find the next token", "[token-updater]") {
     Site site;
     REQUIRE(site.server.ok());
@@ -369,6 +385,20 @@ TEST_CASE("quitting doesn't wait for a slow server", "[token-updater]") {
     }
     CHECK(std::chrono::steady_clock::now() - before < 5s);
     CHECK_FALSE(TokenUpdater::thread_under_way());
+}
+
+TEST_CASE("quitting doesn't wait for a slow answer from Apple", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    site.server.answer("/token", {.body = token_until(now() + days{7})});
+    site.server.answer("/v1/test", {.status = 200, .delay = 10s});
+    const auto before = std::chrono::steady_clock::now();
+    {
+        const Checks checks(site.setup());
+        REQUIRE(site.server.wait_for_requests(2, 10s));
+    }
+    CHECK(std::chrono::steady_clock::now() - before < 5s);
+    CHECK(site.keyring->saves == 0);
 }
 
 TEST_CASE("quitting doesn't wait for the keyring's password prompt", "[token-updater]") {
