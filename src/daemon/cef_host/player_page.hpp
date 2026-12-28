@@ -279,9 +279,11 @@ function sayEnded() {
 // MusicKit's song changed. Moving on to another item (the queued song) means
 // this one is over, even without the ended state: a seamless transition has
 // none. The queued song can be this one again, so its place in the queue counts too.
+// Not before this one has been heard: until then nothing is queued to move on to,
+// and MusicKit can still be finishing the start of the song before (#791).
 function onItemChanged() {
   const now = nowPlaying();
-  if (ready && item && now &&
+  if (ready && underway && item && now &&
       (now.id !== item.id || (queued && music.nowPlayingItemIndex === queued.index))) {
     sayEnded();
   }
