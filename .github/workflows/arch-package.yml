@@ -1,0 +1,52 @@
+name: Arch package
+
+# Builds the Arch package from the code here and tries it (packaging/linux/check-package.sh). It's
+# also the only job that builds the Qt player and runs its tests, since Ubuntu's Qt is too old.
+# It takes a while, so a pull request runs it only when it changes the package, the build or the
+# Qt player. Before a release, run it by hand on the commit to be tagged; the tag runs it again.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/arch-package.yml"
+      - "packaging/linux/**"
+      - "CMakeLists.txt"
+      - "cmake/**"
+      - "src/common/web_audio_tap.hpp"
+      - "src/pal/CMakeLists.txt"
+      - "src/pal/interfaces/web_view.hpp"
+      - "src/pal/linux/qt_*"
+      - "src/pal/linux/browser_*"
+      - "src/client/CMakeLists.txt"
+      - "src/daemon/browser_host/**"
+      - "tests/CMakeLists.txt"
+      - "tests/daemon_process.hpp"
+      - "tests/private_bus.hpp"
+      - "tests/test_daemon_link.cpp"
+      - "tests/test_keyring.hpp"
+      - "tests/test_qt_web_view.cpp"
+      - "tests/test_web_view.cpp"
+      - "tests/test_web_view_host.cpp"
+      - "tests/test_web_view_page.cpp"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arch-package-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  arch:
+    name: Arch package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Let Chromium's sandbox start
+        # Ubuntu keeps programs from making user namespaces unless AppArmor knows them.
+        run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build, install, try and remove the package
+        run: packaging/linux/check-package.sh
