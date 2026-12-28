@@ -127,6 +127,7 @@ let queued = null;        // nextId in MusicKit's queue: { id, index, item }
 let queueing = false;     // a playLater() for this load hasn't answered yet
 let joined = false;       // MusicKit went on to this load's song by itself
 let underway = false;     // this load has been heard, so the next song can be queued
+let cleared = false;      // MusicKit's queue was emptied near this song's end (takeOutNext)
 const lateStarts = new Set(); // songs MusicKit would start at an old amSeek()'s spot
 let similarFor = null;    // the amLoad number amSimilar() asked for, until am:similar
 let asking = false;       // MusicKit's autoplay is on, to hear which songs it adds
@@ -344,7 +345,7 @@ const kMostQueued = 100;
 function queueNext(mine) {
   const id = nextId;
   const instance = music;
-  if (!id || lateStarts.has(id) || tokenRanOut() ||
+  if (!id || cleared || lateStarts.has(id) || tokenRanOut() ||
       (instance.queue?.items?.length ?? kMostQueued) >= kMostQueued) {
     return;
   }
@@ -374,6 +375,7 @@ function onTimeChanged() {
     queueNext(loads);
     askForSimilar();
   }
+  takeOutNext();
   onItemChanged();
 }
 
@@ -392,9 +394,31 @@ function dropNext() {
   }
 }
 
+// With no next song, the queued one stays until takeOutNext(): it may come back, as when the
+// repeat button passes Repeat One, and then the change has no gap.
 function replaceNext(mine) {
+  if (queued?.id === nextId || (queued && !nextId && millisLeft() > kTakeOutMillis)) return;
   dropNext();
   queueNext(mine);
+}
+
+// The browser decodes up to 3.2 s ahead, and what it has decoded can't be taken out.
+const kTakeOutMillis = 4000;
+
+// Near the end, takes out a queued song that isn't next any more. Its audio is joined on by then,
+// and queue.remove() leaves that: up to 0.7 s of it is heard, or this song's end is cut (#706).
+// clearQueue() takes the audio out too. Not while its first part is still loading: MusicKit would
+// add that afterwards.
+function takeOutNext() {
+  if (!queued || nextId || !ready || endSent || millisLeft() > kTakeOutMillis) return;
+  const loaded = songElement()?.buffered;
+  if (!loaded?.length || loaded.end(loaded.length - 1) < songStart() + songEnd / 1000 + 1) {
+    dropNext();
+    return;
+  }
+  queued = null;
+  cleared = true;
+  music.clearQueue().catch((e) => console.log(`clear the queue: ${clean(e?.message ?? e)}`));
 }
 
 // Songs like this one (#469). Only MusicKit's autoplay knows them, and it adds
@@ -407,6 +431,7 @@ function askForSimilar() {
   if (similarFor !== songLoad || asking || queueing || !ready || !underway || endSent || nextId) {
     return;
   }
+  dropNext(); // the songs are chosen by what's in the queue
   hadQueued = music.queue?.items?.length ?? 0;
   asking = true;
   music.autoplayEnabled = true;
@@ -553,6 +578,7 @@ async function load() {
   queueing = false;
   joined = false;
   underway = false;
+  cleared = false;
   if (asking) autoplayOff();
   // A sign-out finishes first, so the song doesn't load still signed in.
   await tokenApplied;
@@ -899,7 +925,8 @@ window.amSimilar = (number) => {
 
 window.amPlay = () => {
   wanted = 'play';
-  if (music && stopLoadFailed) {
+  // With an empty queue MusicKit has nothing to play after a stop.
+  if (music && (stopLoadFailed || (cleared && stopped))) {
     load();
     return;
   }
@@ -1039,7 +1066,7 @@ window.amSeek = (seconds) => {
              hasLoaded(element, songStart() + seconds)) {
     moving = null;
     element.currentTime = songStart() + seconds;
-  } else if (music && ready && (!underway || queued || queueing || joined)) {
+  } else if (music && ready && (!underway || queued || queueing || joined || cleared)) {
     queued = null;
     seekTo = seconds;
     load();

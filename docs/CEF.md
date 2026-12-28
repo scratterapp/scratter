@@ -386,9 +386,13 @@ ever holds the songs the daemon named, in order:
   can't play or moves past, and an `amLoad` after `amSetUserToken()` or
   `amConfigure()` load the song with `setQueue` as before, which also starts
   MusicKit's queue over, as does a queue that has reached 100 songs.
-- `amNext()` takes the song queued before out of MusicKit's queue
-  (`queue.remove`) and adds the new one. Left there, MusicKit would start it
-  for a moment when this one ends.
+- `amNext()` with another song takes the one queued before out of MusicKit's
+  queue (`queue.remove`) and adds the new one; MusicKit then swaps the audio it
+  had joined on. With no song, `queue.remove` would leave that audio, so the
+  queued song stays until 4 seconds before the end, and `clearQueue()` then
+  takes it out with its audio (#706). In a song's last 4 seconds it's still
+  `queue.remove`: up to 0.7 s of the removed song can be heard, or this one's
+  end is cut.
 - MusicKit can miss the licence of a song queued in the last 15 seconds, and
   waits for it at the end of this one. The page then says `am:ended`, and the
   next song's `amLoad` starts it (#815).
