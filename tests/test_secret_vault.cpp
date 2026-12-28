@@ -2,11 +2,15 @@
 // process, so run by hand only the first test runs; ctest gives each its own process.
 
 #include "credential_vault.hpp"
+#include "daemon/token_reader.hpp"
 #include "private_bus.hpp"
 #include "test_keyring.hpp"
+#include "made_up_token.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
+#include <expected>
 #include <libsecret/secret.h>
 #include <optional>
 #include <string>
@@ -276,4 +280,105 @@ TEST_CASE("storing and replacing a secret succeeds", "[vault]") {
     loaded = vault->load(kMusicUserTokenSecret);
     REQUIRE(loaded.has_value());
     CHECK(*loaded == "second-token");
+}
+
+namespace {
+
+// What a song hears when it asks a keyring like that for the developer token.
+std::optional<std::expected<std::string, am::daemon::NoToken>>
+developer_token_from(std::string_view test, KeyringBehavior behavior) {
+    if (!first_bus_test()) {
+        return std::nullopt;
+    }
+    const PrivateBus bus(test);
+    if (!bus_or_skip(bus)) {
+        return std::nullopt;
+    }
+    const TestKeyring keyring(bus, std::move(behavior));
+    REQUIRE(keyring.running());
+    const ForgetSecretService forget;
+    [[maybe_unused]] const IgnoreLibsecretLeak ignore;
+    return am::daemon::read_saved_developer_token();
+}
+
+std::string token_until(std::chrono::days from_now) {
+    const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+    return am::test::made_up_token(now - std::chrono::days{30}, now + from_now, "TEAM456XYZ");
+}
+
+} // namespace
+
+TEST_CASE("a song gets the saved developer token", "[vault][token-reader]") {
+    KeyringBehavior behavior;
+    behavior.secret = token_until(std::chrono::days{60});
+    if (const auto token = developer_token_from("token", behavior)) {
+        REQUIRE(token->has_value());
+        CHECK(**token == *behavior.secret);
+    }
+}
+
+TEST_CASE("a developer token about to run out still plays", "[vault][token-reader]") {
+    KeyringBehavior behavior;
+    behavior.secret = token_until(std::chrono::days{2});
+    if (const auto token = developer_token_from("token-soon", behavior)) {
+        CHECK(token->has_value());
+    }
+}
+
+TEST_CASE("a dismissed prompt keeps the developer token's keyring shut", "[vault][token-reader]") {
+    KeyringBehavior behavior;
+    behavior.locked = true;
+    behavior.secret = "token";
+    if (const auto token = developer_token_from("token-locked", behavior)) {
+        REQUIRE_FALSE(token->has_value());
+        CHECK(token->error().keyring_shut);
+    }
+}
+
+TEST_CASE("a keyring with no developer token isn't shut", "[vault][token-reader]") {
+    if (const auto token = developer_token_from("token-none", {})) {
+        REQUIRE_FALSE(token->has_value());
+        CHECK_FALSE(token->error().keyring_shut);
+        CHECK(token->error().why.contains("no developer token is saved"));
+    }
+}
+
+TEST_CASE("something else in the developer token's place isn't used", "[vault][token-reader]") {
+    KeyringBehavior behavior;
+    behavior.secret = "not a token";
+    if (const auto token = developer_token_from("token-broken", behavior)) {
+        REQUIRE_FALSE(token->has_value());
+        CHECK_FALSE(token->error().keyring_shut);
+        CHECK(token->error().why.contains("isn't one"));
+    }
+}
+
+TEST_CASE("an expired developer token isn't used", "[vault][token-reader]") {
+    KeyringBehavior behavior;
+    behavior.secret = token_until(std::chrono::days{-1});
+    if (const auto token = developer_token_from("token-expired", behavior)) {
+        REQUIRE_FALSE(token->has_value());
+        CHECK_FALSE(token->error().keyring_shut);
+        CHECK(token->error().why.contains("expired"));
+    }
+}
+
+TEST_CASE("a broken keyring isn't a dismissed prompt", "[vault][token-reader]") {
+    KeyringBehavior behavior;
+    behavior.search_error = "org.example.Broken";
+    if (const auto token = developer_token_from("token-error", behavior)) {
+        REQUIRE_FALSE(token->has_value());
+        CHECK_FALSE(token->error().keyring_shut);
+    }
+}
+
+TEST_CASE("without a keyring there's no developer token", "[vault][token-reader]") {
+    if (!first_bus_test()) {
+        return;
+    }
+    const TempDir dir("token-no-bus");
+    const ScopedEnv env("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + (dir.path() / "none").string());
+    const auto token = am::daemon::read_saved_developer_token();
+    REQUIRE_FALSE(token.has_value());
+    CHECK(token.error().keyring_shut);
 }
