@@ -74,6 +74,7 @@ set(AM_TESTS
     test_web_view_page
     test_sign_in_page_host
     test_token_reader
+    test_token_swap
     test_token_updater
     test_play_queue
     test_tick_deadline
@@ -316,6 +317,8 @@ target_compile_definitions(test_sign_in_page_host PRIVATE
 # Reading the developer token on its own thread (token_reader.hpp), and what
 # the daemon says about a song (song_info.hpp, in test_track_metadata).
 target_link_libraries(test_token_reader PRIVATE am_net)
+# When the player page gets a newer one (token_swap.hpp).
+target_link_libraries(test_token_swap PRIVATE am_net)
 # Downloading a new one (token_updater.hpp), against the local HTTP server.
 target_link_libraries(test_token_updater PRIVATE am_net)
 if(WIN32)

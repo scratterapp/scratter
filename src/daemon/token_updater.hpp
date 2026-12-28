@@ -30,6 +30,7 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace am::daemon {
 
@@ -94,8 +95,17 @@ class TokenUpdater {
                 }};
     }
 
-    // Checks at once, then for as long as it lives. `on_check` runs on the updater's thread.
-    explicit TokenUpdater(Setup setup, std::function<void(Outcome)> on_check = {})
+    struct Checked {
+        std::uint64_t number = 0; // counts the checks
+        Outcome outcome = Outcome::Failed;
+        std::optional<net::DeveloperToken> saved;
+        // How far the PC's clock is behind the server's.
+        std::chrono::seconds clock_error{0};
+    };
+
+    // Checks at once, then for as long as it lives. `on_check` runs on the updater's thread once
+    // take_checked() has something new.
+    explicit TokenUpdater(Setup setup, std::function<void()> on_check = {})
         : shared_(std::make_shared<Shared>()) {
         running_.fetch_add(1, std::memory_order_relaxed);
         thread_ = std::thread([shared_in = shared_, setup_in = std::move(setup),
@@ -128,6 +138,25 @@ class TokenUpdater {
         }
     }
 
+    // Checks again now, or after the check under way, and returns that check's number. `refused`:
+    // Apple doesn't take the saved token, so any it does take will do.
+    std::uint64_t check_now(bool refused) {
+        std::uint64_t number = 0;
+        {
+            const std::lock_guard lock(shared_->mutex);
+            shared_->check_now = true;
+            shared_->refused = shared_->refused || refused;
+            number = shared_->started + 1;
+        }
+        shared_->changed.notify_all();
+        return number;
+    }
+
+    [[nodiscard]] std::vector<Checked> take_checked() {
+        const std::lock_guard lock(shared_->mutex);
+        return std::exchange(shared_->checked, {});
+    }
+
     [[nodiscard]] static bool thread_under_way() noexcept {
         return running_.load(std::memory_order_acquire) != 0;
     }
@@ -146,7 +175,22 @@ class TokenUpdater {
         std::condition_variable changed;
         bool stopping = false;
         bool at_vault = false;
+        bool check_now = false;
+        bool refused = false;
+        std::uint64_t started = 0;
         std::optional<Answer> answer;
+        std::vector<Checked> checked;
+
+        Shared() = default;
+        Shared(const Shared&) = delete;
+        Shared& operator=(const Shared&) = delete;
+        ~Shared() {
+            for (Checked& each : checked) {
+                if (each.saved) {
+                    net::wipe_secret(each.saved->text);
+                }
+            }
+        }
     };
 
     class Worker {
@@ -154,15 +198,30 @@ class TokenUpdater {
         Worker(std::shared_ptr<Shared> shared, Setup setup)
             : shared_(std::move(shared)), setup_(std::move(setup)) {}
 
-        void run(const std::function<void(Outcome)>& on_check) {
+        void run(const std::function<void()>& on_check) {
             UpdateRetry retry(setup_.first_retry);
             while (true) {
+                std::uint64_t number = 0;
+                {
+                    const std::lock_guard lock(shared_->mutex);
+                    number = ++shared_->started;
+                    shared_->check_now = false;
+                    refused_ = std::exchange(shared_->refused, false);
+                }
+                saved_.reset();
                 const auto outcome = check();
                 if (!outcome) {
                     return;
                 }
+                {
+                    const std::lock_guard lock(shared_->mutex);
+                    shared_->checked.push_back({.number = number,
+                                                .outcome = *outcome,
+                                                .saved = std::exchange(saved_, std::nullopt),
+                                                .clock_error = clock_error_});
+                }
                 if (on_check) {
-                    on_check(*outcome);
+                    on_check();
                 }
                 std::chrono::milliseconds wait = setup_.between_checks;
                 if (*outcome == Outcome::Failed) {
@@ -189,11 +248,14 @@ class TokenUpdater {
             if (file->status != 200) {
                 return failed("the server answered " + std::to_string(file->status));
             }
-            net::UpdateRules rules{
-                .team_id = setup_.team_id,
-                .now = file->server_time.value_or(
-                    std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now())),
-                .current_end = saved_end_};
+            const auto pc_time =
+                std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+            if (file->server_time) {
+                clock_error_ = *file->server_time - pc_time;
+            }
+            net::UpdateRules rules{.team_id = setup_.team_id,
+                                   .now = file->server_time.value_or(pc_time),
+                                   .current_end = refused_ ? std::nullopt : saved_end_};
             auto update = net::take_update(file->body, rules);
             if (!update) {
                 return refused(update.error());
@@ -224,7 +286,8 @@ class TokenUpdater {
             if (std::optional<std::string>& text = **saved; text) {
                 const auto current = net::read_developer_token(*text);
                 net::wipe_secret(*text);
-                rules.current_end = current ? std::optional(current->expires_at) : std::nullopt;
+                rules.current_end =
+                    current && !refused_ ? std::optional(current->expires_at) : std::nullopt;
                 if (const auto still = net::take_update(update.text, rules); !still) {
                     saved_end_ = rules.current_end;
                     return refused(still.error());
@@ -238,6 +301,7 @@ class TokenUpdater {
                 return vault_refused(stored->error());
             }
             saved_end_ = update.expires_at;
+            saved_ = update;
             problem_.clear();
             std::fprintf(stderr, "saved a new developer token\n");
             return Outcome::Saved;
@@ -328,7 +392,8 @@ class TokenUpdater {
             const auto steady = std::chrono::steady_clock::now() + wait;
             const auto system = std::chrono::system_clock::now() + wait;
             std::unique_lock lock(shared_->mutex);
-            while (!shared_->stopping && std::chrono::steady_clock::now() < steady &&
+            while (!shared_->stopping && !shared_->check_now &&
+                   std::chrono::steady_clock::now() < steady &&
                    std::chrono::system_clock::now() < system) {
                 shared_->changed.wait_for(lock, std::min(wait, kLookAtClocks));
             }
@@ -341,6 +406,9 @@ class TokenUpdater {
         std::shared_ptr<Shared> shared_;
         Setup setup_;
         std::optional<std::chrono::sys_seconds> saved_end_; // as last seen in the keyring
+        std::optional<net::DeveloperToken> saved_;          // by the check under way
+        std::chrono::seconds clock_error_{0};
+        bool refused_ = false;
         std::string problem_;
     };
 

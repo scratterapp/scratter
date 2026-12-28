@@ -112,6 +112,7 @@
 #include "daemon/tick_deadline.hpp"
 #include "daemon/tray_actions.hpp"
 #include "daemon/token_reader.hpp"
+#include "daemon/token_swap.hpp"
 #include "daemon/token_updater.hpp"
 #include "daemon/user_token.hpp"
 #include "ipc_channel.hpp"
@@ -506,6 +507,19 @@ int run_daemon(int argc, char** argv) {
         return true;
     };
 
+    // A newer token the updater saved, until the page can take it (token_swap.hpp).
+    am::daemon::TokenSwap token_swap;
+    auto give_page_token = [&](std::string&& token) { // wipes it either way
+        const auto read = am::net::read_developer_token(token);
+        if (!cef->set_developer_token(std::move(token))) {
+            return false; // the host said why
+        }
+        if (read) {
+            token_swap.page_has(read->expires_at);
+        }
+        return true;
+    };
+
     // Apple refused the developer token: read the keyring again next time, in
     // case a new one has been imported.
     auto forget_refused_token = [&](const am::daemon::PageEvent& event) {
@@ -514,6 +528,7 @@ int run_daemon(int argc, char** argv) {
             return;
         }
         cef->forget_developer_token();
+        token_swap.page_lost_it();
         std::fprintf(stderr, "Apple refused the developer token; sign a new one and "
                              "import it with `amapi token import`\n");
     };
@@ -624,6 +639,14 @@ int run_daemon(int argc, char** argv) {
                          static_cast<unsigned long long>(catalog_id));
         }
         if (cef->has_developer_token()) {
+            if (auto next =
+                    token_swap.take(std::chrono::system_clock::now(), playback->song_plays_on())) {
+                std::fprintf(stderr, "giving the player page the new developer token\n");
+                // Configured again without a reload, MusicKit can mix up its songs, and music.api
+                // keeps the old token.
+                cef->reload_page();
+                (void)give_page_token(std::move(next->text));
+            }
             send_song(catalog_id, load);
             return;
         }
@@ -1138,10 +1161,35 @@ int run_daemon(int argc, char** argv) {
     };
     tick();
 
+    // Downloads new developer tokens, in a build that has an address for them. Starts once the
+    // keyring has answered for the sign-in, so the two don't both bring up its password prompt,
+    // and never without a keyring, as there's nowhere to save a token.
+    std::optional<am::daemon::TokenUpdater> token_updater;
+    auto start_token_updater = [&] {
+        using am::common::AuthState;
+        const auto source = am::net::built_in_token_source();
+        if (!source || token_updater || quitting || user_token.state() == AuthState::Checking ||
+            user_token.state() == AuthState::Unavailable) {
+            return;
+        }
+        token_updater.emplace(
+            am::daemon::TokenUpdater::Setup{.url = std::string(source->url),
+                                            .team_id = std::string(source->team_id),
+                                            .vault = am::daemon::TokenUpdater::keyring()},
+            [&reactor] { reactor->wake(); });
+    };
+    // A song or a sign-in the keyring had no good token for, waiting for that check.
+    struct WaitsForUpdate {
+        std::uint64_t check = 0;
+        std::uint64_t request = 0;
+        std::string why; // what the keyring said
+    };
+    std::optional<WaitsForUpdate> waits_for_update;
+
     // 8. What arrives from other threads: the developer token (token_reader),
     // the Apple ID sign-in (user_token) and the player page's events
     // (BrowserHost). All of them wake the reactor, and this runs on its thread.
-    auto on_token = [&](am::daemon::TokenReader::Result read) {
+    auto on_token = [&](am::daemon::TokenReader::Result read, bool checked_for_update) {
         // For the song playing now, or for one a switch is on its way to: a
         // token that lands while a song-to-song switch fades out is kept, and
         // the end of the switch then finds it rather than reading the keyring (and
@@ -1156,6 +1204,21 @@ int run_daemon(int argc, char** argv) {
                                  user_token.state() == am::common::AuthState::SigningIn;
         const bool wanted =
             (for_this_song || for_next_song || for_sign_in) && !cef->has_developer_token();
+        if (!read.token && wanted && !checked_for_update) {
+            start_token_updater();
+            if (auto next = token_swap.take_now()) {
+                read.token = std::move(next->text);
+            } else if (token_updater) {
+                std::fprintf(stderr, "looking for a new developer token: %s\n",
+                             read.token.error().c_str());
+                waits_for_update =
+                    WaitsForUpdate{.check = token_updater->check_now(playback->song_retried()),
+                                   .request = read.request,
+                                   .why = std::move(read.token.error())};
+                sign_in_wants_token = for_sign_in;
+                return;
+            }
+        }
         // A sign-in goes on once the host has the developer token (this one,
         // or one a song read meanwhile), with an address for each client that
         // asked meanwhile, and can't without it.
@@ -1186,7 +1249,7 @@ int run_daemon(int argc, char** argv) {
             go_on_with_sign_in();
             return;
         }
-        if (!cef->set_developer_token(std::move(*read.token))) { // wipes ours either way
+        if (!give_page_token(std::move(*read.token))) {
             if (for_this_song) {
                 playback
                     ->stop_song(); // the host said why; amLoad() without amConfigure() can't play
@@ -1198,6 +1261,28 @@ int run_daemon(int argc, char** argv) {
             send_song(playback->song_id(), playback->song_load());
         }
         go_on_with_sign_in();
+    };
+    auto take_token_updates = [&] {
+        if (!token_updater) {
+            return;
+        }
+        for (auto& checked : token_updater->take_checked()) {
+            if (checked.saved) {
+                token_swap.offer(std::move(*checked.saved), checked.clock_error);
+            }
+            if (!waits_for_update || (!checked.saved && checked.number < waits_for_update->check)) {
+                continue;
+            }
+            am::daemon::TokenReader::Result read{
+                .request = waits_for_update->request,
+                .token = std::unexpected(std::move(waits_for_update->why))};
+            waits_for_update.reset();
+            if (auto next = token_swap.take_now()) {
+                read.token = std::move(next->text);
+            }
+            on_token(std::move(read), true);
+        }
+        playback->let_page_play_on(!token_swap.must_not_play_on(std::chrono::system_clock::now()));
     };
     auto on_page_event = [&](am::daemon::PageEvent& event) {
         using am::daemon::PageVerdict;
@@ -1255,8 +1340,9 @@ int run_daemon(int argc, char** argv) {
     // (shutdown_signal.hpp). Their wake() still ends the pass that's waiting.
     auto take_from_other_threads = [&] {
         if (auto read = token_reader.take()) {
-            on_token(std::move(*read));
+            on_token(std::move(*read), false);
         }
+        take_token_updates();
         if (cef) {
             for (auto& event : cef->take_page_events()) {
                 on_page_event(event);
@@ -1299,22 +1385,6 @@ int run_daemon(int argc, char** argv) {
             std::fprintf(stderr, "couldn't start the browser ahead of the first song, which "
                                  "starts it then\n");
         }
-    };
-
-    // Starts once the keyring has answered for the sign-in, so the two don't both bring up its
-    // password prompt, and never without a keyring, as there's nowhere to save a token.
-    std::optional<am::daemon::TokenUpdater> token_updater;
-    auto start_token_updater = [&] {
-        using am::common::AuthState;
-        const auto source = am::net::built_in_token_source();
-        if (!source || token_updater || quitting || user_token.state() == AuthState::Checking ||
-            user_token.state() == AuthState::Unavailable) {
-            return;
-        }
-        token_updater.emplace(
-            am::daemon::TokenUpdater::Setup{.url = std::string(source->url),
-                                            .team_id = std::string(source->team_id),
-                                            .vault = am::daemon::TokenUpdater::keyring()});
     };
 
     if (playback->source() == TrackSource::None) {

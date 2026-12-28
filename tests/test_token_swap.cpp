@@ -1,0 +1,97 @@
+#include "daemon/token_swap.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <chrono>
+#include <string>
+#include <utility>
+
+namespace {
+
+using namespace std::chrono_literals;
+using am::daemon::TokenSwap;
+using std::chrono::days;
+using std::chrono::sys_seconds;
+
+constexpr sys_seconds kNow{std::chrono::seconds{1'800'000'000}};
+
+am::net::DeveloperToken token(std::string text, sys_seconds end) {
+    return {.text = std::move(text),
+            .key_id = {},
+            .team_id = {},
+            .issued_at = end - days{7},
+            .expires_at = end};
+}
+
+} // namespace
+
+TEST_CASE("a newer token waits until the page's has 4 days left", "[token-swap]") {
+    TokenSwap swap;
+    swap.page_has(kNow + days{4});
+    CHECK_FALSE(swap.take(kNow, false).has_value()); // there's none
+    swap.offer(token("new", kNow + days{7}), 0s);
+    CHECK_FALSE(swap.take(kNow - 1s, false).has_value());
+    const auto next = swap.take(kNow, false);
+    REQUIRE(next.has_value());
+    CHECK(next->text == "new");
+    CHECK_FALSE(swap.take(kNow, false).has_value()); // once
+}
+
+TEST_CASE("a song that plays on never swaps, even on the last day", "[token-swap]") {
+    TokenSwap swap;
+    swap.page_has(kNow + 1h);
+    swap.offer(token("new", kNow + days{7}), 0s);
+    CHECK_FALSE(swap.take(kNow, true).has_value());
+    CHECK(swap.take(kNow, false).has_value());
+}
+
+TEST_CASE("songs stop playing on into each other on the last day only", "[token-swap]") {
+    TokenSwap swap;
+    swap.page_has(kNow + days{1});
+    CHECK_FALSE(swap.must_not_play_on(kNow)); // nothing to swap to
+    swap.offer(token("new", kNow + days{7}), 0s);
+    CHECK_FALSE(swap.must_not_play_on(kNow - 1s));
+    CHECK(swap.must_not_play_on(kNow));
+    REQUIRE(swap.take(kNow, false).has_value());
+    swap.page_has(kNow + days{7});
+    CHECK_FALSE(swap.must_not_play_on(kNow));
+}
+
+TEST_CASE("a token the page already has, or outlasts, isn't kept", "[token-swap]") {
+    TokenSwap swap;
+    swap.offer(token("same", kNow + days{1}), 0s); // saved before the page read it
+    swap.page_has(kNow + days{1});
+    CHECK_FALSE(swap.take(kNow, false).has_value());
+    swap.offer(token("older", kNow + days{1}), 0s);
+    CHECK_FALSE(swap.take(kNow, false).has_value());
+}
+
+TEST_CASE("the newest of two waiting tokens is given", "[token-swap]") {
+    TokenSwap swap;
+    swap.page_has(kNow + days{3});
+    swap.offer(token("first", kNow + days{6}), 0s);
+    swap.offer(token("second", kNow + days{7}), 0s);
+    const auto next = swap.take(kNow, false);
+    REQUIRE(next.has_value());
+    CHECK(next->text == "second");
+}
+
+TEST_CASE("the time left goes by the server's clock", "[token-swap]") {
+    TokenSwap swap;
+    swap.page_has(kNow + 12h);
+    swap.offer(token("new", kNow + days{7}), days{10}); // the PC is ten days behind
+    CHECK(swap.must_not_play_on(kNow - days{10}));
+    CHECK(swap.take(kNow - days{10}, false).has_value());
+}
+
+TEST_CASE("a page without a token gets the waiting one at once", "[token-swap]") {
+    TokenSwap swap;
+    swap.page_has(kNow + days{6});
+    swap.offer(token("new", kNow + days{7}), 0s);
+    swap.page_lost_it();
+    CHECK_FALSE(swap.must_not_play_on(kNow));
+    const auto next = swap.take_now();
+    REQUIRE(next.has_value());
+    CHECK(next->text == "new");
+    CHECK_FALSE(swap.take_now().has_value());
+}
