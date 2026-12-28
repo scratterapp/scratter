@@ -117,4 +117,20 @@ void SeekBar::draw(const char* id, ImDrawList& draw, ImVec2 at, float width, flo
     }
 }
 
+void draw_end_clock(ImDrawList& draw, ImVec2 at, const std::string& text, bool& left) {
+    // Taller than the small text, to be easier to hit.
+    const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+    const float more = size.y * 0.35f;
+    ImGui::SetCursorScreenPos({at.x, at.y - more});
+    if (ImGui::InvisibleButton("##end clock", {size.x, size.y + more * 2.0f},
+                               ImGuiButtonFlags_EnableNav)) {
+        left = !left;
+    }
+    const bool lit = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+    draw.AddText(at, to_u32(lit ? palette::kText : palette::kTextDim), text.c_str());
+    ImGui::PushFont(nullptr, kBodySize); // the clock's own is small
+    ImGui::SetItemTooltip("%s", left ? "Show the song's length" : "Show the time left");
+    ImGui::PopFont();
+}
+
 } // namespace am::client

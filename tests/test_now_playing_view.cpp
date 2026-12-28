@@ -848,6 +848,27 @@ TEST_CASE("the position bar comes after Library for the keyboard", "[now_playing
     CHECK(scene.screen == Screen::Library);
 }
 
+TEST_CASE("the time after the position bar switches to the time left (#721)",
+          "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    Scene scene{size};
+    scene.state.has_auth = false;
+    scene.state.track_duration_micros = 263'000'000;
+    scene.state.position_micros = 83'000'000;
+    const RequestId before = scene.mark();
+    for (int i = 0; i < 4; ++i) { // the one after the bar
+        scene.press(ImGuiKey_Tab);
+    }
+    scene.press(ImGuiKey_Space);
+    CHECK(scene.view.time_left());
+    scene.press(ImGuiKey_Space);
+    CHECK_FALSE(scene.view.time_left());
+    CHECK(scene.link->stop() == before + 1); // it asked the daemon for nothing
+}
+
 TEST_CASE("focus_repeat says when the focus is somewhere else", "[now_playing][repeat]") {
     const ImVec2 size{960.0f, 600.0f};
     for (const int tabs : {2, 5, 7}) {

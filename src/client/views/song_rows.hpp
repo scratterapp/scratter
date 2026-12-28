@@ -26,6 +26,9 @@ enum class SongTable : std::uint8_t { Playlist, Album };
 // head sorts by it (#685), and the one sorted by has an arrow.
 void draw_song_heads(const Fonts& fonts, SongTable table, float y, SongOrder* order = nullptr);
 
+// How tall each row is, in the font in use.
+[[nodiscard]] float song_row_height();
+
 // The rows from the cursor down. `picked` is the one clicked last, kept by the
 // caller and lit. The song with catalog id `playing` gets a play mark where its
 // number is; 0 for none. Returns the row that was double-clicked, or picked with Enter,
