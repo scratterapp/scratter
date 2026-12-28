@@ -719,7 +719,8 @@ int run_window(int argc, char** argv) {
         const std::uint64_t drawn_at = SDL_GetTicks();
         pacer.on_frame_drawn(drawn_at);
         const bool page_scrolled = library.take_scrolled();
-        if (albums_view.take_scrolled() || page_scrolled) {
+        const bool queue_scrolled = queue_view.take_scrolled();
+        if (albums_view.take_scrolled() || page_scrolled || queue_scrolled) {
             pacer.on_event(); // ImGui only scrolls in the frame after it's asked to
         }
         const bool search_scrolled = search_view.take_scrolled();
