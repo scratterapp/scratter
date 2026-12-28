@@ -67,7 +67,7 @@ runs:
         if [ "$DEPS_HIT" != true ]; then
           mkdir -p "$kept"
           # Xcode's folders hold symlinks, which Windows can't always make.
-          (cd "$deps" && tar --exclude=.git --exclude=Xcode -cf - -- *-src) | tar -C "$kept" -xf -
+          (cd "$deps" && tar --exclude=.git --exclude=Xcode -cf - -- *-src) | (cd "$kept" && tar -xf -)
           cp cmake/Dependencies.cmake "$kept"
         fi
     - if: steps.deps.outputs.cache-hit != 'true'
