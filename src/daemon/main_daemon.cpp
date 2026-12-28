@@ -112,11 +112,13 @@
 #include "daemon/tick_deadline.hpp"
 #include "daemon/tray_actions.hpp"
 #include "daemon/token_reader.hpp"
+#include "daemon/token_updater.hpp"
 #include "daemon/user_token.hpp"
 #include "ipc_channel.hpp"
 #include "browser_files.hpp"
 #include "crash_dumps.hpp"
 #include "media_controls.hpp"
+#include "net/token_update.hpp"
 #include "process_launch.hpp"
 #include "reactor.hpp"
 #include "realtime.hpp"
@@ -1299,6 +1301,22 @@ int run_daemon(int argc, char** argv) {
         }
     };
 
+    // Starts once the keyring has answered for the sign-in, so the two don't both bring up its
+    // password prompt, and never without a keyring, as there's nowhere to save a token.
+    std::optional<am::daemon::TokenUpdater> token_updater;
+    auto start_token_updater = [&] {
+        using am::common::AuthState;
+        const auto source = am::net::built_in_token_source();
+        if (!source || token_updater || quitting || user_token.state() == AuthState::Checking ||
+            user_token.state() == AuthState::Unavailable) {
+            return;
+        }
+        token_updater.emplace(
+            am::daemon::TokenUpdater::Setup{.url = std::string(source->url),
+                                            .team_id = std::string(source->team_id),
+                                            .vault = am::daemon::TokenUpdater::keyring()});
+    };
+
     if (playback->source() == TrackSource::None) {
         std::fprintf(stderr, "%s: stopped, nothing loaded, listening as %s. Ctrl-C quits.\n",
                      am::common::kDaemonName.data(), name);
@@ -1329,11 +1347,13 @@ int run_daemon(int argc, char** argv) {
         ran = reactor->run_once(kIdleTickInterval);
         take_from_other_threads();
         warm_up_if_due();
+        start_token_updater();
         settings_keeper.update(current_settings(), am::daemon::SettingsKeeper::Clock::now());
     }
     // A change made just before quitting.
     settings_keeper.update(current_settings(), am::daemon::SettingsKeeper::Clock::now());
     settings_keeper.flush();
+    token_updater.reset();
 
     // Shutdown. Stop the audio first so nothing touches the ring buffer
     // while it's unlocked and freed; the destructors do the rest (the
@@ -1374,8 +1394,9 @@ int main(int argc, char** argv) {
     // Everything of ours is closed and cleaned up by now. A keyring read
     // still waiting on a password prompt can't be stopped, so leave without
     // the global destructors that would run under it (token_reader.hpp,
-    // user_token.hpp).
-    if (am::daemon::TokenReader::reads_under_way() || am::daemon::UserToken::calls_under_way()) {
+    // user_token.hpp, token_updater.hpp).
+    if (am::daemon::TokenReader::reads_under_way() || am::daemon::UserToken::calls_under_way() ||
+        am::daemon::TokenUpdater::thread_under_way()) {
         std::fprintf(stderr, "not waiting for the keyring's password prompt\n");
         std::fflush(stderr);
         std::_Exit(code);

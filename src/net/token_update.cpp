@@ -16,6 +16,14 @@ constexpr std::chrono::hours kClockSlack{1};
 
 } // namespace
 
+std::optional<TokenSource> built_in_token_source() noexcept {
+    constexpr TokenSource kSource{.url = AM_TOKEN_URL, .team_id = AM_TOKEN_TEAM};
+    if (kSource.url.empty()) {
+        return std::nullopt;
+    }
+    return kSource;
+}
+
 std::string_view to_string(UpdateError error) noexcept {
     switch (error) {
     case UpdateError::NotAToken:

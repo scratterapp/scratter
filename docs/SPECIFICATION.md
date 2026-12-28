@@ -296,7 +296,7 @@ Apple Music's REST API returns deeply nested JSON-API payloads (`data[].relation
 
 To satisfy Apple’s SRP-6a password exchange, 2FA verification, and anti-bot JS challenges without keeping a visible browser running:
 
-1. **Cold Boot Vault Check:** On startup, `scratterd` queries the OS credential store for the `Developer-Token` and `Music-User-Token`. (Today it reads the `Music-User-Token` at startup and the developer token when a song first plays; `src/daemon/user_token.hpp` and `token_reader.hpp`.) Where the developer token comes from is not decided yet (see the open decisions in `CLAUDE.md`). Developer keys and tokens are never committed or shipped.
+1. **Cold Boot Vault Check:** On startup, `scratterd` queries the OS credential store for the `Developer-Token` and `Music-User-Token`. (Today it reads the `Music-User-Token` at startup and the developer token when a song first plays; `src/daemon/user_token.hpp` and `token_reader.hpp`.) Where the developer token comes from is not decided yet (see the open decisions in `CLAUDE.md`). A build given an address (`AM_TOKEN_URL`) downloads it from there at start and twice a day, and saves it here if it's our team's, lasts at most 14 days, ends later than the saved one, and Apple's `/v1/test` accepts it (`src/daemon/token_updater.hpp`). Developer keys and tokens are never committed or shipped.
     
     - **Linux:** Communicates over D-Bus with `org.freedesktop.secrets` (`libsecret-1`) storing tokens encrypted in the user's login keyring (GNOME Keyring / KWallet).
         

@@ -17,6 +17,15 @@
 
 namespace am::net {
 
+// Where this build downloads its token from.
+struct TokenSource {
+    std::string_view url;
+    std::string_view team_id;
+};
+
+// Nothing unless the build was given AM_TOKEN_URL and AM_TOKEN_TEAM (src/net/CMakeLists.txt).
+[[nodiscard]] std::optional<TokenSource> built_in_token_source() noexcept;
+
 // Our tokens last 7 days; one signed by hand while the signing service is down may last this long.
 inline constexpr std::chrono::days kMaxUpdateLifetime{14};
 

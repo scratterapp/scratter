@@ -158,6 +158,16 @@ too. When it does, sign a new one and import it again; `amapi token remove`
 deletes it. The token lives under the `developer-token` name of our
 `CredentialVault` (Seahorse shows it as "scratter developer-token").
 
+A build can also download its token by itself (#406), given the address of a
+public file that holds one and the Apple team ID the token has to name:
+
+```sh
+cmake --preset linux-debug -DAM_TOKEN_URL=https://example.org/token -DAM_TOKEN_TEAM=ABCDE12345
+```
+
+Both are empty by default, and then nothing is downloaded. An imported token
+is kept until a downloaded one lasts longer.
+
 ## Windows 10/11
 
 The spec targets Windows 10 build 19041 or later, x86_64.

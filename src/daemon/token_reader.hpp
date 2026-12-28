@@ -6,6 +6,7 @@
 
 #include "credential_vault.hpp"
 #include "net/developer_token.hpp"
+#include "net/token_update.hpp"
 #include "reactor.hpp"
 
 #include <atomic>
@@ -53,6 +54,9 @@ namespace am::daemon {
         return std::unexpected("the developer token has expired; sign a new one and import it "
                                "with `amapi token import`");
     case net::Freshness::ExpiresSoon: {
+        if (net::built_in_token_source()) {
+            break; // they all end this soon, and TokenUpdater gets the next one
+        }
         const auto days = std::chrono::floor<std::chrono::days>(token->expires_at - now).count();
         if (days == 0) {
             std::fprintf(stderr, "warning: the developer token runs out in less than a day\n");

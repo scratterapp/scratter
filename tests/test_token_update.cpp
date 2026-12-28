@@ -28,10 +28,7 @@ constexpr sys_seconds kNow{seconds{1'800'000'000}};
 
 std::string token(sys_seconds from, sys_seconds until, std::string_view team = kTeam,
                   std::string_view key = "ABC123DEFG") {
-    return am::test::make_token(R"({"alg":"ES256","kid":")" + std::string(key) + R"("})",
-                                R"({"iss":")" + std::string(team) + R"(","iat":)" +
-                                    std::to_string(from.time_since_epoch().count()) + R"(,"exp":)" +
-                                    std::to_string(until.time_since_epoch().count()) + "}");
+    return am::test::made_up_token(from, until, team, key);
 }
 
 std::optional<UpdateError> refusal(std::string_view file,
@@ -42,6 +39,10 @@ std::optional<UpdateError> refusal(std::string_view file,
 }
 
 } // namespace
+
+TEST_CASE("a build without an address downloads nothing", "[token-update]") {
+    CHECK_FALSE(am::net::built_in_token_source().has_value());
+}
 
 TEST_CASE("our token that lasts longer than the saved one is taken", "[token-update]") {
     const std::string file = token(kNow - 1h, kNow + days{7});
