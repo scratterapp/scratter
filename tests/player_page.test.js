@@ -1980,6 +1980,40 @@ test('a seek while a load\'s seekToTime is still running loads the song from the
     assert.equal(music.played, 1);
 });
 
+test('of a load\'s seek and a newer one, play waits for the newer', async () => {
+    const { p, music } = await loadMidSeek();
+    heard(music); // MusicKit's clock can move before seekToTime() answers
+    const first = music.seeking;
+    music.seeking = deferred();
+    p.page.amSeek(90);
+    p.page.amPlay();
+    assert.deepEqual(music.seeks, [40, 90]);
+    first.resolve();
+    await settle();
+    assert.equal(music.played, 0);
+    music.seeking.resolve();
+    await settle();
+    assert.equal(music.played, 1);
+});
+
+test('Pause and Play, or Stop, before MusicKit changes to the queued song load it only once', async () => {
+    for (const [presses, played] of [[['amPause', 'amPlay'], 2], [['amStop'], 1]]) {
+        const p = openPage();
+        const music = await configure(p);
+        await loadWithNext(p, music, '1', '1', '2');
+        music.stopping = deferred();
+        next(p, '2', '2');
+        for (const press of presses) p.page[press]();
+        music.stopping.resolve(); // the change waits for it
+        await settle();
+        assert.equal(music.changes.length, 0);
+        assert.deepEqual([music.queues.length, music.queues[1].startTime], [2, 0]);
+        music.queues[1].resolve(queueOf());
+        await settle();
+        assert.equal(music.played, played);
+    }
+});
+
 test('a seek asked for while the queued song starts loads it again from there', async () => {
     const p = openPage();
     const music = await configure(p);
