@@ -5234,6 +5234,28 @@ TEST_CASE("a screen there's no view for leaves the playlists (#684)", "[library]
     CHECK(scene.library.state().tracks_status == am::client::TracksStatus::Ready);
 }
 
+namespace {
+
+// Presses `key` with Ctrl, and `other` if there's one, and draws until it's done.
+void press_with_ctrl(Scene& scene, ImGuiKey key, ImGuiKey other = ImGuiKey_None) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    if (other != ImGuiKey_None) {
+        io.AddKeyEvent(other, true);
+    }
+    io.AddKeyEvent(key, true);
+    scene.frame();
+    io.AddKeyEvent(key, false);
+    if (other != ImGuiKey_None) {
+        io.AddKeyEvent(other, false);
+    }
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    scene.frame();
+    scene.frame();
+}
+
+} // namespace
+
 TEST_CASE("Ctrl+1 to Ctrl+5 open the side bar's screens (#723)", "[library][view]") {
     const Headless imgui{{960.0f, 600.0f}};
     ImGuiIO& io = ImGui::GetIO();
@@ -5247,15 +5269,7 @@ TEST_CASE("Ctrl+1 to Ctrl+5 open the side bar's screens (#723)", "[library][view
     scene.view.set_albums(&albums);
     scene.view.set_settings(&settings);
     REQUIRE(scene.wait_until_loaded());
-    const auto ctrl = [&](ImGuiKey key) {
-        io.AddKeyEvent(ImGuiMod_Ctrl, true);
-        io.AddKeyEvent(key, true);
-        scene.frame();
-        io.AddKeyEvent(key, false);
-        io.AddKeyEvent(ImGuiMod_Ctrl, false);
-        scene.frame();
-        scene.frame();
-    };
+    const auto ctrl = [&](ImGuiKey key) { press_with_ctrl(scene, key); };
 
     SECTION("each opens its own") {
         ctrl(ImGuiKey_1);
@@ -5295,6 +5309,48 @@ TEST_CASE("Ctrl+1 to Ctrl+5 open the side bar's screens (#723)", "[library][view
         ctrl(ImGuiKey_5);
         CHECK(scene.view.settings_open());
     }
+    SECTION("the player only makes way for one that can be opened") {
+        // What Ctrl+`key` says to the window while Now playing is up.
+        const auto pressed = [&](ImGuiKey key) {
+            io.AddKeyEvent(ImGuiMod_Ctrl, true);
+            io.AddKeyEvent(key, true);
+            ImGui::NewFrame();
+            const auto section = scene.view.section_pressed(scene.state);
+            ImGui::Render();
+            io.AddKeyEvent(key, false);
+            io.AddKeyEvent(ImGuiMod_Ctrl, false);
+            scene.frame();
+            scene.frame();
+            return section;
+        };
+        CHECK(pressed(ImGuiKey_4) == am::client::Section::Songs);
+        scene.state.auth = am::common::AuthState::SignedOut;
+        CHECK_FALSE(pressed(ImGuiKey_4));
+        CHECK(pressed(ImGuiKey_1) == am::client::Section::Home);
+        scene.state.has_auth = false; // not known yet
+        CHECK_FALSE(pressed(ImGuiKey_4));
+    }
+    SECTION("not while a slider is held") {
+        const PlayerBarLayout bar{{960.0f, 600.0f}};
+        io.AddMousePosEvent(bar.seek_left + bar.seek_width * 0.5f, bar.seek_y);
+        scene.frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        scene.frame();
+        REQUIRE(ImGui::IsAnyItemActive());
+        ctrl(ImGuiKey_5);
+        CHECK_FALSE(scene.view.settings_open());
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        scene.frame();
+        scene.frame();
+        ctrl(ImGuiKey_5);
+        CHECK(scene.view.settings_open());
+    }
+    SECTION("not with Shift or Alt too") {
+        for (const ImGuiKey other : {ImGuiMod_Shift, ImGuiMod_Alt}) {
+            press_with_ctrl(scene, ImGuiKey_1, other);
+            CHECK_FALSE(scene.view.home_open());
+        }
+    }
     SECTION("not under a menu") {
         REQUIRE(scene.open_song_menu(500.0f, 200, 420));
         ctrl(ImGuiKey_5);
@@ -5303,6 +5359,33 @@ TEST_CASE("Ctrl+1 to Ctrl+5 open the side bar's screens (#723)", "[library][view
     SECTION("without Ctrl they do nothing") {
         scene.press(ImGuiKey_5);
         CHECK_FALSE(scene.view.settings_open());
+    }
+}
+
+TEST_CASE("Ctrl+2 goes back to Search from the pages opened over it (#723)", "[library][view]") {
+    SECTION("an artist's") {
+        ArtistScene s;
+        s.artist_is(ArtistScene::kSongs);
+        s.open_artist();
+        press_with_ctrl(s.scene, ImGuiKey_2);
+        CHECK_FALSE(s.search_view.artist_open());
+        CHECK(s.scene.view.search_open());
+        CHECK(ImGui::GetIO().WantTextInput);
+    }
+    SECTION("an album's") {
+        const Headless imgui{{960.0f, 600.0f}};
+        ItemSearchScene s;
+        am::client::AlbumsView albums{s.scene.library};
+        s.scene.view.set_albums(&albums);
+        s.songs_at("albums", "55", kTracksP1Json);
+        s.show_items();
+        (void)s.open_album_menu();
+        s.scene.click(last_in_menu());
+        REQUIRE(s.scene.view.item_page_open());
+        press_with_ctrl(s.scene, ImGuiKey_2);
+        CHECK_FALSE(s.scene.view.item_page_open());
+        CHECK(s.scene.view.search_open());
+        CHECK(ImGui::GetIO().WantTextInput);
     }
 }
 

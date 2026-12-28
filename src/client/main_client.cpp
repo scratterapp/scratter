@@ -638,7 +638,7 @@ int run_window(int argc, char** argv) {
         if (am::client::mini_chord_pressed()) {
             switch_window = true;
         }
-        if (!mini_window.on() && am::client::section_chord_pressed()) {
+        if (connected && !mini_window.on() && library.section_pressed(state)) {
             screen = am::client::Screen::Library; // which opens it, in this frame
         }
         if (mini_window.on()) {
