@@ -93,6 +93,16 @@ inline constexpr std::size_t kMaxSongIdsPerRequest = 300;
                                                  std::uint64_t artist_id,
                                                  std::string_view origin = kMusicApiOrigin);
 
+// What a song in the catalog belongs to.
+enum class SongParent : std::uint8_t { Artist, Album };
+
+// GET /v1/catalog/{storefront}/songs/{song_id}/artists or .../albums for the first
+// of them. The answer goes to CatalogParser::parse_artist() or parse_album().
+[[nodiscard]] HttpRequest catalog_song_parent_request(std::string_view developer_token,
+                                                      std::string_view storefront,
+                                                      std::uint64_t song_id, SongParent parent,
+                                                      std::string_view origin = kMusicApiOrigin);
+
 // GET /v1/me/library/playlists for the signed-in user's playlists, up to
 // `limit` per page (1 to kMaxLibraryLimit; clamped). Needs both tokens. The
 // answer goes to CatalogParser::parse_playlist_list().

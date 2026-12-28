@@ -128,6 +128,7 @@ let queueing = false;     // a playLater() for this load hasn't answered yet
 let joined = false;       // MusicKit went on to this load's song by itself
 let underway = false;     // this load has been heard, so the next song can be queued
 let startsOver = false;   // stopped, so MusicKit starts the song from 0 and forgets where it was moved
+let stops = 0;            // stop() calls that haven't answered yet
 const lateStarts = new Set(); // songs MusicKit would start at an old amSeek()'s spot
 let similarFor = null;    // the amLoad number amSimilar() asked for, until am:similar
 let asking = false;       // MusicKit's autoplay is on, to hear which songs it adds
@@ -256,7 +257,10 @@ function sendTrack(fallback = false) {
   const a = item.attributes ?? {};
   const preview = !music.isAuthorized;
   const full = Number(a.durationInMillis ?? item.playbackDuration) || 0;
-  const playing = Math.round(playingSeconds() * 1000);
+  // Until this song is heard, MusicKit can still be on the one before (#791).
+  const now = nowPlaying();
+  const before = !underway && now && item.id && now.id !== item.id;
+  const playing = before ? 0 : Math.round(playingSeconds() * 1000);
   // A preview's length has arrived once it's clearly shorter than the song.
   const known = !preview || (playing > 0 && (full <= 0 || playing < full - 1000));
   if (!known && (!fallback || trackSent)) return;
@@ -289,9 +293,11 @@ function sayEnded() {
 // MusicKit's song changed. Moving on to another item (the queued song) means
 // this one is over, even without the ended state: a seamless transition has
 // none. The queued song can be this one again, so its place in the queue counts too.
+// Not before this one has been heard: until then nothing is queued to move on to,
+// and MusicKit can still be finishing the start of the song before (#791).
 function onItemChanged() {
   const now = nowPlaying();
-  if (ready && item && now &&
+  if (ready && underway && item && now &&
       (now.id !== item.id || (queued && music.nowPlayingItemIndex === queued.index))) {
     sayEnded();
   }
@@ -302,6 +308,8 @@ function onItemChanged() {
 function onPlaybackState(state) {
   const S = MusicKit.PlaybackStates;
   if (state === S.playing) {
+    // MusicKit ignores a pause() while it's still starting the song, and plays on (#798).
+    if (ready && wanted === 'pause') pause();
     sayState('playing');
   } else if (state === S.paused) {
     sayState('paused');
@@ -354,7 +362,9 @@ function queueNext(mine) {
 
 // MusicKit's clock moved: once it's past 0, the song is being heard.
 function onTimeChanged() {
-  if (wanted === 'play' && music.playbackState === MusicKit.PlaybackStates.playing) {
+  // While stop() is under way, MusicKit can still say it plays.
+  if (ready && wanted === 'play' && stops === 0 && nowPlaying()?.id === item?.id &&
+      music.playbackState === MusicKit.PlaybackStates.playing) {
     startsOver = false;
   }
   if (!underway && ready && !endSent && music.currentPlaybackTime > 0 &&
@@ -897,11 +907,13 @@ window.amStop = () => {
   const late = lateStarts.has(songId);
   const start = late ? starting : null;
   const stopping = limited(async () => {
+    ++stops;
     try {
       await instance.stop();
     } catch (e) {
       console.log(`stop: ${clean(e?.message ?? e)}`);
     }
+    --stops;
     await start?.catch(() => {}); // play() says why
   });
   turn = Promise.all([turn, stopping]); // neither rejects
@@ -969,8 +981,9 @@ function hasLoaded(e, at) {
 // But with the next song joined on, or this one joined to the last, that throws
 // away everything loaded and can fail with a playback error (#652), and before
 // the song has played it does nothing. And a stopped song starts from 0 wherever
-// it was moved to (#799). Then the song is loaded again from the new spot. Nor is the element moved before then: MusicKit is still starting the
-// song, and moves it to the startTime itself afterwards.
+// it was moved to (#799). Then the song is loaded again from the new spot. Nor is the
+// element moved before then: MusicKit is still starting the song, and moves it to the
+// startTime itself afterwards.
 // Otherwise, where the song hasn't loaded, or without the element, it's seekToTime(),
 // which plays on from the old spot if it's told to play before it has moved, so
 // amPlay() waits for it. For 5 seconds at most: a seek that's never answered

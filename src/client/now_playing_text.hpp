@@ -4,6 +4,7 @@
 // kept apart from the drawing so tests can check them without a window
 // (tests/test_now_playing_text.cpp).
 
+#include "client/access_text.hpp"
 #include "client/ui_state.hpp"
 #include "common/telemetry_shm.hpp"
 
@@ -241,6 +242,12 @@ inline std::string command_failure_text(const CommandResult& result,
     case Command::SetEqualizer:
         verb = "set the equalizer";
         break;
+    case Command::Quit:
+        verb = "quit";
+        break;
+    case Command::WindowClosing:
+        verb = "say that the window closed";
+        break;
     case Command::GetQueue: // the link's own, never in last_result
         verb = "read the queue";
         break;
@@ -451,6 +458,10 @@ inline const char* source_label(common::TrackSource source) {
     if (!has_loaded_track(state)) {
         return "Pick a song in Library";
     }
+    if (const std::string_view problem = short_problem_text(state.playback_problem);
+        !problem.empty()) {
+        return std::string{problem};
+    }
     if (!state.track_artist.empty()) {
         std::string from = state.track_artist;
         if (!state.track_album.empty()) {
@@ -461,10 +472,26 @@ inline const char* source_label(common::TrackSource source) {
     return "from " + std::string{daemon};
 }
 
+// Over the player bar's song. The bar cuts its subtitle short, so all of a problem is here.
+[[nodiscard]] inline std::string player_bar_tooltip(const DaemonState& state) {
+    std::string text{short_problem_text(state.playback_problem)};
+    if (text.empty()) {
+        return "Open the player";
+    }
+    if (const std::string_view advice = problem_text(state.playback_problem); !advice.empty()) {
+        text += "\n" + std::string{advice};
+    }
+    return text;
+}
+
 // Subtitle in the library view's bottom player bar.
 [[nodiscard]] inline std::string player_bar_subtitle(const DaemonState& state) {
     if (!has_loaded_track(state)) {
         return playback_word(state.playback);
+    }
+    if (const std::string_view problem = short_problem_text(state.playback_problem);
+        !problem.empty()) {
+        return std::string{problem};
     }
     const std::string_view label = !state.track_artist.empty()
                                        ? std::string_view{state.track_artist}
