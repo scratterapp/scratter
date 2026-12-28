@@ -717,6 +717,7 @@ struct Coverage {
 
     // The audio mode and stations (#484): not in the daemon yet.
     case Opcode::SetAudioModeReq:
+    case Opcode::WindowClosingReq:
     case Opcode::PlayStationReq:
         return {Kind::NotYet, {}};
 
