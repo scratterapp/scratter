@@ -154,6 +154,7 @@ case "${1:-}" in
         echo 'source=("$pkgname::git+file:///out/source.git#branch=package-check")' >> "$out/PKGBUILD"
         cp "$0" "$out/check-package.sh"
         run() {
+            # By tag, not by digest: it has to be the Arch that people have today.
             # Docker's usual filter blocks the system calls Chromium's sandbox needs.
             docker run --rm --init --network host --security-opt seccomp=unconfined \
                 --volume "$out:/out" "archlinux:$1" bash /out/check-package.sh "$2"

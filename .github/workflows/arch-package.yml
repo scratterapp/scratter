@@ -14,6 +14,7 @@ on:
       - "packaging/linux/**"
       - "CMakeLists.txt"
       - "cmake/**"
+      - "src/common/web_audio_tap.hpp"
       - "src/pal/CMakeLists.txt"
       - "src/pal/interfaces/web_view.hpp"
       - "src/pal/linux/qt_*"
