@@ -8,11 +8,10 @@
 // Only silence is kept out. Sound can come before the page says it plays, or after it says it
 // stopped, and whether it's the old song's is up to let_page_write_after_silence() (#329, #534).
 //
-// silence() runs on CEF's audio thread, the rest on its UI thread.
+// lets_silence_in() runs on CEF's audio thread, the rest on its UI thread.
 
 #include "common/nonblocking.hpp"
 #include "common/telemetry_shm.hpp"
-#include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/cef_host/page_events.hpp"
 
 #include <atomic>
@@ -34,8 +33,8 @@ class PageAudioGate {
         }
     }
 
-    [[nodiscard]] audio::Silence silence() const noexcept AM_NONBLOCKING {
-        return open_.load(std::memory_order_relaxed) ? audio::Silence::Keep : audio::Silence::Skip;
+    [[nodiscard]] bool lets_silence_in() const noexcept AM_NONBLOCKING {
+        return open_.load(std::memory_order_relaxed);
     }
 
   private:

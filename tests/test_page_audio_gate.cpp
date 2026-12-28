@@ -55,14 +55,15 @@ struct Page {
                                                                       samples.data()};
         std::size_t written = 0;
         for (int i = 0; i < packets; ++i) {
-            written += audio->write_planar(channels, kPacket, gate.silence());
+            written += audio->write_planar(channels, kPacket,
+                                           gate.lets_silence_in() ? Silence::Keep : Silence::Skip);
             audio->render(out);
         }
         return written;
     }
 
     // As Playback lets the page back in after a switch, and PageClient after a seek.
-    void waits_for_silence(std::uint64_t position = 0) {
+    void waits_for_silence(std::uint64_t position = 0) const {
         audio->let_page_write(false);
         audio->let_page_write_after_silence();
         audio->set_position_frames(position);
@@ -73,22 +74,22 @@ struct Page {
 
 TEST_CASE("silence is let in only while the player page says it plays", "[page_audio_gate]") {
     PageAudioGate gate;
-    CHECK(gate.silence() == Silence::Skip);
+    CHECK_FALSE(gate.lets_silence_in());
     gate.page_shows(false);
-    CHECK(gate.silence() == Silence::Skip);
+    CHECK_FALSE(gate.lets_silence_in());
 
     for (const auto kind : {PageEventKind::Ready, PageEventKind::Track, PageEventKind::Ended,
                             PageEventKind::Error, PageEventKind::Similar, PageEventKind::SignIn,
                             PageEventKind::SignInPage, PageEventKind::UserToken}) {
         gate.on_event(event_of(kind));
-        CHECK(gate.silence() == Silence::Skip);
+        CHECK_FALSE(gate.lets_silence_in());
     }
     for (const auto state :
          {PlaybackState::Buffering, PlaybackState::Paused, PlaybackState::Stopped}) {
         gate.on_event(state_event(PlaybackState::Playing));
-        CHECK(gate.silence() == Silence::Keep);
+        CHECK(gate.lets_silence_in());
         gate.on_event(state_event(state));
-        CHECK(gate.silence() == Silence::Skip);
+        CHECK_FALSE(gate.lets_silence_in());
     }
 }
 
@@ -97,28 +98,28 @@ TEST_CASE("am:ended doesn't keep silence out, for songs that join", "[page_audio
     gate.page_shows(false);
     gate.on_event(state_event(PlaybackState::Playing));
     gate.on_event(event_of(PageEventKind::Ended));
-    CHECK(gate.silence() == Silence::Keep);
+    CHECK(gate.lets_silence_in());
 }
 
 TEST_CASE("a film's silence is let in once its page shows, not while the player page leaves",
           "[page_audio_gate]") {
     PageAudioGate gate;
     gate.page_leaves();
-    CHECK(gate.silence() == Silence::Skip);
+    CHECK_FALSE(gate.lets_silence_in());
     gate.page_shows(true);
-    CHECK(gate.silence() == Silence::Keep);
+    CHECK(gate.lets_silence_in());
 
     gate.page_leaves();
-    CHECK(gate.silence() == Silence::Skip);
+    CHECK_FALSE(gate.lets_silence_in());
     gate.page_shows(false);
-    CHECK(gate.silence() == Silence::Skip);
+    CHECK_FALSE(gate.lets_silence_in());
     gate.on_event(state_event(PlaybackState::Playing));
-    CHECK(gate.silence() == Silence::Keep);
+    CHECK(gate.lets_silence_in());
 
     gate.page_leaves();
-    CHECK(gate.silence() == Silence::Skip);
+    CHECK_FALSE(gate.lets_silence_in());
     gate.page_shows(true);
-    CHECK(gate.silence() == Silence::Keep);
+    CHECK(gate.lets_silence_in());
 }
 
 TEST_CASE("a song that loads for a while starts at 0:00, with its first packet",

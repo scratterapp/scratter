@@ -623,7 +623,9 @@ class PageClient final : public CefClient,
             return;
         }
         audio_.write_planar(std::span<const float* const>(data, static_cast<std::size_t>(channels)),
-                            static_cast<std::size_t>(frames), audio_gate_.silence());
+                            static_cast<std::size_t>(frames),
+                            audio_gate_.lets_silence_in() ? audio::Silence::Keep
+                                                          : audio::Silence::Skip);
     }
 
     void OnAudioStreamStopped(CefRefPtr<CefBrowser>) override {
