@@ -200,7 +200,9 @@ TEST_CASE("the WebView2 host's web view refuses every popup") {
     options.profile_dir = profile.path();
     options.offline = true;
     am::audio::AudioPath audio(48000);
-    auto view = am::pal::WebView::create(am::daemon::web_view_options(options, inbox, 1, audio));
+    const am::daemon::SignOutGuard sign_out;
+    auto view =
+        am::pal::WebView::create(am::daemon::web_view_options(options, inbox, 1, audio, sign_out));
     if (!view && view.error() == std::errc::no_such_file_or_directory) {
         std::printf("AM_TEST_SKIPPED: the WebView2 runtime isn't installed\n");
         return;
@@ -255,7 +257,9 @@ TEST_CASE("the player page warms Widevine up in WebView2 by itself") {
     options.profile_dir = profile.path();
     options.offline = true;
     am::audio::AudioPath audio(48000);
-    auto view = am::pal::WebView::create(am::daemon::web_view_options(options, inbox, 1, audio));
+    const am::daemon::SignOutGuard sign_out;
+    auto view =
+        am::pal::WebView::create(am::daemon::web_view_options(options, inbox, 1, audio, sign_out));
     if (!view && view.error() == std::errc::no_such_file_or_directory) {
         std::printf("AM_TEST_SKIPPED: the WebView2 runtime isn't installed\n");
         return;

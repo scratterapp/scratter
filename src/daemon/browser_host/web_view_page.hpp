@@ -175,15 +175,19 @@ class WebViewInbox {
 
 // The web view's options for the host: our pages, the policy, the switches,
 // callbacks that post to `inbox`, tagged `view`, and the page's audio into
-// `audio` (#200 step 4). allow_popup is left unset, so every popup is refused.
+// `audio` (#200 step 4). `sign_out` must outlive the web view. allow_popup is left unset, so every
+// popup is refused.
 [[nodiscard]] inline pal::WebView::Options web_view_options(const BrowserHostOptions& host,
                                                             WebViewInbox& inbox, std::uint32_t view,
-                                                            audio::AudioPath& audio) {
+                                                            audio::AudioPath& audio,
+                                                            const SignOutGuard& sign_out) {
     using Kind = WebViewNews::Kind;
     pal::WebView::Options options;
     options.page_origin = std::string(kWebViewPageOrigin);
     options.page = [](std::string_view url) { return web_view_page(url); };
-    options.allows = [](const pal::UrlRequest& request) { return web_view_allows(request); };
+    options.allows = [&sign_out](const pal::UrlRequest& request) {
+        return web_view_allows(request) && !sign_out.refuses(request.url);
+    };
     options.user_data_dir = host.profile_dir;
     for (const std::string_view argument : kWebViewSwitches) {
         options.browser_arguments.emplace_back(argument);
