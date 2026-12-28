@@ -100,12 +100,18 @@ without CEF, or run the CEF one from its build folder.
 
 On Arch, `packaging/linux/PKGBUILD` makes a package instead, with playback through the
 system's QtWebEngine. It builds the release tag it names (`pkgver`), so it works once that
-tag is on GitHub. Run it from a copy, since makepkg writes its files next to it:
+tag is on GitHub. Whole songs also need Widevine, from `chromium-widevine` in the AUR; without
+it only previews play. Run it from a copy, since makepkg writes its files next to it:
 
 ```sh
 mkdir -p build/arch && cp packaging/linux/PKGBUILD build/arch/ && cd build/arch
 makepkg -si
 ```
+
+To try the package before there's a tag, `packaging/linux/check-package.sh` builds it from your
+last commit, runs the Qt player's tests, and installs, opens and removes it, all in Docker
+containers (about 5 minutes). The "Arch package" job on GitHub does the same when a pull
+request changes the package, the build or the Qt player.
 
 Swap `linux-debug` for `linux-asan` (AddressSanitizer + UBSan) or `linux-tsan`
 (ThreadSanitizer) to run the same tests under a sanitizer. `linux-fuzz` also
@@ -157,6 +163,17 @@ says when it runs out and starts warning two weeks before; `search` warns
 too. When it does, sign a new one and import it again; `amapi token remove`
 deletes it. The token lives under the `developer-token` name of our
 `CredentialVault` (Seahorse shows it as "scratter developer-token").
+
+A build can also download its token by itself (#406), given the address of a
+public file that holds one and the Apple team ID the token has to name:
+
+```sh
+cmake --preset linux-debug -DAM_TOKEN_URL=https://example.org/token -DAM_TOKEN_TEAM=ABCDE12345
+```
+
+Both are empty by default, and then nothing is downloaded. The address
+has to start with `https://`. An imported token is kept until its last 5 days,
+unless Apple refuses it.
 
 ## Windows 10/11
 

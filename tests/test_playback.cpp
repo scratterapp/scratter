@@ -527,7 +527,7 @@ TEST_CASE("a request during a switch or a seek is answered before it's done",
         f.playback->tick();
         CHECK(f.calls == std::vector<std::string>{"ack", "seeked"});
         CHECK(f.state_when_done == PlaybackState::Stopped);
-        CHECK(f.position() == 5s);
+        CHECK(f.position() == 0s); // and not where the seek was going
     }
     SECTION("a play during a seek that has already faded out") {
         Fixture f(
@@ -583,6 +583,27 @@ TEST_CASE("set_state() plays, pauses and stops what plays", "[playback]") {
     CHECK(f.audio->state() == PlaybackState::Stopped);
     CHECK(f.playback->state() == PlaybackState::Stopped);
     CHECK(f.calls.empty());
+}
+
+TEST_CASE("Stop, then Play before it has faded out, starts at 0", "[playback]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    f.audio->set_position_frames(std::uint64_t{20} * kRate);
+    CHECK(f.playback->set_state(PlaybackState::Stopped));
+    CHECK(f.playback->set_state(PlaybackState::Playing));
+    CHECK(f.audio->position_micros() == 0);
+}
+
+TEST_CASE("Stop during a seek ends at 0, and so does a Play right after it", "[playback][seek]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = false});
+    REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
+    CHECK(f.playback->set_state(PlaybackState::Stopped));
+    f.playback->tick();
+    CHECK_FALSE(f.playback->seeking());
+    CHECK(f.called("seeked"));
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.audio->position_micros() == 0);
+    CHECK(f.playback->set_state(PlaybackState::Playing));
+    CHECK(f.audio->position_micros() == 0);
 }
 
 TEST_CASE("a second load during a switch keeps the first one's play state", "[playback][switch]") {
@@ -926,7 +947,7 @@ TEST_CASE("what the page says, and what playback does about it", "[playback][pag
         CHECK(f.playback->judge(error_of(PageError::NotPlayable, first)) == PageVerdict::Skip);
     }
     SECTION("the other errors stop") {
-        for (const PageError error : {PageError::Token, PageError::License, PageError::Other}) {
+        for (const PageError error : {PageError::License, PageError::Other}) {
             CHECK(f.playback->judge(error_of(error, first)) == PageVerdict::Stop);
         }
     }
@@ -954,7 +975,7 @@ TEST_CASE("what the page says, and what playback does about it", "[playback][pag
         CHECK(f.playback->judge(error_of(PageError::Token, 0)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(error_of(PageError::Other, 0)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(error_of(PageError::NotPlayable, second)) == PageVerdict::Skip);
-        CHECK(f.playback->judge(error_of(PageError::Token, second)) == PageVerdict::Stop);
+        CHECK(f.playback->judge(error_of(PageError::Token, second)) == PageVerdict::Retry);
         CHECK(f.playback->judge(ended_of(second)) == PageVerdict::PlayNext);
     }
     SECTION("a film's page never stops anything") {
@@ -2454,6 +2475,25 @@ TEST_CASE("a network error reloads the page and retries the song once", "[playba
     CHECK(f.page_reloads == 1);
 }
 
+TEST_CASE("a refused developer token retries the song once, from where it was",
+          "[playback][retry]") {
+    SongFixture f({song(7), song(8)});
+    f.advance(10s);
+    const std::uint64_t first = f.playback->song_load();
+    REQUIRE(f.playback->judge(error_of(PageError::Token, first)) == PageVerdict::Retry);
+    CHECK_FALSE(f.playback->song_retried());
+    f.playback->retry_song();
+    CHECK(f.playback->song_retried());
+    CHECK(f.page_reloads == 1);
+    REQUIRE(f.songs_requested.size() == 1);
+    CHECK(f.songs_requested.back().first == 7);
+    const std::uint64_t second = f.playback->song_load();
+    CHECK(f.playback->judge(error_of(PageError::Token, second)) == PageVerdict::Stop);
+    f.playback->stop_song();
+    f.command(PlaybackState::Playing);
+    CHECK_FALSE(f.playback->song_retried());
+}
+
 TEST_CASE("each song gets its own retry", "[playback][retry]") {
     SongFixture f({song(7), song(8)});
     f.playback->retry_song();
@@ -2468,7 +2508,6 @@ TEST_CASE("other errors are judged as before", "[playback][retry]") {
     const std::uint64_t load = f.playback->song_load();
     CHECK(f.playback->judge(error_of(PageError::NotFound, load)) == PageVerdict::Skip);
     CHECK(f.playback->judge(error_of(PageError::NotPlayable, load)) == PageVerdict::Skip);
-    CHECK(f.playback->judge(error_of(PageError::Token, load)) == PageVerdict::Stop);
     CHECK(f.playback->judge(error_of(PageError::License, load)) == PageVerdict::Stop);
     CHECK(f.playback->judge(error_of(PageError::Other, load)) == PageVerdict::Stop);
     CHECK(f.page_reloads == 0);
@@ -2505,6 +2544,19 @@ TEST_CASE("a retry asks the reloaded page to seek to the current position",
     CHECK(f.calls == std::vector<std::string>{"reload_page", "request_song", "seek_page"});
     CHECK(f.page_seeks == std::vector<microseconds>{40s});
     CHECK(f.position() == 40s);
+}
+
+TEST_CASE("a retry that has to read the keyring first seeks after the load",
+          "[playback][retry][seek]") {
+    SongFixture f({song(7), song(8)});
+    f.move_to(40s);
+    f.page_has_token = false;
+    f.playback->retry_song();
+    CHECK(f.calls == std::vector<std::string>{"reload_page", "request_song"});
+    f.playback->page_asked(); // the token has come, and the song was sent with it
+    CHECK(f.page_seeks == std::vector<microseconds>{40s});
+    f.playback->page_asked();
+    CHECK(f.page_seeks.size() == 1);
 }
 
 TEST_CASE("a retry at the start of the song doesn't seek", "[playback][retry][seek]") {

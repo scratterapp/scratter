@@ -57,6 +57,7 @@ set(AM_TESTS
     test_catalog_parser
     test_developer_token
     test_music_api
+    test_token_update
     test_player_page
     test_catalog_search
     test_user_library
@@ -73,6 +74,7 @@ set(AM_TESTS
     test_web_view_page
     test_sign_in_page_host
     test_token_reader
+    test_token_updater
     test_play_queue
     test_tick_deadline
     test_browser_warm_up
@@ -188,7 +190,7 @@ endforeach()
 
 if(AM_WITH_QTWEBENGINE)
     target_link_libraries(test_web_view PRIVATE am_pal_qt)
-    target_link_libraries(test_qt_web_view PRIVATE am_pal_qt)
+    target_link_libraries(test_qt_web_view PRIVATE am_pal_qt PkgConfig::LIBSYSTEMD)
     target_link_libraries(test_web_view_host PRIVATE am_pal_qt)
     # Only the daemon loads QtWebEngine: am-ui and amctl start without it.
     foreach(program am-ui amctl)
@@ -251,6 +253,11 @@ target_compile_definitions(test_catalog_parser PRIVATE
 # The developer token and the API requests, which are am_net's too.
 target_link_libraries(test_developer_token PRIVATE am_net)
 target_link_libraries(test_music_api PRIVATE am_net)
+target_link_libraries(test_token_update PRIVATE am_net)
+target_compile_definitions(test_token_update PRIVATE AM_DOWNLOADS_TOKENS=$<BOOL:${AM_TOKEN_URL}>)
+if(WIN32)
+    target_link_libraries(test_token_update PRIVATE ws2_32)
+endif()
 
 # am-ui's catalog search, against the local HTTP server and the saved samples.
 target_link_libraries(test_catalog_search PRIVATE am_client_search)
@@ -310,6 +317,11 @@ target_compile_definitions(test_sign_in_page_host PRIVATE
 # Reading the developer token on its own thread (token_reader.hpp), and what
 # the daemon says about a song (song_info.hpp, in test_track_metadata).
 target_link_libraries(test_token_reader PRIVATE am_net)
+# Downloading a new one (token_updater.hpp), against the local HTTP server.
+target_link_libraries(test_token_updater PRIVATE am_net)
+if(WIN32)
+    target_link_libraries(test_token_updater PRIVATE ws2_32)
+endif()
 # The Music-User-Token's vault calls (user_token.hpp).
 target_link_libraries(test_user_token PRIVATE am_net)
 # What the player page is told about sign-in (sign_in_sync.hpp).

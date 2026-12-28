@@ -34,6 +34,28 @@ inline std::string format_clock(std::uint64_t micros) {
     return text;
 }
 
+// The time at the end of the position bar: "4:23", or with `left` what's left of
+// the song, "-3:00". It and the clock at the start of the bar add up to the length.
+inline std::string end_clock(std::uint64_t position, std::uint64_t length, bool left) {
+    if (!left) {
+        return format_clock(length);
+    }
+    const std::uint64_t end = length / 1'000'000;
+    const std::uint64_t now = position / 1'000'000;
+    return "-" + format_clock((end > now ? end - now : 0) * 1'000'000);
+}
+
+// As wide as end_clock() gets for a song this long, whichever digits it shows:
+// 8 is the widest.
+inline std::string_view widest_end_clock(std::uint64_t length, bool left) {
+    const std::uint64_t minutes = length / 60'000'000;
+    const std::string_view widest = minutes >= 600  ? "-88:88:88"
+                                    : minutes >= 60 ? "-8:88:88"
+                                    : minutes >= 10 ? "-88:88"
+                                                    : "-8:88";
+    return left ? widest : widest.substr(1);
+}
+
 // The point in a track of `length_micros` that a position bar `width` wide,
 // starting at `left`, stands for at `x`: what a click or drag there seeks to.
 // Off either end is the start or the end.
@@ -69,11 +91,11 @@ inline common::RepeatMode next_repeat_mode(common::RepeatMode mode) {
 inline const char* repeat_tooltip(common::RepeatMode mode) {
     switch (mode) {
     case common::RepeatMode::Off:
-        return "Repeat: off (click to repeat the queue)";
+        return "Repeat (R): off (click to repeat the queue)";
     case common::RepeatMode::All:
-        return "Repeat: queue (click to repeat this song)";
+        return "Repeat (R): queue (click to repeat this song)";
     case common::RepeatMode::One:
-        return "Repeat: this song (click to turn off)";
+        return "Repeat (R): this song (click to turn off)";
     }
     return "Repeat";
 }
