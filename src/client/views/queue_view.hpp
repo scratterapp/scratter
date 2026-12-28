@@ -47,6 +47,9 @@ class QueueView {
 
     void scroll_to_current() { scroll_to_current_ = true; }
 
+    // True once after asking ImGui to scroll, which only takes effect on the next frame.
+    [[nodiscard]] bool take_scrolled() { return std::exchange(scrolled_, false); }
+
     // While true the window has to keep drawing, though the mouse doesn't move.
     [[nodiscard]] bool scrolling() const { return scrolling_; }
 
@@ -82,6 +85,7 @@ class QueueView {
     std::optional<std::size_t> dragged_;
     std::optional<Linked> linked_;
     bool scrolling_ = false;
+    bool scrolled_ = false;
     float grabbed_at_ = 0.0f; // how far below the row's top the mouse took it
     bool moved_ = false;      // this press became a drag, so letting go isn't a click
 };

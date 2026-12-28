@@ -29,8 +29,10 @@
 > Apple Music subscription.
 
 Scratter is a native Apple Music player for Linux and Windows. Playback runs in a
-background process, so closing the window doesn't stop the music, and the window
-itself is plain C++ rather than a web page.
+background process, and the window itself is plain C++ rather than a web page.
+On Linux, closing the window quits everything, music included. On Windows the music
+goes on, with an icon in the tray to bring the window back or quit; Ctrl+Q in the window
+quits there too.
 
 **Where it is today:**
 
@@ -58,7 +60,8 @@ ctest --preset linux-debug
 ```
 
 Open the window. It starts the daemon (`scratterd`, the background program that
-plays the sound) if none is running, and the daemon keeps playing when you close it:
+plays the sound) if none is running. On Linux the daemon quits when you close the last
+window; on Windows it keeps playing:
 
 ```sh
 ./build/linux-debug/am-ui
@@ -125,7 +128,7 @@ work together, the same way `mpd` (a music daemon) and `ncmpcpp` (a window for i
   services that let media keys and a desktop media widget control a player), and keeps
   your Apple Music sign-in in the system keyring.
 - **`am-ui`, the window.** A light native window (SDL3 + Dear ImGui) that only shows
-  things and sends commands. Close it and the music keeps going. Open it again and it
+  things and sends commands. If it crashes, the music keeps going, and a new window
   reattaches to the daemon in under 100 ms on Linux.
 
 There's also **`amctl`**, a command-line remote for the daemon, which the tests and
@@ -257,7 +260,7 @@ daemon needs no locks.
 ### Media controls
 
 MPRIS over sd-bus on Linux and SMTC on Windows let the media keys and the desktop's
-media widget control the daemon even with the window closed.
+media widget control the daemon, with or without a window.
 
 ### Sign-in
 

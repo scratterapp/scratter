@@ -370,6 +370,8 @@ python3 tools/relaunch/relaunch.py
 
 which plays `--clear-film`, opens the window 50 times (every other one closed
 cleanly, the rest with `kill -9`) and writes `relaunch-results/<date-time>/summary.txt`.
+On Linux one more window stays open the whole time, because closing the last one
+quits the daemon.
 
 On Windows, from a Developer PowerShell:
 

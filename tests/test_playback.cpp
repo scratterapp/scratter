@@ -117,6 +117,7 @@ struct Fixture {
     std::chrono::steady_clock::time_point clock{};
     bool timed;
     int page_reloads = 0;
+    std::function<void()> on_request;
     bool page_has_token = true;
     std::optional<Playback> playback;
 
@@ -140,6 +141,9 @@ struct Fixture {
                     calls.emplace_back("request_song");
                     songs_requested.emplace_back(id, again);
                     loads_requested.push_back(load);
+                    if (on_request) {
+                        on_request();
+                    }
                     if (page_has_token) {
                         playback->page_asked();
                     }
@@ -2836,6 +2840,41 @@ TEST_CASE("a song that ends goes on to the one the page has ready without stoppi
         f.playback->next_or_stop();
         CHECK(f.playback->switching());
     }
+}
+
+TEST_CASE("the page isn't given the next song while it may not play on (#406)", "[playback]") {
+    SongFixture f({song(1), song(2), song(3), song(4)});
+    f.playback->take_song(track_of(1, f.playback->song_load()).track);
+    f.playback->let_page_play_on(false);
+    CHECK(f.playback->next_song_id() == 2); // the page has it ready, so it plays on into it
+    CHECK(f.next_songs.empty());
+    f.playback->song_ended();
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.playback->song_id() == 2);
+    CHECK(f.playback->next_song_id() == 0);
+
+    f.playback->song_ended();
+    CHECK(f.playback->switching()); // song 3 loads anew
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 3);
+    CHECK(f.playback->next_song_id() == 0);
+
+    f.playback->let_page_play_on(true);
+    CHECK(f.next_songs == std::vector<std::uint64_t>{4});
+    f.playback->let_page_play_on(true);
+    CHECK(f.next_songs.size() == 1);
+}
+
+TEST_CASE("only a song the page went on to by itself plays on (#406)", "[playback]") {
+    SongFixture f({song(1), song(2), song(3)});
+    std::vector<bool> plays_on;
+    f.on_request = [&] { plays_on.push_back(f.playback->song_plays_on()); };
+    f.playback->song_ended();
+    CHECK(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    f.playback->retry_song();
+    CHECK(plays_on == std::vector<bool>{true, false, false});
+    CHECK_FALSE(f.playback->song_plays_on());
 }
 
 TEST_CASE("a song that ends stops when the browser can't play the next one (#652)", "[playback]") {
