@@ -531,12 +531,35 @@ TEST_CASE("asking for a check looks at the keyring's token again", "[token-updat
         REQUIRE(second->token.has_value());
         CHECK(second->token->text == imported);
     }
+    SECTION("not if Apple doesn't say") {
+        site.server.answer_requests_with(imported, {.status = 503});
+        (void)checks.check_now();
+        const auto second = checks.next(Outcome::UpToDate);
+        REQUIRE(second.has_value());
+        CHECK_FALSE(second->token.has_value());
+    }
     SECTION("one Apple refuses is replaced") {
         site.server.answer_requests_with(imported, {.status = 401});
         (void)checks.check_now();
         CHECK(checks.next(Outcome::Saved).has_value());
         CHECK(site.keyring->saved() == fresh);
     }
+}
+
+TEST_CASE("a song gets a good token on its last days too", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const std::string known = token_until(now() + days{1});
+    site.keyring->token = known;
+    site.server.answer("/token", {.body = known});
+    Checks checks(site.setup());
+    REQUIRE(checks.next(Outcome::Failed).has_value());
+    (void)checks.check_now();
+    const auto checked = checks.next();
+    REQUIRE(checked.has_value());
+    CHECK(checked->outcome == Outcome::Failed);
+    REQUIRE(checked->token.has_value());
+    CHECK(checked->token->text == known);
 }
 
 TEST_CASE("retries slow down to one an hour", "[token-updater]") {

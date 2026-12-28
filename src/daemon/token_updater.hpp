@@ -104,7 +104,8 @@ class TokenUpdater {
     struct Checked {
         std::uint64_t number = 0; // counts the checks
         Outcome outcome = Outcome::Failed;
-        // The one now in the keyring, if this check saved it or check_now() asked for it.
+        // The one now in the keyring, if this check saved it, or
+        // check_now() asked for it and Apple takes it.
         std::optional<net::DeveloperToken> token;
         // How far the PC's clock is behind the server's.
         std::chrono::seconds clock_error{0};
@@ -234,6 +235,7 @@ class TokenUpdater {
                     shared_->vault_refused = false; // this check may be at a new prompt
                     asked = std::exchange(shared_->look_again, false);
                 }
+                apple_took_saved_ = false;
                 if (asked) {
                     remember(std::nullopt);
                 }
@@ -248,7 +250,7 @@ class TokenUpdater {
                                     .outcome = *outcome,
                                     .token = std::nullopt,
                                     .clock_error = clock_error_};
-                    if (*outcome == Outcome::Saved || (asked && *outcome == Outcome::UpToDate)) {
+                    if (*outcome == Outcome::Saved || (asked && apple_took_saved_)) {
                         checked.token = saved_;
                     }
                     shared_->checked.push_back(std::move(checked));
@@ -331,6 +333,7 @@ class TokenUpdater {
             if (*verdict == net::TokenVerdict::Refused) {
                 return Next::Save;
             }
+            apple_took_saved_ = *verdict == net::TokenVerdict::Accepted;
             const auto left = saved_->expires_at - now;
             if (left > kReplaceWithin) {
                 return Next::Keep;
@@ -503,6 +506,7 @@ class TokenUpdater {
         std::shared_ptr<Shared> shared_;
         Setup setup_;
         std::optional<net::DeveloperToken> saved_; // as last seen in the keyring
+        bool apple_took_saved_ = false;            // in this check
         std::chrono::seconds clock_error_{0};
         std::string problem_;
     };

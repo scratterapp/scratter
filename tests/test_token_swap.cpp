@@ -101,20 +101,20 @@ TEST_CASE("a song waits for its own check, not one that was under way", "[token-
     TokenSwap swap;
     WaitsForUpdate waits;
     CHECK_FALSE(waits.after(1, swap).has_value()); // nothing waits
-    waits.start(3, 7, "no token is saved");
+    waits.start(3, 7, {.why = "no token is saved"});
     CHECK_FALSE(waits.after(2, swap).has_value());
     const auto read = waits.after(3, swap);
     REQUIRE(read.has_value());
     CHECK(read->request == 7);
     REQUIRE_FALSE(read->token.has_value());
-    CHECK(read->token.error() == "no token is saved");
+    CHECK(read->token.error().why == "no token is saved");
     CHECK_FALSE(waits.after(4, swap).has_value()); // once
 }
 
 TEST_CASE("a song takes the token of any check that finds one", "[token-swap]") {
     TokenSwap swap;
     WaitsForUpdate waits;
-    waits.start(3, 7, "no token is saved");
+    waits.start(3, 7, {.why = "no token is saved"});
     swap.offer(token("new", kNow + days{7}), 0s);
     const auto read = waits.after(2, swap);
     REQUIRE(read.has_value());

@@ -91,7 +91,7 @@ class TokenSwap {
 class WaitsForUpdate {
   public:
     // `check` is the updater's number for the check to wait for, `why` what the keyring said.
-    void start(std::uint64_t check, std::uint64_t request, std::string why) {
+    void start(std::uint64_t check, std::uint64_t request, NoToken why) {
         waiting_ = Waiting{.check = check, .request = request, .why = std::move(why)};
     }
 
@@ -117,7 +117,7 @@ class WaitsForUpdate {
     struct Waiting {
         std::uint64_t check = 0;
         std::uint64_t request = 0;
-        std::string why;
+        NoToken why;
     };
     std::optional<Waiting> waiting_;
 };

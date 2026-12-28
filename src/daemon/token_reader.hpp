@@ -25,34 +25,47 @@
 
 namespace am::daemon {
 
-[[nodiscard]] inline std::expected<std::string, std::string> read_saved_developer_token() {
+struct NoToken {
+    std::string why;
+    // There's no keyring, or the user dismissed its password prompt.
+    bool keyring_shut = false;
+};
+
+[[nodiscard]] inline std::expected<std::string, NoToken> read_saved_developer_token() {
+    const auto no_token = [](std::string why) {
+        return std::unexpected(NoToken{.why = std::move(why)});
+    };
     auto vault = pal::CredentialVault::open();
     if (!vault) {
-        return std::unexpected("there's no keyring to read the developer token from (" +
-                               vault.error().message() + ")");
+        return std::unexpected(
+            NoToken{.why = "there's no keyring to read the developer token from (" +
+                           vault.error().message() + ")",
+                    .keyring_shut = true});
     }
     auto saved = vault->load(pal::kDeveloperTokenSecret);
     if (!saved) {
-        return std::unexpected("couldn't read the developer token from the keyring (" +
-                               saved.error().message() + ")");
+        return std::unexpected(
+            NoToken{.why = "couldn't read the developer token from the keyring (" +
+                           saved.error().message() + ")",
+                    .keyring_shut = saved.error() == std::errc::permission_denied});
     }
     if (!*saved) {
-        return std::unexpected("no developer token is saved; import one with "
-                               "`amapi token import` (docs/SETUP.md)");
+        return no_token("no developer token is saved; import one with "
+                        "`amapi token import` (docs/SETUP.md)");
     }
     auto token = net::read_developer_token(**saved);
     net::wipe_secret(**saved);
     if (!token) {
-        return std::unexpected("the saved developer token isn't one (" +
-                               std::string(net::to_string(token.error())) +
-                               "); import it again with `amapi token import`");
+        return no_token("the saved developer token isn't one (" +
+                        std::string(net::to_string(token.error())) +
+                        "); import it again with `amapi token import`");
     }
     const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
     switch (net::freshness(token->expires_at, now)) {
     case net::Freshness::Expired:
         net::wipe_secret(token->text);
-        return std::unexpected("the developer token has expired; sign a new one and import it "
-                               "with `amapi token import`");
+        return no_token("the developer token has expired; sign a new one and import it "
+                        "with `amapi token import`");
     case net::Freshness::ExpiresSoon: {
         if (net::built_in_token_source()) {
             break; // they all end this soon, and TokenUpdater gets the next one
@@ -78,11 +91,11 @@ class TokenReader {
     // song Apple answers from its cache loads with a refused token and stays silent (#767).
     enum class Want : std::uint8_t { AnyToken, NewToken };
 
-    using Read = std::function<std::expected<std::string, std::string>()>;
+    using Read = std::function<std::expected<std::string, NoToken>()>;
 
     struct Result {
         std::uint64_t request = 0;
-        std::expected<std::string, std::string> token;
+        std::expected<std::string, NoToken> token;
     };
 
     explicit TokenReader(pal::Reactor& reactor, Read read = read_saved_developer_token)
@@ -131,6 +144,9 @@ class TokenReader {
         return running_.load(std::memory_order_acquire) != 0;
     }
 
+    // The page got this token from someone else, so it isn't new either.
+    void page_has(const std::string& token) { last_hash_ = std::hash<std::string>{}(token); }
+
     [[nodiscard]] std::optional<Result> take() {
         std::optional<Result> result;
         {
@@ -145,8 +161,9 @@ class TokenReader {
             const std::size_t hash = std::hash<std::string>{}(*result->token);
             if (std::exchange(last_hash_, hash) == hash && want == Want::NewToken) {
                 net::wipe_secret(*result->token);
-                result->token = std::unexpected("the keyring has no newer developer token; sign "
-                                                "one and import it with `amapi token import`");
+                result->token = std::unexpected(
+                    NoToken{.why = "the keyring has no newer developer token; sign one and import "
+                                   "it with `amapi token import`"});
             }
         }
         return result;
@@ -155,7 +172,7 @@ class TokenReader {
   private:
     struct Shared;
 
-    static void finish(Shared& shared, std::expected<std::string, std::string> token) {
+    static void finish(Shared& shared, std::expected<std::string, NoToken> token) {
         std::lock_guard lock(shared.mutex);
         shared.reading = false;
         if (shared.reactor == nullptr) {
@@ -181,7 +198,7 @@ class TokenReader {
     std::shared_ptr<Shared> shared_;
     Read read_;
     Want want_ = Want::AnyToken;
-    std::optional<std::size_t> last_hash_; // of the last token handed out
+    std::optional<std::size_t> last_hash_; // of the last token the page got
     static inline std::atomic<int> running_{0};
 };
 

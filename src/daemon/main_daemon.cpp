@@ -510,14 +510,21 @@ int run_daemon(int argc, char** argv) {
 
     // A newer token the updater saved, until the page can take it (token_swap.hpp).
     am::daemon::TokenSwap token_swap;
-    auto give_page_token = [&](std::string&& token) { // wipes it either way
-        const auto read = am::net::read_developer_token(token);
+    // The first song asked for with the page's token. An earlier one's refusal is the last token's.
+    std::uint64_t page_token_load = 0;
+    auto give_page_token = [&](std::string&& token, std::uint64_t load) { // wipes it either way
+        auto read = am::net::read_developer_token(token);
+        if (read) {
+            am::net::wipe_secret(read->text);
+        }
+        token_reader.page_has(token);
         if (!cef->set_developer_token(std::move(token))) {
             return false; // the host said why
         }
         if (read) {
             token_swap.page_has(read->expires_at);
         }
+        page_token_load = load;
         return true;
     };
 
@@ -525,7 +532,8 @@ int run_daemon(int argc, char** argv) {
     // case a new one has been imported.
     auto forget_refused_token = [&](const am::daemon::PageEvent& event) {
         if (event.kind != am::daemon::PageEventKind::Error ||
-            event.error != am::daemon::PageError::Token || !cef->has_developer_token()) {
+            event.error != am::daemon::PageError::Token || !cef->has_developer_token() ||
+            (event.load != 0 && event.load < page_token_load)) {
             return;
         }
         cef->forget_developer_token();
@@ -646,7 +654,7 @@ int run_daemon(int argc, char** argv) {
                 // Configured again without a reload, MusicKit can mix up its songs, and music.api
                 // keeps the old token.
                 cef->reload_page();
-                (void)give_page_token(std::move(next->text));
+                (void)give_page_token(std::move(next->text), load);
             }
             send_song(catalog_id, load);
             return;
@@ -1167,11 +1175,12 @@ int run_daemon(int argc, char** argv) {
     // keyring has answered for the sign-in, so the two don't both bring up its password prompt,
     // and never without a keyring, as there's nowhere to save a token.
     std::optional<am::daemon::TokenUpdater> token_updater;
-    auto start_token_updater = [&] {
+    auto start_token_updater = [&](bool keyring_is_open) {
         using am::common::AuthState;
         const auto source = am::net::built_in_token_source();
-        if (!source || quitting || user_token.state() == AuthState::Checking ||
-            user_token.state() == AuthState::Unavailable) {
+        if (!source || quitting ||
+            (!keyring_is_open && (user_token.state() == AuthState::Checking ||
+                                  user_token.state() == AuthState::Unavailable))) {
             return;
         }
         if (token_updater) {
@@ -1206,13 +1215,17 @@ int run_daemon(int argc, char** argv) {
                                  user_token.state() == am::common::AuthState::SigningIn;
         const bool wanted =
             (for_this_song || for_next_song || for_sign_in) && !cef->has_developer_token();
-        if (!read.token && wanted && !checked_for_update) {
-            start_token_updater();
+        if (read.token) {
+            (void)user_token.read_again_if_refused(); // the keyring is open now
+        }
+        // Not after a dismissed password prompt: the updater would bring up another.
+        if (!read.token && wanted && !checked_for_update && !read.token.error().keyring_shut) {
+            start_token_updater(true);
             if (auto next = token_swap.take_now()) {
                 read.token = std::move(next->text);
             } else if (token_updater) {
                 std::fprintf(stderr, "looking for a new developer token: %s\n",
-                             read.token.error().c_str());
+                             read.token.error().why.c_str());
                 waits_for_update.start(token_updater->check_now(), read.request,
                                        std::move(read.token.error()));
                 sign_in_wants_token = for_sign_in;
@@ -1237,7 +1250,7 @@ int run_daemon(int argc, char** argv) {
         };
         if (!read.token) {
             std::fprintf(stderr, "can't %s: %s\n", for_sign_in ? "sign in" : "play the song",
-                         read.token.error().c_str());
+                         read.token.error().why.c_str());
             if (wanted && for_this_song) {
                 playback->stop_song();
             }
@@ -1249,7 +1262,7 @@ int run_daemon(int argc, char** argv) {
             go_on_with_sign_in();
             return;
         }
-        if (!give_page_token(std::move(*read.token))) {
+        if (!give_page_token(std::move(*read.token), playback->song_load())) {
             if (for_this_song) {
                 playback
                     ->stop_song(); // the host said why; amLoad() without amConfigure() can't play
@@ -1409,7 +1422,7 @@ int run_daemon(int argc, char** argv) {
         ran = reactor->run_once(kIdleTickInterval);
         take_from_other_threads();
         warm_up_if_due();
-        start_token_updater();
+        start_token_updater(false);
         settings_keeper.update(current_settings(), am::daemon::SettingsKeeper::Clock::now());
     }
     // A change made just before quitting.
