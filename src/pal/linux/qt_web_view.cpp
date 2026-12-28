@@ -102,6 +102,9 @@ bool same_origin(const QUrl& a, const QUrl& b) {
                              "QTWEBENGINE_REMOTE_DEBUGGING"}) {
         ::unsetenv(name);
     }
+    // Qt's offscreen plugin still opens an X11 GLX display if $DISPLAY is set;
+    // if that X server goes away at logout, Xlib exits during teardown (#649).
+    ::setenv("QT_QPA_OFFSCREEN_NO_GLX", "1", 1);
     return true;
 }();
 
