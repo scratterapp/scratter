@@ -17,6 +17,15 @@
 
 namespace am::net {
 
+// Where this build downloads its token from.
+struct TokenSource {
+    std::string_view url;
+    std::string_view team_id;
+};
+
+// Nothing unless the build was given AM_TOKEN_URL and AM_TOKEN_TEAM (src/net/CMakeLists.txt).
+[[nodiscard]] std::optional<TokenSource> built_in_token_source() noexcept;
+
 // Our tokens last 7 days; one signed by hand while the signing service is down may last this long.
 inline constexpr std::chrono::days kMaxUpdateLifetime{14};
 
@@ -25,7 +34,6 @@ enum class UpdateError : std::uint8_t {
     OtherTeam,
     LastsTooLong,
     RanOut,
-    NotNewer,
 };
 
 [[nodiscard]] std::string_view to_string(UpdateError error) noexcept;
@@ -33,8 +41,6 @@ enum class UpdateError : std::uint8_t {
 struct UpdateRules {
     std::string_view team_id;
     std::chrono::sys_seconds now;
-    // The saved token's end. Leave it out when there's none, or Apple refuses it.
-    std::optional<std::chrono::sys_seconds> current_end;
 };
 
 // The key ID isn't checked: a backup key can sign too.

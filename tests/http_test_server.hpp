@@ -164,6 +164,13 @@ class TestServer {
         answers_[path] = std::move(how);
     }
 
+    // For any path, before what answer() says.
+    void answer_requests_with(std::string text, Answer how) {
+        const std::lock_guard lock(mutex_);
+        text_ = std::move(text);
+        text_answer_ = std::move(how);
+    }
+
     [[nodiscard]] int requests() const {
         const std::lock_guard lock(mutex_);
         return requests_;
@@ -244,7 +251,9 @@ class TestServer {
             const std::lock_guard lock(mutex_);
             ++requests_;
             last_request_ = request;
-            if (const auto found = answers_.find(path); found != answers_.end()) {
+            if (!text_.empty() && request.contains(text_)) {
+                how = text_answer_;
+            } else if (const auto found = answers_.find(path); found != answers_.end()) {
                 how = found->second;
             }
         }
@@ -281,6 +290,8 @@ class TestServer {
     std::condition_variable woken_;
     bool stopping_ = false;
     std::map<std::string, Answer> answers_;
+    std::string text_;
+    Answer text_answer_;
     int requests_ = 0;
     std::string last_request_;
     std::thread accepting_;

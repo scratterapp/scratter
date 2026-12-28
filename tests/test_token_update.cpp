@@ -28,43 +28,35 @@ constexpr sys_seconds kNow{seconds{1'800'000'000}};
 
 std::string token(sys_seconds from, sys_seconds until, std::string_view team = kTeam,
                   std::string_view key = "ABC123DEFG") {
-    return am::test::make_token(R"({"alg":"ES256","kid":")" + std::string(key) + R"("})",
-                                R"({"iss":")" + std::string(team) + R"(","iat":)" +
-                                    std::to_string(from.time_since_epoch().count()) + R"(,"exp":)" +
-                                    std::to_string(until.time_since_epoch().count()) + "}");
+    return am::test::made_up_token(from, until, team, key);
 }
 
-std::optional<UpdateError> refusal(std::string_view file,
-                                   std::optional<sys_seconds> current_end = {}) {
-    const auto update =
-        am::net::take_update(file, {.team_id = kTeam, .now = kNow, .current_end = current_end});
+std::optional<UpdateError> refusal(std::string_view file) {
+    const auto update = am::net::take_update(file, {.team_id = kTeam, .now = kNow});
     return update ? std::nullopt : std::optional(update.error());
 }
 
 } // namespace
 
-TEST_CASE("our token that lasts longer than the saved one is taken", "[token-update]") {
+TEST_CASE("only a build with an address downloads a token", "[token-update]") {
+    const auto source = am::net::built_in_token_source();
+    REQUIRE(source.has_value() == (AM_DOWNLOADS_TOKENS != 0));
+    if (source) {
+        CHECK(source->url.starts_with("https://"));
+        CHECK_FALSE(source->team_id.empty());
+    }
+}
+
+TEST_CASE("our token is taken, without the file's last line break", "[token-update]") {
     const std::string file = token(kNow - 1h, kNow + days{7});
-    const auto update = am::net::take_update(
-        file + "\n", {.team_id = kTeam, .now = kNow, .current_end = kNow + days{6}});
+    const auto update = am::net::take_update(file + "\n", {.team_id = kTeam, .now = kNow});
     REQUIRE(update.has_value());
     CHECK(update->text == file);
     CHECK(update->expires_at == kNow + days{7});
 }
 
-TEST_CASE("the first token needs nothing to compare with", "[token-update]") {
-    CHECK(refusal(token(kNow, kNow + days{7})) == std::nullopt);
-}
-
 TEST_CASE("a token from the backup key is taken", "[token-update]") {
     CHECK(refusal(token(kNow, kNow + days{7}, kTeam, "BACKUPKEY1")) == std::nullopt);
-}
-
-TEST_CASE("a token that ends no later than the saved one isn't an update", "[token-update]") {
-    const std::string file = token(kNow, kNow + days{7});
-    CHECK(refusal(file, kNow + days{7} - 1s) == std::nullopt);
-    CHECK(refusal(file, kNow + days{7}) == UpdateError::NotNewer);
-    CHECK(refusal(file, kNow + days{90}) == UpdateError::NotNewer);
 }
 
 TEST_CASE("another team's token is refused", "[token-update]") {

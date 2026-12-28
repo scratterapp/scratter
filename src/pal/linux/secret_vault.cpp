@@ -5,6 +5,7 @@
 #include "common/app_name.hpp"
 
 #include <expected>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -46,6 +47,32 @@ std::error_code take_error(GError* error) noexcept {
     }
     g_error_free(error);
     return make_error(code);
+}
+
+struct VariantDeleter {
+    void operator()(GVariant* variant) const noexcept { g_variant_unref(variant); }
+};
+using Variant = std::unique_ptr<GVariant, VariantDeleter>;
+
+// Whether the keyring has the secret, but still locked. Never prompts.
+bool is_locked_away(const std::string& service, const std::string& name) noexcept {
+    SecretService* secret_service = secret_service_get_sync(SECRET_SERVICE_NONE, nullptr, nullptr);
+    if (secret_service == nullptr) {
+        return false;
+    }
+    GVariantBuilder attributes;
+    g_variant_builder_init(&attributes, G_VARIANT_TYPE("a{ss}"));
+    g_variant_builder_add(&attributes, "{ss}", "service", service.c_str());
+    g_variant_builder_add(&attributes, "{ss}", "name", name.c_str());
+    const Variant reply(g_dbus_proxy_call_sync(G_DBUS_PROXY(secret_service), "SearchItems",
+                                               g_variant_new("(a{ss})", &attributes),
+                                               G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr));
+    g_object_unref(secret_service);
+    if (!reply || !g_variant_is_of_type(reply.get(), G_VARIANT_TYPE("(aoao)"))) {
+        return false;
+    }
+    const Variant locked(g_variant_get_child_value(reply.get(), 1));
+    return g_variant_n_children(locked.get()) > 0;
 }
 
 // libsecret takes C strings, so a '\0' would silently truncate.
@@ -124,6 +151,10 @@ CredentialVault::load(std::string_view name) noexcept {
         return std::unexpected(take_error(error));
     }
     if (found == nullptr) {
+        // libsecret says the same for a dismissed unlock prompt as for no secret (#793).
+        if (is_locked_away(service_, name_z)) {
+            return std::unexpected(make_error(std::errc::permission_denied));
+        }
         return std::optional<std::string>{};
     }
     std::string secret(found);
