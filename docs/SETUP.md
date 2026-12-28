@@ -107,6 +107,11 @@ mkdir -p build/arch && cp packaging/linux/PKGBUILD build/arch/ && cd build/arch
 makepkg -si
 ```
 
+To try the package before there's a tag, `packaging/linux/check-package.sh` builds it from your
+last commit, runs the Qt player's tests, and installs, opens and removes it, all in Docker
+containers (about 5 minutes). The "Arch package" job on GitHub does the same when a pull
+request changes the package, the build or the Qt player.
+
 Swap `linux-debug` for `linux-asan` (AddressSanitizer + UBSan) or `linux-tsan`
 (ThreadSanitizer) to run the same tests under a sanitizer. `linux-fuzz` also
 builds the libFuzzer targets; it needs `clang` and its sanitizer runtimes
