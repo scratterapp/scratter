@@ -167,7 +167,11 @@ Because Chromium pushes packets on the system monotonic clock (`CLOCK_MONOTONIC`
 
    **The WebView2 source (3.1.2, #316) uses $W_{\text{target}} = 8,192$ frames (~170.7 ms) instead.** Its `on_audio()` deliveries have holes of 90 to 135 ms, measured even playing a file with no network and more often under load, and after each one the backlog arrives at once. 85 ms runs dry in every such hole; replaying the measured deliveries against 8,192 frames gave no underruns. The daemon picks the target from the browser host it was built with, and CEF keeps 4,096. A target is at most half the capacity, so a hole's backlog landing on top of a full target (as it can while filling up) still fits: about 14,700 frames at 48 kHz, under 16,384, so the capacity stays the same. The cost is latency on that source only: start, seek and resume wait ~170 ms for the ring to fill instead of ~85 ms.
     
-2. **Error Signal Filtering:** On every hardware audio callback, the instantaneous fill error $e[n] = \text{fill}[n] - W_{\text{target}}$ is passed through a single-pole Exponential Moving Average (EMA) low-pass filter ($\alpha = 0.005$) to strip packet arrival jitter while isolating secular clock drift.
+2. **Error Signal Filtering:** The producer tracks a single atomic timestamp `due` in `DeliverySchedule` (`src/daemon/audio_engine/drift_controller.hpp`), updated after `commit_write(n)` at time $t$ as $\text{due} = \min(\max(\text{due}, t) + n / f_s,\; t + 20\text{ ms})$ (#341). On every hardware audio callback at time $\text{now}$, `render()` reads `std::chrono::steady_clock::now()` (vDSO `clock_gettime` on Linux, `QueryPerformanceCounter` on Windows) and subtracts the early portion of recent deliveries before computing the fill error:
+
+   $$e[n] = \text{fill}[n] - \max(0,\; \text{due} - \text{now}) \cdot f_s - W_{\text{target}}$$
+
+   That removes packet-versus-callback sawtooth aliasing (such as 480-frame packets against 480-frame callbacks, or 512 against 512 and 1024), while the 20 ms cap stops a burst backlog after a hole from looking early forever. The error $e[n]$ then goes through a single-pole Exponential Moving Average (EMA) low-pass filter ($\alpha = 0.005$) to strip remaining arrival jitter while isolating secular clock drift.
     
 3. **Proportional-Integral (PI) Ratio Control:** The smoothed error $\bar{e}[n]$ drives a PI controller computing the resampling ratio $\rho[n]$:
     
