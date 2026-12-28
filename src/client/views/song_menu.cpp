@@ -411,7 +411,7 @@ void SongMenu::draw_playlists() {
     width = std::min(width, em * 18.0f);
     if (ImGui::Selectable(kNewPlaylist, false, 0, {width, 0.0f})) {
         picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-        name_playlist({opened_id_}, opened_title_);
+        name_playlist({opened_id_});
     }
     if (std::ranges::any_of(playlists, &net::Playlist::can_edit)) {
         ImGui::Separator();
@@ -468,11 +468,10 @@ void SongMenu::draw_save_entries(bool song) {
     }
 }
 
-void SongMenu::name_playlist(std::vector<std::uint64_t> songs, std::string title) {
+void SongMenu::name_playlist(std::vector<std::uint64_t> songs) {
     note_failed_ = false;
     note_.clear();
     naming_songs_ = std::move(songs);
-    naming_title_ = std::move(title);
     name_box_.fill('\0');
     open_naming_ = true;
 }
@@ -519,7 +518,6 @@ void SongMenu::draw_dialog() {
         adding_ = library_.create_playlist(name, naming_songs_);
         saving_.reset();
         making_ = true;
-        adding_title_ = naming_title_;
         adding_playlist_ = std::string{name};
         naming_songs_.clear();
     }

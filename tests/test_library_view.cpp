@@ -5450,6 +5450,78 @@ TEST_CASE("the queue panel's Save makes a playlist of its songs (#725)", "[libra
         CHECK(Scene::dialog() == nullptr);
         CHECK(scene.server.requests() == before);
     }
+    SECTION("grey while another is being made") {
+        scene.server.answer(create_at, {.status = 403, .delay = std::chrono::milliseconds(700)});
+        constexpr std::array<std::uint64_t, 1> kOne{1001};
+        REQUIRE(scene.library.create_playlist("Other", kOne) != 0);
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(scene.library.state().add.status == am::client::SongAddStatus::Adding);
+        CHECK(Scene::dialog() == nullptr);
+        REQUIRE(scene.library.wait_for_add(std::chrono::seconds(5)));
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        CHECK(Scene::dialog() != nullptr);
+    }
+    SECTION("signing out takes the dialog away") {
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        scene.type("Tonight");
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        scene.frame();
+        CHECK(Scene::dialog() == nullptr);
+        scene.state.auth = am::common::AuthState::SignedIn;
+        scene.frame();
+        scene.press(ImGuiKey_Enter);
+        CHECK(Scene::dialog() == nullptr);
+        CHECK(scene.server.requests() == before);
+    }
+    SECTION("in a narrow panel it goes before Clear does") {
+        int with_save = 0;
+        int without_save = 0;
+        int with_neither = 0;
+        for (int percent = 100; percent <= 450; percent += 10) {
+            INFO(percent);
+            ImGui::GetStyle().FontScaleDpi = static_cast<float>(percent) * 0.01f;
+            scene.frame();
+            scene.frame();
+            const float em = ImGui::GetStyle().FontSizeBase * ImGui::GetStyle().FontScaleDpi;
+            const ImGuiWindow* panel = queue_panel().ParentWindow;
+            const float left = panel->Pos.x;
+            const float right = left + panel->Size.x - em * 3.3f; // where autoplay begins
+            const auto cleared = [&] {
+                const auto& edit = scene.view.last_queue_edit();
+                return edit ? edit->request : am::client::RequestId{0};
+            };
+            const am::client::RequestId first = cleared();
+            bool saved = false;
+            for (int step = 0; step < 40 && !saved; ++step) {
+                const float x = right - em * (0.3f + 0.5f * static_cast<float>(step));
+                if (x <= left) {
+                    break;
+                }
+                scene.click({x, panel->Pos.y + em * 1.85f});
+                scene.frame();
+                saved = Scene::dialog() != nullptr;
+            }
+            if (saved) {
+                CHECK(cleared() != first);
+                scene.press(ImGuiKey_Escape);
+                REQUIRE(Scene::dialog() == nullptr);
+                ++with_save;
+            } else {
+                ++(cleared() != first ? without_save : with_neither);
+            }
+        }
+        CHECK(with_save > 0);
+        CHECK(without_save > 0);
+        CHECK(with_neither > 0);
+    }
     SECTION("no button without songs") {
         auto tone = std::make_shared<am::common::QueueList>(*list);
         tone->items = {list->items[1]};

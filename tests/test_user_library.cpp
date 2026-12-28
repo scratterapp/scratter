@@ -900,6 +900,13 @@ TEST_CASE("create_playlist() posts once and fetches the playlists again (#467)",
             R"("tracks":{"data":[{"id":"30","type":"songs"},{"id":"10","type":"songs"},)"
             R"({"id":"30","type":"songs"}]}}})"));
     }
+    SECTION("Apple doesn't know one of several") {
+        server.answer(create_path(), Answer{.status = 404});
+        constexpr std::array<std::uint64_t, 2> kSongs{30, 10};
+        REQUIRE(lib.create_playlist("Road", kSongs) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.message == "Apple can't find one of the songs (404)");
+    }
     SECTION("made, but Apple doesn't show its songs yet: it isn't called empty") {
         server.answer(create_path(), Answer{.status = 201, .body = std::string{kMadeJson}});
         server.answer(tracks_path("p.new"), Answer{.status = 404});

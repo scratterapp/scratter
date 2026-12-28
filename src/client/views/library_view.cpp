@@ -363,7 +363,8 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         ImGui::BeginChild("##queue", {queue_width - gap, upper_height},
                           ImGuiChildFlags_AlwaysUseWindowPadding);
         ImGui::PopStyleVar(); // or the tooltips in it have none either
-        draw_queue_head(fonts, state, queue_width - gap, link);
+        draw_queue_head(fonts, state, queue_width - gap, lib.add.status == SongAddStatus::Adding,
+                        link);
         ImGui::SetCursorPos({0.0f, em * 3.1f});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, 0.0f});
         ImGui::BeginChild("##rows", {0.0f, 0.0f}, ImGuiChildFlags_AlwaysUseWindowPadding);
@@ -633,15 +634,18 @@ void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
 }
 
 void LibraryView::draw_queue_head(const Fonts& fonts, const DaemonState& state, float width,
-                                  DaemonLink& link) {
+                                  bool adding, DaemonLink& link) {
     const float em = ImGui::GetFontSize();
     const float radius = em * 1.05f;
     const float chip_y = em * 0.8f + radius - ImGui::GetFrameHeight() * 0.5f;
     float left = width - em * 1.2f; // where the buttons begin
-    // A chip to the left of the ones before it, when there's room.
+    bool fits = true;
+    // A chip to the left of the ones before it, when there's room. After one that
+    // doesn't fit none comes, also not a narrower one.
     const auto chip_before = [&](const char* label, const char* tooltip) {
         const float chip_left = left - ImGui::CalcTextSize(label).x - em * 1.8f; // chip()'s
-        if (chip_left < em * 0.6f) {
+        fits = fits && chip_left >= em * 0.6f;
+        if (!fits) {
             return false;
         }
         ImGui::SetCursorPos({chip_left, chip_y});
@@ -668,7 +672,7 @@ void LibraryView::draw_queue_head(const Fonts& fonts, const DaemonState& state, 
     if (state.has_auth && state.auth == AuthState::SignedIn && state.queue_list &&
         std::ranges::any_of(state.queue_list->items, is_song)) {
         // One add at a time, as in a song's menu.
-        ImGui::BeginDisabled(library_.state().add.status == SongAddStatus::Adding);
+        ImGui::BeginDisabled(adding);
         if (chip_before("Save", "Make a playlist of these songs")) {
             std::vector<std::uint64_t> songs;
             songs.reserve(state.queue_list->items.size());

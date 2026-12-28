@@ -204,6 +204,7 @@ struct UserLibrary::Impl {
     // The add under way (state.add.status is Adding): where it goes (empty for
     // a new playlist), and its request once it's sent.
     std::string add_playlist_id;
+    bool add_many = false;              // a new playlist with more than one song
     std::optional<WantedSave> add_save; // it's a save(), not one of those
     net::RequestId add_request = 0;
 
@@ -911,9 +912,10 @@ struct UserLibrary::Impl {
             const std::string playlist_id = add_playlist_id;
             const std::optional<WantedSave> saved = add_save;
             const bool new_playlist = !saved && playlist_id.empty();
-            const std::string_view not_found = saved          ? "it"
-                                               : new_playlist ? "the song"
-                                                              : "the playlist or the song";
+            const std::string_view not_found = saved           ? "it"
+                                               : !new_playlist ? "the playlist or the song"
+                                               : add_many      ? "one of the songs"
+                                                               : "the song";
             const net::AddTracksResult result = net::add_tracks_result(response);
             switch (result) {
             case net::AddTracksResult::Added:
@@ -1369,6 +1371,7 @@ std::uint64_t UserLibrary::create_playlist(std::string_view name,
         id = impl_->state.add.id + 1;
         impl_->state.add = {.id = id, .status = SongAddStatus::Adding, .message = {}};
         impl_->add_playlist_id.clear();
+        impl_->add_many = songs.size() > 1;
         impl_->want_add = WantedAdd{.id = id,
                                     .playlist_id = {},
                                     .new_name = std::string{name},
