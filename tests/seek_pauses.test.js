@@ -469,7 +469,8 @@ test('a seek while paused stays silent, and play goes on from there', async () =
 });
 
 test('Pause right before am:ended at a joined change, then Play, starts the next song at 0 (#711)', async () => {
-    for (const wait of [200, 750, 1200]) {
+    // With a Pause and Play just before it, MusicKit drops this Pause (#787).
+    for (const [wait, first] of [[200, []], [750, []], [1200, []], [200, ['pause', 'play']]]) {
         await withPlayer({ at: 198 }, async (player) => {
             // Real MusicKit starts playing before changeToMediaAtIndex() resolves, and ignores
             // seekToTime() on a full song before it has been heard.
@@ -478,7 +479,7 @@ test('Pause right before am:ended at a joined change, then Play, starts the next
                 music.element.playing = false;
                 await music.clock.wait(100);
                 music.goTo(index);
-                await music.play();
+                music.start();
                 await music.clock.wait(600);
             };
             const seek = music.seekToTime.bind(music);
@@ -489,6 +490,9 @@ test('Pause right before am:ended at a joined change, then Play, starts the next
                 }
                 await seek(seconds);
             };
+            await player.listen(1000);
+            for (const press of first) await player.command(press);
+            await player.listen(50);
             // MusicKit crosses into song 2 and posts am:ended 1 while Pause arrives at the daemon.
             music.element.time = 199.99;
             player.clock.advance(kStep);

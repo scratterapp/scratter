@@ -587,27 +587,27 @@ async function load() {
     load();
     return;
   }
-  if (started && (wanted !== 'play' || held)) {
-    // MusicKit is already playing this song (changeToMediaAtIndex(), or it
-    // joined on), while the daemon paused or stopped meanwhile. Pausing and
-    // seeking to 0 doesn't rewind a full song before it has played, and audio
-    // played while paused was dropped, so load it again from its start (#711).
-    music.pause();
+  if (started && (wanted !== 'play' || held || seekTo !== null)) {
+    // MusicKit already plays it, and what it played while the daemon was paused is
+    // lost (#711). seekToTime() can't fix that: before a song has been heard it may do
+    // nothing, or leave MusicKit silent for good. So it's loaded again, from its start
+    // or the seek's spot.
+    pauseNow();
     load();
+    if (wanted === 'stop') stopLoad = loads;
     return;
-  }
-  while (seekTo !== null) {
-    const at = seekTo;
-    seekTo = null;
-    try { await music.seekToTime(at); } catch (e) { songError(mine, e); }
-    if (mine !== loads) return;
   }
   ready = true;
   setTimeout(() => { if (mine === loads) sendTrack(true); }, 2000);
+  if (seekTo !== null) {
+    const at = seekTo;
+    seekTo = null;
+    await seekMusicKit(at);
+    if (mine !== loads) return;
+  }
   if (wanted === 'play') {
     if (started) checkStarted(mine); else play();
   } else {
-    if (started) pause();
     sayState(wanted === 'stop' ? 'stopped' : 'paused');
   }
   sendTrack();
@@ -628,14 +628,18 @@ function wouldDrop(name, again) {
     return false;
   }
   const mine = loads;
-  // A song that loads after amStop() is paused, so a waiting pause() is for that too.
-  const stillWanted = () => mine === loads && (name === 'play') === (wanted === 'play');
-  waitingCall = setTimeout(() => { if (stillWanted()) again(); }, left);
+  waitingCall = setTimeout(() => { if (mine === loads && wanted === name) again(); }, left);
   return true;
 }
 
 function pause() {
   if (!wouldDrop('pause', pause)) music.pause();
+}
+
+// Without waiting, for a caller that stops the song some other way too, in case MusicKit drops it.
+function pauseNow() {
+  calledAt.pause = performance.now();
+  music.pause();
 }
 
 async function play() {
@@ -998,6 +1002,27 @@ function hasLoaded(e, at) {
 // at the end without ever having ended (#626).
 const kSeekLimitMillis = 5000;
 
+// Resolves once play may go on: true, or false if a newer seek or load took over.
+function seekMusicKit(seconds) {
+  const mine = loads;
+  const seek = {};
+  moving = seek;
+  return new Promise((resolve) => {
+    const moved = () => {
+      const latest = moving === seek;
+      if (latest) moving = null;
+      resolve(latest);
+    };
+    const timer = setTimeout(moved, kSeekLimitMillis);
+    ++seeking;
+    music.seekToTime(seconds).catch((e) => songError(mine, e)).then(() => {
+      --seeking;
+      clearTimeout(timer);
+      moved();
+    });
+  });
+}
+
 window.amSeek = (seconds) => {
   atEnd = songEnd > 0 && Math.round(seconds * 1000) >= songEnd;
   if (atEnd) {
@@ -1012,21 +1037,7 @@ window.amSeek = (seconds) => {
     seekTo = seconds;
     load();
   } else if (music && ready) {
-    const mine = loads;
-    const seek = {};
-    moving = seek;
-    const moved = () => {
-      if (moving !== seek) return; // a newer seek or load took over, or it took too long
-      moving = null;
-      if (wanted === 'play') play();
-    };
-    const timer = setTimeout(moved, kSeekLimitMillis);
-    ++seeking;
-    music.seekToTime(seconds).catch((e) => songError(mine, e)).then(() => {
-      --seeking;
-      clearTimeout(timer);
-      moved();
-    });
+    seekMusicKit(seconds).then((moved) => { if (moved && wanted === 'play') play(); });
   } else {
     seekTo = seconds;
   }
