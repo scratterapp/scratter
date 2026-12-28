@@ -81,6 +81,13 @@ void LibraryView::open_screen(LibraryScreen screen) {
     remembered_ = screen;
 }
 
+void LibraryView::set_queue_open(bool open) {
+    queue_open_ = open && queue_ != nullptr;
+    if (queue_open_) {
+        queue_->scroll_to_current();
+    }
+}
+
 void LibraryView::follow(const DaemonState& state) {
     song_menu_.follow(state);
     // A new daemon connection: any queue feedback from before it no longer applies.
@@ -1218,10 +1225,7 @@ void LibraryView::draw_player_bar(const Fonts& fonts, const DaemonState& state,
         ImGui::SetCursorScreenPos({toggles_left, middle_y - toggle_radius});
         if (round_button("##queue toggle", queue_open_ ? "Hide the queue" : "Show the queue",
                          Icon::Queue, toggle_radius, queue_open_, true)) {
-            queue_open_ = !queue_open_;
-            if (queue_open_) {
-                queue_->scroll_to_current();
-            }
+            set_queue_open(!queue_open_);
         }
     }
 

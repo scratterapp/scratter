@@ -102,6 +102,8 @@ class LibraryView {
 
     [[nodiscard]] bool note_shown() const { return !song_menu_.note().empty(); }
     [[nodiscard]] bool queue_open() const { return queue_open_; }
+    // Opened, it starts at the song that plays. Call after set_queue().
+    void set_queue_open(bool open);
     // `request` changes the queue but not what it came from.
     void keep_active_playlist(RequestId request, const DaemonState& state);
     [[nodiscard]] float volume_width() const { return volume_width_; }
