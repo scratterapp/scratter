@@ -462,7 +462,7 @@ after `am:` saying which. Any other line is only logged, as today.
 | `am:ended LOAD` | The song amLoad number `LOAD` loaded played to its end. |
 | `am:similar LOAD ID ID...` | The songs MusicKit would play after the one of `LOAD`: 1 to 50 catalog ids with a space between. The daemon ignores it unless `LOAD` is the song that plays, nothing comes after it, and autoplay is still on with repeat off. |
 | `am:station NUMBER ID ID...` | Songs of the station `amStation()` number `NUMBER` asked for: up to 50 catalog ids with a space between, or none if the station has none to give or didn't answer in 15 seconds. The daemon ignores it unless `NUMBER` is the newest. |
-| `am:error LOAD KIND text` | Something failed. `LOAD` is the number of the `amLoad` it's about, or `-` when it's about none (an `amConfigure` that failed with no `amLoad` waiting for it). `KIND` is one word: `token` (Apple refused the developer token, or it ran out), `not-found` (no such song), `not-playable` (the song exists but can't play here, for example in this country), `network` (also when a MusicKit call the load waits for hasn't answered in 15 seconds, #425), `license` (the Widevine license request failed, which is the VMP question in spec 3.1.1), or `other`. `text` is MusicKit's own message, for the log. |
+| `am:error LOAD KIND text` | Something failed. `LOAD` is the number of the `amLoad` it's about, or `-` when it's about none (an `amConfigure` that failed with no `amLoad` waiting for it). `KIND` is one word: `token` (Apple refused the developer token, or it ran out; MusicKit's error for a refused load doesn't say so, so before an `other` or a `license`, or when MusicKit says it started a song and is silent (#767), the page asks Apple itself, for 5 seconds at most, and once the token's end time has passed it loads no song with it), `not-found` (no such song), `not-playable` (the song exists but can't play here, for example in this country), `network` (also when a MusicKit call the load waits for hasn't answered in 15 seconds, #425), `license` (the Widevine license request failed, which is the VMP question in spec 3.1.1), or `other`. `text` is MusicKit's own message, for the log. |
 | `am:token TOKEN` | MusicKit renewed the Music-User-Token by itself (#300): `TOKEN` is the new one. The page compares after MusicKit's `userTokenDidChange` and each play state change, and says it once for each new token, only when MusicKit already had the daemon's latest. The daemon keeps it in the keyring and hands it back with `amSetUserToken()`; it's ignored unless someone is signed in with no sign-out on its way. |
 
 The JSON after `am:track LOAD` is a single line. The page never prints the
@@ -536,9 +536,11 @@ and a cut never splits a character.
   - `am:ended` moves the daemon's play queue on (#129, `play_queue.hpp`): the
     next item loads, in the play state the daemon had. So do `am:error
     not-found` and `am:error not-playable`, which skip the song, as Apple Music
-    does. A song's first `am:error network` loads the page again and asks for
-    the song once more (#373). After the last item, and on any other `am:error` (which would fail
-    for every song after it too), playback stops: clients see a
+    does. A song's first `am:error network` or `am:error token` loads the page
+    again and asks for the song once more (#373, #765), after a refused
+    token only if the keyring has a different one. After the last item, and on
+    any other `am:error` (which would fail for every song after it too),
+    playback stops: clients see a
     `PlaybackStateEvent` with Stopped, and the queue stays. Whatever loads
     next plays, though, a song, the tone or a film: a Stopped the song came
     to by itself doesn't carry over the way one someone asked for does. None

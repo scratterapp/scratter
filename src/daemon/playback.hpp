@@ -108,6 +108,8 @@ class Playback {
     [[nodiscard]] std::uint64_t song_id() const noexcept { return song_id_; }
     [[nodiscard]] std::uint64_t next_song_id() const noexcept;
     [[nodiscard]] std::uint64_t song_load() const noexcept { return song_load_; }
+    // The song is on its one retry (retry_song()).
+    [[nodiscard]] bool song_retried() const noexcept { return song_retried_; }
     [[nodiscard]] std::chrono::microseconds length() const noexcept;
     [[nodiscard]] bool switching() const noexcept { return switching_.has_value(); }
     [[nodiscard]] bool seeking() const noexcept { return seeking_.has_value(); }
@@ -280,6 +282,8 @@ class Playback {
     bool settle_next_ = false;
     std::optional<std::chrono::steady_clock::time_point> last_press_;
     bool song_retried_ = false;
+    // The load retry_song() asked for, until the page has been asked; 0 for none.
+    std::uint64_t retried_load_ = 0;
     std::optional<std::chrono::steady_clock::time_point> at_end_since_;
     std::optional<std::chrono::steady_clock::time_point> silent_since_;
     std::optional<Switch> switching_;
