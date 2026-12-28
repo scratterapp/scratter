@@ -41,7 +41,7 @@ elseif(WIN32)
         win32/loopback_listener.cpp
         win32/process_launch.cpp
         win32/daemon_launch.cpp
-        win32/login_start_none.cpp
+        win32/login_start.cpp
         win32/webview2_view.cpp
         win32/tray_menu.cpp
         win32/notify_icon.cpp
