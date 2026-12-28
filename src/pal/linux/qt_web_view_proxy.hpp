@@ -14,15 +14,15 @@
 //   KDE's own proxy,     no switches: songs matter more than these rules, so
 //   a login, anything    Chromium does what it would without us
 //   we can't read
-//
-// Which one counts is decided as Chromium does it for the player's https sites.
 
 #include "common/https_url.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <format>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,14 +34,6 @@ inline constexpr std::string_view kBypassPrefix = "--proxy-bypass-list=";
 inline constexpr std::string_view kPacPrefix =
     "--proxy-pac-url=data:application/x-ns-proxy-autoconfig;charset=utf-8,";
 
-struct ProxyTarget {
-    std::string_view pac_type; // "PROXY", "HTTPS", "SOCKS5", or "SOCKS"
-    std::string host;
-    std::uint16_t port = 0;
-
-    friend bool operator==(const ProxyTarget&, const ProxyTarget&) = default;
-};
-
 [[nodiscard]] inline std::string to_lower(std::string_view text) {
     std::string out(text);
     std::ranges::transform(out, out.begin(), common::url_detail::lower);
@@ -49,52 +41,26 @@ struct ProxyTarget {
 }
 
 [[nodiscard]] inline std::string_view trim_ascii(std::string_view text) noexcept {
-    auto space = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; };
-    while (!text.empty() && space(text.front())) {
-        text.remove_prefix(1);
-    }
-    while (!text.empty() && space(text.back())) {
-        text.remove_suffix(1);
-    }
-    return text;
+    constexpr std::string_view kSpace = " \t\r\n";
+    text.remove_prefix(std::min(text.find_first_not_of(kSpace), text.size()));
+    return text.substr(0, text.find_last_not_of(kSpace) + 1);
 }
 
-// The host goes into a script, so nothing that could end its string. An IPv6
-// address keeps its brackets.
-[[nodiscard]] inline bool is_safe_proxy_host(std::string_view host, bool bracketed) noexcept {
-    if (!bracketed) {
-        return common::is_plain_host(host);
-    }
-    return std::ranges::all_of(host.substr(1, host.size() - 2), [](char ch) {
-        return ch == ':' || common::url_detail::is_host_char(ch);
-    });
-}
-
-// Parses a proxy env var value (http://, https://, socks5://, socks5h://,
-// socks4://, socks4a://, socks://, or bare host:port). Rejects credentials,
-// paths and unsafe characters.
-[[nodiscard]] inline std::optional<ProxyTarget> parse_proxy_env(std::string_view raw) {
-    std::string_view text = trim_ascii(raw);
-    if (text.empty()) {
-        return std::nullopt;
-    }
-    std::string_view pac_type = "PROXY";
-    std::uint16_t default_port = 80;
+// What a proxy script calls the proxy in an environment variable, such as
+// "PROXY proxy.corp:8080". Nothing for one with a login, or that we can't read.
+[[nodiscard]] inline std::optional<std::string> pac_proxy(std::string_view text) {
+    std::string_view type = "PROXY";
+    std::uint16_t port = 80;
     if (const std::size_t sep = text.find("://"); sep != std::string_view::npos) {
         const std::string scheme = to_lower(text.substr(0, sep));
-        if (scheme == "http") {
-            pac_type = "PROXY";
-            default_port = 80;
-        } else if (scheme == "https") {
-            pac_type = "HTTPS";
-            default_port = 443;
-        } else if (scheme == "socks5" || scheme == "socks5h" || scheme == "socks") {
-            pac_type = "SOCKS5";
-            default_port = 1080;
+        if (scheme == "socks5" || scheme == "socks5h" || scheme == "socks") {
+            type = "SOCKS5";
+            port = 1080;
         } else if (scheme == "socks4" || scheme == "socks4a") {
-            pac_type = "SOCKS";
-            default_port = 1080;
-        } else {
+            type = "SOCKS";
+            port = 1080;
+        } else if (scheme != "http" && scheme != "https") {
+            // Chromium speaks plain HTTP to an "https://" one too.
             return std::nullopt;
         }
         text.remove_prefix(sep + 3);
@@ -102,52 +68,26 @@ struct ProxyTarget {
     if (text.ends_with('/')) {
         text.remove_suffix(1);
     }
-    if (text.empty() || text.find_first_of("@/?#") != std::string_view::npos) {
+
+    const bool ipv6 = text.starts_with('[');
+    const std::size_t colon = text.find(':', ipv6 ? text.find(']') : 0);
+    const std::string_view host = text.substr(0, colon);
+    // It goes into the script, so nothing that could end a string there.
+    const bool safe =
+        ipv6 ? host.size() > 2 && host.ends_with(']') &&
+                   host.find_first_not_of("0123456789abcdefABCDEF:.", 1) == host.size() - 1
+             : common::is_plain_host(host);
+    if (!safe) {
         return std::nullopt;
     }
-
-    std::string_view host;
-    std::string_view port_text;
-    bool bracketed = false;
-    if (text.front() == '[') {
-        const std::size_t close = text.find(']');
-        if (close == std::string_view::npos || close == 1) {
+    if (colon != std::string_view::npos && colon + 1 < text.size()) {
+        const char* const end = text.data() + text.size();
+        const auto [stop, error] = std::from_chars(text.data() + colon + 1, end, port);
+        if (error != std::errc{} || stop != end || port == 0) {
             return std::nullopt;
         }
-        host = text.substr(0, close + 1);
-        bracketed = true;
-        const std::string_view rest = text.substr(close + 1);
-        if (!rest.empty()) {
-            if (rest.front() != ':') {
-                return std::nullopt;
-            }
-            port_text = rest.substr(1);
-        }
-    } else {
-        const std::size_t colon = text.rfind(':');
-        if (colon != std::string_view::npos) {
-            host = text.substr(0, colon);
-            port_text = text.substr(colon + 1);
-        } else {
-            host = text;
-        }
     }
-    if (!is_safe_proxy_host(host, bracketed)) {
-        return std::nullopt;
-    }
-
-    std::uint16_t port = default_port;
-    if (!port_text.empty()) {
-        int parsed = 0;
-        const auto [end, ec] =
-            std::from_chars(port_text.data(), port_text.data() + port_text.size(), parsed);
-        if (ec != std::errc{} || end != port_text.data() + port_text.size() || parsed < 1 ||
-            parsed > 65535) {
-            return std::nullopt;
-        }
-        port = static_cast<std::uint16_t>(parsed);
-    }
-    return ProxyTarget{.pac_type = pac_type, .host = std::string(host), .port = port};
+    return std::format("{} {}:{}", type, host, port);
 }
 
 // The hosts in a no_proxy list, each standing for every name under it too.
@@ -159,10 +99,6 @@ struct ProxyTarget {
         const std::size_t end = std::min(list.find_first_of(",;"), list.size());
         std::string_view entry = trim_ascii(list.substr(0, end));
         list.remove_prefix(std::min(end + 1, list.size()));
-        if (entry == "*") {
-            hosts.emplace_back(entry);
-            continue;
-        }
         if (entry.ends_with(":443")) {
             entry.remove_suffix(4);
         }
@@ -171,7 +107,7 @@ struct ProxyTarget {
         } else if (entry.starts_with('.')) {
             entry.remove_prefix(1);
         }
-        if (common::is_plain_host(entry)) {
+        if (entry == "*" || common::is_plain_host(entry)) {
             hosts.push_back(to_lower(entry));
         }
     }
@@ -184,32 +120,24 @@ struct ProxyTarget {
 template <typename EnvLookup>
 [[nodiscard]] std::vector<std::string> kioslaverc_paths(const EnvLookup& env) {
     std::vector<std::string> paths;
-    const auto add = [&paths](std::string_view dir, std::string_view file) {
-        if (dir.starts_with('/')) {
-            paths.push_back(std::string(dir).append(file));
-        }
-    };
-    add(env("HOME"), "/.config/kioslaverc");
-    std::string_view system = env("XDG_CONFIG_DIRS");
-    if (system.empty()) {
-        system = "/etc/xdg";
+    if (const std::string_view home = env("HOME"); home.starts_with('/')) {
+        paths.push_back(std::string(home) + "/.config/kioslaverc");
     }
-    while (!system.empty()) {
-        const std::size_t end = std::min(system.find(':'), system.size());
-        add(system.substr(0, end), "/kioslaverc");
-        system.remove_prefix(std::min(end + 1, system.size()));
+    const std::string_view system = env("XDG_CONFIG_DIRS");
+    for (const auto part : std::views::split(system.empty() ? "/etc/xdg" : system, ':')) {
+        if (const std::string_view dir(part); dir.starts_with('/')) {
+            paths.push_back(std::string(dir) + "/kioslaverc");
+        }
     }
     return paths;
 }
 
-// ProxyType from KDE's kioslaverc, which QtWebEngine follows on KDE: "0" is no
-// proxy. The first one counts. Nothing if it isn't set.
+// ProxyType from KDE's kioslaverc: "0" is no proxy. The first one counts. Nothing
+// if it isn't set.
 [[nodiscard]] inline std::optional<std::string_view> kde_proxy_type(std::string_view file) {
     bool in_section = false;
-    while (!file.empty()) {
-        const std::size_t end = std::min(file.find('\n'), file.size());
-        const std::string_view line = trim_ascii(file.substr(0, end));
-        file.remove_prefix(std::min(end + 1, file.size()));
+    for (const auto part : std::views::split(file, '\n')) {
+        const std::string_view line = trim_ascii(std::string_view(part));
         if (line.starts_with('[')) {
             in_section = line == "[Proxy Settings]";
             continue;
@@ -227,132 +155,86 @@ template <typename EnvLookup>
     return std::nullopt;
 }
 
-[[nodiscard]] inline std::vector<std::string> parse_bypass_domains(std::string_view list) {
-    std::vector<std::string> domains;
-    std::size_t at = 0;
-    while (at <= list.size()) {
-        const std::size_t semi = list.find(';', at);
-        const std::size_t end = semi == std::string_view::npos ? list.size() : semi;
-        std::string_view item = trim_ascii(list.substr(at, end - at));
-        at = end + 1;
-        if (item.empty() || item == "<-loopback>") {
-            continue;
-        }
-        if (item.starts_with("*.")) {
-            item.remove_prefix(2);
-        }
-        if (!common::is_plain_host(item)) {
-            continue;
-        }
-        std::string lower = to_lower(item);
-        if (!std::ranges::contains(domains, lower)) {
-            domains.push_back(std::move(lower));
+// The switch for a script that sends `domains` to `proxy`, or direct where
+// `no_proxy` says so, and everything else nowhere.
+[[nodiscard]] inline std::string build_pac_switch(const std::vector<std::string_view>& domains,
+                                                  std::string_view proxy,
+                                                  const std::vector<std::string>& no_proxy) {
+    std::string script = "function FindProxyForURL(u,h){";
+    const auto rule = [&script](std::string_view host, std::string_view result) {
+        script += std::format(R"(if(h==="{0}"||h.endsWith(".{0}"))return "{1}";)", host, result);
+    };
+    for (const std::string& host : no_proxy) {
+        if (std::ranges::any_of(
+                domains, [&](std::string_view domain) { return common::is_under(host, domain); })) {
+            rule(host, "DIRECT");
         }
     }
-    return domains;
-}
+    for (const std::string_view domain : domains) {
+        const bool direct = std::ranges::any_of(
+            no_proxy, [&](std::string_view host) { return common::is_under(domain, host); });
+        rule(domain, direct ? "DIRECT" : proxy);
+    }
+    script += R"(return "PROXY 127.0.0.1:9";})";
 
-[[nodiscard]] inline std::string percent_encode_data(std::string_view text) {
-    constexpr std::string_view kHex = "0123456789ABCDEF";
-    std::string out;
-    out.reserve(text.size() + 32);
-    for (const char ch : text) {
-        const auto byte = static_cast<unsigned char>(ch);
-        const bool safe = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
-                          (byte >= '0' && byte <= '9') || ch == '-' || ch == '_' || ch == '.' ||
-                          ch == '~' || ch == '(' || ch == ')' || ch == '{' || ch == '}' ||
-                          ch == '=' || ch == ',' || ch == ':' || ch == ';';
-        if (safe) {
-            out.push_back(ch);
+    std::string out(kPacPrefix);
+    for (const char ch : script) {
+        if (common::url_detail::is_host_char(ch)) {
+            out += ch;
         } else {
-            out.push_back('%');
-            out.push_back(kHex[byte >> 4U]);
-            out.push_back(kHex[byte & 0x0FU]);
+            out += std::format("%{:02X}", static_cast<unsigned char>(ch));
         }
     }
     return out;
 }
 
-[[nodiscard]] inline std::string build_pac_switch(const std::vector<std::string>& domains,
-                                                  const ProxyTarget& target,
-                                                  const std::vector<std::string>& no_proxy) {
-    const std::string proxy =
-        std::string(target.pac_type) + " " + target.host + ":" + std::to_string(target.port);
-    std::string script = "function FindProxyForURL(u,h){h=h.toLowerCase();";
-    const auto rule = [&script](std::string_view host, std::string_view result) {
-        script.append("if(h===\"").append(host).append("\"||h.endsWith(\".").append(host);
-        script.append("\"))return \"").append(result).append("\";");
-    };
-    for (const std::string& host : no_proxy) {
-        const bool within = std::ranges::any_of(
-            domains, [&](const std::string& domain) { return common::is_under(host, domain); });
-        if (within) {
-            rule(host, "DIRECT");
-        }
-    }
-    for (const std::string& domain : domains) {
-        const bool direct = std::ranges::any_of(
-            no_proxy, [&](const std::string& host) { return common::is_under(domain, host); });
-        rule(domain, direct ? "DIRECT" : proxy);
-    }
-    script += "return \"PROXY 127.0.0.1:9\";}";
-    return std::string(kPacPrefix) + percent_encode_data(script);
-}
-
-// Changes `args` only if both our switches are in it. `env(name)` is that
-// environment variable, or empty; `kioslaverc` is KDE's file, or empty.
+// Changes `args` only if it has the bypass list, which the offline switch comes
+// without. `env(name)` is that environment variable, or empty; `kioslaverc` is
+// KDE's file, or empty.
 template <typename EnvLookup>
 void adapt_proxy_switches(std::vector<std::string>& args, const EnvLookup& env,
                           std::string_view kioslaverc) {
     const auto bypass = std::ranges::find_if(
         args, [](std::string_view arg) { return arg.starts_with(kBypassPrefix); });
-    if (bypass == args.end() || !std::ranges::contains(args, kBlockProxySwitch)) {
+    if (bypass == args.end()) {
         return;
     }
-    const std::vector<std::string> domains =
-        parse_bypass_domains(std::string_view(*bypass).substr(kBypassPrefix.size()));
-
-    const auto remove_both = [&args] {
-        std::erase_if(args, [](std::string_view arg) {
-            return arg == kBlockProxySwitch || arg.starts_with(kBypassPrefix);
-        });
-    };
     const auto either = [&env](const char* lower, const char* upper) {
         const std::string_view value = trim_ascii(env(lower));
         return value.empty() ? trim_ascii(env(upper)) : value;
     };
-
-    if (!env("KDE_FULL_SESSION").empty() || env("XDG_CURRENT_DESKTOP").contains("KDE")) {
-        if (const auto type = kde_proxy_type(kioslaverc)) {
-            if (*type != "0") {
-                remove_both();
-            }
-            return; // KDE's settings count, not the environment's
-        }
-    }
-    if (!either("auto_proxy", "AUTO_PROXY").empty()) {
-        remove_both();
-        return;
-    }
+    // As Chromium picks them for https sites, which http_proxy alone isn't for.
     std::string_view proxy = either("all_proxy", "ALL_PROXY");
     if (proxy.empty()) {
         proxy = either("https_proxy", "HTTPS_PROXY");
     }
-    if (proxy.empty()) {
-        // http_proxy alone isn't for https sites.
-        if (!env("SOCKS_SERVER").empty()) {
-            remove_both();
-        }
-        return;
-    }
+    // Whether KDE's settings or the environment's count depends on what Chromium
+    // takes for a KDE desktop, so with both it's left to Chromium.
+    const auto kde = kde_proxy_type(kioslaverc);
+    const bool unreadable = (kde && (*kde != "0" || !proxy.empty())) ||
+                            !either("auto_proxy", "AUTO_PROXY").empty() ||
+                            (proxy.empty() && !env("SOCKS_SERVER").empty());
     const std::vector<std::string> no_proxy = parse_no_proxy(either("no_proxy", "NO_PROXY"));
-    if (std::ranges::contains(no_proxy, "*")) {
+    if (!unreadable && (proxy.empty() || std::ranges::contains(no_proxy, "*"))) {
         return;
     }
-    const std::optional<ProxyTarget> target = parse_proxy_env(proxy);
-    remove_both();
-    if (target) {
-        args.push_back(build_pac_switch(domains, *target, no_proxy));
+
+    std::optional<std::string> script;
+    if (const auto target = pac_proxy(proxy); target && !unreadable) {
+        std::vector<std::string_view> domains;
+        for (const auto part : std::views::split(*bypass, ';')) {
+            // Not "<-loopback>" or the "*." ones: a rule covers the names under it.
+            if (const std::string_view domain(part); common::is_plain_host(domain)) {
+                domains.push_back(domain);
+            }
+        }
+        script = build_pac_switch(domains, *target, no_proxy);
+    }
+    std::erase_if(args, [](std::string_view arg) {
+        return arg == kBlockProxySwitch || arg.starts_with(kBypassPrefix);
+    });
+    if (script) {
+        args.push_back(std::move(*script));
     }
 }
 

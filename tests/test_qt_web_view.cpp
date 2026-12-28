@@ -1300,9 +1300,7 @@ void add_site_rules(WebView::Options& options) {
 
 // No proxy but the one a test sets, while it lives.
 struct NoProxySettings {
-    std::array<am::test::ScopedEnv, 13> unset{{
-        {"KDE_FULL_SESSION", std::nullopt},
-        {"XDG_CURRENT_DESKTOP", std::nullopt},
+    std::array<am::test::ScopedEnv, 11> unset{{
         {"auto_proxy", std::nullopt},
         {"AUTO_PROXY", std::nullopt},
         {"all_proxy", std::nullopt},
@@ -1315,6 +1313,9 @@ struct NoProxySettings {
         {"NO_PROXY", std::nullopt},
         {"SOCKS_SERVER", std::nullopt},
     }};
+    // Nor KDE's.
+    am::test::ScopedEnv home{"HOME", "/nonexistent"};
+    am::test::ScopedEnv config{"XDG_CONFIG_DIRS", "/nonexistent"};
 };
 
 } // namespace
