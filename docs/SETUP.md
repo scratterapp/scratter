@@ -165,8 +165,9 @@ public file that holds one and the Apple team ID the token has to name:
 cmake --preset linux-debug -DAM_TOKEN_URL=https://example.org/token -DAM_TOKEN_TEAM=ABCDE12345
 ```
 
-Both are empty by default, and then nothing is downloaded. An imported token
-is kept until a downloaded one lasts longer.
+Both are empty by default, and then nothing is downloaded. The address
+has to start with `https://`. An imported token is kept until its last 5 days,
+unless Apple refuses it.
 
 ## Windows 10/11
 

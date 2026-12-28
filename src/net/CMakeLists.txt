@@ -101,5 +101,8 @@ set(AM_TOKEN_TEAM "" CACHE STRING "Apple team ID the downloaded developer token 
 if((AM_TOKEN_URL AND NOT AM_TOKEN_TEAM) OR (AM_TOKEN_TEAM AND NOT AM_TOKEN_URL))
     message(FATAL_ERROR "AM_TOKEN_URL and AM_TOKEN_TEAM go together: set both or neither.")
 endif()
+if(AM_TOKEN_URL AND NOT AM_TOKEN_URL MATCHES "^https://[^/]")
+    message(FATAL_ERROR "AM_TOKEN_URL has to start with https://")
+endif()
 set_source_files_properties(token_update.cpp PROPERTIES COMPILE_DEFINITIONS
     "AM_TOKEN_URL=\"${AM_TOKEN_URL}\";AM_TOKEN_TEAM=\"${AM_TOKEN_TEAM}\"")

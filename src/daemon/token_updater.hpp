@@ -1,12 +1,13 @@
 #pragma once
 
 // Keeps the developer token in the keyring fresh, so nobody has to import one (#406). Downloads a
-// small public file at start and twice a day, checks it (net/token_update.hpp) and saves it if it
-// lasts longer than the saved one. The request says nothing about the user, and no line logged here
-// holds a token.
+// small public file at start and twice a day, checks it (net/token_update.hpp) and saves it once
+// the saved one has little time left, or Apple refuses that one. The request says nothing about the
+// user, and no line logged here holds a token.
 //
-// All on one thread of its own, as the keyring can wait on its password prompt. A thread stuck
-// there is let go: as with TokenReader, main() leaves with std::_Exit() if thread_under_way().
+// All on one thread of its own, as the keyring can wait on its password prompt and curl on a DNS
+// server that doesn't answer. A thread stuck there is let go: as with TokenReader, main() leaves
+// with std::_Exit() if thread_under_way().
 
 #include "credential_vault.hpp"
 #include "net/developer_token.hpp"
@@ -71,11 +72,16 @@ class TokenUpdater {
         std::chrono::milliseconds first_retry = UpdateRetry::kFirst;
     };
 
+    // Saving opens the keyring, so not for each of the two tokens signed every day.
+    static constexpr std::chrono::days kReplaceWithin{5};
+    // With so little left there should have been a newer one long ago, so look again soon.
+    static constexpr std::chrono::days kRunningOut{2};
+
     enum class Outcome : std::uint8_t {
         Saved,
         UpToDate,
         Failed,       // worth trying again soon
-        VaultRefused, // not soon: each try can bring up the keyring's password prompt
+        VaultRefused, // the user dismissed the keyring's password prompt, so not soon
     };
 
     [[nodiscard]] static Vault keyring() {
@@ -98,7 +104,8 @@ class TokenUpdater {
     struct Checked {
         std::uint64_t number = 0; // counts the checks
         Outcome outcome = Outcome::Failed;
-        std::optional<net::DeveloperToken> saved;
+        // The one now in the keyring, if this check saved it or check_now() asked for it.
+        std::optional<net::DeveloperToken> token;
         // How far the PC's clock is behind the server's.
         std::chrono::seconds clock_error{0};
     };
@@ -124,28 +131,28 @@ class TokenUpdater {
     TokenUpdater& operator=(const TokenUpdater&) = delete;
 
     ~TokenUpdater() {
-        bool at_vault = false;
+        bool may_hang = false;
         {
             const std::lock_guard lock(shared_->mutex);
             shared_->stopping = true;
-            at_vault = shared_->at_vault;
+            may_hang = shared_->may_hang;
         }
         shared_->changed.notify_all();
-        if (at_vault) {
+        if (may_hang) {
             thread_.detach();
         } else {
             thread_.join();
         }
     }
 
-    // Checks again now, or after the check under way, and returns that check's number. `refused`:
-    // Apple doesn't take the saved token, so any it does take will do.
-    std::uint64_t check_now(bool refused) {
+    // Checks again now, or after the check under way, and returns that check's number. It looks in
+    // the keyring again, as something is wrong with the token there.
+    std::uint64_t check_now() {
         std::uint64_t number = 0;
         {
             const std::lock_guard lock(shared_->mutex);
             shared_->check_now = true;
-            shared_->refused = shared_->refused || refused;
+            shared_->look_again = true;
             number = shared_->started + 1;
         }
         shared_->changed.notify_all();
@@ -155,6 +162,19 @@ class TokenUpdater {
     [[nodiscard]] std::vector<Checked> take_checked() {
         const std::lock_guard lock(shared_->mutex);
         return std::exchange(shared_->checked, {});
+    }
+
+    // Someone is there to answer the password prompt again. Does nothing unless the last check
+    // ended at a dismissed one.
+    void ask_keyring_again() {
+        {
+            const std::lock_guard lock(shared_->mutex);
+            if (!shared_->vault_refused) {
+                return;
+            }
+            shared_->check_now = true;
+        }
+        shared_->changed.notify_all();
     }
 
     [[nodiscard]] static bool thread_under_way() noexcept {
@@ -174,9 +194,10 @@ class TokenUpdater {
         std::mutex mutex;
         std::condition_variable changed;
         bool stopping = false;
-        bool at_vault = false;
+        bool may_hang = false; // in a call that nothing can stop
+        bool vault_refused = false;
         bool check_now = false;
-        bool refused = false;
+        bool look_again = false;
         std::uint64_t started = 0;
         std::optional<Answer> answer;
         std::vector<Checked> checked;
@@ -186,8 +207,8 @@ class TokenUpdater {
         Shared& operator=(const Shared&) = delete;
         ~Shared() {
             for (Checked& each : checked) {
-                if (each.saved) {
-                    net::wipe_secret(each.saved->text);
+                if (each.token) {
+                    net::wipe_secret(each.token->text);
                 }
             }
         }
@@ -197,28 +218,39 @@ class TokenUpdater {
       public:
         Worker(std::shared_ptr<Shared> shared, Setup setup)
             : shared_(std::move(shared)), setup_(std::move(setup)) {}
+        Worker(const Worker&) = delete;
+        Worker& operator=(const Worker&) = delete;
+        ~Worker() { remember(std::nullopt); }
 
         void run(const std::function<void()>& on_check) {
             UpdateRetry retry(setup_.first_retry);
             while (true) {
                 std::uint64_t number = 0;
+                bool asked = false;
                 {
                     const std::lock_guard lock(shared_->mutex);
                     number = ++shared_->started;
                     shared_->check_now = false;
-                    refused_ = std::exchange(shared_->refused, false);
+                    asked = std::exchange(shared_->look_again, false);
                 }
-                saved_.reset();
+                if (asked) {
+                    remember(std::nullopt);
+                }
                 const auto outcome = check();
                 if (!outcome) {
                     return;
                 }
                 {
                     const std::lock_guard lock(shared_->mutex);
-                    shared_->checked.push_back({.number = number,
-                                                .outcome = *outcome,
-                                                .saved = std::exchange(saved_, std::nullopt),
-                                                .clock_error = clock_error_});
+                    shared_->vault_refused = *outcome == Outcome::VaultRefused;
+                    Checked checked{.number = number,
+                                    .outcome = *outcome,
+                                    .token = std::nullopt,
+                                    .clock_error = clock_error_};
+                    if (*outcome == Outcome::Saved || (asked && *outcome == Outcome::UpToDate)) {
+                        checked.token = saved_;
+                    }
+                    shared_->checked.push_back(std::move(checked));
                 }
                 if (on_check) {
                     on_check();
@@ -250,69 +282,118 @@ class TokenUpdater {
             }
             const auto pc_time =
                 std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
-            if (file->server_time) {
-                clock_error_ = *file->server_time - pc_time;
-            }
-            net::UpdateRules rules{.team_id = setup_.team_id,
-                                   .now = file->server_time.value_or(pc_time),
-                                   .current_end = refused_ ? std::nullopt : saved_end_};
-            auto update = net::take_update(file->body, rules);
+            const auto now = file->server_time.value_or(pc_time);
+            clock_error_ = now - pc_time;
+            const auto update =
+                net::take_update(file->body, {.team_id = setup_.team_id, .now = now});
             if (!update) {
-                return refused(update.error());
+                return failed(net::to_string(update.error()));
             }
-            const auto tried = ask(net::token_test_request(update->text, setup_.apple_origin));
-            if (!tried) {
+            const auto verdict = try_at_apple(*update);
+            if (!verdict) {
                 return std::nullopt;
             }
-            if (tried->verdict != net::TokenVerdict::Accepted) {
-                return failed(tried->verdict == net::TokenVerdict::Refused
+            if (*verdict != net::TokenVerdict::Accepted) {
+                return failed(*verdict == net::TokenVerdict::Refused
                                   ? "Apple refuses the downloaded one"
                                   : "Apple didn't say whether it takes the downloaded one");
             }
-            return save(*update, rules);
-        }
-
-        // The keyring is only opened for a token worth saving. One imported since the last look is
-        // kept if it lasts longer.
-        [[nodiscard]] std::optional<Outcome> save(const net::DeveloperToken& update,
-                                                  net::UpdateRules rules) {
-            auto saved = at_vault([&] { return setup_.vault.load(); });
-            if (!saved) {
-                return std::nullopt;
-            }
-            if (!*saved) {
-                return vault_refused(saved->error());
-            }
-            if (std::optional<std::string>& text = **saved; text) {
-                const auto current = net::read_developer_token(*text);
-                net::wipe_secret(*text);
-                rules.current_end =
-                    current && !refused_ ? std::optional(current->expires_at) : std::nullopt;
-                if (const auto still = net::take_update(update.text, rules); !still) {
-                    saved_end_ = rules.current_end;
-                    return refused(still.error());
+            if (saved_) {
+                const auto next = compare(*update, now);
+                if (next != Next::Save) {
+                    return finish(next);
                 }
             }
-            const auto stored = at_vault([&] { return setup_.vault.save(update.text); });
+            // Someone may have imported one since the last look.
+            const std::string known = saved_ ? saved_->text : std::string();
+            if (const auto looked = look_in_vault(); !looked) {
+                return looked.error();
+            }
+            if (saved_ && saved_->text != known) {
+                const auto next = compare(*update, now);
+                if (next != Next::Save) {
+                    return finish(next);
+                }
+            }
+            return save(*update);
+        }
+
+        enum class Next : std::uint8_t { Save, Keep, KeepRunningOut, Stop };
+
+        // Which of the saved token and a good new one to use.
+        [[nodiscard]] Next compare(const net::DeveloperToken& update,
+                                   std::chrono::sys_seconds now) {
+            const auto verdict = try_at_apple(*saved_);
+            if (!verdict) {
+                return Next::Stop;
+            }
+            if (*verdict == net::TokenVerdict::Refused) {
+                return Next::Save;
+            }
+            const auto left = saved_->expires_at - now;
+            if (left > kReplaceWithin) {
+                return Next::Keep;
+            }
+            if (update.expires_at > saved_->expires_at) {
+                return Next::Save;
+            }
+            return left > kRunningOut ? Next::Keep : Next::KeepRunningOut;
+        }
+
+        [[nodiscard]] std::optional<Outcome> finish(Next next) {
+            if (next == Next::Stop) {
+                return std::nullopt;
+            }
+            if (next == Next::KeepRunningOut) {
+                return failed("the server has none that lasts longer than the saved one");
+            }
+            problem_.clear();
+            return Outcome::UpToDate;
+        }
+
+        // The error is what check() returns.
+        [[nodiscard]] std::expected<void, std::optional<Outcome>> look_in_vault() {
+            auto saved = unless_stopped([&] { return setup_.vault.load(); });
+            if (!saved) {
+                return std::unexpected(std::nullopt);
+            }
+            remember(std::nullopt);
+            if (!*saved) {
+                // Written over otherwise: after some password resets Windows can't ever read it.
+                if (dismissed(saved->error())) {
+                    return std::unexpected(vault_failed(saved->error()));
+                }
+                return {};
+            }
+            if (std::optional<std::string>& text = **saved; text) {
+                auto token = net::read_developer_token(*text);
+                net::wipe_secret(*text);
+                if (token) {
+                    remember(std::move(*token));
+                }
+            }
+            return {};
+        }
+
+        [[nodiscard]] std::optional<Outcome> save(const net::DeveloperToken& update) {
+            const auto stored = unless_stopped([&] { return setup_.vault.save(update.text); });
             if (!stored) {
                 return std::nullopt;
             }
             if (!*stored) {
-                return vault_refused(stored->error());
+                return vault_failed(stored->error());
             }
-            saved_end_ = update.expires_at;
-            saved_ = update;
+            remember(update);
             problem_.clear();
             std::fprintf(stderr, "saved a new developer token\n");
             return Outcome::Saved;
         }
 
-        [[nodiscard]] Outcome refused(net::UpdateError error) {
-            if (error == net::UpdateError::NotNewer) {
-                problem_.clear();
-                return Outcome::UpToDate;
+        void remember(std::optional<net::DeveloperToken> saved) {
+            if (saved_) {
+                net::wipe_secret(saved_->text);
             }
-            return failed(net::to_string(error));
+            saved_ = std::move(saved);
         }
 
         [[nodiscard]] Outcome failed(std::string_view why) {
@@ -320,9 +401,13 @@ class TokenUpdater {
             return Outcome::Failed;
         }
 
-        [[nodiscard]] Outcome vault_refused(std::error_code error) {
+        [[nodiscard]] static bool dismissed(std::error_code error) {
+            return error == std::errc::permission_denied || error == std::errc::operation_canceled;
+        }
+
+        [[nodiscard]] Outcome vault_failed(std::error_code error) {
             log_once("the keyring: " + error.message());
-            return Outcome::VaultRefused;
+            return dismissed(error) ? Outcome::VaultRefused : Outcome::Failed;
         }
 
         // Not again for every retry of the same problem.
@@ -334,8 +419,19 @@ class TokenUpdater {
             }
         }
 
-        // Nothing if the updater stops meanwhile. A client for each request: they're hours apart.
+        [[nodiscard]] std::optional<net::TokenVerdict>
+        try_at_apple(const net::DeveloperToken& token) {
+            const auto answer = ask(net::token_test_request(token.text, setup_.apple_origin));
+            return answer ? std::optional(answer->verdict) : std::nullopt;
+        }
+
         [[nodiscard]] std::optional<Answer> ask(net::HttpRequest request) {
+            return unless_stopped([&] { return fetch(std::move(request)); });
+        }
+
+        // A client for each request: they're hours apart. Its destructor waits for curl's name
+        // lookup, which can take as long as DNS does.
+        [[nodiscard]] Answer fetch(net::HttpRequest request) {
             {
                 const std::lock_guard lock(shared_->mutex);
                 shared_->answer.reset();
@@ -362,24 +458,22 @@ class TokenUpdater {
             (*http)->get(std::move(request));
             std::unique_lock lock(shared_->mutex);
             shared_->changed.wait(lock, [&] { return shared_->stopping || shared_->answer; });
-            if (shared_->stopping) {
-                return std::nullopt;
-            }
-            return std::exchange(shared_->answer, std::nullopt);
+            return std::exchange(shared_->answer, std::nullopt).value_or(Answer{});
         }
 
+        // The call's result, or nothing once the updater is stopping, which doesn't wait for it.
         template <typename Call>
-        [[nodiscard]] auto at_vault(const Call& call) -> std::optional<decltype(call())> {
+        [[nodiscard]] auto unless_stopped(const Call& call) -> std::optional<decltype(call())> {
             {
                 const std::lock_guard lock(shared_->mutex);
                 if (shared_->stopping) {
                     return std::nullopt;
                 }
-                shared_->at_vault = true;
+                shared_->may_hang = true;
             }
             auto result = call();
             const std::lock_guard lock(shared_->mutex);
-            shared_->at_vault = false;
+            shared_->may_hang = false;
             if (shared_->stopping) {
                 return std::nullopt;
             }
@@ -405,10 +499,8 @@ class TokenUpdater {
 
         std::shared_ptr<Shared> shared_;
         Setup setup_;
-        std::optional<std::chrono::sys_seconds> saved_end_; // as last seen in the keyring
-        std::optional<net::DeveloperToken> saved_;          // by the check under way
+        std::optional<net::DeveloperToken> saved_; // as last seen in the keyring
         std::chrono::seconds clock_error_{0};
-        bool refused_ = false;
         std::string problem_;
     };
 
