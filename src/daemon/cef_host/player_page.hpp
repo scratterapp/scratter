@@ -304,6 +304,9 @@ function onItemChanged() {
   sendTrack();
 }
 
+const millisLeft = () =>
+  songEnd - (songElement() ? element.currentTime - songStart() : music.currentPlaybackTime) * 1000;
+
 // Turns MusicKit's play state into the contract's am:state and am:ended.
 function onPlaybackState(state) {
   const S = MusicKit.PlaybackStates;
@@ -320,6 +323,8 @@ function onPlaybackState(state) {
   } else if (state === S.loading || state === S.waiting || state === S.stalled ||
              state === S.seeking) {
     sayState('buffering');
+    // MusicKit can miss the next song's licence, and would wait for it here for good (#815).
+    if (state === S.waiting && songEnd > 0 && millisLeft() < 200) sayEnded();
   }
 }
 )html"
