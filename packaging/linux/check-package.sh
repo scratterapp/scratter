@@ -132,9 +132,9 @@ as_listener() {
 
     kill "$window"
     wait "$window" || fail "the window ended with $?"
-    amctl ping || fail "closing the window stopped the daemon"
-    kill "$daemon"
-    timeout 20 bash -c 'until grep -q "stopped cleanly" "$0"; do sleep 0.2; done' "$log" ||
+    # The daemon goes with its last window.
+    timeout 20 tail --pid="$daemon" -f /dev/null || fail "closing the window left the daemon running"
+    grep -q "stopped cleanly" "$log" ||
         { cat "$log" 2> /dev/null || true; fail "the daemon didn't stop cleanly"; }
     cat "$log"
     kill "$screen"

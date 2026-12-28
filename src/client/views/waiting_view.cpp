@@ -34,8 +34,7 @@ Message message_for(const DaemonState& state, const DaemonStarter& starter) {
     }
     switch (start.phase) {
     case StartStatus::Phase::Starting:
-        return {"Starting " + daemon, "It plays the music, and keeps playing when this window "
-                                      "is closed."};
+        return {"Starting " + daemon, "It plays the music."};
     case StartStatus::Phase::CouldntStart:
         return {"Couldn't start " + daemon, "The error was: " + start.error.message() + "."};
     case StartStatus::Phase::Stopped:
@@ -51,10 +50,7 @@ Message message_for(const DaemonState& state, const DaemonStarter& starter) {
     if (state.connection_count > 0) {
         return {daemon + " stopped", "The music stopped with it. " + how_to_start};
     }
-    return {"Waiting for " + daemon, "The music plays in " + daemon +
-                                         ", so this window can close and open again without "
-                                         "stopping it. " +
-                                         how_to_start};
+    return {"Waiting for " + daemon, "It plays the music. " + how_to_start};
 }
 
 } // namespace

@@ -21,6 +21,7 @@
 //                        QueueRemoveReq (queue move: QueueMoveReq, queue play:
 //                        QueuePlayItemReq)
 //   amctl queue clear    sends QueueClearReq
+//   amctl quit           sends QuitReq
 //   amctl ping           sends Ping and prints how long the Pong took
 //   amctl auth           sends AuthEscalationReq and prints where the Apple
 //                        ID sign-in stands (auth sign-out forgets it)
@@ -487,6 +488,16 @@ void print_track(const TrackChangedBody& track, bool json) {
     std::fflush(stdout);
 }
 
+void print_problem(PlaybackProblem problem, bool had_one, bool json) {
+    const std::string name(am::amctl::problem_name(problem));
+    if (json) {
+        std::printf("{\"problem\":\"%s\"}\n", name.c_str());
+    } else if (problem != PlaybackProblem::None || had_one) {
+        std::printf("problem   %s\n", name.c_str());
+    }
+    std::fflush(stdout);
+}
+
 // "tone", "song 1440833098": the words `amctl queue` takes.
 std::string item_name(const QueueItem& item) {
     std::string name(am::amctl::source_name(item.source));
@@ -557,6 +568,7 @@ int watch(Connection& c, bool json) {
     std::optional<std::uint32_t> printed_revision;
     std::optional<std::uint32_t> newest_revision; // from the last QueueChangedEvent
     bool list_asked_for = false;
+    bool had_problem = false;
     auto ask_if_behind = [&] {
         if (list_asked_for || newest_revision == printed_revision) {
             return true;
@@ -610,6 +622,16 @@ int watch(Connection& c, bool json) {
             if (!ask_if_behind()) {
                 return kExitFailed;
             }
+            continue;
+        }
+        if (frame->header.opcode == Opcode::PlaybackProblemEvent) {
+            const auto body = decode_body<PlaybackProblemBody>(frame->payload);
+            if (!body) {
+                std::fprintf(stderr, "the daemon sent a problem amctl can't read\n");
+                return kExitFailed;
+            }
+            print_problem(body->problem, had_problem, json);
+            had_problem = body->problem != PlaybackProblem::None;
             continue;
         }
         if (frame->header.opcode != Opcode::PlaybackStateEvent) {
@@ -1022,6 +1044,10 @@ int send_request(Connection& c, const Arguments& args) {
         what = "next";
         sent =
             send_frame(*c.channel, encode_header(make_header(Opcode::NextTrackReq, kRequestSeqId)));
+        break;
+    case Command::Quit:
+        what = "quit";
+        sent = send_frame(*c.channel, encode_header(make_header(Opcode::QuitReq, kRequestSeqId)));
         break;
     case Command::QueueClear:
         what = "queue clear";

@@ -22,6 +22,7 @@
 
 #include "amctl/amctl_args.hpp"
 #include "browser_files.hpp"
+#include "connection_counter.hpp"
 #include "daemon_process.hpp"
 #include "common/ipc_messages.hpp"
 #include "common/telemetry_shm.hpp"
@@ -279,13 +280,8 @@ enum class Plays : std::uint8_t { Songs, Films };
 // What the daemon's browser needs to start in a test. available is false, after
 // printing AM_TEST_SKIPPED, without it, or when the daemon can't play `what`:
 // songs need CEF or QtWebEngine, the films CEF.
-//
-// CEF draws nothing but still opens the desktop's display. RuntimeDir moves
-// $XDG_RUNTIME_DIR, where Wayland's socket is, so this names the socket in full
-// while it lives. QtWebEngine opens no display.
 struct TestBrowser {
     bool available = false;
-    std::optional<am::test::ScopedEnv> wayland_path;
 
     explicit TestBrowser(Plays what = Plays::Songs) {
         if (what == Plays::Films && !AM_DAEMON_HAS_CEF) {
@@ -296,22 +292,18 @@ struct TestBrowser {
             std::puts("AM_TEST_SKIPPED: songs need a daemon built with CEF or QtWebEngine");
             return;
         }
-        if (!AM_DAEMON_HAS_CEF) {
-            available = am::pal::linux_sandbox::user_namespaces_work();
-            if (!available) {
-                std::puts("AM_TEST_SKIPPED: the browser's sandbox can't start here");
-            }
+        const bool sandbox = AM_DAEMON_HAS_CEF
+                                 ? am::pal::check_browser_sandbox(
+                                       std::filesystem::path(AM_DAEMON_PATH).parent_path())
+                                       .has_value()
+                                 : am::pal::linux_sandbox::user_namespaces_work();
+        if (!sandbox) {
+            std::puts("AM_TEST_SKIPPED: the browser's sandbox can't start here");
             return;
         }
-        const char* wayland = std::getenv("WAYLAND_DISPLAY");
-        const char* runtime = std::getenv("XDG_RUNTIME_DIR");
-        if ((wayland == nullptr || runtime == nullptr) && std::getenv("DISPLAY") == nullptr) {
-            std::puts("AM_TEST_SKIPPED: CEF needs a display");
+        if (AM_DAEMON_HAS_CEF && !am::pal::find_widevine_cdm()) {
+            std::puts("AM_TEST_SKIPPED: CEF needs an installed Widevine");
             return;
-        }
-        if (wayland != nullptr && runtime != nullptr && wayland[0] != '/') {
-            wayland_path.emplace("WAYLAND_DISPLAY",
-                                 (std::filesystem::path(runtime) / wayland).string());
         }
         available = true;
     }
@@ -876,6 +868,47 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
     sd_bus_flush_close_unref(bus);
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+TEST_CASE("quitting ends the daemon and tells the window (#803)", "[daemon]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-quit";
+    Daemon daemon(name, {"--tone"});
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client window(std::move(*reactor));
+    REQUIRE(window.connect(name));
+    window.send(Opcode::HelloReq, HelloBody{.name = make_peer_name(kWindowPeerName)});
+    REQUIRE(window.wait_for(Opcode::AuthStatusEvent).has_value());
+
+    SECTION("SIGTERM doesn't tell the window") {
+        REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+        CHECK_FALSE(window.wait_for(Opcode::QuitEvent).has_value());
+    }
+    SECTION("amctl quit") {
+        CHECK(run_amctl({"--name", name, "quit"}) == 0);
+        CHECK(window.wait_for(Opcode::QuitEvent).has_value());
+    }
+    SECTION("closing the last window, with no tray icon to open it again") {
+        window.send(Opcode::WindowClosingReq);
+        CHECK(window.wait_for(Opcode::QuitEvent).has_value());
+    }
+    SECTION("MPRIS Quit") {
+        sd_bus* bus = nullptr;
+        if (sd_bus_open_user(&bus) < 0) {
+            WARN("no D-Bus session bus here, skipping");
+            return;
+        }
+        // The desktop gets its answer though the daemon is on its way out.
+        CHECK(sd_bus_call_method(bus, ("org.mpris.MediaPlayer2." + name).c_str(),
+                                 "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Quit",
+                                 nullptr, nullptr, "") >= 0);
+        sd_bus_flush_close_unref(bus);
+        CHECK(window.wait_for(Opcode::QuitEvent).has_value());
+    }
+    CHECK(daemon.wait_for_exit(10s) == 0);
+    CHECK_FALSE(std::filesystem::exists(dir.path / (name + ".sock")));
+    CHECK_FALSE(std::filesystem::exists("/dev/shm" + daemon.telemetry));
 }
 
 // $XDG_RUNTIME_DIR has to be private: anyone who can write to it could swap
@@ -2572,6 +2605,42 @@ TEST_CASE("stopping the daemon right after its browser starts exits cleanly (#30
     }
 }
 
+// A daemon that outlives its desktop session would otherwise hang or fail when
+// the display it connected to goes away (#649).
+TEST_CASE("the daemon's browser connects to no display (#649)", "[daemon][cef]") {
+    const TestBrowser browser;
+    if (!browser.available) {
+        return;
+    }
+    const am::test::ScopedEnv no_bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+    const am::test::ScopedEnv no_wayland("WAYLAND_DISPLAY", std::nullopt);
+    const auto stops_cleanly = [](const std::string& suffix) {
+        RuntimeDir dir;
+        const ScopedCache cache(dir);
+        const std::string name = unique_name() + suffix;
+        const std::filesystem::path log = dir.path / "daemon.log";
+        Daemon daemon(name, {}, Start::Quiet, log);
+        REQUIRE(open_telemetry(name).has_value());
+        const pid_t loading = start_amctl({"--name", name, "load", "song", "1440833098"});
+        CHECK(wait_for_log(log, AM_DAEMON_HAS_CEF ? "started (sandbox" : "web view started"));
+        REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+        (void)wait_for_amctl(loading); // it may not get its answer any more
+        CHECK(daemon.wait_for_exit(10s) == 0);
+    };
+
+    SECTION("with no display named") {
+        const am::test::ScopedEnv no_display("DISPLAY", std::nullopt);
+        stops_cleanly("-no-display");
+    }
+    SECTION("with an X server listening") {
+        const am::test::XServerProbe server;
+        REQUIRE(server.ready());
+        const am::test::ScopedEnv display("DISPLAY", server.display());
+        stops_cleanly("-x-display");
+        CHECK(server.connections() == 0);
+    }
+}
+
 // Chromium registers a media player of its own once a page plays, whose
 // controls go around the daemon (#396).
 TEST_CASE("the daemon is the only media player on the bus while a page plays", "[daemon][cef]") {
@@ -3050,8 +3119,8 @@ TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][
             continue;
         }
         const Coverage c = am::amctl::coverage(opcode);
-        if (c.kind == Coverage::Kind::FromDaemon) {
-            continue;
+        if (c.kind == Coverage::Kind::FromDaemon || opcode == Opcode::QuitReq) {
+            continue; // a quit ends the daemon, so it comes last
         }
         INFO("opcode 0x" << std::hex << byte);
         const auto seq = client.send(opcode);
@@ -3090,6 +3159,8 @@ TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][
         }
     }
 
-    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+    CHECK(am::amctl::coverage(Opcode::QuitReq).kind == Coverage::Kind::Command);
+    const auto quit = client.send(Opcode::QuitReq);
+    CHECK(client.wait_for_result(Opcode::CommandAck, quit).has_value());
     CHECK(daemon.wait_for_exit(10s) == 0);
 }

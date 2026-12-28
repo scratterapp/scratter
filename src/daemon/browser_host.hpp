@@ -104,8 +104,8 @@ class BrowserHost {
 
     [[nodiscard]] static bool plays_films() noexcept;
 
-    // WebView2's audio comes with holes of 90 to 135 ms, so it needs more buffered (#316).
-    [[nodiscard]] static std::size_t audio_target_frames() noexcept;
+    // WebView2's audio comes with holes of 90 to 135 ms, so it needs more buffered (#316, #340).
+    [[nodiscard]] static std::chrono::milliseconds audio_target() noexcept;
 
   private:
     struct Impl;
