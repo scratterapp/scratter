@@ -567,7 +567,7 @@ async function load() {
   setTimeout(() => { if (mine === loads) sendTrack(true); }, 2000);
   if (started && wanted !== 'play') {
     // Left where a load in this state leaves a song: at its start, not playing.
-    music.pause();
+    pause();
     if (seekTo === null) seekTo = 0;
   }
   if (seekTo !== null) {
@@ -584,6 +584,29 @@ async function load() {
   sendTrack();
 }
 
+// MusicKit drops a play() or pause() that comes within 250 ms of the last one, dropped or not, and
+// answers it as if it had worked (#787, #788). So one that would be dropped waits, unless another
+// play() or pause() comes first. A little over 250, as MusicKit counts in whole ms.
+const kRepeatMillis = 260;
+const calledAt = { play: -Infinity, pause: -Infinity };
+let waitingCall = null;
+
+function wouldDrop(name, again) {
+  clearTimeout(waitingCall);
+  const left = calledAt[name] + kRepeatMillis - performance.now();
+  if (left <= 0) {
+    calledAt[name] = performance.now();
+    return false;
+  }
+  const mine = loads;
+  waitingCall = setTimeout(() => { if (mine === loads && wanted === name) again(); }, left);
+  return true;
+}
+
+function pause() {
+  if (!wouldDrop('pause', pause)) music.pause();
+}
+
 async function play() {
   // Playing an element that is at its end starts it over from 0.
   if (atEnd || element?.ended) {
@@ -596,6 +619,10 @@ async function play() {
     songError(mine, kRanOut);
     return;
   }
+  const again = () => {
+    if (!moving && music.playbackState !== MusicKit.PlaybackStates.playing) play();
+  };
+  if (wouldDrop('play', again)) return;
   try {
     await music.play();
   } catch (e) {
@@ -824,7 +851,7 @@ window.amPlay = () => {
 
 window.amPause = () => {
   wanted = 'pause';
-  if (music && ready) music.pause();
+  if (music && ready) pause();
 };
 
 window.amStop = () => {

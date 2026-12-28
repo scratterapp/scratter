@@ -169,7 +169,11 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
     const loadedListeners = [];
     const configures = [];
     const asks = [];
+    let now = 0;
+    let held = false;
     const context = {
+        // Enough time passes between calls that MusicKit drops none, unless holdTime() stops it.
+        performance: { now: () => (held ? now : now += 1000) },
         fetch: (url, options) => {
             const answer = deferred();
             asks.push({ url, options, resolve: answer.resolve, reject: answer.reject });
@@ -222,6 +226,8 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
         elements,
         messages,
         warmUp,
+        holdTime() { held = true; },
+        passTime(ms) { now += ms; },
         evaluate: (code) => vm.runInContext(code, context),
         loadMusicKit() {
             context.MusicKit = musicKit;
@@ -2548,4 +2554,59 @@ test('am:similar leaves out what can\'t play, and says at most 50', async () => 
     music.addSimilar(itemOf('i.library'));
     assert.equal(similar(p).length, 2);
     assert.equal(music.items.length, 1);
+});
+
+test('a play soon after the last one waits until MusicKit takes it (#788)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amPlay();
+    await load(music);
+    p.holdTime();
+    p.page.amLoad('2', '2');
+    p.page.amPlay();
+    await settle();
+    p.passTime(500);
+    await load(music);
+    assert.equal(music.played, 2);
+    p.passTime(200);
+    p.page.amLoad('3', '3');
+    p.page.amPlay();
+    await load(music);
+    assert.equal(music.played, 2); // MusicKit would drop it
+    p.passTime(60);
+    p.runTimers(60);
+    assert.equal(music.played, 3);
+});
+
+test('a play or pause that waits gives way to what comes after it', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    p.page.amPlay();
+    await load(music);
+    p.passTime(1000);
+    p.holdTime();
+    p.page.amPause();
+    p.page.amPlay();
+    const { played, paused } = music;
+    p.passTime(100);
+    p.page.amPause(); // waits
+    p.page.amPlay();  // waits instead
+    p.passTime(160);
+    music.playbackState = S.playing;
+    p.runTimers(160);
+    assert.deepEqual([music.played, music.paused], [played, paused]); // it plays already
+    p.passTime(100);
+    p.page.amPause();
+    p.page.amStop();
+    p.runTimers(160);
+    assert.equal(music.played, played);
+    p.passTime(300);
+    p.page.amPlay();
+    p.passTime(10);
+    p.page.amPlay(); // waits
+    p.page.amLoad('2', '2');
+    p.runTimers(250);
+    assert.equal(music.played, played + 1); // it was for song 1
 });
