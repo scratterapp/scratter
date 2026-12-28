@@ -82,7 +82,8 @@ constexpr std::string_view kScriptEngineSwitch = "--js-flags=--initial-old-space
 
 // How many frames Chromium's own, silent output asks the page for at a time:
 // one of the worklet's blocks (qt_web_view_script.hpp). At its usual 1024 the
-// page and the sound server wake four times as often for the same blocks.
+// page and Chromium's sound process wake four times as often for the same
+// blocks. PipeWire itself stays at the smaller step pipewire_sink.cpp asks for.
 constexpr std::string_view kSilentOutputSwitch = "--audio-buffer-size=4096";
 
 QString to_qstring(std::string_view text) {

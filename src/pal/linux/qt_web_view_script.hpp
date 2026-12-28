@@ -75,6 +75,9 @@ Object.defineProperty(window.chrome, 'webview', { value: host });
 // early. Chromium runs the worklet for 4096 frames in one go (qt_web_view.cpp),
 // so what's left over at the end of a go waits up to 85 ms for the next, while
 // the daemon's ring runs low.
+// After a switch the daemon takes sound for the old song's until some silence
+// comes (AudioPath::let_page_write_after_silence()), so a bit of the silence
+// before a sound always goes ahead of it, in a block of its own.
 const kWorklet = `
 const kFrames = 4096;
 class AmTap extends AudioWorkletProcessor {
@@ -86,10 +89,17 @@ class AmTap extends AudioWorkletProcessor {
     this.sent = 0; // the block holds the frames from here
     this.held = 0; // to here
     this.quiet = true;
+    this.told = false; // the silence before the next sound has gone
+    this.over = false; // the page says it stopped, but the sound hasn't yet
     this.port.onmessage = (e) => {
       if (typeof e.data === 'boolean') {
         this.on = e.data;
-        if (!this.on) this.send(); // the end of a song, or up to the pause
+        this.over = !this.on && !this.quiet;
+        if (!this.on) { // the end of a song, or up to the pause
+          this.send();
+          this.quiet = true;
+          this.told = false;
+        }
       } else {
         this.out = e.data.out;
       }
@@ -113,8 +123,15 @@ class AmTap extends AudioWorkletProcessor {
     if (!this.out || !input || input.length === 0) return true;
     // Every sample, as very quiet music has zeros here and there.
     const quiet = input.every((side) => side.every((sample) => sample === 0));
-    if (quiet && !this.quiet) this.send();
+    if (quiet) this.over = false;
+    if (this.over) return true;
+    if (quiet !== this.quiet) this.send();
+    if (!quiet && this.quiet && !this.told) {
+      const silence = new Float32Array(input[0].length * 2);
+      this.out.postMessage(silence, [silence.buffer]);
+    }
     this.quiet = quiet;
+    this.told = quiet && this.on;
     if (quiet && !this.on) return true;
     const at = currentFrame % kFrames;
     if (this.held !== at) {

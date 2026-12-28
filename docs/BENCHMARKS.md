@@ -240,6 +240,12 @@ had no element and no sound server:
 | 2026-12-28 | The change above | 6.7% and 6.6% |
 | 2026-12-28 | Chromium's silent output asks the page for 4096 frames at a time instead of 1024 | 4.7% and 5.2% |
 
+These are from a cloud container, before the fixes to the worklet that came with the
+same change, and without the daemon's own PipeWire stream, which keeps PipeWire at
+1024 frames a step. After the fixes, three runs each in the same container, which was
+busier: 6.3%, 6.6% and 6.2%, against 8.0%, 8.4% and 8.6% without the change. On
+robbie's PC with Apple Music, before the fixes: 4.0% and 4.2%, against 4.4% and 4.8%.
+
 ## Windows
 
 kero's laptop, 2026-12-24: Windows 11, Core i9-13900H (14 cores), 16 GB RAM,
