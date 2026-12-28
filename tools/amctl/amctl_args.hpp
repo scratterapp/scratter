@@ -709,8 +709,10 @@ struct Coverage {
     case Opcode::SetAutoplayReq:
         return {Kind::Command, "autoplay"};
 
-    // The audio mode and stations (#484): not in the daemon yet.
+    // The audio mode, stations (#484) and quitting (#803): not in the daemon yet.
     case Opcode::SetAudioModeReq:
+    case Opcode::QuitReq:
+    case Opcode::WindowClosingReq:
     case Opcode::PlayStationReq:
         return {Kind::NotYet, {}};
 
@@ -728,6 +730,7 @@ struct Coverage {
     case Opcode::SignInPageEvent:
     case Opcode::EqualizerEvent:
     case Opcode::StationResultEvent:
+    case Opcode::QuitEvent:
         return {Kind::FromDaemon, {}};
     }
     return {Kind::FromDaemon, {}}; // not a listed opcode at all
