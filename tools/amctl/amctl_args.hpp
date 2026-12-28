@@ -720,7 +720,7 @@ struct Coverage {
     case Opcode::CommandAck:
     case Opcode::CommandNak:
     case Opcode::TrackChangedEvent:
-    case Opcode::EmeErrorEvent:
+    case Opcode::PlaybackProblemEvent:
     case Opcode::PlaybackStateEvent:
     case Opcode::RaiseWindowEvent:
     case Opcode::QueueChangedEvent:
