@@ -383,11 +383,16 @@ jobs:
             if git diff --quiet HEAD^ HEAD -- .github/actions/configure CMakeLists.txt CMakePresets.json cmake 'src/**/CMakeLists.txt'; then
               answers=(-C "$PWD/.checks.cmake")
             fi
-            # The dependencies' sources hold there too, unless their versions changed, which
-            # cmake/BuildSpeed.cmake notices. They go where a download would, so the paths match.
-            mkdir -p "$base/build/linux-debug/_deps"
-            cp -R build/linux-debug/_deps/*-src cmake/Dependencies.cmake "$base/build/linux-debug/_deps"
-            (cd "$base" && cmake --preset linux-debug "${answers[@]}" -DAM_DEPS_CACHE_DIR="$base/build/linux-debug/_deps" -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 > "$RUNNER_TEMP/base.log") || { cat "$RUNNER_TEMP/base.log"; exit 1; }
+            # So are the dependencies' sources, if their versions are. They go where a
+            # download would, so the paths in the two builds match.
+            sources=()
+            if git diff --quiet HEAD^ HEAD -- cmake/Dependencies.cmake; then
+              deps=$base/build/linux-debug/_deps
+              mkdir -p "$deps"
+              cp -R build/linux-debug/_deps/*-src cmake/Dependencies.cmake "$deps"
+              sources=(-DAM_DEPS_CACHE_DIR="$deps")
+            fi
+            (cd "$base" && cmake --preset linux-debug "${answers[@]}" "${sources[@]}" -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 > "$RUNNER_TEMP/base.log") || { cat "$RUNNER_TEMP/base.log"; exit 1; }
             python3 -I tools/tidy/affected.py --base "$base" --scan-deps clang-scan-deps-23 > "$RUNNER_TEMP/affected"
             mapfile -t files < <(sed -E 's/[][().+*?^$|{}\\]/\\&/g; s/.*/^&$/' "$RUNNER_TEMP/affected")
             echo "${#files[@]} files to check"

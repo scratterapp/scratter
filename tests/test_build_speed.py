@@ -246,10 +246,13 @@ message(STATUS "RESULT:LINK_OPTS=${{_am_link_opts}}")
             encoding="utf-8",
         )
 
+        # A linker chosen there would win over lld.
+        env = {**os.environ, "LDFLAGS": ""}
+
         def run_case(name: str, args: list[str]) -> dict[str, str]:
             build = self.root / f"cxx_build_{name}"
             cmd = [CMAKE, "-S", str(src), "-B", str(build), "-DAM_USE_COMPILER_CACHE=OFF"] + args
-            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=False)
+            res = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8", check=False)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             return parse_markers(res.stdout)
 
@@ -283,7 +286,7 @@ add_executable(cxx_app main.cpp)
         build = self.root / "mixed_build"
         subprocess.run(
             [CMAKE, "-S", str(src), "-B", str(build), "-G", "Unix Makefiles", "-DAM_USE_COMPILER_CACHE=OFF"],
-            capture_output=True, check=True,
+            env={**os.environ, "LDFLAGS": ""}, capture_output=True, check=True,
         )
         self.assertNotIn("-fuse-ld", (build / "CMakeFiles/c_app.dir/link.txt").read_text(encoding="utf-8"))
         self.assertIn("-fuse-ld=lld", (build / "CMakeFiles/cxx_app.dir/link.txt").read_text(encoding="utf-8"))
