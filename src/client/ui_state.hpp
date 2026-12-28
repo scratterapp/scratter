@@ -118,6 +118,8 @@ struct DaemonState {
     common::AuthState auth = common::AuthState::Checking;
     common::AuthProblem auth_problem = common::AuthProblem::None;
 
+    common::PlaybackProblem playback_problem = common::PlaybackProblem::None;
+
     // Only the newest: don't count on seeing every id.
     std::optional<CommandResult> last_result;
 

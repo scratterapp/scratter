@@ -220,7 +220,8 @@ if(LINUX)
     # Plays a sound card that breaks, in place of alsa-lib's playback calls.
     target_link_libraries(test_alsa_recovery PRIVATE PkgConfig::ALSA)
     # Plays a broken keyring with sd-bus, and resets libsecret between tests.
-    target_link_libraries(test_secret_vault PRIVATE am_net PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
+    target_link_libraries(test_secret_vault PRIVATE am_client_library am_client_search am_net
+                                                    PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
 endif()
 
 # am-ui's waits for the daemon's answers, against a fake daemon.
@@ -258,9 +259,11 @@ target_compile_definitions(test_catalog_parser PRIVATE
 target_link_libraries(test_developer_token PRIVATE am_net)
 target_link_libraries(test_music_api PRIVATE am_net)
 target_link_libraries(test_token_update PRIVATE am_net)
+target_link_libraries(test_now_playing_text PRIVATE am_net)
 target_compile_definitions(test_token_update PRIVATE AM_DOWNLOADS_TOKENS=$<BOOL:${AM_TOKEN_URL}>)
 if(WIN32)
     target_link_libraries(test_token_update PRIVATE ws2_32)
+    target_link_libraries(test_now_playing_text PRIVATE ws2_32)
 endif()
 
 # am-ui's catalog search, against the local HTTP server and the saved samples.
