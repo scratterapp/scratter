@@ -3275,6 +3275,25 @@ test('replacing the next song ends before leftover audio, and starts it from its
     }
 });
 
+test('a song joined on in place of the removed one still follows without a gap (#706)', async () => {
+    const { p, music, element } = await withNextJoined();
+    const buffer = { currentTimestampOffset: 0, currentItem: music.items[1] };
+    music._playbackController = { _mediaItemPlayback: { _currentPlayer: { _buffer: buffer } } };
+    p.page.amNext('3');
+    music.laters.at(-1).resolve();
+    await settle();
+    buffer.currentItem = music.items[1];
+    element.currentTime = 200;
+    p.runTimers(5000);
+    assert.equal(element.paused, false);
+    assert.deepEqual(endings(p), []);
+
+    const { calls: { length } } = music;
+    await goOn(p, music, '3', '2');
+    assert.deepEqual(endings(p), ['am:ended 1']);
+    assert.equal(music.calls.length, length); // MusicKit already plays it
+});
+
 test('adding a next song when none was queued before doesn\'t pause at the end (#706)', async () => {
     const p = openPage();
     const music = await configure(p);

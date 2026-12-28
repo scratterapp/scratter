@@ -389,8 +389,9 @@ ever holds the songs the daemon named, in order:
 - `amNext()` takes the song queued before out of MusicKit's queue
   (`queue.remove`) and adds the new one. Left there, MusicKit would start it
   for a moment when this one ends. But MusicKit keeps the audio it had already
-  joined on for that song, and would play about half a second of it. So the
-  page pauses at this song's length by itself and says `am:ended` (#706).
+  joined on for that song until another song's takes its place, and would play
+  about half a second of it. So if it's still there when this song ends, the
+  page pauses by itself and says `am:ended` (#706).
 - A `playLater` that fails is only logged; the song's own `amLoad` reports
   the error.
 - `changeToMediaAtIndex` plays the song at once, so a song that should stay
