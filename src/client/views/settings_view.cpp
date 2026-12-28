@@ -35,6 +35,7 @@ struct Shortcut {
 constexpr std::array kShortcuts{
     Shortcut{.keys = "Space", .what = "Play or pause"},
     Shortcut{.keys = "Left, Right", .what = "Previous or next song"},
+    Shortcut{.keys = "Shift+Left, Right", .what = "10 seconds back or forward"},
     Shortcut{.keys = "Up, Down", .what = "Volume"},
     Shortcut{.keys = "M", .what = "Mute"},
     Shortcut{.keys = "Ctrl+F", .what = "Find a song in the open playlist, or an album"},
@@ -46,7 +47,7 @@ constexpr std::array kShortcuts{
 };
 
 void draw_shortcuts() {
-    const float what_x = ImGui::GetCursorPosX() + ImGui::GetFontSize() * 7.0f;
+    const float what_x = ImGui::GetCursorPosX() + ImGui::GetFontSize() * 8.5f;
     for (const Shortcut& shortcut : kShortcuts) {
         ImGui::TextUnformatted(shortcut.keys);
         ImGui::SameLine(what_x);

@@ -266,7 +266,8 @@ struct ImGuiSession {
 };
 
 // Space, up/down, left/right and M belong to the player (space plays or pauses,
-// up and down change the volume, left and right go back and skip ahead, M mutes),
+// up and down change the volume, left and right go back and skip ahead, with Shift
+// 10 seconds in the song, M mutes),
 // except when player_takes_keys() says ImGui needs them:
 // while the keyboard is moving between buttons (after Tab, ImGui shows a
 // highlight on the focused item and these keys work it, like in any other
@@ -274,7 +275,9 @@ struct ImGuiSession {
 // such as the sign-out question is up. Returns true when the key was the
 // player's, so ImGui doesn't see it too.
 bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys) {
-    if (!am::client::player_takes_keys() || (key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) != 0) {
+    // Win+Shift+Left moves the window to the next screen, for one.
+    constexpr SDL_Keymod kNotThePlayers = SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI;
+    if (!am::client::player_takes_keys() || (key.mod & kNotThePlayers) != 0) {
         return false;
     }
     switch (key.key) {
@@ -288,13 +291,9 @@ bool take_player_key(const SDL_KeyboardEvent& key, am::client::PlayerKeys& keys)
     case SDLK_DOWN:
         --keys.volume_steps;
         return true;
-    // Left and right go back and skip ahead. Holding one down moves once,
-    // not through the whole queue.
     case SDLK_LEFT:
-        keys.previous_presses += key.repeat ? 0 : 1;
-        return true;
     case SDLK_RIGHT:
-        keys.next_presses += key.repeat ? 0 : 1;
+        keys.press_sideways(key.key == SDLK_RIGHT, (key.mod & SDL_KMOD_SHIFT) != 0, key.repeat);
         return true;
     case SDLK_M:
         // Shift+M too, but holding it down is one press.

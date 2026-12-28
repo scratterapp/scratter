@@ -1144,6 +1144,25 @@ TEST_CASE("left and right skip from the library view", "[library][view]") {
         return std::optional<am::client::CommandResult>{};
     };
 
+    SECTION("with Shift, 10 seconds in the song (#747)") {
+        Scene scene;
+        const am::client::RequestId before = scene.link->stop();
+        draw_with(scene, {.skips = 1});
+        const auto answer = answer_to(scene, before + 1);
+        REQUIRE(answer.has_value());
+        CHECK(answer->command == am::client::Command::Seek);
+        CHECK(scene.view.seek_bar().shown(0) == 93'000'000);
+    }
+    SECTION("the skip goes before Next in the same frame (#747)") {
+        Scene scene;
+        const am::client::RequestId before = scene.link->stop();
+        draw_with(scene, {.next_presses = 1, .skips = 1});
+        CHECK(scene.view.seek_bar().asked());
+        const auto last = answer_to(scene, before + 2);
+        REQUIRE(last.has_value());
+        CHECK(last->id == before + 2);
+        CHECK(last->command == am::client::Command::Next);
+    }
     SECTION("something loaded") {
         Scene scene;
         const am::client::RequestId before = scene.link->stop();
@@ -2737,8 +2756,8 @@ TEST_CASE("the settings list the keyboard shortcuts (#640)", "[library][settings
     ImGui::LogFinish();
     ImGui::End();
     ImGui::Render();
-    for (const char* keys : {"Space", "Left, Right", "Up, Down", "Mute", "Ctrl+F", "Ctrl+Shift+F",
-                             "Ctrl+1 to 5", "Ctrl+M", "Tab", "Esc"}) {
+    for (const char* keys : {"Space", "Left, Right", "Shift+Left, Right", "Up, Down", "Mute",
+                             "Ctrl+F", "Ctrl+Shift+F", "Ctrl+1 to 5", "Ctrl+M", "Tab", "Esc"}) {
         CHECK(words.find(keys) != std::string::npos);
     }
 }
