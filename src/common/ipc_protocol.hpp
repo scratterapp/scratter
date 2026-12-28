@@ -71,7 +71,7 @@ enum class Opcode : std::uint8_t {
     CommandAck = 0x80,
     CommandNak = 0x81,
     TrackChangedEvent = 0x82,
-    EmeErrorEvent = 0x83,
+    PlaybackProblemEvent = 0x83,
     PlaybackStateEvent = 0x84,
     RaiseWindowEvent = 0x85,
     QueueChangedEvent = 0x86,
@@ -117,7 +117,7 @@ enum class Opcode : std::uint8_t {
     case Opcode::CommandAck:
     case Opcode::CommandNak:
     case Opcode::TrackChangedEvent:
-    case Opcode::EmeErrorEvent:
+    case Opcode::PlaybackProblemEvent:
     case Opcode::PlaybackStateEvent:
     case Opcode::RaiseWindowEvent:
     case Opcode::QueueChangedEvent:

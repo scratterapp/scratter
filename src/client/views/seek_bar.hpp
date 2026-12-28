@@ -44,4 +44,8 @@ class SeekBar {
     RequestId results_after_ = 0;
 };
 
+// Draws end_clock()'s `text` at `at` in the font in use, as a button that
+// switches `left`.
+void draw_end_clock(ImDrawList& draw, ImVec2 at, const std::string& text, bool& left);
+
 } // namespace am::client
