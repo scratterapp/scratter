@@ -1,16 +1,6 @@
 if(WIN32)
-    include(FetchContent)
-
     # block() keeps CMAKE_SKIP_INSTALL_RULES to nghttp2's own directories, so it isn't installed
     # with Scratter.
-    FetchContent_Declare(
-        nghttp2
-        # v1.71.0, by commit.
-        URL https://github.com/nghttp2/nghttp2/archive/80dcb8140af050fac91a7e6af4fc6dd013404bd1.tar.gz
-        URL_HASH SHA256=9af1a23010509f5d8218643336ea3ee1aaf9f2ad26d1fe352af72e3fe17d6de2
-        SYSTEM
-        EXCLUDE_FROM_ALL
-    )
     block(PROPAGATE nghttp2_SOURCE_DIR)
         set(CMAKE_SKIP_INSTALL_RULES ON)
         set(ENABLE_LIB_ONLY ON)
@@ -54,14 +44,6 @@ if(WIN32)
     set(CURL_ZLIB OFF CACHE STRING "" FORCE)
     set(CURL_BROTLI OFF CACHE STRING "" FORCE)
     set(CURL_ZSTD OFF CACHE STRING "" FORCE)
-    FetchContent_Declare(
-        curl
-        # curl-8_23_0, by commit.
-        URL https://github.com/curl/curl/archive/3163ec065643ba20709f190111f42c3e1fe95273.tar.gz
-        URL_HASH SHA256=9dc0b74994d293d99dd57ec46193b8c9017298b8bc2481d026ef5a2b5edeb759
-        SYSTEM
-        EXCLUDE_FROM_ALL
-    )
     FetchContent_MakeAvailable(curl)
     set(AM_CURL_TARGET CURL::libcurl_static)
 else()
@@ -71,17 +53,8 @@ else()
     set(AM_CURL_TARGET PkgConfig::CURL)
 endif()
 
-include(FetchContent)
 set(SIMDJSON_EXCEPTIONS OFF CACHE BOOL "" FORCE)
 set(SIMDJSON_ENABLE_THREADS OFF CACHE BOOL "" FORCE) # only parse_many() uses a thread
-FetchContent_Declare(
-    simdjson
-    # v4.6.11, by commit.
-    URL https://github.com/simdjson/simdjson/archive/f5de14f09256982933af2849beb43778bd421ca7.tar.gz
-    URL_HASH SHA256=9157ef4acb368d727873b4dd592f7b1d67d19fcb9201e8bc5a6b093e54e5171a
-    SYSTEM
-    EXCLUDE_FROM_ALL
-)
 FetchContent_MakeAvailable(simdjson)
 
 add_library(am_net STATIC
