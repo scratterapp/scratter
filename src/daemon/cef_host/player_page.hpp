@@ -630,6 +630,7 @@ async function checkStarted(mine) {
 // anything. One setQueue() gives two songs or so, and the next one others.
 const kStationRounds = 3;
 const kStationLimitSeconds = 15;
+const kStationSongs = 50; // in one am:station; the daemon reads no more
 
 function dropStation() {
   clearTimeout(station.timer);
@@ -637,15 +638,22 @@ function dropStation() {
   station = null;
 }
 
+// Takes the place of one that hasn't been answered.
+function waitForStation(id, number) {
+  if (station) dropStation();
+  station = { id, number, frame: null, timer: null };
+}
+
 function answerStation(mine, ids = []) {
   if (station !== mine) return;
   dropStation();
-  say(`station ${[mine.number, ...ids].join(' ')}`);
+  say(`station ${[mine.number, ...ids.slice(0, kStationSongs)].join(' ')}`);
 }
 
-// A MusicKit in `frame`, signed in like the page's.
-async function musicKitIn(frame) {
-  const inside = frame.contentWindow;
+// A MusicKit in the station's frame, signed in like the page's. Null once it's
+// not wanted any more, and then Apple isn't asked.
+async function musicKitFor(mine) {
+  const inside = mine.frame.contentWindow;
   keepStorageInMemory(inside);
   await new Promise((resolve, reject) => {
     const script = inside.document.createElement('script');
@@ -654,11 +662,13 @@ async function musicKitIn(frame) {
     script.onerror = () => reject(new Error('MusicKit JS did not load'));
     inside.document.head.append(script);
   });
+  await tokenApplied;
+  if (station !== mine) return null;
   const instance = await inside.MusicKit.configure({
     developerToken: developer,
     app: { name: kAppName, build: '1' },
   });
-  await tokenApplied;
+  if (station !== mine) return null;
   if (userToken) instance.musicUserToken = userToken;
   return instance;
 }
@@ -673,7 +683,7 @@ async function askStation(mine) {
   mine.frame.style.display = 'none';
   document.documentElement.append(mine.frame);
   try {
-    const instance = await musicKitIn(mine.frame);
+    const instance = await musicKitFor(mine);
     for (let round = 0; round < kStationRounds && station === mine; ++round) {
       const before = ids.size;
       await instance.setQueue({ station: mine.id, startPlaying: false });
@@ -681,7 +691,7 @@ async function askStation(mine) {
         // A live station's one item isn't a song.
         if (song.isPlayable !== false && /^[1-9][0-9]*$/.test(song.id)) ids.add(String(song.id));
       }
-      if (ids.size === before) break;
+      if (ids.size === before || ids.size >= kStationSongs) break;
     }
   } catch (e) {
     note(`station: ${clean(e?.errorCode ?? '')} ${clean(e?.message ?? e)}`);
@@ -789,6 +799,7 @@ function configureFailed(mine, kind, error) {
 window.amConfigure = async (developerToken) => {
   const mine = ++configures;
   developer = developerToken;
+  if (station?.frame) waitForStation(station.id, station.number); // asked again, with this token
   music = null;
   asking = false;
   queued = null;
@@ -897,8 +908,7 @@ window.amSimilar = (number) => {
 // It leaves what plays alone. A newer amStation() takes the place of one that
 // hasn't been answered, which then never is.
 window.amStation = (id, number) => {
-  if (station) dropStation();
-  station = { id: String(id), number: String(number), frame: null, timer: null };
+  waitForStation(String(id), String(number));
   if (music) {
     askStation(station);
   } else if (unconfigured) {
@@ -940,6 +950,7 @@ window.amSetUserToken = (token) => {
       music?.musicUserToken === given) {
     return;
   }
+  if (userToken && !given && station) answerStation(station); // signed out
   userToken = given;
   queued = null; // queued under the sign-in before
   if (music) queueUserToken();

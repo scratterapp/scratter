@@ -288,6 +288,24 @@ std::optional<Frame> wait_for(Connection& c, Opcode opcode,
     }
 }
 
+// Waits for how the station of PlayStationReq `seq_id` ended.
+std::optional<CommandResultBody> wait_for_station(Connection& c, std::uint64_t seq_id) {
+    for (;;) {
+        const auto event = wait_for(c, Opcode::StationResultEvent, kStationTimeout);
+        if (!event) {
+            return std::nullopt;
+        }
+        const auto body = decode_body<CommandResultBody>(event->payload);
+        if (!body) {
+            std::fprintf(stderr, "the daemon sent an answer amctl can't read\n");
+            return std::nullopt;
+        }
+        if (body->request_seq_id == seq_id && body->request_opcode == Opcode::PlayStationReq) {
+            return *body;
+        }
+    }
+}
+
 // Waits for the CommandAck or CommandNak answering request `seq_id`.
 std::optional<CommandResultBody> wait_for_answer(Connection& c, std::uint64_t seq_id,
                                                  AuthStatusBody* auth = nullptr) {
@@ -1056,15 +1074,10 @@ int send_request(Connection& c, const Arguments& args) {
     }
     // The Ack only says that Apple is being asked.
     if (command == Command::Station && answer->status == CommandStatus::Ok) {
-        const auto event = wait_for(c, Opcode::StationResultEvent, kStationTimeout);
-        if (!event) {
+        answer = wait_for_station(c, kRequestSeqId);
+        if (!answer) {
             return kExitFailed;
         }
-        const auto result = decode_body<CommandResultBody>(event->payload);
-        if (!result) {
-            return kExitFailed;
-        }
-        *answer = *result;
     }
     // A seek, or a switch to another item, is done when its
     // PlaybackStateEvent arrives, a moment after the ack. Wait for it, so

@@ -261,6 +261,13 @@ TEST_CASE("am:station reads its number and the songs, if there are any (#484)", 
         INFO(line);
         CHECK_FALSE(parse_page_event(line).has_value());
     }
+
+    std::string most = "am:station 3";
+    for (std::size_t i = 0; i < am::daemon::kMaxPageSongs; ++i) {
+        most += " 7";
+    }
+    CHECK(parsed(most).songs.size() == 50); // kStationSongs in player_page.hpp
+    CHECK_FALSE(parse_page_event(most + " 7").has_value());
 }
 
 TEST_CASE("am:similar reads the load and the songs (#469)", "[page]") {

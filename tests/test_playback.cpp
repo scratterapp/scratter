@@ -3426,6 +3426,42 @@ TEST_CASE("a station adds more songs before it runs out (#484)", "[playback][sta
     CHECK(f.stations_asked.size() == 4);
 }
 
+TEST_CASE("a station gets no more songs while it's paused or its song is gone (#484)",
+          "[playback][station]") {
+    StationFixture f;
+    f.start({7, 8, 9, 10});
+    REQUIRE(f.stations_asked.size() == 1);
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    SECTION("paused") { f.command(PlaybackState::Paused); }
+    SECTION("stopped") { f.command(PlaybackState::Stopped); }
+    f.playback->tick();
+    f.playback->tick();
+    REQUIRE(f.playback->state() != PlaybackState::Playing);
+    CHECK(f.stations_asked.size() == 1);
+    f.command(PlaybackState::Playing);
+    f.playback->tick();
+    f.playback->tick();
+    CHECK(f.stations_asked.size() == 2);
+}
+
+TEST_CASE("a question about a station is dropped when something ends it (#484)",
+          "[playback][station]") {
+    StationFixture f;
+    REQUIRE(f.playback->play_station("ra.1") == CommandStatus::Ok);
+    const std::uint64_t number = f.stations_asked.back().second;
+    CHECK(f.playback->asks_station(number));
+    CHECK_FALSE(f.playback->asks_station(number + 1));
+    SECTION("a sign-out") { (void)f.playback->on_signed_out(); }
+    SECTION("a new queue") {
+        CHECK(f.playback->replace(list_of({song(3)}, 0)) == CommandStatus::Ok);
+    }
+    SECTION("a newer station") {
+        REQUIRE(f.playback->play_station("ra.2") == CommandStatus::Ok);
+        CHECK(f.playback->asks_station(f.stations_asked.back().second));
+    }
+    CHECK_FALSE(f.playback->asks_station(number));
+}
+
 TEST_CASE("what ends a station (#484)", "[playback][station]") {
     StationFixture f;
     f.start({7, 8});

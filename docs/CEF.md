@@ -441,10 +441,12 @@ a second MusicKit, in a hidden frame that's there only while it asks:
 - The frame has storage in memory like the page's, but its own, and gets the
   same developer token and Music-User-Token. It never plays anything.
 - `setQueue({ station, startPlaying: false })` gives two songs or so, and others
-  each time, so it's called up to three times. A live station has no songs.
+  each time, so it's called up to three times, or until there are 50. A live
+  station has no songs.
+- A sign-out ends it with none, and a new developer token starts it over.
 - `Playback::take_station()` replaces the queue with the first ones, marked
   `AddedBy::Station`. After that `Playback::tick()` asks for more whenever fewer
-  than three songs are left to play. A station that had none is asked again when
+  than three songs are left while a song plays. A station that had none is asked again when
   the next song loads.
 - `PageSession` keeps the question until the page answers, so a page that goes
   away meanwhile is asked again once it's back.

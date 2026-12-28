@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <initializer_list>
 #include <string>
@@ -42,6 +43,14 @@ inline std::string dotted(std::initializer_list<std::string_view> pieces) {
 // Shaped like a developer token, with a signature nobody made.
 inline std::string make_token(std::string_view header, std::string_view payload) {
     return dotted({base64url(header), base64url(payload), "sig"});
+}
+
+inline std::string made_up_token(std::chrono::sys_seconds from, std::chrono::sys_seconds until,
+                                 std::string_view team, std::string_view key = "ABC123DEFG") {
+    return make_token(R"({"alg":"ES256","kid":")" + std::string(key) + R"("})",
+                      R"({"iss":")" + std::string(team) + R"(","iat":)" +
+                          std::to_string(from.time_since_epoch().count()) + R"(,"exp":)" +
+                          std::to_string(until.time_since_epoch().count()) + "}");
 }
 
 } // namespace am::test
