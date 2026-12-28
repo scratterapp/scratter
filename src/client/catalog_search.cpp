@@ -770,9 +770,6 @@ struct CatalogSearch::Impl {
             if (!page) {
                 return unreadable(page.error());
             }
-            if (page->artist.id == 0) {
-                return std::unexpected(Failure{.message = "Apple sent no id for the artist"});
-            }
             found.artist_id = page->artist.id;
             found.name = page->artist.name;
             return found;

@@ -556,7 +556,7 @@ TEST_CASE("a song's artist or album that can't be had says why (#726)", "[search
             search.find_parent(7, SongParent::Artist);
             const auto found = wait_for_parent(wakes, search);
             REQUIRE(found);
-            CHECK(found->problem == "Apple sent no id for the artist");
+            CHECK(found->problem.starts_with("Can't read Apple's answer")); // it reads no such id
         }
     }
     SECTION("an empty answer") {
