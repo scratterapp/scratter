@@ -83,6 +83,9 @@ void LibraryView::open_screen(LibraryScreen screen) {
 
 void LibraryView::follow(const DaemonState& state) {
     song_menu_.follow(state);
+    if (home_ != nullptr && state.has_auth && state.auth != AuthState::SignedIn) {
+        home_->forget_play(); // or its station's answer would show at the next sign-in
+    }
     // A new daemon connection: any queue feedback from before it no longer applies.
     if (state.connection_count != seen_connection_) {
         seen_connection_ = state.connection_count;

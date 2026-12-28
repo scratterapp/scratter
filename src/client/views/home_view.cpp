@@ -1,5 +1,6 @@
 #include "client/views/home_view.hpp"
 
+#include "client/now_playing_text.hpp"
 #include "client/song_filter.hpp"
 #include "client/views/cover_tile.hpp"
 #include "client/views/drawing.hpp"
@@ -37,25 +38,25 @@ bool is_playable_station(const net::HomeItem& item) {
 } // namespace
 
 void HomeView::follow_station(const DaemonState& state) {
-    if (!station_) {
-        return;
-    }
-    // Refused at once: the player bar says why.
-    const bool refused = state.last_result && state.last_result->id == station_->request &&
-                         state.last_result->outcome != CommandOutcome::Ok;
     // A newer one's answer means this one's went by unseen.
-    const bool done = state.station_result && state.station_result->id >= station_->request;
-    if (!refused && !done) {
+    if (station_ == 0 || !state.station_result || state.station_result->id < station_) {
         return;
     }
-    if (!refused && state.station_result->id == station_->request) {
-        if (state.station_result->outcome == CommandOutcome::Ok) {
-            refresh_at_ = std::chrono::steady_clock::now() + refresh_after_play_;
-        } else {
-            player_.refuse(station_->name, "it has no songs to play right now");
-        }
+    const RequestId asked = std::exchange(station_, 0);
+    const CommandResult& result = *state.station_result;
+    if (result.id != asked) {
+        return;
     }
-    station_.reset();
+    if (result.outcome == CommandOutcome::Ok) {
+        refresh_at_ = std::chrono::steady_clock::now() + refresh_after_play_;
+        return;
+    }
+    // The daemon refused to ask Apple, or it asked and got no songs.
+    const bool refused = state.last_result && state.last_result->id == asked &&
+                         state.last_result->outcome != CommandOutcome::Ok;
+    player_.refuse(std::string{player_.name()}, result.outcome == CommandOutcome::Failed && !refused
+                                                    ? "it has no songs to play right now"
+                                                    : command_failure_text(result));
 }
 
 void HomeView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
@@ -127,16 +128,14 @@ void HomeView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& li
                 ImGui::SameLine(0.0f, grid.gap);
             }
             const bool waiting =
-                player_.waiting_for(item.id) || (station_ && station_->id == item.id);
+                player_.waiting_for(item.id) || (station_ != 0 && player_.id() == item.id);
             if (cover_tile(item, which++, grid, waiting, covers_, menu, library_) && !waiting) {
                 if (item.kind == net::HomeItemKind::Station) {
                     player_.sent(item.id, item_name(item));
                     last_station_ = link.play_station(item.id);
-                    station_ = {.request = last_station_,
-                                .id = std::string{item.id},
-                                .name = std::string{item_name(item)}};
+                    station_ = last_station_;
                 } else {
-                    station_.reset();
+                    station_ = 0;
                     player_.ask(item.href, item.id, item_name(item));
                 }
             }

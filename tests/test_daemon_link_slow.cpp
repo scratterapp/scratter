@@ -305,7 +305,7 @@ TEST_CASE("the window's link plays a station and hears how it ended (#484)", "[d
     CHECK(wait_for(l, [&](const DaemonState&) { return daemon->plays.load() == 1; }));
     CHECK(ended(l.play_station("ra.empty")) == CommandOutcome::Failed);
     CHECK(ended(l.play_station("ra.no")) == CommandOutcome::NotSupported);
-    CHECK(outcome_of(l, l.play_station("not a station")) == CommandOutcome::BadRequest);
+    CHECK(ended(l.play_station("not a station")) == CommandOutcome::BadRequest);
 
     const RequestId last = l.play_station("ra.silent");
     CHECK(outcome_of(l, last) == CommandOutcome::Ok); // only that it's asking
@@ -313,6 +313,8 @@ TEST_CASE("the window's link plays a station and hears how it ended (#484)", "[d
     CHECK(daemon->plays.load() == 1);
     daemon.reset();
     CHECK(ended(last) == CommandOutcome::ConnectionLost);
+    CHECK(wait_for(l, [](const DaemonState& s) { return !connected(s); }));
+    CHECK(ended(l.play_station("ra.good")) == CommandOutcome::NotConnected);
 }
 
 TEST_CASE("once the connection has settled, a command gets reply_timeout", "[daemon_link]") {

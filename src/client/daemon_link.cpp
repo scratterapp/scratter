@@ -143,7 +143,12 @@ struct DaemonLink::Impl {
     }
 
     void finish(RequestId id, Command command, CommandOutcome outcome) {
-        publish([&](DaemonState& s) { s.last_result = CommandResult{id, command, outcome}; });
+        publish([&](DaemonState& s) {
+            s.last_result = CommandResult{id, command, outcome};
+            if (command == Command::PlayStation && outcome != CommandOutcome::Ok) {
+                s.station_result = s.last_result; // no StationResultEvent follows
+            }
+        });
     }
 
     std::uint64_t take_seq_id() {
@@ -197,9 +202,6 @@ struct DaemonLink::Impl {
         for (const Pending& p : pending) {
             if (!p.silent) {
                 finish(p.id, p.command, lost);
-            }
-            if (p.command == Command::PlayStation) {
-                station = p.id; // its Ack was still to come
             }
         }
         if (const auto asked = std::exchange(station, std::nullopt)) {
@@ -473,6 +475,9 @@ struct DaemonLink::Impl {
             if (!body) {
                 return false;
             }
+            if (body->request_opcode != Opcode::PlayStationReq) {
+                return true;
+            }
             if (station == body->request_seq_id) {
                 station.reset();
             }
@@ -510,12 +515,8 @@ struct DaemonLink::Impl {
                 if (done.command == Command::GetQueue && outcome != CommandOutcome::Ok) {
                     queue_fetch.refused(); // no list is coming
                 }
-                if (done.command == Command::PlayStation) {
-                    if (outcome == CommandOutcome::Ok) {
-                        station = done.id; // a StationResultEvent follows
-                    } else {
-                        finish_station(done.id, outcome);
-                    }
+                if (done.command == Command::PlayStation && outcome == CommandOutcome::Ok) {
+                    station = done.id; // a StationResultEvent follows
                 }
                 if (done.play_if_paused && outcome == CommandOutcome::Ok && channel) {
                     play_unless_playing();

@@ -241,7 +241,7 @@ inline std::string command_failure_text(const CommandResult& result,
               : result.command == Command::ReplaceQueue || result.command == Command::AppendQueue ||
                       result.command == Command::PlayNext ||
                       result.command == Command::PlayFromQueue || result.command == Command::Next ||
-                      result.command == Command::Previous
+                      result.command == Command::Previous || result.command == Command::PlayStation
                   ? "this daemon was built without CEF, so it can't play Apple Music songs"
               : result.command == Command::Seek ? "the tone has no length to seek in"
               : result.command == Command::SignIn
@@ -271,6 +271,8 @@ inline std::string command_failure_text(const CommandResult& result,
                       ? "the queue had just changed"
                   : result.command == Command::PlayFromQueue
                       ? "the queue had just changed, or the song couldn't start"
+                  : result.command == Command::PlayStation
+                      ? "a film plays, or the daemon couldn't start its browser"
                   : result.command == Command::SignIn && browser == SongBrowser::WebView2
                       ? "the daemon is still reading the keyring, there's no keyring, or WebView2 "
                         "didn't start"

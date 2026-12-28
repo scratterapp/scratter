@@ -105,6 +105,16 @@ TEST_CASE("a refused switch says why, and each source has a label", "[now_playin
               {.id = 11, .command = Command::PlayFromQueue, .outcome = CommandOutcome::Failed}) ==
           "Couldn't play it: the queue had just changed, or the song couldn't start.");
 
+    // A station (#484).
+    CHECK(command_failure_text(
+              {.id = 12, .command = Command::PlayStation, .outcome = CommandOutcome::Failed}) ==
+          "Couldn't play the station: a film plays, or the daemon couldn't start its browser.");
+    CHECK(
+        command_failure_text(
+            {.id = 13, .command = Command::PlayStation, .outcome = CommandOutcome::NotSupported}) ==
+        "Couldn't play the station: this daemon was built without CEF, so it can't play Apple "
+        "Music songs.");
+
     CHECK(std::string(source_label(am::common::TrackSource::Tone)) == "Tone");
     CHECK(std::string(source_label(am::common::TrackSource::ClearFilm)) == "Clear film");
     CHECK(std::string(source_label(am::common::TrackSource::WidevineFilm)) == "Widevine film");

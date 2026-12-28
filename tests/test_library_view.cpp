@@ -2858,9 +2858,57 @@ TEST_CASE("Home plays a station, once at a time (#484)", "[library][home]") {
         scene.state.station_result = am::client::CommandResult{
             .id = sent->id, .command = Command::PlayStation, .outcome = CommandOutcome::Failed};
     }
-    SECTION("the daemon refuses it") {
-        scene.state.last_result = am::client::CommandResult{
-            .id = sent->id, .command = Command::PlayStation, .outcome = CommandOutcome::Failed};
+    const auto fails = [&](CommandOutcome outcome, bool at_once) {
+        const am::client::CommandResult result{
+            .id = sent->id, .command = Command::PlayStation, .outcome = outcome};
+        scene.state.station_result = result;
+        if (at_once) {
+            scene.state.last_result = result;
+        }
+    };
+    static std::string drawn;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* words) {
+        drawn = words;
+    };
+    const auto says = [&scene](std::string_view words) {
+        drawn.clear();
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        ImGui::LogToClipboard();
+        scene.view.draw(scene.fonts, scene.state, scene.telemetry, *scene.link, {}, scene.screen);
+        ImGui::LogFinish();
+        ImGui::Render();
+        CHECK(drawn.find("Refresh") != std::string::npos);
+        return drawn.find(words) != std::string::npos;
+    };
+    constexpr std::string_view kProblem = "\xE2\x80\x9CSample Mood\xE2\x80\x9D: ";
+    SECTION("no songs are said to be missing") {
+        fails(CommandOutcome::Failed, false);
+        CHECK(says(std::string{kProblem} + "it has no songs to play right now"));
+    }
+    SECTION("the daemon can't ask") {
+        fails(CommandOutcome::Failed, true);
+        CHECK(says(std::string{kProblem} + "Couldn't play the station: a film plays"));
+    }
+    SECTION("a daemon that can't play songs") {
+        fails(CommandOutcome::NotSupported, true);
+        CHECK(says(std::string{kProblem} + "Couldn't play the station: this daemon was built"));
+    }
+    SECTION("the daemon goes away meanwhile") {
+        fails(CommandOutcome::ConnectionLost, false);
+        CHECK(says("Couldn't play the station: the connection dropped"));
+    }
+    SECTION("signed out meanwhile") {
+        scene.state.auth = am::common::AuthState::SignedOut;
+        SECTION("here") { scene.frame(); }
+        SECTION("from Now playing") { scene.follow_only(); }
+        fails(CommandOutcome::Failed, false);
+        scene.state.auth = am::common::AuthState::SignedIn;
+        for (int i = 0; i < 500 && !scene.library.state().home.page; ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK_FALSE(says(kProblem));
     }
     scene.frame();
     for (y = 130; y < 480 && home.asked_station() == sent->id; y += 12) {

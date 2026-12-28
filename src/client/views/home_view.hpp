@@ -11,7 +11,6 @@
 #include <cstdint>
 #include <optional>
 #include <random>
-#include <string>
 #include <string_view>
 
 namespace am::client {
@@ -39,7 +38,7 @@ class HomeView {
 
     void forget_play() {
         player_.forget();
-        station_.reset();
+        station_ = 0;
     }
 
     // The newest station asked for here, 0 for none yet.
@@ -48,11 +47,6 @@ class HomeView {
     [[nodiscard]] std::string_view asked_id() const { return player_.id(); }
 
   private:
-    struct AskedStation {
-        RequestId request;
-        std::string id;
-        std::string name;
-    };
     void follow_station(const DaemonState& state);
 
     UserLibrary& library_;
@@ -60,7 +54,7 @@ class HomeView {
     CoverArt* covers_ = nullptr;
     std::chrono::milliseconds refresh_after_play_;
     std::optional<std::chrono::steady_clock::time_point> refresh_at_;
-    std::optional<AskedStation> station_; // waiting for its songs
+    RequestId station_ = 0; // waiting for its songs; player_ has its id and name
     RequestId last_station_ = 0;
 };
 
