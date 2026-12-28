@@ -35,6 +35,7 @@
 #include "common/https_url.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -133,5 +134,28 @@ inline constexpr std::array<std::string_view, 3> kFilmHosts{
     const std::optional<std::string_view> host = https_host(url);
     return host.has_value() && is_allowed_host(*host, sites);
 }
+
+// Whether `url` is what MusicKit asks Apple for to sign the user out.
+[[nodiscard]] constexpr bool is_sign_out_url(std::string_view url) noexcept {
+    constexpr std::string_view kSignOut = "/webPlayerLogout";
+    url = url.substr(0, url.find_first_of("?#"));
+    return url.size() >= kSignOut.size() &&
+           common::same_ignoring_case(url.substr(url.size() - kSignOut.size()), kSignOut);
+}
+
+// Keeps MusicKit from signing the user out at Apple by itself (#767). It does that when Apple
+// refuses a song, and a refused developer token gets the same answer as a bad sign-in. So while the
+// page has the user's sign-in, that request is refused. Set it before the page hears of the change:
+// a Sign out by the user then goes through. Safe from any thread.
+class SignOutGuard {
+  public:
+    void set_signed_in(bool signed_in) noexcept { signed_in_.store(signed_in); }
+    [[nodiscard]] bool refuses(std::string_view url) const noexcept {
+        return signed_in_.load() && is_sign_out_url(url);
+    }
+
+  private:
+    std::atomic<bool> signed_in_{false};
+};
 
 } // namespace am::daemon
