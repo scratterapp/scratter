@@ -5479,7 +5479,8 @@ TEST_CASE("the queue panel's Save makes a playlist of its songs (#725)", "[libra
         scene.frame();
         scene.press(ImGuiKey_Enter);
         CHECK(Scene::dialog() == nullptr);
-        CHECK(scene.server.requests() == before);
+        // Signing in loads the library again, so counting requests won't do.
+        CHECK(scene.library.state().add.status == am::client::SongAddStatus::None);
     }
     SECTION("in a narrow panel it goes before Clear does") {
         int with_save = 0;
