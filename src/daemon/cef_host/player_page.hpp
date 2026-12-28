@@ -178,9 +178,11 @@ async function songError(mine, error, kind = errorKind(error)) {
   if (mine !== loads || errorSent === mine) return;
   errorSent = mine;
   if (kind === 'other' || kind === 'license') {
-    // A request without an answer ends like this in Chromium, also the licence's (#810).
-    const noAnswer = /Failed to fetch/.test(`${error?.description} ${error?.message}`);
-    if (await tokenRefused()) kind = 'token'; else if (noAnswer) kind = 'network';
+    const refused = await tokenRefused();
+    // A failed request keeps its text when the connection is back before Apple is asked (#810).
+    const text = `${error?.description} ${error?.message}`;
+    const failed = /Failed to fetch|loadSegmentError/.test(text);
+    if (refused) kind = 'token'; else if (refused === null || failed) kind = 'network';
   }
   if (mine !== loads) return;
   if (mine === stopLoad && wanted !== 'play') {
@@ -191,13 +193,14 @@ async function songError(mine, error, kind = errorKind(error)) {
   sayError(songLoad, kind, error);
 }
 
-// Whether Apple refuses the developer token. When it answers a load with 401,
-// MusicKit's error doesn't say so: it's a TypeError, REQUEST_ERROR for an empty
-// body, or MEDIA_LICENSE for a licence. So this asks the address that Apple's
-// guide to developer tokens uses. Others, like /v1/storefronts/us, can be
-// answered from a cache, with 200 for any token. Not through music.api, which
-// keeps the token it had before a second amConfigure().
+// Whether Apple refuses the developer token, or null if it doesn't answer. When
+// it answers a load with 401, MusicKit's error doesn't say so: it's a TypeError,
+// REQUEST_ERROR for an empty body, or MEDIA_LICENSE for a licence. So this asks
+// the address that Apple's guide to developer tokens uses. Others, like
+// /v1/storefronts/us, can be answered from a cache, with 200 for any token. Not
+// through music.api, which keeps the token it had before a second amConfigure().
 async function tokenRefused() {
+  if (!music) return false;
   if (tokenRanOut()) return true;
   try {
     const answer = await fetch('https://api.music.apple.com/v1/test', {
@@ -207,7 +210,7 @@ async function tokenRefused() {
     });
     return answer.status === 401;
   } catch {
-    return false; // no answer, or no MusicKit
+    return null;
   }
 }
 
@@ -309,6 +312,7 @@ function onItemChanged() {
 // Turns MusicKit's play state into the contract's am:state and am:ended.
 function onPlaybackState(state) {
   const S = MusicKit.PlaybackStates;
+  watchSilence();
   if (state === S.playing) {
     // MusicKit ignores a pause() while it's still starting the song, and plays on (#798).
     if (ready && wanted === 'pause') pause();
@@ -521,7 +525,8 @@ function giveUp() {
             'network');
   ++loads;
 }
-
+)html"
+                                                R"html(
 // Loads songId and leaves it in the play state last asked for.
 async function load() {
   const mine = ++loads;
@@ -576,6 +581,12 @@ async function load() {
     started = await change;
   } catch (e) {
     songError(mine, e);
+    return;
+  }
+  // The daemon tries a lost connection with the page stopped, and am:track says it's back. But the
+  // song's details can come from the browser's cache (#810).
+  if (!started && wanted === 'stop' && mine !== stopLoad && await tokenRefused() === null) {
+    songError(mine, new Error('no answer from Apple Music'), 'network');
     return;
   }
   if (mine !== loads) return; // a newer load took over
@@ -648,6 +659,7 @@ async function play() {
     if (!moving && paused) play();
   };
   if (wouldDrop('play', again)) return;
+  watchSilence();
   starting = music.play();
   try {
     await starting;
@@ -658,16 +670,33 @@ async function play() {
   checkStarted(mine);
 }
 
-// Apple's cache can give a song's details whatever the token, and when Apple
-// then refuses to play it, MusicKit gives no error: play() and
-// changeToMediaAtIndex() succeed, and nothing plays (#767). They also answer
-// early when MusicKit is still busy with another call, so not playing yet is
-// only an error if Apple refuses the token.
+// A cache can give a song's details whatever the token, and offline too. When
+// Apple then refuses to play it or can't be reached, MusicKit gives no error:
+// play() and changeToMediaAtIndex() succeed, and nothing plays (#767, #810).
+// They also answer early when MusicKit is still busy with another call, so not
+// playing yet is only an error if Apple refuses the token or doesn't answer.
 async function checkStarted(mine) {
   const S = MusicKit.PlaybackStates;
   const silent = () => mine === loads && wanted === 'play' &&
     (music.playbackState === S.none || music.playbackState === S.stopped);
-  if (silent() && await tokenRefused() && silent()) songError(mine, kNotStarted, 'token');
+  if (!silent()) return;
+  const refused = await tokenRefused();
+  if (refused !== false && silent()) songError(mine, kNotStarted, refused ? 'token' : 'network');
+}
+
+// MusicKit says nothing when a request hangs, or while it's silent after a failed one (#810). So a
+// song that should play but hasn't for this long counts as a lost connection.
+let silence = null;
+
+function watchSilence() {
+  clearTimeout(silence);
+  const mine = loads;
+  silence = setTimeout(() => {
+    if (mine === loads && wanted === 'play' && !endSent &&
+        music.playbackState !== MusicKit.PlaybackStates.playing) {
+      songError(mine, new Error(`no sound for ${kCallLimitSeconds} seconds`), 'network');
+    }
+  }, kCallLimitSeconds * 1000);
 }
 
 // Gives MusicKit the daemon's Music-User-Token, or signs it out if there's
