@@ -660,7 +660,7 @@ async function applyUserToken() {
         const reapply = () => { if (music === instance && userToken) queueUserToken(); };
         unauthorizing.then(reapply, reapply);
       }
-      if (instance.isAuthorized) instance.musicUserToken = '';
+      if (instance.isAuthorized || instance.musicUserToken) instance.musicUserToken = '';
       if (instance.isAuthorized) console.log('user token: MusicKit is still signed in');
     }
   } catch (e) {
