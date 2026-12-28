@@ -140,6 +140,8 @@ let lastState = null;     // the last am:state line, so each is printed once
 let trackSent = false;    // am:track has been printed for this load
 let trackDone = false;    // ...with the length that actually plays
 let errorSent = 0;        // the load an am:error was last printed for
+let stopLoad = 0;         // the load amStop() began, which says nothing when it fails...
+let stopLoadFailed = false; // ...as amPlay() then loads the song once more
 let userToken = '';       // the Music-User-Token amSetUserToken() gave; '' signed out
 let appliedToken = '';    // the one of those MusicKit has been given; '' none
 let turn = Promise.resolve(); // done once the MusicKit calls so far that stop or change the song are
@@ -176,7 +178,13 @@ async function songError(mine, error, kind = errorKind(error)) {
   if (mine !== loads || errorSent === mine) return;
   errorSent = mine;
   if ((kind === 'other' || kind === 'license') && await tokenRefused()) kind = 'token';
-  if (mine === loads) sayError(songLoad, kind, error);
+  if (mine !== loads) return;
+  if (mine === stopLoad && wanted !== 'play') {
+    stopLoadFailed = true;
+    note(`the stopped song: ${kind} ${clean(error?.description || error?.message || error)}`);
+    return;
+  }
+  sayError(songLoad, kind, error);
 }
 
 // Whether Apple refuses the developer token. When it answers a load with 401,
@@ -507,7 +515,9 @@ function giveUp() {
 async function load() {
   const mine = ++loads;
   ready = false;
+  stopLoadFailed = false;
   moving = null;
+  starting = null;
   element = null;
   item = null;
   trackSent = false;
@@ -558,7 +568,7 @@ async function load() {
     return;
   }
   if (mine !== loads) return; // a newer load took over
-  if (!started && seekTo !== startAt) { // an amSeek() came meanwhile
+  if (!started && !atEnd && seekTo !== startAt) { // an amSeek() came meanwhile
     load();
     return;
   }
@@ -720,6 +730,7 @@ window.amConfigure = async (developerToken) => {
   queued = null;
   appliedToken = '';
   unconfigured = null;
+  starting = null;
   ready = false;
   ++loads;
   if (!(await musicKitLoaded())) {
@@ -821,6 +832,10 @@ window.amSimilar = (number) => {
 
 window.amPlay = () => {
   wanted = 'play';
+  if (music && stopLoadFailed) {
+    load();
+    return;
+  }
   if (music && ready && !moving) play();
 };
 
@@ -838,14 +853,23 @@ window.amStop = () => {
   const instance = music;
   const late = lateStarts.has(songId);
   const start = late ? starting : null;
-  const stopping = limited(() => instance.stop().then(() => start))
-    .catch((e) => console.log(`stop: ${clean(e?.message ?? e)}`));
+  const stopping = limited(async () => {
+    try {
+      await instance.stop();
+    } catch (e) {
+      console.log(`stop: ${clean(e?.message ?? e)}`);
+    }
+    await start?.catch(() => {}); // play() says why
+  });
   turn = Promise.all([turn, stopping]); // neither rejects
   // Stopped before it was heard from a seek's spot: MusicKit keeps that spot, and
   // forgets a play() while it stops. So the song is loaded again from its start,
   // after the play() under way, which goes on past an early stop() and would start
   // it at that spot after all.
-  if (late) load();
+  if (late) {
+    load();
+    stopLoad = loads;
+  }
 };
 
 // amSetUserToken("<token>") signs MusicKit in with a saved Music-User-Token;
@@ -918,6 +942,7 @@ window.amSeek = (seconds) => {
   atEnd = songEnd > 0 && Math.round(seconds * 1000) >= songEnd;
   if (atEnd) {
     moving = null;
+    seekTo = null;
   } else if (music && ready && !seeking && (underway || joined) && songElement() &&
              hasLoaded(element, songStart() + seconds)) {
     moving = null;

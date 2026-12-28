@@ -617,9 +617,13 @@ void Playback::let_page_back_in(const Switch& done) noexcept {
 void Playback::finish_seek() {
     const Seek done = *seeking_;
     seeking_.reset();
-    audio_.set_position_frames(frames_in(done.to, audio_.sample_rate_hz()));
-    if (source_ == TrackSource::Tone) {
-        audio_.top_up(sine_);
+    if (done.resume == PlaybackState::Stopped) {
+        audio_.set_position_frames(0); // as in set_state()
+    } else {
+        audio_.set_position_frames(frames_in(done.to, audio_.sample_rate_hz()));
+        if (source_ == TrackSource::Tone) {
+            audio_.top_up(sine_);
+        }
     }
     audio_.set_state(done.resume);
     call(hooks_.seeked);
