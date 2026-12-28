@@ -425,6 +425,12 @@ test('a media element is tapped once, when it plays, and only while it plays is 
     element.fire('playing');
     element.fire('emptied');
     assert.equal(p.nodes[0].said.at(-1), false);
+    element.paused = false;
+    element.fire('playing');
+    element.fire('waiting'); // for a part of the song that hasn't arrived
+    assert.equal(p.nodes[0].said.at(-1), false);
+    element.fire('playing');
+    assert.equal(p.nodes[0].said.at(-1), true);
 
     // One that starts by itself (autoplay) is tapped from the play event.
     const other = p.element();

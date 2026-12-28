@@ -157,6 +157,8 @@ function tap(what) {
     const stopped = () => { playing.delete(what); update(); };
     what.addEventListener('pause', stopped);
     what.addEventListener('ended', stopped);
+    // A song that waits for its next part gives only silence, and its position mustn't go on (#810).
+    what.addEventListener('waiting', stopped);
     what.addEventListener('emptied', stopped);
   }
   if (graph) {
