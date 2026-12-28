@@ -112,9 +112,9 @@ TEST_CASE("the WebView2 host refuses the test films") {
 }
 
 TEST_CASE("the WebView2 host asks for a deeper audio target") {
-    // ~170 ms, to ride out the 90 to 135 ms holes in WebView2's audio (#316).
-    CHECK(BrowserHost::audio_target_frames() == 8192);
-    CHECK(BrowserHost::audio_target_frames() > am::audio::AudioPath::kTargetFrames);
+    // 170 ms, to ride out the 90 to 135 ms holes in WebView2's audio at any rate (#316, #340).
+    CHECK(BrowserHost::audio_target() == 170ms);
+    CHECK(BrowserHost::audio_target() > am::audio::AudioPath::kTarget);
 }
 
 TEST_CASE("the WebView2 host runs the player page offline, and hears it") {
@@ -200,7 +200,9 @@ TEST_CASE("the WebView2 host's web view refuses every popup") {
     options.profile_dir = profile.path();
     options.offline = true;
     am::audio::AudioPath audio(48000);
-    auto view = am::pal::WebView::create(am::daemon::web_view_options(options, inbox, 1, audio));
+    const am::daemon::SignOutGuard sign_out;
+    auto view =
+        am::pal::WebView::create(am::daemon::web_view_options(options, inbox, 1, audio, sign_out));
     if (!view && view.error() == std::errc::no_such_file_or_directory) {
         std::printf("AM_TEST_SKIPPED: the WebView2 runtime isn't installed\n");
         return;
@@ -255,7 +257,9 @@ TEST_CASE("the player page warms Widevine up in WebView2 by itself") {
     options.profile_dir = profile.path();
     options.offline = true;
     am::audio::AudioPath audio(48000);
-    auto view = am::pal::WebView::create(am::daemon::web_view_options(options, inbox, 1, audio));
+    const am::daemon::SignOutGuard sign_out;
+    auto view =
+        am::pal::WebView::create(am::daemon::web_view_options(options, inbox, 1, audio, sign_out));
     if (!view && view.error() == std::errc::no_such_file_or_directory) {
         std::printf("AM_TEST_SKIPPED: the WebView2 runtime isn't installed\n");
         return;
