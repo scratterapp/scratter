@@ -1,7 +1,8 @@
 #pragma once
 
 // Starting the daemon at login, without opening the window (#444). One entry per user, named after
-// common::kAppName. Calls may touch the disk or the registry. Never call them from the audio
+// common::kAppName. The user can also turn it off outside the app; spec 3.4.1 says where each
+// platform keeps that. Calls may touch the disk or the registry. Never call them from the audio
 // thread.
 //
 //   std::errc::function_not_supported   this platform's version isn't written yet
@@ -14,16 +15,28 @@
 
 namespace am::pal {
 
-// Whether the login entry is there and turned on.
+// Whether the login entry is there and the system will run it: false if the user turned it off in
+// Task Manager or their desktop's settings. Doesn't look at which program it starts.
 [[nodiscard]] std::expected<bool, std::error_code> login_start_enabled();
 
 // Adds the login entry, or replaces it, so `program` runs with `args` at login with no terminal or
-// console window. `program` is a full path, .exe included. An empty or relative path, or a NUL, \r
-// or \n in it or in an argument, fails with std::errc::invalid_argument.
+// console window. Also turns it back on if the user turned it off outside the app, so call it only
+// when the user asks for it.
+//
+// `program` is a full path, on Windows with the .exe. The daemon gets each argument exactly as
+// given here, spaces, quotes and % included. It can start in any folder, so an argument that names
+// a file needs its full path too.
+//
+// With one of these, nothing has changed:
+//   std::errc::invalid_argument            `program` is empty or relative, it or an argument has a
+//                                          NUL, \r or \n in it or isn't UTF-8, or the entry can't
+//                                          hold the command (spec 3.4.1)
+//   std::errc::no_such_file_or_directory   there's no file at `program`
 [[nodiscard]] std::expected<void, std::error_code>
 enable_login_start(const std::filesystem::path& program, std::span<const std::string> args = {});
 
-// Removes the login entry. Removing one that isn't there succeeds.
+// Removes the login entry, and any mark that it was turned off. Removing one that isn't there
+// succeeds.
 [[nodiscard]] std::expected<void, std::error_code> disable_login_start();
 
 } // namespace am::pal
