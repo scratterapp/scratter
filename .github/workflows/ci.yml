@@ -383,11 +383,11 @@ jobs:
             if git diff --quiet HEAD^ HEAD -- .github/actions/configure CMakeLists.txt CMakePresets.json cmake 'src/**/CMakeLists.txt'; then
               answers=(-C "$PWD/.checks.cmake")
             fi
-            deps_args=()
-            if [ -d "$RUNNER_TEMP/deps-cache" ] && git diff --quiet HEAD^ HEAD -- src/client/CMakeLists.txt src/net/CMakeLists.txt tests/CMakeLists.txt cmake/WebView2.cmake; then
-              deps_args=(-DAM_DEPS_CACHE_DIR="$RUNNER_TEMP/deps-cache")
-            fi
-            (cd "$base" && cmake --preset linux-debug "${answers[@]}" "${deps_args[@]}" -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 > "$RUNNER_TEMP/base.log") || { cat "$RUNNER_TEMP/base.log"; exit 1; }
+            # The dependencies' sources hold there too, unless their versions changed, which
+            # cmake/BuildSpeed.cmake notices. They go where a download would, so the paths match.
+            mkdir -p "$base/build/linux-debug/_deps"
+            cp -R build/linux-debug/_deps/*-src cmake/Dependencies.cmake "$base/build/linux-debug/_deps"
+            (cd "$base" && cmake --preset linux-debug "${answers[@]}" -DAM_DEPS_CACHE_DIR="$base/build/linux-debug/_deps" -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 > "$RUNNER_TEMP/base.log") || { cat "$RUNNER_TEMP/base.log"; exit 1; }
             python3 -I tools/tidy/affected.py --base "$base" --scan-deps clang-scan-deps-23 > "$RUNNER_TEMP/affected"
             mapfile -t files < <(sed -E 's/[][().+*?^$|{}\\]/\\&/g; s/.*/^&$/' "$RUNNER_TEMP/affected")
             echo "${#files[@]} files to check"
@@ -585,16 +585,9 @@ jobs:
           key: ccache-windows-msvc-debug-${{ github.sha }}
           restore-keys: ccache-windows-msvc-debug-
       - name: Configure
-        # ccache can't cache MSVC's defaults: debug info in a shared .pdb (/Zi)
-        # and precompiled headers. The policy makes the dependencies follow the
-        # debug info setting too.
         uses: ./.github/actions/configure
         with:
           preset: windows-msvc-debug
-          options: >-
-            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
-            -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
-            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
       - name: Build
         run: cmake --build --preset windows-msvc-debug
       - name: Save ccache
@@ -648,14 +641,9 @@ jobs:
           key: ccache-windows-msvc-asan-${{ github.sha }}
           restore-keys: ccache-windows-msvc-asan-
       - name: Configure
-        # The flags are for ccache, as in windows-build.
         uses: ./.github/actions/configure
         with:
           preset: windows-msvc-asan
-          options: >-
-            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
-            -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
-            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
       - name: Build
         run: cmake --build --preset windows-msvc-asan
       - name: Save ccache
