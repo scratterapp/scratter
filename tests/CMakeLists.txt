@@ -57,6 +57,7 @@ set(AM_TESTS
     test_catalog_parser
     test_developer_token
     test_music_api
+    test_token_update
     test_player_page
     test_catalog_search
     test_user_library
@@ -251,6 +252,10 @@ target_compile_definitions(test_catalog_parser PRIVATE
 # The developer token and the API requests, which are am_net's too.
 target_link_libraries(test_developer_token PRIVATE am_net)
 target_link_libraries(test_music_api PRIVATE am_net)
+target_link_libraries(test_token_update PRIVATE am_net)
+if(WIN32)
+    target_link_libraries(test_token_update PRIVATE ws2_32)
+endif()
 
 # am-ui's catalog search, against the local HTTP server and the saved samples.
 target_link_libraries(test_catalog_search PRIVATE am_client_search)

@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <expected>
@@ -69,6 +70,10 @@ namespace am::daemon {
 
 class TokenReader {
   public:
+    // NewToken: the page refused the last one, so getting it again is an error. Without this, a
+    // song Apple answers from its cache loads with a refused token and stays silent (#767).
+    enum class Want : std::uint8_t { AnyToken, NewToken };
+
     using Read = std::function<std::expected<std::string, std::string>()>;
 
     struct Result {
@@ -95,7 +100,10 @@ class TokenReader {
     }
 
     // A read already under way answers this request instead.
-    void start(std::uint64_t request) {
+    void start(std::uint64_t request, Want want = Want::AnyToken) {
+        if (want == Want::NewToken) {
+            want_ = want; // until take(), also when a sign-in asks for any token meanwhile
+        }
         std::lock_guard lock(shared_->mutex);
         shared_->wanted = request;
         if (shared_->reading) {
@@ -120,8 +128,24 @@ class TokenReader {
     }
 
     [[nodiscard]] std::optional<Result> take() {
-        std::lock_guard lock(shared_->mutex);
-        return std::exchange(shared_->result, std::nullopt);
+        std::optional<Result> result;
+        {
+            std::lock_guard lock(shared_->mutex);
+            result = std::exchange(shared_->result, std::nullopt);
+        }
+        if (!result) {
+            return result;
+        }
+        const Want want = std::exchange(want_, Want::AnyToken);
+        if (result->token) {
+            const std::size_t hash = std::hash<std::string>{}(*result->token);
+            if (std::exchange(last_hash_, hash) == hash && want == Want::NewToken) {
+                net::wipe_secret(*result->token);
+                result->token = std::unexpected("the keyring has no newer developer token; sign "
+                                                "one and import it with `amapi token import`");
+            }
+        }
+        return result;
     }
 
   private:
@@ -152,6 +176,8 @@ class TokenReader {
     };
     std::shared_ptr<Shared> shared_;
     Read read_;
+    Want want_ = Want::AnyToken;
+    std::optional<std::size_t> last_hash_; // of the last token handed out
     static inline std::atomic<int> running_{0};
 };
 
