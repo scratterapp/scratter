@@ -16,7 +16,7 @@ Desktop Apple Music users on Linux (particularly rolling-release distributions l
 |**License & Ecosystem**|v1: Abandoned FOSS<br><br>  <br><br>v2: Proprietary / Closed-source|Proprietary (Windows-only)|**100% Open-Source** with first-class Arch Linux (`PKGBUILD`) & Windows support|
 |**UI & Catalog Engine**|Full Chromium DOM + JS Framework|Hybrid XAML + WebView2 runtime|**Native C++23 + Dear ImGui** (SDL3: OpenGL/Vulkan, Direct3D) + `libcurl` + `simdjson`|
 |**Idle System RAM**|650 MB – 1.2 GB RAM|500 MB – 900 MB RAM|**Less than 115 MB** (daemon only) / **Less than 160 MB** (with UI open)|
-|**Window Close Behavior**|Minimizes full browser to tray (keeps DOM & GPU process alive)|Keeps heavy background processes resident|**True `mpd`-style detach:** `am-ui` exits completely; re-attaches in **less than 100 ms**|
+|**Window Close Behavior**|Minimizes full browser to tray (keeps DOM & GPU process alive)|Keeps heavy background processes resident|**True `mpd`-style detach:** `am-ui` exits completely; re-attaches in **less than 100 ms** (Windows; on Linux closing it quits, until there's a tray icon)|
 |**VRAM Consumed While Gaming**|250 MB – 600 MB (DOM textures & Skia caches)|150 MB – 400 MB|**0 MB** (UI closed) / **~12 MB** (UI minimized with swapchain suspended)|
 |**In-Game GPU & VRR Impact**|**High:** Background compositor ticks cause GPU context switches & break G-Sync/FreeSync|**Moderate-High:** Secondary DWM swapchain overhead|**Zero:** Daemon runs with `--disable-gpu`; UI suspends draw calls on unfocus or detaches completely|
 |**Audio Path**|Chromium generic internal mixer|Windows shared mixer (`audiodg.exe`)|**In-memory PCM tap (`CefAudioHandler`)** $\rightarrow$ lock-free SPSC buffer $\rightarrow$ direct `PipeWire` / `WASAPI`|
@@ -35,6 +35,6 @@ The scratterd column is the design target. Measured so far (2026-10-19): 0 MB of
         
     - **Event-Driven Occlusion Suspension:** `am-ui` uses lightweight immediate-mode rendering (~2,000 vertices drawn in under 30 microseconds) only so it doesn't steal CPU cycles or L3 cache from games. The moment you Alt-Tab into a game or minimize the window, `am-ui` halts all spectrum updates and **suspends swapchain presentation completely (0 draw calls/sec)**.
         
-    - **Total Swapchain Teardown on Close:** While gaming, you can close `am-ui` entirely. The window and GPU context are destroyed (0 MB VRAM, zero swapchains), while `scratterd` plays your queue seamlessly in the background at less than 0.5% CPU, controlled via hardware media keys (`MPRIS v2` / `SMTC`).
+    - **Total Swapchain Teardown on Close:** While gaming on Windows, you can close `am-ui` entirely (on Linux, closing it quits; minimize it instead). The window and GPU context are destroyed (0 MB VRAM, zero swapchains), while `scratterd` plays your queue seamlessly in the background at less than 0.5% CPU, controlled via hardware media keys (`SMTC`).
         
 4. **Real-Time Audio Ownership:** Existing clients let the web browser output audio however it wants. By intercepting decoded float PCM frames in memory and driving `PipeWire` and `WASAPI` directly from a pinned, cache-aligned SPSC ring buffer with clock-drift compensation, we achieve deterministic, glitch-free audio transport even under 100% gaming CPU/GPU load.

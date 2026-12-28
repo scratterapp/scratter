@@ -102,12 +102,31 @@ struct SignInAnswer {
     std::vector<std::pair<std::string, std::string>> headers;
 };
 
-[[nodiscard]] inline std::vector<std::pair<std::string, std::string>> sign_in_answer_headers() {
+inline constexpr std::string_view kSignInStrictCsp =
+    "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+inline constexpr std::string_view kSignInDoneCsp =
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; "
+    "frame-ancestors 'none'";
+
+// MusicKit's authorize() may submit a hidden form to Apple's sign-in hosts, so form-action allows
+// https://*.apple.com rather than 'none' (#298).
+[[nodiscard]] inline std::string sign_in_page_csp(std::string_view nonce) {
+    std::string policy = "default-src 'none'; script-src 'nonce-";
+    policy += nonce;
+    policy += "' https://js-cdn.music.apple.com; style-src 'unsafe-inline'; "
+              "connect-src 'self' https://*.music.apple.com https://*.itunes.apple.com; "
+              "base-uri 'none'; form-action https://*.apple.com; frame-ancestors 'none'";
+    return policy;
+}
+
+[[nodiscard]] inline std::vector<std::pair<std::string, std::string>>
+sign_in_answer_headers(std::string_view csp = kSignInStrictCsp) {
     return {
         {"Cache-Control", "no-store"},
         {"Referrer-Policy", "strict-origin"},
         {"X-Content-Type-Options", "nosniff"},
-        {"Content-Security-Policy", "frame-ancestors 'none'"},
+        {"Content-Security-Policy", std::string(csp)},
     };
 }
 
@@ -124,8 +143,9 @@ body{font:16px/1.5 system-ui,sans-serif;max-width:32em;margin:4em auto;padding:0
 )css";
 
 // MusicKit's storage is replaced with in-memory stand-ins, so nothing reaches the browser's profile
-// (#297). `developer_token` must have passed configure_script().
-[[nodiscard]] inline std::string sign_in_page_html(std::string_view developer_token) {
+// (#297). `developer_token` must have passed configure_script(), and `nonce` must be base64url.
+[[nodiscard]] inline std::string sign_in_page_html(std::string_view developer_token,
+                                                   std::string_view nonce) {
     std::string html = R"html(<!doctype html>
 <html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -143,7 +163,9 @@ button:disabled{opacity:.5;cursor:default}
     html += R"html( can play whole songs. Apple's sign-in opens in a new window.</p>
 <button id="go" disabled>Loading…</button>
 <p id="note" role="status"></p>
-<script>
+<script nonce=")html";
+    html += nonce;
+    html += R"html(">
 // Plain objects with Storage's methods, which keep everything in memory, gone
 // with the page; MusicKit uses no more.
 (() => {
@@ -165,7 +187,9 @@ button:disabled{opacity:.5;cursor:default}
 })();
 </script>
 <script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js"></script>
-<script>
+<script nonce=")html";
+    html += nonce;
+    html += R"html(">
 "use strict";
 const go = document.getElementById("go"), note = document.getElementById("note");
 const forget = () => { try { localStorage.clear(); sessionStorage.clear(); } catch (e) {} };
@@ -282,9 +306,9 @@ class SignInServer {
     };
 
     // `peer_is_ours`: from 127.0.0.1 and this user. `developer_token` must have passed
-    // configure_script().
+    // configure_script(). `nonce` is fresh per request, for GET /'s CSP.
     [[nodiscard]] Result answer(const SignInRequest& request, bool peer_is_ours,
-                                std::string_view developer_token) {
+                                std::string_view developer_token, const SignInSecret& nonce) {
         if (!peer_is_ours || request.host != host_) {
             return {.answer = text(403, "Forbidden"), .ended = std::nullopt};
         }
@@ -292,13 +316,14 @@ class SignInServer {
             return {.answer = with_headers({.status = 200,
                                             .content_type = "text/html; charset=utf-8",
                                             .body = sign_in_done_html(saved_),
-                                            .headers = {}}),
+                                            .headers = {}},
+                                           kSignInDoneCsp),
                     .ended = std::nullopt};
         }
         if (ended_) {
             return {.answer = text(404, "Not found"), .ended = std::nullopt};
         }
-        Result result = answer_page(request, developer_token);
+        Result result = answer_page(request, developer_token, nonce);
         if (result.ended) {
             if (result.ended->sign_in == PageSignIn::SignedIn) {
                 saved_ = SignInSaved::Saving;
@@ -330,16 +355,20 @@ class SignInServer {
     SignInServer& operator=(SignInServer&&) = delete;
 
   private:
-    [[nodiscard]] Result answer_page(const SignInRequest& request,
-                                     std::string_view developer_token) {
+    [[nodiscard]] Result answer_page(const SignInRequest& request, std::string_view developer_token,
+                                     const SignInSecret& nonce) {
         if (request.method == "GET" && request.path == "/") {
             if (!has_session(request.cookie)) {
                 return {.answer = text(403, "Forbidden"), .ended = std::nullopt};
             }
-            SignInAnswer page = with_headers({.status = 200,
-                                              .content_type = "text/html; charset=utf-8",
-                                              .body = sign_in_page_html(developer_token),
-                                              .headers = {}});
+            std::string nonce_text = base64url(nonce);
+            SignInAnswer page =
+                with_headers({.status = 200,
+                              .content_type = "text/html; charset=utf-8",
+                              .body = sign_in_page_html(developer_token, nonce_text),
+                              .headers = {}},
+                             sign_in_page_csp(nonce_text));
+            net::wipe_secret(nonce_text);
             return {.answer = std::move(page), .ended = std::nullopt};
         }
         if (request.method == "POST" && request.path == "/token") {
@@ -356,8 +385,8 @@ class SignInServer {
         std::string cookie;
     };
 
-    [[nodiscard]] static SignInAnswer with_headers(SignInAnswer answer) {
-        auto headers = sign_in_answer_headers();
+    [[nodiscard]] static SignInAnswer with_headers(SignInAnswer answer, std::string_view csp) {
+        auto headers = sign_in_answer_headers(csp);
         headers.insert(headers.end(), std::make_move_iterator(answer.headers.begin()),
                        std::make_move_iterator(answer.headers.end()));
         answer.headers = std::move(headers);

@@ -198,10 +198,6 @@ int open_uri(sd_bus_message*, void*, sd_bus_error* error) {
     return sd_bus_error_set(error, SD_BUS_ERROR_NOT_SUPPORTED, "OpenUri isn't supported");
 }
 
-int do_nothing(sd_bus_message* call, void*, sd_bus_error*) {
-    return sd_bus_reply_method_return(call, nullptr);
-}
-
 #define AM_GETTER(name)                                                                            \
     int name(sd_bus*, const char*, const char*, const char*, sd_bus_message* reply,                \
              [[maybe_unused]] void* userdata, sd_bus_error*)
@@ -313,8 +309,8 @@ constexpr auto kEmits = SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE;
 const sd_bus_vtable kRootVtable[] = {
     SD_BUS_VTABLE_START(0),
     SD_BUS_METHOD("Raise", "", "", simple_request<Kind::Raise>, 0),
-    SD_BUS_METHOD("Quit", "", "", do_nothing, 0),
-    SD_BUS_PROPERTY("CanQuit", "b", get_false, 0, kConst),
+    SD_BUS_METHOD("Quit", "", "", simple_request<Kind::Quit>, 0),
+    SD_BUS_PROPERTY("CanQuit", "b", get_true, 0, kConst),
     SD_BUS_PROPERTY("CanRaise", "b", get_true, 0, kConst),
     SD_BUS_PROPERTY("DesktopEntry", "s", get_desktop_entry, 0, kConst),
     SD_BUS_PROPERTY("HasTrackList", "b", get_false, 0, kConst),
