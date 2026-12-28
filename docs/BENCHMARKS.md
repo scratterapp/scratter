@@ -209,14 +209,27 @@ Then for 90 seconds, all three at once, now with the most the page's process own
 
 | Date | Change | CPU playing | Most | Later |
 | --- | --- | --- | --- | --- |
-| 2026-12-27 | `main` at 246144b | 14.1% | 211 MB | 170 to 183 MB |
-| 2026-12-27 | The line above | 4.6% | 100 MB | 32 to 49 MB (in a 9-minute run) |
-| 2026-12-27 | JavaScript cleans up sooner, and the sound output runs in the daemon, without a process of its own (20 MB) | 4.7% | 43 MB | 30 to 43 MB |
+| 2026-12-27 | `main` at 246144b | 11.8% | 212 MB | 171 to 183 MB |
+| 2026-12-27 | The line above | 3.9% | 101 MB | 32 to 49 MB (in a 9-minute run) |
+| 2026-12-27 | JavaScript cleans up sooner | 4.1% | 44 MB | 30 to 44 MB |
 
 None of the three keeps growing: it's garbage that Chromium hasn't cleaned up yet.
-The last line's change also keeps 4 MB of what the page downloads in memory. Left to
-itself Chromium kept 55 MB of 100 MB of downloads, in the daemon. The tone downloads
-nothing, so the table doesn't show it.
+
+The last line's change also limits the downloads Chromium keeps in the daemon's
+memory. The tone downloads nothing, so the table doesn't show it. After 48 MB in 150
+pieces, then the last 24 pieces (7.7 MB) again:
+
+| Limit | Daemon's own memory | Pieces downloaded twice |
+| --- | --- | --- |
+| None | 66 MB | 0 |
+| 4 MB | 25 MB | 24 |
+| 8 MB | 30 MB | 2 |
+| 12 MB | 34 MB | 0 |
+| 16 MB, the one in use | 39 MB | 0 |
+| 24 MB | 47 MB | 0 |
+
+16 MB holds about 8 minutes at 256 kbps, so most songs can repeat without being
+downloaded again.
 
 ## Windows
 

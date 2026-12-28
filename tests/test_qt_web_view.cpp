@@ -360,29 +360,6 @@ int parent_of(int pid) {
     return parent;
 }
 
-// Whether `pid` is this program or came from it.
-bool is_ours(int pid) {
-    while (pid > 1 && pid != ::getpid()) {
-        pid = parent_of(pid);
-    }
-    return pid == ::getpid();
-}
-
-// The command lines of everything this program started.
-std::vector<std::string> child_commands() {
-    std::vector<std::string> commands;
-    std::error_code error;
-    for (const auto& entry : std::filesystem::directory_iterator("/proc", error)) {
-        const std::string name = entry.path().filename().string();
-        int pid = 0;
-        if (std::from_chars(name.data(), name.data() + name.size(), pid).ec == std::errc{} &&
-            pid != ::getpid() && is_ours(pid)) {
-            commands.push_back(read_file(entry.path() / "cmdline"));
-        }
-    }
-    return commands;
-}
-
 // The memory this program asked for itself, in MB.
 int own_megabytes() {
     const std::string status = read_file("/proc/self/status");
@@ -405,7 +382,11 @@ int kill_renderers() {
             !read_file(entry.path() / "cmdline").contains("--type=renderer")) {
             continue;
         }
-        if (is_ours(pid) && ::kill(pid, SIGKILL) == 0) {
+        int above = pid;
+        while (above > 1 && above != ::getpid()) {
+            above = parent_of(above);
+        }
+        if (above == ::getpid() && ::kill(pid, SIGKILL) == 0) {
             ++killed;
         }
     }
@@ -447,6 +428,7 @@ class RedirectServer {
     [[nodiscard]] const std::string& origin() const { return origin_; }
     [[nodiscard]] int starts() const { return starts_; }
     [[nodiscard]] int ends() const { return ends_; }
+    [[nodiscard]] int pieces() const { return pieces_; }
 
   private:
     void serve() {
@@ -464,6 +446,7 @@ class RedirectServer {
             ends_ += request.starts_with("GET /end") ? 1 : 0;
             // A download a browser may keep for a day.
             const bool piece = request.starts_with("GET /piece");
+            pieces_ += piece ? 1 : 0;
             const std::string answer =
                 (piece   ? "HTTP/1.1 200 OK\r\nCache-Control: max-age=86400\r\n"
                  : start ? "HTTP/1.1 302 Found\r\nLocation: " + end_ + "\r\n"
@@ -489,6 +472,7 @@ class RedirectServer {
     std::string end_;
     std::atomic<int> starts_ = 0;
     std::atomic<int> ends_ = 0;
+    std::atomic<int> pieces_ = 0;
     std::thread thread_;
 };
 
@@ -868,7 +852,7 @@ TEST_CASE("WebView shows a page of any size") {
     CHECK(seen.wait_line("am:big html CSS1Compat"));
 }
 
-TEST_CASE("WebView keeps little of what a page downloads in memory") {
+TEST_CASE("WebView keeps a song's worth of what a page downloads, and no more") {
     Seen seen;
     const RedirectServer server;
     REQUIRE(server.ready());
@@ -882,6 +866,12 @@ TEST_CASE("WebView keeps little of what a page downloads in memory") {
                                              "    bytes += (await got.arrayBuffer()).byteLength;"
                                              "  }"
                                              "  say(`am:downloaded ${bytes}`);"
+                                             "  for (let i = 52; i < 60; ++i) {"
+                                             "    await (await fetch('" +
+                                             server.origin() +
+                                             "/piece' + i)).arrayBuffer();"
+                                             "  }"
+                                             "  say('am:again');"
                                              "})();");
     WebView::Options options = options_for(seen, pages);
     options.allows = [](const UrlRequest&) { return true; };
@@ -893,7 +883,9 @@ TEST_CASE("WebView keeps little of what a page downloads in memory") {
     const int before = own_megabytes();
     REQUIRE(load_page(*view, seen, "downloads.html"));
     REQUIRE(seen.wait_line("am:downloaded 60000000"));
-    CHECK(own_megabytes() - before < 25);
+    CHECK(own_megabytes() - before < 35); // 59 without a limit
+    REQUIRE(seen.wait_line("am:again"));
+    CHECK(server.pieces() == 60); // the last 8 MB came from memory
 }
 
 TEST_CASE("WebView ends a load page() has nothing for with status 0") {
@@ -996,10 +988,6 @@ TEST_CASE("WebView hands a page's Web Audio to on_audio() at the rate asked for"
     CHECK(seen.wait_line("am:tone 44100"));
     REQUIRE(heard.wait_for(kRate * 3 / 2));
     check_tone(heard, 0, kRate, 1000.0, 0.5 / std::sqrt(2.0));
-    // Nor does playing take a process of its own.
-    CHECK(std::ranges::none_of(child_commands(), [](const std::string& command) {
-        return command.contains("audio.mojom.AudioService");
-    }));
     CHECK(heard.biggest_block.load() <= 1024);
 
     // Another page: the tone's page has gone, and with it its audio.
