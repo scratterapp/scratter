@@ -215,6 +215,18 @@ struct CatalogSearch::Impl {
     std::uint64_t pending_artist = 0; // 0 for none
     net::RequestId artist_request = 0;
     std::uint64_t requested_artist = 0;
+    // The song whose artist or album is wanted, and the request out for it. `number`
+    // tells whether it's still the one asked for last.
+    struct WantedParent {
+        std::uint64_t song_id = 0;
+        net::SongParent kind = net::SongParent::Artist;
+        std::uint64_t number = 0;
+    };
+    std::uint64_t parents_asked = 0;
+    std::optional<WantedParent> pending_parent;
+    WantedParent requested_parent;
+    net::RequestId parent_request = 0; // 0 for none
+    std::optional<FoundParent> found_parent;
     // The charts, the request out for them, and when to ask again (nothing: at
     // once). `charts_wanted` waits for the search thread.
     Charts charts;
@@ -326,6 +338,21 @@ struct CatalogSearch::Impl {
         wake();
     }
 
+    // The same for a song's artist or album.
+    void fail_parent(const std::optional<WantedParent>& wanted, const std::string& problem) {
+        if (!wanted) {
+            return;
+        }
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || wanted->number != parents_asked) {
+                return;
+            }
+            found_parent = FoundParent{.kind = wanted->kind, .problem = problem};
+        }
+        wake();
+    }
+
     // The charts didn't come, or can't be asked for.
     void fail_charts() {
         {
@@ -347,8 +374,8 @@ struct CatalogSearch::Impl {
         for (;;) {
             for (;;) {
                 promote_due_retries();
-                if (stopping || pending.has_value() || pending_artist != 0 || charts_wanted ||
-                    !lookup_wanted.empty()) {
+                if (stopping || pending.has_value() || pending_artist != 0 || pending_parent ||
+                    charts_wanted || !lookup_wanted.empty()) {
                     break;
                 }
                 if (lookup_retries.empty()) {
@@ -364,6 +391,7 @@ struct CatalogSearch::Impl {
             pending.reset();
             const std::uint64_t search = state.searches;
             const std::uint64_t artist_id = std::exchange(pending_artist, 0);
+            const std::optional<WantedParent> parent = std::exchange(pending_parent, std::nullopt);
             const bool want_charts = std::exchange(charts_wanted, false);
 
             if (token.empty()) {
@@ -392,6 +420,7 @@ struct CatalogSearch::Impl {
                         fail(search, {SearchStatus::NoToken, read.error()});
                     }
                     fail_artist(artist_id, {SearchStatus::NoToken, read.error()});
+                    fail_parent(parent, read.error());
                     if (want_charts) {
                         fail_charts();
                     }
@@ -417,6 +446,7 @@ struct CatalogSearch::Impl {
                         fail(search, *started);
                     }
                     fail_artist(artist_id, *started);
+                    fail_parent(parent, started->message);
                     if (want_charts) {
                         fail_charts();
                     }
@@ -456,6 +486,14 @@ struct CatalogSearch::Impl {
                 artist_request = http->get(
                     net::catalog_artist_request(token, store(), artist_id, options.origin));
                 requested_artist = artist_id;
+            }
+            if (parent && parent->number == parents_asked) {
+                if (parent_request != 0) {
+                    http->cancel(parent_request);
+                }
+                parent_request = http->get(net::catalog_song_parent_request(
+                    token, store(), parent->song_id, parent->kind, options.origin));
+                requested_parent = *parent;
             }
         }
     }
@@ -539,9 +577,11 @@ struct CatalogSearch::Impl {
     void on_response(const net::HttpResponse& response) {
         Lookup lookup;
         bool for_charts = false;
+        bool for_parent = false;
         {
             const std::scoped_lock lock(mutex);
             for_charts = charts_request != 0 && response.id == charts_request;
+            for_parent = parent_request != 0 && response.id == parent_request;
             const auto asked = lookup_requests.find(response.id);
             if (asked != lookup_requests.end()) {
                 lookup = std::move(asked->second);
@@ -558,6 +598,10 @@ struct CatalogSearch::Impl {
         }
         if (for_charts) {
             on_charts_response(response);
+            return;
+        }
+        if (for_parent) {
+            on_parent_response(response);
             return;
         }
         if (!is_current(response.id)) {
@@ -614,6 +658,35 @@ struct CatalogSearch::Impl {
                 artist.status = outcome.error().status;
                 artist.message = std::move(outcome.error().message);
             }
+        }
+        wake();
+    }
+
+    // On the HTTP thread: a song's artist or album.
+    void on_parent_response(const net::HttpResponse& response) {
+        WantedParent wanted;
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || response.id != parent_request) {
+                return;
+            }
+            parent_request = 0;
+            wanted = requested_parent;
+            if (response.status == 401) {
+                net::wipe_secret(token); // read the keyring again next time
+            }
+        }
+        std::expected<FoundParent, Failure> found = read_parent(response, wanted.kind);
+        if (!found) {
+            fail_parent(wanted, found.error().message);
+            return;
+        }
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || wanted.number != parents_asked) {
+                return;
+            }
+            found_parent = std::move(*found);
         }
         wake();
     }
@@ -704,6 +777,43 @@ struct CatalogSearch::Impl {
         }
         loaded->page = *page;
         return loaded;
+    }
+
+    static std::expected<FoundParent, Failure> read_parent(const net::HttpResponse& response,
+                                                           net::SongParent kind) {
+        if (std::optional<Failure> refused = refusal(response)) {
+            return std::unexpected(std::move(*refused));
+        }
+        auto parser = net::CatalogParser::create_for(response.body.size(), kMaxAnswerBytes);
+        auto arena = common::LinearArena::create(kPageArenaBytes);
+        if (!parser || !arena) {
+            return std::unexpected(Failure{.message = "Out of memory for Apple's answer"});
+        }
+        const auto unreadable = [](net::ParseError error) {
+            return std::unexpected(Failure{.message = "Can't read Apple's answer (" +
+                                                      std::string{to_string(error)} + ")"});
+        };
+        FoundParent found{.kind = kind};
+        if (kind == net::SongParent::Artist) {
+            const auto page = parser->parse_artist(response.body, *arena);
+            if (!page) {
+                return unreadable(page.error());
+            }
+            found.artist_id = page->artist.id;
+            found.name = page->artist.name;
+            return found;
+        }
+        const auto album = parser->parse_album(response.body, *arena);
+        if (!album) {
+            return unreadable(album.error());
+        }
+        found.id = album->id;
+        found.name = album->title.empty() ? std::string_view{"Untitled album"} : album->title;
+        found.by = album->artist;
+        found.href = album->href;
+        found.artwork_url = album->artwork.url_template;
+        found.artwork_width = album->artwork.width;
+        return found;
     }
 
     std::expected<std::shared_ptr<SearchPage>, Failure> read(const net::HttpResponse& response,
@@ -832,6 +942,36 @@ void CatalogSearch::open_artist(std::uint64_t id, std::string_view name) {
         start_thread();
     }
     impl_->work_changed.notify_one();
+}
+
+void CatalogSearch::find_parent(std::uint64_t song_id, net::SongParent kind) {
+    if (song_id == 0) {
+        return;
+    }
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        impl_->found_parent.reset();
+        impl_->pending_parent =
+            Impl::WantedParent{.song_id = song_id, .kind = kind, .number = ++impl_->parents_asked};
+        start_thread();
+    }
+    impl_->work_changed.notify_one();
+}
+
+std::optional<FoundParent> CatalogSearch::take_parent() {
+    const std::scoped_lock lock(impl_->mutex);
+    return std::exchange(impl_->found_parent, std::nullopt);
+}
+
+void CatalogSearch::forget_parent() {
+    const std::scoped_lock lock(impl_->mutex);
+    ++impl_->parents_asked;
+    if (impl_->parent_request != 0) {
+        impl_->http->cancel(impl_->parent_request);
+        impl_->parent_request = 0;
+    }
+    impl_->pending_parent.reset();
+    impl_->found_parent.reset();
 }
 
 void CatalogSearch::load_charts() {

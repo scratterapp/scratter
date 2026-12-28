@@ -776,11 +776,13 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     CHECK(decode_body<SignInPageBody>(page).error() == BodyError::WrongSize);
 }
 
-TEST_CASE("Play, Pause, Stop, Next, Previous, QueueGet and QueueClear are header-only frames",
+TEST_CASE("Play, Pause, Stop, Next, Previous, QueueGet, QueueClear, Quit and WindowClosing are "
+          "header-only",
           "[ipc][messages]") {
     for (const Opcode opcode :
          {Opcode::PlayReq, Opcode::PauseReq, Opcode::StopReq, Opcode::NextTrackReq,
-          Opcode::PreviousTrackReq, Opcode::QueueGetReq, Opcode::QueueClearReq}) {
+          Opcode::PreviousTrackReq, Opcode::QueueGetReq, Opcode::QueueClearReq, Opcode::QuitReq,
+          Opcode::QuitEvent, Opcode::WindowClosingReq}) {
         const auto frame = encode_header(header_for(opcode));
         const auto header = validate_frame(frame);
         REQUIRE(header.has_value());

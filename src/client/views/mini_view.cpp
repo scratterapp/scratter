@@ -58,6 +58,7 @@ bool MiniView::draw(const Fonts& fonts, const DaemonState& state, const Telemetr
         telemetry.mapped() ? telemetry.snapshot().pts_micros : state.position_micros;
     const std::uint64_t length = loaded ? state.track_duration_micros : 0;
     seek_.follow(state, daemon_position, length);
+    seek_.skip(keys.skips, daemon_position, length, link);
 
     if (keys.toggle && loaded) {
         link.toggle();

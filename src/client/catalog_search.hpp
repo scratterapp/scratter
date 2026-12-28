@@ -14,6 +14,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -66,6 +67,20 @@ struct ArtistState {
     SearchStatus status = SearchStatus::Idle;
     std::string message;
     std::shared_ptr<const LoadedArtist> page;
+};
+
+// What find_parent() came to: the song's artist or album, or why there's none.
+struct FoundParent {
+    net::SongParent kind = net::SongParent::Artist;
+    std::string problem{}; // empty: found
+    std::uint64_t artist_id = 0;
+    std::string name{};
+    // An album's only.
+    std::string id{};
+    std::string by{};
+    std::string href{};
+    std::string artwork_url{};
+    std::uint32_t artwork_width = 0;
 };
 
 // A failure that may pass isn't reported: that id is asked again later.
@@ -133,6 +148,13 @@ class CatalogSearch {
     // call them until then.
     void open_artist(std::uint64_t id, std::string_view name);
     [[nodiscard]] ArtistState artist() const;
+
+    // Looks up which artist or album `song_id` is from (#726), instead of the one asked
+    // for before. take_parent() has the answer, once.
+    void find_parent(std::uint64_t song_id, net::SongParent kind);
+    [[nodiscard]] std::optional<FoundParent> take_parent();
+    // Nobody waits for it anymore.
+    void forget_parent();
 
     // Empty or invalid means the options' storefront.
     void set_storefront(std::string_view storefront);

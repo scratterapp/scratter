@@ -450,6 +450,18 @@ struct DaemonLink::Impl {
             publish([](DaemonState& s) { ++s.raise_count; });
             return true;
         }
+        case Opcode::QuitEvent: {
+            if (!expect_no_body(payload)) {
+                return false;
+            }
+            // Before the hello's answer, it's meant for the windows open until now.
+            publish([](DaemonState& s) {
+                if (s.status == LinkStatus::Connected) {
+                    s.daemon_quits = true;
+                }
+            });
+            return true;
+        }
         case Opcode::CommandAck:
         case Opcode::CommandNak: {
             auto body = decode_body<CommandResultBody>(payload);
@@ -615,6 +627,10 @@ struct DaemonLink::Impl {
                                QueueRemoveBody{.index = static_cast<std::uint32_t>(r.queue_index),
                                                .revision = r.queue_revision,
                                                .reserved = {}}));
+        case Command::Quit:
+            return transmit(encode_header(make_header(Opcode::QuitReq, r.id)));
+        case Command::WindowClosing:
+            return transmit(encode_header(make_header(Opcode::WindowClosingReq, r.id)));
         case Command::ClearQueue:
             return transmit(encode_header(make_header(Opcode::QueueClearReq, r.id)));
         case Command::MoveInQueue:
@@ -811,6 +827,8 @@ RequestId DaemonLink::sign_out() {
     return ask(Command::SignOut, 0);
 }
 RequestId DaemonLink::check_sign_in() { return ask(Command::CheckSignIn, 0); }
+RequestId DaemonLink::quit() { return ask(Command::Quit, 0); }
+RequestId DaemonLink::window_closing() { return ask(Command::WindowClosing, 0); }
 RequestId DaemonLink::seek(std::uint64_t position_micros) {
     // More than SeekBody takes would only come back as BadRequest.
     return ask(Command::Seek, 0, TrackSource::Tone,

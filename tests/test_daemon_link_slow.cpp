@@ -90,6 +90,10 @@ struct SlowDaemon {
     std::vector<std::unique_ptr<IpcChannel>> clients;
     std::vector<std::byte> buffer = std::vector<std::byte>(am::common::kMaxFrameBytes);
     std::thread thread;
+    // The first connection gets a QuitEvent after its hello is answered, later ones before.
+    std::atomic<bool> quit_after_first_hello = false;
+    std::atomic<bool> quit_before_later_hellos = false;
+    int hellos = 0;
     std::atomic<int> pauses = 0; // PauseReqs received, over every connection
 
     SlowDaemon(Reactor r, std::chrono::milliseconds s, bool h)
@@ -149,9 +153,16 @@ struct SlowDaemon {
             return;
         }
         if (request->opcode == Opcode::HelloReq) {
+            const bool first = ++hellos == 1;
+            if (!first && quit_before_later_hellos) {
+                (void)channel->send(am::common::encode_header(header(Opcode::QuitEvent)));
+            }
             (void)channel->send(am::common::encode_message(
                 header(Opcode::HelloAck),
                 am::common::HelloBody{.name = am::common::make_peer_name("fake")}));
+            if (first && quit_after_first_hello) {
+                (void)channel->send(am::common::encode_header(header(Opcode::QuitEvent)));
+            }
             (void)channel->send(am::common::encode_message(
                 header(Opcode::PlaybackProblemEvent),
                 am::common::PlaybackProblemBody{
@@ -253,6 +264,32 @@ TEST_CASE("a just-connected daemon that never answers is still given up on", "[d
         wait_for(l, [](const DaemonState& s) { return connected(s) && s.connection_count == 2; }));
     std::this_thread::sleep_for(100ms);
     CHECK(daemon->pauses.load() == 1);
+}
+
+TEST_CASE("a QuitEvent before the hello is answered changes nothing (#803)", "[daemon_link]") {
+    const RuntimeDir dir;
+    const std::string name = unique_name();
+    auto daemon = SlowDaemon::start(name, 0ms, true);
+    daemon->quit_before_later_hellos = true;
+    bool told = false;
+    SECTION("the window stays open") {}
+    SECTION("nor does it take back one that came in time") { told = true; }
+    daemon->quit_after_first_hello = told;
+    auto link = DaemonLink::start({.name = name,
+                                   .retry_interval = 100ms,
+                                   .reply_timeout = 300ms,
+                                   .first_reply_timeout = 300ms},
+                                  {});
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(wait_for(l, connected));
+    REQUIRE(wait_for(l, [&](const DaemonState& s) { return s.daemon_quits == told; }));
+
+    // It never answers this, so the link hangs up and connects again.
+    CHECK(outcome_of(l, l.pause()) == CommandOutcome::TimedOut);
+    REQUIRE(
+        wait_for(l, [](const DaemonState& s) { return connected(s) && s.connection_count == 2; }));
+    CHECK(l.state().daemon_quits == told);
 }
 
 TEST_CASE("once the connection has settled, a command gets reply_timeout", "[daemon_link]") {

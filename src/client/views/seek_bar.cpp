@@ -40,6 +40,23 @@ void SeekBar::follow(const DaemonState& state, std::uint64_t daemon_position,
     }
 }
 
+void SeekBar::skip(int skips, std::uint64_t daemon_position, std::uint64_t length,
+                   DaemonLink& link) {
+    if (skips == 0 || length == 0 || held_) {
+        return;
+    }
+    const std::uint64_t from = std::min(shown(daemon_position), length);
+    const std::uint64_t far = static_cast<std::uint64_t>(skips < 0 ? -skips : skips) * kSkipMicros;
+    const std::uint64_t to =
+        skips < 0 ? from - std::min(from, far) : from + std::min(length - from, far);
+    if (to == from) {
+        return; // at that end already
+    }
+    asked_ = to;
+    asked_id_ = link.seek(*asked_);
+    asked_at_ = ImGui::GetTime();
+}
+
 void SeekBar::draw(const char* id, ImDrawList& draw, ImVec2 at, float width, float height,
                    std::uint64_t daemon_position, std::uint64_t length, DaemonLink& link) {
     using namespace palette;
@@ -98,6 +115,22 @@ void SeekBar::draw(const char* id, ImDrawList& draw, ImVec2 at, float width, flo
         draw.AddCircleFilled({at.x + width * fraction, middle}, height * 0.45f, to_u32(kAccent),
                              24);
     }
+}
+
+void draw_end_clock(ImDrawList& draw, ImVec2 at, const std::string& text, bool& left) {
+    // Taller than the small text, to be easier to hit.
+    const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+    const float more = size.y * 0.35f;
+    ImGui::SetCursorScreenPos({at.x, at.y - more});
+    if (ImGui::InvisibleButton("##end clock", {size.x, size.y + more * 2.0f},
+                               ImGuiButtonFlags_EnableNav)) {
+        left = !left;
+    }
+    const bool lit = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+    draw.AddText(at, to_u32(lit ? palette::kText : palette::kTextDim), text.c_str());
+    ImGui::PushFont(nullptr, kBodySize); // the clock's own is small
+    ImGui::SetItemTooltip("%s", left ? "Show the song's length" : "Show the time left");
+    ImGui::PopFont();
 }
 
 } // namespace am::client

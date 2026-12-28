@@ -49,6 +49,12 @@ class SearchView {
         artist_open_ = false;
     }
 
+    // Opens an artist's page from elsewhere. Back from it scrolls the results to
+    // `results_scroll`; none is for where they already were.
+    void show_artist(std::uint64_t id, std::string_view name, std::optional<float> results_scroll);
+
+    [[nodiscard]] CatalogSearch& catalog() { return search_; }
+
     // Whether an artist's page is up instead of the results.
     [[nodiscard]] bool artist_open() const { return artist_open_; }
 

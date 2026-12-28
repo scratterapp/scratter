@@ -48,6 +48,7 @@ set(AM_TESTS
     test_realtime
     test_frame_pacer
     test_live_redraw
+    test_quit_key
     test_now_playing_text
     test_library
     test_queue_fetch
@@ -192,7 +193,7 @@ endforeach()
 
 if(AM_WITH_QTWEBENGINE)
     target_link_libraries(test_web_view PRIVATE am_pal_qt)
-    target_link_libraries(test_qt_web_view PRIVATE am_pal_qt)
+    target_link_libraries(test_qt_web_view PRIVATE am_pal_qt PkgConfig::LIBSYSTEMD)
     target_link_libraries(test_web_view_host PRIVATE am_pal_qt)
     # Only the daemon loads QtWebEngine: am-ui and amctl start without it.
     foreach(program am-ui amctl)
@@ -247,6 +248,7 @@ target_link_libraries(test_window_settings PRIVATE am_client_theme)
 target_link_libraries(test_window_place PRIVATE am_client_theme SDL3::SDL3-static)
 # SDL alone: LiveRedraw is an SDL event watcher.
 target_link_libraries(test_live_redraw PRIVATE SDL3::SDL3-static)
+target_link_libraries(test_quit_key PRIVATE SDL3::SDL3-static)
 
 # The catalog parser, over the saved responses in tests/data/catalog/.
 target_link_libraries(test_catalog_parser PRIVATE am_net)
@@ -829,10 +831,11 @@ endif()
 # or newer (node:test) the tests aren't added; CI's runners have it. The path
 # is resolved through symlinks so a version manager's per-shell link (fnm)
 # doesn't go stale in the cache, and a cached path that no longer exists is
-# looked up again. dump_web_audio_bridge does the same for the Windows web
-# view's audio bridge script (src/pal/win32/web_audio_bridge.hpp, #200):
-# web_audio_bridge.test.js runs it with a fake WebView2 and Web Audio. Both
-# headers are free of Windows types, so it builds and runs everywhere.
+# looked up again. dump_web_audio_bridge does the same for both web views'
+# audio bridge scripts (src/pal/win32/web_audio_bridge.hpp, #200, and
+# src/pal/linux/qt_web_view_script.hpp, #426): web_audio_bridge.test.js runs
+# them with fakes. None of those headers uses platform types, so it builds and
+# runs everywhere.
 foreach(dump dump_player_page dump_sign_in_page dump_web_audio_bridge)
     add_executable(${dump} ${dump}.cpp)
     target_link_libraries(${dump} PRIVATE am_common)

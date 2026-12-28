@@ -534,7 +534,7 @@ TEST_CASE("a request during a switch or a seek is answered before it's done",
         f.playback->tick();
         CHECK(f.calls == std::vector<std::string>{"ack", "seeked"});
         CHECK(f.state_when_done == PlaybackState::Stopped);
-        CHECK(f.position() == 5s);
+        CHECK(f.position() == 0s); // and not where the seek was going
     }
     SECTION("a play during a seek that has already faded out") {
         Fixture f(
@@ -590,6 +590,27 @@ TEST_CASE("set_state() plays, pauses and stops what plays", "[playback]") {
     CHECK(f.audio->state() == PlaybackState::Stopped);
     CHECK(f.playback->state() == PlaybackState::Stopped);
     CHECK(f.calls.empty());
+}
+
+TEST_CASE("Stop, then Play before it has faded out, starts at 0", "[playback]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    f.audio->set_position_frames(std::uint64_t{20} * kRate);
+    CHECK(f.playback->set_state(PlaybackState::Stopped));
+    CHECK(f.playback->set_state(PlaybackState::Playing));
+    CHECK(f.audio->position_micros() == 0);
+}
+
+TEST_CASE("Stop during a seek ends at 0, and so does a Play right after it", "[playback][seek]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = false});
+    REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
+    CHECK(f.playback->set_state(PlaybackState::Stopped));
+    f.playback->tick();
+    CHECK_FALSE(f.playback->seeking());
+    CHECK(f.called("seeked"));
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.audio->position_micros() == 0);
+    CHECK(f.playback->set_state(PlaybackState::Playing));
+    CHECK(f.audio->position_micros() == 0);
 }
 
 TEST_CASE("a second load during a switch keeps the first one's play state", "[playback][switch]") {

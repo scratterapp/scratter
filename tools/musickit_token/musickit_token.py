@@ -65,7 +65,8 @@ DAY_S = 24 * 60 * 60
 APPLE_ID_RE = re.compile(r"^[A-Z0-9]{10}$")
 KEY_FILE_RE = re.compile(r"^AuthKey_([A-Z0-9]{10})\.p8$")
 
-CHECK_URL = "https://api.music.apple.com/v1/storefronts/us"
+# Apple's token-check address. Cached paths like /v1/storefronts/us can return 200 without a valid token.
+CHECK_URL = "https://api.music.apple.com/v1/test"
 
 
 def b64url(data: bytes) -> str:
@@ -188,6 +189,37 @@ def self_test() -> int:
 
     assert key_id_from_filename(Path("AuthKey_ABC123DEFG.p8")) == "ABC123DEFG"
     assert key_id_from_filename(Path("musickit.p8")) is None
+
+    assert CHECK_URL == "https://api.music.apple.com/v1/test", CHECK_URL
+    seen: list[urllib.request.Request] = []
+    real_urlopen = urllib.request.urlopen
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self) -> FakeResponse:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            pass
+
+    def fake_urlopen(request: urllib.request.Request, timeout: float = 0) -> FakeResponse:
+        assert timeout > 0
+        seen.append(request)
+        if request.get_header("Authorization") == "Bearer bad":
+            raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {}, None)
+        return FakeResponse()
+
+    urllib.request.urlopen = fake_urlopen
+    try:
+        assert check_with_apple("good", ["https://player.invalid"])
+        assert not check_with_apple("bad", [])
+    finally:
+        urllib.request.urlopen = real_urlopen
+    assert [r.full_url for r in seen] == [CHECK_URL, CHECK_URL], seen
+    assert seen[0].get_header("Authorization") == "Bearer good"
+    assert seen[0].get_header("Origin") == "https://player.invalid"
+    assert seen[1].get_header("Origin") is None
 
     with tempfile.TemporaryDirectory() as tmp:
         p8 = Path(tmp) / "AuthKey_TESTKEY123.p8"
