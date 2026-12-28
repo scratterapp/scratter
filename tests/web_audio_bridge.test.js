@@ -966,3 +966,87 @@ test('QtWebEngine: a context that\'s suspended with nothing playing stays so (#6
     await settle();
     assert.equal(context.resumes, resumes);
 });
+
+// The QtWebEngine worklet, 128 frames at a time as Chromium runs it. `heard`
+// is what it sent since the last look, as [level, frames] of the left side.
+async function openQtTap() {
+    const p = openQtPage();
+    await settle();
+    const { scope, sent, tap } = worklet(p);
+    scope.currentFrame = 0;
+    const made = tap();
+    made.port.onmessage({ data: { out: { postMessage: (m) => sent.push({ m }) } } });
+    return {
+        say: (on) => made.port.onmessage({ data: on }),
+        play(level, blocks = 1) {
+            for (let i = 0; i < blocks; ++i) {
+                const side = new Float32Array(128).fill(level);
+                made.process([[side, side]]);
+                scope.currentFrame += 128;
+            }
+        },
+        heard() {
+            const runs = [];
+            for (const { m } of sent.splice(0)) {
+                for (const level of m.subarray(0, m.length / 2)) {
+                    if (runs.at(-1)?.[0] === level) ++runs.at(-1)[1]; else runs.push([level, 1]);
+                }
+            }
+            return runs;
+        },
+    };
+}
+
+test('QtWebEngine: the old song\'s last bit stays out, however often the page says it stopped', async () => {
+    const t = await openQtTap();
+    t.say(true);
+    t.play(0.5, 32);
+    assert.deepEqual(t.heard(), [[0, 128], [0.5, 4096]]);
+    // 'pause', then 'emptied' as the next song goes in, both before Chromium
+    // runs the worklet again.
+    t.say(false);
+    t.say(false);
+    t.play(0.5, 2);
+    t.play(0, 30);
+    assert.deepEqual(t.heard(), []);
+    // The next song is loud before the page says it plays.
+    t.play(0.25, 32);
+    assert.deepEqual(t.heard(), [[0, 128], [0.25, 4096]]);
+});
+
+test('QtWebEngine: what\'s left of the old song can come after a run of zeros', async () => {
+    const t = await openQtTap();
+    t.say(true);
+    t.play(0.5, 32);
+    t.heard();
+    t.say(false);
+    t.play(0, 32);
+    t.say(true);
+    t.play(0.5, 2);
+    t.play(0, 1);
+    t.play(0.25, 29);
+    t.say(false);
+    assert.deepEqual(t.heard(), [[0, 128], [0.25, 29 * 128]]);
+});
+
+test('QtWebEngine: a song that starts right behind the last one loses next to nothing', async () => {
+    const t = await openQtTap();
+    t.say(true);
+    t.play(0.5, 32);
+    t.heard();
+    t.say(false);
+    t.say(true);
+    t.play(0.25, 32);
+    assert.deepEqual(t.heard(), [[0, 128], [0.25, 4096 - 512]]);
+});
+
+test('QtWebEngine: a song after a while of silence is whole', async () => {
+    const t = await openQtTap();
+    t.say(true);
+    t.play(0.5, 32);
+    t.heard();
+    t.say(false);
+    t.play(0, 64);
+    t.play(0.25, 32);
+    assert.deepEqual(t.heard(), [[0, 128], [0.25, 4096]]);
+});
