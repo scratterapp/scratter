@@ -13,16 +13,20 @@
 #include <cstdint>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <random>
 #include <span>
 #include <vector>
 
 namespace {
 
+using am::audio::DeliverySchedule;
 using am::audio::DriftController;
 using am::audio::PolyphaseResampler;
 
 constexpr double kSampleRate = 48'000.0;
+constexpr std::uint32_t kSampleRateHz = 48'000;
+constexpr double kCapFrames = 960.0; // DeliverySchedule's 20 ms at 48 kHz
 
 static_assert(DriftController::for_rate(48'000, 4080.0).kp == DriftController::Config{}.kp);
 static_assert(DriftController::for_rate(48'000, 4080.0).ki == DriftController::Config{}.ki);
@@ -38,18 +42,25 @@ struct DriftResult {
     std::uint64_t underruns = 0;
     std::uint64_t overruns = 0;
     double final_ppm = 0.0;
+    double mean_fill_frames = 0.0; // what the ring really holds, not the schedule's view of it
+    double peak_fill_frames = 0.0;
 };
 
-// Packets are 10 ms (480 frames at 48 kHz), like CEF's. The first `settle_seconds` aren't held to
-// the 3% limit, since the fill starts up to half a packet plus half a callback off target.
+std::int64_t sec_to_ns(double seconds) { return static_cast<std::int64_t>(seconds * 1e9); }
+
+// Packets are 10 ms (480 frames at 48 kHz), like CEF's, unless `packet_frames` says otherwise. The
+// first `settle_seconds` aren't held to the limits, since the fill starts up to half a packet plus
+// half a callback off target.
 template <std::size_t Capacity = 16384>
 DriftResult simulate(double skew_ppm, std::size_t quantum, double minutes,
                      double settle_seconds = 60.0, double target = 4096.0,
-                     std::uint32_t sample_rate_hz = 48'000) {
-    const std::size_t packet = sample_rate_hz / 100;
+                     std::uint32_t sample_rate_hz = 48'000,
+                     std::optional<std::size_t> packet_frames = std::nullopt) {
+    const std::size_t packet = packet_frames.value_or(sample_rate_hz / 100);
     const auto rate = static_cast<double>(sample_rate_hz);
 
     auto ring = std::make_unique<am::common::LockFreeSpscAudioBuffer<float, Capacity>>();
+    DeliverySchedule schedule(sample_rate_hz);
     DriftController controller(DriftController::for_rate(sample_rate_hz, target));
     DriftResult result;
 
@@ -66,6 +77,7 @@ DriftResult simulate(double skew_ppm, std::size_t quantum, double minutes,
     double next_packet = packet_interval;
     double fraction = 0.0;
     double ppm_sum = 0.0;
+    double fill_sum = 0.0;
 
     for (std::uint64_t i = 1; i <= callbacks; ++i) {
         const double now = static_cast<double>(i) * callback_interval;
@@ -76,11 +88,13 @@ DriftResult simulate(double skew_ppm, std::size_t quantum, double minutes,
                 ++result.overruns;
             }
             ring->commit_write(w.frames_reserved);
+            schedule.record(w.frames_reserved, sec_to_ns(next_packet));
             next_packet += packet_interval;
         }
 
         const std::size_t fill = ring->available_read_frames();
-        const double ratio = controller.update(fill);
+        const double effective = schedule.effective_fill(static_cast<double>(fill), sec_to_ns(now));
+        const double ratio = controller.update(effective);
 
         fraction += static_cast<double>(quantum) * ratio;
         const auto wanted = static_cast<std::size_t>(fraction);
@@ -93,6 +107,82 @@ DriftResult simulate(double skew_ppm, std::size_t quantum, double minutes,
         if (now > settle_seconds) {
             const double pct = std::abs(controller.smoothed_error_frames()) / target * 100.0;
             result.worst_error_pct = pct > result.worst_error_pct ? pct : result.worst_error_pct;
+            result.peak_fill_frames = std::max(result.peak_fill_frames, static_cast<double>(fill));
+        }
+        if (i > last_minute_start) {
+            ppm_sum += controller.ppm();
+            fill_sum += static_cast<double>(fill);
+        }
+    }
+    result.final_ppm = ppm_sum / static_cast<double>(callbacks - last_minute_start);
+    result.mean_fill_frames = fill_sum / static_cast<double>(callbacks - last_minute_start);
+    return result;
+}
+
+// WebView2-shaped drains (#341): 256-frame chunks drained on a 10 ms timer with 0 to 3 ms jitter,
+// against 480-frame callbacks.
+DriftResult simulate_webview_drains(double skew_ppm, double minutes, double target) {
+    constexpr std::size_t kChunk = 256;
+    constexpr std::size_t kQuantum = 480;
+    constexpr double kCallbackDt = static_cast<double>(kQuantum) / kSampleRate;
+
+    auto ring = std::make_unique<am::common::LockFreeSpscAudioBuffer<float, 16384>>();
+    DeliverySchedule schedule(kSampleRateHz);
+    DriftController::Config config;
+    config.target_fill_frames = target;
+    DriftController controller(config);
+    DriftResult result;
+
+    for (std::size_t filled = 0; filled < static_cast<std::size_t>(target); filled += kChunk) {
+        const auto w = ring->reserve_write(kChunk);
+        ring->commit_write(w.frames_reserved);
+    }
+
+    const auto callbacks = static_cast<std::uint64_t>(minutes * 60.0 / kCallbackDt);
+    const auto last_minute_start = callbacks - static_cast<std::uint64_t>(60.0 / kCallbackDt);
+
+    std::mt19937 rng(42); // NOLINT(bugprone-random-generator-seed) repeatable jitter
+    std::uniform_real_distribution<double> jitter_ms(0.0, 3.0);
+
+    double made = 0.0;
+    double last_drain = 0.0;
+    double next_drain = 0.010 + jitter_ms(rng) * 1e-3;
+    double fraction = 0.0;
+    double ppm_sum = 0.0;
+
+    for (std::uint64_t i = 1; i <= callbacks; ++i) {
+        const double now = static_cast<double>(i) * kCallbackDt;
+
+        while (next_drain <= now) {
+            made += (next_drain - last_drain) * kSampleRate * (1.0 + skew_ppm * 1e-6);
+            last_drain = next_drain;
+            while (made >= static_cast<double>(kChunk)) {
+                const auto w = ring->reserve_write(kChunk);
+                if (w.frames_reserved < kChunk) {
+                    ++result.overruns;
+                }
+                ring->commit_write(w.frames_reserved);
+                schedule.record(w.frames_reserved, sec_to_ns(next_drain));
+                made -= static_cast<double>(kChunk);
+            }
+            next_drain = std::floor(next_drain * 100.0 + 1.0) / 100.0 + jitter_ms(rng) * 1e-3;
+        }
+
+        const std::size_t fill = ring->available_read_frames();
+        const double effective = schedule.effective_fill(static_cast<double>(fill), sec_to_ns(now));
+        const double ratio = controller.update(effective);
+
+        fraction += static_cast<double>(kQuantum) * ratio;
+        const auto wanted = static_cast<std::size_t>(fraction);
+        fraction -= static_cast<double>(wanted);
+        if (wanted > fill) {
+            ++result.underruns;
+        }
+        ring->commit_read(wanted < fill ? wanted : fill);
+
+        if (now > 60.0) {
+            const double pct = std::abs(controller.smoothed_error_frames()) / target * 100.0;
+            result.worst_error_pct = std::max(result.worst_error_pct, pct);
         }
         if (i > last_minute_start) {
             ppm_sum += controller.ppm();
@@ -118,8 +208,10 @@ HolesResult simulate_holes(double skew_ppm, int hole_ms, double target,
     constexpr int kCallbacks = 10 * 60 * 100;
     constexpr int kSettled = 60 * 100;
     constexpr int kHoleEvery = 700;
+    constexpr std::int64_t kCallbackNs = 10'000'000;
     const double frames_per_callback = static_cast<double>(sample_rate_hz) / 100.0;
 
+    DeliverySchedule schedule(sample_rate_hz);
     DriftController controller(DriftController::for_rate(sample_rate_hz, target));
     HolesResult result;
 
@@ -127,18 +219,20 @@ HolesResult simulate_holes(double skew_ppm, int hole_ms, double target,
     double fill = 0.0;
     bool filling_up = true;
     for (int i = 1; i <= kCallbacks; ++i) {
+        const std::int64_t now_ns = i * kCallbackNs;
         made += frames_per_callback * (1.0 + skew_ppm * 1e-6);
         if (i < kHoleEvery || i % kHoleEvery >= hole_ms / 10) {
             const double whole = std::floor(made);
             fill += whole;
             made -= whole;
+            schedule.record(static_cast<std::size_t>(whole), now_ns);
         }
         if (filling_up && fill < target) {
             continue;
         }
         filling_up = false;
-        const double wanted =
-            frames_per_callback * controller.update(static_cast<std::size_t>(fill));
+        const double effective = schedule.effective_fill(fill, now_ns);
+        const double wanted = frames_per_callback * controller.update(effective);
         if (wanted > fill) {
             ++result.run_dry;
             filling_up = true;
@@ -163,14 +257,26 @@ float sine_at(double hz, double pos) {
     return static_cast<float>(std::sin(2.0 * std::numbers::pi * hz * pos / kSampleRate));
 }
 
-// Known limit (#341): with 480-frame callbacks and packets, the once-per-callback fill read
-// aliases, so check_drift() fails. Only loss is checked until that's fixed.
-void check_no_loss(const DriftResult& r) {
-    CHECK(r.underruns == 0);
-    CHECK(r.overruns == 0);
-}
-
 } // namespace
+
+TEST_CASE("delivery schedule removes packet sawtooth and caps burst lookahead (#341)", "[drift]") {
+    DeliverySchedule schedule(kSampleRateHz);
+    // Before any delivery, raw fill passes through unchanged.
+    CHECK(schedule.effective_fill(4096.0, 0) == 4096.0);
+
+    // Delivering 480 frames (10 ms) at t = 0: right after arrival, 480 frames are early; 5 ms
+    // later, 240 frames are early; at 10 ms, 0 frames are early.
+    schedule.record(480, 0);
+    CHECK(std::abs(schedule.effective_fill(4576.0, 0) - 4096.0) < 1e-6);
+    CHECK(std::abs(schedule.effective_fill(4576.0, 5'000'000) - 4336.0) < 1e-6);
+    CHECK(std::abs(schedule.effective_fill(4576.0, 10'000'000) - 4576.0) < 1e-6);
+    CHECK(std::abs(schedule.effective_fill(4576.0, 15'000'000) - 4576.0) < 1e-6);
+
+    // A large burst (135 ms = 6480 frames) is capped at 20 ms (960 frames).
+    schedule.record(6480, 100'000'000);
+    CHECK(std::abs(schedule.effective_fill(10'000.0, 100'000'000) - (10'000.0 - 960.0)) < 1e-3);
+    CHECK(std::abs(schedule.effective_fill(10'000.0, 120'000'000) - 10'000.0) < 1e-6);
+}
 
 TEST_CASE("controller sits at 1.0 when the fill is on target", "[drift]") {
     DriftController c;
@@ -220,24 +326,75 @@ TEST_CASE("a producer 150 ppm slow stays within 3% for 60 minutes", "[drift]") {
     check_drift(simulate(-150.0, 256, 60.0), -150.0);
 }
 
-TEST_CASE("a producer 375 ppm fast loses no audio with 480-frame callbacks (known limit, #341)",
-          "[drift]") {
-    check_no_loss(simulate(375.0, 480, 60.0));
+TEST_CASE("a producer 375 ppm fast stays within 3% with 480-frame callbacks (#341)", "[drift]") {
+    check_drift(simulate(375.0, 480, 60.0), 375.0);
 }
 
-TEST_CASE("a producer 375 ppm slow loses no audio with 480-frame callbacks (known limit, #341)",
-          "[drift]") {
-    check_no_loss(simulate(-375.0, 480, 60.0));
+TEST_CASE("a producer 375 ppm slow stays within 3% with 480-frame callbacks (#341)", "[drift]") {
+    check_drift(simulate(-375.0, 480, 60.0), -375.0);
 }
 
-TEST_CASE("a producer 150 ppm fast loses no audio with 480-frame callbacks (known limit, #341)",
+TEST_CASE("a producer 150 ppm fast stays within 3% with 480-frame callbacks (#341)", "[drift]") {
+    check_drift(simulate(150.0, 480, 60.0), 150.0);
+}
+
+TEST_CASE("a producer 37.5 ppm fast stays within 3% with 480-frame callbacks (#341)", "[drift]") {
+    check_drift(simulate(37.5, 480, 60.0), 37.5);
+}
+
+TEST_CASE("CEF-sized 512-frame packets stay within 3% with 512- and 1024-frame callbacks (#341)",
           "[drift]") {
-    check_no_loss(simulate(150.0, 480, 60.0));
+    check_drift(simulate(150.0, 512, 60.0, 60.0, 4096.0, 48'000, 512), 150.0);
+    check_drift(simulate(-150.0, 512, 60.0, 60.0, 4096.0, 48'000, 512), -150.0);
+    check_drift(simulate(150.0, 1024, 60.0, 60.0, 4096.0, 48'000, 512), 150.0);
+}
+
+// PipeWire takes 1024 frames at a time from the QtWebEngine build (#789).
+TEST_CASE("1024-frame packets stay within 3% with 1024-frame callbacks (#341)", "[drift]") {
+    for (const double skew_ppm : {375.0, 150.0, -150.0, -375.0}) {
+        CAPTURE(skew_ppm);
+        const DriftResult r = simulate(skew_ppm, 1024, 60.0, 60.0, 8160.0, 48'000, 1024);
+        check_drift(r, skew_ppm);
+        CHECK(r.peak_fill_frames < 8160.0 + 512.0 + kCapFrames);
+    }
+}
+
+// Known limit: the schedule covers 20 ms of a block's 85, so some of the beat is left. See spec
+// 3.1.4 for why the cap isn't longer.
+TEST_CASE("QtWebEngine's 4096-frame packets lose no audio with 1024-frame callbacks (#341)",
+          "[drift]") {
+    for (const double skew_ppm : {375.0, 150.0, -150.0, -375.0}) {
+        CAPTURE(skew_ppm);
+        const DriftResult r = simulate(skew_ppm, 1024, 60.0, 60.0, 8160.0, 48'000, 4096);
+        CHECK(r.underruns == 0);
+        CHECK(r.overruns == 0);
+        CHECK(r.worst_error_pct < 7.0);
+        CHECK(r.peak_fill_frames < 8160.0 + 2048.0 + kCapFrames);
+    }
+}
+
+TEST_CASE("the delivery schedule holds the ring over the target by up to 20 ms (#341)", "[drift]") {
+    // Spec 3.1.4: 20 ms less half a packet when the producer is fast, half a packet when it's slow.
+    const DriftResult fast = simulate(150.0, 480, 60.0);
+    CHECK(std::abs(fast.mean_fill_frames - (4096.0 + kCapFrames - 240.0)) < 24.0);
+    CHECK(fast.peak_fill_frames < 4096.0 + 240.0 + kCapFrames);
+    const DriftResult slow = simulate(-150.0, 480, 60.0);
+    CHECK(std::abs(slow.mean_fill_frames - (4096.0 + 240.0)) < 24.0);
+
+    // 4096-frame blocks are early for only 20 ms of every 85.
+    const DriftResult blocks = simulate(150.0, 1024, 60.0, 60.0, 8160.0, 48'000, 4096);
+    CHECK(std::abs(blocks.mean_fill_frames - 8160.0) < 240.0);
+}
+
+TEST_CASE("WebView2-shaped 256-frame jittered drains stay within 3% (#341)", "[drift]") {
+    check_drift(simulate_webview_drains(375.0, 60.0, 8192.0), 375.0);
+    check_drift(simulate_webview_drains(-150.0, 60.0, 8192.0), -150.0);
 }
 
 TEST_CASE("at the WebView2 target, a producer 375 ppm fast stays within 3% for 60 minutes",
           "[drift]") {
     check_drift(simulate(375.0, 256, 60.0, 60.0, 8192.0), 375.0);
+    check_drift(simulate(375.0, 480, 60.0, 60.0, 8192.0), 375.0);
 }
 
 TEST_CASE("at the WebView2 target, a producer 150 ppm slow stays within 3% for 60 minutes",

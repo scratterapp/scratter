@@ -87,8 +87,10 @@ class AudioPath {
         return static_cast<std::size_t>(std::clamp<std::uint64_t>(frames, 1, max_target));
     }
 
-    // Allocates, so construct at setup, not on the audio thread.
-    explicit AudioPath(std::uint32_t sample_rate_hz, std::chrono::milliseconds target = kTarget)
+    // Allocates, so construct at setup, not on the audio thread. `clock_ns` overrides
+    // steady_clock::now() for tests running in simulated time.
+    explicit AudioPath(std::uint32_t sample_rate_hz, std::chrono::milliseconds target = kTarget,
+                       const std::atomic<std::int64_t>* clock_ns = nullptr)
         : ring_(capacity_for(sample_rate_hz)), sample_rate_hz_(sample_rate_hz),
           fade_frames_(std::max<std::size_t>(
               1, static_cast<std::size_t>(std::uint64_t{sample_rate_hz} * kFadeMillis / 1000))),
@@ -97,7 +99,8 @@ class AudioPath {
           fade_step_(1.0f / static_cast<float>(fade_frames_)),
           gain_coeff_(static_cast<float>(
               1.0 - std::exp(-1000.0 / (static_cast<double>(kVolumeMillis) * sample_rate_hz)))),
-          target_frames_(target_for(sample_rate_hz, target)),
+          target_frames_(target_for(sample_rate_hz, target)), clock_ns_(clock_ns),
+          schedule_(sample_rate_hz),
           drift_(DriftController::for_rate(sample_rate_hz, static_cast<double>(target_frames_))),
           equalizer_(sample_rate_hz) {}
 
@@ -188,6 +191,7 @@ class AudioPath {
             }
         }
         ring_.commit_write(space.frames_reserved);
+        schedule_.record(space.frames_reserved, now_ns());
 
         if (space.frames_reserved < frames) {
             dropped_frames_.fetch_add(frames - space.frames_reserved, std::memory_order_relaxed);
@@ -351,7 +355,8 @@ class AudioPath {
             }
             filling_up_ = false;
         }
-        const double ratio = drift_.update(fill);
+        const double effective_fill = schedule_.effective_fill(static_cast<double>(fill), now_ns());
+        const double ratio = drift_.update(effective_fill);
 
         auto in = ring_.reserve_read(fill);
         const auto a = resampler_.process(in.first, out, ratio);
@@ -566,12 +571,22 @@ class AudioPath {
         }
     }
 
+    [[nodiscard]] std::int64_t now_ns() const noexcept AM_NONBLOCKING {
+        if (clock_ns_ != nullptr) {
+            return clock_ns_->load(std::memory_order_relaxed);
+        }
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+
     std::size_t write_sine(SineGenerator& sine, const SizedRing::WriteReservation& space,
                            std::size_t frames) noexcept {
         const std::size_t first = std::min(frames * kChannels, space.first.size());
         sine.fill(space.first.first(first));
         sine.fill(space.second.first(frames * kChannels - first));
         ring_.commit_write(frames);
+        schedule_.record(frames, now_ns());
         return frames;
     }
 
@@ -592,7 +607,9 @@ class AudioPath {
     std::atomic<std::uint64_t> quiet_after_{0};
 
     const std::size_t target_frames_;
+    const std::atomic<std::int64_t>* clock_ns_;
 
+    DeliverySchedule schedule_;
     LatestValue<std::optional<EqualizerCurve>> new_curve_;
 
     DriftController drift_;

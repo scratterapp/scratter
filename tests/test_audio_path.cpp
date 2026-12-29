@@ -76,14 +76,18 @@ constexpr int kVolumeBuffers = static_cast<int>(
     (kRate * AudioPath::kVolumeMillis * 10 / 1000 + kBufferFrames - 1) / kBufferFrames);
 
 struct Fixture {
-    std::unique_ptr<AudioPath> audio = std::make_unique<AudioPath>(kRate);
+    std::atomic<std::int64_t> clock_ns{0};
+    std::unique_ptr<AudioPath> audio =
+        std::make_unique<AudioPath>(kRate, AudioPath::kTarget, &clock_ns);
     SineGenerator sine{kRate};
     std::vector<float> out = std::vector<float>(kBufferFrames * AudioPath::kChannels);
 
     Fixture() { audio->top_up(sine); }
 
     void render(int buffers = 1) {
+        const std::int64_t step_ns = std::int64_t{kBufferFrames} * 1'000'000'000 / kRate;
         for (int i = 0; i < buffers; ++i) {
+            clock_ns.fetch_add(step_ns, std::memory_order_relaxed);
             audio->render(out);
             audio->top_up(sine);
         }
@@ -141,12 +145,16 @@ TEST_CASE("the tone pacer counts frames by the clock, without rounding drift", "
 namespace {
 
 float settled_drift_ppm(bool paced, double producer_ppm, int callbacks, int seconds) {
-    auto audio = std::make_unique<AudioPath>(kRate);
+    std::atomic<std::int64_t> clock_ns{0};
+    auto audio = std::make_unique<AudioPath>(kRate, AudioPath::kTarget, &clock_ns);
     SineGenerator sine(kRate);
     std::vector<float> out(static_cast<std::size_t>(480 / callbacks) * AudioPath::kChannels);
     audio->top_up(sine);
     double owed = 0.0;
+    const std::int64_t step_ns = 10'000'000 / callbacks;
     for (int tick = 0; tick < seconds * 100; ++tick) {
+        const std::int64_t tick_ns = static_cast<std::int64_t>(tick) * 10'000'000;
+        clock_ns.store(tick_ns, std::memory_order_relaxed);
         if (paced) {
             owed += 480.0 * (1.0 + producer_ppm * 1e-6);
             const auto frames = static_cast<std::size_t>(owed);
@@ -155,6 +163,8 @@ float settled_drift_ppm(bool paced, double producer_ppm, int callbacks, int seco
             audio->top_up(sine);
         }
         for (int i = 0; i < callbacks; ++i) {
+            clock_ns.store(tick_ns + static_cast<std::int64_t>(i + 1) * step_ns,
+                           std::memory_order_relaxed);
             audio->render(out);
         }
     }
@@ -506,18 +516,74 @@ TEST_CASE("a deeper target waits for that much before playing", "[audio_path]") 
 TEST_CASE("the drift controller aims at the source's target", "[audio_path]") {
     for (const std::uint32_t rate : {44100u, 48000u, 96000u}) {
         CAPTURE(rate);
-        auto audio = std::make_unique<AudioPath>(rate, 170ms);
+        // From after the first fill's 20 ms on the schedule.
+        std::atomic<std::int64_t> clock_ns{0};
+        auto audio = std::make_unique<AudioPath>(rate, 170ms, &clock_ns);
         const std::size_t target = audio->target_frames();
         std::vector<float> page(target, 0.5f);
         const float* channels[] = {page.data(), page.data()};
         std::vector<float> out(kBufferFrames * AudioPath::kChannels);
 
         audio->write_planar(channels, target);
+        const std::int64_t step_ns = std::int64_t{kBufferFrames} * 1'000'000'000 / rate;
         for (int i = 0; i < 100; ++i) {
+            clock_ns.store(100'000'000 + i * step_ns, std::memory_order_relaxed);
             audio->render(out);
             audio->write_planar(channels, kBufferFrames);
         }
         CHECK(std::abs(audio->drift_ppm()) < 20.0f);
+    }
+}
+
+TEST_CASE("AudioPath settles with 480/480 and 512/512 packet-callback beats (#341)",
+          "[audio_path][slow]") {
+    struct BeatCase {
+        std::size_t packet;
+        std::size_t callback;
+        double skew_ppm;
+    };
+    for (const BeatCase& c : {
+             BeatCase{.packet = 480, .callback = 480, .skew_ppm = 375.0},
+             BeatCase{.packet = 512, .callback = 512, .skew_ppm = 150.0},
+         }) {
+        CAPTURE(c.packet, c.callback, c.skew_ppm);
+        std::atomic<std::int64_t> clock_ns{0};
+        auto audio = std::make_unique<AudioPath>(kRate, AudioPath::kTarget, &clock_ns);
+        const std::vector<float> plane(c.packet, 0.25f);
+        const float* channels[] = {plane.data(), plane.data()};
+        std::vector<float> out(c.callback * AudioPath::kChannels);
+
+        for (std::size_t filled = 0; filled < audio->target_frames(); filled += c.packet) {
+            audio->write_planar(channels, c.packet);
+        }
+
+        const double pkt_dt =
+            static_cast<double>(c.packet) / static_cast<double>(kRate) / (1.0 + c.skew_ppm * 1e-6);
+        const double cb_dt = static_cast<double>(c.callback) / static_cast<double>(kRate);
+        const auto callbacks = static_cast<std::uint64_t>(180.0 / cb_dt);
+        const auto last_window = callbacks - static_cast<std::uint64_t>(30.0 / cb_dt);
+
+        double next_pkt = pkt_dt;
+        double ppm_sum = 0.0;
+        for (std::uint64_t i = 1; i <= callbacks; ++i) {
+            const double now = static_cast<double>(i) * cb_dt;
+            while (next_pkt <= now) {
+                clock_ns.store(static_cast<std::int64_t>(next_pkt * 1e9),
+                               std::memory_order_relaxed);
+                audio->write_planar(channels, c.packet);
+                next_pkt += pkt_dt;
+            }
+            clock_ns.store(static_cast<std::int64_t>(now * 1e9), std::memory_order_relaxed);
+            audio->render(out);
+            if (i > last_window) {
+                ppm_sum += audio->drift_ppm();
+            }
+        }
+        const double mean_ppm = ppm_sum / static_cast<double>(callbacks - last_window);
+        INFO("mean drift " << mean_ppm << " ppm");
+        CHECK(audio->late_buffers() == 0);
+        CHECK(audio->dropped_frames() == 0);
+        CHECK(std::abs(mean_ppm - c.skew_ppm) < 15.0);
     }
 }
 
@@ -539,7 +605,8 @@ WebViewRun play_webview_shaped(std::uint32_t rate, std::chrono::milliseconds tar
     constexpr int kHoleMillis[] = {135, 90, 112};
     constexpr int kHoleEveryMillis = 1500;
 
-    auto audio = std::make_unique<AudioPath>(rate, target);
+    std::atomic<std::int64_t> clock_ns{0};
+    auto audio = std::make_unique<AudioPath>(rate, target, &clock_ns);
     const std::size_t callback_frames = rate / 100;
     const std::vector<float> page(audio->capacity_frames(), 0.5f);
     const float* channels[] = {page.data(), page.data()};
@@ -554,6 +621,7 @@ WebViewRun play_webview_shaped(std::uint32_t rate, std::chrono::milliseconds tar
     int ppm_samples = 0;
 
     for (int ms = 0; ms < seconds * 1000; ++ms) {
+        clock_ns.store(std::int64_t{ms} * 1'000'000, std::memory_order_relaxed);
         made += static_cast<double>(rate) / 1000.0 * (1.0 + kSourcePpm * 1e-6);
         if (ms == next_hole) {
             hole_until = ms + kHoleMillis[holes++ % std::size(kHoleMillis)];

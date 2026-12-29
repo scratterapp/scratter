@@ -6,10 +6,57 @@
 #include "common/nonblocking.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 
 namespace am::audio {
+
+// Tracks when the producer's most recent frames would be due at a steady sample rate (spec 3.1.4,
+// #341). Subtracting the early portion removes packet-vs-callback sawtooth aliasing from the fill
+// error. One producer calls record(), one consumer calls effective_fill(). Lock-free and real-time
+// safe.
+class DeliverySchedule {
+  public:
+    // Caps how far ahead of now a burst can look, so a backlog after a hole does not look early
+    // forever. The ring holds up to this much over the target: about 15 ms with 10 ms packets from
+    // a clock faster than the sink's. QtWebEngine's 85 ms blocks are only partly subtracted.
+    static constexpr std::chrono::milliseconds kDefaultCap{20};
+
+    static_assert(std::atomic<std::int64_t>::is_always_lock_free,
+                  "delivery schedule timestamp must be lock-free");
+
+    explicit DeliverySchedule(std::uint32_t sample_rate_hz,
+                              std::chrono::milliseconds cap = kDefaultCap) noexcept
+        : sample_rate_hz_(sample_rate_hz),
+          cap_ns_(std::chrono::duration_cast<std::chrono::nanoseconds>(cap).count()) {}
+
+    // Producer thread: call after commit_write(frames) at `now_ns`.
+    void record(std::size_t frames, std::int64_t now_ns) noexcept AM_NONBLOCKING {
+        const auto length =
+            static_cast<std::int64_t>(frames * std::uint64_t{1'000'000'000} / sample_rate_hz_);
+        const std::int64_t next = std::min(
+            std::max(due_ns_.load(std::memory_order_relaxed), now_ns) + length, now_ns + cap_ns_);
+        due_ns_.store(next, std::memory_order_release);
+    }
+
+    // Consumer thread: raw fill minus the portion of recent deliveries that arrived early.
+    [[nodiscard]] double effective_fill(double fill_frames,
+                                        std::int64_t now_ns) const noexcept AM_NONBLOCKING {
+        const std::int64_t due = due_ns_.load(std::memory_order_acquire);
+        if (due <= now_ns) {
+            return fill_frames;
+        }
+        const double early_sec = static_cast<double>(due - now_ns) * 1e-9;
+        return fill_frames - early_sec * static_cast<double>(sample_rate_hz_);
+    }
+
+  private:
+    std::uint32_t sample_rate_hz_;
+    std::int64_t cap_ns_;
+    std::atomic<std::int64_t> due_ns_{0};
+};
 
 class DriftController {
   public:
@@ -42,8 +89,8 @@ class DriftController {
     DriftController() noexcept : DriftController(Config{}) {}
     explicit DriftController(const Config& config) noexcept : config_(config) {}
 
-    double update(std::size_t fill_frames) noexcept AM_NONBLOCKING {
-        const double error = static_cast<double>(fill_frames) - config_.target_fill_frames;
+    double update(double fill_frames) noexcept AM_NONBLOCKING {
+        const double error = fill_frames - config_.target_fill_frames;
         smoothed_error_ += config_.ema_alpha * (error - smoothed_error_);
 
         // Anti-windup: stop integrating once the I term alone would hit the clamp, or a long stall
