@@ -619,7 +619,7 @@ TEST_CASE("AuthStatusBody takes a problem and reserved bytes from a later daemon
 }
 
 TEST_CASE("PlaybackProblemBody round-trips every problem", "[ipc][messages]") {
-    for (std::uint8_t value = 0; value <= static_cast<std::uint8_t>(PlaybackProblem::SongFailed);
+    for (std::uint8_t value = 0; value <= static_cast<std::uint8_t>(PlaybackProblem::SignInRefused);
          ++value) {
         const PlaybackProblem problem{value};
         const auto received = round_trip(Opcode::PlaybackProblemEvent,
@@ -629,6 +629,7 @@ TEST_CASE("PlaybackProblemBody round-trips every problem", "[ipc][messages]") {
     }
     CHECK(static_cast<int>(Opcode::PlaybackProblemEvent) == 0x83);
     CHECK(static_cast<int>(PlaybackProblem::SongFailed) == 9);
+    CHECK(static_cast<int>(PlaybackProblem::SignInRefused) == 10);
 }
 
 TEST_CASE("PlaybackProblemBody takes a problem and reserved bytes from a later daemon",
