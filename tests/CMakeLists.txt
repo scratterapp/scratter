@@ -44,6 +44,7 @@ set(AM_TESTS
     test_library
     test_queue_fetch
     test_queue_text
+    test_cover_colors
     test_http_client
     test_track_metadata
     test_catalog_parser
@@ -113,7 +114,7 @@ if(LINUX)
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
          test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
          test_loopback_listener_linux test_settings_files test_crash_dumps_linux test_alsa_recovery
-         test_login_start)
+         test_qt_web_view_proxy test_login_start)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -625,13 +626,14 @@ endif()
 # The library view drawn by Dear ImGui with no window (see the file), so it
 # needs ImGui but not SDL's video. Built from the view's own sources: am-ui is
 # a program, not a library.
-add_executable(test_library_view test_library_view.cpp
+add_executable(test_library_view test_library_view.cpp test_library_sleeve.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/autoplay_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/albums_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/artist_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_tile.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/home_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/library_sleeve.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/volume_input.cpp
@@ -648,7 +650,7 @@ add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/song_rows.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_client_library
-                                                am_client_covers am_imgui SDL3_image::SDL3_image
+                                                am_client_covers am_client_theme am_imgui SDL3_image::SDL3_image
                                                 Catch2::Catch2WithMain)
 target_compile_definitions(test_library_view PRIVATE
     AM_CATALOG_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/catalog")
@@ -661,6 +663,7 @@ catch_discover_tests(test_library_view)
 # Covers decoded into textures on SDL's software renderer, so no window is
 # needed. Built from the view's own sources, like the library view.
 add_executable(test_cover_art test_cover_art.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/backdrop.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_cover_art PRIVATE am_client_covers am_imgui SDL3_image::SDL3_image
@@ -693,7 +696,8 @@ add_executable(test_now_playing_view test_now_playing_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/shuffle_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
-target_link_libraries(test_now_playing_view PRIVATE am_client_core am_client_covers am_imgui
+target_link_libraries(test_now_playing_view PRIVATE am_client_core am_client_covers
+                                                    am_client_theme am_imgui
                                                     SDL3_image::SDL3_image Catch2::Catch2WithMain)
 if(WIN32)
     target_link_libraries(test_now_playing_view PRIVATE ws2_32)

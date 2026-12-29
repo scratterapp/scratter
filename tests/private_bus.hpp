@@ -32,6 +32,12 @@ class ScopedEnv {
         }
         setenv(name, value.c_str(), 1);
     }
+    ScopedEnv(const char* name, std::nullopt_t) : name_(name) {
+        if (const char* old = std::getenv(name)) {
+            old_ = old;
+        }
+        unsetenv(name);
+    }
     ~ScopedEnv() {
         if (old_) {
             setenv(name_, old_->c_str(), 1);

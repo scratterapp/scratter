@@ -1,8 +1,6 @@
 #pragma once
 
-// The order a playlist's songs are shown and played in (#685): the playlist's
-// own, or by a column. Only the window sorts: the playlist stays as it is.
-// Tested in tests/test_library.cpp.
+// Client-side playlist sorting (#685); leaves the underlying playlist unchanged.
 
 #include "client/library.hpp"
 #include "client/song_filter.hpp"
@@ -24,20 +22,17 @@ enum class SongColumn : std::uint8_t { Number, Title, Album, Time };
 
 struct SongOrder {
     SongColumn by = SongColumn::Number;
-    bool backwards = false; // never for Number
+    bool backwards = false;
 
     friend bool operator==(const SongOrder&, const SongOrder&) = default;
 };
 
-// After a click on the head of `column`: sorted by it, or turned around if it
-// was already. The number gives the playlist's own order back.
 [[nodiscard]] constexpr SongOrder order_after_click(SongOrder order, SongColumn column) noexcept {
     return {.by = column,
             .backwards = column != SongColumn::Number && order.by == column && !order.backwards};
 }
 
-// Every row of `songs` in that order. Songs that are the same in it stay in the
-// playlist's order, also backwards, but an album's go by disc and track.
+// Stable sort; album ties break by disc/track.
 [[nodiscard]] inline std::vector<std::size_t> rows_in_order(std::span<const net::Song> songs,
                                                             SongOrder order) {
     std::vector<std::size_t> rows(songs.size());
@@ -52,7 +47,7 @@ struct SongOrder {
         });
         return rows;
     }
-    // Made once each: a sort compares every one many times.
+    // Precompute keys once before sorting.
     std::vector<std::string> names;
     names.reserve(songs.size());
     for (const net::Song& song : songs) {
@@ -69,9 +64,6 @@ struct SongOrder {
     return rows;
 }
 
-// build_playlist_queue() with the songs in the order of `sorted`, which has
-// every row once, or in the playlist's own without it. `start` is a row of the
-// playlist.
 [[nodiscard]] inline PlaylistQueue
 queue_in_order(std::span<const net::Song> songs,
                const std::optional<std::vector<std::size_t>>& sorted,

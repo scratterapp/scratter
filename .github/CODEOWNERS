@@ -5,7 +5,8 @@
 /CMakeLists.txt @cocoa55 @kerelosgayed
 /CMakePresets.json @cocoa55 @kerelosgayed
 /cmake/ @cocoa55 @kerelosgayed
-/.github/CODEOWNERS @cocoa55 @kerelosgayed
+/.github/ @cocoa55 @kerelosgayed
+/tools/check_rules/ @cocoa55 @kerelosgayed
 
 /src/pal/win32/ @cocoa55 @kerelosgayed
 /docs/windows/ @cocoa55 @kerelosgayed

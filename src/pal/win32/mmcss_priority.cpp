@@ -1,14 +1,4 @@
-// Windows implementation of src/pal/interfaces/realtime.hpp.
-//
-// Only memory locking lives here, like rtkit_priority.cpp on Linux. The audio
-// thread's priority is the sink's job: wasapi_sink.cpp registers its own
-// thread with MMCSS.
-//
-// VirtualLock can only lock as much as the process's minimum working set
-// allows, and the default minimum is small (about 200 KB, part of it already
-// used). When Windows says the quota is too low, lock_memory() raises the
-// minimum and maximum by the size of the block and tries again. A process can
-// raise its own working set without any privilege.
+// Memory locking for realtime.hpp; thread priority is handled via MMCSS in wasapi_sink.cpp.
 
 #include "realtime.hpp"
 
@@ -29,9 +19,7 @@ std::expected<void, std::error_code> lock_memory(std::span<const std::byte> memo
     if (memory.empty()) {
         return {};
     }
-    // VirtualLock takes a non-const pointer but doesn't write through it. Like
-    // mlock(), it makes every page resident now, so none can fault later on the
-    // audio thread.
+    // VirtualLock takes non-const void* but only reads/faults pages in.
     void* const start = const_cast<std::byte*>(memory.data());
     if (::VirtualLock(start, memory.size())) {
         return {};
@@ -47,8 +35,7 @@ std::expected<void, std::error_code> lock_memory(std::span<const std::byte> memo
     if (!::GetProcessWorkingSetSizeEx(process, &minimum, &maximum, &flags)) {
         return last_error();
     }
-    // The block, plus a page at each end for a start and an end that aren't
-    // page-aligned.
+    // Include two extra pages in case the range isn't page-aligned.
     SYSTEM_INFO info{};
     ::GetSystemInfo(&info);
     const SIZE_T grow = memory.size() + 2 * static_cast<SIZE_T>(info.dwPageSize);
@@ -65,8 +52,6 @@ std::expected<void, std::error_code> unlock_memory(std::span<const std::byte> me
     if (memory.empty()) {
         return {};
     }
-    // The working set stays raised. It's only a quota, and the daemon locks
-    // one block for its whole life.
     if (!::VirtualUnlock(const_cast<std::byte*>(memory.data()), memory.size())) {
         return last_error();
     }

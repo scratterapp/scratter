@@ -11,22 +11,21 @@
 namespace am::pal {
 namespace {
 
-// The window's own colors (src/client/theme.hpp), which this can't include.
+// Matches src/client/theme.hpp (not includable from PAL).
 constexpr COLORREF kBackground = RGB(0x18, 0x1B, 0x18);
-constexpr COLORREF kHighlight = RGB(0x2F, 0x36, 0x2F); // a step over kRaised, to show on a menu
+constexpr COLORREF kHighlight = RGB(0x2F, 0x36, 0x2F);
 constexpr COLORREF kText = RGB(0xF2, 0xF5, 0xF0);
 constexpr COLORREF kTextDim = RGB(0x8F, 0x98, 0x8D);
 
-// Sizes in pixels at 96 DPI.
 constexpr int kItemHeight = 34;
 constexpr int kSongHeight = 52;
 constexpr int kLineHeight = 9;
-constexpr int kPad = 14;       // from the menu's edge to what's in it
-constexpr int kIconWidth = 28; // the icon and the space after it
+constexpr int kPad = 14;
+constexpr int kIconWidth = 28;
 constexpr int kMinWidth = 200;
-constexpr int kMaxWidth = 300; // a longer title ends in an ellipsis
+constexpr int kMaxWidth = 300;
 
-// Glyphs of Segoe MDL2 Assets, the icon font that comes with Windows 10 and 11.
+// Segoe MDL2 Assets glyphs (Windows 10/11).
 wchar_t icon_of(TrayAction action, common::PlaybackState state) {
     switch (action) {
     case TrayAction::PlayPause:
@@ -51,8 +50,7 @@ HFONT make_font(const wchar_t* face, int height, int weight) {
                          DEFAULT_PITCH | FF_DONTCARE, face);
 }
 
-// `label` as Windows' own menu shows it unchanged: there, one & underlines the
-// letter after it and doesn't show itself.
+// Escape '&' so native menu items don't treat them as mnemonics.
 std::wstring with_ampersands(const std::wstring& label) {
     std::wstring text;
     for (const wchar_t c : label) {
@@ -64,8 +62,7 @@ std::wstring with_ampersands(const std::wstring& label) {
     return text;
 }
 
-// Rounds the menu's corners and gives it an edge in our colors. Windows 11 only:
-// Windows 10 doesn't know these and keeps its square menu.
+// Windows 11 rounded corners/border (no-op on Windows 10).
 void soften_edges(HWND menu_window) {
     const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
     ::DwmSetWindowAttribute(menu_window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
@@ -98,7 +95,7 @@ TrayMenu::TrayMenu(Song song, common::PlaybackState state, UINT dpi, bool plain)
         const std::string label = tray_menu_label(action, state);
         add({.icon = icon_of(action, state),
              .id = notify_icon::menu_id(action),
-             .label = std::wstring(label.begin(), label.end())}); // plain ASCII
+             .label = std::wstring(label.begin(), label.end())});
     }
     if (!plain_) {
         MENUINFO info{};
@@ -114,7 +111,7 @@ int TrayMenu::px(int at_96) const noexcept {
 }
 
 void TrayMenu::add(Row row) {
-    Row& kept = rows_[count_++]; // the constructor adds eight at most
+    Row& kept = rows_[count_++];
     kept = std::move(row);
     kept.spoken.dwMSAASignature = MSAA_MENU_SIG;
     kept.spoken.cchWText = static_cast<DWORD>(kept.label.size());
@@ -153,7 +150,7 @@ std::optional<LRESULT> TrayMenu::on_message(UINT message, WPARAM wparam, LPARAM 
         return TRUE;
     }
     case WM_ENTERIDLE:
-        // The menu is up and waits: the one message that says which window it is.
+        // First message that exposes the popup menu's HWND.
         if (wparam == MSGF_MENU && !softened_) {
             softened_ = true;
             soften_edges(reinterpret_cast<HWND>(lparam));
@@ -187,7 +184,6 @@ void TrayMenu::measure(MEASUREITEMSTRUCT& item) const {
     case Kind::Song:
         width = std::max(text_width(bold_font_.get(), song_.title),
                          text_width(text_font_.get(), song_.artist));
-        // One line of text needs less room than two.
         height = song_.artist.empty() ? kItemHeight : kSongHeight;
         break;
     case Kind::Line:
@@ -198,7 +194,7 @@ void TrayMenu::measure(MEASUREITEMSTRUCT& item) const {
         height = kItemHeight;
         break;
     }
-    // Windows adds the width of a check mark to what it's told.
+    // Windows adds check-mark width to itemWidth.
     const int check = ::GetSystemMetricsForDpi(SM_CXMENUCHECK, dpi_);
     width = std::clamp(width + px(kPad) * 2, px(kMinWidth), px(kMaxWidth)) - check;
     item.itemWidth = static_cast<UINT>(std::max(width, 0));
@@ -215,7 +211,7 @@ void TrayMenu::draw(const DRAWITEMSTRUCT& item) const {
     RECT inside{area.left + px(kPad), area.top, area.right - px(kPad), area.bottom};
     constexpr UINT kOneLine = DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
 
-    // The song too: the arrow keys stop on it, though it can't be picked.
+    // Arrow keys can still focus the disabled song row.
     if ((item.itemState & ODS_SELECTED) != 0 && row.kind != Kind::Line) {
         ::SelectObject(dc, highlight_.get());
         ::SelectObject(dc, ::GetStockObject(NULL_PEN));
@@ -261,8 +257,7 @@ void TrayMenu::draw(const DRAWITEMSTRUCT& item) const {
     ::RestoreDC(dc, saved);
 }
 
-// What Windows does for items it draws itself: the only item starting with the
-// letter is picked, and with more than one, the next of them is highlighted.
+// Emulate native first-letter menu navigation for owner-drawn items.
 LRESULT TrayMenu::letter(wchar_t typed) const {
     const auto upper = [](wchar_t c) { return c >= L'a' && c <= L'z' ? c - L'a' + L'A' : c + 0; };
     std::size_t lit = count_;

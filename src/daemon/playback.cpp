@@ -558,6 +558,7 @@ void Playback::token_is_fine(bool keyring_opened) {
     case PlaybackProblem::None:
     case PlaybackProblem::GettingAccess:
     case PlaybackProblem::SongFailed:
+    case PlaybackProblem::SignInRefused:
         return;
     }
 }
@@ -779,6 +780,7 @@ bool Playback::set_repeat(common::RepeatMode mode) {
 }
 
 CommandStatus Playback::on_signed_in() {
+    sign_in_changed();
     // During a switch the song is asked for at its end, after the page has the new sign-in (#163).
     if (source_ != TrackSource::Catalog || switching_ || song_needs_reload_) {
         return CommandStatus::Ok;
@@ -793,7 +795,15 @@ CommandStatus Playback::on_signed_in() {
     return status;
 }
 
+// Whatever Apple had against the sign-in before is over.
+void Playback::sign_in_changed() {
+    if (problem_ == PlaybackProblem::SignInRefused) {
+        set_problem(PlaybackProblem::None);
+    }
+}
+
 bool Playback::on_signed_out() {
+    sign_in_changed();
     if (switching_) {
         if (switching_->to == TrackSource::Catalog &&
             switching_->resume != PlaybackState::Stopped) {

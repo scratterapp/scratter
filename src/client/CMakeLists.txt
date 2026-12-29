@@ -157,11 +157,13 @@ add_executable(am-ui
     views/cover_art.cpp
     views/cover_tile.cpp
     views/auth_chip.cpp
+    views/backdrop.cpp
     views/autoplay_button.cpp
     views/drawing.cpp
     views/equalizer_panel.cpp
     views/home_view.cpp
     views/library_view.cpp
+    views/library_sleeve.cpp
     views/mini_view.cpp
     views/now_playing.cpp
     views/queue_view.cpp
@@ -183,6 +185,7 @@ am_enable_warnings(am-ui)
 # The daemon it starts when none is running (#407): its file name, with .exe on
 # Windows. The two sit side by side, as AM_UI_NAME relies on too.
 target_compile_definitions(am-ui PRIVATE AM_DAEMON_FILE="$<TARGET_FILE_NAME:${AM_DAEMON_TARGET}>"
+                                         AM_CLIENT_FILE="$<TARGET_FILE_NAME:am-ui>"
                                          # For About:
                                          AM_CLIENT_VERSION="${PROJECT_VERSION}"
                                          AM_REPO_URL="https://github.com/scratterapp/scratter")

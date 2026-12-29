@@ -78,6 +78,8 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     heading(fonts, "TEXT SIZE");
     draw_text_sizes();
 
+    draw_login_start(fonts);
+
     if (state.has_equalizer) {
         ImGui::Dummy({0.0f, em * 1.2f});
         heading(fonts, "EQUALIZER");
@@ -112,6 +114,51 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     }
 
     confirm_sign_out(state, link, new_connection);
+}
+
+void SettingsView::read_login_start() { starts_at_login_ = login_start_.enabled(); }
+
+void SettingsView::draw_login_start(const Fonts& fonts) {
+    if (!login_start_.enabled || !login_start_.set) {
+        return;
+    }
+    // Read each time the page opens: the user can also switch it off outside the app.
+    if (login_start_frame_ != ImGui::GetFrameCount() - 1) {
+        login_start_problem_ = {};
+        read_login_start();
+    }
+    login_start_frame_ = ImGui::GetFrameCount();
+    if (!starts_at_login_ && starts_at_login_.error() == std::errc::function_not_supported) {
+        return;
+    }
+    const float em = ImGui::GetFontSize();
+    ImGui::Dummy({0.0f, em * 1.2f});
+    heading(fonts, "START AT LOGIN");
+    dim_text("Starts the player in the background when you log in to this computer. The window "
+             "stays closed, and nothing plays by itself.");
+    ImGui::Dummy({0.0f, em * 0.3f});
+    ImGui::PushID("login start");
+    for (const bool on : {true, false}) {
+        if (chip(on ? "On" : "Off", starts_at_login_ == on)) {
+            const auto changed = login_start_.set(on);
+            login_start_problem_ = changed ? std::error_code{} : changed.error();
+            read_login_start();
+        }
+        ImGui::SameLine(0.0f, em * 0.5f);
+    }
+    ImGui::NewLine();
+    ImGui::PopID();
+    const std::error_code problem =
+        starts_at_login_ ? login_start_problem_ : starts_at_login_.error();
+    if (problem) {
+        const std::string text =
+            (starts_at_login_ ? "Couldn't change it: " : "Couldn't check it: ") + problem.message();
+        ImGui::PushStyleColor(ImGuiCol_Text, palette::kAlert);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(text.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+    }
 }
 
 void SettingsView::draw_auth_problems(const DaemonState& state) const {
@@ -155,13 +202,20 @@ void SettingsView::draw_themes() {
         }
         const bool picked = theme_ == theme.id;
         if (picked || ImGui::IsItemHovered()) {
-            draw.AddRectFilled(at, far, to_u32(picked ? kRaised : kSurface), em * 0.5f);
+            draw.AddRectFilled(at, far, to_u32(picked ? kRaised : kHover), em * 0.5f);
         }
         const Palette& colors = theme.colors;
         const ImVec2 card{at.x + em * 0.7f, at.y + em * 0.6f};
         const ImVec2 card_far{card.x + em * 3.0f, far.y - em * 0.6f};
-        draw.AddRectFilled(card, card_far, to_u32(colors.background), em * 0.3f);
-        draw.AddRect(card, card_far, to_u32(kTextDim, 0.5f), em * 0.3f);
+        if (theme.layout == Layout::Sleeve) { // a made-up cover's
+            draw.AddRectFilledMultiColor(card, card_far, IM_COL32(94, 45, 52, 255),
+                                         IM_COL32(128, 62, 28, 255), IM_COL32(52, 34, 78, 255),
+                                         IM_COL32(74, 38, 62, 255));
+        } else {
+            draw.AddRectFilled(card, card_far, to_u32(colors.background), em * 0.3f);
+        }
+        draw.AddRect(card, card_far, to_u32(kTextDim, 0.5f),
+                     theme.layout == Layout::Sleeve ? 0.0f : em * 0.3f);
         const float middle = (card.y + card_far.y) * 0.5f;
         draw.AddRectFilled({card.x + em * 0.5f, middle - em * 0.35f},
                            {card.x + em * 1.9f, middle - em * 0.15f}, to_u32(colors.text));

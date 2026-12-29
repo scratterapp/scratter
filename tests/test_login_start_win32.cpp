@@ -1,6 +1,7 @@
 // login_start.hpp on Windows (#444), in a registry key of the test's own: RegOverridePredefKey
 // makes this process see it as HKEY_CURRENT_USER, so the PC's real login entries stay as they are.
 
+#include "client/start_daemon.hpp"
 #include "common/app_name.hpp"
 #include "login_start.hpp"
 
@@ -151,4 +152,22 @@ TEST_CASE("a login entry that can't work is refused and changes nothing", "[logi
     refused(this_program().parent_path() / "not-there.exe", {},
             std::errc::no_such_file_or_directory);
     refused(this_program().parent_path(), {}, std::errc::no_such_file_or_directory);
+}
+
+TEST_CASE("the setting has the window's program start the daemon without a window",
+          "[login_start]") {
+    const OwnRegistry registry;
+    const std::string file = this_program().filename().string();
+    REQUIRE(am::client::set_login_start(true, file, "a vault"));
+    CHECK(enabled());
+    CHECK(command().contains(this_program().native()));
+    CHECK(command().contains(L" --daemon-only "));
+    CHECK(command().contains(L"\"a vault\""));
+
+    const auto missing = am::client::set_login_start(true, "not-there.exe", "a vault");
+    REQUIRE_FALSE(missing);
+    CHECK(missing.error() == std::errc::no_such_file_or_directory);
+
+    REQUIRE(am::client::set_login_start(false, file, "a vault"));
+    CHECK_FALSE(enabled());
 }

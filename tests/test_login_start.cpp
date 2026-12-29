@@ -11,8 +11,7 @@
 #include <string>
 #include <system_error>
 
-TEST_CASE("login start fails with function_not_supported until Linux has it",
-          "[login_start]") {
+TEST_CASE("login start fails with function_not_supported until Linux has it", "[login_start]") {
     const auto enabled = am::pal::login_start_enabled();
     REQUIRE_FALSE(enabled.has_value());
     CHECK(enabled.error() == std::errc::function_not_supported);

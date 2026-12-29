@@ -88,9 +88,11 @@ bool MiniView::draw(const Fonts& fonts, const DaemonState& state, const Telemetr
     // bar is drawn, which lets go of it.
     const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !seek_.held() &&
                          !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
-    draw.AddRectFilledMultiColor(origin, {origin.x + size.x, origin.y + size.y},
-                                 to_u32(kRaised, 0.9f), to_u32(kRaised, 0.9f),
-                                 to_u32(kRaised, 0.0f), to_u32(kRaised, 0.0f));
+    if (layout() == Layout::SideBar) {
+        draw.AddRectFilledMultiColor(origin, {origin.x + size.x, origin.y + size.y},
+                                     to_u32(kRaised, 0.9f), to_u32(kRaised, 0.9f),
+                                     to_u32(kRaised, 0.0f), to_u32(kRaised, 0.0f));
+    }
 
     // The cover on the left, with the position bar under everything.
     const float line_y = size.y - edge - em * 0.6f;

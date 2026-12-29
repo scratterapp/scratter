@@ -56,8 +56,8 @@ TEST_CASE("the page prints every kind of am: line the daemon reads", "[player_pa
         INFO(state);
         CHECK(page_has(state));
     }
-    for (const std::string_view kind :
-         {"'token'", "'not-found'", "'not-playable'", "'network'", "'license'", "'other'"}) {
+    for (const std::string_view kind : {"'token'", "'not-found'", "'not-playable'", "'network'",
+                                        "'license'", "'too-many-requests'", "'other'"}) {
         INFO(kind);
         CHECK(page_has(kind));
     }

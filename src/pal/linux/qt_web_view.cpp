@@ -26,6 +26,7 @@
 #include "browser_files.hpp"
 #include "common/app_name.hpp"
 #include "pal/linux/browser_sandbox_internal.hpp"
+#include "pal/linux/qt_web_view_proxy.hpp"
 #include "pal/linux/qt_web_view_script.hpp"
 
 #include <QBuffer>
@@ -56,9 +57,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -79,6 +83,12 @@ constexpr int kHttpCacheBytes = 16'000'000;
 // Each block of audio leaves garbage behind in the page's process. Without this
 // about 100 MB of it piles up before JavaScript first cleans up; with it, 20.
 constexpr std::string_view kScriptEngineSwitch = "--js-flags=--initial-old-space-size=4";
+
+// How many frames Chromium's own, silent output asks the page for at a time:
+// one of the worklet's blocks (qt_web_view_script.hpp). At its usual 1024 the
+// page and Chromium's sound process wake four times as often for the same
+// blocks. PipeWire itself stays at the smaller step pipewire_sink.cpp asks for.
+constexpr std::string_view kSilentOutputSwitch = "--audio-buffer-size=4096";
 
 QString to_qstring(std::string_view text) {
     return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
@@ -102,8 +112,26 @@ bool same_origin(const QUrl& a, const QUrl& b) {
                              "QTWEBENGINE_REMOTE_DEBUGGING"}) {
         ::unsetenv(name);
     }
+    // Qt's offscreen plugin still opens an X11 GLX display if $DISPLAY is set;
+    // if that X server goes away at logout, Xlib exits during teardown (#649).
+    ::setenv("QT_QPA_OFFSCREEN_NO_GLX", "1", 1);
     return true;
 }();
+
+std::string_view environment(const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string_view(value) : std::string_view{};
+}
+
+std::string kde_proxy_settings() {
+    std::string settings;
+    for (const std::string& path : qt_web_view::kioslaverc_paths(environment)) {
+        std::ifstream file(path);
+        settings.append(std::istreambuf_iterator<char>(file), {});
+        settings += '\n';
+    }
+    return settings;
+}
 
 // The one thread Qt and Chromium's browser side run on.
 class QtThread {
@@ -148,7 +176,9 @@ class QtThread {
         // threads may be reading.
         words_ = {"am", "-platform", "offscreen", "--webEngineArgs"};
         words_.insert(words_.end(), arguments.begin(), arguments.end());
+        qt_web_view::adapt_proxy_switches(words_, environment, kde_proxy_settings());
         words_.emplace_back(kScriptEngineSwitch);
+        words_.emplace_back(kSilentOutputSwitch);
         if (const auto widevine = find_widevine_cdm()) {
             words_.push_back(
                 "--widevine-path=" +
@@ -209,6 +239,7 @@ class Browser {
         page_.settings()->setAttribute(QWebEngineSettings::PlaybackRequiresUserGesture, false);
         // createWindow() refuses them too, but only this has window.open() say so.
         page_.settings()->setAttribute(QWebEngineSettings::JavascriptCanOpenWindows, false);
+        page_.settings()->setAttribute(QWebEngineSettings::DnsPrefetchEnabled, false);
         QObject::connect(&page_, &QWebEnginePage::renderProcessTerminated, &page_,
                          [this](QWebEnginePage::RenderProcessTerminationStatus status, int code) {
                              renderer_gone(status, code);

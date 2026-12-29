@@ -378,7 +378,7 @@ class SignInHost final : public CefServerHandler {
                                  "refused\n");
             return false;
         }
-        const auto ours = pal::loopback_peer_is_this_user(port_, *peer);
+        const auto ours = pal::loopback_peer_is_this_user(port_, *peer, pal::LoopbackFamily::IPv4);
         if (!ours) {
             std::fprintf(stderr, "couldn't tell who asked for the sign-in page (%s); refused\n",
                          ours.error().message().c_str());
@@ -846,6 +846,9 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
         }
         // Nobody clicks on a headless page.
         command_line->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
+        // Headless Ozone on Linux: the daemon has no window, so CEF must not connect to X11 or
+        // Wayland (#649). Windows has no Ozone and ignores this switch.
+        command_line->AppendSwitchWithValue("ozone-platform", "headless");
         command_line->AppendSwitch("disable-gpu");
         command_line->AppendSwitch("disable-gpu-compositing");
         // Runs GPU and audio on the daemon's threads, saving about 75 MB (docs/BENCHMARKS.md).
@@ -859,6 +862,9 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
             "AudioServiceOutOfProcess,PartitionAllocDanglingPtr,HardwareMediaKeyHandling");
         command_line->AppendSwitch("disable-extensions");
         command_line->AppendSwitch("disable-background-networking");
+        // WebRTC bypasses our site list and nothing here uses it. This stops it over UDP (#531).
+        command_line->AppendSwitchWithValue("force-webrtc-ip-handling-policy",
+                                            "disable_non_proxied_udp");
         // The spare renderer Chromium keeps ready costs about 45 MB.
         command_line->AppendSwitchWithValue("renderer-process-limit", "1");
         // Only use the Widevine already installed (spec 3.1.1).

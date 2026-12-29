@@ -7,6 +7,7 @@ file or in the repo's history.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -187,6 +188,36 @@ class CommitAttribution(unittest.TestCase):
                 self.assertEqual(check_rules.attribution_in(text), [])
 
 
+class CommitMsg(unittest.TestCase):
+    def test_the_hook_stops_the_commit(self):
+        repo = check_rules.REPO
+        with tempfile.TemporaryDirectory(prefix="scratter hook ") as folder:
+            def git(*args: str) -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    ["git", "-C", folder, "-c", "user.name=A Person", "-c", "user.email=a@example.org",
+                     "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.githooks", *args],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+
+            git("init", "-q")
+            for name in (".githooks/commit-msg", "tools/check_rules/check_rules.py"):
+                (Path(folder) / name).parent.mkdir(parents=True)
+                shutil.copy(repo / name, Path(folder) / name)
+            bad = git("commit", "--allow-empty", "-m", f"Add a thing\n\n{TRAILER}: Claude <a@b.c>")
+            self.assertNotEqual(bad.returncode, 0, bad.stdout)
+            self.assertIn("AI attribution", bad.stdout)
+            good = git("commit", "--allow-empty", "-m", "Add a thing")
+            self.assertEqual(good.returncode, 0, good.stdout)
+
+    def test_ignores_comments_and_verbose_diff(self):
+        msg = (
+            "Add a thing\n\n"
+            f"# On branch fix/{SESSION_HOST}-note\n"
+            f"{check_rules.SCISSOR}\n"
+            f"+{TRAILER}: Claude <noreply@anthropic.com>\n"
+        )
+        self.assertEqual(check_rules.attribution_in(check_rules.commit_msg_body(msg)), [])
+
+
 class Includes(unittest.TestCase):
     def make_tree(self, root: Path):
         for folder in (*check_rules.PLATFORM_HEADER_DIRS, *check_rules.CEF_FREE_DIRS, "src/pal/linux", "src/pal/win32"):
@@ -320,7 +351,7 @@ class TestsRegistered(unittest.TestCase):
 
 class Tracked(unittest.TestCase):
     def test_flags_secrets_and_blobs(self):
-        bad = ["libwidevinecdm.so", ".env", "config/.env.local", "dev.token", "AuthKey_X.key",
+        bad = ["libwidevinecdm.so", ".env", "config/.env.local", "dev.token", "AuthKey_X.key", "AuthKey_X.p8",
                "third_party/cef/linux64/libcef.so", "build/x.pak", "a/credentials.json"]
         good = ["third_party/cef-patches/widevine-cdm-dir.patch", "third_party/cef-patches/README.md",
                 "src/net/developer_token.hpp", "tests/data/catalog/song.json", "docs/keys.md"]
@@ -329,6 +360,52 @@ class Tracked(unittest.TestCase):
 
     def test_repo_is_clean(self):
         self.assertEqual(check_rules.check_tracked(check_rules.REPO), [])
+
+
+class Secrets(unittest.TestCase):
+    # Put together here, so that this file holds nothing the check looks for.
+    JWT = ".".join(("eyJ" + "hbGciOiJFUzI1NiJ9", "eyJ" + "pc3MiOiJURUFNIn0", "s_-a" * 21 + "ss"))
+    BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
+    KEY_LINE = "M" * 64
+
+    def test_flags_secrets(self):
+        for text in (
+            f'constexpr auto kToken = "{self.JWT}";',
+            f"{self.BEGIN}\r\n{self.KEY_LINE}\r\n",
+            f'"{self.BEGIN}\\n"\n    "{self.KEY_LINE}\\n"',
+            f"{self.BEGIN.replace('PRIVATE', 'EC PRIVATE')}\n{self.KEY_LINE}\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(len(check_rules.secrets_in(text.encode())), 1)
+
+    def test_allows_made_up_ones(self):
+        for text in (
+            self.JWT[:-60],  # a signature too short to be real
+            f"{self.BEGIN}\nMIGTAgEAMBMG\n",
+            self.BEGIN.replace("PRIVATE", "PUBLIC") + "\n" + self.KEY_LINE,
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(check_rules.secrets_in(text.encode()), [])
+
+    def test_names_the_line_but_not_the_secret(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            subprocess.run(["git", "-C", folder, "init", "-q"], check=True)
+            (root / "notes.md").write_text(f"one\ntwo {self.JWT}\n", encoding="utf-8")
+            (root / "deleted.md").write_text(self.JWT, encoding="utf-8")
+            (root / "blob.bin").write_bytes(b"\0\x01" + self.JWT.encode() + b"\0")
+            (root / "untracked.md").write_text(self.JWT, encoding="utf-8")
+            subprocess.run(["git", "-C", folder, "add", "notes.md", "deleted.md", "blob.bin"], check=True)
+            (root / "deleted.md").unlink()
+            problems = check_rules.check_secrets(root)
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(problems[0].startswith("blob.bin:1: "), problems[0])
+        self.assertTrue(problems[1].startswith("notes.md:2: "), problems[1])
+        for problem in problems:
+            self.assertNotIn("eyJ", problem)
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_secrets(check_rules.REPO), [])
 
 
 class ConflictMarkers(unittest.TestCase):
@@ -443,6 +520,37 @@ class AppName(unittest.TestCase):
 
     def test_repo_is_clean(self):
         self.assertEqual(check_rules.check_app_name(check_rules.REPO), [])
+
+
+class LongStrings(unittest.TestCase):
+    LIMIT = check_rules.MAX_STRING_BYTES
+
+    def test_finds_a_literal_over_the_limit(self):
+        over = "x" * (self.LIMIT + 1)
+        text = f'int a;\nauto s = "{over}";\nauto r = R"html({over})html";\n'
+        self.assertEqual(check_rules.long_strings_in(text), [(2, self.LIMIT + 1), (3, self.LIMIT + 1)])
+
+    def test_allows_one_at_the_limit_and_a_split_one(self):
+        full = "x" * self.LIMIT
+        self.assertEqual(check_rules.long_strings_in(f'auto s = R"html({full})html"\nR"html({full})html";\n'), [])
+
+    def test_counts_bytes_not_characters(self):
+        text = 'auto s = "' + "\u00e9" * (self.LIMIT // 2 + 1) + '";\n'
+        self.assertEqual(check_rules.long_strings_in(text), [(1, self.LIMIT + 2)])
+
+    def test_ignores_long_comments(self):
+        self.assertEqual(check_rules.long_strings_in("/*" + "x" * (self.LIMIT + 1) + "*/\n"), [])
+
+    def test_names_the_file_and_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/daemon").mkdir(parents=True)
+            (root / "src/daemon/page.hpp").write_text("\n" + 'auto s = "' + "x" * (self.LIMIT + 1) + '";\n')
+            problems = check_rules.check_long_strings(root)
+        self.assertEqual([p.split(": ")[0] for p in problems], ["src/daemon/page.hpp:2"])
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_long_strings(check_rules.REPO), [])
 
 
 class PullRequest(unittest.TestCase):
@@ -590,6 +698,104 @@ class Banned(unittest.TestCase):
 
     def test_repo_is_clean(self):
         self.assertEqual(check_rules.check_banned(check_rules.REPO), [])
+
+
+class Cloexec(unittest.TestCase):
+    def test_flags_missing_cloexec_and_banned_calls(self):
+        text = (
+            "int a = ::open(p, O_RDONLY);\n"
+            "int b = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);\n"
+            "int c = ::accept(fd, nullptr, nullptr);\n"
+            "int d = ::pipe(fds);\n"
+            "int e = ::eventfd(0, EFD_NONBLOCK);\n"
+            "int f = ::accept4(fd, nullptr, nullptr,\n"
+            "                  SOCK_NONBLOCK);\n"
+        )
+        found = check_rules.cloexec_in(text)
+        self.assertEqual([line for line, _ in found], [1, 2, 3, 4, 5, 6])
+
+    def test_allows_cloexec_and_annotated_exceptions(self):
+        text = (
+            "int a = ::open(p, join_flags<int>(O_WRONLY, O_CLOEXEC), 0600);\n"
+            "int b = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);\n"
+            "int c = ::accept4(fd, nullptr, nullptr,\n"
+            "                  SOCK_CLOEXEC | SOCK_NONBLOCK);\n"
+            "int d = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);\n"
+            "auto x = LoopbackListener::open();\n"
+            "auto y = IpcListener::accept();\n"
+            "// ::open(p, O_RDONLY) in a comment\n"
+            "const char* s = \"::pipe(fds)\";\n"
+            "int e = ::open(p, O_RDONLY); // check_rules: allow(cloexec) passed to child\n"
+        )
+        self.assertEqual(check_rules.cloexec_in(text), [])
+
+    def test_allow_needs_a_reason(self):
+        found = check_rules.cloexec_in("int a = ::open(p, O_RDONLY); // check_rules: allow(cloexec)\n")
+        self.assertEqual(len(found), 1)
+        self.assertIn("without a reason", found[0][1])
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_cloexec(check_rules.REPO), [])
+
+
+class ClientPlatformWords(unittest.TestCase):
+    def test_flags_os_terms_in_strings_only(self):
+        text = (
+            '// GNOME Keyring and Wayland in a comment\n'
+            'const char* a = "Unlock GNOME Keyring";\n'
+            'const char* b = "Open Credential Manager";\n'
+            'const char* c = "Use D-Bus here";\n'
+            'const char* d = "Password store locked";\n'
+            'const char* e = "X11"; // check_rules: allow(client-platform-words) test only\n'
+        )
+        found = check_rules.client_platform_words_in(text)
+        self.assertEqual([line for line, _ in found], [2, 3, 4])
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_client_platform_words(check_rules.REPO), [])
+
+
+class CiWorkflows(unittest.TestCase):
+    SHA = "a" * 40
+
+    def test_flags_unpinned_bare_cache_unguarded_save_and_persisted_creds(self):
+        text = (
+            "jobs:\n"
+            "  build:\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@v4\n"
+            f"      - uses: actions/cache@{self.SHA}\n"
+            "        with:\n"
+            "          path: .cache\n"
+            f"      - uses: actions/cache/save@{self.SHA}\n"
+            "        with:\n"
+            "          path: .cache\n"
+            f"      - uses: actions/checkout@{self.SHA}\n"
+        )
+        found = check_rules.ci_workflow_problems_in(text)
+        self.assertEqual([line for line, _ in found], [4, 4, 5, 8, 11])
+
+    def test_allows_hardened_steps(self):
+        text = (
+            "jobs:\n"
+            "  build:\n"
+            "    steps:\n"
+            f"      - uses: actions/checkout@{self.SHA}\n"
+            "        with:\n"
+            "          persist-credentials: false\n"
+            "      - uses: ./.github/actions/configure\n"
+            f"      - uses: actions/cache/restore@{self.SHA}\n"
+            "        with:\n"
+            "          path: .cache\n"
+            "      - if: github.ref == 'refs/heads/main'\n"
+            f"        uses: actions/cache/save@{self.SHA}\n"
+            "        with:\n"
+            "          path: .cache\n"
+        )
+        self.assertEqual(check_rules.ci_workflow_problems_in(text), [])
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_ci_workflows(check_rules.REPO), [])
 
 
 if __name__ == "__main__":

@@ -63,8 +63,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     const bool entered =
         ImGui::InputTextWithHint("##search", "Songs, albums, artists and playlists", box_.data(),
                                  box_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
-    // Search puts the keyboard in the box from code, which shows ImGui's focus on
-    // it. Left with Escape, that goes too, or the player's keys stay ImGui's.
+    // Clear programmatic focus on Escape so player shortcuts work again.
     if (ImGui::IsItemDeactivated() && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         ImGui::SetNavCursorVisible(false);
     }
@@ -92,8 +91,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         ImGui::PopStyleColor();
     }
 
-    // Request ids only go up and answers come in order, so a newer one means this song's went by
-    // unseen.
+    // Request IDs are monotonic; a newer answer means ours was dropped.
     if (asked_song_ && !asked_outcome_ && state.last_result) {
         if (state.last_result->id == asked_request_) {
             asked_outcome_ = state.last_result->outcome;
@@ -144,8 +142,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         if (!found.page->results.artists.empty()) {
             draw_artists(fonts, *found.page);
         }
-        // The page's search number, not the newest: the old page stays clickable while a new search
-        // is out.
+        // Use page.search so stale results stay clickable during a new search.
         draw_page(*found.page, {.songs = "SONGS", .albums = "ALBUMS", .playlists = "PLAYLISTS"},
                   fonts, signed_in, link, menu);
     }

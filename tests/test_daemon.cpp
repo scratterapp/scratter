@@ -1,27 +1,9 @@
-// End-to-end test of the daemon (src/daemon/main_daemon.cpp), issue #50, and
-// of amctl (tools/amctl/), issue #51, driving it. Also checks amctl's
-// coverage() list against what the daemon really handles, so every request
-// the daemon learns gets an amctl command.
-//
-// Starts the real daemon binary as a child process, with --no-audio so it
-// works on CI machines without a sound server and stays quiet on yours, and
-// with a name of its own (--name) and a private $XDG_RUNTIME_DIR so it can't
-// collide with a daemon you're running. Then it talks to it the way am-ui
-// will: over the IPC socket, and by reading the telemetry page.
-//
-// The media keys part plays the desktop's side of MPRIS over D-Bus, and skips
-// with no session bus (CI runs ctest under dbus-run-session, which has one).
-//
-// With CEF built in, the song tests start the browser too. They never read
-// the real keyring: one has no session bus at all, and the other hands the
-// daemon its developer token from a keyring of its own on a private bus
-// (test_keyring.hpp).
-//
-// Linux-only for now: it starts and signals the child with posix_spawn and
-// kill, and the daemon needs the Linux reactor, socket and shared memory.
+// End-to-end tests of the daemon and amctl driving it over IPC and telemetry.
+// Runs with --no-audio and a private runtime dir; browser tests never read the real keyring.
 
 #include "amctl/amctl_args.hpp"
 #include "browser_files.hpp"
+#include "connection_counter.hpp"
 #include "daemon_process.hpp"
 #include "common/ipc_messages.hpp"
 #include "common/telemetry_shm.hpp"
@@ -87,8 +69,6 @@ using am::test::RuntimeDir;
 using am::test::Start;
 using am::test::unique_name;
 
-// The client side: one connection to the daemon, plus helpers to send a
-// request and wait for a particular message back.
 struct Client {
     Reactor reactor;
     std::optional<IpcChannel> channel;
@@ -97,7 +77,6 @@ struct Client {
 
     explicit Client(Reactor r) : reactor(std::move(r)) {}
 
-    // Keeps trying until the daemon has created its socket.
     bool connect(std::string_view name) {
         const auto deadline = std::chrono::steady_clock::now() + 10s;
         while (std::chrono::steady_clock::now() < deadline) {
@@ -110,9 +89,7 @@ struct Client {
         return false;
     }
 
-    // The header for the next frame: every field spelled out, since a
-    // value-initialized Opcode would be 0, which isn't one. The encoders fill
-    // in magic, version and the CRC (and payload_bytes, for a body).
+    // Every field spelled out: a value-initialized Opcode would be 0, which isn't valid.
     FrameHeader next_header(Opcode opcode) {
         return FrameHeader{.magic = 0,
                            .payload_bytes = 0,
@@ -124,8 +101,6 @@ struct Client {
                            .header_crc32c = 0};
     }
 
-    // Sends a frame with no body (Play, Pause, Stop) or with one. Returns the
-    // seq_id used.
     std::uint64_t send(Opcode opcode) {
         const FrameHeader h = next_header(opcode);
         const auto frame = encode_header(h);
@@ -139,8 +114,7 @@ struct Client {
         return h.seq_id;
     }
 
-    // Sends a queue list (QueueReplaceReq, QueueAppendReq). `patch` can
-    // break the encoded frame first, to try bodies the encoder won't make.
+    // `patch` can corrupt the encoded frame before sending.
     std::uint64_t send_queue(Opcode opcode, std::size_t current, std::span<const QueueItem> items,
                              const std::function<void(std::vector<std::byte>&)>& patch = {}) {
         const FrameHeader h = next_header(opcode);
@@ -158,8 +132,6 @@ struct Client {
         std::vector<std::byte> payload;
     };
 
-    // The next message, whatever it is, or nothing if none arrives before
-    // `deadline` or the daemon hangs up.
     std::optional<Message> next_message(std::chrono::steady_clock::time_point deadline) {
         while (std::chrono::steady_clock::now() < deadline) {
             auto r = channel->receive(buffer);
@@ -181,10 +153,7 @@ struct Client {
         return std::nullopt;
     }
 
-    // Reads messages until one with `opcode` arrives, skipping others (the
-    // PlaybackStateEvents that come with every change, for example). Returns
-    // its payload, or nothing on timeout or hang-up. The opcodes it skipped
-    // go in `skipped`, if given.
+    // Skips other opcodes (recording them in `skipped` if given).
     std::optional<std::vector<std::byte>> wait_for(Opcode opcode,
                                                    std::vector<Opcode>* skipped = nullptr) {
         const auto deadline = std::chrono::steady_clock::now() + 5s;
@@ -199,7 +168,6 @@ struct Client {
         return std::nullopt;
     }
 
-    // Waits for the CommandAck or CommandNak answering `seq_id`.
     std::optional<CommandResultBody> wait_for_result(Opcode expected, std::uint64_t seq_id) {
         auto payload = wait_for(expected);
         if (!payload) {
@@ -212,8 +180,6 @@ struct Client {
     }
 };
 
-// Reads the telemetry page until the play state is `wanted`, or `timeout`
-// passes.
 bool telemetry_shows(const TelemetryPage& page, PlaybackState wanted,
                      std::chrono::milliseconds timeout = 2s) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -226,9 +192,6 @@ bool telemetry_shows(const TelemetryPage& page, PlaybackState wanted,
     return false;
 }
 
-// Starts amctl with `args` and returns its pid, or -1. Its standard output
-// goes to `output_file` if one is given, else to the test's output, which
-// ctest shows on failure.
 pid_t start_amctl(std::vector<std::string> args, const std::filesystem::path& output_file = {}) {
     args.insert(args.begin(), AM_AMCTL_PATH);
     std::vector<char*> argv;
@@ -249,8 +212,6 @@ pid_t start_amctl(std::vector<std::string> args, const std::filesystem::path& ou
     return spawned == 0 ? pid : -1;
 }
 
-// Waits for amctl to exit and returns its exit code, or -1 if it didn't exit
-// normally.
 int wait_for_amctl(pid_t pid) {
     if (pid < 0) {
         return -1;
@@ -262,7 +223,6 @@ int wait_for_amctl(pid_t pid) {
     return WEXITSTATUS(status);
 }
 
-// Runs amctl with `args` and returns its exit code.
 int run_amctl(std::vector<std::string> args) {
     return wait_for_amctl(start_amctl(std::move(args)));
 }
@@ -276,16 +236,9 @@ std::string read_file(const std::filesystem::path& path) {
 
 enum class Plays : std::uint8_t { Songs, Films };
 
-// What the daemon's browser needs to start in a test. available is false, after
-// printing AM_TEST_SKIPPED, without it, or when the daemon can't play `what`:
-// songs need CEF or QtWebEngine, the films CEF.
-//
-// CEF draws nothing but still opens the desktop's display. RuntimeDir moves
-// $XDG_RUNTIME_DIR, where Wayland's socket is, so this names the socket in full
-// while it lives. QtWebEngine opens no display.
+// Prints AM_TEST_SKIPPED and leaves `available` false if the browser can't run here.
 struct TestBrowser {
     bool available = false;
-    std::optional<am::test::ScopedEnv> wayland_path;
 
     explicit TestBrowser(Plays what = Plays::Songs) {
         if (what == Plays::Films && !AM_DAEMON_HAS_CEF) {
@@ -296,41 +249,31 @@ struct TestBrowser {
             std::puts("AM_TEST_SKIPPED: songs need a daemon built with CEF or QtWebEngine");
             return;
         }
-        if (!AM_DAEMON_HAS_CEF) {
-            available = am::pal::linux_sandbox::user_namespaces_work();
-            if (!available) {
-                std::puts("AM_TEST_SKIPPED: the browser's sandbox can't start here");
-            }
+        const bool sandbox = AM_DAEMON_HAS_CEF
+                                 ? am::pal::check_browser_sandbox(
+                                       std::filesystem::path(AM_DAEMON_PATH).parent_path())
+                                       .has_value()
+                                 : am::pal::linux_sandbox::user_namespaces_work();
+        if (!sandbox) {
+            std::puts("AM_TEST_SKIPPED: the browser's sandbox can't start here");
             return;
         }
-        const char* wayland = std::getenv("WAYLAND_DISPLAY");
-        const char* runtime = std::getenv("XDG_RUNTIME_DIR");
-        if ((wayland == nullptr || runtime == nullptr) && std::getenv("DISPLAY") == nullptr) {
-            std::puts("AM_TEST_SKIPPED: CEF needs a display");
+        if (AM_DAEMON_HAS_CEF && !am::pal::find_widevine_cdm()) {
+            std::puts("AM_TEST_SKIPPED: CEF needs an installed Widevine");
             return;
-        }
-        if (wayland != nullptr && runtime != nullptr && wayland[0] != '/') {
-            wayland_path.emplace("WAYLAND_DISPLAY",
-                                 (std::filesystem::path(runtime) / wayland).string());
         }
         available = true;
     }
 };
 
-// A cache folder of the test's own, under its RuntimeDir, while it lives.
-// The daemon keeps CEF's profile in the RuntimeDir when that's a tmpfs, else
-// under $XDG_CACHE_HOME, and deletes what builds before #266 left under
-// $XDG_CACHE_HOME either way. Chromium lets only one browser use a profile,
-// so two CEF tests at once (ctest -j) would otherwise stop each other's CEF
-// starting, and none should touch the real profile, which holds Apple Music's
-// login.
+// Private $XDG_CACHE_HOME so concurrent CEF tests don't collide on the profile
+// lock or touch the real profile.
 struct ScopedCache {
     am::test::ScopedEnv env;
     explicit ScopedCache(const RuntimeDir& dir)
         : env("XDG_CACHE_HOME", (dir.path / "cache").string()) {}
 };
 
-// Maps the daemon's telemetry page, waiting for the daemon to create it.
 std::optional<ShmMapping> open_telemetry(const std::string& name) {
     auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
     for (int i = 0; !shm && i < 500; ++i) {
@@ -363,9 +306,7 @@ std::string base64url(std::string_view in) {
     return out;
 }
 
-// A developer token the daemon takes (net/developer_token.hpp): issued a day
-// ago, good for five months more. Its signature is made up, so the daemon
-// takes it, and the player page can't play a song with it.
+// Structurally valid developer token with a made-up signature (rejected by MusicKit JS).
 std::string developer_token() {
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                          std::chrono::system_clock::now().time_since_epoch())
@@ -375,7 +316,6 @@ std::string developer_token() {
     return base64url(R"({"alg":"ES256","kid":"ABC123DEFG"})") + "." + base64url(payload) + ".sig";
 }
 
-// Waits for `line` in the log at `path`.
 bool wait_for_log(const std::filesystem::path& path, std::string_view line,
                   std::chrono::milliseconds timeout = 30s) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -388,8 +328,7 @@ bool wait_for_log(const std::filesystem::path& path, std::string_view line,
     return true;
 }
 
-// Whether the page said no to the developer token: "am:error - token" when it
-// did before the song arrived, else "am:error N token" with the song's number.
+// Matches "am:error - token" or "am:error N token".
 bool refused_token(std::string_view log) {
     constexpr std::string_view kError = "page: am:error ";
     for (auto at = log.find(kError); at != log.npos; at = log.find(kError, at)) {
@@ -402,9 +341,7 @@ bool refused_token(std::string_view log) {
     return false;
 }
 
-// Waits until the page, whose daemon logs to `path`, has refused the made-up
-// developer token. False, after printing AM_TEST_SKIPPED, without the internet:
-// it's Apple's MusicKit JS that refuses it.
+// False (after printing AM_TEST_SKIPPED) if MusicKit JS cannot be reached.
 bool page_refuses_token(const std::filesystem::path& path) {
     // The browser has to start first, and then the page waits 15 s for MusicKit JS.
     const auto deadline = std::chrono::steady_clock::now() + 60s;
@@ -434,7 +371,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
     Client client(std::move(*reactor));
     REQUIRE(client.connect(name));
 
-    // Hello: the daemon says who it is, then sends the current state.
     client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
     auto hello = client.wait_for(Opcode::HelloAck);
     REQUIRE(hello.has_value());
@@ -449,7 +385,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
     CHECK(state_body->state == PlaybackState::Playing);
     CHECK(state_body->volume_percent == 100);
 
-    // And then what's playing.
     auto track = client.wait_for(Opcode::TrackChangedEvent);
     REQUIRE(track.has_value());
     auto track_body = decode_body<TrackChangedBody>(*track);
@@ -459,7 +394,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
     CHECK(track_artist(*track_body) == kAppName);
     CHECK(track_artwork_url(*track_body).empty());
 
-    // The telemetry page exists and says the same.
     auto shm = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
     REQUIRE(shm.has_value());
     const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
@@ -470,7 +404,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         auto seq = client.send(Opcode::PauseReq);
         REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
 
-        // Loading the tone again starts it over: ack first, then the event.
         seq = client.send(
             Opcode::LoadTrackReq,
             LoadTrackBody{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}});
@@ -483,7 +416,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         CHECK(decode_body<TrackChangedBody>(*changed)->source == TrackSource::Tone);
         CHECK(telemetry_shows(page, PlaybackState::Paused));
 
-        // A daemon built without CEF can't play the films, and says so.
         if (!AM_DAEMON_HAS_CEF) {
             for (const TrackSource film : {TrackSource::ClearFilm, TrackSource::WidevineFilm}) {
                 seq = client.send(Opcode::LoadTrackReq,
@@ -494,7 +426,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
             }
         }
 
-        // A catalog id means Apple Music, which isn't here yet.
         seq = client.send(
             Opcode::LoadTrackReq,
             LoadTrackBody{.catalog_id = 7, .source = TrackSource::Tone, .reserved = {}});
@@ -534,7 +465,7 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
     }
 
     SECTION("repeat changes are announced, bad ones refused (#318)") {
-        CHECK(state_body->repeat_mode == RepeatMode::Off); // Off at start
+        CHECK(state_body->repeat_mode == RepeatMode::Off);
         CHECK(page.read().repeat_mode == RepeatMode::Off);
         auto seq =
             client.send(Opcode::SetRepeatModeReq, SetRepeatModeBody{.mode = RepeatMode::All});
@@ -545,7 +476,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         CHECK(decode_body<PlaybackStateBody>(*event)->repeat_mode == RepeatMode::All);
         CHECK(decode_body<PlaybackStateBody>(*event)->state == PlaybackState::Playing);
 
-        // The mode it has already: still an Ack.
         seq = client.send(Opcode::SetRepeatModeReq, SetRepeatModeBody{.mode = RepeatMode::All});
         REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
 
@@ -570,9 +500,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         REQUIRE(nak.has_value());
         CHECK(nak->status == CommandStatus::NotSupported);
 
-        // An Apple Music song plays in a browser, so a daemon without one
-        // refuses it, as it does the films. Nothing changes: the tone is
-        // still what plays.
         if (!AM_DAEMON_PLAYS_SONGS) {
             seq = client.send(Opcode::LoadTrackReq, LoadTrackBody{.catalog_id = 1440833098,
                                                                   .source = TrackSource::Catalog,
@@ -583,7 +510,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
             CHECK(nak->status == CommandStatus::NotSupported);
         }
 
-        // A song without a catalog id isn't a song at all.
         seq = client.send(
             Opcode::LoadTrackReq,
             LoadTrackBody{.catalog_id = 0, .source = TrackSource::Catalog, .reserved = {}});
@@ -600,7 +526,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         CHECK(nak->request_opcode == Opcode::SeekReq);
         CHECK(nak->status == CommandStatus::NotSupported);
 
-        // And a body that doesn't decode is a bad request, as for the others.
         seq = client.send(Opcode::SeekReq);
         nak = client.wait_for_result(Opcode::CommandNak, seq);
         REQUIRE(nak.has_value());
@@ -608,7 +533,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
     }
 
     SECTION("media keys pause and resume it") {
-        // The same call playerctl play-pause makes.
         sd_bus* bus = nullptr;
         if (sd_bus_open_user(&bus) < 0) {
             WARN("no D-Bus session bus here, skipping");
@@ -621,7 +545,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
             };
             CHECK(play_pause() >= 0);
             CHECK(telemetry_shows(page, PlaybackState::Paused));
-            // Connected clients hear about it, as if amctl had paused it.
             auto event = client.wait_for(Opcode::PlaybackStateEvent);
             REQUIRE(event.has_value());
             CHECK(decode_body<PlaybackStateBody>(*event)->state == PlaybackState::Paused);
@@ -637,8 +560,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         CHECK(second.wait_for_exit(10s) == 3);
     }
 
-    // SIGTERM (what `kill` and systemd send) shuts it down cleanly: exit code
-    // 0, and the shared-memory name is gone.
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
     auto gone = ShmMapping::open_read_only(name + "_telemetry_v2", kTelemetryPageSize);
@@ -647,9 +568,7 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
     CHECK(!std::filesystem::exists(dir.path / (name + ".sock")));
 }
 
-// Seeking needs a source with a length. The films have one, but CI can't play
-// them, so this gives the tone one with --tone-length. The daemon runs with
-// --no-audio, so the position stays where a seek put it.
+// --tone-length gives the tone a duration; --no-audio keeps position pinned after seeks.
 TEST_CASE("the daemon seeks, clamps at the end and tells everyone", "[daemon][seek]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-seek";
@@ -669,7 +588,6 @@ TEST_CASE("the daemon seeks, clamps at the end and tells everyone", "[daemon][se
     const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
     CHECK(page.read().duration_micros == 60'000'000);
 
-    // Ack first, then the new position, and it plays on.
     auto seek_to = [&](std::uint64_t micros) -> std::optional<PlaybackStateBody> {
         const auto seq = client.send(Opcode::SeekReq, SeekBody{.position_micros = micros});
         auto ack = client.wait_for_result(Opcode::CommandAck, seq);
@@ -693,8 +611,7 @@ TEST_CASE("the daemon seeks, clamps at the end and tells everyone", "[daemon][se
     REQUIRE(seeked.has_value());
     CHECK(seeked->position_micros == 0);
 
-    // Paused stays paused; stopped becomes paused at that point instead of
-    // starting over from 0.
+    // Seeking while stopped moves to Paused at that position.
     auto seq = client.send(Opcode::StopReq);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value()); // the stop
@@ -704,7 +621,6 @@ TEST_CASE("the daemon seeks, clamps at the end and tells everyone", "[daemon][se
     CHECK(seeked->state == PlaybackState::Paused);
     CHECK(telemetry_shows(page, PlaybackState::Paused));
 
-    // MPRIS: CanSeek is on, and playerctl position 20 (SetPosition) works.
     sd_bus* bus = nullptr;
     if (sd_bus_open_user(&bus) < 0) {
         WARN("no D-Bus session bus here, skipping the MPRIS part");
@@ -725,36 +641,32 @@ TEST_CASE("the daemon seeks, clamps at the end and tells everyone", "[daemon][se
         sd_bus_flush_close_unref(bus);
     }
 
-    // amctl: to a time, then forward and back from where it is.
     CHECK(run_amctl({"--name", name, "seek", "0:45"}) == 0);
     CHECK(page.read().pts_micros == 45'000'000);
     CHECK(run_amctl({"--name", name, "seek", "+10"}) == 0);
     CHECK(page.read().pts_micros == 55'000'000);
     CHECK(run_amctl({"--name", name, "seek", "-20"}) == 0);
     CHECK(page.read().pts_micros == 35'000'000);
-    CHECK(run_amctl({"--name", name, "seek", "-5:00"}) == 0); // stops at 0
+    CHECK(run_amctl({"--name", name, "seek", "-5:00"}) == 0);
     CHECK(page.read().pts_micros == 0);
 
-    // The volume the same way.
     CHECK(run_amctl({"--name", name, "volume", "40"}) == 0);
     CHECK(run_amctl({"--name", name, "volume", "+5"}) == 0);
     CHECK(page.read().volume_percent == 45);
-    CHECK(run_amctl({"--name", name, "volume", "-50"}) == 0); // stops at 0
+    CHECK(run_amctl({"--name", name, "volume", "-50"}) == 0);
     CHECK(page.read().volume_percent == 0);
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// Children of `pid` that have exited but haven't been collected (zombies,
-// "Z" in /proc/<pid>/stat).
 static int zombie_children_of(pid_t pid) {
     int zombies = 0;
     std::error_code error;
     for (const auto& entry : std::filesystem::directory_iterator("/proc", error)) {
         const std::string pid_text = entry.path().filename().string();
         if (pid_text.find_first_not_of("0123456789") != std::string::npos) {
-            continue; // /proc/self, /proc/net and so on
+            continue;
         }
         const std::string stat = read_file(entry.path() / "stat");
         // "<pid> (<name>) <state> <ppid> ...": the name can hold spaces and
@@ -773,10 +685,7 @@ static int zombie_children_of(pid_t pid) {
     return zombies;
 }
 
-// Clicking the player in the media widget calls MPRIS Raise (issue #41). With
-// no window connected the daemon starts one (here a stand-in script, through
-// --ui, that notes it ran and exits); with one connected it sends that window
-// a RaiseWindowEvent instead.
+// --ui uses a stand-in script instead of launching a real window (#41).
 TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemon][raise]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-raise";
@@ -805,7 +714,7 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
     auto reactor = Reactor::create();
     REQUIRE(reactor.has_value());
     Client client(std::move(*reactor));
-    REQUIRE(client.connect(name)); // the daemon is up, MPRIS included
+    REQUIRE(client.connect(name));
 
     sd_bus* bus = nullptr;
     if (sd_bus_open_user(&bus) < 0) {
@@ -818,9 +727,7 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
                                   "org.mpris.MediaPlayer2", "Raise", nullptr, nullptr, "");
     };
 
-    // The socket is up before the media controls are (startup steps 3 and
-    // 6), so the first call can find nobody on the bus yet. Try until the
-    // daemon answers.
+    // Socket comes up before MPRIS, so retry until the bus name appears.
     auto deadline = std::chrono::steady_clock::now() + 5s;
     int first = raise();
     while (first < 0 && std::chrono::steady_clock::now() < deadline) {
@@ -842,8 +749,6 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
         std::this_thread::sleep_for(20ms);
     }
     CHECK(read_file(signals_file) == "SigBlk:\t0000000000000000\n");
-    // This daemon runs under a name of its own, so the window is told which
-    // daemon to connect to, and which keyring entry its sign-in is in (#283).
     std::string expected = "--name ";
     expected += name;
     expected += " --vault ";
@@ -851,26 +756,22 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
     expected += "-vault\n";
     CHECK(read_file(args_file) == expected);
 
-    // A second click while that window is still starting (it hasn't
-    // connected) doesn't start another.
     CHECK(raise() >= 0);
     std::this_thread::sleep_for(300ms);
     CHECK(times_started() == 1);
 
-    // The stand-in has exited, and the daemon collected it: no zombie left.
     deadline = std::chrono::steady_clock::now() + 5s;
     while (zombie_children_of(daemon.pid) > 0 && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(20ms);
     }
     CHECK(zombie_children_of(daemon.pid) == 0);
 
-    // Now say hello as a window. Raise reaches it, and nothing new starts.
     client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name(kWindowPeerName)});
     REQUIRE(client.wait_for(Opcode::HelloAck).has_value());
     CHECK(raise() >= 0);
     const auto event = client.wait_for(Opcode::RaiseWindowEvent);
     REQUIRE(event.has_value());
-    CHECK(event->empty()); // header-only
+    CHECK(event->empty());
     CHECK(times_started() == 1);
 
     sd_bus_flush_close_unref(bus);
@@ -919,9 +820,7 @@ TEST_CASE("quitting ends the daemon and tells the window (#803)", "[daemon]") {
     CHECK_FALSE(std::filesystem::exists("/dev/shm" + daemon.telemetry));
 }
 
-// $XDG_RUNTIME_DIR has to be private: anyone who can write to it could swap
-// the socket for their own. The daemon must refuse to start rather than use it.
-// Otherwise a daemon that starts in between has its page's name removed.
+// Otherwise a daemon starting in between could lose its telemetry page.
 TEST_CASE("a daemon that quits removes its telemetry page before it gives up its name (#621)",
           "[daemon]") {
     RuntimeDir dir;
@@ -967,9 +866,6 @@ TEST_CASE("the daemon refuses a runtime dir other users can open", "[daemon]") {
     CHECK(daemon.wait_for_exit(10s) == 1); // kExitSetupFailed
 }
 
-// The play queue (#129), driven with the tone so it runs without CEF. The
-// tone never ends, so here only Next and Previous move through it; a song
-// that ends moving on by itself needs the player page.
 TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon][queue]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-queue";
@@ -990,8 +886,6 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
         REQUIRE(body.has_value());
         return *body;
     };
-    // A QueueChangedEvent says the queue changed: its length and revision,
-    // one more each time.
     std::optional<std::uint32_t> last_revision;
     auto queue_changed = [&] -> std::optional<QueueStatusBody> {
         auto payload = client.wait_for(Opcode::QueueChangedEvent);
@@ -1006,9 +900,7 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
         last_revision = status->revision;
         return *status;
     };
-    // The list itself comes when asked for (QueueGetReq), to this client
-    // only. (wait_for() skips what comes first, so ask after the events the
-    // test waits for.)
+    // Call after expected events arrive, since wait_for() skips earlier opcodes.
     auto get_queue = [&] -> std::optional<QueueList> {
         const auto asked = client.send(Opcode::QueueGetReq);
         REQUIRE(client.wait_for_result(Opcode::CommandAck, asked).has_value());
@@ -1033,8 +925,6 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
         return list;
     };
 
-    // After the hello: the track, then the queue, which is what the daemon
-    // started with.
     auto track = next_track();
     REQUIRE(track.has_value());
     CHECK(track->queue_index == 0);
@@ -1044,7 +934,6 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     REQUIRE(queue->items.size() == 1);
     CHECK(queue->items[0].source == TrackSource::Tone);
 
-    // Replace: ack, the new queue, then the switch to its current item.
     const QueueItem tone{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}};
     const std::vector three(3, tone);
     auto seq = client.send_queue(Opcode::QueueReplaceReq, 1, three);
@@ -1060,8 +949,6 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     CHECK(queue->current_index == 1);
     CHECK(queue->items.size() == 3);
 
-    // Next, and Next again on the last item, which stops (#290) and keeps
-    // the queue. Play starts it again.
     seq = client.send(Opcode::NextTrackReq);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     track = next_track();
@@ -1078,14 +965,12 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     REQUIRE(play_event.has_value());
     CHECK(decode_body<PlaybackStateBody>(*play_event)->state == PlaybackState::Playing);
 
-    // Previous near the start goes back one...
     seq = client.send(Opcode::PreviousTrackReq);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     track = next_track();
     REQUIRE(track.has_value());
     CHECK(track->queue_index == 1);
 
-    // ...and further in, it starts this one again: a seek to 0.
     seq = client.send(Opcode::SeekReq, SeekBody{.position_micros = 30'000'000});
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     auto state = client.wait_for(Opcode::PlaybackStateEvent);
@@ -1098,7 +983,6 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     CHECK(decode_body<PlaybackStateBody>(*state)->position_micros == 0);
     CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Playing);
 
-    // Append: what plays doesn't change.
     seq = client.send_queue(Opcode::QueueAppendReq, 0, std::span(&tone, 1));
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     queue = next_queue();
@@ -1106,7 +990,6 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     CHECK(queue->current_index == 1);
     CHECK(queue->items.size() == 4);
 
-    // A list the decoder refuses: the index past the end.
     seq = client.send_queue(Opcode::QueueReplaceReq, 0, three, [](std::vector<std::byte>& frame) {
         frame[kFrameHeaderBytes + offsetof(QueueListHead, current_index)] = std::byte{3};
     });
@@ -1114,7 +997,6 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     REQUIRE(nak.has_value());
     CHECK(nak->status == CommandStatus::BadRequest);
 
-    // LoadTrackReq makes the queue one item again.
     seq = client.send(Opcode::LoadTrackReq, tone);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     status = queue_changed();
@@ -1128,7 +1010,6 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     CHECK(queue->current_index == 0);
     CHECK(queue->items.size() == 1);
 
-    // The media keys: Next moves on, and on the last item it stops.
     sd_bus* bus = nullptr;
     if (sd_bus_open_user(&bus) < 0) {
         WARN("no D-Bus session bus here, skipping the MPRIS part");
@@ -1154,7 +1035,7 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
         CHECK(track->queue_index == 0);
         press("Next");
         REQUIRE(next_track().has_value());
-        press("Next"); // the last item: stop
+        press("Next");
         bool stopped = false;
         while (!stopped) {
             state = client.wait_for(Opcode::PlaybackStateEvent);
@@ -1164,11 +1045,10 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
         sd_bus_flush_close_unref(bus);
     }
 
-    // amctl: replace, next, previous, and the queue printed with what plays marked.
     CHECK(run_amctl({"--name", name, "queue", "tone", "tone", "tone"}) == 0);
     CHECK(run_amctl({"--name", name, "next"}) == 0);
     CHECK(run_amctl({"--name", name, "next"}) == 0);
-    CHECK(run_amctl({"--name", name, "next"}) == 0); // nothing after the last: it stops
+    CHECK(run_amctl({"--name", name, "next"}) == 0);
     CHECK(run_amctl({"--name", name, "previous"}) == 0);
     CHECK(run_amctl({"--name", name, "queue", "add", "tone"}) == 0);
     const auto queue_file = dir.path / "queue.txt";
@@ -1187,8 +1067,6 @@ TEST_CASE("the daemon moves through its play queue and tells everyone", "[daemon
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// Editing the queue (#466) and shuffle (#468) through amctl, down to an empty
-// queue. What the daemon answers in each case is in test_control_server.cpp.
 TEST_CASE("amctl edits the daemon's queue", "[daemon][queue][amctl]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-edits";
@@ -1211,7 +1089,6 @@ TEST_CASE("amctl edits the daemon's queue", "[daemon][queue][amctl]") {
     CHECK(run_amctl({"--name", name, "shuffle", "on"}) == 0);
     CHECK(page.read().shuffle == 1);
 
-    // What plays, and the last: the daemon stops on the new last one.
     CHECK(run_amctl({"--name", name, "queue", "remove", "3"}) == 0);
     CHECK(page.read().playback_state == PlaybackState::Stopped);
     CHECK(shown() == "queue     2 items\n     1  tone\n>    2  tone\n");
@@ -1221,7 +1098,6 @@ TEST_CASE("amctl edits the daemon's queue", "[daemon][queue][amctl]") {
     CHECK(shown() == "queue     0 items\n");
     CHECK(run_amctl({"--name", name, "queue", "clear"}) == 0);
 
-    // As at start: what's queued next plays.
     CHECK(run_amctl({"--name", name, "queue", "next", "tone"}) == 0);
     CHECK(telemetry_shows(page, PlaybackState::Playing));
     CHECK(page.read().shuffle == 1);
@@ -1230,9 +1106,6 @@ TEST_CASE("amctl edits the daemon's queue", "[daemon][queue][amctl]") {
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// Repeat All (#318): Next on the last item goes to the first, and Previous
-// early on the first goes to the last. What happens when a song ends is in
-// test_playback.cpp: only an Apple Music song ends by itself.
 TEST_CASE("with repeat All the daemon's queue goes round", "[daemon][queue][repeat]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-repeat";
@@ -1262,7 +1135,6 @@ TEST_CASE("with repeat All the daemon's queue goes round", "[daemon][queue][repe
     REQUIRE(event.has_value());
     CHECK(decode_body<PlaybackStateBody>(*event)->repeat_mode == RepeatMode::All);
 
-    // The mode stays when the queue is replaced.
     const QueueItem tone{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}};
     const std::vector three(3, tone);
     seq = client.send_queue(Opcode::QueueReplaceReq, 2, three);
@@ -1273,11 +1145,10 @@ TEST_CASE("with repeat All the daemon's queue goes round", "[daemon][queue][repe
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     CHECK(next_index() == 0u);
 
-    seq = client.send(Opcode::PreviousTrackReq); // near the start of the first
+    seq = client.send(Opcode::PreviousTrackReq);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     CHECK(next_index() == 2u);
 
-    // amctl: back to Off, and Next on the last item stops again.
     CHECK(run_amctl({"--name", name, "repeat", "off"}) == 0);
     event = client.wait_for(Opcode::PlaybackStateEvent);
     REQUIRE(event.has_value());
@@ -1292,9 +1163,7 @@ TEST_CASE("with repeat All the daemon's queue goes round", "[daemon][queue][repe
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// Previous on a stopped item with a length loads it again rather than
-// seeking to 0: a seek would turn Stopped into Paused. The first item always
-// restarts in place, so this needs no position.
+// Reloads instead of seeking, because a seek turns Stopped into Paused.
 TEST_CASE("Previous on a stopped item keeps it stopped", "[daemon][queue]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-previous-stopped";
@@ -1313,7 +1182,7 @@ TEST_CASE("Previous on a stopped item keeps it stopped", "[daemon][queue]") {
 
     auto seq = client.send(Opcode::StopReq);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
-    REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value()); // the stop
+    REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value());
 
     seq = client.send(Opcode::PreviousTrackReq);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
@@ -1331,10 +1200,7 @@ TEST_CASE("Previous on a stopped item keeps it stopped", "[daemon][queue]") {
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// A stopped item's position counts as 0, so Previous goes to the item before
-// rather than starting this one again. The audio path only rewinds the
-// position once its fade-out is done, and with --no-audio never, so the
-// position it reports after a stop is still where the item was.
+// Audio path only rewinds after fade-out (never with --no-audio), so Stopped counts as pos 0.
 TEST_CASE("Previous on a stopped item further in goes back one", "[daemon][queue]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-previous-stopped-in";
@@ -1370,10 +1236,7 @@ TEST_CASE("Previous on a stopped item further in goes back one", "[daemon][queue
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// Previous on the first item always starts it again, wherever it is. With a
-// length that's a seek to 0, which says the new position and keeps the play
-// state; without one (the tone with no --tone-length) it loads the item
-// again, which says what plays.
+// With a length this seeks to 0 (preserving state); without one it reloads.
 TEST_CASE("Previous on the first item starts it again", "[daemon][queue]") {
     RuntimeDir dir;
     auto reactor = Reactor::create();
@@ -1385,11 +1248,11 @@ TEST_CASE("Previous on the first item starts it again", "[daemon][queue]") {
         Client client(std::move(*reactor));
         REQUIRE(client.connect(name));
         client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
-        REQUIRE(client.wait_for(Opcode::QueueChangedEvent).has_value()); // after its state, track
+        REQUIRE(client.wait_for(Opcode::QueueChangedEvent).has_value());
 
         auto seq = client.send(Opcode::PauseReq);
         REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
-        REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value()); // the pause
+        REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value());
         seq = client.send(Opcode::PreviousTrackReq);
         REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
         const auto state = client.wait_for(Opcode::PlaybackStateEvent);
@@ -1424,9 +1287,6 @@ TEST_CASE("Previous on the first item starts it again", "[daemon][queue]") {
     }
 }
 
-// A stop someone asked for lasts: Next to another item, or a load, keeps it
-// stopped. Next on the last item, from a client or the media keys, asks the
-// player to stop (#290), and a stopped one has nothing to change.
 TEST_CASE("a stopped queue stays stopped as it moves", "[daemon][queue]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-stopped-queue";
@@ -1453,9 +1313,8 @@ TEST_CASE("a stopped queue stays stopped as it moves", "[daemon][queue]") {
 
     seq = client.send(Opcode::StopReq);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
-    REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value()); // the stop
+    REQUIRE(client.wait_for(Opcode::PlaybackStateEvent).has_value());
 
-    // Next: the switch says where it is before what plays, both Stopped.
     seq = client.send(Opcode::NextTrackReq);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     auto state = client.wait_for(Opcode::PlaybackStateEvent);
@@ -1466,18 +1325,15 @@ TEST_CASE("a stopped queue stays stopped as it moves", "[daemon][queue]") {
     CHECK(decode_body<TrackChangedBody>(*track)->queue_index == 1);
     CHECK(page.read().playback_state == PlaybackState::Stopped);
 
-    // Next on the last item: a stop, which changes nothing here. The asker
-    // still gets the state after the ack, as after a switch (amctl waits for
-    // it), and it says Stopped.
+    // Next on the last item still emits PlaybackStateEvent(Stopped) after ack.
     seq = client.send(Opcode::NextTrackReq);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     state = client.wait_for(Opcode::PlaybackStateEvent);
     REQUIRE(state.has_value());
     CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Stopped);
     CHECK(page.read().playback_state == PlaybackState::Stopped);
-    CHECK(run_amctl({"--name", name, "next"}) == 0); // the same from amctl
+    CHECK(run_amctl({"--name", name, "next"}) == 0);
 
-    // The media keys' Next on the last item, while stopped: nothing to say.
     sd_bus* bus = nullptr;
     if (sd_bus_open_user(&bus) < 0) {
         WARN("no D-Bus session bus here, skipping the MPRIS part");
@@ -1496,7 +1352,6 @@ TEST_CASE("a stopped queue stays stopped as it moves", "[daemon][queue]") {
         CHECK(page.read().playback_state == PlaybackState::Stopped);
     }
 
-    // A load keeps it stopped too.
     seq = client.send(Opcode::LoadTrackReq, tone);
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     state = client.wait_for(Opcode::PlaybackStateEvent);
@@ -1510,12 +1365,7 @@ TEST_CASE("a stopped queue stays stopped as it moves", "[daemon][queue]") {
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// #174: a switch holds the audio path at Stopped until the old source has
-// faded out, and a seek holds it at Paused. A Stop or a Pause that arrives
-// meanwhile still counts: it's what the switch or the seek ends in. Each pair
-// of requests goes out back to back, so the second one usually lands while
-// the first is under way (with --no-audio, before the next tick); landing
-// after it has to end the same way.
+// #174: a Stop during a switch or Pause during a seek must win even while held.
 TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in",
           "[daemon][queue][seek]") {
     RuntimeDir dir;
@@ -1534,10 +1384,7 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
     const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
     REQUIRE(page.read().playback_state == PlaybackState::Playing);
 
-    // Reads until the second request's ack is in and `done` has seen the
-    // first one finish, then until the Pong of a Ping sent after that, so
-    // nothing either of them caused is still on its way. Returns the last
-    // PlaybackStateEvent.
+    // Waits for `second`'s ack, `done`, and a trailing Ping/Pong fence.
     auto settle = [&](std::uint64_t second,
                       const std::function<bool(const Client::Message&)>& done) {
         std::optional<PlaybackStateBody> last;
@@ -1588,8 +1435,6 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
         const auto seek = client.send(Opcode::SeekReq, SeekBody{.position_micros = kTo});
         const auto pause = client.send(Opcode::PauseReq);
         REQUIRE(client.wait_for_result(Opcode::CommandAck, seek).has_value());
-        // The seek is done once a state says it's there; until then the
-        // position is the old one, a moment after the start.
         const auto last = settle(pause, [](const Client::Message& message) {
             if (message.opcode != Opcode::PlaybackStateEvent) {
                 return false;
@@ -1607,9 +1452,6 @@ TEST_CASE("a stop during a switch, or a pause during a seek, is what it ends in"
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// The telemetry page is current when the ack of a Play, Pause, Stop or volume
-// change arrives: the daemon publishes before it answers, without waiting
-// for the timer's tick (#207). One read, no waiting.
 TEST_CASE("the telemetry page is current when a command's ack arrives", "[daemon]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-ack-telemetry";
@@ -1647,12 +1489,7 @@ TEST_CASE("the telemetry page is current when a command's ack arrives", "[daemon
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// With no options the daemon starts quiet with nothing loaded (#166, #181).
-// --tone (which the other tests pass) plays the tone from the start.
-// #190: the audio path's own state is held at Stopped for a switch and at
-// Paused for a seek, but clients and the telemetry page show the state it
-// ends in, so a seek of a playing song never shows Paused, and a Play during
-// a switch is seen at once.
+// #190: clients and telemetry expose the target state while held for switch/seek.
 TEST_CASE("clients and telemetry show the state a switch or a seek ends in (#190)",
           "[daemon][queue][seek]") {
     RuntimeDir dir;
@@ -1675,8 +1512,6 @@ TEST_CASE("clients and telemetry show the state a switch or a seek ends in (#190
         constexpr std::uint64_t kTo = 30'000'000;
         const auto seek = client.send(Opcode::SeekReq, SeekBody{.position_micros = kTo});
         REQUIRE(client.wait_for_result(Opcode::CommandAck, seek).has_value());
-        // Until the seek is done (a state at its position), every state
-        // event and every look at the page says Playing.
         bool arrived = false;
         const auto deadline = std::chrono::steady_clock::now() + 5s;
         while (!arrived) {
@@ -1702,8 +1537,6 @@ TEST_CASE("clients and telemetry show the state a switch or a seek ends in (#190
         const auto play = client.send(Opcode::PlayReq);
         REQUIRE(client.wait_for_result(Opcode::CommandAck, load).has_value());
         REQUIRE(client.wait_for_result(Opcode::CommandAck, play).has_value());
-        // The event the Play caused: Playing, whether the switch is done or
-        // not, and the page agrees by then.
         const auto event = client.wait_for(Opcode::PlaybackStateEvent);
         REQUIRE(event.has_value());
         const auto state = decode_body<PlaybackStateBody>(*event);
@@ -1716,8 +1549,6 @@ TEST_CASE("clients and telemetry show the state a switch or a seek ends in (#190
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// With no options the daemon starts quiet with nothing loaded (#166, #181).
-// --tone (which the other tests pass) plays the tone from the start.
 TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", "[daemon]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-quiet";
@@ -1733,7 +1564,6 @@ TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", 
     CHECK(page.read().playback_state == PlaybackState::Stopped);
     CHECK(page.read().duration_micros == 0);
 
-    // Connect over IPC: initial track is None and the queue is empty.
     auto reactor = Reactor::create();
     REQUIRE(reactor.has_value());
     Client client(std::move(*reactor));
@@ -1763,12 +1593,10 @@ TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", 
     CHECK(initial_queue->items.empty());
     CHECK(initial_queue->current_index == am::common::kNoQueueIndex);
 
-    // The repeat mode can be set with nothing loaded (#318).
     CHECK(run_amctl({"--name", name, "repeat", "all"}) == 0);
     CHECK(page.read().repeat_mode == RepeatMode::All);
     CHECK(page.read().playback_state == PlaybackState::Stopped);
 
-    // Play, Pause, Stop and toggle are no-ops; Next, Previous and Seek fail.
     CHECK(run_amctl({"--name", name, "play"}) == 0);
     CHECK(page.read().playback_state == PlaybackState::Stopped);
     CHECK(run_amctl({"--name", name, "toggle"}) == 0);
@@ -1781,7 +1609,6 @@ TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", 
     CHECK(run_amctl({"--name", name, "previous"}) == 1);
     CHECK(run_amctl({"--name", name, "seek", "10"}) == 1);
 
-    // amctl queue and watch show "nothing loaded" and an empty queue.
     const auto queue_file = dir.path / "quiet-queue.txt";
     CHECK(wait_for_amctl(start_amctl({"--name", name, "queue"}, queue_file)) == 0);
     CHECK(read_file(queue_file) == "queue     0 items\n");
@@ -1813,7 +1640,6 @@ TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", 
           std::string::npos);
     CHECK(watched_json.find("\"items\":[]}}") != std::string::npos);
 
-    // MPRIS reports no track and ignores Play / PlayPause while nothing is loaded.
     sd_bus* bus = nullptr;
     if (sd_bus_open_user(&bus) < 0) {
         WARN("no D-Bus session bus here, skipping the MPRIS part");
@@ -1848,10 +1674,8 @@ TEST_CASE("the daemon starts stopped with nothing loaded unless asked to play", 
         sd_bus_flush_close_unref(bus);
     }
 
-    // Appending to an empty queue loads item 0 and plays it (nobody asked for a Stop).
     CHECK(run_amctl({"--name", name, "queue", "add", "tone"}) == 0);
     CHECK(telemetry_shows(page, PlaybackState::Playing));
-    // A Stop someone asked for carries over to the next load, as before #166.
     CHECK(run_amctl({"--name", name, "stop"}) == 0);
     CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
     CHECK(run_amctl({"--name", name, "status"}) == 0);
@@ -1878,13 +1702,10 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-amctl";
 
-    // No daemon yet: every command fails with exit code 1.
     CHECK(run_amctl({"--name", name, "status"}) == 1);
     CHECK(run_amctl({"--name", name, "pause"}) == 1);
 
     Daemon daemon(name);
-    // Wait until it's listening; status works once the telemetry page exists,
-    // which the daemon creates after its socket.
     const auto deadline = std::chrono::steady_clock::now() + 10s;
     while (run_amctl({"--name", name, "status"}) != 0) {
         REQUIRE(std::chrono::steady_clock::now() < deadline);
@@ -1895,8 +1716,6 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     REQUIRE(shm.has_value());
     const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
 
-    // The daemon updates the page before it acks a command, so the new state
-    // is there the moment amctl returns, with no waiting for the next tick.
     CHECK(run_amctl({"--name", name, "pause"}) == 0);
     CHECK(page.read().playback_state == PlaybackState::Paused);
     CHECK(run_amctl({"--name", name, "play"}) == 0);
@@ -1913,21 +1732,19 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(run_amctl({"--name", name, "shuffle", "off"}) == 0);
     CHECK(page.read().shuffle == 0);
 
-    // toggle plays when stopped or paused, and pauses when playing.
     CHECK(run_amctl({"--name", name, "toggle"}) == 0);
     CHECK(page.read().playback_state == PlaybackState::Playing);
     CHECK(run_amctl({"--name", name, "toggle"}) == 0);
     CHECK(page.read().playback_state == PlaybackState::Paused);
 
     CHECK(run_amctl({"--name", name, "ping"}) == 0);
-    CHECK(run_amctl({"--name", name, "seek", "1:00"}) == 1); // the tone has no length
+    CHECK(run_amctl({"--name", name, "seek", "1:00"}) == 1);
     CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
-    CHECK(telemetry_shows(page, PlaybackState::Paused)); // carried over, once the switch is done
+    CHECK(telemetry_shows(page, PlaybackState::Paused));
     if (!AM_DAEMON_HAS_CEF) {
         CHECK(run_amctl({"--name", name, "load", "clear-film"}) == 1);
     }
     if (!AM_DAEMON_PLAYS_SONGS) {
-        // A song needs a browser, and amctl says that's why.
         const auto out = dir.path / "load-song.txt";
         CHECK(wait_for_amctl(start_amctl({"--name", name, "load", "song", "1440833098"}, out)) ==
               1);
@@ -1943,12 +1760,9 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(json.find("\"volume_percent\":30,") != std::string::npos);
     CHECK(json.find("\"repeat\":\"one\",\"shuffle\":false,") != std::string::npos);
 
-    // Bad arguments never reach the daemon.
     CHECK(run_amctl({"--name", name, "volume", "101"}) == 2);
     CHECK(run_amctl({"--name", name, "rewind"}) == 2);
 
-    // watch prints the current state, then each change, and stops cleanly
-    // when the daemon quits.
     const auto watch_file = dir.path / "watch.txt";
     const pid_t watcher = start_amctl({"--name", name, "watch", "--json"}, watch_file);
     REQUIRE(watcher > 0);
@@ -1968,11 +1782,9 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(watched.starts_with("{\"state\":\"paused\","));
     CHECK(watched.find("\"repeat\":\"one\",\"shuffle\":false}") != std::string::npos);
     CHECK(watched.find("{\"state\":\"playing\",") != std::string::npos);
-    // And the track, with its metadata (#106).
     CHECK(watched.find("{\"track\":{\"source\":\"tone\",\"catalog_id\":0,") != std::string::npos);
     CHECK(watched.find("\"title\":\"440 Hz test tone\",\"artist\":\"" + std::string(kAppName) +
                        "\",\"album\":\"\",\"artwork_url\":\"\",") != std::string::npos);
-    // And the queue (#129): the track says which item it is.
     CHECK(watched.find(",\"queue_index\":0}}") != std::string::npos);
     // (Its revision is 3: shuffle on, shuffle off and `load tone` above.)
     CHECK(watched.find(
@@ -1994,8 +1806,7 @@ std::optional<AuthState> next_auth_state(Client& client) {
 
 } // namespace
 
-// The daemon looks under a service nobody has signed in to (daemon_process.hpp),
-// so it finds no sign-in, or no keyring at all on a machine without one.
+// Uses a keyring service nobody has signed in to (daemon_process.hpp).
 TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]") {
     RuntimeDir dir;
     const std::string name = unique_name() + "-auth";
@@ -2007,8 +1818,6 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
     REQUIRE(client.connect(name));
     client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
 
-    // After the hello, the state as it is; if the keyring is still being
-    // read, another event follows once it's done.
     auto state = next_auth_state(client);
     REQUIRE(state.has_value());
     if (*state == AuthState::Checking) {
@@ -2018,16 +1827,12 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
     CHECK((*state == AuthState::SignedOut || *state == AuthState::Unavailable));
     const AuthState settled = *state;
 
-    // A query: an ack, then the state, to the asker.
     auto seq = client.send(Opcode::AuthEscalationReq,
                            AuthEscalationBody{.action = AuthAction::Query, .reserved = {}});
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     CHECK(next_auth_state(client) == settled);
 
-    // Signing in needs a browser to serve the sign-in page, which a daemon
-    // without one can't; with no keyring there'd be nowhere to keep it anyway.
-    // A daemon with one would start it and read the keyring for the developer
-    // token, so it isn't asked, here or through amctl below.
+    // Avoid starting a browser or keyring read when sign-in should be refused.
     const bool refuses_sign_in = !AM_DAEMON_PLAYS_SONGS || settled != AuthState::SignedOut;
     std::optional<CommandResultBody> nak;
     if (refuses_sign_in) {
@@ -2039,8 +1844,6 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
                                                               : CommandStatus::Failed));
     }
 
-    // Signing out with nobody signed in still works and still says so; with
-    // no keyring there's nothing to sign out of.
     seq = client.send(Opcode::AuthEscalationReq,
                       AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}});
     if (settled == AuthState::SignedOut) {
@@ -2052,13 +1855,11 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
         CHECK(nak->status == CommandStatus::Failed);
     }
 
-    // A header with no body is refused.
     seq = client.send(Opcode::AuthEscalationReq);
     nak = client.wait_for_result(Opcode::CommandNak, seq);
     REQUIRE(nak.has_value());
     CHECK(nak->status == CommandStatus::BadRequest);
 
-    // The same through amctl.
     CHECK(run_amctl({"--name", name, "auth"}) == 0);
     if (refuses_sign_in) {
         CHECK(run_amctl({"--name", name, "auth", "sign-in"}) == 1);
@@ -2072,8 +1873,6 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
 }
 
 TEST_CASE("a keyring that wouldn't open is read again on a query", "[daemon][auth]") {
-    // A keyring on a bus of the test's own that answers every call the way
-    // a locked one whose password prompt was dismissed does.
     const am::test::PrivateBus bus("daemon-auth-locked");
     if (!bus.running()) {
         std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
@@ -2098,8 +1897,6 @@ TEST_CASE("a keyring that wouldn't open is read again on a query", "[daemon][aut
         return *body;
     };
 
-    // There's a keyring, but it wouldn't be read: Unavailable, and the
-    // problem says why, on this event and the ones after it.
     auto status = next_status();
     if (status.state == AuthState::Checking) {
         status = next_status();
@@ -2107,19 +1904,16 @@ TEST_CASE("a keyring that wouldn't open is read again on a query", "[daemon][aut
     CHECK(status.state == AuthState::Unavailable);
     CHECK(status.problem == AuthProblem::VaultRefused);
 
-    // A query reads it again: Checking to the asker, then the result.
     const auto seq = client.send(Opcode::AuthEscalationReq,
                                  AuthEscalationBody{.action = AuthAction::Query, .reserved = {}});
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
     status = next_status();
     CHECK(status.state == AuthState::Checking);
-    CHECK(status.problem == AuthProblem::None); // a new attempt
+    CHECK(status.problem == AuthProblem::None);
     status = next_status();
     CHECK(status.state == AuthState::Unavailable);
     CHECK(status.problem == AuthProblem::VaultRefused);
 
-    // amctl waits for that read rather than printing "checking", and says
-    // which kind of Unavailable it is.
     const std::filesystem::path out = dir.path / "auth.txt";
     CHECK(wait_for_amctl(start_amctl({"--name", name, "auth"}, out)) == 0);
     const std::string printed = read_file(out);
@@ -2132,8 +1926,6 @@ TEST_CASE("a keyring that wouldn't open is read again on a query", "[daemon][aut
 
 namespace {
 
-// A test keyring that holds a sign-in, for the daemon on a bus of the test's
-// own. Null (and the test skipped) when there's no dbus-daemon to run one.
 struct SignedInKeyring {
     explicit SignedInKeyring(const char* bus_name, std::string delete_error = {}) : bus(bus_name) {
         if (!bus.running()) {
@@ -2156,7 +1948,6 @@ AuthStatusBody next_auth_status(Client& client) {
     return *body;
 }
 
-// Says hello and returns the state once the startup read is done.
 AuthStatusBody settled_auth_status(Client& client) {
     client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
     auto status = next_auth_status(client);
@@ -2181,7 +1972,7 @@ TEST_CASE("a release build turns crash dumps off, unless it's told not to (#299)
         auto reactor = Reactor::create();
         REQUIRE(reactor.has_value());
         Client client(std::move(*reactor));
-        REQUIRE(client.connect(name)); // so it's past its start
+        REQUIRE(client.connect(name));
         rlimit limit{};
         REQUIRE(::prlimit(daemon.pid, RLIMIT_CORE, nullptr, &limit) == 0);
         REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
@@ -2212,8 +2003,6 @@ TEST_CASE("a signed-in daemon signs out, and only asks the keyring once", "[daem
     CHECK(status.state == AuthState::SignedIn);
     CHECK(status.problem == AuthProblem::None);
 
-    // SignIn with someone signed in already has nothing to do: an ack, then
-    // the state to the asker straight away, as for a Query.
     auto seq = client.send(Opcode::AuthEscalationReq,
                            AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}});
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
@@ -2225,16 +2014,13 @@ TEST_CASE("a signed-in daemon signs out, and only asks the keyring once", "[daem
     CHECK(run_amctl({"--name", name, "auth", "sign-in"}) == 0);
     CHECK(keys.keyring->deletes() == 0);
 
-    // amctl's sign-out takes the token out of the keyring, and every client
-    // hears that nobody is signed in now.
     CHECK(run_amctl({"--name", name, "auth", "sign-out"}) == 0);
     CHECK(keys.keyring->deletes() == 1);
     status = next_auth_status(client);
     CHECK(status.state == AuthState::SignedOut);
     CHECK(status.problem == AuthProblem::None);
 
-    // Signed out, a SignOut is answered straight away and doesn't go to the
-    // keyring again (on a locked one, that's a password prompt).
+    // Signed-out SignOut skips the keyring so a locked keyring won't prompt.
     seq = client.send(Opcode::AuthEscalationReq,
                       AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}});
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
@@ -2247,7 +2033,6 @@ TEST_CASE("a signed-in daemon signs out, and only asks the keyring once", "[daem
 }
 
 TEST_CASE("a sign-out the keyring refuses stays signed in and says so", "[daemon][auth]") {
-    // Reads work, but deleting fails the way a dismissed unlock prompt does.
     SignedInKeyring keys("daemon-auth-refused", "org.freedesktop.Secret.Error.IsLocked");
     if (!keys.keyring) {
         std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
@@ -2264,8 +2049,6 @@ TEST_CASE("a sign-out the keyring refuses stays signed in and says so", "[daemon
     REQUIRE(client.connect(name));
     REQUIRE(settled_auth_status(client).state == AuthState::SignedIn);
 
-    // The ack says it has started; the state comes once the keyring is done,
-    // still SignedIn, with the problem saying why.
     const auto seq = client.send(Opcode::AuthEscalationReq,
                                  AuthEscalationBody{.action = AuthAction::SignOut, .reserved = {}});
     REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
@@ -2274,7 +2057,6 @@ TEST_CASE("a sign-out the keyring refuses stays signed in and says so", "[daemon
     CHECK(status.problem == AuthProblem::VaultRefused);
     CHECK(keys.keyring->deletes() == 1);
 
-    // amctl fails rather than carrying on as if signed out, and says why.
     const std::filesystem::path out = dir.path / "sign-out.txt";
     CHECK(wait_for_amctl(start_amctl({"--name", name, "auth", "sign-out"}, out)) == 1);
     const std::string printed = read_file(out);
@@ -2335,9 +2117,7 @@ TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
     if (!browser.available) {
         return;
     }
-    // No session bus, so reading the developer token from the keyring fails
-    // at once: the song stops by itself, as it does when the page can't play
-    // it.
+    // Broken session bus forces keyring failure so the song stops by itself.
     const am::test::ScopedEnv no_bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
     RuntimeDir dir;
     const ScopedCache cache(dir);
@@ -2348,19 +2128,16 @@ TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
     const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
     REQUIRE(telemetry_shows(page, PlaybackState::Playing, 10s));
 
-    // Starting CEF the first time takes a while.
     REQUIRE(run_amctl({"--name", name, "load", "song", "1440833098"}) == 0);
     REQUIRE(telemetry_shows(page, PlaybackState::Stopped, 30s));
 
-    // Previous on it loads it again rather than seeking, and plays: the
-    // switch says Playing, then the song stops by itself once more.
     {
         auto reactor = Reactor::create();
         REQUIRE(reactor.has_value());
         Client client(std::move(*reactor));
         REQUIRE(client.connect(name));
         client.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("test_daemon")});
-        REQUIRE(client.wait_for(Opcode::QueueChangedEvent).has_value()); // after its state, track
+        REQUIRE(client.wait_for(Opcode::QueueChangedEvent).has_value());
         const auto seq = client.send(Opcode::PreviousTrackReq);
         REQUIRE(client.wait_for_result(Opcode::CommandAck, seq).has_value());
         auto state = client.wait_for(Opcode::PlaybackStateEvent);
@@ -2374,12 +2151,9 @@ TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
         CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Stopped);
     }
 
-    // Nobody stopped it, so what loads next plays, though a load otherwise
-    // keeps the play state.
     CHECK(run_amctl({"--name", name, "load", AM_DAEMON_HAS_CEF ? "clear-film" : "tone"}) == 0);
     CHECK(telemetry_shows(page, PlaybackState::Playing, 10s));
 
-    // Stopped by someone, it stays stopped across a load.
     CHECK(run_amctl({"--name", name, "stop"}) == 0);
     CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
     CHECK_FALSE(telemetry_shows(page, PlaybackState::Playing));
@@ -2395,8 +2169,6 @@ TEST_CASE("a song goes to the player page, and stops when the page can't play it
     if (!browser.available) {
         return;
     }
-    // The developer token comes from a keyring of the test's own, on a bus
-    // of its own, never from the real one.
     const am::test::PrivateBus bus("daemon-song");
     if (!bus.running()) {
         std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
@@ -2404,7 +2176,7 @@ TEST_CASE("a song goes to the player page, and stops when the page can't play it
     }
     am::test::KeyringBehavior behavior;
     behavior.secret = developer_token();
-    behavior.only_name = am::pal::kDeveloperTokenSecret; // nobody signed in to an Apple ID
+    behavior.only_name = am::pal::kDeveloperTokenSecret;
     const am::test::TestKeyring keyring(bus, std::move(behavior));
     REQUIRE(keyring.running());
     RuntimeDir dir;
@@ -2422,9 +2194,6 @@ TEST_CASE("a song goes to the player page, and stops when the page can't play it
     Client client(std::move(*reactor));
     REQUIRE(client.connect(name));
 
-    // The ack first (starting CEF the first time doesn't hold it up past
-    // the 2 s every request gets), then the song, known by its id alone
-    // until the page says more.
     constexpr std::uint64_t kSong = 1440833098;
     const auto seq = client.send(
         Opcode::LoadTrackReq,
@@ -2441,26 +2210,17 @@ TEST_CASE("a song goes to the player page, and stops when the page can't play it
     CHECK(track->duration_micros == 0);
     CHECK(track_title(*track).empty());
 
-    // The daemon reads the token and hands it and the song to the page.
-    // MusicKit won't take a made-up token, so the page answers with
-    // am:error token. The daemon forgets it, loads the page again and reads the
-    // keyring once more, in case a new one was imported (#766). It's still the
-    // refused one, so the song stops by itself.
+    // MusicKit rejects the fake token; daemon retries keyring once (#766), then stops.
     if (!page_refuses_token(log)) {
         return;
     }
     REQUIRE(telemetry_shows(page, PlaybackState::Stopped, 30s));
     CHECK(keyring.secret_reads() == 2);
 
-    // Play asks again from the start, the same two reads, and the song stops
-    // again.
     CHECK(run_amctl({"--name", name, "play"}) == 0);
     CHECK(telemetry_shows(page, PlaybackState::Stopped, 10s));
     CHECK(keyring.secret_reads() == 4);
 
-    // A volume change or a pause in between doesn't make Play forget the
-    // song is gone: it still asks the page again, and doesn't sit in
-    // Playing over silence.
     CHECK(run_amctl({"--name", name, "volume", "40"}) == 0);
     CHECK(run_amctl({"--name", name, "pause"}) == 0);
     CHECK(page.read().playback_state == PlaybackState::Paused);
@@ -2482,10 +2242,9 @@ TEST_CASE("a song asked for while the keyring is read uses that one read", "[dae
         std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
         return;
     }
-    // A keyring slow to answer, as one waiting on its unlock prompt is.
     am::test::KeyringBehavior behavior;
     behavior.secret = developer_token();
-    behavior.only_name = am::pal::kDeveloperTokenSecret; // nobody signed in to an Apple ID
+    behavior.only_name = am::pal::kDeveloperTokenSecret;
     behavior.secret_delay = 2s;
     const am::test::TestKeyring keyring(bus, std::move(behavior));
     REQUIRE(keyring.running());
@@ -2512,13 +2271,11 @@ TEST_CASE("a song asked for while the keyring is read uses that one read", "[dae
         CHECK(result->status == CommandStatus::Ok);
     };
 
-    // The first song starts the keyring read. The second comes before it's
-    // done: the switch from one song to the other must neither throw that
-    // read's token away nor start a second read (a second password prompt).
+    // Second load arrives mid-read; must reuse the in-flight keyring read.
     constexpr std::uint64_t kFirst = 1440833098;
     constexpr std::uint64_t kSecond = 1440833099;
     load_song(kFirst);
-    const auto deadline = std::chrono::steady_clock::now() + 30s; // starting CEF takes a while
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (keyring.secret_reads() == 0) {
         REQUIRE(std::chrono::steady_clock::now() < deadline);
         std::this_thread::sleep_for(10ms);
@@ -2534,9 +2291,6 @@ TEST_CASE("a song asked for while the keyring is read uses that one read", "[dae
     }
     CHECK(keyring.secret_reads() == 1);
 
-    // The token reaches the page with the second song, and the page refuses
-    // it, as it's made up. The daemon reads the keyring once more for a newer
-    // one (#766), and the song stops by itself.
     if (!page_refuses_token(log)) {
         return;
     }
@@ -2547,8 +2301,7 @@ TEST_CASE("a song asked for while the keyring is read uses that one read", "[dae
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// Chromium's logs can hold addresses and errors from the player page, so
-// only their owner may read them, whatever the profile folder's mode (#294).
+// Chromium logs may hold addresses and errors from the player page (#294).
 TEST_CASE("CEF's logs are owner-only", "[daemon][cef]") {
     const TestBrowser browser(Plays::Films);
     if (!browser.available) {
@@ -2558,12 +2311,11 @@ TEST_CASE("CEF's logs are owner-only", "[daemon][cef]") {
     const ScopedCache cache(dir);
     const std::string name = unique_name() + "-cef-logs";
     Daemon daemon(name, {"--clear-film"});
-    const auto shm = open_telemetry(name); // only once its CEF is up
+    const auto shm = open_telemetry(name);
     REQUIRE(shm.has_value());
     const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
     REQUIRE(telemetry_shows(page, PlaybackState::Playing, 60s));
 
-    // The test's environment is the daemon's, so this is where its profile is.
     const auto standard = am::pal::browser_profile_dir();
     REQUIRE(standard.has_value());
     const auto profile = standard->parent_path() / ("browser-" + name);
@@ -2571,7 +2323,7 @@ TEST_CASE("CEF's logs are owner-only", "[daemon][cef]") {
         const auto log = profile / log_name;
         INFO(log.string());
         struct stat info{};
-        CHECK(::stat(log.c_str(), &info) == 0); // there, made before CEF's start
+        CHECK(::stat(log.c_str(), &info) == 0);
         CHECK((info.st_mode & 07777U) == 0600);
     }
 
@@ -2579,9 +2331,7 @@ TEST_CASE("CEF's logs are owner-only", "[daemon][cef]") {
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// Stopping the daemon right after CEF starts used to close the browser
-// synchronously inside OnAfterCreated(), crashing inside CEF's browser
-// creation while the core dump held the process past the shutdown wait (#306).
+// #306: closing synchronously in OnAfterCreated() used to crash CEF.
 TEST_CASE("stopping the daemon right after its browser starts exits cleanly (#306)",
           "[daemon][cef]") {
     const TestBrowser browser;
@@ -2608,19 +2358,52 @@ TEST_CASE("stopping the daemon right after its browser starts exits cleanly (#30
         const pid_t loading = start_amctl({"--name", name, "load", "song", "1440833098"});
         REQUIRE(wait_for_log(log, "web view started"));
         REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
-        (void)wait_for_amctl(loading); // it may not get its answer any more
+        (void)wait_for_amctl(loading);
         CHECK(daemon.wait_for_exit(10s) == 0);
     }
 }
 
-// Chromium registers a media player of its own once a page plays, whose
-// controls go around the daemon (#396).
+// Outliving the desktop session would hang if the browser held a display connection (#649).
+TEST_CASE("the daemon's browser connects to no display (#649)", "[daemon][cef]") {
+    const TestBrowser browser;
+    if (!browser.available) {
+        return;
+    }
+    const am::test::ScopedEnv no_bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+    const am::test::ScopedEnv no_wayland("WAYLAND_DISPLAY", std::nullopt);
+    const auto stops_cleanly = [](const std::string& suffix) {
+        RuntimeDir dir;
+        const ScopedCache cache(dir);
+        const std::string name = unique_name() + suffix;
+        const std::filesystem::path log = dir.path / "daemon.log";
+        Daemon daemon(name, {}, Start::Quiet, log);
+        REQUIRE(open_telemetry(name).has_value());
+        const pid_t loading = start_amctl({"--name", name, "load", "song", "1440833098"});
+        CHECK(wait_for_log(log, AM_DAEMON_HAS_CEF ? "started (sandbox" : "web view started"));
+        REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
+        (void)wait_for_amctl(loading);
+        CHECK(daemon.wait_for_exit(10s) == 0);
+    };
+
+    SECTION("with no display named") {
+        const am::test::ScopedEnv no_display("DISPLAY", std::nullopt);
+        stops_cleanly("-no-display");
+    }
+    SECTION("with an X server listening") {
+        const am::test::XServerProbe server;
+        REQUIRE(server.ready());
+        const am::test::ScopedEnv display("DISPLAY", server.display());
+        stops_cleanly("-x-display");
+        CHECK(server.connections() == 0);
+    }
+}
+
+// Chromium otherwise exposes its own MPRIS player bypassing the daemon (#396).
 TEST_CASE("the daemon is the only media player on the bus while a page plays", "[daemon][cef]") {
     const TestBrowser browser(Plays::Films);
     if (!browser.available) {
         return;
     }
-    // A bus of the test's own, so the desktop's players aren't on it.
     const am::test::PrivateBus private_bus("daemon-one-player");
     if (!private_bus.running()) {
         std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
@@ -2632,7 +2415,6 @@ TEST_CASE("the daemon is the only media player on the bus while a page plays", "
     const std::filesystem::path log = dir.path / "daemon.log";
     Daemon daemon(name, {"--clear-film"}, Start::Quiet, log);
 
-    // The film comes from the internet, and needs a CEF that decodes AAC.
     const auto logged = [&log](std::string_view line) {
         return read_file(log).find(line) != std::string::npos;
     };
@@ -2664,8 +2446,6 @@ TEST_CASE("the daemon is the only media player on the bus while a page plays", "
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// Chromium lets one browser use a profile at a time, so before each name had
-// its own the second daemon's CEF didn't start (#308).
 TEST_CASE("two daemons with their own names run browsers side by side (#308)", "[daemon][cef]") {
     const TestBrowser browser;
     if (!browser.available) {
@@ -2690,7 +2470,6 @@ TEST_CASE("two daemons with their own names run browsers side by side (#308)", "
         const std::filesystem::path second_log = dir.path / "second.log";
         Daemon first(first_name, {}, Start::Quiet, first_log);
         Daemon second(second_name, {}, Start::Quiet, second_log);
-        // Each page has to answer, while both browsers are up.
         for (const auto& name : {first_name, second_name}) {
             REQUIRE(open_telemetry(name).has_value());
             CHECK(run_amctl({"--name", name, "load", "song", "1440833098"}) == 0);
@@ -2705,7 +2484,7 @@ TEST_CASE("two daemons with their own names run browsers side by side (#308)", "
         return;
     }
     Daemon first(first_name, {"--clear-film"});
-    const auto first_shm = open_telemetry(first_name); // only once its CEF is up
+    const auto first_shm = open_telemetry(first_name);
     REQUIRE(first_shm.has_value());
     Daemon second(second_name, {"--clear-film"});
     const auto second_shm = open_telemetry(second_name);
@@ -2724,8 +2503,6 @@ TEST_CASE("two daemons with their own names run browsers side by side (#308)", "
 
 namespace {
 
-// Has the system refuse this thread new user namespaces, and every program it
-// starts. False when it can't.
 bool refuse_user_namespaces() {
     std::array filter = {
         sock_filter BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
@@ -2751,7 +2528,6 @@ TEST_CASE("after the browser fails to start, later loads fail too and the daemon
     if (!browser.available) {
         return;
     }
-    // A keyring of the test's own, with nobody signed in.
     const am::test::PrivateBus bus("daemon-cef-failed");
     if (!bus.running()) {
         std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
@@ -2764,18 +2540,14 @@ TEST_CASE("after the browser fails to start, later loads fail too and the daemon
     const std::string name = unique_name() + "-cef-failed";
     std::optional<Daemon> started;
     if (AM_DAEMON_HAS_CEF) {
-        // Chromium lets one browser use a profile at a time, by a lock in the
-        // profile. With one it can't take there, CefInitialize() fails, as it did
-        // when an old daemon still had the profile (#138).
+        // Occupied SingletonLock forces CefInitialize() to fail (#138).
         const auto standard = am::pal::browser_profile_dir();
         REQUIRE(standard.has_value());
         REQUIRE(std::filesystem::create_directories(standard->parent_path() / ("browser-" + name) /
                                                     "SingletonLock" / "taken"));
         started.emplace(name);
     } else {
-        // QtWebEngine has no such lock. It can't start where the system doesn't
-        // allow user namespaces, as on Ubuntu. The filter lasts as long as its
-        // thread, so only the daemon started from it gets it.
+        // Seccomp filter lasts for this thread, denying user namespaces only to this daemon.
         bool refused = false;
         std::thread([&] {
             refused = refuse_user_namespaces();
@@ -2816,8 +2588,6 @@ TEST_CASE("after the browser fails to start, later loads fail too and the daemon
     REQUIRE(second.has_value());
     CHECK(second->status == CommandStatus::Failed);
 
-    // A sign-in needs the browser too, so it's refused while signed out, which the
-    // window has words for (command_failure_text(), #308).
     CHECK(settled_auth_status(client).state == AuthState::SignedOut);
     const auto asked =
         client.send(Opcode::AuthEscalationReq,
@@ -2826,7 +2596,6 @@ TEST_CASE("after the browser fails to start, later loads fail too and the daemon
     REQUIRE(sign_in.has_value());
     CHECK(sign_in->status == CommandStatus::Failed);
 
-    // Still up, still playing the tone, and still answering.
     CHECK(run_amctl({"--name", name, "status"}) == 0);
     CHECK(page.read().playback_state == PlaybackState::Playing);
 
@@ -2836,9 +2605,6 @@ TEST_CASE("after the browser fails to start, later loads fail too and the daemon
 
 namespace {
 
-// Where the daemon `name` started under a RuntimeDir and a ScopedCache keeps its
-// browser profile when its runtime folder is a tmpfs (#266), and where builds
-// before #266 kept it.
 std::filesystem::path memory_profile(const RuntimeDir& dir, const std::string& name) {
     return dir.path / kAppName / ("browser-" + name);
 }
@@ -2846,15 +2612,11 @@ std::filesystem::path disk_profile(const RuntimeDir& dir) {
     return dir.path / "cache" / kAppName / "browser";
 }
 
-// Whether the daemon will keep its profile in `dir`: a RuntimeDir is under
-// the system temp folder, a tmpfs on most desktops but not on every machine.
 bool profile_in_memory(const RuntimeDir& dir) {
     const auto facts = am::pal::linux_profile::folder_facts(dir.path);
     return facts && facts->tmpfs;
 }
 
-// The files under `root` (its folders' too, without following symlinks) that
-// hold `needle`. Only their paths: what they hold is for the test to know.
 std::vector<std::filesystem::path> files_holding(const std::filesystem::path& root,
                                                  std::string_view needle) {
     std::vector<std::filesystem::path> found;
@@ -2872,7 +2634,6 @@ std::vector<std::filesystem::path> files_holding(const std::filesystem::path& ro
     return found;
 }
 
-// What's at the top of `root`, by name, for the test's output.
 std::string top_entries(const std::filesystem::path& root) {
     std::string names;
     std::error_code error;
@@ -2891,7 +2652,6 @@ TEST_CASE("the browser's profile is in memory, and the one left on disk goes (#2
     if (!browser.available) {
         return;
     }
-    // No session bus, so the keyring isn't read at all.
     const am::test::ScopedEnv no_bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
     RuntimeDir dir;
     if (!profile_in_memory(dir)) {
@@ -2901,9 +2661,6 @@ TEST_CASE("the browser's profile is in memory, and the one left on disk goes (#2
     const ScopedCache cache(dir);
     const am::test::ScopedEnv home("HOME", (dir.path / "home").string());
 
-    // A profile as builds before #266 left it under the cache folder:
-    // MusicKit's local storage with a token in it, a cookie, and one of
-    // Chromium's temporary files.
     const std::string sentinel = "AmTestProfileSentinel" + std::to_string(::getpid());
     const auto old = disk_profile(dir);
     const auto leveldb = old / "Default" / "Local Storage" / "leveldb";
@@ -2913,8 +2670,6 @@ TEST_CASE("the browser's profile is in memory, and the one left on disk goes (#2
     std::ofstream(old / ".org.chromium.Chromium.Ab12Cd") << sentinel;
     REQUIRE(files_holding(old, sentinel).size() == 3);
 
-    // The Widevine film, which also has the CDM store a license, if there's
-    // a CDM to play it with; otherwise the clear one.
     const bool widevine = am::pal::find_widevine_cdm().has_value();
     const std::string name = unique_name() + "-profile";
     Daemon daemon(name, {widevine ? "--test-film" : "--clear-film"});
@@ -2922,13 +2677,10 @@ TEST_CASE("the browser's profile is in memory, and the one left on disk goes (#2
     REQUIRE(shm.has_value());
     const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
 
-    // Played for a few seconds: the page, its storage and the CDM in use.
-    // (With --no-audio the position stays at 0, so the play state it is.)
     REQUIRE(telemetry_shows(page, PlaybackState::Playing, 60s));
     std::this_thread::sleep_for(5s);
     CHECK(page.read().playback_state == PlaybackState::Playing);
 
-    // The browser's profile is in the runtime folder, with what CEF keeps.
     const auto now = memory_profile(dir, name);
     INFO("at the top of the profile in memory: " << top_entries(now));
     CHECK(std::filesystem::is_directory(now / "Default"));
@@ -2940,9 +2692,7 @@ TEST_CASE("the browser's profile is in memory, and the one left on disk goes (#2
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
 
-    // The old profile is gone entirely, and no file anywhere holds what it
-    // did. In the home folder Chromium makes only its certificate database
-    // (NSS's, shared with every Chromium of this user's, and empty).
+    // Only Chromium's shared NSS db should remain under $HOME.
     CHECK_FALSE(std::filesystem::exists(old));
     CHECK(files_holding(dir.path, sentinel).empty());
     const auto nss = dir.path / "home" / ".local" / "share" / "pki" / "nssdb";
@@ -2957,7 +2707,6 @@ TEST_CASE("the browser's profile is in memory, and the one left on disk goes (#2
     }
 }
 
-// The same for QtWebEngine, whose profile is never on disk.
 TEST_CASE("the Qt player leaves nothing of its page on disk (#266)", "[daemon][qt]") {
     if (AM_DAEMON_HAS_CEF) {
         std::puts("AM_TEST_SKIPPED: CEF has a profile, and a test of its own");
@@ -2989,15 +2738,13 @@ TEST_CASE("the Qt player leaves nothing of its page on disk (#266)", "[daemon][q
     Daemon daemon(name, {}, Start::Quiet, log);
     REQUIRE(open_telemetry(name).has_value());
     CHECK(run_amctl({"--name", name, "load", "song", "1440833098"}) == 0);
-    if (!page_refuses_token(log)) { // it has had the token by then
+    if (!page_refuses_token(log)) {
         return;
     }
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
     CHECK(files_holding(dir.path, token).empty());
-    // Our own log and lock, and the certificate database every Chromium of this
-    // user's shares. Nothing else.
     const auto lock = dir.path / (name + ".lock");
     const auto nss = dir.path / "home" / ".pki" / "nssdb";
     std::error_code error;
@@ -3014,9 +2761,7 @@ TEST_CASE("the Qt player leaves nothing of its page on disk (#266)", "[daemon][q
 
 TEST_CASE("a signed-in player page leaves the Music-User-Token nowhere on disk (#266)",
           "[daemon][cef]") {
-    // MusicKit keeps the Music-User-Token in the page's local storage, which
-    // the browser keeps in its profile. It only gets that far with a
-    // developer token Apple takes, which a test can't make up.
+    // Needs a real developer token because MusicKit only persists state after Apple accepts it.
     const char* developer = std::getenv("AM_TEST_DEVELOPER_TOKEN");
     if (developer == nullptr || *developer == '\0') {
         std::puts("AM_TEST_SKIPPED: set AM_TEST_DEVELOPER_TOKEN to a real developer token");
@@ -3031,8 +2776,6 @@ TEST_CASE("a signed-in player page leaves the Music-User-Token nowhere on disk (
         std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
         return;
     }
-    // The developer token, and a made-up sign-in, from a keyring of the
-    // test's own.
     const std::string sentinel = "AmTestUserTokenSentinel" + std::to_string(::getpid());
     am::test::KeyringBehavior behavior;
     behavior.secret = developer;
@@ -3050,22 +2793,17 @@ TEST_CASE("a signed-in player page leaves the Music-User-Token nowhere on disk (
     const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
     REQUIRE(telemetry_shows(page, PlaybackState::Playing, 10s));
 
-    // A song makes the daemon start CEF, configure MusicKit and hand it the
-    // token. Apple refuses the made-up one, so the song may stop; either way
-    // MusicKit has had it by then.
     REQUIRE(run_amctl({"--name", name, "load", "song", "1440833098"}) == 0);
     const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (keyring.secret_reads() < 2 && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(50ms);
     }
-    CHECK(keyring.secret_reads() >= 2); // the sign-in and the developer token
+    CHECK(keyring.secret_reads() >= 2);
     std::this_thread::sleep_for(10s);
 
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
 
-    // Not in the page's storage, wherever the profile is, nor anywhere else
-    // the daemon could have written.
     INFO("at the top of the profile in memory: " << top_entries(memory_profile(dir, name)));
     INFO("at the top of the profile on disk: " << top_entries(disk_profile(dir)));
     CHECK(files_holding(dir.path, sentinel).empty());
@@ -3083,8 +2821,6 @@ TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][
     Client client(std::move(*reactor));
     REQUIRE(client.connect(name));
 
-    // Send each request header-only. Some need a body and get BadRequest,
-    // which is fine: the point is whether the daemon knows the request at all.
     for (unsigned byte = 0; byte <= 0xFF; ++byte) {
         const auto opcode = static_cast<Opcode>(byte);
         if (!is_known_opcode(opcode)) {
@@ -3100,7 +2836,6 @@ TEST_CASE("amctl has a command for every request the daemon handles", "[daemon][
             CHECK(client.wait_for(Opcode::Pong).has_value());
             continue;
         }
-        // Wait for whichever answer comes, Ack or Nak.
         std::optional<CommandResultBody> answer;
         const auto deadline = std::chrono::steady_clock::now() + 5s;
         while (!answer && std::chrono::steady_clock::now() < deadline) {

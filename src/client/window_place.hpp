@@ -1,10 +1,7 @@
 #pragma once
 
-// Opens the window where it was last time (#610), and follows where the user
-// puts it. What's saved is in window_settings.hpp.
-//
-// Wayland doesn't let a program know or pick its window's position, so there
-// only the size and being maximized come back.
+// Restores and tracks window position/size (#610).
+// Wayland restricts window positioning, so only size and maximized state apply there.
 
 #include "client/window_settings.hpp"
 
@@ -18,9 +15,7 @@
 
 namespace am::client {
 
-// `saved`, moved and shrunk until it's all on one of `screens`: the one it covers
-// most of, or the first when it's on none (the screen it was on is gone). A
-// screen here is the part a window's inside can use. Nothing without screens.
+// Clamps saved rect to the screen with the largest overlap (or the first if none).
 [[nodiscard]] inline std::optional<WindowPlace> fit_to_screens(const WindowPlace& saved,
                                                                std::span<const SDL_Rect> screens) {
     const SDL_Rect wanted{saved.x, saved.y, saved.width, saved.height};
@@ -52,7 +47,6 @@ namespace am::client {
     return SDL_GetWindowBordersSize(window, &height, nullptr, nullptr, nullptr) ? height : 0;
 }
 
-// The part of each screen a window's inside can use, the main one first.
 [[nodiscard]] inline std::vector<SDL_Rect> usable_screens(SDL_Window* window) {
     const int title_bar = title_bar_height(window); // above the inside: must stay reachable
     std::vector<SDL_Rect> screens;
@@ -68,17 +62,12 @@ namespace am::client {
     return screens;
 }
 
-// `saved`, fitted to the screens there are now. Nothing without screens.
 [[nodiscard]] inline std::optional<WindowPlace> fitted_place(SDL_Window* window,
                                                              const WindowPlace& saved) {
     return fit_to_screens(saved, usable_screens(window));
 }
 
-// Puts the still hidden `window` where `saved` says, as far as the screens there
-// are now allow. A window that was maximized is again once it's shown, and goes
-// back to the saved size from there. The system may refuse any of it, which only
-// means the window opens somewhere else. Returns the place asked for: a hidden
-// window's own size isn't up to date yet on X11. Nothing without screens.
+// Returns requested place because X11 doesn't update a hidden window's geometry yet.
 [[nodiscard]] inline std::optional<WindowPlace> restore_window_place(SDL_Window* window,
                                                                      const WindowPlace& saved) {
     const auto place = fitted_place(window, saved);
@@ -92,11 +81,8 @@ namespace am::client {
     return place;
 }
 
-// Shows the window that restore_window_place() put at `place`. On X11 the window
-// manager only moves, maximizes and frames it now, so this waits until it has:
-// following it before would lose where it goes back to from maximized. The title
-// bar's height is only known then, so a place that didn't leave room for it is
-// asked for again.
+// SDL_SyncWindow ensures X11 finishes placing/framing before follow() reads geometry or title bar
+// height.
 inline void show_window_at(SDL_Window* window, std::optional<WindowPlace>& place) {
     SDL_ShowWindow(window);
     if (!place) {
@@ -113,9 +99,7 @@ inline void show_window_at(SDL_Window* window, std::optional<WindowPlace>& place
     }
 }
 
-// Brings `place` up to date with a window whose SDL flags are `flags` and whose
-// inside is at `now`. The size it had before it was maximized is kept, on the
-// screen it's maximized on now, and a minimized window is where it was.
+// Preserves pre-maximize size; ignores minimized/fullscreen windows.
 inline void follow_window_place(std::optional<WindowPlace>& place, SDL_WindowFlags flags,
                                 const SDL_Rect& now) {
     if ((flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_FULLSCREEN)) != 0) {
