@@ -64,7 +64,14 @@ function makeEnvironment({ top = true, contextRate = null, contextState = 'runni
     let lastTimer = 0;
 
     class HTMLMediaElement {
-        constructor() { this.paused = true; this.listeners = {}; this.crossOrigin = null; this.loads = []; }
+        constructor() {
+            this.paused = true;
+            this.ended = false;
+            this.readyState = 0;
+            this.listeners = {};
+            this.crossOrigin = null;
+            this.loads = [];
+        }
         get src() { return this.loads.at(-1)?.src ?? ''; }
         // A load goes by what crossOrigin is when it begins.
         set src(address) { this.loads.push({ src: String(address), crossOrigin: this.crossOrigin }); }
@@ -452,6 +459,34 @@ test('an element that played before the ring came is tapped once it has', async 
     assert.equal(p.contexts[0].sources.length, 1);
     assert.equal(p.contexts[0].sources[0].element, element);
     assert.equal(p.nodes[0].said.at(-1), true);
+});
+
+test('an element still waiting or already ended when connected stays off', async () => {
+    const p = openPage();
+    const loading = p.element();
+    loading.play();
+    loading.paused = false;
+    loading.readyState = 2; // HAVE_CURRENT_DATA: waiting for the next part
+    const finished = p.element();
+    finished.play();
+    finished.paused = false;
+    finished.ended = true;
+    finished.readyState = 4;
+    p.give(p.ring());
+    await settle();
+    assert.equal(p.nodes[0].said.at(-1), false);
+
+    loading.readyState = 3;
+    loading.fire('playing');
+    assert.equal(p.nodes[0].said.at(-1), true);
+
+    // An element already playing before tap() is on right away.
+    const { p: q } = await ready();
+    const already = q.element();
+    already.paused = false;
+    already.readyState = 3;
+    q.captureListeners[0]({ target: already });
+    assert.equal(q.nodes[0].said.at(-1), true);
 });
 
 test('a suspended context is resumed when something plays', async () => {

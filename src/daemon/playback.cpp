@@ -581,7 +581,7 @@ void Playback::end_song_if_stuck() {
     const std::uint64_t length = audio_.length_frames();
     const std::uint64_t position = audio_.position_frames();
     const bool at_end = source_ == TrackSource::Catalog && !switching_ && !seeking_ &&
-                        !song_needs_reload_ && song_known() && length != 0 &&
+                        !song_needs_reload_ && song_known() && length != 0 && position != 0 &&
                         audio_.state() == PlaybackState::Playing &&
                         position + frames_in(kEndOfSongMargin, audio_.sample_rate_hz()) >= length;
     if (!at_end) {

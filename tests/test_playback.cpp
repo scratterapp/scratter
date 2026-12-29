@@ -1281,6 +1281,22 @@ TEST_CASE("a song stuck just before its end moves on after the grace (#810)",
         f.playback->tick();
         CHECK(f.playback->switching());
     }
+    SECTION("a very short song at position 0 doesn't time out before playing") {
+        SongFixture short_song({song(1), song(2)}, 0, true);
+        PageTrack brief = track_of(1, short_song.playback->song_load()).track;
+        brief.duration = 300ms;
+        short_song.playback->take_song(brief);
+        short_song.playback->tick();
+        short_song.advance(10s);
+        short_song.playback->tick();
+        CHECK_FALSE(short_song.playback->switching());
+
+        short_song.move_to(250ms);
+        short_song.playback->tick();
+        short_song.advance(kEndOfSongGrace);
+        short_song.playback->tick();
+        CHECK(short_song.playback->switching());
+    }
 }
 
 TEST_CASE("a song that isn't at its end, or isn't known yet, never times out (#179)",

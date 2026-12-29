@@ -133,7 +133,7 @@ function connect(what) {
   try {
     if (what instanceof HTMLMediaElement) {
       context.createMediaElementSource(what).connect(node);
-      if (!what.paused) playing.add(what);
+      if (!what.paused && !what.ended && what.readyState >= 3) playing.add(what);
     } else {
       what.connect(node);
       ++nodes;
