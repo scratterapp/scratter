@@ -38,14 +38,20 @@ void restart_tab_after_escape();
 
 class CoverArt;
 
+// What plays after the song that plays. Empty for nothing, or when it isn't known.
+struct NextSong {
+    std::string title;
+    std::string artist;
+};
+
 class NowPlayingView {
   public:
     explicit NowPlayingView(std::string renderer, CoverArt* covers = nullptr)
         : renderer_(std::move(renderer)), covers_(covers) {}
 
     void draw(const Fonts& fonts, const DaemonState& state, const TelemetryReader& telemetry,
-              DaemonLink& link, PlayerKeys keys, Screen& screen,
-              std::string_view playing_from = {});
+              DaemonLink& link, PlayerKeys keys, Screen& screen, std::string_view playing_from = {},
+              const NextSong& next = {});
 
     [[nodiscard]] bool spectrum_shown() const { return spectrum_shown_; }
 

@@ -933,6 +933,8 @@ test('a token in MusicKit\'s message never reaches a line', async () => {
     const jwt = 'eyJhbGc.eyJzdWI.c2ln';
     music.queues[0].reject({ errorCode: 'UNAUTHORIZED', description: `Bad ${jwt} token` });
     await settle();
+    refuseToken(p.asks[0]);
+    await settle();
     assert.deepEqual(p.events(), ['am:ready', 'am:error 1 token UNAUTHORIZED: Bad [token] token']);
 });
 
@@ -1046,6 +1048,202 @@ test('a load that fails with a good developer token, or no answer, keeps its own
         answer(p.asks[0]);
         await settle();
         assert.deepEqual(p.events(), ['am:ready', 'am:error 1 other Something broke']);
+    }
+});
+
+// MusicKit's codes that can be about either token.
+const kRefusals = ['AUTHORIZATION_ERROR', 'TOKEN_EXPIRED', 'UNAUTHORIZED_ERROR', 'ACCESS_DENIED'];
+const lastKind = (p) => p.events().at(-1).split(' ')[2];
+
+test('a refused song is blamed on the sign-in only if Apple takes the developer token (#300, #828)',
+     async () => {
+    const cases = [
+        ['user-token', (ask) => ask.resolve({ status: 200 }), 'sign-in'],
+        ['user-token', refuseToken, 'token'],
+        ['user-token', (ask) => ask.reject(new Error('The operation timed out.')), 'network'],
+        ['user-token', (ask) => ask.resolve({ status: 429 }), 'too-many-requests'],
+        ['user-token', (ask) => ask.resolve({ status: 500 }), 'other'],
+        ['', (ask) => ask.resolve({ status: 200 }), 'other'],
+        ['', refuseToken, 'token'],
+    ];
+    for (const errorCode of kRefusals) {
+        for (const [signIn, answer, kind] of cases) {
+            const p = openPage();
+            p.page.amSetUserToken(signIn);
+            const music = await failLoad(p, { errorCode, description: 'No' });
+            assert.deepEqual(p.events(), ['am:ready']); // until Apple has answered
+            answer(p.asks[0]);
+            await settle();
+            assert.deepEqual(p.events(), ['am:ready', `am:error 1 ${kind} ${errorCode}: No`]);
+            assert.equal(p.asks.length, 1);
+            assert.equal(music.musicUserToken, signIn);
+            assert.ok(!music.calls.includes('unauthorize'));
+        }
+    }
+});
+
+test('a MusicKit configuration error isn\'t blamed on the sign-in', async () => {
+    for (const error of [{ errorCode: 'CONFIGURATION_ERROR' }, { code: 'CONFIGURATION_ERROR' }]) {
+        const p = openPage();
+        p.page.amSetUserToken('user-token');
+        await failLoad(p, { ...error, description: 'No' });
+        assert.equal(lastKind(p), 'token');
+        assert.deepEqual(p.asks, []);
+    }
+});
+
+test('a sign-in that changed while Apple was asked isn\'t blamed for the one before (#300)',
+     async () => {
+    const changes = [
+        (p) => p.page.amSetUserToken('token-2'),
+        (p) => p.page.amSetUserToken(''),
+        (p, music) => { // MusicKit renews it
+            music.isAuthorized = true;
+            music.musicUserToken = 'token-2';
+            music.fire('userTokenDidChange');
+        },
+    ];
+    for (const change of changes) {
+        const p = openPage();
+        p.page.amSetUserToken('token-1');
+        const music = await failLoad(p, { errorCode: 'TOKEN_EXPIRED', description: 'No' });
+        change(p, music);
+        await takeToken(p);
+        assert.equal(lastKind(p), 'other');
+    }
+});
+
+test('after MusicKit drops the sign-in the next load has it again, not a preview (#300)', async () => {
+    const cases = [
+        ['AUTHORIZATION_ERROR', 200, 'sign-in'],
+        ['AUTHORIZATION_ERROR', 401, 'token'],
+        ['AUTHORIZATION_ERROR', 429, 'too-many-requests'],
+        ['AUTHORIZATION_ERROR', 500, 'other'],
+        ['NOT_FOUND', null, 'not-found'],
+    ];
+    for (const [errorCode, status, kind] of cases) {
+        const p = openPage();
+        p.page.amSetUserToken('user-token');
+        const music = await configure(p);
+        p.page.amLoad('1', '1');
+        await settle();
+        music.musicUserToken = ''; // as MusicKit does when Apple refuses a song
+        music.queues[0].reject({ errorCode, description: 'No' });
+        await settle();
+        if (status) p.asks[0].resolve({ status });
+        await settle();
+        assert.equal(lastKind(p), kind);
+        p.page.amLoad('1', '2');
+        await settle();
+        assert.equal(music.queues[1].token, 'user-token');
+    }
+});
+
+test('a load that starts while Apple is still asked has the sign-in again too (#300)', async () => {
+    const drops = [
+        async (p, music) => { // the load fails
+            p.page.amLoad('1', '1');
+            await settle();
+            music.musicUserToken = '';
+            music.queues[0].reject({ errorCode: 'AUTHORIZATION_ERROR', description: 'No' });
+        },
+        async (p, music) => { // it goes silent
+            p.page.amLoad('1', '1');
+            await settle();
+            music.musicUserToken = '';
+            music.playbackState = S.stopped;
+            music.queues[0].resolve(queueOf());
+        },
+    ];
+    for (const drop of drops) {
+        const p = openPage();
+        p.page.amSetUserToken('user-token');
+        const music = await configure(p);
+        await drop(p, music);
+        await settle();
+        assert.equal(p.asks.length, 1); // and not answered
+        p.page.amLoad('1', '2');
+        await settle();
+        assert.equal(music.queues[1].token, 'user-token');
+        p.asks[0].resolve({ status: 200 });
+        await settle();
+        assert.deepEqual(p.events(), ['am:ready']);
+    }
+});
+
+test('a paused song that MusicKit drops the sign-in for doesn\'t ask Apple anything (#300)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('user-token');
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    p.page.amPause();
+    music.musicUserToken = '';
+    music.fire('userTokenDidChange');
+    music.state(S.stopped);
+    await settle();
+    assert.deepEqual(p.asks, []);
+});
+
+test('a song that goes silent as MusicKit drops the sign-in is am:error sign-in (#767)', async () => {
+    const drops = [
+        async (p) => { // before play() has answered
+            p.page.amLoad('1', '1');
+            await settle();
+        },
+        async (p, music) => { // while it plays, as Apple refuses the next song
+            music.playbackState = S.playing;
+            p.page.amLoad('1', '1');
+            await load(music);
+        },
+    ];
+    for (const [i, start] of drops.entries()) {
+        for (const [answer, kind] of [
+            [(ask) => ask.resolve({ status: 200 }), 'sign-in'],
+            [(ask) => ask.reject(new Error('The operation timed out.')), null],
+            [(ask) => ask.resolve({ status: 500 }), null],
+        ]) {
+            const p = openPage();
+            p.page.amSetUserToken('user-token');
+            const music = await configure(p);
+            await start(p, music);
+            music.musicUserToken = '';
+            music.playbackState = S.stopped;
+            if (i === 0) {
+                music.queues[0].resolve(queueOf());
+            } else {
+                music.fire('userTokenDidChange');
+            }
+            await settle();
+            for (const ask of p.asks) answer(ask);
+            await settle();
+            const errors = p.events().filter((line) => line.startsWith('am:error'));
+            assert.deepEqual(errors, kind ?
+                [`am:error 1 ${kind} NOT_STARTED: MusicKit did not start the song`] : []);
+        }
+    }
+});
+
+test('MusicKit dropping the sign-in is no error while the song plays, or after a sign-out', async () => {
+    for (const signOut of [false, true]) {
+        const p = openPage();
+        p.page.amSetUserToken('user-token');
+        const music = await configure(p);
+        music.playbackState = S.playing;
+        p.page.amLoad('1', '1');
+        await load(music);
+        if (signOut) {
+            p.page.amSetUserToken('');
+            await settle();
+            music.playbackState = S.stopped;
+        }
+        music.musicUserToken = '';
+        music.fire('userTokenDidChange');
+        await settle();
+        assert.equal(p.asks.length, signOut ? 0 : 1);
+        for (const ask of p.asks) ask.resolve({ status: 200 });
+        await settle();
+        assert.deepEqual(p.events().filter((line) => line.startsWith('am:error')), []);
     }
 });
 

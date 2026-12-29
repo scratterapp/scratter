@@ -9,6 +9,11 @@ section 3.4.2.
 - `library_view.cpp`: the signed-in user's playlists down the side
   (`../user_library.hpp`), the open one's songs, and a player bar along the
   bottom. "Search" in its side bar opens the search pane in the middle instead.
+- `library_sleeve.cpp`: the same view in the Sleeve theme: pills along the top, the
+  open page over the whole window, and the player floating over its lower end. A
+  theme's `Layout` (`../theme.hpp`) says which of the two draws.
+- `backdrop.cpp`: what's behind every view in the Sleeve theme: the playing cover's
+  colors (`../cover_colors.hpp`), fading over to the next song's.
 - `search_view.cpp`: the search pane: a search box, then the artists, songs, albums
   and playlists the Apple Music catalog has (`../catalog_search.hpp` does the
   searching). Clicking a song asks the daemon to play it by its catalog id.

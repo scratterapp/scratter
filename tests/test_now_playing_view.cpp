@@ -7,6 +7,7 @@
 #include "client/views/screen.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -70,7 +71,7 @@ struct Scene {
     void frame() {
         ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
         ImGui::NewFrame();
-        view.draw(fonts, state, telemetry, *link, keys, screen);
+        view.draw(fonts, state, telemetry, *link, keys, screen, {}, next);
         keys = {};
         ImGui::Render();
     }
@@ -192,6 +193,7 @@ struct Scene {
     ImVec2 size;
     am::client::Fonts fonts;
     am::client::DaemonState state;
+    am::client::NextSong next;
     am::client::TelemetryReader telemetry{"no_daemon_np"};
     std::unique_ptr<am::client::DaemonLink> link;
     am::client::NowPlayingView view{"test"};
@@ -957,4 +959,49 @@ TEST_CASE("the volume mutes and follows the wheel (#612)", "[now_playing][view]"
         muted = scene.link->mute_or_unmute(0) != 99;
     }
     CHECK(muted);
+}
+
+TEST_CASE("in Sleeve everything fits beside the cover, or under it in a narrow window (#839)",
+          "[now_playing]") {
+    const ImVec2 size =
+        GENERATE(ImVec2{640.0f, 400.0f}, ImVec2{1024.0f, 600.0f}, ImVec2{1900.0f, 1000.0f});
+    const Headless imgui{size};
+    am::client::use_theme(am::client::ThemeId::Sleeve);
+    am::client::apply_style(1.0f);
+    Scene scene{size};
+    scene.state.track_duration_micros = 263'000'000;
+    scene.next = {.title = "Paper Lanterns", .artist = "Avery Lund"};
+    scene.frame();
+    scene.frame();
+    // From the title down to the volume: two chips' height is left for the switches.
+    const ImGuiWindow* const window = ImGui::FindWindowByName("now playing");
+    REQUIRE(window != nullptr);
+    CHECK(window->ContentSize.y <= size.y);
+    CHECK(window->ContentSize.x <= size.x);
+
+    // Play is in the right half next to the cover, and in the middle under it.
+    const std::vector<float> places =
+        size.x < 800.0f ? std::vector<float>{0.5f}
+                        : std::vector<float>{0.62f, 0.65f, 0.68f, 0.71f, 0.74f, 0.77f};
+    const RequestId before = scene.mark();
+    bool paused = false;
+    const int steps = static_cast<int>(size.y * 0.65f / 24.0f);
+    for (int step = 0; step <= steps && !paused; ++step) {
+        const float y = size.y * 0.3f + static_cast<float>(step) * 24.0f;
+        for (const float place : places) {
+            if (paused) {
+                break;
+            }
+            scene.click({size.x * place, y});
+            const auto result = scene.link->state().last_result;
+            paused = result && result->id > before && result->command == Command::Pause;
+            for (int i = 0; i < 4 && !paused; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(3));
+                const auto late = scene.link->state().last_result;
+                paused = late && late->id > before && late->command == Command::Pause;
+            }
+        }
+    }
+    CHECK(paused);
+    am::client::use_theme(am::client::ThemeId::Green);
 }

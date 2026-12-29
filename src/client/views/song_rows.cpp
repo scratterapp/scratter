@@ -141,7 +141,7 @@ std::optional<std::size_t> draw_song_rows(std::span<const net::Song> songs, Song
             if (lit || hovered || menu_open) {
                 draw.AddRectFilled({at_x.left - em * 0.6f, at.y + em * 0.1f},
                                    {at_x.right + em * 0.6f, at.y + row_height - em * 0.1f},
-                                   to_u32(lit ? kRaised : kSurface), em * 0.4f);
+                                   to_u32(lit ? kRaised : kHover), em * 0.4f);
             }
 
             const float middle_y = at.y + (row_height - em) * 0.5f;
