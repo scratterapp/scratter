@@ -3395,9 +3395,11 @@ TEST_CASE("a good token ends only what it can fix", "[playback][problem]") {
         f.playback->token_is_fine(true);
         CHECK(f.playback->problem() == None);
     }
-    f.playback->stop_song(SongFailed);
-    f.playback->token_is_fine(true);
-    CHECK(f.playback->problem() == SongFailed);
+    for (const auto problem : {SongFailed, SignInRefused}) {
+        f.playback->stop_song(problem);
+        f.playback->token_is_fine(true);
+        CHECK(f.playback->problem() == problem);
+    }
     f.playback->song_waits_for_token();
     f.playback->token_is_fine(true);
     CHECK(f.playback->problem() == GettingAccess);
