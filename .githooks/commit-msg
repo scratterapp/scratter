@@ -1,9 +1,9 @@
 #!/bin/sh
 # Refuses a commit message with AI attribution. docs/SETUP.md says how to turn it on.
 # git runs hooks from the top folder of the worktree. On Windows python3 can be a stub
-# that only says Python is missing, and the real one is py.
-for python in python3 py; do
-    if "$python" -c '' 2>/dev/null; then
+# that only says Python is missing, and the real one is py or python.
+for python in python3 py python; do
+    if "$python" -c 'import sys; sys.exit(sys.version_info < (3,))' >/dev/null 2>&1; then
         exec "$python" -I tools/check_rules/check_rules.py commit-msg "$1"
     fi
 done

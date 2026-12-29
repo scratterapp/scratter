@@ -191,7 +191,7 @@ class CommitAttribution(unittest.TestCase):
 class CommitMsg(unittest.TestCase):
     def test_the_hook_stops_the_commit(self):
         repo = check_rules.REPO
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory(prefix="scratter hook ") as folder:
             def git(*args: str) -> subprocess.CompletedProcess:
                 return subprocess.run(
                     ["git", "-C", folder, "-c", "user.name=A Person", "-c", "user.email=a@example.org",
@@ -207,6 +207,15 @@ class CommitMsg(unittest.TestCase):
             self.assertIn("AI attribution", bad.stdout)
             good = git("commit", "--allow-empty", "-m", "Add a thing")
             self.assertEqual(good.returncode, 0, good.stdout)
+
+    def test_ignores_comments_and_verbose_diff(self):
+        msg = (
+            "Add a thing\n\n"
+            f"# On branch fix/{SESSION_HOST}-note\n"
+            f"{check_rules.SCISSOR}\n"
+            f"+{TRAILER}: Claude <noreply@anthropic.com>\n"
+        )
+        self.assertEqual(check_rules.attribution_in(check_rules.commit_msg_body(msg)), [])
 
 
 class Includes(unittest.TestCase):
@@ -355,7 +364,7 @@ class Tracked(unittest.TestCase):
 
 class Secrets(unittest.TestCase):
     # Put together here, so that this file holds nothing the check looks for.
-    JWT = ".".join(("eyJ" + "hbGciOiJFUzI1NiJ9", "eyJ" + "pc3MiOiJURUFNIn0", "s" * 86))
+    JWT = ".".join(("eyJ" + "hbGciOiJFUzI1NiJ9", "eyJ" + "pc3MiOiJURUFNIn0", "s_-a" * 21 + "ss"))
     BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
     KEY_LINE = "M" * 64
 
@@ -383,12 +392,20 @@ class Secrets(unittest.TestCase):
             root = Path(folder)
             subprocess.run(["git", "-C", folder, "init", "-q"], check=True)
             (root / "notes.md").write_text(f"one\ntwo {self.JWT}\n", encoding="utf-8")
+            (root / "deleted.md").write_text(self.JWT, encoding="utf-8")
+            (root / "blob.bin").write_bytes(b"\0\x01" + self.JWT.encode() + b"\0")
             (root / "untracked.md").write_text(self.JWT, encoding="utf-8")
-            subprocess.run(["git", "-C", folder, "add", "notes.md"], check=True)
+            subprocess.run(["git", "-C", folder, "add", "notes.md", "deleted.md", "blob.bin"], check=True)
+            (root / "deleted.md").unlink()
             problems = check_rules.check_secrets(root)
-        self.assertEqual(len(problems), 1)
-        self.assertTrue(problems[0].startswith("notes.md:2: "), problems[0])
-        self.assertNotIn("eyJ", problems[0])
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(problems[0].startswith("blob.bin:1: "), problems[0])
+        self.assertTrue(problems[1].startswith("notes.md:2: "), problems[1])
+        for problem in problems:
+            self.assertNotIn("eyJ", problem)
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_secrets(check_rules.REPO), [])
 
 
 class ConflictMarkers(unittest.TestCase):

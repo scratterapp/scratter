@@ -390,7 +390,8 @@ def secrets_in(data: bytes) -> list[tuple[int, str]]:
 
 def check_secrets(root: Path) -> list[str]:
     return [f"{name}:{number}: holds what looks like {what}; take it out, and revoke it if it's real"
-            for name in tracked_files(root) if (root / name).is_file()
+            for name in tracked_files(root)
+            if not (root / name).is_symlink() and (root / name).is_file()
             for number, what in secrets_in((root / name).read_bytes())]
 
 
@@ -892,6 +893,20 @@ LOCAL_CHECKS = {
 }
 
 
+SCISSOR = "# ------------------------ >8 ------------------------"
+
+
+def commit_msg_body(text: str) -> str:
+    """Strips git's comment lines and any verbose diff below the scissor line."""
+    lines = []
+    for line in text.splitlines():
+        if line == SCISSOR:
+            break
+        if not line.startswith("#"):
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def attribution_in(message: str) -> list[str]:
     """Returns the lines of a commit message that attribute it to an AI."""
     found = []
@@ -983,7 +998,8 @@ def main(argv: list[str]) -> int:
             return 2
         what = f"AI attribution in commits {argv[1][:12]}..{argv[2][:12]}"
     elif argv[:1] == ["commit-msg"] and len(argv) == 2:
-        problems = attribution_in(Path(argv[1]).read_text(encoding="utf-8", errors="replace"))
+        text = Path(argv[1]).read_text(encoding="utf-8", errors="replace")
+        problems = attribution_in(commit_msg_body(text))
         what = "AI attribution in the commit message"
     elif argv[:1] == ["pr"] and len(argv) in (2, 3) and argv[2:] in ([], ["--no-issue"]):
         problems = check_pr(argv[1], sys.stdin.read(), argv[2:] == ["--no-issue"])
