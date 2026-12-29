@@ -2942,7 +2942,8 @@ test('MusicKit finishing the start of the song before isn\'t an end (#791)', asy
     await load(music);
     const ends = () => p.events().filter((line) => line.startsWith('am:ended'));
 
-    // Next, before that one is heard.
+    // Next, before that one is heard. MusicKit is still starting it, so it hasn't answered play().
+    music.play = () => deferred().promise;
     next(p, '2', '2', '2');
     await settle();
     music.queues.at(-1).resolve({ items: [itemOf(2)] });
@@ -2968,11 +2969,93 @@ test('MusicKit finishing the start of the song before isn\'t an end (#791)', asy
     assert.deepEqual(ends(), ['am:ended 2']);
 });
 
+// Song 2 is told to play from `at`, and `plays` is what MusicKit is on when it answers.
+async function playSecondWhileFirstStarts(p, music, { plays, at = null }) {
+    p.page.amPlay();
+    p.page.amLoad('1', '1');
+    await settle();
+    music.queues.at(-1).resolve({ items: [itemOf(1)] });
+    await settle();
+    next(p, '2', '2', '');
+    if (at !== null) p.page.amSeek(at);
+    await settle();
+    const answer = deferred();
+    music.play = () => { ++music.played; return answer.promise; };
+    music.queues.at(-1).resolve({ items: [itemOf(2)] });
+    await settle();
+    return async () => {
+        music.items = [itemOf(plays)];
+        answer.resolve();
+        await settle();
+    };
+}
+
+test('a song whose start ends after the next one\'s doesn\'t play in its place (#813)', async () => {
+    for (const at of [null, 61]) {
+        const p = openPage();
+        const music = await configure(p);
+        const answer = await playSecondWhileFirstStarts(p, music, { plays: 1, at });
+        const { paused, played } = music;
+        assert.equal(music.queues.length, 2);
+        await answer();
+        assert.equal(music.paused, paused + 1);
+        assert.equal(music.queues.length, 3);
+        assert.deepEqual([music.queues[2].song, music.queues[2].startTime], ['2', at ?? 0]);
+        music.queues[2].resolve({ items: [itemOf(2)] });
+        await settle();
+        assert.equal(music.played, played + 1);
+        assert.deepEqual(p.events().filter((line) => /ended|error/.test(line)), []);
+
+        // Only once, or a song MusicKit names differently would load forever.
+        music.items = [itemOf(1)];
+        p.page.amPlay();
+        await settle();
+        assert.equal(music.queues.length, 3);
+    }
+});
+
+test('a song whose start ends just after the next one has started doesn\'t replace it (#813)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    const answer = await playSecondWhileFirstStarts(p, music, { plays: 2 });
+    music.items = [itemOf(1)];
+    music.fire('nowPlayingItemDidChange', {});
+    assert.equal(music.queues.length, 2); // song 2 can still take over
+    await answer();
+    assert.equal(music.queues.length, 2);
+    music.items = [itemOf(1)];
+    music.fire('nowPlayingItemDidChange', {});
+    await settle();
+    assert.equal(music.queues.length, 3);
+    assert.equal(music.queues[2].song, '2');
+});
+
+test('the right song, one asked to pause, or an early answer loads nothing again (#813)', async () => {
+    const quiet = [
+        { plays: 2, press: () => {} },
+        { plays: 1, press: (p) => p.page.amPause() },
+        { plays: 1, press: (p, music) => { // MusicKit answers the older play() when a newer one comes
+            p.page.amPause();
+            music.play = () => { ++music.played; return deferred().promise; };
+            p.page.amPlay();
+        } },
+    ];
+    for (const { plays, press } of quiet) {
+        const p = openPage();
+        const music = await configure(p);
+        const answer = await playSecondWhileFirstStarts(p, music, { plays });
+        press(p, music);
+        await answer();
+        assert.equal(music.queues.length, 2);
+    }
+});
+
 test('a preview isn\'t given the length of the song before (#791)', async () => {
     const p = openPage();
     const music = await configure(p);
     p.page.amLoad('1', '1');
     await load(music);
+    music.play = () => deferred().promise; // MusicKit is still starting it
     next(p, '2', '2', '');
     await settle();
     music.queues.at(-1).resolve({ items: [itemOf(2)] });
