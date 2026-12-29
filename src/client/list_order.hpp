@@ -1,9 +1,5 @@
 #pragma once
 
-// Which albums or playlists are shown, and in what order (#666): the ones with
-// every word typed, sorted. Capitals and accents don't count, as in a
-// playlist's songs (song_filter.hpp). Tested in tests/test_library.cpp.
-
 #include "client/list_sort.hpp"
 #include "client/song_filter.hpp"
 
@@ -21,13 +17,11 @@ namespace am::client {
 
 struct ListNames {
     std::string_view name;
-    std::string_view artist; // empty for a playlist
-    std::string_view added;  // net::HomeItem::added
+    std::string_view artist;
+    std::string_view added;
 };
 
-// The indexes of the items that have every word of `words` in their name or
-// artist, sorted. By artist, a leading "The " is skipped, and items that compare
-// equal keep Apple's order, by name.
+// Filters by all words; Artist sort strips leading "The ".
 [[nodiscard]] inline std::vector<std::size_t> arranged(std::span<const ListNames> items,
                                                        std::string_view words, ListSort sort) {
     const std::string wanted = plain_letters(words);
@@ -65,12 +59,8 @@ struct ListNames {
     return indexes;
 }
 
-// arranged(), kept until the items, the words or the sort change, so a frame
-// costs nothing.
 class ListOrder {
   public:
-    // `from` is what holds the items: a new one means they changed. `names` gives
-    // their ListNames, and is only called when the indexes are worked out again.
     template <typename Names>
     [[nodiscard]] const std::vector<std::size_t>& rows(const std::shared_ptr<const void>& from,
                                                        std::string_view words, ListSort sort,
@@ -85,7 +75,6 @@ class ListOrder {
         return rows_;
     }
 
-    // What rows() gave last.
     [[nodiscard]] const std::vector<std::size_t>& last() const { return rows_; }
 
   private:

@@ -1,8 +1,6 @@
 #pragma once
 
-// Finding songs in a playlist by a few words (#623): the ones whose title,
-// artist or album has every word. Capitals and accents don't count, so
-// "beyonce" finds "Beyoncé". Tested in tests/test_library.cpp.
+// Case- and accent-insensitive playlist filtering (#623).
 
 #include "net/catalog_parser.hpp"
 
@@ -16,12 +14,9 @@
 
 namespace am::client {
 
-// `text` without capitals and accents, for comparing. Covers English and the
-// Latin-1 letters (À to ÿ); other letters stay as they are. A curly apostrophe,
-// which Apple's titles have, becomes the one on the keyboard.
+// Folds ASCII case, Latin-1 accents (À–ÿ), and curly apostrophes.
 [[nodiscard]] inline std::string plain_letters(std::string_view text) {
-    // U+00C0 to U+00DF; U+00E0 to U+00FF are their small letters. The empty ones
-    // aren't a letter with an accent, or (ß and ÿ) don't come as such a pair.
+    // U+00C0–0xDF (empty entries have no ASCII folding or lack a case pair).
     static constexpr std::array<std::string_view, 32> kPlain{
         "a", "a", "a", "a", "a", "a", "ae", "c", "e", "e", "e", "e", "i", "i", "i",  "i",
         "d", "n", "o", "o", "o", "o", "o",  "",  "o", "u", "u", "u", "u", "y", "th", "",
@@ -53,7 +48,6 @@ namespace am::client {
     return plain;
 }
 
-// The words in `text`, between spaces.
 [[nodiscard]] inline std::vector<std::string_view> words_of(std::string_view text) {
     std::vector<std::string_view> each;
     for (std::string_view rest = text; !rest.empty();) {
@@ -66,8 +60,6 @@ namespace am::client {
     return each;
 }
 
-// The rows of the songs that have every word of `words`, in order. Without any
-// words that's all of them.
 [[nodiscard]] inline std::vector<std::size_t> rows_with(std::span<const net::Song> songs,
                                                         std::string_view words) {
     const std::string wanted = plain_letters(words);

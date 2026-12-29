@@ -1,13 +1,8 @@
 #pragma once
 
-// Keeps the developer token in the keyring fresh, so nobody has to import one (#406). Downloads a
-// small public file at start and twice a day, checks it (net/token_update.hpp) and saves it once
-// the saved one has little time left, or Apple refuses that one. The request says nothing about the
-// user, and no line logged here holds a token.
-//
-// All on one thread of its own, as the keyring can wait on its password prompt and curl on a DNS
-// server that doesn't answer. A thread stuck there is let go: as with TokenReader, main() leaves
-// with std::_Exit() if thread_under_way().
+// Keeps the keyring developer token fresh (#406); requests carry no user info and never log tokens.
+// Runs on its own thread because keyring/DNS calls can block; main() leaves with std::_Exit() if
+// thread_under_way().
 
 #include "common/ipc_messages.hpp"
 #include "credential_vault.hpp"
@@ -37,7 +32,7 @@
 
 namespace am::daemon {
 
-// How long the next check waits after one that failed: a minute, then twice as long each time.
+// Exponential backoff: kFirst, doubling up to kLongest.
 class UpdateRetry {
   public:
     static constexpr std::chrono::milliseconds kFirst{std::chrono::minutes{1}};
@@ -111,9 +106,8 @@ class TokenUpdater {
     }
 
     struct Checked {
-        std::uint64_t number = 0; // counts the checks
+        std::uint64_t number = 0;
         Outcome outcome = Outcome::Failed;
-        // What keeps a song from playing with what this check found.
         common::PlaybackProblem problem = common::PlaybackProblem::None;
         // The one now in the keyring, if this check saved it, or
         // check_now() asked for it and Apple takes it.
@@ -401,7 +395,6 @@ class TokenUpdater {
 
         enum class Next : std::uint8_t { Save, Keep, KeepRunningOut, AskLater, Stop };
 
-        // Which of the saved token and a good new one to use.
         [[nodiscard]] Next compare(const net::DeveloperToken& update,
                                    std::chrono::sys_seconds now) {
             const auto verdict = try_at_apple(*saved_);
@@ -440,7 +433,7 @@ class TokenUpdater {
             return Outcome::UpToDate;
         }
 
-        // Whether there's a token other than the one last seen. The error is what check() returns.
+        // Returns whether the vault holds a different token than saved_.
         [[nodiscard]] std::expected<bool, std::optional<Outcome>> look_in_vault() {
             looked_ = true;
             auto saved = unless_stopped([&] { return setup_.vault.load(); });
@@ -502,7 +495,6 @@ class TokenUpdater {
             return prompt_dismissed(error) ? Outcome::VaultRefused : Outcome::Failed;
         }
 
-        // Not again for every retry of the same problem.
         void log_once(std::string_view why) {
             if (reason_ != why) {
                 reason_ = why;

@@ -1,13 +1,5 @@
-// Tests for the Windows tray icon (src/pal/win32/notify_icon.cpp, #319).
-//
-// The first cases check the parts that don't need Windows
-// (notify_icon_internal.hpp): fitting the hover text into szTip and the menu's
-// command IDs. Then the menu (tray_menu.hpp) is measured and drawn into a bitmap
-// as Windows would ask for it, without opening it. The last ones puts a real icon in the tray for a
-// moment, with Windows' plain application icon (the test has no icon of its own), clicks it by
-// posting the window the message the shell would, and checks the click reaches the reactor thread
-// as Open and that the icon is gone afterwards. Where there's no tray (a CI runner with no
-// desktop), it prints AM_TEST_SKIPPED and ctest counts it as skipped.
+// Tests for the Windows tray icon, hover text, menu drawing, and TaskbarCreated recovery (#319).
+// Tray integration cases print AM_TEST_SKIPPED when no notification area is available.
 
 #include "pal/win32/notify_icon_internal.hpp"
 #include "pal/win32/tray_menu.hpp"
@@ -45,8 +37,7 @@ namespace {
 
 constexpr std::size_t kLongest = kTipCapacity - 1;
 
-// The hidden window notify_icon.cpp made in this process. Another process
-// (a running daemon) may have one of the same class.
+// Scoped to this process in case another daemon shares the window class.
 HWND find_our_window() {
     struct Search {
         std::wstring class_name;
@@ -73,8 +64,6 @@ HWND find_our_window() {
     return search.found;
 }
 
-// Whether the shell has an icon for `window`: modifying nothing about it
-// succeeds only if there is one.
 bool icon_exists(HWND window) {
     NOTIFYICONDATAW data{};
     data.cbSize = sizeof(data);
@@ -102,8 +91,6 @@ TEST_CASE("a long hover text is cut and ends in an ellipsis", "[notify_icon]") {
 }
 
 TEST_CASE("a long hover text isn't cut inside a surrogate pair", "[notify_icon]") {
-    // U+1F3B5 (a musical note) is two UTF-16 units, placed so the cut would
-    // fall between them.
     std::wstring text(kLongest - 2, L'a');
     text += L"\xD83C\xDFB5";
     text += std::wstring(10, L'z');
@@ -111,7 +98,6 @@ TEST_CASE("a long hover text isn't cut inside a surrogate pair", "[notify_icon]"
     CHECK(tip.size() == kLongest - 1);
     CHECK(tip == std::wstring(kLongest - 2, L'a') + L'\u2026');
 
-    // One unit further on, the whole pair fits.
     std::wstring later(kLongest - 3, L'a');
     later += L"\xD83C\xDFB5";
     later += std::wstring(10, L'z');
@@ -196,7 +182,6 @@ TEST_CASE("the icon comes and goes, and a click on it is Open", "[notify_icon]")
         REQUIRE(actions.size() == 1);
         CHECK(actions[0] == TrayAction::Open);
     }
-    // Gone from the tray, and the window with it.
     CHECK_FALSE(icon_exists(window));
     CHECK_FALSE(::IsWindow(window));
 }
@@ -214,7 +199,6 @@ TEST_CASE("the icon is added again when TaskbarCreated arrives", "[notify_icon]"
         return;
     }
 
-    // Explorer restarting takes the icon with it...
     NOTIFYICONDATAW data{};
     data.cbSize = sizeof(data);
     data.hWnd = window;
@@ -222,8 +206,6 @@ TEST_CASE("the icon is added again when TaskbarCreated arrives", "[notify_icon]"
     REQUIRE(::Shell_NotifyIconW(NIM_DELETE, &data));
     REQUIRE_FALSE(icon_exists(window));
 
-    // ...and then broadcasts TaskbarCreated. The window must still be there to
-    // get it, and puts the icon back.
     const UINT taskbar_created = ::RegisterWindowMessageW(L"TaskbarCreated");
     REQUIRE(taskbar_created != 0);
     REQUIRE(::PostMessageW(window, taskbar_created, 0, 0));
@@ -236,7 +218,6 @@ TEST_CASE("the icon is added again when TaskbarCreated arrives", "[notify_icon]"
 
 namespace {
 
-// One item of a menu, drawn by it into a bitmap at 96 DPI.
 struct Drawn {
     int width = 0;
     int height = 0;
@@ -245,7 +226,6 @@ struct Drawn {
     [[nodiscard]] std::uint32_t at(int x, int y) const {
         return pixels[static_cast<std::size_t>(y * width + x)] & 0xFF'FFFFU;
     }
-    // How many pixels are light, as the text is.
     [[nodiscard]] std::ptrdiff_t light() const {
         return std::ranges::count_if(pixels, [](std::uint32_t p) { return (p & 0xFFU) > 0xA0U; });
     }
@@ -297,7 +277,6 @@ Drawn draw_item(TrayMenu& menu, UINT position, UINT state) {
     return drawn;
 }
 
-// The words a screen reader finds for a drawn item.
 std::wstring spoken(HMENU menu, UINT position) {
     const auto* info = reinterpret_cast<const MSAAMENUINFO*>(item_info(menu, position).dwItemData);
     CHECK(info->dwMSAASignature == static_cast<DWORD>(MSAA_MENU_SIG));
@@ -353,7 +332,6 @@ TEST_CASE("the tray menu is dark, and the item under the mouse stands out (#471)
 
 namespace {
 
-// The menu this process has on the screen, or null.
 HWND open_menu_window() {
     HWND found = nullptr;
     while ((found = ::FindWindowExW(nullptr, found, L"#32768", nullptr)) != nullptr) {
@@ -377,8 +355,6 @@ bool wait_for_menu(bool open) {
     return true;
 }
 
-// How wide the open menu says its first item is, asked through the icon's window
-// as Windows does; 0 when nothing there answers for the menu.
 UINT width_from_window(HWND window, HMENU menu) {
     MEASUREITEMSTRUCT measure{};
     measure.CtlType = ODT_MENU;
@@ -419,7 +395,6 @@ TEST_CASE("asking for the tray menu again leaves the open one alone (#471)", "[n
     CHECK(open_menu_window() == shown);
     CHECK(width_from_window(window, menu) == width);
 
-    // Once it's closed, the next request opens it again.
     REQUIRE(::PostMessageW(window, WM_CANCELMODE, 0, 0));
     REQUIRE(wait_for_menu(false));
     REQUIRE(ask());
@@ -432,7 +407,6 @@ TEST_CASE("a long title doesn't stretch the tray menu, and no song says so (#471
     REQUIRE(longest.handle() != nullptr);
     const Drawn drawn = draw_item(longest, 0, 0);
     CHECK(drawn.width <= 300);
-    // The title is cut before the edge, not run into it.
     for (int y = 0; y < drawn.height; ++y) {
         CHECK(drawn.at(drawn.width - 4, y) == kDark);
     }
@@ -446,11 +420,8 @@ TEST_CASE("a letter picks the tray menu's item, as in any menu (#471)", "[notify
     TrayMenu menu{{}, kPlaying, 96, false};
     REQUIRE(menu.handle() != nullptr);
     const auto press = [&](wchar_t key) { return menu.on_message(WM_MENUCHAR, key, 0); };
-    // One item: done. Rows are the song, a line, Pause, Next, Previous, a line,
-    // Open and Quit.
     CHECK(press(L'q') == MAKELRESULT(7, MNC_EXECUTE));
     CHECK(press(L'N') == MAKELRESULT(3, MNC_EXECUTE));
-    // Pause and Previous both start with it: the first is highlighted.
     CHECK(press(L'p') == MAKELRESULT(2, MNC_SELECT));
     CHECK(press(L'x') == MAKELRESULT(0, MNC_IGNORE));
 }
@@ -469,7 +440,6 @@ TEST_CASE("with a contrast theme the tray menu is Windows' own (#471)", "[notify
     REQUIRE(pair.handle() != nullptr);
     ::GetMenuStringW(pair.handle(), 0, text, 64, MF_BYPOSITION);
     CHECK(std::wstring{text} == L"Salt && Pepper, A && B");
-    // Ours draws the words as they are.
     TrayMenu drawn{{.title = L"Salt & Pepper", .artist = L"A & B"}, kPlaying, 96, false};
     REQUIRE(drawn.handle() != nullptr);
     CHECK(spoken(drawn.handle(), 0) == L"Salt & Pepper, A & B");
