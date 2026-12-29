@@ -9,6 +9,13 @@ build. The libraries listed under
 when you start on the matching module. System libraries come through `pkg-config`
 and small source libraries through `FetchContent` (decided on the roadmap, #6).
 
+After cloning, turn on the commit hook once. It refuses a commit message with AI
+attribution, which CI would otherwise only find after the push. It needs Python 3:
+
+```sh
+git config core.hooksPath .githooks
+```
+
 ## Arch Linux
 
 Needed now:
