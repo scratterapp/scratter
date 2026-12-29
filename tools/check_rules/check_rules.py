@@ -2,7 +2,7 @@
 """Checks the repo rules that would otherwise rest on people and agents remembering them.
 
     tools/check_rules/check_rules.py all
-    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | doc-paths | app-name | banned | proc-reads | cloexec | ci-workflows | client-platform-words
+    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | doc-paths | app-name | banned | proc-reads | cloexec | ci-workflows | client-platform-words | long-strings
     tools/check_rules/check_rules.py commits BASE HEAD
     tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
     tools/check_rules/check_rules.py clean-description < description
@@ -73,6 +73,11 @@ client-platform-words: no string literal under src/client/ names an OS-specific
 store or desktop stack (such as GNOME Keyring, KWallet, Keychain, Credential
 Manager, DPAPI, Win32, Wayland, X11, or D-Bus). Escape hatch:
 // check_rules: allow(client-platform-words) <why>.
+
+long-strings: no string literal under src/, tests/, tools/ or bench/ is over
+16,380 bytes, the most Visual Studio 2022 compiles (error C2026). CI's Visual
+Studio is newer and takes longer ones, so nothing else there catches it. Close
+the literal and open another where a line ends: the compiler joins them.
 
 os-conditionals: no OS checks in preprocessor conditionals outside src/pal/.
 It reads the C and C++ files under the shared folders (src/daemon,
@@ -525,6 +530,25 @@ def check_app_name(root: Path) -> list[str]:
     return problems
 
 
+# The most bytes Visual Studio 2022 takes in one literal, before joining neighbours.
+MAX_STRING_BYTES = 16380
+
+
+def long_strings_in(text: str) -> list[tuple[int, int]]:
+    """Returns (line number, bytes) for each string literal over MAX_STRING_BYTES.
+    Bytes as written in the file, so an escape such as \\n counts as two."""
+    sizes = ((line, len(body.encode("utf-8")))
+             for kind, line, body in code_pieces(text) if kind == "string")
+    return [(line, size) for line, size in sizes if size > MAX_STRING_BYTES]
+
+
+def check_long_strings(root: Path) -> list[str]:
+    return [f"{path.relative_to(root).as_posix()}:{number}: a string literal of {size} bytes; Visual Studio "
+            f"2022 takes {MAX_STRING_BYTES}, so split it in two, as src/daemon/cef_host/player_page.hpp does"
+            for folder in APP_NAME_DIRS for path in source_files(root, folder)
+            for number, size in long_strings_in(path.read_text(encoding="utf-8", errors="replace"))]
+
+
 # (name, pattern, folders, why). The pattern is matched against code with
 # comments and literal contents blanked; <header> in an #include stays.
 EVERYWHERE = ("src", "tools", "bench")
@@ -831,6 +855,7 @@ LOCAL_CHECKS = {
     "cloexec": (check_cloexec, "Linux fd syscalls without CLOEXEC"),
     "ci-workflows": (check_ci_workflows, "CI workflow hardening problems"),
     "client-platform-words": (check_client_platform_words, "OS-specific terms in client UI strings"),
+    "long-strings": (check_long_strings, "string literals too long for Visual Studio 2022"),
 }
 
 

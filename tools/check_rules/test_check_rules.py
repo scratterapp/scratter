@@ -445,6 +445,37 @@ class AppName(unittest.TestCase):
         self.assertEqual(check_rules.check_app_name(check_rules.REPO), [])
 
 
+class LongStrings(unittest.TestCase):
+    LIMIT = check_rules.MAX_STRING_BYTES
+
+    def test_finds_a_literal_over_the_limit(self):
+        over = "x" * (self.LIMIT + 1)
+        text = f'int a;\nauto s = "{over}";\nauto r = R"html({over})html";\n'
+        self.assertEqual(check_rules.long_strings_in(text), [(2, self.LIMIT + 1), (3, self.LIMIT + 1)])
+
+    def test_allows_one_at_the_limit_and_a_split_one(self):
+        full = "x" * self.LIMIT
+        self.assertEqual(check_rules.long_strings_in(f'auto s = R"html({full})html"\nR"html({full})html";\n'), [])
+
+    def test_counts_bytes_not_characters(self):
+        text = 'auto s = "' + "\u00e9" * (self.LIMIT // 2 + 1) + '";\n'
+        self.assertEqual(check_rules.long_strings_in(text), [(1, self.LIMIT + 2)])
+
+    def test_ignores_long_comments(self):
+        self.assertEqual(check_rules.long_strings_in("/*" + "x" * (self.LIMIT + 1) + "*/\n"), [])
+
+    def test_names_the_file_and_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/daemon").mkdir(parents=True)
+            (root / "src/daemon/page.hpp").write_text("\n" + 'auto s = "' + "x" * (self.LIMIT + 1) + '";\n')
+            problems = check_rules.check_long_strings(root)
+        self.assertEqual([p.split(": ")[0] for p in problems], ["src/daemon/page.hpp:2"])
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_long_strings(check_rules.REPO), [])
+
+
 class PullRequest(unittest.TestCase):
     def test_a_good_pr_passes(self):
         for branch, text in (
