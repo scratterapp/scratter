@@ -23,6 +23,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <expected>
@@ -84,7 +85,7 @@ constexpr std::string_view kTracks =
     R"({"data":[{"id":"i.1","type":"library-songs","attributes":{"name":"Sodium Lights","artistName":"The Quiet Hours","albumName":"Overpass","durationInMillis":252000,"playParams":{"catalogId":"1001"}}}]})";
 
 struct Scene {
-    explicit Scene(int playlists = 3) {
+    explicit Scene(int playlists = 3, std::string_view last_played = "Last Played") {
         REQUIRE(server.ok());
         server.answer(am::net::library_playlists_request("dev", "usr", 100, "").url,
                       am::test::Answer{.body = playlists_json(playlists)});
@@ -100,7 +101,8 @@ struct Scene {
             am::net::recently_played_request("dev", "usr", "").url,
             am::test::Answer{
                 .body =
-                    R"({"data":[{"id":"l.r","type":"library-albums","href":"/v1/me/library/albums/l.r","attributes":{"name":"Last Played"}}]})"});
+                    R"({"data":[{"id":"l.r","type":"library-albums","href":"/v1/me/library/albums/l.r","attributes":{"name":")" +
+                    std::string{last_played} + R"("}}]})"});
         view.set_home(&home);
         view.set_albums(&albums);
         view.set_queue(&queue);
@@ -422,6 +424,60 @@ TEST_CASE("the wheel over the player is the volume, which it then says (#839)",
     scene.state.volume_percent = 45;
     scene.frame();
     CHECK(scene.view.volume_shown());
+}
+
+TEST_CASE("Refresh is at the top with playlists, and only under the text without any (#839)",
+          "[library][sleeve]") {
+    const int playlists = GENERATE(3, 0);
+    CAPTURE(playlists);
+    const Sleeve imgui{kUsual};
+    Scene scene{playlists};
+    REQUIRE(scene.wait_until_loaded());
+    const float em = ImGui::GetFontSize();
+    const ImGuiContext& context = *ImGui::GetCurrentContext();
+    const ImRect page = Scene::window("##playlist").WorkRect;
+    int found = 0;
+    for (int half = 0; half < 36; ++half) {
+        for (const float x : {page.Min.x + em * 2.0f, page.Max.x - em * 2.0f}) {
+            ImGui::GetIO().AddMousePosEvent(x, page.Min.y + em * 0.5f * static_cast<float>(half));
+            scene.frame();
+            scene.frame();
+            // Two buttons with one ID would both light up, and ImGui says so in the window.
+            CHECK(context.HoveredIdPreviousFrameItemCount <= 1);
+            if (x > page.GetCenter().x && context.HoveredId != 0) {
+                ++found;
+            }
+        }
+    }
+    CHECK((found > 0) == (playlists > 0));
+}
+
+TEST_CASE("a long name at the top of Home is in a tooltip on the name, not on the cover (#839)",
+          "[library][sleeve][home]") {
+    const Sleeve imgui{kUsual};
+    Scene scene{3, std::string(120, 'W')};
+    REQUIRE(scene.wait_until_loaded());
+    scene.press(ImGuiKey_1, {ImGuiMod_Ctrl});
+    REQUIRE(scene.wait_for([&] {
+        const auto state = scene.library.state().home;
+        return state.page && state.recent;
+    }));
+    const float em = ImGui::GetFontSize();
+    const auto tooltip_at = [&](ImVec2 at) {
+        ImGui::GetIO().AddMousePosEvent(at.x, at.y);
+        for (int i = 0; i < 4; ++i) {
+            scene.frame(0.5f);
+        }
+        return std::ranges::any_of(ImGui::GetCurrentContext()->Windows, [](const ImGuiWindow* w) {
+            return w->Active && std::string_view{w->Name}.starts_with("##Tooltip");
+        });
+    };
+    CHECK_FALSE(tooltip_at({em * 5.0f, em * 9.0f}));
+    bool on_name = false;
+    for (int row = 5; row < 18 && !on_name; ++row) {
+        on_name = tooltip_at({em * 24.0f, em * static_cast<float>(row)});
+    }
+    CHECK(on_name);
 }
 
 TEST_CASE("Home starts with what was played last, and its rows page sideways (#839)",

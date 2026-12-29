@@ -567,6 +567,10 @@ int run_window(int argc, char** argv) {
                                                              am::client::kCoverSizes.back())
                                    : std::nullopt;
             backdrop.draw(*renderer, cover ? std::string_view{*cover} : std::string_view{});
+            // A fade that starts in this frame has to wake the next one.
+            if (!options->frame_limit && backdrop.fading()) {
+                pacer.set_animating(true, am::client::FramePacer::kSpectrumFrameMs);
+            }
         }
         am::client::restart_tab_after_escape();
         if (am::client::mini_chord_pressed()) {

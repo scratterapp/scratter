@@ -149,8 +149,6 @@ class LibraryView {
 
     void draw_middle(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
                      DaemonLink& link);
-    void draw_library_pane(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
-                           DaemonLink& link);
     void draw_queue_panel(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
                           ImVec2 size);
     void remember_screen();

@@ -9,7 +9,6 @@
 #include <SDL3/SDL_render.h>
 
 #include <optional>
-#include <string>
 #include <string_view>
 #include <vector>
 

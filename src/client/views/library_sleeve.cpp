@@ -216,11 +216,13 @@ void LibraryView::draw_sleeve_library(const Fonts& fonts, const DaemonState& sta
         draw_playlist(fonts, state, lib, link);
         return;
     }
-    const bool grid = grid_open();
+    // An empty library has a Refresh of its own.
+    const bool has_grid = grid_open() && lib.status == LibraryStatus::Ready && lib.playlists &&
+                          !lib.playlists->playlists.empty();
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const float refresh_x = at.x + ImGui::GetContentRegionAvail().x - pill_width("Refresh");
     draw_library_chips(state, lib);
-    if (grid && lib.status == LibraryStatus::Ready) {
+    if (has_grid) {
         const ImVec2 below = ImGui::GetCursorScreenPos();
         ImGui::SetCursorScreenPos({refresh_x, at.y});
         if (pill("Refresh", false)) {
@@ -228,9 +230,6 @@ void LibraryView::draw_sleeve_library(const Fonts& fonts, const DaemonState& sta
         }
         ImGui::SetItemTooltip("Reload your library from Apple Music");
         ImGui::SetCursorScreenPos(below);
-    }
-    if (grid && lib.status == LibraryStatus::Ready && lib.playlists &&
-        !lib.playlists->playlists.empty()) {
         draw_playlist_grid(lib);
     } else {
         draw_playlist(fonts, state, lib, link);

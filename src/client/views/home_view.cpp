@@ -217,21 +217,22 @@ void HomeView::draw_hero(const Fonts& fonts, const net::HomeItem& item, SongMenu
     // Beside it, down to its lower edge.
     const float text_x = at.x + side + em * 1.8f;
     const float text_width = std::max(em, at.x + room - text_x);
+    const float chips_y = at.y + side - ImGui::GetFrameHeight();
+    const float by_y = chips_y - em * 0.9f - em;
     ImGui::PushFont(fonts.display, kBodySize * 2.6f);
     if (ImGui::CalcTextSize(name.data(), name.data() + name.size()).x > text_width) {
         ImGui::PopFont();
         ImGui::PushFont(fonts.display, kBodySize * 1.7f);
     }
     const float name_height = ImGui::GetTextLineHeight();
-    ImGui::PopFont();
-    const float chips_y = at.y + side - ImGui::GetFrameHeight();
-    const float by_y = chips_y - em * 0.9f - em;
-    ImGui::PushFont(fonts.display, name_height / em * kBodySize);
-    if (draw_fitted(draw, {text_x, by_y - em * 0.3f - name_height}, name, text_width,
-                    to_u32(kText))) {
+    const ImVec2 name_at{text_x, by_y - em * 0.3f - name_height};
+    const bool cut = draw_fitted(draw, name_at, name, text_width, to_u32(kText));
+    ImGui::PopFont(); // before the tooltip, which would be in it
+    if (cut) {
+        ImGui::SetCursorScreenPos(name_at);
+        ImGui::Dummy({text_width, name_height});
         ImGui::SetItemTooltip("%.*s", static_cast<int>(name.size()), name.data());
     }
-    ImGui::PopFont();
     draw_fitted(draw, {text_x, by_y}, waiting ? "Loading\xE2\x80\xA6" : item.by, text_width,
                 to_u32(kTextDim));
 

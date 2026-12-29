@@ -248,13 +248,15 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     if (beside) {
         const float apart = em * 3.0f;
         const float room = size.x - edge * 2.0f - apart;
-        cover = std::min({bottom - top, room * 0.48f, em * 30.0f});
+        cover = std::max(0.0f, std::min({bottom - top, room * 0.48f, em * 30.0f}));
         column = std::min(room - cover, em * 28.0f);
         left = (size.x - cover - apart - column) * 0.5f + cover + apart;
-        draw_cover(draw,
-                   {origin.x + left - apart - cover, origin.y + (top + bottom - cover) * 0.5f},
-                   cover, 0, covers_,
-                   loaded ? std::string_view{state.track_artwork_url} : std::string_view{});
+        if (cover > 0.0f) { // a very short window has no room for it
+            draw_cover(draw,
+                       {origin.x + left - apart - cover, origin.y + (top + bottom - cover) * 0.5f},
+                       cover, 0, covers_,
+                       loaded ? std::string_view{state.track_artwork_url} : std::string_view{});
+        }
         cover = 0.0f; // nothing over the column
     }
     const float right = left + column;

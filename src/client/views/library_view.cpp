@@ -502,8 +502,10 @@ void LibraryView::draw_middle(const Fonts& fonts, const DaemonState& state, Libr
         }
     } else if (settings_open_ && settings_ != nullptr) {
         settings_->draw(fonts, state, link);
+    } else if (layout() == Layout::Sleeve) {
+        draw_sleeve_library(fonts, state, lib, link);
     } else {
-        draw_library_pane(fonts, state, lib, link);
+        draw_playlist(fonts, state, lib, link);
     }
     // A page opened, or Back from one.
     if ((albums_ != nullptr && albums_->page_open() != page_was_open) ||
@@ -512,15 +514,6 @@ void LibraryView::draw_middle(const Fonts& fonts, const DaemonState& state, Libr
     }
     follow_artist();
     follow_item_page(signed_in);
-}
-
-void LibraryView::draw_library_pane(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
-                                    DaemonLink& link) {
-    if (layout() == Layout::Sleeve) {
-        draw_sleeve_library(fonts, state, lib, link);
-    } else {
-        draw_playlist(fonts, state, lib, link);
-    }
 }
 
 // The queue, a rounded panel like the side bar, down the right. Its name and buttons stay
