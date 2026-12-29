@@ -22,8 +22,7 @@ window starts the player.
 
 The hidden browser that unlocks the songs is your system's own: QtWebEngine on Linux and WebView2
 on Windows. Scratter runs both in private mode, so their cookies aren't kept either. On Linux,
-QtWebEngine makes a certificate database in `~/.pki` if there is none. A Linux build with CEF, for
-development, keeps its browser profile in memory on most systems.
+QtWebEngine makes a certificate database in `~/.pki` if there is none.
 
 A crash dump could contain the sign-in, so Scratter turns them off for itself. The exception is
 Microsoft's WebView2 on Windows, which saves its own in `%LOCALAPPDATA%\scratter\webview2` when it

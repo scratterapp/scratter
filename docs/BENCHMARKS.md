@@ -10,15 +10,12 @@ are the design targets; this page is what we actually measured.
 Always the same way, so the numbers compare:
 
 - **Machine:** robbie's PC: CachyOS, 6 cores, 15 GB RAM, PipeWire 1.6.9.
-- **Build:** the `linux-cef-release` preset (our code optimized; `libcef.so`
-  is a release build either way). The first two lines of the log used the
-  `linux-cef` debug build, before that preset existed. From 2026-10-20, CEF
-  itself is an official build ([CEF.md](CEF.md#building-cef-with-aac));
-  the lines before that used an unofficial one.
-- **What plays:** `./build/linux-cef-release/scratterd --test-film`, the
-  Widevine test film, left playing for a minute first.
+- **Build:** the `linux-release` preset with `-DAM_WITH_QTWEBENGINE=ON`, so our code is
+  optimized.
+- **What plays:** a full Apple Music song at volume 0, signed in, with the window
+  closed, left playing for a minute first.
 - **Memory, CPU, wake-ups, GPU:** `sudo python3 tools/perf/footprint.py` in a
-  second terminal (30 seconds), then `./build/linux-cef-release/amctl pause`
+  second terminal (30 seconds), then `amctl pause`
   and the same again for the paused numbers. Adding `--threads 5` names each
   process's threads behind the wake-ups without changing the numbers.
 - **IPC:** `./build/linux-release/bench/ipc_ping_pong` (release build). On
@@ -38,12 +35,12 @@ Always the same way, so the numbers compare:
   while a window is connected: `scratterd` (Release, the tone through WASAPI)
   used 0.26% of a core over 30 s with no window and 0.36% with one.
 
-What the memory columns mean. Every CEF process maps the same `libcef.so`, and
+What the memory columns mean. Every browser process maps the same Chromium library, and
 the parts of it in use sit in RAM once, shared by all of them, so Linux's counts
 disagree:
 
 - **RSS** is everything of one process that's in RAM, shared pages included.
-  Adding up RSS counts the shared part of `libcef.so` once per process.
+  Adding up RSS counts the shared part of that library once per process.
 - **PSS** splits each shared page between the processes sharing it. Added up, it's
   what the whole thing really costs the machine: the number to hold against the
   goal. The kernel only shows it to whoever could attach a debugger, so the
@@ -62,7 +59,7 @@ are ours: the reactor (named `scratterd`) and PipeWire's audio thread
 The numbers above come from robbie's PC and take a person to run. CI's
 "Performance budgets" job runs [`tools/perf/check_budgets.py`](../tools/perf/check_budgets.py)
 instead, on every change outside `src/pal/win32/`. It runs the four
-benchmarks and the tone-only daemon (no CEF) from a release build and holds
+benchmarks and the tone-only daemon (no browser) from a release build and holds
 each number against its baseline in
 [`tools/perf/budgets.json`](../tools/perf/budgets.json). The job fails when:
 
@@ -78,114 +75,42 @@ The baselines were measured on the CI runner, not on robbie's PC, so they
 don't compare with the tables here. A change that makes a number worse on
 purpose raises its baseline in `budgets.json`, so reviewers see it.
 
-## Baseline: 2026-10-19
-
-`main` at 5928323, before any performance work.
-
-| Measure | Baseline |
-| --- | --- |
-| Memory really used (PSS, all processes, playing) | 693 MB |
-| Memory the processes own (anonymous + shared) | 498 MB |
-| Processes | 14 (3 renderers) |
-| CPU while playing, all processes | 9.8% of one core |
-| Wake-ups per second while playing | 809 |
-| Video memory | 0 MB |
-| IPC round trip, median | 7.52 µs (2026-10-14) |
-| Dropouts in 4 hours | 1 late buffer at the start, 0 dropped frames (2026-10-18) |
-
-The paused numbers weren't taken that day; the first ones are in the log
-below. Our own code is a few MB of the memory: the daemon playing a plain
-tone without CEF uses about 4 MB. The rest is Chromium, which the daemon needs
-for Widevine.
-
 ## Goals
 
-Set 2026-10-19, from the baseline. They're meant to be hard but reachable with
-Chromium inside the daemon. The spec's 115 MB and 0.5% stay as the long-term
-design targets.
+Set 2026-10-19. They're meant to be hard but reachable with Chromium. The spec's
+115 MB and 0.5% stay as the long-term design targets.
 
-| Measure | Baseline | Goal | Now |
-| --- | --- | --- | --- |
-| Memory (PSS, playing) | 693 MB | under 500 MB | 424 MB |
-| CPU while playing | 9.8% | under 5% | 3.6% ([#523](https://github.com/scratterapp/scratter/issues/523)) |
-| CPU while paused | not measured | under 0.5% | 0.6% |
-| Wake-ups per second while paused | not measured | under 50 | 36 |
-| Video memory | 0 MB | stays 0 MB | 0 MB |
-| IPC round trip, median | 7.52 µs | stays under 25 µs | 7.60 µs |
-| Dropouts in 4 hours | 1 late buffer | stays at 0 after start-up | 5 late, 0 dropped (see below the log) |
+| Measure | Goal | Now, on robbie's PC |
+| --- | --- | --- |
+| Memory (PSS, playing) | under 500 MB | 704 to 716 MB (2026-12-27) |
+| CPU while playing | under 5% | 4.1 to 4.3% (2026-12-28) |
+| CPU while paused | under 0.5% | 0.04% (2026-12-27) |
+| Wake-ups per second while paused | under 50 | 10 (2026-12-27) |
+| Video memory | stays 0 MB | not measured |
+| IPC round trip, median | stays under 25 µs | 7.60 µs (2026-12-23) |
+| Dropouts in 4 hours | stays at 0 after start-up | not measured |
 
-"Now" is the latest line of the log. Chromium's chatter (see below the log)
-can add several points to both CPU columns in a given run.
+The daemon playing a plain tone without a browser uses about 4 MB. The rest is
+Chromium, which the daemon needs for Widevine.
 
-## Log
-
-One line per change that moved a number, newest last.
-
-| Date | Change | PSS | CPU playing | CPU paused | Wake-ups paused |
-| --- | --- | --- | --- | --- | --- |
-| 2026-10-19 | Baseline (`main` at 5928323, debug build) | 693 MB | 9.8% | | |
-| 2026-10-19 | #26: one renderer instead of three, no extensions or background requests, the daemon's tick slows from 100 to 4 a second while paused (debug build) | 664 MB | 10.3% | 2.4% | 317 |
-| 2026-10-19 | #26 measured again, just before the next line (debug build) | 667 MB | 14.4% | 8.5% | 1094 |
-| 2026-10-19 | #29: our code built optimized (`linux-cef-release`). The daemon process went from 7.6% to 3.7% playing, its audio thread from 5.1% to 0.3% | 609 MB | 12.3% | 8.7% | 1156 |
-| 2026-10-19 | #30: the sound output sleeps once a pause has faded out. The daemon's PipeWire thread goes from 47 wake-ups a second to none while paused | 676 MB | 4.7% | 0.6% | 36 |
-| 2026-10-20 | `main` (with #30) measured again, just before the next line | 638 MB | 4.7% | | |
-| 2026-10-20 | #31: Chromium's GPU process and audio service run inside the daemon. 12 processes to 9; the memory they own goes from 421 to 344 MB | 599 MB | 4.8% | | |
-| 2026-10-20 | CEF rebuilt the official way (`is_official_build=true`, [CEF.md](CEF.md#building-cef-with-aac)): no developer checks, Chromium's own allocator settings for releases. Every process got smaller; the memory they own went from 344 to 256 MB | 422 MB | 2.7% | | |
-| 2026-12-23 | `main` at b100910 measured again: the middle of three runs (421 to 426 MB, 3.6% each time), 256 MB owned. The CPU is higher than October's line, but not because of our code: see below the log | 424 MB | 3.6% | | |
+The IPC round trip was 7.52 µs on 2026-10-14, and 7.51, 7.60 and 7.61 µs in three
+runs on 2026-12-23.
 
 Two runs of the same code can differ by a few points, mostly in Chromium's
-network process: it used 2.6% in the first #29 run and 4.3% in the second.
-That's why #26 was measured again right before #29, and why the daemon
-process shows the change better than the total. Paused, both of those runs
-were much busier than the first #26 run (8.5% against 2.4%), in the network
-process and in Chromium's threads inside the daemon; the network process is
-one of the ideas below. PSS came out 58 MB lower with #29, but the memory the
-processes own didn't change (428 MB, then 431 MB). The difference is in pages
-of shared files like `libcef.so`, which how we build our code shouldn't
-affect. The #30 run was back at 676 MB with 424 MB owned, so it was noise.
+network process. To see what a change to our code costs, run the old build again
+on the same day.
 
-Chromium's chatter didn't show up at all in the #30 run: the network process
-woke twice a second and CEF's threads in the daemon fewer than 20 times,
-against about 300 and 500 in the busy runs earlier that day. That, not #30,
-is most of the drop in every column; #30 only changes the paused numbers. Its
-own part is the daemon's PipeWire thread, which woke 47 times a second while
-playing and now stops while paused instead of playing silence. Without #30
-that run would have shown about 83 wake-ups a second paused instead of 36
-(worked out from the thread list, not measured separately).
-
-The 2026-12-23 line was measured on a quiet PC (load average under 0.5), with
-the sound going to a PipeWire null sink instead of the speakers. The rest of
-that night:
-
-- **IPC:** medians of 7.51, 7.60 and 7.61 µs in three runs.
-- **4-hour soak** (`tools/soak/soak.py`, `linux-cef-release`): played the whole
-  time, 0 dropped frames, 5 late buffers. The late buffers all came before the
-  film first repeated, 12 minutes in, when the PC was busy with other builds
-  (load average up to about 17). The memory the processes own stayed flat
-  (+2.1 MB an hour, the limit is 10), but part of it was swapped out, which the
-  script didn't count in this run.
-
-October's 2.7% and December's 3.6% CPU can't be compared
-([#523](https://github.com/scratterapp/scratter/issues/523)). Later on 2026-12-23
-the October commit (7bea9f2) and `main` (b62e34c) were built with the same CEF
-and run in turn, three times each: October's code used 3.5% every time, `main`
-3.6% every time. So about 0.1 points is our code at most, and the rest is
-something around it. October's number was a single run, and since then the PC
-got a new kernel and PipeWire, and the sound now goes to a null sink. Which of
-those it is wasn't tested. To see what a change to our code costs, run the old
-build again on the same day.
-
-Don't measure memory on a PC that's swapping. PSS only counts what's in RAM:
-with those builds running, `footprint.py` reported 89 MB for the same build that
-uses 424 MB ([#524](https://github.com/scratterapp/scratter/issues/524)). A
+Don't measure memory on a PC that's swapping. PSS only counts what's in RAM, so
+it can come out several times too low
+([#524](https://github.com/scratterapp/scratter/issues/524)). A
 daemon that has been swapped out doesn't come back by itself, so start a new
 one once the PC is quiet.
 
 ## QtWebEngine
 
 The Linux player on the system's QtWebEngine
-([#426](https://github.com/scratterapp/scratter/issues/426)) instead of CEF, held
-against the same [goals](#goals).
+([#426](https://github.com/scratterapp/scratter/issues/426)), held against the
+[goals](#goals).
 
 On robbie's PC, 2026-12-27, a full song at volume 0 with the window closed, `main`
 at 1f537b9, two runs of 60 seconds each:
@@ -193,7 +118,6 @@ at 1f537b9, two runs of 60 seconds each:
 | | CPU playing | CPU paused | Wake-ups paused | PSS playing |
 | --- | --- | --- | --- | --- |
 | QtWebEngine | 12.0% | 0.04% | 10 | 704 and 716 MB |
-| CEF, the same evening | 3.8% | 0.05% | 11 | 433 to 469 MB |
 
 One line per change since. These are from a cloud container (4 cores, Arch's
 qt6-webengine, no Widevine): a tone in a page as big as the player page, so they
@@ -251,7 +175,7 @@ but the last of them, against 4.4% and 4.8% without the change.
 
 kero's laptop, 2026-12-24: Windows 11, Core i9-13900H (14 cores), 16 GB RAM,
 RTX 4050, plugged in, the Balanced power plan. Windows has no PSS, and plays
-through WebView2 rather than CEF, so the memory and CPU here don't compare with
+through WebView2, so the memory and CPU here don't compare with
 the tables above.
 
 **The whole player**, a release build of 2026-12-23 (`main` plus the pull requests
@@ -351,7 +275,7 @@ and from `Get-Process am-ui` (`TotalProcessorTime`, `WorkingSet64`,
 | Date | Change | CPU idle | PSS | Where |
 | --- | --- | --- | --- | --- |
 | 2026-10-27 | #35: the first window, redrawn only after an event (debug build) | 0.0% (no frames drawn) | 102 MB | Cloud container: Xvfb and Mesa's software renderer, no GPU. Most of the memory is Mesa's LLVM; expect less with a real GPU driver |
-| 2026-11-04 | #42: the same window on Windows, Release build, drawn with direct3d11, connected to `scratterd --clear-film` | 0.16% playing (one redraw a second), 0.10% paused | 63 MB working set, 72 MB private | kero's Windows 11 machine, 150% display scale. CPU from the process's processor time over 30 s. The debug build uses 1.7% playing |
+| 2026-11-04 | #42: the same window on Windows, Release build, drawn with direct3d11, connected to the daemon playing | 0.16% playing (one redraw a second), 0.10% paused | 63 MB working set, 72 MB private | kero's Windows 11 machine, 150% display scale. CPU from the process's processor time over 30 s. The debug build uses 1.7% playing |
 | 2026-11-21 | #40: the spectrum, Release build, the tone, window maximized (2560×1600, 240 Hz screen) | 0.26% with the spectrum off, 4.95% with it on (33 frames a second). Following the screen's vsync instead took 26.5% at 240 frames, and a 60-frame cap 9.3%: about 1.5 ms of CPU per frame, the same as the once-a-second redraw | | kero's Windows 11 machine, RTX 4050. Measured while the window was being tried out, so the mouse was sometimes over it; expect the "on" number to vary by a point or two |
 
 While writing #35, a version that also redrew once a second used 4.8% idle on
@@ -364,12 +288,12 @@ The spec's phase 5 gate: open and close the window 50 times while the daemon
 plays, with no glitch in the sound, and see how fast it starts. Measured with
 
 ```sh
-cmake --preset linux-cef-release
-cmake --build --preset linux-cef-release
+cmake --preset linux-release
+cmake --build --preset linux-release
 python3 tools/relaunch/relaunch.py
 ```
 
-which plays `--clear-film`, opens the window 50 times (every other one closed
+which plays the test tone, opens the window 50 times (every other one closed
 cleanly, the rest with `kill -9`) and writes `relaunch-results/<date-time>/summary.txt`.
 On Linux one more window stays open the whole time, because closing the last one
 quits the daemon.
@@ -383,10 +307,7 @@ py tools/relaunch/relaunch.py -- --tone --tone-length 600
 ```
 
 A clean close there is `WM_CLOSE`, what the window's close button sends, and
-`kill -9` is `TerminateProcess`. The release preset has no CEF, so this plays
-the tone. For the films, point `--build` at a CEF build and leave out the
-`--`; `build/windows-cef` is a debug build, so its start-up times are slower
-than a release build's would be.
+`kill -9` is `TerminateProcess`.
 "Launch" is just before the script starts `am-ui`, so the times include loading
 the program; "after main()" leaves that out. Times are medians, with the
 slowest in brackets. "Glitches" are the daemon's late audio buffers and dropped
@@ -406,11 +327,11 @@ first frame are logged here per machine instead.
 
 | Date | Change | Launch to first frame | Launch to the daemon's state | Glitches | Where |
 | --- | --- | --- | --- | --- | --- |
-| 2026-11-07 | #43: the first measurement, Release build, 50 of 50 windows | 89 ms (127) | 128 ms (178) | 0 late, 0 dropped | Cloud container: SDL's offscreen driver and software renderer, no GPU, the tone (`--tone-length 600`) on a PipeWire null sink instead of the film. About 40 ms is creating the software renderer and about 40 ms is drawing the first frame, most of it rasterizing the fonts' glyphs. Not robbie's PC: a real GPU should be quicker at the drawing but slower to create the context |
-| 2026-11-07 | #43 on robbie's PC, `linux-cef-release`, `--clear-film`, 50 of 50 windows | 94 ms (121) | 99 ms (127) | 0 late, 0 dropped | robbie's PC, Hyprland (Wayland). 90 ms of the first frame is after main(): making the window, its GPU renderer and the first frame with its fonts. The daemon's state follows about 5 ms later |
+| 2026-11-07 | #43: the first measurement, Release build, 50 of 50 windows | 89 ms (127) | 128 ms (178) | 0 late, 0 dropped | Cloud container: SDL's offscreen driver and software renderer, no GPU, the tone (`--tone-length 600`) on a PipeWire null sink. About 40 ms is creating the software renderer and about 40 ms is drawing the first frame, most of it rasterizing the fonts' glyphs. Not robbie's PC: a real GPU should be quicker at the drawing but slower to create the context |
+| 2026-11-07 | #43 on robbie's PC, a release build, 50 of 50 windows | 94 ms (121) | 99 ms (127) | 0 late, 0 dropped | robbie's PC, Hyprland (Wayland). 90 ms of the first frame is after main(): making the window, its GPU renderer and the first frame with its fonts. The daemon's state follows about 5 ms later |
 | 2026-11-12 | #43 on Windows, `windows-msvc-release`, the tone (`--tone-length 600`) through WASAPI shared mode, 50 of 50 windows | 216 ms (253) | 218 ms (253) | 0 late, 0 dropped | kero's PC, Windows 11, Realtek speakers. 207 ms of the first frame is after main(), so it's the window, its Direct3D renderer and the first frame, not the daemon: its state follows about 2 ms later. Over the 100 ms target; not looked into yet |
-| 2026-11-22 | #89: the gate split, `windows-msvc-release`, the tone with `--no-audio`, 50 of 50 windows | 235 ms (255) | 235 ms (255) | 0 late, 0 dropped | kero's PC, Windows 11, RTX 4050 (direct3d11). After main() 224 ms, of which creating the renderer 171 ms (184): our own start-up 52.9 ms (90%: 59.6 ms, slowest 72.9) against the 60 ms budget, first frame to the daemon's state 0.0 ms (the connection is done before the first frame). The debug build (`windows-cef`) is about the same, 59 ms of our own. The renderer is the D3D11 device; on the laptop's Intel GPU it would take 45 to 85 ms, but SDL always uses adapter 0 (#89) |
-| 2026-11-22 | The gate split on robbie's PC, `linux-cef-release`, `--clear-film`, 50 of 50 windows | 99 ms (181) | 104 ms (188) | 0 late, 0 dropped | robbie's PC. Our own start-up 11.1 ms, creating the renderer 83.5 ms, the connect 0.2 ms |
+| 2026-11-22 | #89: the gate split, `windows-msvc-release`, the tone with `--no-audio`, 50 of 50 windows | 235 ms (255) | 235 ms (255) | 0 late, 0 dropped | kero's PC, Windows 11, RTX 4050 (direct3d11). After main() 224 ms, of which creating the renderer 171 ms (184): our own start-up 52.9 ms (90%: 59.6 ms, slowest 72.9) against the 60 ms budget, first frame to the daemon's state 0.0 ms (the connection is done before the first frame). A debug build is about the same, 59 ms of our own. The renderer is the D3D11 device; on the laptop's Intel GPU it would take 45 to 85 ms, but SDL always uses adapter 0 (#89) |
+| 2026-11-22 | The gate split on robbie's PC, a release build, 50 of 50 windows | 99 ms (181) | 104 ms (188) | 0 late, 0 dropped | robbie's PC. Our own start-up 11.1 ms, creating the renderer 83.5 ms, the connect 0.2 ms |
 | 2026-12-23 | b100910 on robbie's PC, the same way but with SDL's offscreen driver, 50 of 50 windows | 94 ms (419) | 94 ms (420) | 0 late, 0 dropped | robbie's PC, sound to a PipeWire null sink. Our own start-up 4.1 ms, creating the renderer 82.5 ms, the connect 0.2 ms. No window on a screen, so not quite the same as the lines above |
 | 2026-12-24 | `main` at 026d3e6 with #547 to #550, `windows-msvc-release`, the tone with `--no-audio`, 50 of 50 windows | 225 ms (276) | 226 ms (276) | 0 late, 0 dropped | kero's PC, Windows 11, RTX 4050 (direct3d11). Our own start-up 50.2 ms (90%: 56.2 ms, slowest 71.7), creating the renderer 164.3 ms, the connect 0.5 ms |
 | 2026-12-24 | `main` at cc537bd with #546's string split, `windows-msvc-release`, the tone with `--no-audio`, 50 of 50 windows | 235 ms (278) | 235 ms (278) | 0 late, 0 dropped | kero's desktop, Windows 10, RTX 3080 Ti (direct3d11). Our own start-up 55.2 ms (90%: 76.2 ms, slowest 96.2), creating the renderer 169.5 ms, the connect 0.5 ms |
@@ -444,18 +365,11 @@ response has, most of which the parser skips) and replaces the global
 
 Guesses, not measurements, roughly cheapest first:
 
-- **Find what makes Chromium chatter in some runs.** In some runs the network
-  process wakes about 300 times a second and three of CEF's threads in the
-  daemon about 500 between them, playing and paused alike, which costs
-  several points of CPU (`footprint.py --threads 5` shows it). In others,
-  like the #30 run, they're nearly silent. A 3-second `strace` of the network
-  process during a quiet run found nothing to explain it, so the next step is
-  one during a busy run. One unchecked guess is the system reporting network
-  changes over and over (`ip monitor` would show that). It isn't Shaka loading
-  ahead: in a cloud Chromium (Shaka 4.11.2), Shaka downloaded a piece every
-  4 seconds while playing and nothing at all once paused.
-- **A smaller JavaScript heap** for the page, which runs in the renderer
-  (167 MB).
+- **Find what makes Chromium chatter in some runs.** In some runs its network process
+  wakes about 300 times a second, playing and paused alike, which costs several points
+  of CPU (`footprint.py --threads 5` shows it). One unchecked guess is the system
+  reporting network changes over and over (`ip monitor` would show that).
+- **A smaller JavaScript heap** for the page, which runs in the renderer.
 - **Chromium's network service in the daemon**
   (`--enable-features=NetworkServiceInProcess2`), up to about 50 MB, at the
   cost of the sandbox around the code that reads data from the internet,
