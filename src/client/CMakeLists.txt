@@ -16,6 +16,14 @@ set(SDL_AUDIO OFF CACHE BOOL "" FORCE)
 set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
 set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
 set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
+set(SDL_JOYSTICK OFF CACHE BOOL "" FORCE)
+set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
+set(SDL_POWER OFF CACHE BOOL "" FORCE)
+set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
+set(SDL_TRAY OFF CACHE BOOL "" FORCE) # the tray icon is the daemon's
+# SDL_GPU, the API for shaders, and the renderer built on it. SDL_Renderer itself draws with
+# Direct3D, OpenGL or Vulkan.
+set(SDL_GPU OFF CACHE BOOL "" FORCE)
 
 # ImGui has no CMakeLists.txt of its own, so this only downloads it.
 FetchContent_MakeAvailable(SDL3 imgui)
