@@ -1033,6 +1033,10 @@ window.amSeek = (seconds) => {
              hasLoaded(element, songStart() + seconds)) {
     moving = null;
     element.currentTime = songStart() + seconds;
+    // In the last half second the element also needs the next song's sound to finish
+    // moving. MusicKit only asks for that song's licence when the clock moves, which it
+    // doesn't until then, so both would wait for good (#821).
+    element.dispatchEvent(new Event('timeupdate'));
   } else if (music && ready && (!underway || queued || queueing || joined)) {
     queued = null;
     seekTo = seconds;
