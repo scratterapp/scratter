@@ -303,7 +303,7 @@ with a release build of `main` plus the other pull requests open then:
 | Catalog parser (`catalog_parse`), median | 0.91 to 0.92 ms, 0 allocations |
 | Spectrum (`spectrum_fft`) | 33 to 36 µs an update, 0.11 to 0.12% of a core |
 
-There's no 4-hour soak for Windows yet: `tools/soak/soak.py` reads `/proc`. The
+There's no 4-hour soak for Windows yet; `tools/soak/soak.py --songs` can do it. The
 50 window relaunches are in the window's own table below.
 
 ### kero's desktop
@@ -380,6 +380,7 @@ On Windows, from a Developer PowerShell:
 cmake --preset windows-msvc-release
 cmake --build --preset windows-msvc-release
 py tools/relaunch/relaunch.py -- --tone --tone-length 600
+py tools/relaunch/relaunch.py --song 617154366 --volume 0
 ```
 
 A clean close there is `WM_CLOSE`, what the window's close button sends, and
@@ -412,6 +413,7 @@ first frame are logged here per machine instead.
 | 2026-11-22 | #89: the gate split, `windows-msvc-release`, the tone with `--no-audio`, 50 of 50 windows | 235 ms (255) | 235 ms (255) | 0 late, 0 dropped | kero's PC, Windows 11, RTX 4050 (direct3d11). After main() 224 ms, of which creating the renderer 171 ms (184): our own start-up 52.9 ms (90%: 59.6 ms, slowest 72.9) against the 60 ms budget, first frame to the daemon's state 0.0 ms (the connection is done before the first frame). The debug build (`windows-cef`) is about the same, 59 ms of our own. The renderer is the D3D11 device; on the laptop's Intel GPU it would take 45 to 85 ms, but SDL always uses adapter 0 (#89) |
 | 2026-11-22 | The gate split on robbie's PC, `linux-cef-release`, `--clear-film`, 50 of 50 windows | 99 ms (181) | 104 ms (188) | 0 late, 0 dropped | robbie's PC. Our own start-up 11.1 ms, creating the renderer 83.5 ms, the connect 0.2 ms |
 | 2026-12-23 | b100910 on robbie's PC, the same way but with SDL's offscreen driver, 50 of 50 windows | 94 ms (419) | 94 ms (420) | 0 late, 0 dropped | robbie's PC, sound to a PipeWire null sink. Our own start-up 4.1 ms, creating the renderer 82.5 ms, the connect 0.2 ms. No window on a screen, so not quite the same as the lines above |
+| 2026-12-29 | b8ae9f1d on Windows, `windows-msvc-release`, a real song through WebView2 (`--song`, volume 0), 50 of 50 windows | 226 ms (240) | 227 ms (240) | 0 late, 0 dropped | kero's PC, Windows 11, RTX 4050 (direct3d11). Our own start-up 54.3 ms (90%: 63.9 ms, slowest 72.7), creating the renderer 161 ms, the connect 0.6 ms |
 | 2026-12-24 | `main` at 026d3e6 with #547 to #550, `windows-msvc-release`, the tone with `--no-audio`, 50 of 50 windows | 225 ms (276) | 226 ms (276) | 0 late, 0 dropped | kero's PC, Windows 11, RTX 4050 (direct3d11). Our own start-up 50.2 ms (90%: 56.2 ms, slowest 71.7), creating the renderer 164.3 ms, the connect 0.5 ms |
 | 2026-12-24 | `main` at cc537bd with #546's string split, `windows-msvc-release`, the tone with `--no-audio`, 50 of 50 windows | 235 ms (278) | 235 ms (278) | 0 late, 0 dropped | kero's desktop, Windows 10, RTX 3080 Ti (direct3d11). Our own start-up 55.2 ms (90%: 76.2 ms, slowest 96.2), creating the renderer 169.5 ms, the connect 0.5 ms |
 
