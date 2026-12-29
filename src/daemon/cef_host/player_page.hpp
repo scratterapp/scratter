@@ -304,13 +304,13 @@ function onItemChanged() {
   sendTrack();
 }
 
-const millisLeft = () =>
-  songEnd - (songElement() ? element.currentTime - songStart() : music.currentPlaybackTime) * 1000;
-
-// Whether the next song's first part has loaded: the audio then goes on past this song's end.
-function nextLoaded() {
-  const loaded = songElement()?.buffered;
-  return loaded?.length > 0 && loaded.end(loaded.length - 1) >= songStart() + songEnd / 1000 + 1;
+// Whether the audio element is within 200 ms of the song's end with the next song already joined on.
+function stuckAtEnd() {
+  if (!ready || wanted !== 'play' || songEnd <= 0 || !songElement()) return false;
+  const end = songStart() + songEnd / 1000;
+  const loaded = element.buffered;
+  return end - element.currentTime < 0.2 &&
+    loaded?.length > 0 && loaded.end(loaded.length - 1) >= end + 1;
 }
 
 // Turns MusicKit's play state into the contract's am:state and am:ended.
@@ -331,7 +331,7 @@ function onPlaybackState(state) {
     sayState('buffering');
     // MusicKit can miss the next song's licence, and would wait for it here for good (#815).
     // While the next song still loads, it goes on by itself, and an end would lose that part.
-    if (state === S.waiting && songEnd > 0 && millisLeft() < 200 && nextLoaded()) sayEnded();
+    if (state === S.waiting && stuckAtEnd()) sayEnded();
   }
 }
 )html"
