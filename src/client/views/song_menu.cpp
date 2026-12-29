@@ -69,7 +69,7 @@ void SongMenu::follow(const DaemonState& state) {
     }
     signed_in_ = state.has_auth && state.auth == common::AuthState::SignedIn;
     if (state.has_auth && !signed_in_) {
-        naming_song_ = 0; // signed out: the dialog goes
+        naming_songs_.clear(); // signed out: the dialog goes
     }
     if (!note_.empty() && note_until_ > 0.0 && ImGui::GetTime() >= note_until_) {
         note_.clear();
@@ -466,12 +466,7 @@ void SongMenu::draw_playlists() {
     width = std::min(width, em * 18.0f);
     if (ImGui::Selectable(kNewPlaylist, false, 0, {width, 0.0f})) {
         picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-        note_failed_ = false;
-        note_.clear();
-        naming_song_ = opened_id_;
-        naming_title_ = opened_title_;
-        name_box_.fill('\0');
-        open_naming_ = true;
+        name_playlist({opened_id_});
     }
     if (std::ranges::any_of(playlists, &net::Playlist::can_edit)) {
         ImGui::Separator();
@@ -554,6 +549,14 @@ void SongMenu::draw_save_entries(bool song) {
     }
 }
 
+void SongMenu::name_playlist(std::vector<std::uint64_t> songs) {
+    note_failed_ = false;
+    note_.clear();
+    naming_songs_ = std::move(songs);
+    name_box_.fill('\0');
+    open_naming_ = true;
+}
+
 void SongMenu::draw_dialog() {
     if (std::exchange(open_naming_, false)) {
         ImGui::OpenPopup(kNewPlaylistDialog);
@@ -568,7 +571,7 @@ void SongMenu::draw_dialog() {
     const bool open = ImGui::BeginPopupModal(kNewPlaylistDialog, nullptr, kDialogFlags);
     ImGui::PopStyleColor(2);
     if (!open) {
-        naming_song_ = 0;
+        naming_songs_.clear();
         return;
     }
     const float em = ImGui::GetFontSize();
@@ -592,16 +595,15 @@ void SongMenu::draw_dialog() {
     const bool cancelled = chip("Cancel", false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     ImGui::SameLine(0.0f, em * 0.7f);
     const bool create = chip("Create", usable) || entered;
-    if (!cancelled && create && usable && naming_song_ != 0) {
-        adding_ = library_.create_playlist(name, naming_song_);
+    if (!cancelled && create && usable && !naming_songs_.empty()) {
+        adding_ = library_.create_playlist(name, naming_songs_);
         saving_.reset();
         making_ = true;
-        adding_title_ = naming_title_;
         adding_playlist_ = std::string{name};
-        naming_song_ = 0;
+        naming_songs_.clear();
     }
-    if (cancelled || naming_song_ == 0) {
-        naming_song_ = 0;
+    if (cancelled || naming_songs_.empty()) {
+        naming_songs_.clear();
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();

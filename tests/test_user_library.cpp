@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -846,6 +847,8 @@ static std::size_t playlist_count(const LibraryState& s) {
     return s.playlists ? s.playlists->playlists.size() : 0;
 }
 
+static constexpr std::array<std::uint64_t, 1> kOneSong{1234};
+
 TEST_CASE("create_playlist() posts once and fetches the playlists again (#467)", "[library][add]") {
     TestServer server;
     REQUIRE(server.ok());
@@ -861,7 +864,7 @@ TEST_CASE("create_playlist() posts once and fetches the playlists again (#467)",
         server.answer(create_path(), Answer{.status = 201, .body = std::string{kMadeJson}});
         server.answer(playlists_path(),
                       Answer{.body = std::string{kBothPlaylists}, .delay = 200ms});
-        const std::uint64_t id = lib.create_playlist("Road", 1234);
+        const std::uint64_t id = lib.create_playlist("Road", kOneSong);
         REQUIRE(id != 0);
         REQUIRE(wakes.wait_for(lib, add_done));
         CHECK(lib.state().add.id == id);
@@ -874,17 +877,41 @@ TEST_CASE("create_playlist() posts once and fetches the playlists again (#467)",
     }
     SECTION("the body has the name and the song") {
         server.answer(create_path(), Answer{.status = 403});
-        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(lib.create_playlist("Road", kOneSong) != 0);
         REQUIRE(wakes.wait_for(lib, add_done));
         CHECK(server.last_request().starts_with("POST " + create_path() + " HTTP/1.1\r\n"));
         CHECK(server.last_request().ends_with(
             R"({"attributes":{"name":"Road"},"relationships":{"tracks":{"data":[)"
             R"({"id":"1234","type":"songs"}]}}})"));
     }
+    SECTION("several songs go in one request, in their order (#725)") {
+        server.answer(create_path(), Answer{.status = 201, .body = std::string{kMadeJson}});
+        constexpr std::array<std::uint64_t, 3> kSongs{30, 10, 30};
+        REQUIRE(lib.create_playlist("Road", kSongs) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.status == SongAddStatus::Added);
+        CHECK(server.wait_for_requests(3, 5s)); // the list, one POST, the list again
+    }
+    SECTION("the body has all of them") {
+        server.answer(create_path(), Answer{.status = 403});
+        constexpr std::array<std::uint64_t, 3> kSongs{30, 10, 30};
+        REQUIRE(lib.create_playlist("Road", kSongs) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(server.last_request().ends_with(
+            R"("tracks":{"data":[{"id":"30","type":"songs"},{"id":"10","type":"songs"},)"
+            R"({"id":"30","type":"songs"}]}}})"));
+    }
+    SECTION("Apple doesn't know one of several") {
+        server.answer(create_path(), Answer{.status = 404});
+        constexpr std::array<std::uint64_t, 2> kSongs{30, 10};
+        REQUIRE(lib.create_playlist("Road", kSongs) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+        CHECK(lib.state().add.message == "Apple can't find one of the songs (404)");
+    }
     SECTION("made, but Apple doesn't show its songs yet: it isn't called empty") {
         server.answer(create_path(), Answer{.status = 201, .body = std::string{kMadeJson}});
         server.answer(tracks_path("p.new"), Answer{.status = 404});
-        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(lib.create_playlist("Road", kOneSong) != 0);
         REQUIRE(wakes.wait_for(lib, add_done));
         lib.open_playlist("p.new");
         REQUIRE(wakes.wait_for(lib, tracks_done));
@@ -893,7 +920,7 @@ TEST_CASE("create_playlist() posts once and fetches the playlists again (#467)",
     SECTION("made, but the list can't be fetched again: the one shown stays") {
         server.answer(create_path(), Answer{.status = 201, .body = std::string{kMadeJson}});
         server.answer(playlists_path(), Answer{.status = 500});
-        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(lib.create_playlist("Road", kOneSong) != 0);
         REQUIRE(server.wait_for_requests(3, 5s));
         std::this_thread::sleep_for(100ms); // the answer to the third
         CHECK(lib.state().status == LibraryStatus::Ready);
@@ -925,7 +952,7 @@ TEST_CASE("create_playlist() reports a refusal or an unclear answer and never se
     for (const Case& c : cases) {
         INFO(c.answer.status);
         server.answer(create_path(), c.answer);
-        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(lib.create_playlist("Road", kOneSong) != 0);
         ++sent;
         REQUIRE(wakes.wait_for(lib, add_done));
         CHECK(lib.state().add.status == c.status);
@@ -943,13 +970,15 @@ TEST_CASE("a new playlist counts as the one add under way (#467)", "[library][ad
     Keyring keyring;
     Wakes wakes;
     UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
-    CHECK(lib.create_playlist("", 1234) == 0);
-    CHECK(lib.create_playlist("   ", 1234) == 0);
-    CHECK(lib.create_playlist("Road", 0) == 0);
+    CHECK(lib.create_playlist("", kOneSong) == 0);
+    CHECK(lib.create_playlist("   ", kOneSong) == 0);
+    CHECK(lib.create_playlist("Road", {}) == 0);
+    constexpr std::array<std::uint64_t, 2> kNotOne{1234, 0};
+    CHECK(lib.create_playlist("Road", kNotOne) == 0);
 
     SECTION("nothing else goes meanwhile, and quitting waits for it") {
-        REQUIRE(lib.create_playlist("Road", 1234) != 0);
-        CHECK(lib.create_playlist("Road", 1234) == 0);
+        REQUIRE(lib.create_playlist("Road", kOneSong) != 0);
+        CHECK(lib.create_playlist("Road", kOneSong) == 0);
         CHECK(lib.add_song("p.1", 1234) == 0);
         CHECK_FALSE(lib.wait_for_add(20ms));
         CHECK(lib.wait_for_add(5s));
@@ -957,14 +986,14 @@ TEST_CASE("a new playlist counts as the one add under way (#467)", "[library][ad
         CHECK(server.requests() == 1);
     }
     SECTION("signing out once it's sent: it may still have happened") {
-        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(lib.create_playlist("Road", kOneSong) != 0);
         REQUIRE(server.wait_for_requests(1, 5s));
         lib.clear();
         CHECK(lib.state().add.status == SongAddStatus::Unknown);
     }
     SECTION("no sign-in") {
         keyring.set_has_tokens(false);
-        REQUIRE(lib.create_playlist("Road", 1234) != 0);
+        REQUIRE(lib.create_playlist("Road", kOneSong) != 0);
         REQUIRE(wakes.wait_for(lib, add_done));
         CHECK(lib.state().add.status == SongAddStatus::NotAdded);
         CHECK(server.requests() == 0);

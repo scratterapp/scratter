@@ -14,6 +14,8 @@
 #include <cstddef>
 #include <mutex>
 #include <optional>
+#include <ranges>
+#include <span>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -117,7 +119,7 @@ struct WantedAdd {
     std::uint64_t id = 0;
     std::string playlist_id; // empty: a new playlist
     std::string new_name{};  // the new one's name
-    std::uint64_t catalog_id = 0;
+    std::vector<std::uint64_t> songs{};
     std::optional<WantedSave> save{}; // then none of the above but `id`
 };
 
@@ -203,6 +205,7 @@ struct UserLibrary::Impl {
     // The add under way (state.add.status is Adding): where it goes (empty for
     // a new playlist), and its request once it's sent.
     std::string add_playlist_id;
+    bool add_many = false;              // a new playlist with more than one song
     std::optional<WantedSave> add_save; // it's a save(), not one of those
     net::RequestId add_request = 0;
 
@@ -300,6 +303,7 @@ struct UserLibrary::Impl {
         add_request = 0;
         add_playlist_id.clear();
         add_save.reset();
+        add_many = false;
         want_add.reset();
         add_done.notify_all();
     }
@@ -499,8 +503,14 @@ struct UserLibrary::Impl {
                 pending_fetches.emplace(playlists_request, std::move(fetch));
             }
             if (adding(do_add)) {
-                const std::string song = std::to_string(do_add->catalog_id);
-                const net::TrackRef track{.id = song, .kind = net::TrackKind::CatalogSong};
+                std::vector<std::string> ids; // what `tracks` points into
+                std::vector<net::TrackRef> tracks;
+                ids.reserve(do_add->songs.size());
+                tracks.reserve(do_add->songs.size());
+                for (const std::uint64_t song : do_add->songs) {
+                    ids.push_back(std::to_string(song));
+                    tracks.push_back({.id = ids.back(), .kind = net::TrackKind::CatalogSong});
+                }
                 std::expected<net::HttpRequest, net::HttpError> req =
                     std::unexpected(net::HttpError::BadRequest);
                 if (has_tokens(tokens) && do_add->save) {
@@ -512,10 +522,10 @@ struct UserLibrary::Impl {
                     req = do_add->playlist_id.empty()
                               ? net::create_playlist_request(tokens.developer_token,
                                                              tokens.user_token, do_add->new_name,
-                                                             {&track, 1}, options.origin)
+                                                             tracks, options.origin)
                               : net::add_playlist_tracks_request(
                                     tokens.developer_token, tokens.user_token, do_add->playlist_id,
-                                    {&track, 1}, options.origin);
+                                    tracks, options.origin);
                 }
                 if (req) {
                     add_request = http->post(std::move(*req));
@@ -906,9 +916,10 @@ struct UserLibrary::Impl {
             const std::string playlist_id = add_playlist_id;
             const std::optional<WantedSave> saved = add_save;
             const bool new_playlist = !saved && playlist_id.empty();
-            const std::string_view not_found = saved          ? "it"
-                                               : new_playlist ? "the song"
-                                                              : "the playlist or the song";
+            const std::string_view not_found = saved           ? "it"
+                                               : !new_playlist ? "the playlist or the song"
+                                               : add_many      ? "one of the songs"
+                                                               : "the song";
             const net::AddTracksResult result = net::add_tracks_result(response);
             switch (result) {
             case net::AddTracksResult::Added:
@@ -1348,26 +1359,30 @@ std::uint64_t UserLibrary::add_song(std::string_view playlist_id, std::uint64_t 
         impl_->want_add = WantedAdd{.id = id,
                                     .playlist_id = std::string{playlist_id},
                                     .new_name = {},
-                                    .catalog_id = catalog_id};
+                                    .songs = {catalog_id}};
         impl_->ensure_thread_locked(impl_);
     }
     impl_->work_changed.notify_one();
     return id;
 }
 
-std::uint64_t UserLibrary::create_playlist(std::string_view name, std::uint64_t catalog_id) {
+std::uint64_t UserLibrary::create_playlist(std::string_view name,
+                                           std::span<const std::uint64_t> songs) {
     std::uint64_t id = 0;
     {
         const std::scoped_lock lock(impl_->mutex);
-        if (!net::valid_playlist_name(name) || catalog_id == 0 ||
+        if (!net::valid_playlist_name(name) || songs.empty() || std::ranges::contains(songs, 0U) ||
             impl_->state.add.status == SongAddStatus::Adding) {
             return 0;
         }
         id = impl_->state.add.id + 1;
         impl_->state.add = {.id = id, .status = SongAddStatus::Adding, .message = {}};
         impl_->add_playlist_id.clear();
-        impl_->want_add = WantedAdd{
-            .id = id, .playlist_id = {}, .new_name = std::string{name}, .catalog_id = catalog_id};
+        impl_->add_many = songs.size() > 1;
+        impl_->want_add = WantedAdd{.id = id,
+                                    .playlist_id = {},
+                                    .new_name = std::string{name},
+                                    .songs = {songs.begin(), songs.end()}};
         impl_->ensure_thread_locked(impl_);
     }
     impl_->work_changed.notify_one();
@@ -1388,7 +1403,7 @@ std::uint64_t UserLibrary::save(net::SaveTo to, net::CatalogRef item) {
         impl_->add_save =
             WantedSave{.to = to, .kind = item.kind, .catalog_id = std::string{item.id}};
         impl_->want_add = WantedAdd{
-            .id = id, .playlist_id = {}, .new_name = {}, .catalog_id = 0, .save = impl_->add_save};
+            .id = id, .playlist_id = {}, .new_name = {}, .songs = {}, .save = impl_->add_save};
         impl_->ensure_thread_locked(impl_);
     }
     impl_->work_changed.notify_one();

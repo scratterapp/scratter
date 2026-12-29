@@ -116,6 +116,9 @@ class SongMenu {
     // under it: nothing else should take it.
     [[nodiscard]] bool eats_click() const { return eats_click_; }
 
+    // Opens the dialog for a new playlist with these catalog songs (#725).
+    void name_playlist(std::vector<std::uint64_t> songs);
+
     // The dialog New playlist... asks for the name in, while it's wanted. Call
     // once a frame, in the window the menus are in.
     void draw_dialog();
@@ -150,10 +153,9 @@ class SongMenu {
     std::string save_href_; // the menu's album or playlist, as menu() got it
     bool signed_in_ = false;
     bool offer_save_ = false; // signed in when the menu was opened
-    // The dialog: the song the new playlist is for (0: no dialog), its title,
-    // and the name typed.
-    std::uint64_t naming_song_ = 0;
-    std::string naming_title_;
+    // The dialog: the songs the new playlist is for (none: no dialog), and the
+    // name typed.
+    std::vector<std::uint64_t> naming_songs_;
     bool open_naming_ = false;
     std::array<char, net::kMaxPlaylistNameBytes + 1> name_box_{};
     // Picked and not sent yet: a song, or an album or playlist whose songs

@@ -6379,6 +6379,148 @@ TEST_CASE("the queue panel's autoplay button turns autoplay on and off (#469)",
     }
 }
 
+TEST_CASE("the queue panel's Save makes a playlist of its songs (#725)", "[library][view][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 3, 1, 2);
+    scene.state.autoplay = am::common::AutoplayState::Off;
+    auto list = std::make_shared<am::common::QueueList>(*scene.state.queue_list);
+    list->items[1] = {.catalog_id = 0, .source = am::common::TrackSource::Tone, .reserved = {}};
+    scene.state.queue_list = list;
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+    scene.frame();
+    const std::string create_at = "/v1/me/library/playlists";
+    const int before = scene.server.requests();
+    // Left of Clear, which is left of autoplay.
+    const ImVec2 autoplay = autoplay_button_at(scene);
+    const ImVec2 save{autoplay.x - ImGui::GetFontSize() * 7.8f, autoplay.y};
+
+    SECTION("in the queue's order, without what isn't a song") {
+        scene.server.answer(create_at, {.status = 403});
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        CHECK(scene.server.requests() == before);
+        scene.type("Tonight");
+        scene.press(ImGuiKey_Enter);
+        CHECK(Scene::dialog() == nullptr);
+        for (int i = 0; i < 500 && scene.view.song_menu().note().empty(); ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(scene.view.song_menu().note() ==
+              "Didn't make \xE2\x80\x9CTonight\xE2\x80\x9D: Apple didn't allow it (403)");
+        CHECK(scene.server.requests() == before + 1);
+        CHECK(scene.server.last_request().ends_with(
+            R"({"attributes":{"name":"Tonight"},"relationships":{"tracks":{"data":[)"
+            R"({"id":"1001","type":"songs"},{"id":"1003","type":"songs"}]}}})"));
+        CHECK_FALSE(scene.view.last_queue_edit()); // the queue stays as it is
+    }
+    SECTION("Escape makes nothing") {
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        scene.press(ImGuiKey_Escape);
+        CHECK(Scene::dialog() == nullptr);
+        CHECK(scene.server.requests() == before);
+    }
+    SECTION("grey while another is being made") {
+        scene.server.answer(create_at, {.status = 403, .delay = std::chrono::milliseconds(700)});
+        constexpr std::array<std::uint64_t, 1> kOne{1001};
+        REQUIRE(scene.library.create_playlist("Other", kOne) != 0);
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(scene.library.state().add.status == am::client::SongAddStatus::Adding);
+        CHECK(Scene::dialog() == nullptr);
+        REQUIRE(scene.library.wait_for_add(std::chrono::seconds(5)));
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        CHECK(Scene::dialog() != nullptr);
+    }
+    SECTION("signing out takes the dialog away") {
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        scene.type("Tonight");
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        scene.frame();
+        CHECK(Scene::dialog() == nullptr);
+        scene.state.auth = am::common::AuthState::SignedIn;
+        scene.frame();
+        scene.press(ImGuiKey_Enter);
+        CHECK(Scene::dialog() == nullptr);
+        // Signing in loads the library again, so counting requests won't do.
+        CHECK(scene.library.state().add.status == am::client::SongAddStatus::None);
+    }
+    SECTION("in a narrow panel it goes before Clear does") {
+        int with_save = 0;
+        int without_save = 0;
+        int with_neither = 0;
+        for (int percent = 100; percent <= 450; percent += 10) {
+            INFO(percent);
+            ImGui::GetStyle().FontScaleDpi = static_cast<float>(percent) * 0.01f;
+            scene.frame();
+            scene.frame();
+            const float em = ImGui::GetStyle().FontSizeBase * ImGui::GetStyle().FontScaleDpi;
+            const ImGuiWindow* panel = queue_panel().ParentWindow;
+            const float left = panel->Pos.x;
+            const float right = left + panel->Size.x - em * 3.3f; // where autoplay begins
+            const auto cleared = [&] {
+                const auto& edit = scene.view.last_queue_edit();
+                return edit ? edit->request : am::client::RequestId{0};
+            };
+            const am::client::RequestId first = cleared();
+            bool saved = false;
+            for (int step = 0; step < 40 && !saved; ++step) {
+                const float x = right - em * (0.3f + 0.5f * static_cast<float>(step));
+                if (x <= left) {
+                    break;
+                }
+                scene.click({x, panel->Pos.y + em * 1.85f});
+                scene.frame();
+                saved = Scene::dialog() != nullptr;
+            }
+            if (saved) {
+                CHECK(cleared() != first);
+                scene.press(ImGuiKey_Escape);
+                REQUIRE(Scene::dialog() == nullptr);
+                ++with_save;
+            } else {
+                ++(cleared() != first ? without_save : with_neither);
+            }
+        }
+        CHECK(with_save > 0);
+        CHECK(without_save > 0);
+        CHECK(with_neither > 0);
+    }
+    SECTION("no button without songs") {
+        auto tone = std::make_shared<am::common::QueueList>(*list);
+        tone->items = {list->items[1]};
+        tone->current_index = 0;
+        scene.state.queue_list = tone;
+        scene.click(save);
+        scene.frame();
+        CHECK(Scene::dialog() == nullptr);
+    }
+    SECTION("no button signed out") {
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.click(save);
+        scene.frame();
+        CHECK(Scene::dialog() == nullptr);
+    }
+}
+
 TEST_CASE("the queue panel's Clear asks for all but the song that plays to go (#677)",
           "[library][view][queue]") {
     using am::client::Command;
