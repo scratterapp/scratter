@@ -2,7 +2,7 @@
 """Checks the repo rules that would otherwise rest on people and agents remembering them.
 
     tools/check_rules/check_rules.py all
-    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | doc-paths | app-name | banned | proc-reads | proc-reads
+    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | doc-paths | app-name | banned | proc-reads | cloexec | ci-workflows | client-platform-words
     tools/check_rules/check_rules.py commits BASE HEAD
     tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
     tools/check_rules/check_rules.py clean-description < description
@@ -57,6 +57,22 @@ of a banned header counts. An exception goes on the line or the line above:
 proc-reads: no std::istreambuf_iterator in a C++ file that reads /proc. When the
 process quits between open and read, libstdc++ throws through the iterator, and
 without exceptions that ends the program. operator<< catches it itself.
+
+cloexec: every Linux file descriptor syscall under src/pal/linux/ sets its
+CLOEXEC flag (O_CLOEXEC, SOCK_CLOEXEC, EFD_CLOEXEC, SFD_CLOEXEC, TFD_CLOEXEC,
+EPOLL_CLOEXEC, IN_CLOEXEC, MFD_CLOEXEC), and never calls bare pipe(), accept(),
+epoll_create(), or inotify_init(). Otherwise child processes launched via exec
+inherit descriptors and locks. Escape hatch: // check_rules: allow(cloexec) <why>.
+
+ci-workflows: every external action in .github/workflows/*.yml and
+.github/actions/*/*.yml is pinned to a 40-hex commit SHA, every checkout sets
+persist-credentials: false, no step uses bare actions/cache@ (which writes on
+pull requests), and every actions/cache/save@ step guards on refs/heads/main.
+
+client-platform-words: no string literal under src/client/ names an OS-specific
+store or desktop stack (such as GNOME Keyring, KWallet, Keychain, Credential
+Manager, DPAPI, Win32, Wayland, X11, or D-Bus). Escape hatch:
+// check_rules: allow(client-platform-words) <why>.
 
 os-conditionals: no OS checks in preprocessor conditionals outside src/pal/.
 It reads the C and C++ files under the shared folders (src/daemon,
@@ -553,6 +569,196 @@ def check_proc_reads(root: Path) -> list[str]:
             for number in proc_reads_in(path.read_text(encoding="utf-8", errors="replace"))]
 
 
+CLOEXEC_BANNED_CALLS = {
+    "pipe": "use ::pipe2(..., O_CLOEXEC)",
+    "accept": "use ::accept4(..., SOCK_CLOEXEC)",
+    "epoll_create": "use ::epoll_create1(EPOLL_CLOEXEC)",
+    "inotify_init": "use ::inotify_init1(IN_CLOEXEC)",
+}
+CLOEXEC_FLAG_CALLS = {
+    "open": "O_CLOEXEC",
+    "openat": "O_CLOEXEC",
+    "socket": "SOCK_CLOEXEC",
+    "socketpair": "SOCK_CLOEXEC",
+    "pipe2": "O_CLOEXEC",
+    "accept4": "SOCK_CLOEXEC",
+    "eventfd": "EFD_CLOEXEC",
+    "signalfd": "SFD_CLOEXEC",
+    "timerfd_create": "TFD_CLOEXEC",
+    "epoll_create1": "EPOLL_CLOEXEC",
+    "inotify_init1": "IN_CLOEXEC",
+    "memfd_create": "MFD_CLOEXEC",
+}
+CLOEXEC_CALL = re.compile(
+    r"(?<!\w)::(" + "|".join((*CLOEXEC_BANNED_CALLS, *CLOEXEC_FLAG_CALLS)) + r")\s*\("
+)
+
+
+def call_args_span(code: str, open_paren: int) -> str:
+    """Returns the slice of `code` inside the balanced parentheses starting at `open_paren`."""
+    depth = 1
+    i = open_paren + 1
+    n = len(code)
+    while i < n and depth > 0:
+        ch = code[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        i += 1
+    return code[open_paren + 1:i - 1]
+
+
+def allow_reason(raw: list[str], line_index: int, name: str) -> tuple[bool, bool]:
+    """Returns (allowed, has_reason) for `// check_rules: allow(name) reason` on line or line above."""
+    for idx in (line_index, line_index - 1):
+        if 0 <= idx < len(raw):
+            match = ALLOW.search(raw[idx])
+            if match and match.group(1).strip() == name:
+                return True, bool(match.group(2))
+    return False, False
+
+
+def cloexec_in(text: str) -> list[tuple[int, str]]:
+    """Returns (line number, problem) for Linux fd syscalls that omit a CLOEXEC flag."""
+    found = []
+    raw = text.splitlines()
+    code = code_only(text)
+    for match in CLOEXEC_CALL.finditer(code):
+        call = match.group(1)
+        line_num = code.count("\n", 0, match.start()) + 1
+        if call in CLOEXEC_BANNED_CALLS:
+            problem = f"::{call}() has no CLOEXEC flag: {CLOEXEC_BANNED_CALLS[call]}"
+        else:
+            flag = CLOEXEC_FLAG_CALLS[call]
+            args = call_args_span(code, match.end() - 1)
+            if re.search(rf"\b{flag}\b", args):
+                continue
+            problem = f"::{call}() without {flag}: child processes launched via exec would inherit the fd"
+        allowed, has_reason = allow_reason(raw, line_num - 1, "cloexec")
+        if allowed and has_reason:
+            continue
+        if allowed:
+            found.append((line_num, "allow(cloexec) without a reason"))
+        else:
+            found.append((line_num, problem))
+    return found
+
+
+def check_cloexec(root: Path) -> list[str]:
+    problems = []
+    linux_dir = root / "src/pal/linux"
+    if not linux_dir.is_dir():
+        return problems
+    for path in source_files(root, "src/pal/linux"):
+        where = path.relative_to(root).as_posix()
+        for number, problem in cloexec_in(path.read_text(encoding="utf-8", errors="replace")):
+            problems.append(f"{where}:{number}: {problem}")
+    return problems
+
+
+CLIENT_PLATFORM_WORD = re.compile(
+    r"\b(?:GNOME Keyring|KWallet|Keychain|Credential Manager|DPAPI|Win32|Wayland|X11|D-Bus)\b",
+    re.IGNORECASE,
+)
+
+
+def client_platform_words_in(text: str) -> list[tuple[int, str]]:
+    """Returns (line number, problem) for OS-specific terms in string literals."""
+    found = []
+    raw = text.splitlines()
+    for kind, line, body in code_pieces(text):
+        if kind != "string":
+            continue
+        for match in CLIENT_PLATFORM_WORD.finditer(body):
+            word = match.group(0)
+            hit_line = line + body.count("\n", 0, match.start())
+            allowed, has_reason = allow_reason(raw, hit_line - 1, "client-platform-words")
+            if allowed and has_reason:
+                continue
+            if allowed:
+                found.append((hit_line, "allow(client-platform-words) without a reason"))
+            else:
+                found.append((hit_line, f'platform-specific term "{word}" in a client string literal'))
+    return found
+
+
+def check_client_platform_words(root: Path) -> list[str]:
+    problems = []
+    if not (root / "src/client").is_dir():
+        return problems
+    for path in source_files(root, "src/client"):
+        where = path.relative_to(root).as_posix()
+        for number, problem in client_platform_words_in(path.read_text(encoding="utf-8", errors="replace")):
+            problems.append(f"{where}:{number}: {problem}")
+    return problems
+
+
+YAML_USES = re.compile(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)")
+SHA_PINNED = re.compile(r"@([0-9a-f]{40})$")
+STEP_START = re.compile(r"^(\s*)-\s+")
+
+
+def ci_workflow_problems_in(text: str) -> list[tuple[int, str]]:
+    """Checks workflow/action YAML for SHA pinning, checkout credentials, and main-only cache saves."""
+    problems = []
+    lines = text.splitlines()
+    step_starts = []
+    for i, line in enumerate(lines):
+        if STEP_START.match(line):
+            indent = len(line) - len(line.lstrip(" "))
+            step_starts.append((i, indent))
+
+    # Find each step block (from a `- ` line until the next line at <= indent).
+    for idx, (start, indent) in enumerate(step_starts):
+        end = len(lines)
+        for j in range(start + 1, len(lines)):
+            stripped = lines[j].strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            cur_indent = len(lines[j]) - len(lines[j].lstrip(" "))
+            if cur_indent <= indent:
+                end = j
+                break
+        block = lines[start:end]
+        uses_line = None
+        action = None
+        for offset, line in enumerate(block):
+            m = YAML_USES.match(line)
+            if m:
+                uses_line = start + offset + 1
+                action = m.group(1).strip("'\"")
+                break
+        if action is None:
+            continue
+        if not action.startswith("./") and not SHA_PINNED.search(action):
+            problems.append((uses_line, f"action {action} is not pinned to a 40-hex commit SHA"))
+        action_name = action.split("@", 1)[0]
+        block_text = "\n".join(block)
+        if action_name == "actions/cache":
+            problems.append((uses_line, "bare actions/cache saves on pull requests; use actions/cache/restore "
+                             "and a main-only actions/cache/save"))
+        elif action_name == "actions/cache/save":
+            if not re.search(r"^\s*(?:-\s*)?if:.*refs/heads/main", block_text, re.MULTILINE):
+                problems.append((uses_line, "actions/cache/save must guard on github.ref == 'refs/heads/main'"))
+        elif action_name == "actions/checkout":
+            if not re.search(r"^\s*persist-credentials:\s*false\b", block_text, re.MULTILINE):
+                problems.append((uses_line, "actions/checkout should set persist-credentials: false"))
+    return problems
+
+
+def check_ci_workflows(root: Path) -> list[str]:
+    problems = []
+    files = sorted((root / ".github/workflows").glob("*.yml")) if (root / ".github/workflows").is_dir() else []
+    if (root / ".github/actions").is_dir():
+        files.extend(sorted((root / ".github/actions").rglob("*.yml")))
+    for path in files:
+        where = path.relative_to(root).as_posix()
+        for number, problem in ci_workflow_problems_in(path.read_text(encoding="utf-8", errors="replace")):
+            problems.append(f"{where}:{number}: {problem}")
+    return problems
+
+
 ALLOW = re.compile(r"//\s*check_rules:\s*allow\(([^)]+)\)\s*(\S.*)?$")
 
 
@@ -622,6 +828,9 @@ LOCAL_CHECKS = {
     "app-name": (check_app_name, "hard-coded app names"),
     "banned": (check_banned, "banned APIs"),
     "proc-reads": (check_proc_reads, "reads of /proc that can throw"),
+    "cloexec": (check_cloexec, "Linux fd syscalls without CLOEXEC"),
+    "ci-workflows": (check_ci_workflows, "CI workflow hardening problems"),
+    "client-platform-words": (check_client_platform_words, "OS-specific terms in client UI strings"),
 }
 
 

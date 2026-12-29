@@ -58,6 +58,13 @@ in_build_container() {
         fail "there's a token or a private key in the package"
     fi
 
+    step "Check binary hardening"
+    local daemon=pkg/scratter/usr/bin/scratterd
+    readelf -hW "$daemon" | grep -q 'Position-Independent Executable' || fail "scratterd is not PIE"
+    readelf -lW "$daemon" | grep -q GNU_RELRO || fail "scratterd lacks GNU_RELRO"
+    readelf -dW "$daemon" | grep -q BIND_NOW || fail "scratterd lacks BIND_NOW"
+    readelf -lW "$daemon" | grep -qE 'GNU_STACK.*RW ' || fail "scratterd has executable stack"
+
     step "Check its dependencies"
     pacman -S --noconfirm --noprogressbar --needed namcap desktop-file-utils
     # The PKGBUILD as people get it, not the copy here with another source.

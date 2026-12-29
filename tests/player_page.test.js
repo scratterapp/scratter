@@ -188,7 +188,7 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
             },
             querySelectorAll: () => elements,
         },
-        setTimeout: (run, ms) => { timers.push({ run, ms }); return timers.length; },
+        setTimeout: (run, ms) => { timers.push({ run, ms, due: now + ms }); return timers.length; },
         clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].done = true; },
     };
     context.window = context;
@@ -248,6 +248,15 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
                 timer.done = true;
                 timer.run();
             }
+        },
+        runDueTimers() {
+            let ran = 0;
+            for (const timer of timers.filter((t) => !t.done && t.due <= now)) {
+                timer.done = true;
+                timer.run();
+                ++ran;
+            }
+            return ran;
         },
     };
 }
@@ -3159,4 +3168,196 @@ test('a play that waits isn\'t skipped when MusicKit hasn\'t shown the pause bef
     p.passTime(2);
     p.runTimers(2);
     assert.equal(music.played, played + 1);
+});
+
+test('randomized command interleavings uphold page invariants', async () => {
+    const nextRand = (state) => {
+        let x = state.s >>> 0;
+        x ^= x << 13;
+        x ^= x >>> 17;
+        x ^= x << 5;
+        state.s = x >>> 0;
+        return state.s;
+    };
+    const pick = (state, items) => items[nextRand(state) % items.length];
+
+    for (let seed = 1; seed <= 200; ++seed) {
+        const rng = { s: seed * 2654435761 };
+        const p = openPage();
+        const music = await configure(p);
+        p.holdTime();
+        p.passTime(1000);
+        const trace = [];
+        let loadId = 1;
+        let lastCmd = 'play';
+        let stopPlayed = 0;
+        let stopPaused = 0;
+        let signedOut = false;
+
+        // Start each seed with a song loaded so playback transitions hit immediately.
+        p.page.amLoad('1', '1', '2');
+        p.page.amPlay();
+        await load(music);
+        p.passTime(1000);
+
+        const drainSettled = async () => {
+            for (let pass = 0; pass < 8; ++pass) {
+                while (music.queues.length) {
+                    const q = music.queues.shift();
+                    q.resolve(queueOf());
+                }
+                while (music.laters.length) {
+                    const l = music.laters.shift();
+                    l.resolve();
+                }
+                while (music.changes.length) {
+                    const c = music.changes.shift();
+                    c.resolve();
+                }
+                if (music.seeking) {
+                    const s = music.seeking;
+                    music.seeking = null;
+                    s.resolve();
+                }
+                if (music.stopping) {
+                    const s = music.stopping;
+                    music.stopping = null;
+                    s.resolve();
+                }
+                while (music.unauthorizes.length) {
+                    const u = music.unauthorizes.shift();
+                    u.resolve();
+                }
+                await settle();
+                p.passTime(6000);
+                p.runDueTimers();
+                await settle();
+            }
+        };
+
+        for (let step = 0; step < 35; ++step) {
+            const action = nextRand(rng) % 16;
+            if (action === 0) {
+                const id = String(1 + (nextRand(rng) % 4));
+                const nextId = (nextRand(rng) % 3 === 0) ? '' : String(1 + (nextRand(rng) % 4));
+                ++loadId;
+                lastCmd = 'load';
+                trace.push(`amLoad(${id},${nextId || '-'})`);
+                p.page.amLoad(id, String(loadId), nextId || undefined);
+            } else if (action === 1 || action === 12) {
+                lastCmd = 'play';
+                trace.push('amPlay');
+                p.page.amPlay();
+            } else if (action === 2 || action === 13) {
+                lastCmd = 'pause';
+                trace.push('amPause');
+                p.page.amPause();
+            } else if (action === 3) {
+                lastCmd = 'stop';
+                trace.push('amStop');
+                p.page.amStop();
+                stopPlayed = music.played;
+                stopPaused = music.paused;
+            } else if (action === 4) {
+                const sec = pick(rng, [0, 25, 120, 200]);
+                if (!music.seeking && nextRand(rng) % 2 === 0) {
+                    music.seeking = deferred();
+                }
+                trace.push(`amSeek(${sec})`);
+                p.page.amSeek(sec);
+            } else if (action === 5) {
+                const nextId = (nextRand(rng) % 2 === 0) ? '' : String(1 + (nextRand(rng) % 4));
+                trace.push(`amNext(${nextId || '-'})`);
+                p.page.amNext(nextId || undefined);
+            } else if (action === 6) {
+                music.isAuthorized = true;
+                music.token = 'tok-' + seed;
+                signedOut = true;
+                trace.push('amSetUserToken("")');
+                p.page.amSetUserToken('');
+            } else if (action === 7) {
+                const q = music.queues.shift();
+                if (q) {
+                    if (nextRand(rng) % 5 === 0) {
+                        trace.push('queue.reject');
+                        q.reject(new Error('network'));
+                    } else {
+                        trace.push('queue.resolve');
+                        q.resolve(queueOf());
+                    }
+                } else if (music.laters.length) {
+                    const l = music.laters.shift();
+                    if (nextRand(rng) % 4 === 0) {
+                        trace.push('later.reject');
+                        l.reject(new Error('later'));
+                    } else {
+                        trace.push('later.resolve');
+                        l.resolve();
+                    }
+                } else if (music.changes.length) {
+                    const c = music.changes.shift();
+                    trace.push('change.resolve');
+                    c.resolve();
+                }
+            } else if (action === 8) {
+                if (music.seeking) {
+                    const s = music.seeking;
+                    music.seeking = null;
+                    trace.push('seek.resolve');
+                    s.resolve();
+                } else if (music.unauthorizes.length) {
+                    const u = music.unauthorizes.shift();
+                    if (nextRand(rng) % 3 === 0) {
+                        trace.push('unauth.reject');
+                        u.reject(new Error('unauth'));
+                    } else {
+                        trace.push('unauth.resolve');
+                        u.resolve();
+                    }
+                }
+            } else if (action === 9) {
+                music.currentPlaybackTime = pick(rng, [0, 1, 50, 199]);
+                trace.push(`tick(${music.currentPlaybackTime})`);
+                music.fire('playbackTimeDidChange', {});
+            } else if (action === 10) {
+                const st = pick(rng, [S.playing, S.paused, S.waiting, S.stopped]);
+                trace.push(`state(${st})`);
+                music.state(st);
+            } else {
+                const dt = pick(rng, [10, 50, 120, 260, 260]);
+                trace.push(`+${dt}ms`);
+                p.passTime(dt);
+                p.runDueTimers();
+            }
+
+            await settle();
+
+            // Invariant 1: no load ever emits am:ended twice.
+            const ended = p.events().filter((e) => e.startsWith('am:ended '));
+            assert.equal(new Set(ended).size, ended.length,
+                         `seed ${seed} duplicate am:ended: ${ended.join(', ')}\n${trace.join(' -> ')}`);
+
+            // Invariant 2: am:track lines always carry a valid load number and JSON.
+            p.tracks();
+
+            // Invariant 3: once amStop() is the active command and timers advance,
+            // no deferred play() or pause() from before the stop fires.
+            if (lastCmd === 'stop') {
+                assert.equal(music.played, stopPlayed,
+                             `seed ${seed} play() fired after amStop()\n${trace.join(' -> ')}`);
+                assert.equal(music.paused, stopPaused,
+                             `seed ${seed} pause() fired after amStop()\n${trace.join(' -> ')}`);
+            }
+        }
+
+        await drainSettled();
+
+        // Invariant 4: after sign-out settles (even on rejection), no user token stays set.
+        if (signedOut) {
+            assert.equal(music.musicUserToken, '',
+                         `seed ${seed} musicUserToken leaked after amSetUserToken("")\n${trace.join(' -> ')}`);
+            assert.equal(music.isAuthorized, false,
+                         `seed ${seed} isAuthorized stayed true after amSetUserToken("")\n${trace.join(' -> ')}`);
+        }
+    }
 });

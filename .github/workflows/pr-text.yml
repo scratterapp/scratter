@@ -20,6 +20,9 @@ jobs:
       cleaned: ${{ steps.clean.outputs.cleaned }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+          persist-credentials: false
       # The text goes through env, never into the scripts themselves, so nothing
       # in a description or branch name can run as shell.
       - name: Take out the lines Claude's GitHub connection adds
