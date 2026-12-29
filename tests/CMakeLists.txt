@@ -90,7 +90,6 @@ set(AM_TESTS
     test_hot_path_allocations
     test_tray_icon
     test_daemon_starter
-    test_login_start
     test_daemon_link_slow
     test_tray_actions
 )
@@ -115,7 +114,7 @@ if(LINUX)
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
          test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
          test_loopback_listener_linux test_settings_files test_crash_dumps_linux test_alsa_recovery
-         test_qt_web_view_proxy)
+         test_qt_web_view_proxy test_login_start)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -132,12 +131,14 @@ endif()
 # daemon (#407). test_loopback_peer_win32 reads Windows's TCP tables and makes
 # real loopback connections, and test_loopback_listener_win32 makes them to the
 # sign-in page's server (#289). test_settings_files_win32 makes the real settings
-# folder (#385), and leaves it as it is.
+# folder (#385), and leaves it as it is. test_login_start_win32 writes the login entry (#444) into a
+# registry key of its own.
 if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
          test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id
          test_notify_icon test_daemon_launch_win32 test_loopback_peer_win32
-         test_loopback_listener_win32 test_settings_files_win32 test_crash_dumps_win32)
+         test_loopback_listener_win32 test_settings_files_win32 test_crash_dumps_win32
+         test_login_start_win32)
 endif()
 
 # The Linux web view on the system's QtWebEngine (#426), driven for real, and
@@ -757,6 +758,11 @@ catch_discover_tests(test_waiting_view)
 add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5 --name am-test-window)
 add_test(NAME am_ui_takes_another_vault
          COMMAND am-ui --frames 5 --name am-test-window-vault --vault am-test-no-entry)
+# The slash makes a log file name that's refused, so no daemon is left running (#444).
+add_test(NAME am_ui_daemon_only_says_what_went_wrong
+         COMMAND am-ui --daemon-only --name am-test/refused)
+set_tests_properties(am_ui_daemon_only_says_what_went_wrong PROPERTIES
+                     PASS_REGULAR_EXPRESSION "couldn't start the daemon: ")
 set_tests_properties(am_ui_opens_and_closes am_ui_takes_another_vault PROPERTIES
                      ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0;XDG_STATE_HOME=${CMAKE_CURRENT_BINARY_DIR}/state")
 
