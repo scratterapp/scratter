@@ -141,7 +141,6 @@ TEST_CASE("the time under the mouse is in a tooltip (#745)", "[seek_bar]") {
 }
 
 TEST_CASE("a skip goes 10 seconds from the place shown, within the song (#747)", "[seek_bar]") {
-    using am::client::kSkipMicros;
     Scene scene;
     scene.position = 60'000'000;
     scene.frame();

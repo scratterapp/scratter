@@ -404,7 +404,8 @@ TEST_CASE("a client of ours passes the peer check before a byte is read", "[loop
     const Client client(listener.port());
     REQUIRE(client.connected());
     const auto connection = accept_from(listener);
-    CHECK(am::pal::loopback_peer_is_this_user(listener.port(), connection.peer_port()) == true);
+    CHECK(am::pal::loopback_peer_is_this_user(listener.port(), connection.peer_port(),
+                                              connection.peer_family()) == true);
 }
 
 TEST_CASE("writing to a client that has gone fails instead of ending the process",
