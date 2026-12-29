@@ -8,7 +8,7 @@ inline constexpr std::string_view kPlayerUrl = "https://player.invalid/player.ht
 
 // AM_APP_NAME (the root CMakeLists.txt) is the name MusicKit shows Apple as the
 // app's; it's spliced in between the first two pieces. The script is split
-// twice more, since Visual Studio 2022 takes at most 16 KB in one string
+// three times more, since Visual Studio 2022 takes at most 16 KB in one string
 // literal (C2026, and CI's newer one doesn't mind); the pieces join with nothing
 // in between.
 inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
@@ -118,6 +118,9 @@ let item = null;          // MusicKit's item for songId, once it has loaded
 let seekTo = null;        // an amSeek() from before the song had loaded
 let moving = null;        // the amSeek() MusicKit hasn't finished yet, which play waits for
 let starting = null;      // MusicKit's answer to the last play()
+let answered = false;     // MusicKit has answered it, so this load's song has started
+let loadedAt = null;      // the amSeek() spot this load started from, if there was one
+let correctedLoad = null; // the amLoad number that MusicKit played another song for (#813)
 let songEnd = 0;          // the song's length as the daemon has it, in ms; 0 before am:track
 let atEnd = false;        // the last amSeek() was to the song's end
 let seeking = 0;          // how many seekToTime() calls MusicKit hasn't answered
@@ -293,12 +296,29 @@ function sayEnded() {
   say(`ended ${songLoad}`);
 }
 
+// MusicKit goes on with the start of the song before when this one is loaded, and plays whichever is
+// ready last (#813). So once this one has started, but hasn't been heard, and MusicKit is on another
+// song, it's loaded again. Only once per amLoad, in case MusicKit names this one differently.
+function correctSong() {
+  const now = nowPlaying();
+  if (!ready || !answered || underway || wanted !== 'play' || !item?.id || !now ||
+      now.id === item.id || correctedLoad === songLoad) {
+    return false;
+  }
+  correctedLoad = songLoad;
+  seekTo = loadedAt;
+  pauseNow();
+  load();
+  return true;
+}
+
 // MusicKit's song changed. Moving on to another item (the queued song) means
 // this one is over, even without the ended state: a seamless transition has
 // none. The queued song can be this one again, so its place in the queue counts too.
 // Not before this one has been heard: until then nothing is queued to move on to,
 // and MusicKit can still be finishing the start of the song before (#791).
 function onItemChanged() {
+  if (correctSong()) return;
   const now = nowPlaying();
   if (ready && underway && item && now &&
       (now.id !== item.id || (queued && music.nowPlayingItemIndex === queued.index))) {
@@ -533,7 +553,8 @@ function giveUp() {
             'network');
   ++loads;
 }
-
+)html"
+                                                R"html(
 // Loads songId and leaves it in the play state last asked for.
 async function load() {
   const mine = ++loads;
@@ -541,6 +562,7 @@ async function load() {
   stopLoadFailed = false;
   moving = null;
   starting = null;
+  answered = false;
   element = null;
   item = null;
   trackSent = false;
@@ -610,6 +632,7 @@ async function load() {
     return;
   }
   ready = true;
+  loadedAt = startAt;
   setTimeout(() => { if (mine === loads) sendTrack(true); }, 2000);
   if (seekTo !== null) {
     const at = seekTo;
@@ -674,13 +697,18 @@ async function play() {
     if (!moving && paused) play();
   };
   if (wouldDrop('play', again)) return;
-  starting = music.play();
+  const start = music.play();
+  starting = start;
+  answered = false;
   try {
-    await starting;
+    await start;
   } catch (e) {
     songError(mine, e);
     return;
   }
+  // An answer to an older play() comes as soon as a newer one does.
+  if (mine === loads && starting === start) answered = true;
+  if (correctSong()) return;
   checkSilent(mine, kNotStarted);
 }
 

@@ -396,6 +396,9 @@ ever holds the songs the daemon named, in order:
   while MusicKit changes to it, the page loads it again with `setQueue`, from
   its start or the seek's spot: `seekToTime()` can do nothing before a song has
   been heard, or leave MusicKit silent for good (#711).
+- `setQueue` doesn't end the start of a song that isn't ready yet, and MusicKit
+  plays whichever song is ready last. If that's the one before, the page loads
+  the right one again, once per `amLoad` (#813).
 - Signed in, MusicKit plays the queued song by itself when one ends. The page
   says `am:ended` all the same, once, and also when MusicKit moved on to
   another item without the ended state (a seamless transition). When that's
