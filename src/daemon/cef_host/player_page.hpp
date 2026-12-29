@@ -633,8 +633,18 @@ function wouldDrop(name, again) {
   return true;
 }
 
-function pause() {
-  if (!wouldDrop('pause', pause)) music.pause();
+async function pause() {
+  if (wouldDrop('pause', pause)) return;
+  const mine = loads;
+  try {
+    await music.pause();
+  } catch (e) {
+    console.log(`pause: ${clean(e?.message ?? e)}`);
+    return;
+  }
+  // While a song starts, MusicKit keeps a pause() until its audio is there, and pauses then even if
+  // a play() has come since (#814).
+  if (mine === loads && wanted === 'play' && !moving) play();
 }
 
 // Without waiting, for a caller that stops the song some other way too, in case MusicKit drops it.
