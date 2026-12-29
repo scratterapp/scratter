@@ -394,8 +394,9 @@ ever holds the songs the daemon named, in order:
   `queue.remove`: up to 0.7 s of the removed song can be heard, or this one's
   end is cut.
 - MusicKit can miss the licence of a song queued in the last 15 seconds, and
-  waits for it at the end of this one. The page then says `am:ended`, and the
-  next song's `amLoad` starts it (#815).
+  waits for it at the end of this one. If the next song's first part has
+  loaded, the page then says `am:ended`, and that song's `amLoad` starts it
+  (#815). If it has not, MusicKit continues when the part arrives.
 - A `playLater` that fails is only logged; the song's own `amLoad` reports
   the error.
 - `changeToMediaAtIndex` plays the song at once, so a song that should stay
