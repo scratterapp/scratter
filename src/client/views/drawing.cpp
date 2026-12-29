@@ -39,7 +39,7 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
 
     const float alpha = enabled ? 1.0f : 0.35f;
     // The primary button is the text color: the accent is only for progress bars.
-    const ImVec4 fill = primary ? kText : (hovered && enabled ? kSurface : kRaised);
+    const ImVec4 fill = primary ? kText : (hovered && enabled ? kHover : kRaised);
     const float fill_alpha = primary && hovered && enabled ? 0.85f : 1.0f;
     const ImU32 ink = to_u32(primary ? kDeep : kText, alpha);
     const ImVec2 c{corner.x + radius, corner.y + radius};
@@ -153,6 +153,15 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
         }
         break;
     }
+    case Icon::Left:
+    case Icon::Right: {
+        const float dir = icon == Icon::Right ? 1.0f : -1.0f;
+        draw.PathLineTo({c.x - dir * r * 0.14f, c.y - r * 0.32f});
+        draw.PathLineTo({c.x + dir * r * 0.18f, c.y});
+        draw.PathLineTo({c.x - dir * r * 0.14f, c.y + r * 0.32f});
+        draw.PathStroke(ink, r * 0.13f);
+        break;
+    }
     case Icon::Mini: {
         const float thick = r * 0.10f;
         draw.AddRect({c.x - r * 0.44f, c.y - r * 0.32f}, {c.x + r * 0.44f, c.y + r * 0.32f}, ink,
@@ -197,8 +206,8 @@ bool chip(const char* label, bool lit) {
                         {ImGui::GetFontSize() * kChipPadEms, ImGui::GetStyle().FramePadding.y});
     const ImVec4 dimmed{kText.x, kText.y, kText.z, 0.85f};
     ImGui::PushStyleColor(ImGuiCol_Button, lit ? kText : kRaised);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, lit ? dimmed : kSurface);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, lit ? dimmed : kSurface);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, lit ? dimmed : kHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, lit ? dimmed : kHover);
     ImGui::PushStyleColor(ImGuiCol_Text, lit ? kDeep : kText);
     const bool pressed = ImGui::Button(label);
     ImGui::PopStyleColor(4);
@@ -253,9 +262,12 @@ bool draw_title(ImDrawList& draw, ImVec2 pos, std::string_view title, float widt
     return fitted.shown.size() != title.size();
 }
 
-float cover_rounding(float side) { return std::clamp(side * 0.05f, 3.0f, 16.0f); }
+float cover_rounding(float side) {
+    return std::clamp(side * (layout() == Layout::Sleeve ? 0.08f : 0.05f), 3.0f, 16.0f);
+}
 
-void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which) {
+void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which,
+                std::optional<float> rounding) {
     struct Colors {
         ImVec4 light;
         ImVec4 dark;
@@ -272,7 +284,7 @@ void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which) 
     // while keeping edge AA alpha.
     const int first = draw.VtxBuffer.Size;
     draw.AddRectFilled(corner, {corner.x + side, corner.y + side}, IM_COL32_WHITE,
-                       cover_rounding(side));
+                       rounding.value_or(cover_rounding(side)));
     for (int i = first; i < draw.VtxBuffer.Size; ++i) {
         ImDrawVert& v = draw.VtxBuffer[i];
         const float t = std::clamp(

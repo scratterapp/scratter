@@ -1,5 +1,6 @@
 // Cover-art texture decoding (SDL software renderer) and local HTTP fetch tests (#320).
 
+#include "client/views/backdrop.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/imgui_flags.hpp"
 
@@ -127,14 +128,14 @@ TEST_CASE("JPEGs and PNGs decode to square textures", "[cover]") {
         REQUIRE(texture);
         float width = 0;
         float height = 0;
-        REQUIRE(SDL_GetTextureSize(texture->get(), &width, &height));
+        REQUIRE(SDL_GetTextureSize(texture->texture.get(), &width, &height));
         const auto side = static_cast<float>(std::min(cover.info.width, cover.info.height));
         CHECK(width == side);
         CHECK(height == side);
         // A JPEG has no alpha, so SDL would leave blending off, and the soft
         // edge ImGui draws around a rounded corner would come out solid.
         SDL_BlendMode blend = SDL_BLENDMODE_NONE;
-        REQUIRE(SDL_GetTextureBlendMode(texture->get(), &blend));
+        REQUIRE(SDL_GetTextureBlendMode(texture->texture.get(), &blend));
         CHECK(blend == SDL_BLENDMODE_BLEND);
     }
 }
@@ -357,4 +358,90 @@ TEST_CASE("a cover is asked for only while its square is on screen", "[cover]") 
 
     ImGui::End();
     ImGui::EndFrame();
+}
+
+TEST_CASE("a cover's colors come with its texture, and no sooner (#839)", "[cover]") {
+    SoftwareRenderer soft;
+    REQUIRE(soft.renderer);
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/a.jpg", Answer{.body = read_cover("baseline_4x3.jpg")});
+    CoverArt covers{kLocal, {}};
+    const std::string url = server.url("/a.jpg");
+    CHECK_FALSE(covers.colors(url).has_value()); // and that asks for it
+    frames_until(covers, *soft.renderer, {}, [&] { return covers.colors(url).has_value(); });
+    CHECK(covers.colors(url).has_value());
+    CHECK(server.requests() == 1);
+}
+
+TEST_CASE(
+    "the backdrop fades to the next cover's colors, and keeps the last ones until then (#839)",
+    "[cover]") {
+    const Headless imgui{{640.0f, 400.0f}};
+    SoftwareRenderer soft;
+    REQUIRE(soft.renderer);
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/a.jpg", Answer{.body = read_cover("baseline_4x3.jpg")});
+    server.answer("/b.png", Answer{.body = read_cover("rgb_3x4.png")});
+    server.answer("/missing.jpg", Answer{.status = 404, .body = ""});
+    CoverArt covers{kLocal, {}};
+    am::client::Backdrop backdrop{covers};
+    int drawn = 0; // quads, over each other
+    const auto frame = [&](const std::string& url, float seconds = 0.01f) {
+        ImGui::GetIO().DeltaTime = seconds;
+        ImGui::NewFrame();
+        backdrop.draw(*soft.renderer, url);
+        drawn = ImGui::GetBackgroundDrawList()->VtxBuffer.Size / 4;
+        covers.update(*soft.renderer);
+        ImGui::Render();
+    };
+    const auto frames = [&](const std::string& url, const auto& done) {
+        for (int i = 0; i < 1000 && !done(); ++i) {
+            frame(url, 0.001f);
+            std::this_thread::sleep_for(2ms);
+        }
+    };
+
+    // Plain dark at once: there's nothing to fade from.
+    frame("");
+    CHECK(drawn == 1);
+    CHECK_FALSE(backdrop.fading());
+    CHECK_FALSE(backdrop.colors().has_value());
+
+    const std::string first = server.url("/a.jpg");
+    frames(first, [&] { return backdrop.colors().has_value(); });
+    REQUIRE(backdrop.colors().has_value());
+    const auto colors = backdrop.colors();
+    CHECK(backdrop.fading());
+    frame(first, 0.3f);
+    CHECK(drawn == 2);
+    frame(first, 2.0f);
+    CHECK_FALSE(backdrop.fading());
+    CHECK(drawn == 1);
+
+    // Not dark in between.
+    const std::string second = server.url("/b.png");
+    frame(second);
+    CHECK(backdrop.colors() == colors);
+    CHECK_FALSE(backdrop.fading());
+    frames(second, [&] { return backdrop.colors() != colors; });
+    CHECK(backdrop.colors().has_value());
+    CHECK(backdrop.colors() != colors);
+    CHECK(backdrop.fading());
+    // The first again, before the fade is over.
+    frame(first, 0.3f);
+    CHECK(backdrop.colors() == colors);
+    frame(first, 0.3f);
+    CHECK(drawn == 3);
+    frame(first, 2.0f);
+    CHECK(drawn == 1);
+
+    // A cover that can't be had, and then no song.
+    const std::string missing = server.url("/missing.jpg");
+    frames(missing, [&] { return covers.failed(missing) && !backdrop.colors(); });
+    CHECK_FALSE(backdrop.colors().has_value());
+    frame("", 2.0f);
+    CHECK(drawn == 1);
+    CHECK_FALSE(backdrop.fading());
 }

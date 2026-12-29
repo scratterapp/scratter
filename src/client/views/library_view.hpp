@@ -10,6 +10,7 @@
 #include "client/views/albums_view.hpp"
 #include "client/views/autoplay_button.hpp"
 #include "client/views/home_view.hpp"
+#include "client/views/imgui_flags.hpp"
 #include "client/views/list_tools.hpp"
 #include "client/views/now_playing.hpp"
 #include "client/views/queue_view.hpp"
@@ -138,7 +139,37 @@ class LibraryView {
     // is up or a slider is held, as for mini_chord_pressed(). Only during a frame.
     [[nodiscard]] std::optional<Section> section_pressed(const DaemonState& state) const;
 
+    // Sleeve only (#839): the playlists' covers are shown, not one's songs.
+    [[nodiscard]] bool grid_open() const { return layout() == Layout::Sleeve && playlist_grid_; }
+    // Sleeve only: the volume just changed, and the player says to what for a moment.
+    [[nodiscard]] bool volume_shown() const;
+
   private:
+    static constexpr ImGuiKeyChord kFindPlaylist = flags(ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_F);
+
+    void draw_middle(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
+                     DaemonLink& link);
+    void draw_library_pane(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
+                           DaemonLink& link);
+    void draw_queue_panel(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
+                          ImVec2 size);
+    void remember_screen();
+    void open_pressed_section(const DaemonState& state, LibraryState& lib);
+
+    // The Sleeve layout (library_sleeve.cpp): all but the player, whose top in the window
+    // it returns.
+    [[nodiscard]] float draw_sleeve(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
+                                    DaemonLink& link);
+    void draw_top_bar(const DaemonState& state, LibraryState& lib, float height);
+    void draw_library_chips(const DaemonState& state, LibraryState& lib);
+    void draw_sleeve_library(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
+                             DaemonLink& link);
+    void draw_playlist_grid(LibraryState& lib);
+    void draw_dock(const DaemonState& state, std::uint64_t daemon_position, DaemonLink& link,
+                   Screen& screen, float top);
+    void go_to_playlists();
+    void keep_focus_above(float bottom);
+
     void draw_side_bar(const Fonts& fonts, const DaemonState& state, LibraryState& lib);
     // Whether the side bar has it: Songs only when signed in.
     [[nodiscard]] bool has_section(Section section, const DaemonState& state) const;
@@ -195,6 +226,10 @@ class LibraryView {
     bool scrolled_ = false;
     bool queue_open_ = false;
     bool mini_asked_ = false;
+    bool playlist_grid_ = true;
+    ImGuiID last_focus_ = 0;
+    double volume_until_ = 0.0;
+    std::optional<std::uint8_t> seen_volume_;
     LibraryScreen remembered_ = LibraryScreen::Playlists;
     std::optional<SentQueueEdit> last_queue_edit_;
     std::size_t open_ = 0;

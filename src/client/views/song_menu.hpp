@@ -70,6 +70,12 @@ class SongMenu {
     // opened on, even if the list under it changes.
     bool draw(const net::Song& song, DaemonLink& link);
 
+    // Shows its songs, as Show songs in the menu does.
+    void show_songs(const net::HomeItem& item, std::string_view name) {
+        stay_here();
+        shown_ = ShownItem::of(item, name);
+    }
+
     // The same menu for an album or a playlist, and Show songs (#638). `name` is
     // what to call it. Signed out, it only says to sign in. Returns true while
     // it's open for that one.

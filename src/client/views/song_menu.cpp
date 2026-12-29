@@ -243,8 +243,8 @@ SongMenu::Menu SongMenu::menu(bool song, std::string_view href) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 0.8f, em * 0.7f});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {em * 0.8f, em * 0.6f});
     // The usual highlight is the popup's own color, so it wouldn't show.
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, palette::kSurface);
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, palette::kSurface);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, palette::kHover);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, palette::kHover);
     result.open = ImGui::BeginPopupContextItem();
     if (result.open) {
         if (ImGui::IsWindowAppearing()) {
@@ -563,7 +563,7 @@ void SongMenu::draw_dialog() {
     constexpr ImGuiWindowFlags kDialogFlags =
         flags(ImGuiWindowFlags_NoTitleBar, ImGuiWindowFlags_AlwaysAutoResize,
               ImGuiWindowFlags_NoMove, ImGuiWindowFlags_NoSavedSettings);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, palette::kSurface);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, opaque(palette::kSurface));
     ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, ImVec4{}); // the shade instead
     const bool open = ImGui::BeginPopupModal(kNewPlaylistDialog, nullptr, kDialogFlags);
     ImGui::PopStyleColor(2);
@@ -621,7 +621,7 @@ void SongMenu::draw_note(float center_x, float bottom, float max_width) {
     const ImVec2 at{center_x - width * 0.5f - pad.x, bottom - em - pad.y * 2.0f};
     // Over the panels, which are windows of their own.
     ImDrawList& draw = *ImGui::GetForegroundDrawList();
-    draw.AddRectFilled(at, {at.x + width + pad.x * 2.0f, bottom}, to_u32(palette::kRaised),
+    draw.AddRectFilled(at, {at.x + width + pad.x * 2.0f, bottom}, to_u32(palette::kPopup),
                        em * 0.6f);
     draw_fitted(draw, {at.x + pad.x, at.y + pad.y}, note_, width,
                 to_u32(note_failed_ ? palette::kAlert : palette::kText));

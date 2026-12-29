@@ -13,6 +13,7 @@
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
+#include "client/views/backdrop.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/home_view.hpp"
 #include "client/views/imgui_flags.hpp"
@@ -340,7 +341,8 @@ int run_window(int argc, char** argv) {
     io.ConfigInputTextCursorBlink = false;
     am::client::use_theme(settings.theme);
     am::client::apply_style(scale * am::client::text_factor(settings.text_size));
-    const am::client::Fonts fonts = am::client::load_fonts();
+    const am::client::Fonts loaded_fonts = am::client::load_fonts();
+    am::client::Fonts fonts = am::client::fonts_for(loaded_fonts, am::client::layout());
     imgui.platform_backend_started =
         ImGui_ImplSDL3_InitForSDLRenderer(window.get(), renderer.get());
     imgui.renderer_backend_started =
@@ -380,6 +382,7 @@ int run_window(int argc, char** argv) {
     am::client::UserLibrary user_library{
         {}, am::client::keyring_token_source(options->vault_service), wake};
     am::client::CoverArt covers{{}, wake};
+    am::client::Backdrop backdrop{covers};
     am::client::NowPlayingView now_playing{renderer_name, &covers};
     am::client::SearchView search_view{catalog_search, &covers};
     am::client::RecentSearchesKeeper searches_keeper{settings_folder};
@@ -504,7 +507,8 @@ int run_window(int argc, char** argv) {
         pacer.set_ticking((connected && state.playback == am::common::PlaybackState::Playing) ||
                           (mini_window.on() && mini_view.volume_shown()) ||
                           (connected && !mini_window.on() &&
-                           screen == am::client::Screen::Library && library.note_shown()) ||
+                           screen == am::client::Screen::Library &&
+                           (library.note_shown() || library.volume_shown())) ||
                           starter.status().phase == am::client::StartStatus::Phase::Starting);
         // Cap spectrum animation to kSpectrumFrameMs; --frames draws every vsync frame.
         if (options->frame_limit) {
@@ -518,9 +522,11 @@ int run_window(int argc, char** argv) {
                                             now_playing.spectrum_shown();
             const bool queue_scrolls = !mini_window.on() && screen == am::client::Screen::Library &&
                                        library.queue_open() && queue_view.scrolling();
-            pacer.set_animating(connected &&
-                                    ((spectrum_on_screen && bars_can_move) || queue_scrolls),
-                                am::client::FramePacer::kSpectrumFrameMs);
+            const bool fades =
+                am::client::layout() == am::client::Layout::Sleeve && backdrop.fading();
+            pacer.set_animating(
+                fades || (connected && ((spectrum_on_screen && bars_can_move) || queue_scrolls)),
+                am::client::FramePacer::kSpectrumFrameMs);
         }
 
         constexpr SDL_WindowFlags kNotVisible =
@@ -537,6 +543,7 @@ int run_window(int argc, char** argv) {
             if (chosen.theme != settings.theme || chosen.text_size != settings.text_size) {
                 // Safe to change style between frames.
                 am::client::use_theme(chosen.theme);
+                fonts = am::client::fonts_for(loaded_fonts, am::client::layout());
                 am::client::apply_style(scale * am::client::text_factor(chosen.text_size));
             }
             if (settings_folder) {
@@ -553,6 +560,14 @@ int run_window(int argc, char** argv) {
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
+        if (am::client::layout() == am::client::Layout::Sleeve) {
+            // The address as draw_cover() makes it, so both use one download.
+            const auto cover = connected && am::client::has_loaded_track(state)
+                                   ? am::client::artwork_url(state.track_artwork_url,
+                                                             am::client::kCoverSizes.back())
+                                   : std::nullopt;
+            backdrop.draw(*renderer, cover ? std::string_view{*cover} : std::string_view{});
+        }
         am::client::restart_tab_after_escape();
         if (am::client::mini_chord_pressed()) {
             switch_window = true;
@@ -575,8 +590,15 @@ int run_window(int argc, char** argv) {
         } else if (connected) {
             // Keep following the queue while the library isn't drawn.
             library.follow(state);
+            am::client::NextSong next;
+            if (const am::common::QueueItem* const item = am::client::next_in_queue(state)) {
+                const auto text = am::client::queue_row_text(*item, queue_view.known());
+                if (text.known) {
+                    next = {.title = text.title, .artist = text.artist};
+                }
+            }
             now_playing.draw(fonts, state, telemetry, **link, keys, screen,
-                             library.active_playlist_name());
+                             library.active_playlist_name(), next);
             if (const auto asked = now_playing.take_shuffle_request()) {
                 library.keep_active_playlist(*asked, state);
             }

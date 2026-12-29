@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace am::client {
@@ -28,7 +29,9 @@ enum class Icon : std::uint8_t {
     AutoplayOn,
     Queue,
     Expand,
-    Mini
+    Mini,
+    Left,
+    Right
 };
 
 // InvisibleButton underneath for clicks, Tab nav, and tooltips.
@@ -53,7 +56,8 @@ void draw_play_mark(ImDrawList& draw, ImVec2 at);
 [[nodiscard]] float cover_rounding(float side);
 
 // Deterministic gradient stand-in while real artwork loads (#320).
-void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which);
+void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which,
+                std::optional<float> rounding = std::nullopt);
 
 [[nodiscard]] bool ends_double_click();
 
