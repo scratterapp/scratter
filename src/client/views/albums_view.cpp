@@ -123,10 +123,12 @@ void AlbumsView::draw_all(const Fonts& fonts, SongMenu& menu) {
         scrolled_ = true;
         restore_scroll_ = false;
     }
-    ImGui::PushFont(fonts.display, kBodySize * 2.6f);
-    ImGui::TextUnformatted("Albums");
-    ImGui::PopFont();
-    ImGui::Dummy({0.0f, em * 0.4f});
+    if (layout() == Layout::SideBar) { // Sleeve's lit "Albums" is right above
+        ImGui::PushFont(fonts.display, kBodySize * 2.6f);
+        ImGui::TextUnformatted("Albums");
+        ImGui::PopFont();
+        ImGui::Dummy({0.0f, em * 0.4f});
+    }
 
     if (albums.status == FetchStatus::Failed) {
         text(albums.message, kAlert);

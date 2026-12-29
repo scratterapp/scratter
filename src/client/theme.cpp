@@ -57,6 +57,15 @@ Fonts load_fonts() {
     return fonts;
 }
 
+Fonts fonts_for(const Fonts& loaded, Layout layout) {
+    Fonts fonts = loaded;
+    if (layout == Layout::Sleeve) {
+        fonts.display = loaded.body_bold;
+        fonts.display_italic = loaded.body;
+    }
+    return fonts;
+}
+
 namespace {
 
 void apply_colors() {
@@ -65,15 +74,17 @@ void apply_colors() {
     colors[ImGuiCol_Text] = kText;
     colors[ImGuiCol_TextDisabled] = kTextDim;
     colors[ImGuiCol_InputTextCursor] = kText;
-    colors[ImGuiCol_WindowBg] = kBackground;
+    // Sleeve's windows show the backdrop (views/backdrop.hpp) through.
+    const ImVec4 window = layout() == Layout::Sleeve ? ImVec4{} : kBackground;
+    colors[ImGuiCol_WindowBg] = window;
     colors[ImGuiCol_ChildBg] = kSurface;
-    colors[ImGuiCol_PopupBg] = kRaised;
+    colors[ImGuiCol_PopupBg] = kPopup;
     colors[ImGuiCol_FrameBg] = kSurface;
     colors[ImGuiCol_FrameBgHovered] = kRaised;
     colors[ImGuiCol_FrameBgActive] = kRaised;
     colors[ImGuiCol_Button] = kRaised;
-    colors[ImGuiCol_ButtonHovered] = kSurface;
-    colors[ImGuiCol_ButtonActive] = kSurface;
+    colors[ImGuiCol_ButtonHovered] = kHover;
+    colors[ImGuiCol_ButtonActive] = kHover;
     colors[ImGuiCol_Header] = kRaised;
     colors[ImGuiCol_HeaderHovered] = kRaised;
     colors[ImGuiCol_HeaderActive] = kRaised;
@@ -82,7 +93,7 @@ void apply_colors() {
     colors[ImGuiCol_CheckMark] = kText;
     colors[ImGuiCol_PlotHistogram] = kAccent;
     colors[ImGuiCol_PlotHistogramHovered] = kAccentHover;
-    colors[ImGuiCol_ScrollbarBg] = kBackground;
+    colors[ImGuiCol_ScrollbarBg] = window;
     colors[ImGuiCol_ScrollbarGrab] = kRaised;
     colors[ImGuiCol_Separator] = kRaised;
     colors[ImGuiCol_NavCursor] = kText;
@@ -94,6 +105,7 @@ void apply_colors() {
 
 void use_theme(ThemeId id) {
     detail::current_colors = theme_of(id).colors;
+    detail::current_layout = theme_of(id).layout;
     if (ImGui::GetCurrentContext() != nullptr) {
         apply_colors();
     }

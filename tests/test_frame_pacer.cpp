@@ -141,6 +141,17 @@ TEST_CASE("the set time and the clock's tick both wake it, whichever is first", 
     CHECK(pacer.wait_ms(1010) == 990);
 }
 
+TEST_CASE("a fade that starts in the last frame owed keeps drawing (#839)", "[frame_pacer]") {
+    FramePacer pacer;
+    pacer.on_frame_drawn(1000);
+    pacer.set_animating(false, FramePacer::kSpectrumFrameMs);
+    REQUIRE(pacer.should_draw(1010));
+    pacer.set_animating(true, FramePacer::kSpectrumFrameMs); // found out while drawing
+    pacer.on_frame_drawn(1010);
+    CHECK(pacer.wait_ms(1010) == static_cast<std::int32_t>(FramePacer::kSpectrumFrameMs));
+    CHECK(pacer.should_draw(1010 + FramePacer::kSpectrumFrameMs));
+}
+
 TEST_CASE("a hidden window draws nothing at the set time", "[frame_pacer]") {
     FramePacer pacer;
     pacer.on_frame_drawn(1000);

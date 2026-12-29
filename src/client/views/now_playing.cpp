@@ -50,7 +50,7 @@ void restart_tab_after_escape() {
 
 void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
                           const TelemetryReader& telemetry, DaemonLink& link, PlayerKeys keys,
-                          Screen& screen, std::string_view playing_from) {
+                          Screen& screen, std::string_view playing_from, const NextSong& next) {
     using namespace palette;
     const std::string daemon =
         state.daemon_name.empty() ? std::string{am::common::kDaemonName} : state.daemon_name;
@@ -132,9 +132,12 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     const float row_y = em * 1.2f;
     ImDrawList& draw = *ImGui::GetWindowDrawList();
 
-    draw.AddRectFilledMultiColor(origin, {origin.x + size.x, origin.y + size.y * 0.75f},
-                                 to_u32(kRaised, 0.9f), to_u32(kRaised, 0.9f),
-                                 to_u32(kRaised, 0.0f), to_u32(kRaised, 0.0f));
+    const bool sleeve = layout() == Layout::Sleeve;
+    if (!sleeve) {
+        draw.AddRectFilledMultiColor(origin, {origin.x + size.x, origin.y + size.y * 0.75f},
+                                     to_u32(kRaised, 0.9f), to_u32(kRaised, 0.9f),
+                                     to_u32(kRaised, 0.0f), to_u32(kRaised, 0.0f));
+    }
 
     const float back_radius = frame * 0.5f;
     float chips_left = size.x - edge - back_radius * 2.0f;
@@ -208,13 +211,17 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
 
     float top = row_y + frame + em * 1.5f;
     const float bottom = (spectrum_drawn ? spectrum_top : switches_y) - em * 1.2f;
-    const float title_size = kBodySize * 1.9f;
+    // The cover beside the rest, in Sleeve's wide enough windows (#839).
+    const bool beside = sleeve && size.x >= em * 46.0f;
+    const float title_size = kBodySize * (beside ? 2.4f : 1.9f);
     const float subtitle_size = kBodySize * 1.25f;
     float big = em * 1.9f;
     float small = em * 1.3f;
     float scale = em / kBodySize;
-    const float under_cover = title_size * scale + em * 0.2f + subtitle_size * scale + em * 1.0f +
-                              em + em * 0.3f + em + em * 0.9f + big * 2.0f + em * 0.9f + frame +
+    const bool next_shown = beside && !next.title.empty();
+    const float under_cover = (next_shown ? em * 3.4f : 0.0f) + title_size * scale + em * 0.2f +
+                              subtitle_size * scale + em * 1.0f + em + em * 0.3f + em + em * 0.9f +
+                              big * 2.0f + em * 0.9f + frame +
                               static_cast<float>(problems.size()) * em * 1.4f;
     // Large text in a short window (#683): the column is drawn smaller, so it
     // ends above the switches.
@@ -236,8 +243,22 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
     if (cover < em * 6.0f) {
         cover = 0.0f;
     }
-    const float column = std::max(cover, std::min(widest, em * 22.0f));
-    const float left = (size.x - column) * 0.5f;
+    float column = std::max(cover, std::min(widest, em * 22.0f));
+    float left = (size.x - column) * 0.5f;
+    if (beside) {
+        const float apart = em * 3.0f;
+        const float room = size.x - edge * 2.0f - apart;
+        cover = std::max(0.0f, std::min({bottom - top, room * 0.48f, em * 30.0f}));
+        column = std::min(room - cover, em * 28.0f);
+        left = (size.x - cover - apart - column) * 0.5f + cover + apart;
+        if (cover > 0.0f) { // a very short window has no room for it
+            draw_cover(draw,
+                       {origin.x + left - apart - cover, origin.y + (top + bottom - cover) * 0.5f},
+                       cover, 0, covers_,
+                       loaded ? std::string_view{state.track_artwork_url} : std::string_view{});
+        }
+        cover = 0.0f; // nothing over the column
+    }
     const float right = left + column;
     const float block = (cover > 0.0f ? cover + em * 1.4f : 0.0f) + under_cover;
     float y = top + std::max(0.0f, (bottom - top - block) * 0.5f);
@@ -370,6 +391,19 @@ void NowPlayingView::draw(const Fonts& fonts, const DaemonState& state,
                       middle - ImGui::GetTextLineHeight() * 0.5f},
                      to_u32(kTextDim), percent.c_str());
         y += frame + em * 0.9f;
+    }
+
+    if (next_shown) {
+        draw.AddLine({origin.x + left, origin.y + y}, {origin.x + right, origin.y + y},
+                     to_u32(kRaised));
+        y += em * 0.8f;
+        const float label_width = ImGui::CalcTextSize("Next").x + em * 1.2f;
+        draw.AddText({origin.x + left, origin.y + y}, to_u32(kTextDim), "Next");
+        const std::string line =
+            next.artist.empty() ? next.title : next.title + "  \xC2\xB7  " + next.artist;
+        draw_fitted(draw, {origin.x + left + label_width, origin.y + y}, line, column - label_width,
+                    to_u32(kText));
+        y += em * 2.6f;
     }
 
     for (const std::string& problem : problems) {

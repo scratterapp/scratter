@@ -57,6 +57,9 @@ class Folder {
     std::filesystem::path path_;
 };
 
+// The line every file starts with, unless another theme was picked.
+std::string usual_theme() { return "theme=" + std::string{kThemes[0].key}; }
+
 } // namespace
 
 TEST_CASE("only the usual window uses the settings folder (#542)", "[window_settings]") {
@@ -122,7 +125,7 @@ TEST_CASE("how albums and playlists are sorted is saved and read (#666)", "[wind
     const WindowSettings settings{.albums_sort = ListSort::Artist,
                                   .playlists_sort = ListSort::Added};
     CHECK(window_settings_text(settings) ==
-          "theme=" + std::string{kThemes[0].key} + "\nalbums_sort=artist\nplaylists_sort=added\n");
+          usual_theme() + "\nalbums_sort=artist\nplaylists_sort=added\n");
     CHECK(save_window_settings(folder.path(), settings).has_value());
     CHECK(load_window_settings(folder.path()) == settings);
     CHECK(read_window_settings_text("albums_sort=added\r\n").albums_sort == ListSort::Added);
@@ -186,15 +189,15 @@ TEST_CASE("the screen survives being saved and read (#684)", "[window_settings]"
         CHECK(load_window_settings(folder.path()).screen == screen.id);
     }
     CHECK(window_settings_text({.screen = LibraryScreen::Albums}) ==
-          "theme=green\nscreen=albums\n");
-    CHECK(window_settings_text({.screen = LibraryScreen::Playlists}) == "theme=green\n");
+          usual_theme() + "\nscreen=albums\n");
+    CHECK(window_settings_text({.screen = LibraryScreen::Playlists}) == usual_theme() + "\n");
 }
 
 TEST_CASE("the queue panel survives being saved and read (#727)", "[window_settings]") {
     const Folder folder;
     CHECK(save_window_settings(folder.path(), {.queue_open = true}).has_value());
     CHECK(load_window_settings(folder.path()).queue_open);
-    CHECK(window_settings_text({.queue_open = true}) == "theme=green\nqueue=open\n");
+    CHECK(window_settings_text({.queue_open = true}) == usual_theme() + "\nqueue=open\n");
     CHECK_FALSE(read_window_settings_text("queue=closed\n").queue_open);
     CHECK_FALSE(read_window_settings_text("").queue_open);
 }
@@ -213,8 +216,8 @@ TEST_CASE("the time left is remembered, and the length is the usual one (#721)",
     const Folder folder;
     CHECK(save_window_settings(folder.path(), {.time_left = true}).has_value());
     CHECK(load_window_settings(folder.path()).time_left);
-    CHECK(window_settings_text({.time_left = true}) == "theme=green\nclock=left\n");
-    CHECK(window_settings_text({}) == "theme=green\n");
+    CHECK(window_settings_text({.time_left = true}) == usual_theme() + "\nclock=left\n");
+    CHECK(window_settings_text({}) == usual_theme() + "\n");
     CHECK_FALSE(read_window_settings_text("clock=right\n").time_left);
     CHECK(read_window_settings_text("clock=left\r\n").time_left);
 }
@@ -260,8 +263,9 @@ TEST_CASE("the text size survives being saved and read (#683)", "[window_setting
         CHECK(save_window_settings(folder.path(), {.text_size = size.id}).has_value());
         CHECK(load_window_settings(folder.path()).text_size == size.id);
     }
-    CHECK(window_settings_text({.text_size = TextSize::Large}) == "theme=green\ntext_size=large\n");
-    CHECK(window_settings_text({.text_size = TextSize::Normal}) == "theme=green\n");
+    CHECK(window_settings_text({.text_size = TextSize::Large}) ==
+          usual_theme() + "\ntext_size=large\n");
+    CHECK(window_settings_text({.text_size = TextSize::Normal}) == usual_theme() + "\n");
 }
 
 TEST_CASE("an unknown text size is the normal one (#683)", "[window_settings]") {
