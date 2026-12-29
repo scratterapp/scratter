@@ -857,9 +857,16 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
         // PartitionAllocDanglingPtr aborts at exit in our unofficial CEF build.
         // HardwareMediaKeyHandling would send media keys to the page behind the daemon's back
         // (#396).
+        // The rest contact Google or search the local network at start (#852): the time, AI search,
+        // a connection kept ready for searches, and casting.
         command_line->AppendSwitchWithValue(
             "disable-features",
-            "AudioServiceOutOfProcess,PartitionAllocDanglingPtr,HardwareMediaKeyHandling");
+            "AudioServiceOutOfProcess,PartitionAllocDanglingPtr,HardwareMediaKeyHandling,"
+            "NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch,MediaRouter");
+        // No feature switch stops Chromium asking which Google accounts are signed in, so the names
+        // don't resolve (#852). Songs and Widevine need neither domain.
+        command_line->AppendSwitchWithValue("host-resolver-rules",
+                                            "MAP *.google.com ~NOTFOUND,MAP *.gvt1.com ~NOTFOUND");
         command_line->AppendSwitch("disable-extensions");
         command_line->AppendSwitch("disable-background-networking");
         // WebRTC bypasses our site list and nothing here uses it. This stops it over UDP (#531).
