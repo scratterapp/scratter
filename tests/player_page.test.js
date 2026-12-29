@@ -2069,6 +2069,131 @@ test('a queued song that silently doesn\'t start with a refused token is am:erro
     assert.equal(p.events().at(-1), 'am:error 2 token NOT_STARTED: MusicKit did not start the song');
 });
 
+// A song that has been heard, with '2' queued behind it.
+async function playWithNext(p) {
+    const music = await configure(p);
+    music.playbackState = S.playing;
+    await loadWithNext(p, music, '1', '1', '2');
+    music.state(S.playing);
+    assert.deepEqual(p.asks, []);
+    return music;
+}
+
+const errors = (p) => p.events().filter((line) => line.startsWith('am:error'));
+
+test('a playing song that MusicKit stops as Apple refuses the next is am:error token (#767)',
+     async () => {
+    for (const state of [S.none, S.stopped]) {
+        const p = openPage();
+        const music = await playWithNext(p);
+        music.state(state);
+        await settle();
+        assert.deepEqual(errors(p), []); // not before Apple has answered
+        assert.equal(p.asks.length, 1);
+        refuseToken(p.asks[0]);
+        await settle();
+        assert.deepEqual(errors(p), ['am:error 1 token STOPPED: MusicKit stopped the song']);
+    }
+});
+
+test('the song Next went to is am:error token too, when the one after it is refused (#767)',
+     async () => {
+    const p = openPage();
+    const music = await playWithNext(p);
+    next(p, '2', '2', '3');
+    await settle();
+    music.changes[0].resolve();
+    await settle();
+    heard(music);
+    assert.equal(music.laters.at(-1).song, '3');
+    music.state(S.stopped);
+    await settle();
+    refuseToken(p.asks[0]);
+    await settle();
+    assert.deepEqual(errors(p), ['am:error 2 token STOPPED: MusicKit stopped the song']);
+});
+
+test('a song MusicKit stops with a good developer token, or no answer, is no error', async () => {
+    const answers = [
+        (ask) => ask.resolve({ status: 200 }),
+        (ask) => ask.reject(new Error('offline')),
+    ];
+    for (const answer of answers) {
+        const p = openPage();
+        const music = await playWithNext(p);
+        music.state(S.stopped);
+        await settle();
+        answer(p.asks[0]);
+        await settle();
+        music.state(S.playing);
+        assert.deepEqual(p.events().slice(-2), ['am:state stopped', 'am:state playing']);
+        assert.deepEqual(errors(p), []);
+    }
+});
+
+test('a stop that is over, or that was asked for, by Apple\'s answer is no error', async () => {
+    const changes = [
+        (p, music) => music.state(S.playing),
+        (p) => p.page.amPause(),
+        (p) => p.page.amStop(),
+        (p) => p.page.amLoad('3', '2'),
+    ];
+    for (const change of changes) {
+        const p = openPage();
+        const music = await playWithNext(p);
+        music.state(S.stopped);
+        await settle();
+        change(p, music);
+        refuseToken(p.asks[0]);
+        await settle();
+        assert.deepEqual(errors(p), []);
+    }
+});
+
+test('Stop, Pause, Next and a song\'s end don\'t ask about the developer token', async () => {
+    const presses = [
+        (p) => p.page.amStop(),
+        (p) => p.page.amPause(),
+        (p) => next(p, '2', '2'),
+        (p, music) => music.state(S.ended),
+    ];
+    for (const press of presses) {
+        const p = openPage();
+        const music = await playWithNext(p);
+        press(p, music);
+        music.state(S.stopped);
+        music.state(S.none);
+        await settle();
+        assert.deepEqual(p.asks, []);
+    }
+});
+
+test('quick presses on good songs, with MusicKit stopping in between, are never an error',
+     async () => {
+    const presses = [
+        (p) => { p.page.amStop(); p.page.amPlay(); },
+        (p) => { p.page.amPause(); p.page.amPlay(); },
+        (p) => p.page.amSeek(30),
+        (p) => next(p, '2', '2', '3'),
+    ];
+    for (const first of presses) {
+        for (const second of presses) {
+            const p = openPage();
+            const music = await playWithNext(p);
+            for (const press of [first, second]) {
+                press(p);
+                music.state(S.stopped);
+                await settle();
+                music.state(S.none);
+                await settle();
+            }
+            for (const ask of p.asks) ask.resolve({ status: 200 });
+            await settle();
+            assert.deepEqual(errors(p), []);
+        }
+    }
+});
+
 test('MusicKit moving past the queued song falls back to setQueue, which says why', async () => {
     const p = openPage();
     const music = await configure(p);
