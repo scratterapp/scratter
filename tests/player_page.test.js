@@ -1790,6 +1790,34 @@ test('MusicKit waiting at the end of a song ends it (#815)', async () => {
     }
 });
 
+test('the queued song\'s amLoad starts it while MusicKit still waits at the end (#815)', async () => {
+    for (const start of [0, 300]) {
+        const { p, music, at } = await nearEnd(1, start);
+        const played = music.played;
+        at(-0.05);
+        music.state(S.waiting);
+        p.page.amLoad('2', '2'); // all the daemon sends after am:ended: it stays at Playing
+        await settle();
+        assert.deepEqual([music.position, music.playbackState], [0, S.waiting]); // still stuck
+        assert.deepEqual(music.calls, ['change 1']);
+
+        music.position = 1;
+        music.fire('nowPlayingItemDidChange', {});
+        music.changes[0].resolve();
+        await settle();
+        music.currentPlaybackTime = 0;
+        music.state(S.playing);
+        heard(music);
+        await settle();
+        assert.deepEqual(music.calls, ['change 1']);
+        assert.equal(music.played, played); // changing to it plays it
+        assert.equal(music.paused + music.stopped, 0);
+        assert.deepEqual(p.tracks().map((t) => [t.load, t.id]), [['1', '1'], ['2', '2']]);
+        assert.deepEqual(p.events().slice(-3), ['am:state buffering', 'am:ended 1', 'am:state playing']);
+        assert.equal(endings(p).length, 1);
+    }
+});
+
 test('MusicKit waiting at the end for the next song to load does not end it (#815)', async () => {
     for (const start of [0, 300]) {
         const { p, music, at } = await nearEnd(1, start);
