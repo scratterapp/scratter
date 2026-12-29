@@ -41,6 +41,7 @@ enum class PageError : std::uint8_t {
     NotPlayable,
     Network,
     License,
+    TooManyRequests,
     Other,
 };
 
@@ -97,6 +98,8 @@ inline constexpr std::chrono::milliseconds kMaxSongDuration = std::chrono::hours
         return "network";
     case PageError::License:
         return "license";
+    case PageError::TooManyRequests:
+        return "too-many-requests";
     case PageError::Other:
         return "other";
     }

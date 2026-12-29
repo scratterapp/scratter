@@ -593,6 +593,7 @@ void Playback::token_is_fine(bool keyring_opened) {
     case PlaybackProblem::None:
     case PlaybackProblem::GettingAccess:
     case PlaybackProblem::SongFailed:
+    case PlaybackProblem::SignInRefused:
         return;
     }
 }

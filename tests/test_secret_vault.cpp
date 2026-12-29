@@ -89,7 +89,7 @@ void check_every_call_fails_with(std::string_view test, const char* error_name,
     const ForgetSecretService forget;
 
     auto vault = CredentialVault::open("am-vault-test");
-    REQUIRE(vault.has_value()); // something owns the name, so open() succeeds
+    REQUIRE(vault.has_value());
 
     auto stored = vault->store(kMusicUserTokenSecret, "token");
     REQUIRE_FALSE(stored.has_value());
@@ -289,7 +289,6 @@ TEST_CASE("storing and replacing a secret succeeds", "[vault]") {
 
 namespace {
 
-// What a song hears when it asks a keyring like that for the developer token.
 std::optional<std::expected<std::string, am::daemon::MissingToken>>
 developer_token_from(std::string_view test, KeyringBehavior behavior) {
     if (!first_bus_test()) {
@@ -390,7 +389,6 @@ TEST_CASE("without a keyring there's no developer token", "[vault][token-reader]
 
 namespace {
 
-// What `read` gives with a keyring like that.
 template <typename Read>
 auto with_keyring(std::string_view test, KeyringBehavior behavior, Read read)
     -> std::optional<decltype(read())> {
@@ -408,7 +406,6 @@ auto with_keyring(std::string_view test, KeyringBehavior behavior, Read read)
     return read();
 }
 
-// What Search and the library get from a keyring like that.
 std::optional<std::expected<std::string, std::string>>
 window_token_from(std::string_view test, KeyringBehavior behavior, am::client::TokenWait wait,
                   std::string saved_later = {}) {

@@ -520,7 +520,14 @@ TEST_CASE("a program the daemon started doesn't keep the endpoint taken", "[ipc]
     {
         const IpcListener gone = std::move(*first);
     }
-    CHECK(IpcListener::listen(*reactor, kEndpoint).has_value());
+    // posix_spawn() can return just before the kernel closes the child's
+    // close-on-exec files (#806).
+    auto second = IpcListener::listen(*reactor, kEndpoint);
+    for (const auto deadline = Clock::now() + 5s; !second && Clock::now() < deadline;) {
+        std::this_thread::sleep_for(1ms);
+        second = IpcListener::listen(*reactor, kEndpoint);
+    }
+    CHECK(second.has_value());
 
     ::kill(child, SIGKILL);
     ::waitpid(child, nullptr, 0);

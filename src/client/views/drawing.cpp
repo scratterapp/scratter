@@ -61,15 +61,12 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
     case Icon::RepeatOff:
     case Icon::RepeatAll:
     case Icon::RepeatOne: {
-        // A loop with an arrowhead, a gap at the top where it points on. Off
-        // is drawn in a dimmer ink, and One has a "1" inside the loop.
         constexpr float kPi = 3.14159265f;
         const ImU32 loop = icon == Icon::RepeatOff ? to_u32(kText, alpha * 0.5f) : ink;
         const float ring = r * 0.38f;
         const float end = kPi * 1.62f;
         draw.PathArcTo(c, ring, kPi * 0.05f, end, 24);
         draw.PathStroke(loop, r * 0.11f);
-        // The arrowhead at the end of the arc, pointing along it.
         const ImVec2 radial{std::cos(end), std::sin(end)};
         const ImVec2 along{-radial.y, radial.x};
         const ImVec2 tip{c.x + radial.x * ring + along.x * r * 0.22f,
@@ -89,8 +86,6 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
     }
     case Icon::ShuffleOff:
     case Icon::ShuffleOn: {
-        // Two lines that swap sides, each ending in an arrowhead on the right.
-        // Off is drawn dimmer, like repeat.
         const ImU32 line = icon == Icon::ShuffleOff ? to_u32(kText, alpha * 0.5f) : ink;
         const float thick = r * 0.11f;
         for (const float side : {-1.0f, 1.0f}) {
@@ -108,8 +103,6 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
     }
     case Icon::AutoplayOff:
     case Icon::AutoplayOn: {
-        // An infinity sign: the music doesn't end. Off is drawn dimmer, like
-        // repeat.
         const ImU32 line = icon == Icon::AutoplayOff ? to_u32(kText, alpha * 0.5f) : ink;
         constexpr float kPi = 3.14159265f;
         constexpr int kPoints = 40;
@@ -124,9 +117,7 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
     }
     case Icon::Previous:
     case Icon::Next: {
-        // A bar and a triangle pointing at it: |< for Previous, >| for Next.
-        // The points go round the same way as Play's either way, which
-        // ImGui's anti-aliased edges expect, so Previous swaps top and bottom.
+        // Winding order matches Play for ImGui anti-aliasing, so Previous swaps top and bottom.
         const float dir = icon == Icon::Next ? 1.0f : -1.0f;
         const float back = c.x - dir * r * 0.30f;
         draw.AddTriangleFilled({back, c.y - dir * r * 0.32f}, {back, c.y + dir * r * 0.32f},
@@ -137,8 +128,6 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
         break;
     }
     case Icon::Queue: {
-        // Three lines, the last one shorter and followed by a play mark: what's
-        // lined up to play.
         const float thick = r * 0.12f;
         for (const float y : {-0.30f, 0.0f}) {
             draw.AddRectFilled({c.x - r * 0.38f, c.y + r * y - thick * 0.5f},
@@ -152,9 +141,8 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
         break;
     }
     case Icon::Expand: {
-        // Four corner brackets, the usual "full screen" mark.
         const float thick = r * 0.12f;
-        const float reach = r * 0.38f; // from the center to each corner
+        const float reach = r * 0.38f;
         const float arm = r * 0.24f;
         for (const float sx : {-1.0f, 1.0f}) {
             for (const float sy : {-1.0f, 1.0f}) {
@@ -166,7 +154,6 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
         break;
     }
     case Icon::Mini: {
-        // A screen with a small window in its corner: the mini player.
         const float thick = r * 0.10f;
         draw.AddRect({c.x - r * 0.44f, c.y - r * 0.32f}, {c.x + r * 0.44f, c.y + r * 0.32f}, ink,
                      r * 0.06f, thick);
@@ -178,9 +165,7 @@ bool round_button(const char* id, const char* tooltip, Icon icon, float radius, 
 }
 
 void shade_behind(const char* popup) {
-    // ImGui's own (ModalWindowDimBg) fades in over about ten frames, and
-    // FramePacer draws only two after the click, so it would stop part way
-    // until the next event.
+    // ModalWindowDimBg fades over ~10 frames, stalling under FramePacer's 2-frame budget.
     if (!ImGui::IsPopupOpen(popup)) {
         return;
     }
@@ -193,7 +178,6 @@ void shade_behind(const char* popup) {
     behind.PopClipRect();
 }
 
-// Left and right of a chip's label.
 constexpr float kChipPadEms = 0.9f;
 
 void chip_beside(const char* label) {
@@ -211,7 +195,6 @@ bool chip(const char* label, bool lit) {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ImGui::GetFrameHeight() * 0.5f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                         {ImGui::GetFontSize() * kChipPadEms, ImGui::GetStyle().FramePadding.y});
-    // Lit chips are the text color with dark ink, like the primary round button.
     const ImVec4 dimmed{kText.x, kText.y, kText.z, 0.85f};
     ImGui::PushStyleColor(ImGuiCol_Button, lit ? kText : kRaised);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, lit ? dimmed : kSurface);
@@ -285,10 +268,8 @@ void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which) 
         Colors{{0.62f, 0.38f, 0.58f, 1.0f}, {0.09f, 0.05f, 0.09f, 1.0f}},
     };
     const Colors& c = kColors[which % kColors.size()];
-    // ImGui's four-color rectangle can't round its corners, so this draws a
-    // rounded one in white and then colors each of its points along the
-    // fade: light at the left edge to dark at the right, a little darker
-    // lower down. The anti-aliased edge keeps its own alpha.
+    // AddRectFilledMultiColor can't round corners, so tint white rounded-rect vertices
+    // while keeping edge AA alpha.
     const int first = draw.VtxBuffer.Size;
     draw.AddRectFilled(corner, {corner.x + side, corner.y + side}, IM_COL32_WHITE,
                        cover_rounding(side));

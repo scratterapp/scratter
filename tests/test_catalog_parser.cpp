@@ -1,7 +1,4 @@
-// Tests for the catalog parser (src/net/catalog_parser.hpp, #105): the saved
-// sample responses in tests/data/catalog/, then everything a response can do
-// wrong: missing fields, wrong types, cut short, not UTF-8, too big for the
-// arena.
+// Tests for CatalogParser against tests/data/catalog/ samples and malformed inputs (#105).
 
 #include "net/catalog_parser.hpp"
 
@@ -28,7 +25,6 @@ using am::test::read_sample;
 
 constexpr std::size_t kArenaBytes = std::size_t{1} << 20U;
 
-// One parser and one arena, as a view would have.
 struct Fixture {
     CatalogParser parser = *CatalogParser::create();
     LinearArena arena = *LinearArena::create(kArenaBytes);
@@ -39,7 +35,6 @@ std::expected<std::span<const Song>, ParseError> songs(Fixture& f, std::string_v
     return f.parser.parse_songs(body.span(), f.arena);
 }
 
-// The error parsing `json` as a list of songs gives, or nullopt if it parsed.
 std::optional<ParseError> songs_error(std::string_view json) {
     Fixture f;
     const auto parsed = songs(f, json);
@@ -88,13 +83,11 @@ TEST_CASE("an album comes out with its tracks", "[catalog]") {
     CHECK(first.disc_number == 1);
     CHECK(first.artwork.width == 3000);
 
-    // Escapes come out as the characters they stand for.
     CHECK(album->tracks[1].title == "\"Quoted\" Stairs");
     CHECK(album->tracks[1].artist == "The Sample Quartet feat. José Niño");
     CHECK(album->tracks[1].explicit_words);
     CHECK_FALSE(first.explicit_words);
 
-    // A track with no artwork, on the second disc, with a title in UTF-8.
     const Song& last = album->tracks[2];
     CHECK(last.title == "階段 (Stairs)");
     CHECK(last.disc_number == 2);
@@ -133,7 +126,7 @@ TEST_CASE("a songs response gives every song in it", "[catalog]") {
     REQUIRE(list->size() == 2);
     CHECK((*list)[0].title == "Hallway Light");
     CHECK((*list)[1].title == "Song Three");
-    CHECK((*list)[1].disc_number == 0); // not in the response
+    CHECK((*list)[1].disc_number == 0);
 }
 
 TEST_CASE("a search gives songs, albums and playlists", "[catalog]") {
@@ -147,13 +140,13 @@ TEST_CASE("a search gives songs, albums and playlists", "[catalog]") {
 
     REQUIRE(results->albums.size() == 2);
     CHECK(results->albums[0].title == "Rooms Without Doors");
-    CHECK(results->albums[0].tracks.empty()); // a search doesn't include them
+    CHECK(results->albums[0].tracks.empty());
     CHECK(results->albums[1].release_date == "1968");
     CHECK(results->albums[1].artwork.url_template.empty());
 
     REQUIRE(results->playlists.size() == 1);
     CHECK(results->playlists[0].name == "Late Night Sample");
-    CHECK(results->playlists[0].description == "Quiet songs for late nights."); // only a short one
+    CHECK(results->playlists[0].description == "Quiet songs for late nights.");
 }
 
 TEST_CASE("a search gives artists, apart from ones without a page to ask for", "[catalog]") {
@@ -353,7 +346,7 @@ TEST_CASE("an id that isn't a number has catalog_id 0", "[catalog]") {
                                            {"id":"-5"},{"id":"12a"}]})");
     REQUIRE(list.has_value());
     REQUIRE(list->size() == 4);
-    CHECK((*list)[0].id == "i.abcDEF123"); // a library id
+    CHECK((*list)[0].id == "i.abcDEF123");
     for (const Song& song : *list) {
         CHECK(song.catalog_id == 0);
     }
@@ -467,7 +460,6 @@ TEST_CASE("a parser made for one body takes it, up to the limit", "[catalog]") {
     REQUIRE(capped.has_value());
     CHECK(capped->parse_songs(body.span(), *arena).error() == ParseError::TooLarge);
 
-    // No body at all is an answer too: the parse says what's wrong with it.
     auto none = CatalogParser::create_for(0);
     REQUIRE(none.has_value());
     CHECK(none->parse_songs({}, *arena).error() == ParseError::NotJson);
@@ -491,8 +483,6 @@ TEST_CASE("a full arena is an error at any point", "[catalog]") {
     REQUIRE(f.parser.parse_album(body.span(), f.arena).has_value());
     const std::size_t needed = f.arena.used();
 
-    // Every size short of what the album takes, so the arena fills up at each
-    // point in the parse: the track array, a title, an artwork URL...
     for (std::size_t size = 1; size < needed; ++size) {
         auto small = LinearArena::create(size);
         REQUIRE(small.has_value());
@@ -721,7 +711,6 @@ TEST_CASE("recommendations come out as titled groups of albums, playlists and st
     const PaddedBody body(read_sample("recommendations.json"));
     const auto groups = f.parser.parse_recommendations(body.span(), f.arena);
     REQUIRE(groups.has_value());
-    // The group of videos and the one with no contents are left out.
     REQUIRE(groups->size() == 2);
 
     const auto& made_for = (*groups)[0];
@@ -740,7 +729,7 @@ TEST_CASE("recommendations come out as titled groups of albums, playlists and st
 
     const auto& mixed = (*groups)[1];
     CHECK(mixed.title == "Recently Played");
-    REQUIRE(mixed.items.size() == 3); // not the music video
+    REQUIRE(mixed.items.size() == 3);
     CHECK(mixed.items[0].kind == HomeItemKind::Album);
     CHECK(mixed.items[0].by == "The Sample Quartet");
     CHECK(mixed.items[1].kind == HomeItemKind::Station);

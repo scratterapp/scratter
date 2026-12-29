@@ -1,33 +1,10 @@
-// TrayIcon on Windows (src/pal/interfaces/tray_icon.hpp, #319): an icon in
-// the notification area, with Shell_NotifyIconW.
+// TrayIcon via Shell_NotifyIconW (#319).
 //
-// An icon belongs to a window, which gets the icon's clicks as messages. The
-// daemon has no window, so this makes a hidden one, like the media controls
-// do (smtc_controls.cpp). A top-level window that's never shown, not a
-// message-only one: only top-level windows get the TaskbarCreated broadcast,
-// which says Explorer restarted and every icon has to be added again. A
-// top-level window gets the other broadcasts too, and their senders wait for
-// an answer, so it needs a thread pumping its messages. That's the window
-// thread below; it owns the window, the icon and the menu.
-//
-//   reactor thread   calls open(), the setters and the callback. The setters
-//                    write what they want shown into `wanted` and post the
-//                    window a message; they never touch the icon themselves.
-//   window thread    owns the window and the icon. On that message it updates
-//                    the hover text. A right-click opens the menu (built each
-//                    time from what's playing, so Play/Pause says the right
-//                    thing); a click on the icon is Open.
-//
-// What's picked has to reach the reactor thread, whose one cross-thread door,
-// wake(), belongs to the Ctrl-C handler (console_shutdown.cpp). So, as in
-// smtc_controls.cpp, there's a pipe of our own: the window thread writes one
-// byte per action (its menu ID, notify_icon_internal.hpp), the reactor keeps
-// one overlapped ReadFile pending on the other end, and when it finishes, the
-// callback runs on the reactor thread for each byte.
-//
-// The icon is the exe's first icon (resource 1; the daemon's comes from
-// packaging/windows/am-ui.rc), or Windows' plain application icon in a
-// program that has none, such as the tests.
+// Uses a hidden top-level window (not HWND_MESSAGE) on a dedicated thread so it
+// receives the TaskbarCreated broadcast when Explorer restarts. The reactor
+// thread updates `wanted` and posts kShowWanted; menu actions return over a
+// private self-pipe because Reactor::wake() is owned by console_shutdown.cpp.
+// Loads exe icon resource 1, falling back to IDI_APPLICATION.
 
 #include "notify_icon_internal.hpp"
 #include "reactor.hpp"
@@ -59,13 +36,10 @@
 namespace am::pal {
 namespace {
 
-// Messages to the window: two the reactor thread posts, and the one the
-// shell sends for the icon's clicks.
-constexpr UINT kShowWanted = WM_APP + 1; // `wanted` changed
-constexpr UINT kQuit = WM_APP + 2;       // take the icon out and end the thread
+constexpr UINT kShowWanted = WM_APP + 1;
+constexpr UINT kQuit = WM_APP + 2;
 constexpr UINT kIconMessage = WM_APP + 3;
 
-// The window's one icon.
 constexpr UINT kIconId = 1;
 
 std::error_code make_error(std::errc code) noexcept { return std::make_error_code(code); }
@@ -78,8 +52,6 @@ NativeHandle handle_of(HANDLE h) noexcept {
     return NativeHandle{reinterpret_cast<std::intptr_t>(h)};
 }
 
-// UTF-8 to UTF-16. Bad bytes become U+FFFD instead of failing: a garbled
-// title is better than none.
 std::wstring widen(std::string_view text) {
     if (text.empty() || text.size() > 0x7fff'ffff) {
         return {};
@@ -94,10 +66,6 @@ std::wstring widen(std::string_view text) {
     return wide;
 }
 
-// A pipe only this user can open, both ends in this process. The read end is
-// overlapped so the reactor can watch it; the write end is a plain blocking
-// handle (a one-byte write into a pipe with room never waits, and the reactor
-// empties it as soon as anything arrives).
 struct PipePair {
     HANDLE read = INVALID_HANDLE_VALUE;
     HANDLE write = INVALID_HANDLE_VALUE;
@@ -109,7 +77,7 @@ std::expected<PipePair, std::error_code> make_pipe() {
                               std::to_wstring(::GetCurrentProcessId()) + L"-" +
                               std::to_wstring(counter.fetch_add(1));
 
-    // Owner only, nobody else, and no inherited entries.
+    // Owner-only protected DACL.
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;OW)", SDDL_REVISION_1,
                                                                 &descriptor, nullptr)) {
@@ -118,8 +86,6 @@ std::expected<PipePair, std::error_code> make_pipe() {
     SECURITY_ATTRIBUTES attributes{sizeof(attributes), descriptor, FALSE};
 
     PipePair pipe;
-    // FILE_FLAG_FIRST_PIPE_INSTANCE and one instance: if anyone else had the
-    // name, this fails, and once our write end connects nobody else can.
     pipe.read = ::CreateNamedPipeW(
         name.c_str(), PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 4096, 0,
@@ -138,8 +104,6 @@ std::expected<PipePair, std::error_code> make_pipe() {
     return pipe;
 }
 
-// What the reactor thread wants shown. The window thread copies it under
-// `lock`.
 struct Wanted {
     std::optional<TrackInfo> track;
     common::PlaybackState state = common::PlaybackState::Stopped;
@@ -158,11 +122,9 @@ struct TrayIcon::Impl {
     std::expected<void, std::error_code> start();
     void post_wanted();
 
-    // Reactor thread: the pipe and the actions that come through it.
     void read_next();
     void on_pipe(const IoEvent& event);
 
-    // Window thread.
     static DWORD WINAPI thread_main(void* self) noexcept;
     static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     DWORD set_up();
@@ -178,28 +140,27 @@ struct TrayIcon::Impl {
     Callback on_action;
 
     HANDLE read_end = INVALID_HANDLE_VALUE;
-    HANDLE write_end = INVALID_HANDLE_VALUE; // the window thread's, while it runs
+    HANDLE write_end = INVALID_HANDLE_VALUE;
     OVERLAPPED read_ov{};
     unsigned char read_buffer[64]{};
     bool reading = false;
     bool watching = false;
 
-    // The window thread, and what it says once it's ready (or failed).
     HANDLE thread = nullptr;
     HANDLE ready = nullptr;
     HWND window = nullptr;
     DWORD setup_error = ERROR_GEN_FAILURE;
 
-    std::mutex lock; // guards wanted and show_posted
+    std::mutex lock;
     Wanted wanted;
     bool show_posted = false;
 
     // Window thread only.
     UINT taskbar_created = 0;
-    HICON icon = nullptr; // shared (LR_SHARED or a system icon): never destroyed
+    HICON icon = nullptr; // LR_SHARED or system icon; never destroyed
     bool icon_added = false;
     bool quit = false;
-    TrayMenu* open_menu = nullptr; // while it's open
+    TrayMenu* open_menu = nullptr;
     Wanted shown;
 };
 
@@ -234,8 +195,6 @@ std::expected<void, std::error_code> TrayIcon::Impl::start() {
     const HANDLE waits[] = {ready, thread};
     ::WaitForMultipleObjects(2, waits, FALSE, INFINITE);
     if (setup_error != ERROR_SUCCESS) {
-        // The thread cleaned up after itself and is ending. Without a window
-        // there is no tray here.
         ::WaitForSingleObject(thread, INFINITE);
         ::CloseHandle(thread);
         thread = nullptr;
@@ -251,8 +210,6 @@ TrayIcon::Impl::~Impl() {
         ::CloseHandle(thread);
     }
     if (watching) {
-        // A packet still on its way carries a key nobody owns now and is
-        // dropped without touching read_ov.
         [[maybe_unused]] auto ignored = reactor.unwatch(handle_of(read_end));
     }
     if (reading) {
@@ -273,8 +230,7 @@ TrayIcon::Impl::~Impl() {
 
 void TrayIcon::Impl::read_next() {
     ::ResetEvent(read_ov.hEvent);
-    // Without FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, a read that finishes at
-    // once still queues a packet, so both outcomes end up in on_pipe().
+    // Without FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, sync reads still queue an IOCP packet.
     const BOOL done = ::ReadFile(read_end, read_buffer, sizeof(read_buffer), nullptr, &read_ov);
     reading = done != 0 || ::GetLastError() == ERROR_IO_PENDING;
 }
@@ -285,15 +241,12 @@ void TrayIcon::Impl::on_pipe(const IoEvent& event) {
     }
     reading = false;
     if (event.error != 0) {
-        return; // cancelled, or the pipe broke: no more actions
+        return;
     }
-    // Copied out first: the next read reuses the buffer.
     unsigned char bytes[sizeof(read_buffer)]{};
     const std::size_t count = event.bytes < sizeof(bytes) ? event.bytes : sizeof(bytes);
     std::memcpy(bytes, read_buffer, count);
     read_next();
-    // The callback runs last: it may do anything the reactor allows, but not
-    // destroy this icon (the header forbids that).
     for (std::size_t i = 0; i < count; ++i) {
         if (const auto action = notify_icon::action_of(bytes[i])) {
             on_action(*action);
@@ -302,7 +255,6 @@ void TrayIcon::Impl::on_pipe(const IoEvent& event) {
 }
 
 void TrayIcon::Impl::post_wanted() {
-    // Under the lock, so two setters in a row post one message.
     if (!show_posted) {
         show_posted = true;
         ::PostMessageW(window, kShowWanted, 0, 0);
@@ -311,14 +263,11 @@ void TrayIcon::Impl::post_wanted() {
 
 DWORD WINAPI TrayIcon::Impl::thread_main(void* raw) noexcept {
     auto* self = static_cast<Impl*>(raw);
-    // Before the window exists. The tray gives the spot that was clicked in the
-    // screen's real pixels, and without this Windows would read it as scaled
-    // ones, off the edge of a scaled screen, and put the menu in the corner
-    // (#465). Only for this thread: the web view's windows stay as they were.
+    // Set before creating the window so tray click coordinates use physical pixels (#465).
     ::SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     self->setup_error = self->set_up();
     const bool ok = self->setup_error == ERROR_SUCCESS;
-    ::SetEvent(self->ready); // after this, open() may return
+    ::SetEvent(self->ready);
     if (ok) {
         self->run_window();
     }
@@ -354,8 +303,7 @@ DWORD TrayIcon::Impl::set_up() {
     }
     ::SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 
-    // Explorer broadcasts this when it starts again. A daemon running
-    // elevated would have it filtered out without the second call.
+    // Allow TaskbarCreated even when running elevated (Explorer restart).
     taskbar_created = ::RegisterWindowMessageW(L"TaskbarCreated");
     if (taskbar_created != 0) {
         ::ChangeWindowMessageFilterEx(window, taskbar_created, MSGFLT_ALLOW, nullptr);
@@ -369,8 +317,7 @@ DWORD TrayIcon::Impl::set_up() {
         icon = ::LoadIconW(nullptr, IDI_APPLICATION);
     }
 
-    // No icon yet is fine: at login, scratterd can start before Explorer has a
-    // notification area. The icon is added when TaskbarCreated arrives.
+    // May fail at login before Explorer starts; TaskbarCreated retries it.
     add_icon();
     return ERROR_SUCCESS;
 }
@@ -389,9 +336,7 @@ bool TrayIcon::Impl::add_icon() {
     if (!::Shell_NotifyIconW(NIM_ADD, &data)) {
         return false;
     }
-    // Version 4: the icon's messages carry the event in the low word of
-    // lparam and where the menu should open in wparam, a click comes as
-    // NIN_SELECT and a right-click as WM_CONTEXTMENU.
+    // Version 4 delivers NIN_SELECT / WM_CONTEXTMENU and click coordinates in wparam.
     data.uVersion = NOTIFYICON_VERSION_4;
     ::Shell_NotifyIconW(NIM_SETVERSION, &data);
     icon_added = true;
@@ -415,11 +360,11 @@ LRESULT TrayIcon::Impl::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
     case kIconMessage:
         switch (LOWORD(lparam)) {
-        case NIN_SELECT:    // a click on the icon
-        case NIN_KEYSELECT: // Enter or the space bar on it
+        case NIN_SELECT:
+        case NIN_KEYSELECT:
             send(TrayAction::Open);
             break;
-        case WM_CONTEXTMENU: // the coordinates are where to open the menu
+        case WM_CONTEXTMENU:
             show_menu(static_cast<short>(LOWORD(wparam)), static_cast<short>(HIWORD(wparam)));
             break;
         default:
@@ -430,21 +375,17 @@ LRESULT TrayIcon::Impl::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         show_wanted();
         return 0;
     case kQuit:
-        // Handled here rather than in run_window(), so it also ends a menu
-        // that's open: the menu's own loop passes it to this window.
+        // Handled here so an open menu's modal loop also receives it and exits.
         quit = true;
         ::EndMenu();
         return 0;
     case WM_CLOSE:
-        // Closing it isn't ours to allow: `taskkill` without /F sends WM_CLOSE
-        // to a program's windows, and losing the icon is all that would come
-        // of it.
+        // Ignore `taskkill` without /F so we don't lose the icon.
         return 0;
     default:
         break;
     }
     if (taskbar_created != 0 && message == taskbar_created) {
-        // Explorer restarted, and our icon went with the old one.
         icon_added = false;
         add_icon();
         return 0;
@@ -459,7 +400,7 @@ void TrayIcon::Impl::show_wanted() {
         shown = wanted;
     }
     if (!icon_added) {
-        return; // shown when TaskbarCreated adds it again
+        return;
     }
     NOTIFYICONDATAW data{};
     data.cbSize = sizeof(data);
@@ -474,9 +415,8 @@ void TrayIcon::Impl::show_wanted() {
 
 void TrayIcon::Impl::show_menu(int x, int y) {
     if (open_menu != nullptr) {
-        return; // asked again while it's open: only one menu can be
+        return;
     }
-    // The screen it opens on says how big things are there.
     UINT dpi = USER_DEFAULT_SCREEN_DPI;
     UINT same_dpi = 0;
     ::GetDpiForMonitor(::MonitorFromPoint({x, y}, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI,
@@ -497,13 +437,10 @@ void TrayIcon::Impl::show_menu(int x, int y) {
     }
     ::SetMenuDefaultItem(menu.handle(), notify_icon::menu_id(TrayAction::Open), FALSE);
 
-    // The menu only closes on a click elsewhere if our window is in the
-    // foreground while it's open, and needs a message afterwards to close
-    // properly on the next click (the documented TrackPopupMenu dance).
+    // Documented TrackPopupMenu sequence so clicks outside dismiss the menu.
     ::SetForegroundWindow(window);
     const UINT align =
         ::GetSystemMetrics(SM_MENUDROPALIGNMENT) != 0 ? TPM_RIGHTALIGN : TPM_LEFTALIGN;
-    // The window gets the menu's messages meanwhile, to draw it (on_message()).
     open_menu = &menu;
     const BOOL picked =
         ::TrackPopupMenuEx(menu.handle(), TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | align,
@@ -511,7 +448,7 @@ void TrayIcon::Impl::show_menu(int x, int y) {
     open_menu = nullptr;
     ::PostMessageW(window, WM_NULL, 0, 0);
     if (quit) {
-        return; // the menu ended because the icon is going away
+        return;
     }
     if (const auto action = notify_icon::action_of(static_cast<unsigned>(picked))) {
         send(*action);
@@ -566,7 +503,7 @@ void TrayIcon::clear_track() {
 void TrayIcon::set_playback_state(common::PlaybackState state) {
     std::lock_guard guard(impl_->lock);
     if (impl_->wanted.state == state) {
-        return; // called every tick; only the menu's label depends on it
+        return;
     }
     impl_->wanted.state = state;
     impl_->post_wanted();

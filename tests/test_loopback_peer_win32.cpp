@@ -199,11 +199,13 @@ TEST_CASE("a real connection from this user is ours, over IPv4 and IPv6", "[loop
         REQUIRE(accepted.valid());
         const std::uint16_t peer_port = local_port(client);
 
-        const auto ours = am::pal::loopback_peer_is_this_user(server_port, peer_port);
+        const auto ours = am::pal::loopback_peer_is_this_user(server_port, peer_port,
+                                                              am::pal::LoopbackFamily::IPv4);
         REQUIRE(ours);
         CHECK(*ours);
 
-        const auto nobody = am::pal::loopback_peer_is_this_user(server_port, 0);
+        const auto nobody =
+            am::pal::loopback_peer_is_this_user(server_port, 0, am::pal::LoopbackFamily::IPv4);
         REQUIRE(nobody);
         CHECK_FALSE(*nobody);
     }
@@ -222,7 +224,8 @@ TEST_CASE("a connection that has closed isn't ours", "[loopback_peer]") {
     const std::uint16_t peer_port = local_port(client);
 
     client.reset();
-    const auto ours = am::pal::loopback_peer_is_this_user(server_port, peer_port);
+    const auto ours =
+        am::pal::loopback_peer_is_this_user(server_port, peer_port, am::pal::LoopbackFamily::IPv4);
     REQUIRE(ours);
     CHECK_FALSE(*ours);
 }

@@ -1,30 +1,11 @@
 #pragma once
 
-// The part of a web view's audio bridge that doesn't depend on how the
-// samples get to us (#200, #426): a script that taps every media element the
-// page plays into an AudioWorklet of the platform's own. Windows' bridge
-// (pal/win32/web_audio_bridge.hpp) puts it in front of its shared-memory ring,
-// and Linux's (pal/linux/qt_web_view_script.hpp) in front of its worker POSTs.
-//
-// It isn't a script by itself but the middle of one: a platform joins its own
-// parts around it with join_web_audio_tap(), all inside one function. The part
-// before it opens that function and returns early where the bridge shouldn't
-// run (a frame, another browser). The part after it calls
-//
-//   startTap(rate, worklet, ready)
-//
-// once, with the sink's rate, the code of an AudioWorklet that registers a
-// processor called 'am-tap', and a function that gets its AudioWorkletNode.
-// The node has one stereo input and no outputs, so nothing it gets plays out
-// loud, and its port is sent true while something tapped is playing and false
-// while nothing is. The context is suspended while nothing has played for a
-// couple of seconds, and resumed if the browser suspends it while something
-// plays (#613, #648). What the worklet does with its blocks is the platform's
-// business, but they only ever go to our own output: never kept, saved or
-// sent anywhere else.
-//
-// tests/web_audio_bridge.test.js runs it under Node as part of both bridges'
-// scripts. Each literal stays under MSVC's 16 KB.
+// Shared AudioWorklet tap script (#200, #426), wrapped by platform bridges via
+// join_web_audio_tap(). The wrapper calls startTap(rate, worklet, ready) once,
+// where `worklet` registers 'am-tap' (1 stereo input, 0 outputs; port receives
+// playback-active booleans). Suspends when idle and resumes if Chromium suspends
+// during playback (#613, #648). Samples only go to our output, never recorded.
+// Tested by tests/web_audio_bridge.test.js; literals stay under MSVC's 16 KB.
 
 #include <algorithm>
 #include <array>
@@ -251,8 +232,6 @@ Object.defineProperty(window, 'amAudioBridge', {
 });
 )js";
 
-// `before`, the tap and `after` as one script, joined when compiling. The
-// template arguments are the two parts' sizes.
 template <std::size_t BeforeSize, std::size_t AfterSize>
 [[nodiscard]] consteval auto join_web_audio_tap(std::string_view before, std::string_view after) {
     std::array<char, BeforeSize + kWebAudioTapScript.size() + AfterSize> text{};

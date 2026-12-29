@@ -48,6 +48,8 @@ inline constexpr std::string_view kNoAccessYet =
         return "Password store locked";
     case PlaybackProblem::NoKeyring:
         return "No password store";
+    case PlaybackProblem::SignInRefused:
+        return "Apple isn't taking your sign-in";
     case PlaybackProblem::SongFailed:
         break;
     }
@@ -70,6 +72,8 @@ inline constexpr std::string_view kNoAccessYet =
         return "Press Play, then unlock it when you're asked to.";
     case PlaybackProblem::NoKeyring:
         return "Songs need one. Set one up, then press Play.";
+    case PlaybackProblem::SignInRefused: // or the subscription ended, which looks the same
+        return "Sign out and in again, and check your Apple Music subscription.";
     case PlaybackProblem::ServiceFailed:
     case PlaybackProblem::AccessRefused:
     case PlaybackProblem::NoToken:
