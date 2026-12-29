@@ -505,13 +505,12 @@ int run_window(int argc, char** argv) {
                 std::fprintf(stderr, "am-ui: couldn't copy the sign-in page's address (%s)\n",
                              SDL_GetError());
             }
-        } else if (step == am::client::SignInPage::Step::Open) {
-            if (!SDL_OpenURL(state.sign_in_page_url.c_str())) {
-                std::fprintf(stderr,
-                             "am-ui: couldn't open the sign-in page in the browser (%s); "
-                             "`amctl auth sign-in` prints its address\n",
-                             SDL_GetError());
-            }
+        } else if (step == am::client::SignInPage::Step::Open &&
+                   !SDL_OpenURL(state.sign_in_page_url.c_str())) {
+            std::fprintf(stderr,
+                         "am-ui: couldn't open the sign-in page in the browser (%s); "
+                         "`amctl auth sign-in` prints its address\n",
+                         SDL_GetError());
         }
         // Tick once/s for playback clock, timed notes/volume overlay, and daemon startup checks.
         pacer.set_ticking((connected && state.playback == am::common::PlaybackState::Playing) ||
