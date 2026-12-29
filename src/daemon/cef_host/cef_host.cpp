@@ -569,6 +569,7 @@ class PageClient final : public CefClient,
     }
 
     void reload(const std::string& /*url*/) {
+        audio_gate_.page_leaves();
         if (browser_) {
             browser_->Reload();
         }
@@ -746,6 +747,7 @@ class PageClient final : public CefClient,
     // Reload, or audio stays off for good (#60). Repeated deaths wait longer.
     void OnRenderProcessTerminated(CefRefPtr<CefBrowser>, TerminationStatus status, int error_code,
                                    const CefString& error_string) override {
+        audio_gate_.page_leaves();
         const auto delay = session_.page_gone(Clock::now());
         if (!delay) {
             return;
