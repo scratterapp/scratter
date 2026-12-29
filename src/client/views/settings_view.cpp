@@ -87,9 +87,13 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     ImGui::Dummy({0.0f, em * 1.2f});
     heading(fonts, "APPLE ID");
     if (state.has_auth) {
-        dim_text(auth_explanation(state.auth, state.auth_problem));
-        ImGui::Dummy({0.0f, em * 0.3f});
-        auth_chip(state, link);
+        if (state.auth == common::AuthState::SigningIn && sign_in_page_ != nullptr) {
+            sign_in_help(*sign_in_page_, link);
+        } else {
+            dim_text(auth_explanation(state.auth, state.auth_problem));
+            ImGui::Dummy({0.0f, em * 0.3f});
+            auth_chip(state, link);
+        }
         draw_auth_problems(state);
     } else {
         dim_text("Checking Apple ID sign-in\xE2\x80\xA6");

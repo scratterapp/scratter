@@ -2970,6 +2970,104 @@ TEST_CASE("the settings list the keyboard shortcuts (#640)", "[library][settings
     }
 }
 
+TEST_CASE("signing in offers the page's address when the browser didn't open (#853)",
+          "[library][settings]") {
+    using am::client::Command;
+    const Headless imgui{{960.0f, 1000.0f}};
+    // ImGui's log of the words drawn ends up here, not on the real clipboard.
+    static std::string words;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        words = text;
+    };
+    Scene scene;
+    am::client::SignInPage page;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    settings.set_sign_in_page(&page);
+    scene.view.set_settings(&settings);
+    scene.view.set_sign_in_page(&page);
+    REQUIRE(scene.wait_until_loaded());
+    scene.state.auth = am::common::AuthState::SigningIn;
+    scene.state.sign_in_page_url = "http://127.0.0.1:50000/made-up";
+    scene.state.sign_in_page_count = 1;
+    CHECK(page.follow(scene.state) == am::client::SignInPage::Step::Open);
+
+    SECTION("in the library") {}
+    SECTION("in the settings") {
+        for (int y = 0; y < 300 && !scene.view.settings_open(); y += 6) {
+            scene.click({80.0f, static_cast<float>(y)});
+            scene.screen = Screen::Library;
+        }
+        REQUIRE(scene.view.settings_open());
+    }
+    const auto drawn = [&scene] {
+        words.clear();
+        ImGui::NewFrame();
+        ImGui::LogToClipboard();
+        scene.view.draw(scene.fonts, scene.state, scene.telemetry, *scene.link, scene.keys,
+                        scene.screen);
+        ImGui::LogFinish();
+        ImGui::Render();
+        return words;
+    };
+    CHECK(drawn().find("Copy address") != std::string::npos);
+    CHECK(drawn().find("127.0.0.1") == std::string::npos);
+
+    // Down the left of the pane, until a click asks the daemon for another address.
+    const float x = 960.0f * 0.24f + ImGui::GetFontSize() * 3.5f;
+    std::optional<am::client::CommandResult> asked;
+    for (int y = 80; y < 900 && !asked; y += 6) {
+        scene.click({x, static_cast<float>(y)});
+        const auto last = scene.link->state().last_result;
+        if (last && last->command == Command::SignIn) {
+            asked = last;
+        }
+    }
+    if (!asked) {
+        asked = scene.wait_for_command(Command::SignIn);
+    }
+    REQUIRE(asked.has_value());
+    ++scene.state.sign_in_page_count;
+    CHECK(page.follow(scene.state) == am::client::SignInPage::Step::Copy);
+    page.set_copied();
+    CHECK(drawn().find("Copied") != std::string::npos);
+    CHECK(drawn().find("127.0.0.1") == std::string::npos);
+}
+
+TEST_CASE("only the address asked for is copied (#853)", "[library][settings]") {
+    using Step = am::client::SignInPage::Step;
+    am::client::DaemonLinkOptions options;
+    options.name = "no_daemon_sip";
+    const auto link = am::client::DaemonLink::start(std::move(options), [] {});
+    REQUIRE(link);
+    am::client::SignInPage page;
+    am::client::DaemonState state;
+    CHECK(page.follow(state) == Step::Nothing);
+
+    state.auth = am::common::AuthState::SigningIn;
+    state.sign_in_page_count = 1;
+    CHECK(page.follow(state) == Step::Open);
+    CHECK(page.follow(state) == Step::Nothing);
+
+    page.copy(**link);
+    CHECK(page.follow(state) == Step::Nothing); // not answered yet
+    CHECK_FALSE(page.copied());
+    state.sign_in_page_count = 2;
+    CHECK(page.follow(state) == Step::Copy);
+    CHECK_FALSE(page.copied()); // the clipboard may refuse it
+    page.set_copied();
+    CHECK(page.follow(state) == Step::Nothing);
+    CHECK(page.copied());
+
+    // A copy never answered ends with its sign-in: the next one opens as usual.
+    page.copy(**link);
+    state.auth = am::common::AuthState::SignedOut;
+    CHECK(page.follow(state) == Step::Nothing);
+    CHECK_FALSE(page.copied());
+    state.auth = am::common::AuthState::SigningIn;
+    state.sign_in_page_count = 3;
+    CHECK(page.follow(state) == Step::Open);
+}
+
 TEST_CASE("the settings link to the privacy page and the license (#464)", "[library][settings]") {
     const ImVec2 size{960.0f, 700.0f};
     const Headless imgui{size};

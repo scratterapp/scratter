@@ -1,6 +1,7 @@
 #pragma once
 
 #include "client/daemon_link.hpp"
+#include "client/sign_in_page.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/views/equalizer_panel.hpp"
@@ -17,6 +18,9 @@ class SettingsView {
                  TextSize text_size = TextSize::Normal)
         : theme_(theme), text_size_(text_size), version_(std::move(version)),
           repo_url_(std::move(repo_url)) {}
+
+    // Outlives this. Without one, signing in has no Copy address.
+    void set_sign_in_page(SignInPage* page) { sign_in_page_ = page; }
 
     void draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link);
 
@@ -35,6 +39,7 @@ class SettingsView {
     EqualizerPanel equalizer_;
     std::string version_;
     std::string repo_url_;
+    SignInPage* sign_in_page_ = nullptr;
     std::uint64_t seen_connection_ = 0;
     RequestId results_after_ = 0;
 };

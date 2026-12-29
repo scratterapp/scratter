@@ -9,6 +9,7 @@
 #include "client/now_playing_text.hpp"
 #include "client/quit_key.hpp"
 #include "client/quit_request.hpp"
+#include "client/sign_in_page.hpp"
 #include "client/start_daemon.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
@@ -410,7 +411,9 @@ int run_window(int argc, char** argv) {
     bool switch_window = false; // to the mini player or back, after the frame
 
     std::uint64_t raises_seen = 0;
-    std::uint64_t sign_in_pages_seen = 0;
+    am::client::SignInPage sign_in_page;
+    library.set_sign_in_page(&sign_in_page);
+    settings_view.set_sign_in_page(&sign_in_page);
 
     am::client::DaemonStarter starter{
         options->frame_limit ? am::client::DaemonStarter::Launch{} : [&options] {
@@ -494,8 +497,15 @@ int run_window(int argc, char** argv) {
             SDL_RaiseWindow(window.get());
             pacer.on_event();
         }
-        if (state.sign_in_page_count != sign_in_pages_seen) {
-            sign_in_pages_seen = state.sign_in_page_count;
+        if (const auto step = sign_in_page.follow(state);
+            step == am::client::SignInPage::Step::Copy) {
+            if (SDL_SetClipboardText(state.sign_in_page_url.c_str())) {
+                sign_in_page.set_copied();
+            } else {
+                std::fprintf(stderr, "am-ui: couldn't copy the sign-in page's address (%s)\n",
+                             SDL_GetError());
+            }
+        } else if (step == am::client::SignInPage::Step::Open) {
             if (!SDL_OpenURL(state.sign_in_page_url.c_str())) {
                 std::fprintf(stderr,
                              "am-ui: couldn't open the sign-in page in the browser (%s); "

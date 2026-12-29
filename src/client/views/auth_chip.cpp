@@ -47,6 +47,19 @@ void auth_chip(const DaemonState& state, DaemonLink& link) {
     ImGui::SetItemTooltip("%s", tip.c_str());
 }
 
+void sign_in_help(SignInPage& page, DaemonLink& link) {
+    ImGui::PushStyleColor(ImGuiCol_Text, palette::kTextDim);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted("Finish signing in to Apple Music in your browser. If the page didn't "
+                           "open, copy its address and open it yourself. It works once.");
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+    ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.3f});
+    if (chip(page.copied() ? "Copied###copy address" : "Copy address###copy address", false)) {
+        page.copy(link);
+    }
+}
+
 void confirm_sign_out(const DaemonState& state, DaemonLink& link, bool new_connection) {
     using namespace palette;
     shade_behind(kConfirmSignOut);
