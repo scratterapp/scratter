@@ -88,6 +88,20 @@ inline constexpr std::array<std::string_view, 7> kWebViewSwitches{
 // still come from memory.
 inline constexpr std::string_view kOfflineSwitch = "--proxy-server=http://127.0.0.1:9";
 
+// Bypass list paired with kOfflineSwitch on QtWebEngine (#531): allowed player
+// domains go direct while everything else, including <link rel=preconnect>,
+// WebRTC TURN over TCP and loopback, hits port 9 and fails at once.
+[[nodiscard]] inline std::string player_proxy_bypass_list() {
+    std::string list = "<-loopback>";
+    for (const std::string_view domain : kPlayerDomains) {
+        list += ';';
+        list += domain;
+        list += ";*.";
+        list += domain;
+    }
+    return list;
+}
+
 // The page the web view serves at `url`: the player page, or nothing. The
 // test films need CEF.
 [[nodiscard]] inline std::optional<std::string> web_view_page(std::string_view url) {
@@ -175,15 +189,19 @@ class WebViewInbox {
 
 // The web view's options for the host: our pages, the policy, the switches,
 // callbacks that post to `inbox`, tagged `view`, and the page's audio into
-// `audio` (#200 step 4). allow_popup is left unset, so every popup is refused.
+// `audio` (#200 step 4). `sign_out` must outlive the web view. allow_popup is left unset, so every
+// popup is refused.
 [[nodiscard]] inline pal::WebView::Options web_view_options(const BrowserHostOptions& host,
                                                             WebViewInbox& inbox, std::uint32_t view,
-                                                            audio::AudioPath& audio) {
+                                                            audio::AudioPath& audio,
+                                                            const SignOutGuard& sign_out) {
     using Kind = WebViewNews::Kind;
     pal::WebView::Options options;
     options.page_origin = std::string(kWebViewPageOrigin);
     options.page = [](std::string_view url) { return web_view_page(url); };
-    options.allows = [](const pal::UrlRequest& request) { return web_view_allows(request); };
+    options.allows = [&sign_out](const pal::UrlRequest& request) {
+        return web_view_allows(request) && !sign_out.refuses(request.url);
+    };
     options.user_data_dir = host.profile_dir;
     for (const std::string_view argument : kWebViewSwitches) {
         options.browser_arguments.emplace_back(argument);
@@ -191,6 +209,12 @@ class WebViewInbox {
     if (host.offline) {
         options.browser_arguments.emplace_back(kOfflineSwitch);
     }
+#ifdef AM_WEB_VIEW_ASKS_LATE // src/pal/CMakeLists.txt
+    else {
+        options.browser_arguments.emplace_back(kOfflineSwitch);
+        options.browser_arguments.push_back("--proxy-bypass-list=" + player_proxy_bypass_list());
+    }
+#endif
     options.sample_rate_hz = host.sample_rate_hz;
     options.on_page_line = [&inbox, view](pal::WebViewLoad load, std::string_view line) {
         WebViewNews news(view, Kind::Line);

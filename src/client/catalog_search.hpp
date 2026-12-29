@@ -4,6 +4,7 @@
 // keeping start-up fast (#89). The keyring read can block on an unlock prompt. A published page
 // never changes, so the window reads it without locks.
 
+#include "client/access_text.hpp"
 #include "common/arena_allocator.hpp"
 #include "net/catalog_parser.hpp"
 #include "net/music_api.hpp"
@@ -13,7 +14,9 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -57,7 +60,6 @@ struct LoadedArtist {
     net::ArtistPage page;
 };
 
-// The artist opened last. `page` is there once `status` is Done.
 struct ArtistState {
     std::uint64_t id = 0; // 0: none yet
     std::string name;
@@ -66,7 +68,20 @@ struct ArtistState {
     std::shared_ptr<const LoadedArtist> page;
 };
 
-// A failure that may pass isn't reported: that id is asked again later.
+struct FoundParent {
+    net::SongParent kind = net::SongParent::Artist;
+    std::string problem{}; // empty: found
+    std::uint64_t artist_id = 0;
+    std::string name{};
+    // An album's only.
+    std::string id{};
+    std::string by{};
+    std::string href{};
+    std::string artwork_url{};
+    std::uint32_t artwork_width = 0;
+};
+
+// Transient failures are retried instead of reported.
 struct LookedUpSong {
     std::uint64_t catalog_id = 0;
     bool found = false;
@@ -83,18 +98,29 @@ struct CatalogSearchOptions {
     std::function<std::chrono::steady_clock::time_point()> now;
 };
 
-// Apple's most played, shown before anything is searched for (#681).
 struct Charts {
-    std::shared_ptr<const SearchPage> page; // null until they're here
-    bool failed = false;                    // the last try to get them
+    std::shared_ptr<const SearchPage> page;
+    bool failed = false;
 };
 
-using TokenSource = std::function<std::expected<std::string, std::string>()>;
-
-[[nodiscard]] std::expected<std::string, std::string> developer_token_from_keyring();
+// Asked to stop when the window closes. It can't stop a password prompt.
+using TokenSource = std::function<std::expected<std::string, std::string>(std::stop_token)>;
 
 [[nodiscard]] std::expected<std::string, std::string>
-developer_token_from_vault(pal::CredentialVault& vault);
+developer_token_from_keyring(std::stop_token stop);
+
+// Retries while the daemon downloads a fresh token on startup.
+struct TokenWait {
+    bool downloads = downloads_token();
+    int tries = 20;
+    // Shorter wait when an expired token exists (Apple may still accept it).
+    int tries_with_old_one = 5;
+    std::chrono::milliseconds pause{1000};
+    std::stop_token stop{};
+};
+
+[[nodiscard]] std::expected<std::string, std::string>
+developer_token_from_vault(pal::CredentialVault& vault, const TokenWait& wait = {});
 
 [[nodiscard]] std::string search_status_line(const SearchState& state);
 
@@ -104,8 +130,7 @@ class CatalogSearch {
     using WakeCallback = std::function<void()>;
 
     CatalogSearch(CatalogSearchOptions options, TokenSource token, WakeCallback on_change);
-    // Nothing calls back after this returns. A search thread waiting on the keyring isn't waited
-    // for.
+    // No callbacks fire after return; won't wait on a blocked keyring read.
     ~CatalogSearch();
     CatalogSearch(const CatalogSearch&) = delete;
     CatalogSearch& operator=(const CatalogSearch&) = delete;
@@ -114,24 +139,24 @@ class CatalogSearch {
 
     void search(std::string_view term);
 
-    // Fetches the artist's songs and albums, again if it's the one open. `name` is what to
-    // call them until then.
     void open_artist(std::uint64_t id, std::string_view name);
     [[nodiscard]] ArtistState artist() const;
 
-    // Empty or invalid means the options' storefront.
+    void find_parent(std::uint64_t song_id, net::SongParent kind);
+    [[nodiscard]] std::optional<FoundParent> take_parent();
+    void forget_parent();
+
+    // Empty/invalid falls back to options.storefront.
     void set_storefront(std::string_view storefront);
     [[nodiscard]] std::uint64_t store_changes() const;
 
     [[nodiscard]] SearchState state() const;
 
-    // Fetches the store's charts unless they're here and still fresh, or were asked for a moment
-    // ago. Cheap enough for each frame that shows them.
+    // Cached and rate-limited; safe to call every frame.
     void load_charts();
     [[nodiscard]] Charts charts() const;
 
-    // Each id is asked once, except that failures which may pass are retried with backoff. `ids` go
-    // ahead of earlier ones, so pass the rows on screen last.
+    // Prioritizes `ids` ahead of queued work; pass visible rows last.
     void lookup_songs(std::span<const std::uint64_t> ids);
 
     [[nodiscard]] std::vector<LookedUpSong> take_lookups();

@@ -18,6 +18,7 @@ if(LINUX)
         linux/loopback_listener.cpp
         linux/process_launch.cpp
         linux/daemon_launch.cpp
+        linux/login_start_none.cpp
         linux/tray_icon_none.cpp
         linux/crash_dumps.cpp
         linux/settings_files.cpp
@@ -40,6 +41,7 @@ elseif(WIN32)
         win32/loopback_listener.cpp
         win32/process_launch.cpp
         win32/daemon_launch.cpp
+        win32/login_start_none.cpp
         win32/webview2_view.cpp
         win32/tray_menu.cpp
         win32/notify_icon.cpp
@@ -57,6 +59,7 @@ target_include_directories(am_pal PUBLIC
 )
 target_link_libraries(am_pal PUBLIC am_common)
 if(AM_WITH_QTWEBENGINE)
+    target_compile_definitions(am_pal PRIVATE AM_WITH_QTWEBENGINE) # pipewire_sink.cpp
     # The web view, apart from am_pal so only the daemon loads QtWebEngine, and
     # am-ui and the tools start without it.
     # 6.7 is the first whose scheme handlers can read a request's body.

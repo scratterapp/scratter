@@ -1,26 +1,9 @@
-// Windows implementation of am::pal::ShutdownSignal (src/pal/interfaces/shutdown_signal.hpp).
+// ShutdownSignal via SetConsoleCtrlHandler.
 //
-// SetConsoleCtrlHandler gives Windows a function to call on Ctrl-C, Ctrl-Break
-// and when the console window is closed. Windows calls it on a new thread of its
-// own, so the handler doesn't run on_shutdown itself. It sets a flag and calls
-// Reactor::wake(), the one Reactor call that's safe from any thread, and the
-// reactor's wake callback runs on_shutdown on the reactor thread.
-//
-// That takes the reactor's wake callback, and there's only one. Nothing else
-// sets it yet. SMTC (#9) needs a way onto the reactor thread too, and then the
-// two have to share it (issue #22).
-//
-// Closing the console window is the odd one out: Windows ends the process as
-// soon as the handler returns, or after about 5 seconds if it doesn't. So for
-// that one the handler waits until the ShutdownSignal is destroyed, which in
-// the daemon is near the end of its cleanup.
-//
-// Windows asks the newest handler first, and the first one to return TRUE
-// ends the search. CEF adds one of its own when it starts (Chromium's
-// BrowserConsoleControlHandler, which ends the process without our cleanup),
-// so after that ours isn't asked at all. reclaim() adds ours again, newest
-// once more. Windows keeps a list, not a set, so the same handler can be in
-// it twice; the destructor takes out as many copies as were put in.
+// The handler runs on a Windows thread and only sets g_requested + calls
+// Reactor::wake(). On CTRL_CLOSE_EVENT, Windows terminates the process when the
+// handler returns (or after ~5 s), so it waits on g_released until ~ShutdownSignal.
+// reclaim() re-registers at the front of the handler list after CEF installs its own.
 
 #include "shutdown_signal.hpp"
 
@@ -43,18 +26,13 @@ std::unexpected<std::error_code> last_error() {
         std::error_code(static_cast<int>(::GetLastError()), std::system_category()));
 }
 
-// Windows calls the handler without a context pointer, and only one
-// ShutdownSignal exists at a time, so what the handler needs is global.
-// g_lock guards g_reactor: the handler runs on its own thread and mustn't wake
-// a reactor that ~ShutdownSignal has already let go of.
+// SetConsoleCtrlHandler takes no context pointer; g_lock guards g_reactor against ~ShutdownSignal.
 SRWLOCK g_lock = SRWLOCK_INIT;
-Reactor* g_reactor = nullptr; // null while no ShutdownSignal exists
+Reactor* g_reactor = nullptr;
 
-// A quit event arrived and on_shutdown hasn't run for it yet.
 std::atomic<bool> g_requested{false};
 
-// Set by ~ShutdownSignal, for a handler holding off a console close. Created
-// once and never closed, because a handler may still be waiting on it.
+// Never closed: a console-close handler thread may still be waiting on it.
 HANDLE g_released = nullptr;
 
 class Locked {
@@ -67,21 +45,18 @@ class Locked {
 
 BOOL WINAPI on_console_event(DWORD event) {
     if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT && event != CTRL_CLOSE_EVENT) {
-        // Logoff and shutdown only reach services, not console programs.
         return FALSE;
     }
     {
         Locked locked;
         if (g_reactor == nullptr) {
-            // No ShutdownSignal any more: Windows' default, ending the process.
             return FALSE;
         }
         g_requested.store(true, std::memory_order_release);
         g_reactor->wake();
     }
     if (event == CTRL_CLOSE_EVENT) {
-        // Windows ends the process once this returns, so hold it off until the
-        // daemon has shut down. If that takes too long, Windows ends it anyway.
+        // Hold off process termination until ~ShutdownSignal signals g_released.
         ::WaitForSingleObject(g_released, INFINITE);
     }
     return TRUE;
@@ -92,8 +67,7 @@ BOOL WINAPI on_console_event(DWORD event) {
 struct ShutdownSignal::Impl {
     Reactor* reactor = nullptr;
     Callback on_shutdown;
-    // How many times on_console_event is in Windows' handler list: once from
-    // watch(), plus one per reclaim().
+    // Windows keeps a list (not a set), so remove as many copies as were added.
     int handlers_added = 1;
 };
 
@@ -109,7 +83,6 @@ std::expected<ShutdownSignal, std::error_code> ShutdownSignal::watch(Reactor& re
             return std::unexpected(std::make_error_code(std::errc::device_or_resource_busy));
         }
         if (g_released == nullptr) {
-            // Manual reset, so it stays set for every handler waiting on it.
             g_released = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
             if (g_released == nullptr) {
                 return last_error();
@@ -120,11 +93,9 @@ std::expected<ShutdownSignal, std::error_code> ShutdownSignal::watch(Reactor& re
         g_reactor = &reactor;
     }
 
-    // The Impl lives on the heap and never moves, so the callback can keep a
-    // plain pointer to it. The destructor clears the callback before freeing it.
     Impl* self = impl.get();
     reactor.set_wake_callback([self] {
-        // stop() wakes the reactor too, so only a quit event runs on_shutdown.
+        // Filter out non-shutdown wake() calls (e.g. Reactor::stop()).
         if (g_requested.exchange(false, std::memory_order_acq_rel) && self->on_shutdown) {
             self->on_shutdown();
         }
@@ -152,17 +123,13 @@ std::expected<void, std::error_code> ShutdownSignal::reclaim() {
 
 ShutdownSignal::~ShutdownSignal() {
     if (!impl_) {
-        return; // moved from
+        return;
     }
     {
-        // From here on the handler returns FALSE, so a Ctrl-C ends the process
-        // the default way. That's what a second Ctrl-C during the last steps of
-        // shutdown should do anyway.
         Locked locked;
         g_reactor = nullptr;
     }
-    // Lets a handler that's holding off a console close return. Done before
-    // removing the handler, in case Windows waits for a running one first.
+    // Signal before unregistering in case Windows waits for an active handler.
     ::SetEvent(g_released);
     for (int i = 0; i < impl_->handlers_added; ++i) {
         ::SetConsoleCtrlHandler(on_console_event, FALSE);
@@ -174,7 +141,7 @@ ShutdownSignal::ShutdownSignal(ShutdownSignal&&) noexcept = default;
 
 ShutdownSignal& ShutdownSignal::operator=(ShutdownSignal&& other) noexcept {
     if (this != &other) {
-        ShutdownSignal old(std::move(*this)); // cleans up what this held, at the end of the block
+        ShutdownSignal old(std::move(*this));
         impl_ = std::move(other.impl_);
     }
     return *this;

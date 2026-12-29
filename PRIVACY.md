@@ -12,12 +12,18 @@ sent to the people who make it.
   you.
 - **Your last 10 searches**, in a plain file in Scratter's settings folder, so the Search page
   can list them. You can remove them there, and signing out in Scratter's window clears them.
+- **Your settings**, such as the volume and the theme, in the same folder.
 - **Logs**, for finding out what went wrong. They can include the Apple Music numbers of songs
   you played. They're never sent anywhere, and no sign-in is written to them on purpose. Read
   one before you post it in a bug report.
 
-The hidden browser that unlocks the songs runs in private mode on Windows, and keeps its
-profile in memory on most Linux systems, so its cookies aren't kept either.
+On Linux, the settings folder is `~/.local/state/scratter`, and the log is there too when the
+window starts the player.
+
+The hidden browser that unlocks the songs is your system's own: QtWebEngine on Linux and WebView2
+on Windows. Scratter runs both in private mode, so their cookies aren't kept either. On Linux,
+QtWebEngine makes a certificate database in `~/.pki` if there is none. A Linux build with CEF, for
+development, keeps its browser profile in memory on most systems.
 
 A crash dump could contain the sign-in, so Scratter turns them off for itself. The exception is
 Microsoft's WebView2 on Windows, which saves its own in `%LOCALAPPDATA%\scratter\webview2` when it
@@ -28,6 +34,9 @@ crashes. Scratter deletes those when it quits, or the next time it starts. Don't
 - **Apple**, for the sign-in, search, your library, covers and the songs. Apple sees what you
   search for and play, as it does with its own apps, under
   [its privacy policy](https://www.apple.com/legal/privacy/).
+- **On Linux, the hidden browser** may only load from Apple's sites. QtWebEngine comes from your
+  distribution, which also updates it. Whole songs need Google's Widevine, which you install
+  yourself. Scratter doesn't come with it or download it.
 - **Microsoft, on Windows only.** Songs play through Microsoft's WebView2, which is part of
   Windows 11 and keeps itself up to date. The installer downloads it if it's missing.
   Scratter turns off its SmartScreen check, which would send Microsoft the addresses it
@@ -45,6 +54,8 @@ computer can read that, such as one that shows it on Discord.
 - **Sign out** in Scratter deletes the sign-in from your keyring. It may stay valid at Apple
   for a while, and an old backup of your computer may still hold a copy.
 - **Uninstalling on Windows** asks whether to delete the sign-in, the logs and the recent searches too.
+- **Removing the package on Linux** doesn't delete them. Sign out first, then delete
+  `~/.local/state/scratter`.
 
 Questions, or something here that isn't true? Open an issue, or see
 [SECURITY.md](SECURITY.md) if it's a security problem.

@@ -63,8 +63,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
     const bool entered =
         ImGui::InputTextWithHint("##search", "Songs, albums, artists and playlists", box_.data(),
                                  box_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
-    // Search puts the keyboard in the box from code, which shows ImGui's focus on
-    // it. Left with Escape, that goes too, or the player's keys stay ImGui's.
+    // Clear programmatic focus on Escape so player shortcuts work again.
     if (ImGui::IsItemDeactivated() && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         ImGui::SetNavCursorVisible(false);
     }
@@ -92,8 +91,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         ImGui::PopStyleColor();
     }
 
-    // Request ids only go up and answers come in order, so a newer one means this song's went by
-    // unseen.
+    // Request IDs are monotonic; a newer answer means ours was dropped.
     if (asked_song_ && !asked_outcome_ && state.last_result) {
         if (state.last_result->id == asked_request_) {
             asked_outcome_ = state.last_result->outcome;
@@ -144,8 +142,7 @@ void SearchView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& 
         if (!found.page->results.artists.empty()) {
             draw_artists(fonts, *found.page);
         }
-        // The page's search number, not the newest: the old page stays clickable while a new search
-        // is out.
+        // Use page.search so stale results stay clickable during a new search.
         draw_page(*found.page, {.songs = "SONGS", .albums = "ALBUMS", .playlists = "PLAYLISTS"},
                   fonts, signed_in, link, menu);
     }
@@ -216,14 +213,22 @@ void SearchView::draw_artists(const Fonts& fonts, const SearchPage& page) {
             ImGui::SameLine(0.0f, grid.gap);
         }
         if (artist_tile(artist, i, grid, covers_) && !ends_double_click()) {
-            search_.open_artist(artist.id, artist.name);
-            artist_open_ = true;
-            // An older click's trouble stays behind; one still loading may yet say so.
-            item_newest_ = item_newest_ && player_ && player_->waiting();
-            results_scroll_ = ImGui::GetScrollY();
+            show_artist(artist.id, artist.name, ImGui::GetScrollY());
             ImGui::SetScrollY(0.0f);
         }
     }
+}
+
+void SearchView::show_artist(std::uint64_t id, std::string_view name,
+                             std::optional<float> results_scroll) {
+    if (id == 0) {
+        return;
+    }
+    search_.open_artist(id, name);
+    artist_open_ = true;
+    // An older click's trouble stays behind; one still loading may yet say so.
+    item_newest_ = item_newest_ && player_ && player_->waiting();
+    results_scroll_ = results_scroll.value_or(results_scroll_);
 }
 
 void SearchView::draw_open_artist(const Fonts& fonts, const DaemonState& state, bool signed_in,

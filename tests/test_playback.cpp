@@ -26,6 +26,7 @@ using namespace std::chrono_literals;
 using am::audio::AudioPath;
 using am::audio::SineGenerator;
 using am::common::CommandStatus;
+using am::common::PlaybackProblem;
 using am::common::PlaybackState;
 using am::common::QueueItem;
 using am::common::QueueList;
@@ -112,11 +113,13 @@ struct Fixture {
     std::vector<microseconds> page_seeks;
     std::vector<std::uint64_t> next_songs;
     std::vector<std::uint64_t> similar_asked;
+    std::vector<PlaybackProblem> problems;
     PlaybackState state_when_done = PlaybackState::Stopped;
     // Only given to Playback when `timed`, so other tests see every press load at once.
     std::chrono::steady_clock::time_point clock{};
     bool timed;
     int page_reloads = 0;
+    std::function<void()> on_request;
     bool page_has_token = true;
     std::optional<Playback> playback;
 
@@ -140,6 +143,9 @@ struct Fixture {
                     calls.emplace_back("request_song");
                     songs_requested.emplace_back(id, again);
                     loads_requested.push_back(load);
+                    if (on_request) {
+                        on_request();
+                    }
                     if (page_has_token) {
                         playback->page_asked();
                     }
@@ -174,6 +180,7 @@ struct Fixture {
                     ++page_reloads;
                 },
             .page_silent = [this] { calls.emplace_back("page_silent"); },
+            .problem_changed = [this] { problems.push_back(playback->problem()); },
             .now = timed ? std::function<std::chrono::steady_clock::time_point()>(
                                [this] { return clock; })
                          : nullptr,
@@ -527,7 +534,7 @@ TEST_CASE("a request during a switch or a seek is answered before it's done",
         f.playback->tick();
         CHECK(f.calls == std::vector<std::string>{"ack", "seeked"});
         CHECK(f.state_when_done == PlaybackState::Stopped);
-        CHECK(f.position() == 5s);
+        CHECK(f.position() == 0s); // and not where the seek was going
     }
     SECTION("a play during a seek that has already faded out") {
         Fixture f(
@@ -583,6 +590,27 @@ TEST_CASE("set_state() plays, pauses and stops what plays", "[playback]") {
     CHECK(f.audio->state() == PlaybackState::Stopped);
     CHECK(f.playback->state() == PlaybackState::Stopped);
     CHECK(f.calls.empty());
+}
+
+TEST_CASE("Stop, then Play before it has faded out, starts at 0", "[playback]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
+    f.audio->set_position_frames(std::uint64_t{20} * kRate);
+    CHECK(f.playback->set_state(PlaybackState::Stopped));
+    CHECK(f.playback->set_state(PlaybackState::Playing));
+    CHECK(f.audio->position_micros() == 0);
+}
+
+TEST_CASE("Stop during a seek ends at 0, and so does a Play right after it", "[playback][seek]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = false});
+    REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
+    CHECK(f.playback->set_state(PlaybackState::Stopped));
+    f.playback->tick();
+    CHECK_FALSE(f.playback->seeking());
+    CHECK(f.called("seeked"));
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.audio->position_micros() == 0);
+    CHECK(f.playback->set_state(PlaybackState::Playing));
+    CHECK(f.audio->position_micros() == 0);
 }
 
 TEST_CASE("a second load during a switch keeps the first one's play state", "[playback][switch]") {
@@ -926,7 +954,7 @@ TEST_CASE("what the page says, and what playback does about it", "[playback][pag
         CHECK(f.playback->judge(error_of(PageError::NotPlayable, first)) == PageVerdict::Skip);
     }
     SECTION("the other errors stop") {
-        for (const PageError error : {PageError::License, PageError::Other}) {
+        for (const PageError error : {PageError::License, PageError::SignIn, PageError::Other}) {
             CHECK(f.playback->judge(error_of(error, first)) == PageVerdict::Stop);
         }
     }
@@ -2492,6 +2520,26 @@ TEST_CASE("other errors are judged as before", "[playback][retry]") {
     CHECK(f.page_reloads == 0);
 }
 
+TEST_CASE("after too many requests the song stops, and nothing is asked for until Play (#825)",
+          "[playback][retry][problem]") {
+    SongFixture f({song(7), song(8)}, 0, true);
+    f.songs_requested.clear();
+    const std::uint64_t load = f.playback->song_load();
+    REQUIRE(f.playback->judge(error_of(PageError::TooManyRequests, load)) == PageVerdict::Stop);
+    f.playback->stop_song(am::daemon::problem_of(PageError::TooManyRequests));
+    CHECK(f.playback->problem() == PlaybackProblem::ServiceFailed);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    for (int i = 0; i < 10; ++i) {
+        f.advance(kPageSilence);
+        f.playback->tick();
+    }
+    CHECK(f.songs_requested.empty());
+    CHECK(f.page_reloads == 0);
+    CHECK(f.playback->song_id() == 7);
+    f.command(PlaybackState::Playing);
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+}
+
 TEST_CASE("a seek while a load waits to settle is refused and goes nowhere",
           "[playback][settle][seek]") {
     SongFixture f(ten_songs(), 0, true);
@@ -2815,6 +2863,41 @@ TEST_CASE("a song that ends goes on to the one the page has ready without stoppi
         f.playback->next_or_stop();
         CHECK(f.playback->switching());
     }
+}
+
+TEST_CASE("the page isn't given the next song while it may not play on (#406)", "[playback]") {
+    SongFixture f({song(1), song(2), song(3), song(4)});
+    f.playback->take_song(track_of(1, f.playback->song_load()).track);
+    f.playback->let_page_play_on(false);
+    CHECK(f.playback->next_song_id() == 2); // the page has it ready, so it plays on into it
+    CHECK(f.next_songs.empty());
+    f.playback->song_ended();
+    CHECK_FALSE(f.playback->switching());
+    CHECK(f.playback->song_id() == 2);
+    CHECK(f.playback->next_song_id() == 0);
+
+    f.playback->song_ended();
+    CHECK(f.playback->switching()); // song 3 loads anew
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 3);
+    CHECK(f.playback->next_song_id() == 0);
+
+    f.playback->let_page_play_on(true);
+    CHECK(f.next_songs == std::vector<std::uint64_t>{4});
+    f.playback->let_page_play_on(true);
+    CHECK(f.next_songs.size() == 1);
+}
+
+TEST_CASE("only a song the page went on to by itself plays on (#406)", "[playback]") {
+    SongFixture f({song(1), song(2), song(3)});
+    std::vector<bool> plays_on;
+    f.on_request = [&] { plays_on.push_back(f.playback->song_plays_on()); };
+    f.playback->song_ended();
+    CHECK(f.playback->press_next().status == CommandStatus::Ok);
+    f.playback->tick();
+    f.playback->retry_song();
+    CHECK(plays_on == std::vector<bool>{true, false, false});
+    CHECK_FALSE(f.playback->song_plays_on());
 }
 
 TEST_CASE("a song that ends stops when the browser can't play the next one (#652)", "[playback]") {
@@ -3287,4 +3370,88 @@ TEST_CASE("a client's songs are the user's, whoever it says added them", "[playb
     CHECK(f.playback->append(std::vector{posing}) == CommandStatus::Ok);
     CHECK(f.playback->play_next(std::vector{posing}) == CommandStatus::Ok);
     CHECK(f.added_by() == std::vector{User, User, User});
+}
+
+TEST_CASE("a song that waits for a token says so until the page is asked", "[playback][problem]") {
+    SongFixture f({song(1), song(2)});
+    f.problems.clear();
+    f.playback->song_waits_for_token();
+    f.playback->song_waits_for_token();
+    f.playback->page_asked();
+    CHECK(f.problems == std::vector{PlaybackProblem::GettingAccess, PlaybackProblem::None});
+}
+
+TEST_CASE("the reason a song stopped stays until something is played", "[playback][problem]") {
+    SongFixture f({song(1), song(2)});
+    f.playback->stop_song(PlaybackProblem::NoConnection);
+    CHECK(f.playback->problem() == PlaybackProblem::NoConnection);
+    f.playback->tick();
+    CHECK(f.playback->problem() == PlaybackProblem::NoConnection);
+    SECTION("the same song") { f.command(PlaybackState::Playing); }
+    SECTION("the next one") { REQUIRE(f.playback->next() == CommandStatus::Ok); }
+    CHECK(f.playback->problem() == PlaybackProblem::None);
+}
+
+TEST_CASE("a song that ends the queue is no problem", "[playback][problem]") {
+    SongFixture f({song(1)});
+    f.playback->song_ended();
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.playback->problem() == PlaybackProblem::None);
+}
+
+TEST_CASE("a good token ends only what it can fix", "[playback][problem]") {
+    SongFixture f({song(1)});
+    using enum PlaybackProblem;
+    for (const auto problem : {NoConnection, ServiceFailed, ClockWrong, AccessRefused, NoToken}) {
+        f.playback->stop_song(problem);
+        f.playback->token_is_fine(false);
+        CHECK(f.playback->problem() == None);
+        CHECK(f.playback->state() == PlaybackState::Stopped);
+    }
+    for (const auto problem : {KeyringLocked, NoKeyring}) {
+        f.playback->stop_song(problem);
+        f.playback->token_is_fine(false);
+        CHECK(f.playback->problem() == problem);
+        f.playback->token_is_fine(true);
+        CHECK(f.playback->problem() == None);
+    }
+    for (const auto problem : {SongFailed, SignInRefused}) {
+        f.playback->stop_song(problem);
+        f.playback->token_is_fine(true);
+        CHECK(f.playback->problem() == problem);
+    }
+    f.playback->song_waits_for_token();
+    f.playback->token_is_fine(true);
+    CHECK(f.playback->problem() == GettingAccess);
+}
+
+TEST_CASE("the page's errors have a reason a user can be told", "[playback][problem]") {
+    using am::daemon::problem_of;
+    CHECK(problem_of(PageError::Token) == PlaybackProblem::AccessRefused);
+    CHECK(problem_of(PageError::Network) == PlaybackProblem::NoConnection);
+    CHECK(problem_of(PageError::License) == PlaybackProblem::SongFailed);
+    CHECK(problem_of(PageError::SignIn) == PlaybackProblem::SignInRefused);
+}
+
+TEST_CASE("a refused sign-in stops the song until the user signs in or out (#300)",
+          "[playback][problem]") {
+    SongFixture f({song(1), song(2)});
+    // Not tried again or skipped: the next song would fail too.
+    REQUIRE(f.playback->judge(error_of(PageError::SignIn, f.playback->song_load())) ==
+            PageVerdict::Stop);
+    f.playback->stop_song(PlaybackProblem::SignInRefused);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    SECTION("signed in") {
+        CHECK(f.playback->on_signed_in() == CommandStatus::Ok);
+        CHECK(f.playback->problem() == PlaybackProblem::None);
+    }
+    SECTION("signed out") {
+        (void)f.playback->on_signed_out();
+        CHECK(f.playback->problem() == PlaybackProblem::None);
+    }
+    SECTION("another problem isn't the sign-in's") {
+        f.playback->stop_song(PlaybackProblem::NoConnection);
+        CHECK(f.playback->on_signed_in() == CommandStatus::Ok);
+        CHECK(f.playback->problem() == PlaybackProblem::NoConnection);
+    }
 }

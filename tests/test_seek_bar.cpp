@@ -140,6 +140,50 @@ TEST_CASE("the time under the mouse is in a tooltip (#745)", "[seek_bar]") {
     CHECK((tip == nullptr || !tip->Active));
 }
 
+TEST_CASE("a skip goes 10 seconds from the place shown, within the song (#747)", "[seek_bar]") {
+    Scene scene;
+    scene.position = 60'000'000;
+    scene.frame();
+    scene.bar.skip(0, scene.position, kLength, *scene.link);
+    CHECK_FALSE(scene.bar.asked());
+    scene.bar.skip(1, scene.position, kLength, *scene.link);
+    CHECK(scene.bar.shown(0) == 70'000'000);
+    // From there, though the daemon isn't there yet.
+    scene.bar.skip(1, scene.position, kLength, *scene.link);
+    CHECK(scene.bar.shown(0) == 80'000'000);
+    scene.bar.skip(-3, scene.position, kLength, *scene.link);
+    CHECK(scene.bar.shown(0) == 50'000'000);
+    scene.bar.skip(-9, scene.position, kLength, *scene.link);
+    CHECK(scene.bar.shown(1) == 0);
+    scene.bar.skip(99, scene.position, kLength, *scene.link);
+    CHECK(scene.bar.shown(0) == kLength);
+
+    SECTION("nothing is sent from the end it goes to") {
+        const am::client::RequestId before = scene.link->stop();
+        scene.bar.skip(1, scene.position, kLength, *scene.link);
+        SeekBar at_start;
+        at_start.skip(-1, 0, kLength, *scene.link);
+        CHECK_FALSE(at_start.asked());
+        CHECK(scene.link->stop() == before + 1);
+    }
+
+    SECTION("not without a song") {
+        SeekBar other;
+        other.skip(1, 0, 0, *scene.link);
+        CHECK_FALSE(other.asked());
+    }
+    SECTION("not while the bar is held") {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(kMiddle.x, kMiddle.y);
+        scene.frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        scene.frame();
+        REQUIRE(scene.bar.held());
+        scene.bar.skip(1, scene.position, kLength, *scene.link);
+        CHECK(scene.bar.shown(0) == kHalfway);
+    }
+}
+
 TEST_CASE("a result from before a reconnect doesn't end a pending seek", "[seek_bar]") {
     Scene scene;
     scene.state.last_result = CommandResult{5, Command::Pause, CommandOutcome::Ok};

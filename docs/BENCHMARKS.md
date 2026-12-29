@@ -181,6 +181,72 @@ uses 424 MB ([#524](https://github.com/scratterapp/scratter/issues/524)). A
 daemon that has been swapped out doesn't come back by itself, so start a new
 one once the PC is quiet.
 
+## QtWebEngine
+
+The Linux player on the system's QtWebEngine
+([#426](https://github.com/scratterapp/scratter/issues/426)) instead of CEF, held
+against the same [goals](#goals).
+
+On robbie's PC, 2026-12-27, a full song at volume 0 with the window closed, `main`
+at 1f537b9, two runs of 60 seconds each:
+
+| | CPU playing | CPU paused | Wake-ups paused | PSS playing |
+| --- | --- | --- | --- | --- |
+| QtWebEngine | 12.0% | 0.04% | 10 | 704 and 716 MB |
+| CEF, the same evening | 3.8% | 0.05% | 11 | 433 to 469 MB |
+
+One line per change since. These are from a cloud container (4 cores, Arch's
+qt6-webengine, no Widevine): a tone in a page as big as the player page, so they
+only compare with each other.
+
+| Date | Change | CPU playing | How fast the page's process grows |
+| --- | --- | --- | --- |
+| 2026-12-27 | `main` at 246144b, two runs | 13.4% and 13.7% | 4.4 MB a second |
+| 2026-12-27 | The page's address no longer holds the whole page, which Chromium copied with every block of audio, and the blocks are 4096 frames instead of 1024. Two runs | 5.1% and 5.2% | 0.9 MB a second |
+
+Then for 90 seconds, all three at once, now with the most the page's process owned
+(anonymous plus shared memory) and what it kept coming back to:
+
+| Date | Change | CPU playing | Most | Later |
+| --- | --- | --- | --- | --- |
+| 2026-12-27 | `main` at 246144b | 11.8% | 212 MB | 171 to 183 MB |
+| 2026-12-27 | The line above | 3.9% | 101 MB | 32 to 49 MB (in a 9-minute run) |
+| 2026-12-27 | JavaScript cleans up sooner | 4.1% | 44 MB | 30 to 44 MB |
+
+None of the three keeps growing: it's garbage that Chromium hasn't cleaned up yet.
+
+The last line's change also limits the downloads Chromium keeps in the daemon's
+memory. The tone downloads nothing, so the table doesn't show it. After 48 MB in 150
+pieces, then the last 24 pieces (7.7 MB) again:
+
+| Limit | Daemon's own memory | Pieces downloaded twice |
+| --- | --- | --- |
+| None | 66 MB | 0 |
+| 4 MB | 25 MB | 24 |
+| 8 MB | 30 MB | 2 |
+| 12 MB | 34 MB | 0 |
+| 16 MB, the one in use | 39 MB | 0 |
+| 24 MB | 47 MB | 0 |
+
+16 MB holds about 8 minutes at 256 kbps, so most songs can repeat without being
+downloaded again.
+
+Then with an `<audio>` element playing a tone, into a real PipeWire at 256 frames a
+step, two runs of 60 seconds each. These don't compare with the tables above, which
+had no element and no sound server:
+
+| Date | Change | CPU playing |
+| --- | --- | --- |
+| 2026-12-28 | The change above | 6.7% and 6.6% |
+| 2026-12-28 | Chromium's silent output asks the page for 4096 frames at a time instead of 1024 | 4.7% and 5.2% |
+
+These are from a cloud container, before the fixes to the worklet that came with the
+same change, and without the daemon's own PipeWire stream, which keeps PipeWire at
+1024 frames a step. After the fixes, three runs each in the same container, which was
+busier: 6.3%, 6.6% and 6.2%, against 8.0%, 8.4% and 8.6% without the change. On
+robbie's PC with Apple Music: 4.0% and 4.2% before the fixes and 4.1% to 4.3% with all
+but the last of them, against 4.4% and 4.8% without the change.
+
 ## Windows
 
 kero's laptop, 2026-12-24: Windows 11, Core i9-13900H (14 cores), 16 GB RAM,
@@ -305,6 +371,8 @@ python3 tools/relaunch/relaunch.py
 
 which plays `--clear-film`, opens the window 50 times (every other one closed
 cleanly, the rest with `kill -9`) and writes `relaunch-results/<date-time>/summary.txt`.
+On Linux one more window stays open the whole time, because closing the last one
+quits the daemon.
 
 On Windows, from a Developer PowerShell:
 

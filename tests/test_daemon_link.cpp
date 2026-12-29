@@ -1,19 +1,9 @@
-// Tests for am-ui's connection to the daemon (src/client/daemon_link.hpp) and
-// its telemetry reader (src/client/ui_state.hpp), issue #36.
-//
-// Starts the real daemon, as test_daemon.cpp does, and drives it the way the
-// window will: through DaemonLink, which runs its own thread. Two threads
-// share the link's state, so this file is also what linux-tsan checks for
-// data races in it.
-//
-// The last tests play a daemon with a bare IpcListener, to check the link
-// gives up on one that never answers or sends garbage, and takes only a
-// sign-in page address on 127.0.0.1.
-//
-// Linux-only for now, like test_daemon.cpp: it starts and kills the daemon
-// with posix_spawn and kill (daemon_process.hpp).
+// End-to-end tests for DaemonLink and TelemetryReader against the real daemon (also runs TSan).
+// Trailing tests use a bare IpcListener to simulate misbehaving daemons.
 
 #include "client/daemon_link.hpp"
+#include "client/daemon_starter.hpp"
+#include "client/quit_request.hpp"
 #include "client/ui_state.hpp"
 #include "daemon_process.hpp"
 #include "common/ipc_protocol.hpp"
@@ -28,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -35,6 +26,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -51,8 +43,6 @@ using am::test::Daemon;
 using am::test::RuntimeDir;
 using am::test::unique_name;
 
-// Stands in for the window's event loop: the link's wake callback pokes it,
-// and the test sleeps on it the way the window sleeps in SDL_WaitEvent.
 struct Window {
     std::mutex mutex;
     std::condition_variable woken;
@@ -68,9 +58,7 @@ struct Window {
         };
     }
 
-    // Waits until `done` is true for the link's state, checking after each
-    // wake. Also checks every 50 ms, so a missed wake shows up as a failed
-    // CHECK on `wakes` rather than a hang.
+    // Polls every 50 ms so a missed wake shows up as a failed CHECK on `wakes`, not a hang.
     bool wait_for(const DaemonLink& link, const std::function<bool(const DaemonState&)>& done,
                   std::chrono::milliseconds timeout = 5s) {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -91,13 +79,11 @@ struct Window {
 };
 
 DaemonLinkOptions options_for(const std::string& name) {
-    // Faster retries than the window's 1 s, so the test doesn't crawl.
     return {.name = name, .retry_interval = 100ms, .reply_timeout = 2s, .first_reply_timeout = 10s};
 }
 
 bool connected(const DaemonState& s) { return s.status == LinkStatus::Connected && s.has_playback; }
 
-// Waits for the answer to command `id` and returns how it ended.
 std::optional<CommandOutcome> outcome_of(Window& window, const DaemonLink& link, RequestId id) {
     std::optional<CommandOutcome> outcome;
     window.wait_for(link, [&](const DaemonState& s) {
@@ -110,7 +96,6 @@ std::optional<CommandOutcome> outcome_of(Window& window, const DaemonLink& link,
     return outcome;
 }
 
-// Calls update() once per "frame" until the snapshot passes `done`.
 bool telemetry_shows(TelemetryReader& reader, const DaemonLink& link,
                      const std::function<bool(const am::common::TelemetrySnapshot&)>& done) {
     const auto deadline = std::chrono::steady_clock::now() + 5s;
@@ -136,10 +121,8 @@ TEST_CASE("the window's link connects, sends commands and follows the state", "[
     REQUIRE(link.has_value());
     DaemonLink& l = **link;
 
-    // Hello, then the daemon's current state: playing at full volume.
     REQUIRE(window.wait_for(l, connected, 10s));
     DaemonState s = l.state();
-    // When the state arrived, which am-ui --print-startup-time reports (#89).
     CHECK(s.state_arrived_at >= started);
     CHECK(s.state_arrived_at <= std::chrono::steady_clock::now());
     CHECK(s.connection_count == 1);
@@ -148,7 +131,6 @@ TEST_CASE("the window's link connects, sends commands and follows the state", "[
     CHECK(s.volume_percent == 100);
     CHECK(window.wakes > 0);
 
-    // And what plays, which the daemon sends right after its state.
     CHECK(window.wait_for(l, [](const DaemonState& st) { return st.has_track; }));
     s = l.state();
     CHECK(s.track_source == am::common::TrackSource::Tone);
@@ -163,7 +145,6 @@ TEST_CASE("the window's link connects, sends commands and follows the state", "[
         reader, l, [](const auto& t) { return t.playback_state == PlaybackState::Playing; }));
     CHECK(reader.open_took().has_value()); // how long mapping the page took
 
-    // Pause: an Ack for that request, then the new state arrives by itself.
     CHECK(outcome_of(window, l, l.pause()) == CommandOutcome::Ok);
     CHECK(window.wait_for(
         l, [](const DaemonState& st) { return st.playback == PlaybackState::Paused; }));
@@ -174,10 +155,8 @@ TEST_CASE("the window's link connects, sends commands and follows the state", "[
     CHECK(window.wait_for(l, [](const DaemonState& st) { return st.volume_percent == 30; }));
     CHECK(telemetry_shows(reader, l, [](const auto& t) { return t.volume_percent == 30; }));
 
-    // The daemon says no, and the link passes that on.
     CHECK(outcome_of(window, l, l.set_volume(101)) == CommandOutcome::BadRequest);
 
-    // Toggle from paused plays.
     CHECK(outcome_of(window, l, l.toggle()) == CommandOutcome::Ok);
     CHECK(window.wait_for(
         l, [](const DaemonState& st) { return st.playback == PlaybackState::Playing; }));
@@ -187,10 +166,8 @@ TEST_CASE("the window's link connects, sends commands and follows the state", "[
         l, [](const DaemonState& st) { return st.playback == PlaybackState::Stopped; }));
     CHECK(outcome_of(window, l, l.play()) == CommandOutcome::Ok);
 
-    // The tone has no length, so there's nothing to seek in.
     CHECK(outcome_of(window, l, l.seek(10'000'000)) == CommandOutcome::NotSupported);
 
-    // Loading the tone starts it over; a daemon without CEF refuses the films.
     CHECK(outcome_of(window, l, l.load_track(am::common::TrackSource::Tone)) == CommandOutcome::Ok);
     if (!AM_DAEMON_HAS_CEF) {
         CHECK(outcome_of(window, l, l.load_track(am::common::TrackSource::ClearFilm)) ==
@@ -209,20 +186,12 @@ TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[
     DaemonLink& l = **link;
     REQUIRE(window.wait_for(l, connected, 10s));
 
-    // A song needs a catalog id, so the daemon turns away one without it.
     CHECK(outcome_of(window, l, l.load_song(0)) == CommandOutcome::BadRequest);
-    // A daemon without a browser reads the request and refuses the song. One
-    // with CEF would start it, which needs a display; test_daemon.cpp plays
-    // songs through CEF.
     if (!AM_DAEMON_PLAYS_SONGS) {
         CHECK(outcome_of(window, l, l.load_song(1440833098)) == CommandOutcome::NotSupported);
     }
-    // Nothing changed: the tone still plays.
     CHECK(l.state().track_source == am::common::TrackSource::Tone);
 
-    // Replacing the queue (#258): invalid lists get BadRequest locally without
-    // dropping the connection; valid tone items succeed; catalog items get
-    // NotSupported without a browser.
     CHECK(outcome_of(window, l, l.replace_queue({})) == CommandOutcome::BadRequest);
     const am::common::QueueItem tone{
         .catalog_id = 0, .source = am::common::TrackSource::Tone, .reserved = {}};
@@ -233,7 +202,6 @@ TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[
     CHECK(window.wait_for(
         l, [rev_before](const DaemonState& st) { return st.queue_revision != rev_before; }));
 
-    // Adding at the end (#466) leaves what's there and what plays.
     CHECK(outcome_of(window, l, l.append_queue({})) == CommandOutcome::BadRequest);
     CHECK(outcome_of(window, l, l.append_queue({tone})) == CommandOutcome::Ok);
     CHECK(window.wait_for(l, [](const DaemonState& st) {
@@ -244,9 +212,6 @@ TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[
                      l.append_queue(std::vector<am::common::QueueItem>(
                          am::common::kMaxQueueItems, tone))) == CommandOutcome::Failed);
 
-    // play_if_paused resumes playback after a successful ReplaceQueue while
-    // paused, without clobbering ReplaceQueue's CommandResult or unpausing on
-    // failure.
     REQUIRE(outcome_of(window, l, l.pause()) == CommandOutcome::Ok);
     REQUIRE(window.wait_for(
         l, [](const DaemonState& st) { return st.playback == PlaybackState::Paused; }));
@@ -290,7 +255,6 @@ TEST_CASE("the window's link seeks, and the new position arrives", "[daemon_link
         return t.pts_micros == 42'000'000 && t.duration_micros == 60'000'000;
     }));
 
-    // Past the end: the end, which for the looping tone is the start again.
     CHECK(outcome_of(window, l, l.seek(~std::uint64_t{0})) == CommandOutcome::Ok);
     CHECK(window.wait_for(l, [](const DaemonState& s) { return s.position_micros == 0; }));
 }
@@ -310,7 +274,6 @@ TEST_CASE("the window's link skips through the play queue", "[daemon_link][queue
         .catalog_id = 0, .source = am::common::TrackSource::Tone, .reserved = {}};
     REQUIRE(outcome_of(window, l, l.replace_queue({tone, tone, tone}, 1)) == CommandOutcome::Ok);
     CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Ok);
-    // Nothing after the last item: Next stops (#290), and Play starts it again.
     auto is = [](PlaybackState wanted) {
         return [wanted](const DaemonState& s) { return s.playback == wanted; };
     };
@@ -319,8 +282,7 @@ TEST_CASE("the window's link skips through the play queue", "[daemon_link][queue
     CHECK(outcome_of(window, l, l.play()) == CommandOutcome::Ok);
     CHECK(window.wait_for(l, is(PlaybackState::Playing)));
 
-    // Well into the last item, Previous starts it over... The seek is
-    // refused (Failed) until the switch to that item is done.
+    // Seek is refused until the switch to the new item finishes.
     bool sought = false;
     for (int i = 0; i < 50 && !sought; ++i) {
         sought = outcome_of(window, l, l.seek(30'000'000)) == CommandOutcome::Ok;
@@ -333,18 +295,12 @@ TEST_CASE("the window's link skips through the play queue", "[daemon_link][queue
         window.wait_for(l, [](const DaemonState& s) { return s.position_micros == 30'000'000; }));
     CHECK(outcome_of(window, l, l.previous()) == CommandOutcome::Ok);
     CHECK(window.wait_for(l, [](const DaemonState& s) { return s.position_micros == 0; }));
-    // ...and pressed again goes back one, to the middle item: one Next moves
-    // on to the last, and the one after it stops. Had the first press gone
-    // back instead of starting over, this would be the first item, and the
-    // second Next would move on to the last instead of stopping.
     CHECK(outcome_of(window, l, l.previous()) == CommandOutcome::Ok);
     CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Ok);
     CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Ok);
     CHECK(window.wait_for(l, is(PlaybackState::Stopped)));
 }
 
-// Repeat (#318). The daemon starts with it Off, answers Ok to a change and
-// broadcasts it, and the link follows the mode in the next state event.
 TEST_CASE("the window's link asks for a repeat mode and follows the state",
           "[daemon_link][repeat]") {
     RuntimeDir dir;
@@ -424,7 +380,6 @@ TEST_CASE("the window's link fetches the play queue when it changes, and follows
     REQUIRE(link.has_value());
     DaemonLink& l = **link;
     REQUIRE(window.wait_for(l, connected, 10s));
-    // The list the daemon has at the hello, fetched without anyone asking (#359).
     auto list_is_newest = [](const DaemonState& s) {
         return s.has_queue && s.queue_list && s.queue_list->revision == s.queue_revision;
     };
@@ -439,14 +394,12 @@ TEST_CASE("the window's link fetches the play queue when it changes, and follows
     CHECK(l.state().queue_list->current_index == 1);
     CHECK(window.wait_for(l, [](const DaemonState& s) { return s.track_queue_index == 1; }));
 
-    // Next moves the track's index; the queue itself is the same.
     const std::uint32_t revision = l.state().queue_revision;
     CHECK(outcome_of(window, l, l.next()) == CommandOutcome::Ok);
     CHECK(window.wait_for(l, [](const DaemonState& s) { return s.track_queue_index == 2; }));
     CHECK(l.state().queue_revision == revision);
     CHECK(list_is_newest(l.state()));
 
-    // Changes faster than the lists come: the link ends up with the newest.
     RequestId last = 0;
     for (std::size_t length = 1; length <= 5; ++length) {
         last = l.replace_queue(std::vector<am::common::QueueItem>(length, tone), 0);
@@ -461,8 +414,6 @@ TEST_CASE("the window's link fetches the play queue when it changes, and follows
     CHECK(l.state().status == LinkStatus::Connected);
 }
 
-// Editing the queue (#466), against a real daemon: each request reaches it as
-// the change it names.
 TEST_CASE("the window's link changes the play queue song by song", "[daemon_link][queue]") {
     using am::common::QueueItem;
     using am::common::TrackSource;
@@ -476,7 +427,6 @@ TEST_CASE("the window's link changes the play queue song by song", "[daemon_link
     DaemonLink& l = **link;
     REQUIRE(window.wait_for(l, connected, 10s));
 
-    // Told apart by their ids; the tone plays, so no browser is needed.
     const auto song = [](std::uint64_t id) {
         return QueueItem{.catalog_id = id, .source = TrackSource::Catalog, .reserved = {}};
     };
@@ -500,10 +450,8 @@ TEST_CASE("the window's link changes the play queue song by song", "[daemon_link
     CHECK(outcome_of(window, l, l.remove_from_queue(2, before)) == CommandOutcome::Ok);
     REQUIRE(becomes({0, 2, 1, 0}));
 
-    // The list it was about is gone: nothing happens.
     CHECK(outcome_of(window, l, l.remove_from_queue(2, before)) == CommandOutcome::Failed);
 
-    // Playing another item leaves the queue as it is, and plays when paused.
     CHECK(outcome_of(window, l, l.pause()) == CommandOutcome::Ok);
     const std::uint32_t revision = l.state().queue_revision;
     CHECK(outcome_of(window, l, l.play_from_queue(3, revision)) == CommandOutcome::Ok);
@@ -525,15 +473,11 @@ TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]
     REQUIRE(link.has_value());
     DaemonLink& l = **link;
     REQUIRE(window.wait_for(l, connected, 10s));
-    // Once the daemon has read the keyring: nobody, or no keyring at all.
     REQUIRE(window.wait_for(
         l, [](const DaemonState& s) { return s.has_auth && s.auth != AuthState::Checking; }));
     const AuthState settled = l.state().auth;
     CHECK((settled == AuthState::SignedOut || settled == AuthState::Unavailable));
 
-    // A daemon with a browser would start it and read the keyring for the
-    // developer token, so it's only asked when there's no keyring to keep the
-    // sign-in in.
     if (!AM_DAEMON_PLAYS_SONGS || settled != AuthState::SignedOut) {
         CHECK(outcome_of(window, l, l.sign_in()) == (settled == AuthState::SignedOut
                                                          ? CommandOutcome::NotSupported
@@ -543,10 +487,93 @@ TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]
     CHECK(outcome_of(window, l, l.sign_out()) ==
           (settled == AuthState::SignedOut ? CommandOutcome::Ok : CommandOutcome::Failed));
     CHECK(l.state().auth == settled);
-    // A check is always Ok, and changes nothing here: the keyring didn't
-    // refuse, so it isn't read again.
     CHECK(outcome_of(window, l, l.check_sign_in()) == CommandOutcome::Ok);
     CHECK(l.state().auth == settled);
+}
+
+TEST_CASE("the window's link quits the daemon", "[daemon_link]") {
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-quit";
+    Daemon daemon(name);
+    Window window;
+    auto link = DaemonLink::start(options_for(name), window.callback());
+    REQUIRE(link.has_value());
+    REQUIRE(window.wait_for(**link, connected, 10s));
+    CHECK_FALSE((*link)->state().daemon_quits);
+
+    CHECK(outcome_of(window, **link, (*link)->quit()) == CommandOutcome::Ok);
+    CHECK(window.wait_for(**link, [](const DaemonState& s) { return s.daemon_quits; }));
+    CHECK(daemon.wait_for_exit(10s) == 0);
+}
+
+TEST_CASE("a closed window tells its daemon, and doesn't wait for one that isn't coming",
+          "[daemon_link]") {
+    using am::client::DaemonStarter;
+    using am::client::tell_daemon_window_closed;
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-link-closed";
+    std::optional<int> exit_code;
+    int launches = 0;
+    DaemonStarter starter{[&] -> std::expected<DaemonStarter::Started, std::error_code> {
+        ++launches;
+        return DaemonStarter::Started{.exit_code = [&] { return exit_code; }, .log_path = {}};
+    }};
+    const auto began = std::chrono::steady_clock::now();
+
+    SECTION("one that's there") {
+        Daemon daemon(name);
+        auto reactor = am::pal::Reactor::create();
+        REQUIRE(reactor.has_value());
+        while (!am::pal::IpcChannel::connect(*reactor, name)) { // until it's listening
+            REQUIRE(std::chrono::steady_clock::now() - began < 5s);
+            std::this_thread::sleep_for(10ms);
+        }
+        Window window;
+        auto link = DaemonLink::start(options_for(name), window.callback());
+        REQUIRE(link.has_value());
+        SECTION("quits, also when the window closes before it's connected") {
+            tell_daemon_window_closed(**link, starter, 10s);
+            CHECK(daemon.wait_for_exit(10s) == 0);
+        }
+        SECTION("plays on when another window is open") {
+            Window other;
+            auto other_link = DaemonLink::start(options_for(name), other.callback());
+            REQUIRE(other_link.has_value());
+            REQUIRE(other.wait_for(**other_link, connected, 10s));
+            tell_daemon_window_closed(**link, starter, 10s);
+            CHECK_FALSE((*other_link)->state().daemon_quits);
+            CHECK(outcome_of(other, **other_link, (*other_link)->pause()) == CommandOutcome::Ok);
+        }
+    }
+    SECTION("none, and none is started") {
+        Window window;
+        auto link = DaemonLink::start(options_for(name), window.callback());
+        REQUIRE(link.has_value());
+        tell_daemon_window_closed(**link, starter, 10s);
+        CHECK(launches == 0);
+    }
+    SECTION("one that the window has just started") {
+        Window window;
+        auto link = DaemonLink::start(options_for(name), window.callback());
+        REQUIRE(link.has_value());
+        starter.start();
+        SECTION("and that comes up") {
+            Daemon daemon(name);
+            tell_daemon_window_closed(**link, starter, 10s);
+            CHECK(daemon.wait_for_exit(10s) == 0);
+        }
+        SECTION("and that fails") {
+            exit_code = 1;
+            tell_daemon_window_closed(**link, starter, 10s);
+        }
+        SECTION("while one is still on its way out") {
+            exit_code = am::client::kDaemonAlreadyRunning;
+            tell_daemon_window_closed(**link, starter, 10s);
+            CHECK(launches == 1);
+        }
+        SECTION("and that hangs") { tell_daemon_window_closed(**link, starter, 200ms); }
+    }
+    CHECK(std::chrono::steady_clock::now() - began < 9s);
 }
 
 TEST_CASE("the window's link says when the daemon isn't running and reconnects", "[daemon_link]") {
@@ -559,8 +586,7 @@ TEST_CASE("the window's link says when the daemon isn't running and reconnects",
     DaemonLink& l = **link;
     TelemetryReader reader(name);
 
-    // No daemon yet. Commands fail at once instead of waiting for one.
-    std::this_thread::sleep_for(300ms); // a few retries
+    std::this_thread::sleep_for(300ms);
     CHECK(l.state().status == LinkStatus::NotRunning);
     CHECK(l.state().connection_count == 0);
     CHECK(outcome_of(window, l, l.play()) == CommandOutcome::NotConnected);
@@ -576,22 +602,18 @@ TEST_CASE("the window's link says when the daemon isn't running and reconnects",
     CHECK(window.wait_for(
         l, [](const DaemonState& st) { return st.playback == PlaybackState::Paused; }));
 
-    // Kill it the hard way, as a crash would. The link notices the hang-up
-    // and the reader lets go of the dead daemon's page.
-    daemon.reset(); // SIGKILL and wait
+    daemon.reset();
     REQUIRE(window.wait_for(
         l, [](const DaemonState& st) { return st.status == LinkStatus::NotRunning; }));
     {
         const DaemonState st = l.state();
-        CHECK(st.has_playback); // the last state stays, for the window to grey out
+        CHECK(st.has_playback);
         CHECK(st.playback == PlaybackState::Paused);
     }
     reader.update(l.state());
     CHECK_FALSE(reader.mapped());
     CHECK_FALSE(reader.fresh());
 
-    // A new daemon starts playing again. The link finds it by itself, and the
-    // reader maps the new daemon's page, not the old one.
     daemon.emplace(name);
     REQUIRE(window.wait_for(
         l, [](const DaemonState& st) { return connected(st) && st.connection_count == 2; }, 10s));
@@ -600,8 +622,7 @@ TEST_CASE("the window's link says when the daemon isn't running and reconnects",
     CHECK(telemetry_shows(
         reader, l, [](const auto& t) { return t.playback_state == PlaybackState::Playing; }));
     CHECK(reader.mapped());
-    // The new connection asks for its own queue again, even when the new
-    // daemon's revision is the one the old one had (QueueFetch::reset).
+    // Re-fetches even if the restarted daemon starts at the same revision (QueueFetch::reset).
     CHECK(window.wait_for(l, [](const DaemonState& s) {
         return s.has_queue && s.queue_list && s.queue_list->revision == s.queue_revision;
     }));
@@ -609,13 +630,7 @@ TEST_CASE("the window's link says when the daemon isn't running and reconnects",
 
 namespace {
 
-// Listens like the daemon but doesn't behave like it: says nothing at all,
-// answers the hello with 32 bytes of junk, answers it and then sends a
-// SignInPageEvent with `page`, which no daemon sends unasked, or answers it
-// and a QueueChangedEvent (revision 5) but refuses the first QueueGetReq,
-// sending a TrackChangedEvent after it, and lists the queue for the next
-// (`queue_requests` counts them). Runs its own
-// reactor thread. Made on the heap so the callbacks' `this` stays put.
+// Fake daemon on its own reactor thread. Heap-allocated so callbacks keep a stable `this`.
 struct BrokenDaemon {
     enum class Mode { Silent, Garbage, SignInPage, NakFirstQueueGet };
 
@@ -676,9 +691,6 @@ struct BrokenDaemon {
                                        .header_crc32c = 0};
     }
 
-    // Mode::NakFirstQueueGet: hello, then the queue's revision; the first
-    // QueueGetReq is refused and a TrackChangedEvent follows; the next one
-    // gets an empty list at that revision.
     void answer_queue_script(IpcChannel* channel, std::span<const std::byte> frame) {
         using am::common::Opcode;
         const auto request = am::common::validate_frame(frame);
@@ -790,11 +802,10 @@ TEST_CASE("the window's link asks for the queue again after the daemon refused i
     auto link = DaemonLink::start(options, window.callback());
     REQUIRE(link.has_value());
     DaemonLink& l = **link;
-    // This daemon sends no playback state, so `connected` would never hold.
+    // BrokenDaemon sends no playback state, so `connected` would never hold.
     REQUIRE(window.wait_for(
         l, [](const DaemonState& s) { return s.status == LinkStatus::Connected && s.has_queue; },
         10s));
-    // The TrackChangedEvent after the refusal makes it ask once more.
     CHECK(window.wait_for(l, [](const DaemonState& s) { return s.queue_list != nullptr; }, 10s));
     CHECK(daemon->queue_requests.load() == 2);
     CHECK(l.state().queue_list->revision == 5);

@@ -35,17 +35,22 @@ struct Shortcut {
 constexpr std::array kShortcuts{
     Shortcut{.keys = "Space", .what = "Play or pause"},
     Shortcut{.keys = "Left, Right", .what = "Previous or next song"},
+    Shortcut{.keys = "Shift+Left, Right", .what = "10 seconds back or forward"},
     Shortcut{.keys = "Up, Down", .what = "Volume"},
     Shortcut{.keys = "M", .what = "Mute"},
+    Shortcut{.keys = "S, R", .what = "Shuffle, repeat"},
+    Shortcut{.keys = "Q", .what = "Show or hide the queue"},
     Shortcut{.keys = "Ctrl+F", .what = "Find a song in the open playlist, or an album"},
     Shortcut{.keys = "Ctrl+Shift+F", .what = "Find a playlist"},
+    Shortcut{.keys = "Ctrl+1 to 5", .what = "Home, Search, Albums, Songs and Settings"},
     Shortcut{.keys = "Ctrl+M", .what = "Mini player, and back; the wheel over it is the volume"},
     Shortcut{.keys = "Tab", .what = "Move between buttons, then Space presses one"},
     Shortcut{.keys = "Esc", .what = "Give the keys back to the player, or leave Now playing"},
+    Shortcut{.keys = "Ctrl+Q", .what = "Quit and stop the music"},
 };
 
 void draw_shortcuts() {
-    const float what_x = ImGui::GetCursorPosX() + ImGui::GetFontSize() * 7.0f;
+    const float what_x = ImGui::GetCursorPosX() + ImGui::GetFontSize() * 8.5f;
     for (const Shortcut& shortcut : kShortcuts) {
         ImGui::TextUnformatted(shortcut.keys);
         ImGui::SameLine(what_x);
@@ -150,13 +155,20 @@ void SettingsView::draw_themes() {
         }
         const bool picked = theme_ == theme.id;
         if (picked || ImGui::IsItemHovered()) {
-            draw.AddRectFilled(at, far, to_u32(picked ? kRaised : kSurface), em * 0.5f);
+            draw.AddRectFilled(at, far, to_u32(picked ? kRaised : kHover), em * 0.5f);
         }
         const Palette& colors = theme.colors;
         const ImVec2 card{at.x + em * 0.7f, at.y + em * 0.6f};
         const ImVec2 card_far{card.x + em * 3.0f, far.y - em * 0.6f};
-        draw.AddRectFilled(card, card_far, to_u32(colors.background), em * 0.3f);
-        draw.AddRect(card, card_far, to_u32(kTextDim, 0.5f), em * 0.3f);
+        if (theme.layout == Layout::Sleeve) { // a made-up cover's
+            draw.AddRectFilledMultiColor(card, card_far, IM_COL32(94, 45, 52, 255),
+                                         IM_COL32(128, 62, 28, 255), IM_COL32(52, 34, 78, 255),
+                                         IM_COL32(74, 38, 62, 255));
+        } else {
+            draw.AddRectFilled(card, card_far, to_u32(colors.background), em * 0.3f);
+        }
+        draw.AddRect(card, card_far, to_u32(kTextDim, 0.5f),
+                     theme.layout == Layout::Sleeve ? 0.0f : em * 0.3f);
         const float middle = (card.y + card_far.y) * 0.5f;
         draw.AddRectFilled({card.x + em * 0.5f, middle - em * 0.35f},
                            {card.x + em * 1.9f, middle - em * 0.15f}, to_u32(colors.text));

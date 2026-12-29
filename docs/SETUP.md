@@ -9,6 +9,13 @@ build. The libraries listed under
 when you start on the matching module. System libraries come through `pkg-config`
 and small source libraries through `FetchContent` (decided on the roadmap, #6).
 
+After cloning, turn on the commit hook once. It refuses a commit message with AI
+attribution, which CI would otherwise only find after the push. It needs Python 3:
+
+```sh
+git config core.hooksPath .githooks
+```
+
 ## Arch Linux
 
 Needed now:
@@ -56,7 +63,7 @@ Later, by module:
 | Tooling | `lldb` (debugger), `playerctl` (testing MPRIS) |
 
 SDL3, Dear ImGui and CEF aren't installed from pacman: CMake fetches SDL3 and
-ImGui itself (`src/client/CMakeLists.txt`). CEF is built from source with AAC turned on (the prebuilt
+ImGui itself (versions in `cmake/Dependencies.cmake`). CEF is built from source with AAC turned on (the prebuilt
 downloads can't decode Apple Music's audio) and unpacked into `third_party/cef/`
 (git-ignored). [`CEF.md`](CEF.md) has the build recipe (spec section 3.1.1 says
 why). Once it's there, the `linux-cef` preset builds the daemon with it, and CEF needs a Widevine CDM that a browser installed
@@ -173,7 +180,8 @@ cmake --preset linux-debug -DAM_TOKEN_URL=https://example.org/token -DAM_TOKEN_T
 
 Both are empty by default, and then nothing is downloaded. The address
 has to start with `https://`. An imported token is kept until its last 5 days,
-unless Apple refuses it.
+unless Apple refuses it. Before you give an address to a build other people get, do
+the real-song test in the [release checklist](release-checklist.md#blockers).
 
 ## Windows 10/11
 

@@ -35,6 +35,7 @@
 #include "common/https_url.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -62,7 +63,10 @@ inline constexpr std::array<std::string_view, 2> kPlayerDomains{"apple.com", "mz
 // followed. It covers what the page asks for itself, not what a frame of
 // Apple's does: that frame has its own policy, and never the developer token.
 // Nor does it stop <link rel=preconnect> or WebRTC, which don't ask allows()
-// either: a hostile script in the page could still reach another server.
+// either (#531). In QtWebEngine a WebRTC switch and proxy rules stop those, but
+// the rules go when the person has a proxy we can't put in them
+// (qt_web_view_proxy.hpp). CEF only has the switch, which stops WebRTC over UDP:
+// preconnect and TURN over TCP still get out.
 inline constexpr std::string_view kPlayerSitesPolicy =
     "default-src blob: data: 'unsafe-inline' 'unsafe-eval' https://apple.com https://*.apple.com "
     "https://mzstatic.com https://*.mzstatic.com";
@@ -133,5 +137,24 @@ inline constexpr std::array<std::string_view, 3> kFilmHosts{
     const std::optional<std::string_view> host = https_host(url);
     return host.has_value() && is_allowed_host(*host, sites);
 }
+
+// Keeps MusicKit from signing the user out at Apple by itself (#767). It does that when Apple
+// refuses a song, and a refused developer token gets the same answer as a bad sign-in. So while the
+// page has the user's sign-in, that request is refused. Set it before the page hears of the change:
+// a Sign out by the user then goes through. If a new sign-in comes before that request is out, it's
+// refused too: the user is signed out here, but Apple doesn't hear of it. Safe from any thread.
+class SignOutGuard {
+  public:
+    void set_signed_in(bool signed_in) noexcept { signed_in_.store(signed_in); }
+    [[nodiscard]] bool refuses(std::string_view url) const noexcept {
+        constexpr std::string_view kSignOut = "/webPlayerLogout";
+        url = url.substr(0, url.find_first_of("?#"));
+        return signed_in_.load() && url.size() >= kSignOut.size() &&
+               common::same_ignoring_case(url.substr(url.size() - kSignOut.size()), kSignOut);
+    }
+
+  private:
+    std::atomic<bool> signed_in_{false};
+};
 
 } // namespace am::daemon

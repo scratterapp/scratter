@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using namespace std::chrono_literals;
@@ -36,7 +37,6 @@ namespace {
 const fs::path kShell = "/bin/sh";
 constexpr const char* kLogName = "daemon.log";
 
-// A state folder of the test's own, gone afterwards.
 struct StateFolder {
     fs::path root;
     fs::path log;
@@ -87,16 +87,40 @@ TEST_CASE("launch_daemon logs what it prints and gives its exit code", "[daemon_
     REQUIRE(daemon.has_value());
     CHECK(daemon->log_path() == state.log);
     CHECK(wait_for_exit(*daemon) == 3);
-    CHECK(daemon->exit_code() == 3); // and again, once it's been collected
+    CHECK(daemon->exit_code() == 3);
     CHECK(read(state.log) == "one\ntwo\n");
     CHECK(fs::status(state.log).permissions() == (fs::perms::owner_read | fs::perms::owner_write));
 
-    // The next start keeps that log as .old.
     daemon = launch_script("echo three");
     REQUIRE(daemon.has_value());
     CHECK(wait_for_exit(*daemon) == 0);
     CHECK(read(state.log) == "three\n");
     CHECK(read(state.old) == "one\ntwo\n");
+}
+
+TEST_CASE("a second daemon doesn't push out the running one's log", "[daemon_launch]") {
+    const StateFolder state;
+    REQUIRE(::mkfifo((state.root / "go").c_str(), 0600) == 0);
+    auto running =
+        launch_script("echo first; read x < " + (state.root / "go").string() + "; echo last");
+    REQUIRE(running.has_value());
+    for (int i = 0; i < 2; ++i) {
+        auto second = launch_script("echo second; exit 3");
+        REQUIRE(second.has_value());
+        CHECK(wait_for_exit(*second) == 3);
+    }
+    CHECK_FALSE(fs::exists(state.old));
+    std::ofstream(state.root / "go") << "\n";
+    CHECK(wait_for_exit(*running) == 0);
+    const std::string kept = read(state.log);
+    CHECK(kept.contains("first\n"));
+    CHECK(kept.ends_with("last\n"));
+
+    auto next = launch_script("echo next");
+    REQUIRE(next.has_value());
+    CHECK(wait_for_exit(*next) == 0);
+    CHECK(read(state.log) == "next\n");
+    CHECK(read(state.old) == kept);
 }
 
 TEST_CASE("a daemon that was killed gives a code of its own", "[daemon_launch]") {
@@ -196,6 +220,6 @@ TEST_CASE("launch_daemon says what's wrong", "[daemon_launch]") {
     REQUIRE_FALSE(bad.has_value());
     CHECK(bad.error() == std::errc::invalid_argument);
 
-    CHECK(read(state.log) == "the last run"); // kept: nothing ran since
+    CHECK(read(state.log) == "the last run");
     CHECK_FALSE(fs::exists(state.old));
 }

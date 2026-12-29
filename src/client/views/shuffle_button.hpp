@@ -1,8 +1,5 @@
 #pragma once
 
-// The shuffle button (#468) the now-playing view and the library's player bar
-// both draw, beside the repeat button (repeat_button.hpp) and with its rules.
-
 #include "client/daemon_link.hpp"
 #include "client/ui_state.hpp"
 
@@ -11,23 +8,19 @@
 
 namespace am::client {
 
-// A round button, lit while shuffle is on; a click turns it over with one
-// QueueShuffleReq. It shows what it asked for until the daemon's state shows it,
-// the daemon refuses, or a newer answer arrives.
+// Optimistically displays requested state until daemon confirms, refuses, or supersedes.
 class ShuffleButton {
   public:
-    // Once a frame, before draw() and shown().
     void follow(const DaemonState& state);
 
-    // The button at the cursor, `radius` in size. It works with nothing
-    // loaded, so it is never disabled.
     void draw(const char* id, float radius, DaemonLink& link);
 
-    // Whether the button is lit.
+    void press(DaemonLink& link);
+    void turn_on(DaemonLink& link);
+
     [[nodiscard]] bool shown() const noexcept { return shown_; }
 
-    // The request a click sent, once: the library view keeps naming the playlist
-    // that plays when its songs only change order.
+    // Returned once so library view keeps naming the active playlist across reshuffles.
     [[nodiscard]] std::optional<RequestId> take_request() {
         return std::exchange(sent_, std::nullopt);
     }

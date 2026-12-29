@@ -53,7 +53,7 @@ int main(int argc, char** argv) {
     std::size_t rendered = 0;
     const auto started = Clock::now();
     for (std::size_t c = 0; c < callbacks; ++c) {
-        while (written < rendered + AudioPath::kTargetFrames) {
+        while (written < rendered + audio->target_frames()) {
             written += audio->write_planar(packet, AudioPath::kPacketFrames);
         }
         audio->render(out);

@@ -150,11 +150,12 @@ TEST_CASE("the web view serves only the player page, and keeps to page_policy.hp
 
 TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
     Host host;
+    am::daemon::SignOutGuard sign_out;
     BrowserHostOptions options;
     options.sample_rate_hz = 44100;
     options.profile_dir = "profile";
     auto audio = std::make_unique<am::audio::AudioPath>(44100);
-    auto view = am::daemon::web_view_options(options, host.inbox, 7, *audio);
+    auto view = am::daemon::web_view_options(options, host.inbox, 7, *audio, sign_out);
     CHECK(view.page_origin == "https://player.invalid/");
     CHECK(kPlayer.starts_with(view.page_origin));
     CHECK(view.user_data_dir == "profile");
@@ -166,12 +167,28 @@ TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
                      "--disable-features=HardwareMediaKeyHandling",
                      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                      "--webrtc-ip-handling-policy=disable_non_proxied_udp"};
-    CHECK(view.browser_arguments == switches);
+    CHECK(am::daemon::player_proxy_bypass_list() ==
+          "<-loopback>;apple.com;*.apple.com;mzstatic.com;*.mzstatic.com");
+    Strings online_switches = switches;
+#ifdef AM_WEB_VIEW_ASKS_LATE
+    online_switches.emplace_back(am::daemon::kOfflineSwitch);
+    online_switches.push_back("--proxy-bypass-list=" + am::daemon::player_proxy_bypass_list());
+#endif
+    CHECK(view.browser_arguments == online_switches);
     REQUIRE(view.page);
     CHECK(view.page(kPlayerUrl).has_value());
     REQUIRE(view.allows);
     CHECK(!view.allows(UrlRequest{
         .window = WebViewWindow::Page, .use = UrlUse::Fetch, .url = "https://evil.example/"}));
+    const UrlRequest logout{.window = WebViewWindow::Page,
+                            .use = UrlUse::Fetch,
+                            .url = "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/"
+                                   "webPlayerLogout"};
+    CHECK(view.allows(logout));
+    sign_out.set_signed_in(true);
+    CHECK_FALSE(view.allows(logout));
+    sign_out.set_signed_in(false); // the user signed out
+    CHECK(view.allows(logout));
     REQUIRE(view.on_audio);
     REQUIRE(view.on_page_line);
     REQUIRE(view.on_load_start);
@@ -205,16 +222,17 @@ TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
 
     // Offline (tests only) adds a switch that keeps it off the network.
     options.offline = true;
-    auto offline = am::daemon::web_view_options(options, host.inbox, 8, *audio);
+    auto offline = am::daemon::web_view_options(options, host.inbox, 8, *audio, sign_out);
     switches.emplace_back(am::daemon::kOfflineSwitch);
     CHECK(offline.browser_arguments == switches);
 }
 
 TEST_CASE("the web view's audio goes into the audio path, as CEF's does") {
     Host host;
+    const am::daemon::SignOutGuard sign_out;
     const BrowserHostOptions options;
     auto audio = std::make_unique<am::audio::AudioPath>(48000);
-    auto view = am::daemon::web_view_options(options, host.inbox, 1, *audio);
+    auto view = am::daemon::web_view_options(options, host.inbox, 1, *audio, sign_out);
     REQUIRE(view.on_audio);
 
     // A whole ring buffer's worth and a packet more: the packet that doesn't
@@ -223,8 +241,7 @@ TEST_CASE("the web view's audio goes into the audio path, as CEF's does") {
     const std::vector<float> left(kPacket, 0.25F);
     const std::vector<float> right(kPacket, -0.25F);
     const float* channels[2] = {left.data(), right.data()};
-    for (std::size_t written = 0; written <= am::audio::AudioPath::kCapacityFrames;
-         written += kPacket) {
+    for (std::size_t written = 0; written <= audio->capacity_frames(); written += kPacket) {
         view.on_audio(channels, kPacket);
     }
     CHECK(audio->dropped_frames() == kPacket);

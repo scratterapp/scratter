@@ -49,6 +49,10 @@ These have to be settled before the first public binary.
   should be used through Apple's software; every third-party client lives with
   that, but the README should be honest about it and the app should stay inside
   the Non-goals (one stream per account, no scraping, respect `429` rate limits).
+- [ ] **Downloaded tokens are tried with real songs before a build sets `AM_TOKEN_URL`.**
+  The page has to get a new token between songs without a stop, on a real Apple Music
+  account with two short-lived tokens. So far that's only been tried against a stand-in
+  for Apple (#786, #406).
 
 ## Licenses for what we bundle
 

@@ -109,6 +109,59 @@ void SongMenu::follow(const DaemonState& state) {
         }
     }
     read_answer(state);
+    if (going_to_album_ && !signed_in_) {
+        stay_here(); // an album's songs need the sign-in
+    }
+    read_found();
+}
+
+void SongMenu::read_found() {
+    if (catalog_ == nullptr || going_from_.empty()) {
+        return;
+    }
+    std::optional<FoundParent> found = catalog_->take_parent();
+    if (!found) {
+        return;
+    }
+    const bool album = found->kind == net::SongParent::Album;
+    const std::string from = std::exchange(going_from_, {});
+    going_to_album_ = false;
+    if (!note_failed_) {
+        note_.clear(); // "Looking for ..."
+    }
+    if (!found->problem.empty()) {
+        say(std::string{album ? "Couldn't find the album of " : "Couldn't find the artist of "} +
+                from + ": " + found->problem,
+            true);
+    } else if (!album) {
+        artist_ = Artist{.id = found->artist_id, .name = std::move(found->name)};
+    } else {
+        found_album_ = ShownItem{.kind = net::HomeItemKind::Album,
+                                 .id = std::move(found->id),
+                                 .name = std::move(found->name),
+                                 .by = std::move(found->by),
+                                 .href = std::move(found->href),
+                                 .artwork_url = std::move(found->artwork_url),
+                                 .artwork_width = found->artwork_width};
+    }
+}
+
+std::optional<ShownItem> SongMenu::take_shown() {
+    return std::exchange(shown_ ? shown_ : found_album_, std::nullopt);
+}
+
+void SongMenu::stay_here() {
+    artist_.reset(); // found this very frame
+    found_album_.reset();
+    if (catalog_ == nullptr || going_from_.empty()) {
+        return;
+    }
+    going_from_.clear();
+    going_to_album_ = false;
+    catalog_->forget_parent();
+    if (!note_failed_) {
+        note_.clear();
+    }
 }
 
 void SongMenu::read_saved() {
@@ -190,8 +243,8 @@ SongMenu::Menu SongMenu::menu(bool song, std::string_view href) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 0.8f, em * 0.7f});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {em * 0.8f, em * 0.6f});
     // The usual highlight is the popup's own color, so it wouldn't show.
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, palette::kSurface);
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, palette::kSurface);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, palette::kHover);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, palette::kHover);
     result.open = ImGui::BeginPopupContextItem();
     if (result.open) {
         if (ImGui::IsWindowAppearing()) {
@@ -213,6 +266,7 @@ SongMenu::Menu SongMenu::menu(bool song, std::string_view href) {
         draw_save_entries(song);
         if (song) {
             draw_playlists();
+            draw_go_to();
             draw_copy_link(song_link(opened_id_));
         } else {
             draw_copy_link(item_link(save_href_));
@@ -290,6 +344,7 @@ bool SongMenu::draw_item(const net::HomeItem& item, std::string_view name, bool 
         opened_title_ = opened_item_.name;
     }
     if (shown.show) {
+        stay_here(); // instead of what a Go to finds
         note_failed_ = false;
         note_.clear();
         if (signed_in) {
@@ -442,6 +497,32 @@ void SongMenu::draw_playlists() {
     ImGui::EndMenu();
 }
 
+void SongMenu::draw_go_to() {
+    if (catalog_ == nullptr) {
+        return;
+    }
+    for (const net::SongParent parent : {net::SongParent::Artist, net::SongParent::Album}) {
+        const bool album = parent == net::SongParent::Album;
+        if (!ImGui::MenuItem(album ? "Go to album" : "Go to artist")) {
+            continue;
+        }
+        picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+        stay_here(); // the one picked before
+        note_failed_ = false;
+        note_.clear();
+        if (album && !signed_in_) {
+            say("Sign in to see the songs of albums and playlists", true);
+            continue;
+        }
+        going_from_ = in_quotes(opened_title_);
+        going_to_album_ = album;
+        catalog_->find_parent(opened_id_, parent);
+        say(std::string{album ? "Looking for the album of " : "Looking for the artist of "} +
+                going_from_ + "\xE2\x80\xA6",
+            false, 60.0);
+    }
+}
+
 void SongMenu::draw_save_entries(bool song) {
     // A library's albums and playlists, and stations, have no catalog address.
     const std::optional<net::CatalogRef> item =
@@ -485,7 +566,7 @@ void SongMenu::draw_dialog() {
     constexpr ImGuiWindowFlags kDialogFlags =
         flags(ImGuiWindowFlags_NoTitleBar, ImGuiWindowFlags_AlwaysAutoResize,
               ImGuiWindowFlags_NoMove, ImGuiWindowFlags_NoSavedSettings);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, palette::kSurface);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, opaque(palette::kSurface));
     ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, ImVec4{}); // the shade instead
     const bool open = ImGui::BeginPopupModal(kNewPlaylistDialog, nullptr, kDialogFlags);
     ImGui::PopStyleColor(2);
@@ -542,7 +623,7 @@ void SongMenu::draw_note(float center_x, float bottom, float max_width) {
     const ImVec2 at{center_x - width * 0.5f - pad.x, bottom - em - pad.y * 2.0f};
     // Over the panels, which are windows of their own.
     ImDrawList& draw = *ImGui::GetForegroundDrawList();
-    draw.AddRectFilled(at, {at.x + width + pad.x * 2.0f, bottom}, to_u32(palette::kRaised),
+    draw.AddRectFilled(at, {at.x + width + pad.x * 2.0f, bottom}, to_u32(palette::kPopup),
                        em * 0.6f);
     draw_fitted(draw, {at.x + pad.x, at.y + pad.y}, note_, width,
                 to_u32(note_failed_ ? palette::kAlert : palette::kText));

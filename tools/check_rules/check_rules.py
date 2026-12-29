@@ -2,12 +2,13 @@
 """Checks the repo rules that would otherwise rest on people and agents remembering them.
 
     tools/check_rules/check_rules.py all
-    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | doc-paths | app-name | banned | proc-reads | proc-reads
+    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | secrets | conflict-markers | doc-paths | app-name | banned | proc-reads | cloexec | ci-workflows | client-platform-words | long-strings
     tools/check_rules/check_rules.py commits BASE HEAD
+    tools/check_rules/check_rules.py commit-msg FILE
     tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
     tools/check_rules/check_rules.py clean-description < description
 
-all runs every check except commits; ctest runs it too (the check_rules test),
+all runs every check of the files in the repo; ctest runs it too (the check_rules test),
 so a local test run catches what CI's rules job would.
 
 includes: shared code (the folders below, plus src/pal/interfaces) includes no
@@ -29,6 +30,12 @@ and runs.
 
 tracked: git tracks no credentials, tokens, keys, CEF binaries or Widevine
 files (the CEF patches in third_party/cef-patches/ are allowed).
+
+secrets: no file git tracks holds a signed JWT, such as a developer token, or
+a private key, such as the MusicKit one. The line it prints leaves out the
+secret, because CI's log would show it. A test puts its made-up ones together
+from pieces or keeps them shorter than a real one. A Music-User-Token has no
+fixed form, so this can't find one.
 
 conflict-markers: no text file git tracks has a line a merge or rebase left
 behind: "<<<<<<< ", "||||||| ", ">>>>>>> ", or "=======" alone. The compiler
@@ -58,6 +65,27 @@ proc-reads: no std::istreambuf_iterator in a C++ file that reads /proc. When the
 process quits between open and read, libstdc++ throws through the iterator, and
 without exceptions that ends the program. operator<< catches it itself.
 
+cloexec: every Linux file descriptor syscall under src/pal/linux/ sets its
+CLOEXEC flag (O_CLOEXEC, SOCK_CLOEXEC, EFD_CLOEXEC, SFD_CLOEXEC, TFD_CLOEXEC,
+EPOLL_CLOEXEC, IN_CLOEXEC, MFD_CLOEXEC), and never calls bare pipe(), accept(),
+epoll_create(), or inotify_init(). Otherwise child processes launched via exec
+inherit descriptors and locks. Escape hatch: // check_rules: allow(cloexec) <why>.
+
+ci-workflows: every external action in .github/workflows/*.yml and
+.github/actions/*/*.yml is pinned to a 40-hex commit SHA, every checkout sets
+persist-credentials: false, no step uses bare actions/cache@ (which writes on
+pull requests), and every actions/cache/save@ step guards on refs/heads/main.
+
+client-platform-words: no string literal under src/client/ names an OS-specific
+store or desktop stack (such as GNOME Keyring, KWallet, Keychain, Credential
+Manager, DPAPI, Win32, Wayland, X11, or D-Bus). Escape hatch:
+// check_rules: allow(client-platform-words) <why>.
+
+long-strings: no string literal under src/, tests/, tools/ or bench/ is over
+16,380 bytes, the most Visual Studio 2022 compiles (error C2026). CI's Visual
+Studio is newer and takes longer ones, so nothing else there catches it. Close
+the literal and open another where a line ends: the compiler joins them.
+
 os-conditionals: no OS checks in preprocessor conditionals outside src/pal/.
 It reads the C and C++ files under the shared folders (src/daemon,
 src/client, src/common, src/net and tools) and fails on any #if, #ifdef,
@@ -75,6 +103,9 @@ an AI the author or committer, as in a cloud session that kept its own git
 identity. CI
 passes the pull request's base and head, or on a push the commit before and
 after it.
+
+commit-msg: no AI attribution in the message in FILE, before the commit is
+made. .githooks/commit-msg runs it (docs/SETUP.md says how to turn that on).
 
 pr: a pull request's branch and description, the description on stdin. The
 branch starts feature/, fix/, docs/, test/ or refactor/ (Dependabot's
@@ -323,7 +354,7 @@ def check_tests_registered(root: Path) -> list[str]:
 
 
 FORBIDDEN_FILE = re.compile(
-    r"(widevine|\.token$|\.key$|\.pem$|\.p12$|(^|/)\.env|^third_party/cef/|"
+    r"(widevine|\.token$|\.key$|\.pem$|\.p8$|\.p12$|(^|/)\.env|^third_party/cef/|"
     r"\.(so|dll|dylib|pak|dat|bin)$|credentials?\.json$)", re.IGNORECASE)
 ALLOWED_FILE = re.compile(r"^third_party/cef-patches/[\w.-]+\.(patch|md)$")
 
@@ -333,10 +364,35 @@ def tracked_problems_in(paths: list[str]) -> list[str]:
             for p in paths if FORBIDDEN_FILE.search(p) and not ALLOWED_FILE.match(p)]
 
 
-def check_tracked(root: Path) -> list[str]:
+def tracked_files(root: Path) -> list[str]:
     out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], check=True,
                          stdout=subprocess.PIPE, encoding="utf-8").stdout
-    return tracked_problems_in([p for p in out.split("\0") if p])
+    return sorted({p for p in out.split("\0") if p})  # a file in conflict is listed three times
+
+
+def check_tracked(root: Path) -> list[str]:
+    return tracked_problems_in(tracked_files(root))
+
+
+# A real signature is 43 characters or more (HS256), and a developer token's is 86.
+JWT = re.compile(rb"eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{43,}")
+# A real key's first line is 64 characters. Between it and the BEGIN line there
+# can be a line break, or an escaped one and quotes when it sits in a string.
+PRIVATE_KEY = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\\[rn]|[\s\"'])*[A-Za-z0-9+/]{40}")
+
+
+def secrets_in(data: bytes) -> list[tuple[int, str]]:
+    """Returns (line, what it looks like) for each secret, never the secret itself."""
+    return [(data.count(b"\n", 0, match.start()) + 1, what)
+            for pattern, what in ((JWT, "a signed token (JWT)"), (PRIVATE_KEY, "a private key"))
+            for match in pattern.finditer(data)]
+
+
+def check_secrets(root: Path) -> list[str]:
+    return [f"{name}:{number}: holds what looks like {what}; take it out, and revoke it if it's real"
+            for name in tracked_files(root)
+            if not (root / name).is_symlink() and (root / name).is_file()
+            for number, what in secrets_in((root / name).read_bytes())]
 
 
 # At the start of a line, as git writes them. git ends "=======" there.
@@ -349,10 +405,8 @@ def conflict_markers_in(text: str) -> list[tuple[int, str]]:
 
 
 def check_conflict_markers(root: Path) -> list[str]:
-    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], check=True,
-                         stdout=subprocess.PIPE, encoding="utf-8").stdout
     problems = []
-    for name in sorted({p for p in out.split("\0") if p}):  # a file in conflict is listed three times
+    for name in tracked_files(root):
         path = root / name
         if not path.is_file():
             continue
@@ -509,6 +563,25 @@ def check_app_name(root: Path) -> list[str]:
     return problems
 
 
+# The most bytes Visual Studio 2022 takes in one literal, before joining neighbours.
+MAX_STRING_BYTES = 16380
+
+
+def long_strings_in(text: str) -> list[tuple[int, int]]:
+    """Returns (line number, bytes) for each string literal over MAX_STRING_BYTES.
+    Bytes as written in the file, so an escape such as \\n counts as two."""
+    sizes = ((line, len(body.encode("utf-8")))
+             for kind, line, body in code_pieces(text) if kind == "string")
+    return [(line, size) for line, size in sizes if size > MAX_STRING_BYTES]
+
+
+def check_long_strings(root: Path) -> list[str]:
+    return [f"{path.relative_to(root).as_posix()}:{number}: a string literal of {size} bytes; Visual Studio "
+            f"2022 takes {MAX_STRING_BYTES}, so split it in two, as src/daemon/cef_host/player_page.hpp does"
+            for folder in APP_NAME_DIRS for path in source_files(root, folder)
+            for number, size in long_strings_in(path.read_text(encoding="utf-8", errors="replace"))]
+
+
 # (name, pattern, folders, why). The pattern is matched against code with
 # comments and literal contents blanked; <header> in an #include stays.
 EVERYWHERE = ("src", "tools", "bench")
@@ -551,6 +624,196 @@ def check_proc_reads(root: Path) -> list[str]:
             "goes away while it's read; use `text << file.rdbuf()` with a std::ostringstream"
             for folder in APP_NAME_DIRS for path in source_files(root, folder)
             for number in proc_reads_in(path.read_text(encoding="utf-8", errors="replace"))]
+
+
+CLOEXEC_BANNED_CALLS = {
+    "pipe": "use ::pipe2(..., O_CLOEXEC)",
+    "accept": "use ::accept4(..., SOCK_CLOEXEC)",
+    "epoll_create": "use ::epoll_create1(EPOLL_CLOEXEC)",
+    "inotify_init": "use ::inotify_init1(IN_CLOEXEC)",
+}
+CLOEXEC_FLAG_CALLS = {
+    "open": "O_CLOEXEC",
+    "openat": "O_CLOEXEC",
+    "socket": "SOCK_CLOEXEC",
+    "socketpair": "SOCK_CLOEXEC",
+    "pipe2": "O_CLOEXEC",
+    "accept4": "SOCK_CLOEXEC",
+    "eventfd": "EFD_CLOEXEC",
+    "signalfd": "SFD_CLOEXEC",
+    "timerfd_create": "TFD_CLOEXEC",
+    "epoll_create1": "EPOLL_CLOEXEC",
+    "inotify_init1": "IN_CLOEXEC",
+    "memfd_create": "MFD_CLOEXEC",
+}
+CLOEXEC_CALL = re.compile(
+    r"(?<!\w)::(" + "|".join((*CLOEXEC_BANNED_CALLS, *CLOEXEC_FLAG_CALLS)) + r")\s*\("
+)
+
+
+def call_args_span(code: str, open_paren: int) -> str:
+    """Returns the slice of `code` inside the balanced parentheses starting at `open_paren`."""
+    depth = 1
+    i = open_paren + 1
+    n = len(code)
+    while i < n and depth > 0:
+        ch = code[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        i += 1
+    return code[open_paren + 1:i - 1]
+
+
+def allow_reason(raw: list[str], line_index: int, name: str) -> tuple[bool, bool]:
+    """Returns (allowed, has_reason) for `// check_rules: allow(name) reason` on line or line above."""
+    for idx in (line_index, line_index - 1):
+        if 0 <= idx < len(raw):
+            match = ALLOW.search(raw[idx])
+            if match and match.group(1).strip() == name:
+                return True, bool(match.group(2))
+    return False, False
+
+
+def cloexec_in(text: str) -> list[tuple[int, str]]:
+    """Returns (line number, problem) for Linux fd syscalls that omit a CLOEXEC flag."""
+    found = []
+    raw = text.splitlines()
+    code = code_only(text)
+    for match in CLOEXEC_CALL.finditer(code):
+        call = match.group(1)
+        line_num = code.count("\n", 0, match.start()) + 1
+        if call in CLOEXEC_BANNED_CALLS:
+            problem = f"::{call}() has no CLOEXEC flag: {CLOEXEC_BANNED_CALLS[call]}"
+        else:
+            flag = CLOEXEC_FLAG_CALLS[call]
+            args = call_args_span(code, match.end() - 1)
+            if re.search(rf"\b{flag}\b", args):
+                continue
+            problem = f"::{call}() without {flag}: child processes launched via exec would inherit the fd"
+        allowed, has_reason = allow_reason(raw, line_num - 1, "cloexec")
+        if allowed and has_reason:
+            continue
+        if allowed:
+            found.append((line_num, "allow(cloexec) without a reason"))
+        else:
+            found.append((line_num, problem))
+    return found
+
+
+def check_cloexec(root: Path) -> list[str]:
+    problems = []
+    linux_dir = root / "src/pal/linux"
+    if not linux_dir.is_dir():
+        return problems
+    for path in source_files(root, "src/pal/linux"):
+        where = path.relative_to(root).as_posix()
+        for number, problem in cloexec_in(path.read_text(encoding="utf-8", errors="replace")):
+            problems.append(f"{where}:{number}: {problem}")
+    return problems
+
+
+CLIENT_PLATFORM_WORD = re.compile(
+    r"\b(?:GNOME Keyring|KWallet|Keychain|Credential Manager|DPAPI|Win32|Wayland|X11|D-Bus)\b",
+    re.IGNORECASE,
+)
+
+
+def client_platform_words_in(text: str) -> list[tuple[int, str]]:
+    """Returns (line number, problem) for OS-specific terms in string literals."""
+    found = []
+    raw = text.splitlines()
+    for kind, line, body in code_pieces(text):
+        if kind != "string":
+            continue
+        for match in CLIENT_PLATFORM_WORD.finditer(body):
+            word = match.group(0)
+            hit_line = line + body.count("\n", 0, match.start())
+            allowed, has_reason = allow_reason(raw, hit_line - 1, "client-platform-words")
+            if allowed and has_reason:
+                continue
+            if allowed:
+                found.append((hit_line, "allow(client-platform-words) without a reason"))
+            else:
+                found.append((hit_line, f'platform-specific term "{word}" in a client string literal'))
+    return found
+
+
+def check_client_platform_words(root: Path) -> list[str]:
+    problems = []
+    if not (root / "src/client").is_dir():
+        return problems
+    for path in source_files(root, "src/client"):
+        where = path.relative_to(root).as_posix()
+        for number, problem in client_platform_words_in(path.read_text(encoding="utf-8", errors="replace")):
+            problems.append(f"{where}:{number}: {problem}")
+    return problems
+
+
+YAML_USES = re.compile(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)")
+SHA_PINNED = re.compile(r"@([0-9a-f]{40})$")
+STEP_START = re.compile(r"^(\s*)-\s+")
+
+
+def ci_workflow_problems_in(text: str) -> list[tuple[int, str]]:
+    """Checks workflow/action YAML for SHA pinning, checkout credentials, and main-only cache saves."""
+    problems = []
+    lines = text.splitlines()
+    step_starts = []
+    for i, line in enumerate(lines):
+        if STEP_START.match(line):
+            indent = len(line) - len(line.lstrip(" "))
+            step_starts.append((i, indent))
+
+    # Find each step block (from a `- ` line until the next line at <= indent).
+    for idx, (start, indent) in enumerate(step_starts):
+        end = len(lines)
+        for j in range(start + 1, len(lines)):
+            stripped = lines[j].strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            cur_indent = len(lines[j]) - len(lines[j].lstrip(" "))
+            if cur_indent <= indent:
+                end = j
+                break
+        block = lines[start:end]
+        uses_line = None
+        action = None
+        for offset, line in enumerate(block):
+            m = YAML_USES.match(line)
+            if m:
+                uses_line = start + offset + 1
+                action = m.group(1).strip("'\"")
+                break
+        if action is None:
+            continue
+        if not action.startswith("./") and not SHA_PINNED.search(action):
+            problems.append((uses_line, f"action {action} is not pinned to a 40-hex commit SHA"))
+        action_name = action.split("@", 1)[0]
+        block_text = "\n".join(block)
+        if action_name == "actions/cache":
+            problems.append((uses_line, "bare actions/cache saves on pull requests; use actions/cache/restore "
+                             "and a main-only actions/cache/save"))
+        elif action_name == "actions/cache/save":
+            if not re.search(r"^\s*(?:-\s*)?if:.*refs/heads/main", block_text, re.MULTILINE):
+                problems.append((uses_line, "actions/cache/save must guard on github.ref == 'refs/heads/main'"))
+        elif action_name == "actions/checkout":
+            if not re.search(r"^\s*persist-credentials:\s*false\b", block_text, re.MULTILINE):
+                problems.append((uses_line, "actions/checkout should set persist-credentials: false"))
+    return problems
+
+
+def check_ci_workflows(root: Path) -> list[str]:
+    problems = []
+    files = sorted((root / ".github/workflows").glob("*.yml")) if (root / ".github/workflows").is_dir() else []
+    if (root / ".github/actions").is_dir():
+        files.extend(sorted((root / ".github/actions").rglob("*.yml")))
+    for path in files:
+        where = path.relative_to(root).as_posix()
+        for number, problem in ci_workflow_problems_in(path.read_text(encoding="utf-8", errors="replace")):
+            problems.append(f"{where}:{number}: {problem}")
+    return problems
 
 
 ALLOW = re.compile(r"//\s*check_rules:\s*allow\(([^)]+)\)\s*(\S.*)?$")
@@ -616,13 +879,32 @@ LOCAL_CHECKS = {
     "nolint": (check_nolint, "NOLINTs without check names or a reason"),
     "tests": (check_tests_registered, "test files missing from tests/CMakeLists.txt"),
     "tracked": (check_tracked, "files that must never be committed"),
+    "secrets": (check_secrets, "tokens or private keys in tracked files"),
     "conflict-markers": (check_conflict_markers, "leftover merge conflict markers"),
     "text-encoding": (check_text_encoding, "subprocess calls that read text without an encoding"),
     "doc-paths": (check_doc_paths, "Markdown paths that don't exist"),
     "app-name": (check_app_name, "hard-coded app names"),
     "banned": (check_banned, "banned APIs"),
     "proc-reads": (check_proc_reads, "reads of /proc that can throw"),
+    "cloexec": (check_cloexec, "Linux fd syscalls without CLOEXEC"),
+    "ci-workflows": (check_ci_workflows, "CI workflow hardening problems"),
+    "client-platform-words": (check_client_platform_words, "OS-specific terms in client UI strings"),
+    "long-strings": (check_long_strings, "string literals too long for Visual Studio 2022"),
 }
+
+
+SCISSOR = "# ------------------------ >8 ------------------------"
+
+
+def commit_msg_body(text: str) -> str:
+    """Strips git's comment lines and any verbose diff below the scissor line."""
+    lines = []
+    for line in text.splitlines():
+        if line == SCISSOR:
+            break
+        if not line.startswith("#"):
+            lines.append(line)
+    return "\n".join(lines)
 
 
 def attribution_in(message: str) -> list[str]:
@@ -715,6 +997,10 @@ def main(argv: list[str]) -> int:
             print("git log failed; see above", file=sys.stderr)
             return 2
         what = f"AI attribution in commits {argv[1][:12]}..{argv[2][:12]}"
+    elif argv[:1] == ["commit-msg"] and len(argv) == 2:
+        text = Path(argv[1]).read_text(encoding="utf-8", errors="replace")
+        problems = attribution_in(commit_msg_body(text))
+        what = "AI attribution in the commit message"
     elif argv[:1] == ["pr"] and len(argv) in (2, 3) and argv[2:] in ([], ["--no-issue"]):
         problems = check_pr(argv[1], sys.stdin.read(), argv[2:] == ["--no-issue"])
         what = "pull request problems"

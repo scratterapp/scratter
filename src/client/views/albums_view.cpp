@@ -123,10 +123,12 @@ void AlbumsView::draw_all(const Fonts& fonts, SongMenu& menu) {
         scrolled_ = true;
         restore_scroll_ = false;
     }
-    ImGui::PushFont(fonts.display, kBodySize * 2.6f);
-    ImGui::TextUnformatted("Albums");
-    ImGui::PopFont();
-    ImGui::Dummy({0.0f, em * 0.4f});
+    if (layout() == Layout::SideBar) { // Sleeve's lit "Albums" is right above
+        ImGui::PushFont(fonts.display, kBodySize * 2.6f);
+        ImGui::TextUnformatted("Albums");
+        ImGui::PopFont();
+        ImGui::Dummy({0.0f, em * 0.4f});
+    }
 
     if (albums.status == FetchStatus::Failed) {
         text(albums.message, kAlert);
@@ -204,12 +206,14 @@ std::optional<AlbumsView::Play> AlbumsView::draw_album(const Fonts& fonts, const
     const bool playlist = album.kind == net::HomeItemKind::Playlist;
     const SongTable table = playlist ? SongTable::Playlist : SongTable::Album;
     std::optional<Play> play;
-    const auto ask = [&](std::string_view label, std::optional<std::size_t> row) {
+    const auto ask = [&](std::string_view label, std::optional<std::size_t> row,
+                         bool shuffled = false) {
         play = Play{.id = album.id,
                     .name = album.name,
                     .label = std::string{label},
                     .songs = songs.songs,
-                    .row = row};
+                    .row = row,
+                    .shuffled = shuffled};
     };
 
     if (chip(back_, false) && !click_was_for_other_page()) {
@@ -265,6 +269,16 @@ std::optional<AlbumsView::Play> AlbumsView::draw_album(const Fonts& fonts, const
     if (playing) {
         ImGui::SetItemTooltip("Click to pause");
     }
+    ImGui::EndDisabled();
+    chip_beside("Shuffle");
+    const bool can_play = has_playable_tracks(tracks);
+    ImGui::BeginDisabled(!can_play);
+    if (chip("Shuffle", false) && !click_was_for_other_page()) {
+        ask(album.name, std::nullopt, true);
+    }
+    ImGui::SetItemTooltip("%s", can_play ? "Play it in a random order"
+                                : !ready ? "The songs aren't loaded"
+                                         : "None of these songs can be played");
     ImGui::EndDisabled();
     if (!problem.empty()) {
         ImGui::Dummy({0.0f, em * 0.25f});

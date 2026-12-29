@@ -7,6 +7,7 @@
 #include "client/views/screen.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -70,7 +71,7 @@ struct Scene {
     void frame() {
         ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
         ImGui::NewFrame();
-        view.draw(fonts, state, telemetry, *link, keys, screen);
+        view.draw(fonts, state, telemetry, *link, keys, screen, {}, next);
         keys = {};
         ImGui::Render();
     }
@@ -192,6 +193,7 @@ struct Scene {
     ImVec2 size;
     am::client::Fonts fonts;
     am::client::DaemonState state;
+    am::client::NextSong next;
     am::client::TelemetryReader telemetry{"no_daemon_np"};
     std::unique_ptr<am::client::DaemonLink> link;
     am::client::NowPlayingView view{"test"};
@@ -200,6 +202,25 @@ struct Scene {
 };
 
 } // namespace
+
+TEST_CASE("Left and Right change the song, and with Shift the place in it (#747)",
+          "[now_playing][keys]") {
+    am::client::PlayerKeys keys;
+    keys.press_sideways(true, false, false);
+    keys.press_sideways(true, false, true);
+    keys.press_sideways(false, false, false);
+    CHECK(keys.next_presses == 1);
+    CHECK(keys.previous_presses == 1);
+    CHECK(keys.skips == 0);
+    keys.press_sideways(true, true, false);
+    keys.press_sideways(true, true, false);
+    keys.press_sideways(true, true, true);
+    CHECK(keys.skips == 2);
+    keys.press_sideways(false, true, false);
+    CHECK(keys.skips == 1);
+    CHECK(keys.next_presses == 1);
+    CHECK(keys.previous_presses == 1);
+}
 
 TEST_CASE("the now-playing view draws every Apple ID state cleanly", "[now_playing][view]") {
     for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{640.0f, 400.0f},
@@ -218,6 +239,19 @@ TEST_CASE("the now-playing view draws every Apple ID state cleanly", "[now_playi
         }
         scene.state.has_auth = false;
         scene.frame();
+        CHECK(scene.screen == Screen::NowPlaying);
+    }
+}
+
+TEST_CASE("what's wrong with a song draws at every window size", "[now_playing][view]") {
+    using am::common::PlaybackProblem;
+    for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{320.0f, 240.0f}}) {
+        const Headless imgui{size};
+        Scene scene{size};
+        for (int value = 0; value <= static_cast<int>(PlaybackProblem::SignInRefused); ++value) {
+            scene.state.playback_problem = static_cast<PlaybackProblem>(value);
+            scene.frame();
+        }
         CHECK(scene.screen == Screen::NowPlaying);
     }
 }
@@ -276,6 +310,37 @@ TEST_CASE("left and right ask for Previous and Next, one request a press", "[now
     CHECK(answer.has_value());
     if (answer) {
         CHECK(answer->command == Command::Next);
+    }
+
+    before = scene.mark();
+    scene.keys.shuffle = true;
+    scene.frame();
+    CHECK(scene.view.shuffle_shown());
+    answer = scene.answer_to(before + 1);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::SetShuffle);
+    }
+
+    before = scene.mark();
+    scene.keys.repeat = true;
+    scene.frame();
+    CHECK(scene.view.repeat_shown() == am::common::RepeatMode::All);
+    answer = scene.answer_to(before + 1);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::SetRepeatMode);
+    }
+
+    before = scene.mark();
+    scene.state.track_duration_micros = 200'000'000;
+    scene.keys.skips = 1;
+    scene.frame();
+    answer = scene.answer_to(before + 1);
+    CHECK(answer.has_value());
+    if (answer) {
+        CHECK(answer->command == Command::Seek);
+        CHECK(scene.view.seek_bar().shown(0) == scene.state.position_micros + 10'000'000);
     }
 
     before = scene.mark();
@@ -803,19 +868,39 @@ TEST_CASE("the position bar comes after Library for the keyboard", "[now_playing
     }
     scene.press(ImGuiKey_Space);
     scene.press(ImGuiKey_RightArrow);
-    CHECK(scene.link->stop() == before + 1); // nothing asked while it's held
+    CHECK(scene.link->stop() == before + 1);
     scene.press(ImGuiKey_Space);
     const auto answer = scene.answer_to(before + 2);
     REQUIRE(answer.has_value());
     CHECK(answer->command == Command::Seek);
 
-    // Escape on a held bar only lets go of it. The next one leaves (#376).
     scene.press(ImGuiKey_Space);
     scene.press(ImGuiKey_RightArrow);
     scene.press(ImGuiKey_Escape);
     CHECK(scene.screen == Screen::NowPlaying);
     scene.press(ImGuiKey_Escape);
     CHECK(scene.screen == Screen::Library);
+}
+
+TEST_CASE("the time after the position bar switches to the time left (#721)",
+          "[now_playing][view]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = am::client::flags(io.ConfigFlags, ImGuiConfigFlags_NavEnableKeyboard);
+    Scene scene{size};
+    scene.state.has_auth = false;
+    scene.state.track_duration_micros = 263'000'000;
+    scene.state.position_micros = 83'000'000;
+    const RequestId before = scene.mark();
+    for (int i = 0; i < 4; ++i) {
+        scene.press(ImGuiKey_Tab);
+    }
+    scene.press(ImGuiKey_Space);
+    CHECK(scene.view.time_left());
+    scene.press(ImGuiKey_Space);
+    CHECK_FALSE(scene.view.time_left());
+    CHECK(scene.link->stop() == before + 1);
 }
 
 TEST_CASE("focus_repeat says when the focus is somewhere else", "[now_playing][repeat]") {
@@ -863,10 +948,8 @@ TEST_CASE("the volume mutes and follows the wheel (#612)", "[now_playing][view]"
         found = scene.link->stop() == before + 2;
     }
     REQUIRE(found);
-    // An answer to something later: the view is back to the daemon's 40.
     scene.state.last_result = {.id = scene.link->stop(), .command = Command::Stop};
     scene.frame();
-    // "VOL" is at the left end of the same row.
     at.y += 6.0f;
     bool muted = false;
     for (int x = 240; x < 480 && !muted; x += 6) {
@@ -876,4 +959,49 @@ TEST_CASE("the volume mutes and follows the wheel (#612)", "[now_playing][view]"
         muted = scene.link->mute_or_unmute(0) != 99;
     }
     CHECK(muted);
+}
+
+TEST_CASE("in Sleeve everything fits beside the cover, or under it in a narrow window (#839)",
+          "[now_playing]") {
+    const ImVec2 size =
+        GENERATE(ImVec2{640.0f, 400.0f}, ImVec2{1024.0f, 600.0f}, ImVec2{1900.0f, 1000.0f});
+    const Headless imgui{size};
+    am::client::use_theme(am::client::ThemeId::Sleeve);
+    am::client::apply_style(1.0f);
+    Scene scene{size};
+    scene.state.track_duration_micros = 263'000'000;
+    scene.next = {.title = "Paper Lanterns", .artist = "Avery Lund"};
+    scene.frame();
+    scene.frame();
+    // From the title down to the volume: two chips' height is left for the switches.
+    const ImGuiWindow* const window = ImGui::FindWindowByName("now playing");
+    REQUIRE(window != nullptr);
+    CHECK(window->ContentSize.y <= size.y);
+    CHECK(window->ContentSize.x <= size.x);
+
+    // Play is in the right half next to the cover, and in the middle under it.
+    const std::vector<float> places =
+        size.x < 800.0f ? std::vector<float>{0.5f}
+                        : std::vector<float>{0.62f, 0.65f, 0.68f, 0.71f, 0.74f, 0.77f};
+    const RequestId before = scene.mark();
+    bool paused = false;
+    const int steps = static_cast<int>(size.y * 0.65f / 24.0f);
+    for (int step = 0; step <= steps && !paused; ++step) {
+        const float y = size.y * 0.3f + static_cast<float>(step) * 24.0f;
+        for (const float place : places) {
+            if (paused) {
+                break;
+            }
+            scene.click({size.x * place, y});
+            const auto result = scene.link->state().last_result;
+            paused = result && result->id > before && result->command == Command::Pause;
+            for (int i = 0; i < 4 && !paused; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(3));
+                const auto late = scene.link->state().last_result;
+                paused = late && late->id > before && late->command == Command::Pause;
+            }
+        }
+    }
+    CHECK(paused);
+    am::client::use_theme(am::client::ThemeId::Green);
 }

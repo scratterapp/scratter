@@ -36,8 +36,8 @@ bool QueueView::draw_menu(std::size_t index, std::optional<std::size_t> current,
     const float em = ImGui::GetFontSize();
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 0.8f, em * 0.7f});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {em * 0.8f, em * 0.6f});
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, palette::kSurface);
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, palette::kSurface);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, palette::kHover);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, palette::kHover);
     const bool open = ImGui::BeginPopupContextItem();
     if (open) {
         if (ImGui::IsWindowAppearing()) {
@@ -236,6 +236,7 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
             // From the top when it's in sight there, so the heading is too (#744).
             const bool from_top = row_y + row_height <= ImGui::GetWindowHeight();
             ImGui::SetScrollY(from_top ? 0.0f : row_y - ImGui::GetWindowHeight() * 0.3f);
+            scrolled_ = true;
         }
     }
     scroll_to_current_ = false;
@@ -302,7 +303,7 @@ std::optional<QueueEdit> QueueView::draw(const Fonts& fonts, const DaemonState& 
             if (playing || hovered || lit) {
                 draw.AddRectFilled({left - em * 0.6f, at.y + em * 0.1f},
                                    {right + em * 0.6f, at.y + row_height - em * 0.1f},
-                                   to_u32(playing || lit ? kRaised : kSurface), em * 0.4f);
+                                   to_u32(playing || lit ? kRaised : kHover), em * 0.4f);
             }
 
             const float middle_y = at.y + (row_height - em) * 0.5f;

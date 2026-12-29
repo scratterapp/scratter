@@ -1,13 +1,7 @@
 #pragma once
 
-// Overwrites a string's whole buffer, not just its length, and leaves it
-// empty, for text that can hold a token (webview2_view.cpp's lines and
-// scripts). Its own header so tests/test_webview2_view.cpp can check it.
-//
-// resize_and_overwrite() hands over the whole buffer, capacity() characters,
-// so the bytes past size() are wiped too without writing outside the string
-// (a moved-from string's short-string buffer included). SecureZeroMemory
-// isn't optimised away the way a plain memset before a free can be.
+// Wipes full capacity (including past size() and SSO bytes) via SecureZeroMemory
+// so token strings aren't left behind or optimized away.
 
 #include <windows.h>
 

@@ -78,6 +78,34 @@ TEST_CASE("the player page may not load the films' hosts", "[page]") {
     }
 }
 
+TEST_CASE("MusicKit can't sign the user out while the page has the sign-in", "[page]") {
+    constexpr const char* kSignOut =
+        "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/webPlayerLogout";
+    am::daemon::SignOutGuard guard;
+    CHECK_FALSE(guard.refuses(kSignOut)); // no sign-in to lose
+    guard.set_signed_in(true);
+    for (const char* url : {
+             kSignOut,
+             "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/webPlayerLogout?a=/b",
+             "https://play.music.apple.com/webplayerlogout#x",
+         }) {
+        INFO(url);
+        CHECK(guard.refuses(url));
+    }
+    for (const char* url : {
+             "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/webPlayback",
+             "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/renewMusicToken",
+             "https://api.music.apple.com/v1/me/account?x=/webPlayerLogout",
+             "webPlayerLogout",
+             "",
+         }) {
+        INFO(url);
+        CHECK_FALSE(guard.refuses(url));
+    }
+    guard.set_signed_in(false);
+    CHECK_FALSE(guard.refuses(kSignOut));
+}
+
 TEST_CASE("the test films may load our pages and the films' hosts, not Apple's", "[page]") {
     for (const char* url : {
              "https://player.invalid/test-film.html",

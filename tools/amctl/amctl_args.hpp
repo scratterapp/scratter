@@ -55,6 +55,7 @@ enum class Command : std::uint8_t {
     Shuffle,       // needs shuffle
     Autoplay,      // needs autoplay
     Equalizer,     // needs equalizer: show it, on, off, or on with these gains
+    Quit,          // ends the daemon and closes the windows
 };
 
 // The equalizer's bands, as `amctl equalizer` shows them.
@@ -122,6 +123,7 @@ inline constexpr std::string_view kUsage =
     "  queue remove N   take item N out of the play queue\n"
     "  queue move N TO  move item N, so that it's item TO\n"
     "  queue clear      take every item out of the play queue except what plays\n"
+    "  quit             stop playback, and end the daemon and any open window\n"
     "  ping             check the daemon is answering, and how fast\n"
     "  status [--json]  show the play state, position, volume, repeat mode and\n"
     "                   shuffle\n"
@@ -345,6 +347,8 @@ parse_arguments(std::span<const std::string_view> args) {
         parsed.command = Command::Stop;
     } else if (command == "toggle") {
         parsed.command = Command::Toggle;
+    } else if (command == "quit") {
+        parsed.command = Command::Quit;
     } else if (command == "ping") {
         parsed.command = Command::Ping;
     } else if (command == "next") {
@@ -646,11 +650,42 @@ struct Coverage {
         Command,    // `command` sends it
         Automatic,  // every command sends it (the HelloReq)
         FromDaemon, // only the daemon sends this one; nothing for amctl to do
+        FromWindow, // only a window has a use for it
         NotYet,     // the daemon can't do it yet
     };
     Kind kind;
     std::string_view command; // the amctl word, for Kind::Command only
 };
+
+// What `amctl watch` calls it. A later daemon's own reads as a song that failed.
+[[nodiscard]] constexpr std::string_view problem_name(am::common::PlaybackProblem problem) {
+    using am::common::PlaybackProblem;
+    switch (problem) {
+    case PlaybackProblem::None:
+        return "none";
+    case PlaybackProblem::GettingAccess:
+        return "getting access to Apple Music";
+    case PlaybackProblem::NoConnection:
+        return "no connection";
+    case PlaybackProblem::ServiceFailed:
+        return "no usable developer token to download";
+    case PlaybackProblem::ClockWrong:
+        return "this computer's clock is wrong";
+    case PlaybackProblem::AccessRefused:
+        return "Apple refused the developer token";
+    case PlaybackProblem::KeyringLocked:
+        return "the keyring didn't open";
+    case PlaybackProblem::NoKeyring:
+        return "no keyring";
+    case PlaybackProblem::NoToken:
+        return "no developer token";
+    case PlaybackProblem::SignInRefused:
+        return "Apple isn't taking the sign-in";
+    case PlaybackProblem::SongFailed:
+        break;
+    }
+    return "the song failed";
+}
 
 // One line per opcode. There's no `default:`, so adding an opcode to
 // ipc_protocol.hpp without deciding its line here is a compile error with
@@ -708,6 +743,10 @@ struct Coverage {
 
     case Opcode::SetAutoplayReq:
         return {Kind::Command, "autoplay"};
+    case Opcode::QuitReq:
+        return {Kind::Command, "quit"};
+    case Opcode::WindowClosingReq:
+        return {Kind::FromWindow, {}};
 
     // The audio mode and stations (#484): not in the daemon yet.
     case Opcode::SetAudioModeReq:
@@ -720,7 +759,7 @@ struct Coverage {
     case Opcode::CommandAck:
     case Opcode::CommandNak:
     case Opcode::TrackChangedEvent:
-    case Opcode::EmeErrorEvent:
+    case Opcode::PlaybackProblemEvent:
     case Opcode::PlaybackStateEvent:
     case Opcode::RaiseWindowEvent:
     case Opcode::QueueChangedEvent:
@@ -728,6 +767,7 @@ struct Coverage {
     case Opcode::SignInPageEvent:
     case Opcode::EqualizerEvent:
     case Opcode::StationResultEvent:
+    case Opcode::QuitEvent:
         return {Kind::FromDaemon, {}};
     }
     return {Kind::FromDaemon, {}}; // not a listed opcode at all

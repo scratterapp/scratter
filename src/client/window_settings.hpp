@@ -1,28 +1,7 @@
 #pragma once
 
-// What the window remembers for next time: the theme (#464), the text size
-// (#683), where it was (#610), where the mini player was (#672), how albums and
-// playlists are sorted (#666) and which screen of the library was open (#684).
-// Lines of key=value in window.ini, in the folder pal::settings_dir() gives,
-// next to the daemon's settings.ini:
-//
-//   theme=midnight
-//   text_size=large
-//   place=200,120,1024,600
-//   maximized=yes
-//   mini=1500,40,400,160
-//   screen=albums
-//
-// `place` is x, y, width and height, as SDL counts them, and `maximized` is only
-// there for a window that was. `mini` is the mini player's, apart from the big
-// window's so that neither takes the other's. `text_size` is only there when it
-// isn't normal, `albums_sort` and `playlists_sort` when it isn't by name, and
-// `screen` isn't there for the playlists.
-//
-// A file of its own, since the window and the daemon run and save at the same
-// time. Someone may have edited it, or a newer window written it: a line it
-// doesn't know is skipped, and an unknown theme, text size or screen is the
-// usual one.
+// Persistent window state stored in window.ini (separate from daemon settings.ini
+// to avoid concurrent writes). Unknown keys/values are skipped for forward compat.
 
 #include "client/list_sort.hpp"
 #include "client/small_file.hpp"
@@ -44,11 +23,8 @@
 
 namespace am::client {
 
-// The folder a window for the daemon called `daemon_name` reads and saves in:
-// what `find` (pal::settings_dir()) gives, or none. Only the usual window has one,
-// like the daemon's own settings: one started with --name is for a test or a
-// try-out, and must leave the real theme and searches alone (#542). `find` makes
-// the folder, so for that one it isn't even called.
+// Returns nullopt for --name instances so tests/try-outs don't touch real settings or create the
+// folder (#542).
 template <typename Find>
 [[nodiscard]] std::optional<std::filesystem::path>
 window_settings_folder(std::string_view daemon_name, Find find) {
@@ -59,7 +35,6 @@ window_settings_folder(std::string_view daemon_name, Find find) {
     return folder ? std::optional{*std::move(folder)} : std::nullopt;
 }
 
-// Where a window is when it isn't maximized, and whether it is.
 struct WindowPlace {
     int x = 0;
     int y = 0;
@@ -73,12 +48,13 @@ struct WindowPlace {
 struct WindowSettings {
     ThemeId theme = kThemes[0].id;
     TextSize text_size = TextSize::Normal;
-    std::optional<WindowPlace> place = std::nullopt;      // none before the first close
+    bool time_left = false;
+    std::optional<WindowPlace> place = std::nullopt;
     std::optional<WindowPlace> mini_place = std::nullopt; // never maximized
     ListSort albums_sort = ListSort::Name;
     ListSort playlists_sort = ListSort::Name; // never by artist
     LibraryScreen screen = LibraryScreen::Playlists;
-    bool queue_open = false; // the panel (#727)
+    bool queue_open = false;
 
     friend bool operator==(const WindowSettings&, const WindowSettings&) = default;
 };
@@ -91,6 +67,9 @@ struct WindowSettings {
             text += size.key;
             text += '\n';
         }
+    }
+    if (settings.time_left) {
+        text += "clock=left\n";
     }
     if (const auto& place = settings.place) {
         text += "place=" + std::to_string(place->x) + "," + std::to_string(place->y) + "," +
@@ -122,9 +101,8 @@ struct WindowSettings {
     return text;
 }
 
-// "200,120,1024,600", or nothing for anything else or a size no screen has.
 [[nodiscard]] inline std::optional<WindowPlace> read_window_place(std::string_view text) {
-    constexpr int kFarthest = 100'000; // far past any screen, and safe to add up
+    constexpr int kFarthest = 100'000; // avoids overflow
     std::array<int, 4> numbers{};
     const char* at = text.data();
     const char* const end = at + text.size();
@@ -167,6 +145,8 @@ struct WindowSettings {
         }
         if (line == "maximized=yes") {
             maximized = true;
+        } else if (line == "clock=left") {
+            settings.time_left = true;
         } else if (line.starts_with(kPlaceKey)) {
             settings.place = read_window_place(line.substr(kPlaceKey.size()));
         } else if (line.starts_with(kMiniKey)) {
@@ -211,8 +191,7 @@ window_settings_file(const std::filesystem::path& folder) {
     return folder / "window.ini";
 }
 
-// What's saved in `folder`, or the defaults when there's nothing to read. Only
-// the first 4 KiB count: ours is a few lines.
+// Reads at most 4 KiB; defaults if missing or invalid.
 [[nodiscard]] inline WindowSettings load_window_settings(const std::filesystem::path& folder) {
     return read_window_settings_text(read_small_file(window_settings_file(folder), 4096));
 }
@@ -220,6 +199,31 @@ window_settings_file(const std::filesystem::path& folder) {
 [[nodiscard]] inline std::expected<void, std::error_code>
 save_window_settings(const std::filesystem::path& folder, const WindowSettings& settings) {
     return replace_small_file(window_settings_file(folder), window_settings_text(settings));
+}
+
+// Merges only changed fields so concurrent window writes aren't clobbered.
+[[nodiscard]] inline std::expected<void, std::error_code>
+save_window_changes(const std::filesystem::path& folder, const WindowSettings& before,
+                    const WindowSettings& now) {
+    if (now == before) {
+        return {};
+    }
+    WindowSettings saved = load_window_settings(folder);
+    const auto take = [&](auto WindowSettings::* setting) {
+        if (now.*setting != before.*setting) {
+            saved.*setting = now.*setting;
+        }
+    };
+    take(&WindowSettings::theme);
+    take(&WindowSettings::text_size);
+    take(&WindowSettings::time_left);
+    take(&WindowSettings::place);
+    take(&WindowSettings::mini_place);
+    take(&WindowSettings::albums_sort);
+    take(&WindowSettings::playlists_sort);
+    take(&WindowSettings::screen);
+    take(&WindowSettings::queue_open);
+    return save_window_settings(folder, saved);
 }
 
 } // namespace am::client

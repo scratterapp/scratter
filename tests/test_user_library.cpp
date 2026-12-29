@@ -20,6 +20,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -52,7 +53,7 @@ std::string tracks_path(std::string_view id, std::uint32_t limit = 100) {
 class Keyring {
   public:
     am::client::LibraryTokenSource source() {
-        return [this] -> std::expected<LibraryTokens, std::string> {
+        return [this](const std::stop_token&) -> std::expected<LibraryTokens, std::string> {
             ++reads_;
             if (!has_tokens_) {
                 return std::unexpected("Sign in with your Apple ID to view your library");
@@ -482,7 +483,7 @@ TEST_CASE("closing during a keyring read doesn't wait for the keyring", "[librar
         bool answered = false;
     };
     auto prompt = std::make_shared<Prompt>();
-    auto source = [prompt] -> std::expected<LibraryTokens, std::string> {
+    auto source = [prompt](const std::stop_token&) -> std::expected<LibraryTokens, std::string> {
         std::unique_lock lock(prompt->mutex);
         prompt->reading = true;
         prompt->cv.notify_all();
@@ -523,7 +524,7 @@ TEST_CASE("half-empty tokens, bad playlist ids, and concurrent 401 during pagina
 
     SECTION("token source returning empty user_token fails instead of stalling") {
         UserLibrary lib{options_for(server),
-                        [] {
+                        [](const std::stop_token&) {
                             return std::expected<LibraryTokens, std::string>{
                                 LibraryTokens{.developer_token = "dev", .user_token = ""}};
                         },
@@ -577,7 +578,7 @@ TEST_CASE("half-empty tokens, bad playlist ids, and concurrent 401 during pagina
             bool release = false;
         };
         auto gate = std::make_shared<Gate>();
-        auto source = [gate] -> std::expected<LibraryTokens, std::string> {
+        auto source = [gate](const std::stop_token&) -> std::expected<LibraryTokens, std::string> {
             std::unique_lock lock(gate->mutex);
             gate->entered = true;
             gate->cv.notify_all();
@@ -635,7 +636,7 @@ TEST_CASE("the sign-in comes from the keyring entry asked for (#283)", "[library
     auto usual_vault = am::pal::CredentialVault::open(usual);
     auto other_vault = am::pal::CredentialVault::open(other);
     if (!usual_vault || !other_vault) {
-        CHECK_FALSE(am::client::keyring_token_source(other, usual)().has_value());
+        CHECK_FALSE(am::client::keyring_token_source(other, usual)({}).has_value());
         WARN("no password store here, skipping the rest");
         return;
     }
@@ -654,10 +655,10 @@ TEST_CASE("the sign-in comes from the keyring entry asked for (#283)", "[library
     CHECK(usual_vault->store(am::pal::kMusicUserTokenSecret, "usual-sign-in").has_value());
 
     // Signed out in the other entry, whatever the usual one holds.
-    CHECK_FALSE(am::client::keyring_token_source(other, usual)().has_value());
+    CHECK_FALSE(am::client::keyring_token_source(other, usual)({}).has_value());
 
     CHECK(other_vault->store(am::pal::kMusicUserTokenSecret, "other-sign-in").has_value());
-    const auto tokens = am::client::keyring_token_source(other, usual)();
+    const auto tokens = am::client::keyring_token_source(other, usual)({});
     const auto usual_tokens = am::client::library_tokens_from_keyring(usual, usual);
     clean_up();
     REQUIRE(tokens.has_value());
@@ -1178,7 +1179,7 @@ TEST_CASE("the Home page never loads with the last account's sign-in (#484)", "[
     // The keyring's first answer is slow, and by then someone else signed in.
     std::atomic<int> reads{0};
     std::atomic<bool> answer_first{false};
-    const auto keyring = [&] -> std::expected<LibraryTokens, std::string> {
+    const auto keyring = [&](const std::stop_token&) -> std::expected<LibraryTokens, std::string> {
         const bool first = reads.fetch_add(1) == 0;
         while (first && !answer_first) {
             std::this_thread::sleep_for(1ms);

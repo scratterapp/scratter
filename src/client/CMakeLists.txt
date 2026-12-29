@@ -1,9 +1,8 @@
 # am-ui, the app window. SDL3 opens the window, reads input and draws (through
 # SDL_Renderer, which picks OpenGL or Vulkan on Linux and Direct3D on Windows by
 # itself), and Dear ImGui lays out the widgets. Both come in with FetchContent,
-# pinned by commit like Catch2 in tests/CMakeLists.txt, so CI, Arch and Windows
-# build the same code.
-include(FetchContent)
+# pinned by commit in cmake/Dependencies.cmake, so CI, Arch and Windows build the
+# same code.
 
 # Only the parts of SDL a window needs. Audio stays off on purpose: the daemon
 # owns the sound output, and SDL's audio would open PipeWire for nothing.
@@ -18,20 +17,6 @@ set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
 set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
 set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
 
-FetchContent_Declare(
-    SDL3
-    # release-3.4.18, by commit.
-    URL https://github.com/libsdl-org/SDL/archive/829a65d769d935c4852f8159e964312c0957260a.tar.gz
-    URL_HASH SHA256=48e15cf1a6928453d77afa955d1fdfbbca9169e2bc3d76d111acb9b8bb076d66
-    SYSTEM
-)
-FetchContent_Declare(
-    imgui
-    # v1.92.9b, by commit.
-    URL https://github.com/ocornut/imgui/archive/f1cc2ae15e53a861a874c3034aae6798fde194ab.tar.gz
-    URL_HASH SHA256=f30be7f3e2136615b1848a9afb72f6dfd8a60820ddf1c1a85997bf3b722e7cfc
-    SYSTEM
-)
 # ImGui has no CMakeLists.txt of its own, so this only downloads it.
 FetchContent_MakeAvailable(SDL3 imgui)
 
@@ -61,18 +46,6 @@ if(WIN32)
 else()
     set(SDLIMAGE_PNG_LIBPNG ON CACHE BOOL "" FORCE)
 endif()
-FetchContent_Declare(
-    SDL3_image
-    # Cloned, unlike the others: its archive holds symlinks, which Windows won't
-    # unpack without developer mode or admin rights.
-    GIT_REPOSITORY https://github.com/libsdl-org/SDL_image.git
-    # release-3.4.10, by commit.
-    GIT_TAG 9c8724d8d375b5576571ab1da7dd4ae384406308
-    # None of its submodules: they're the vendored decoders turned off above,
-    # and cloning them took most of the time configuring did.
-    GIT_SUBMODULES ""
-    SYSTEM
-)
 # Static, like SDL: BUILD_SHARED_LIBS is ours to set only for this.
 set(am_shared_libs_before "${BUILD_SHARED_LIBS}")
 set(BUILD_SHARED_LIBS OFF)
@@ -131,13 +104,6 @@ else()
     set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
     set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
     set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
-    FetchContent_Declare(
-        freetype
-        # VER-2-14-3, by commit.
-        URL https://github.com/freetype/freetype/archive/0a0221a1347e2f1e07c395263540026e9a0aa7c7.tar.gz
-        URL_HASH SHA256=11cd478953fc1d382f20a233b8e2aed6c31b47cbf0568c4bdb3334bcc1550698
-        SYSTEM
-    )
     FetchContent_MakeAvailable(freetype)
     set(AM_FREETYPE_TARGET freetype)
     message(STATUS "am-ui draws text and color emoji with fetched FreeType")
@@ -191,11 +157,13 @@ add_executable(am-ui
     views/cover_art.cpp
     views/cover_tile.cpp
     views/auth_chip.cpp
+    views/backdrop.cpp
     views/autoplay_button.cpp
     views/drawing.cpp
     views/equalizer_panel.cpp
     views/home_view.cpp
     views/library_view.cpp
+    views/library_sleeve.cpp
     views/mini_view.cpp
     views/now_playing.cpp
     views/queue_view.cpp

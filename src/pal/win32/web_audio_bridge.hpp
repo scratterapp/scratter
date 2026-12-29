@@ -1,66 +1,11 @@
 #pragma once
 
-// The page's half of the Windows web view's audio bridge (#200 step 4, spec
-// 3.1.2, "route 2"). webview2_view.cpp adds it to every page of the web view's
-// window (AddScriptToExecuteOnDocumentCreated, so it runs before the page's
-// own scripts), and never to the sign-in popup. CEF never sees it: CEF has its
-// own audio handler, and the player page itself is the same on both.
-//
-// What it does, in the window's top frame only:
-//
-//   1. Waits for the ring: once a page has loaded, the web view posts it a
-//      shared buffer (PostSharedBufferToScript) laid out as
-//      web_audio_ring.hpp says, with {"amAudioRing": <generation>}. Its
-//      header carries the sink's rate.
-//   2. Makes `new AudioContext({ sampleRate: <that rate> })`, so the browser
-//      resamples, as CEF does, and an AudioWorkletNode with no outputs:
-//      nothing it gets plays out loud. The context's own output is a
-//      constant far below anything audible, so Chromium keeps it on the sound
-//      card's clock (#316).
-//   3. Taps every media element the page plays (HTMLMediaElement's play(),
-//      and the play event for one that starts by itself): its audio goes
-//      through createMediaElementSource into the worklet, and only there. An
-//      element that played before the ring came is tapped once it has.
-//      window.amAudioBridge.tap(node) taps any other AudioNode of
-//      amAudioBridge.context(), for pages that make their own sound (the
-//      tests' tone).
-//   4. Hands the ring over to the worklet (postMessage with the buffer in
-//      its transfer list), so the worklet writes each 128-frame block, two
-//      channels, straight into the ring from the audio thread, while
-//      something tapped is playing. The blocks no longer go through the
-//      page's own thread: MusicKit keeps it busy for 250 ms at a time now
-//      and then, and blocks that went through it waited that long (#316).
-//      The worklet can't reach the web view, so when it wants to poke it
-//      asks this thread, which pokes with postMessage(<generation>), a
-//      number, so it's never taken for a page's am: line. The web view's
-//      thread drains the ring into on_audio(), on every poke and on a timer
-//      while audio is coming, so a poke held up by a busy page doesn't hold
-//      up the audio. The timer does stop after ~1.5 s with nothing in the
-//      ring, and only a poke starts it again, so the first poke after a
-//      pause still goes through this thread: a busy page can delay the
-//      restart, and the blocks wait in the ring (~680 ms of room) until then.
-//
-//      If WebView2 won't hand the buffer over (the transfer throws), it
-//      stays with this thread, and the worklet sends its blocks here through
-//      its MessagePort for this thread to copy into the ring, as before.
-//
-//   5. Resumes the context when Chromium suspended it because it lost the
-//      sound card (#613), for as long as something plays.
-//
-// A block that doesn't fit is dropped and counted in the ring; one for a ring
-// whose header no longer has this page's generation isn't written at all.
-// The writer, whichever thread it is, runs the same writeRing() below: the
-// worklet's code gets a copy of it.
-// The audio only ever goes to our own output: nothing here keeps, saves or
-// sends it anywhere else.
-//
-// Steps 2 (but for the rate) and 3 are common/web_audio_tap.hpp, which other
-// web views can use; what's here is the ring, the worklet that writes it and
-// WebView2's side of it.
-//
-// The worklet's code is a string here, loaded from a blob: address, since the
-// page has nowhere else to load it from. tests/web_audio_bridge.test.js runs
-// all of it under Node with fakes. Kept under MSVC's 16 KB per literal.
+// Page-side JS audio bridge for WebView2 (#200 step 4, spec 3.1.2).
+// Injected via AddScriptToExecuteOnDocumentCreated on the page window only
+// (never the sign-in popup or CEF). Composes common/web_audio_tap.hpp with the
+// shared-buffer AudioWorklet ring writer in web_audio_ring.hpp; falls back to
+// MessagePort forwarding if WebView2 rejects transferring the ArrayBuffer.
+// Kept under MSVC's 16 KB per-literal limit. Tested by tests/web_audio_bridge.test.js.
 
 #include "common/web_audio_tap.hpp"
 
@@ -68,17 +13,12 @@
 
 namespace am::pal::web_audio {
 
-// Everything runs in one function of its own, so the shared tap's names and
-// these stay out of the page's way. This part comes first: with no WebView2,
-// or in a frame, nothing after it runs.
 inline constexpr std::string_view kBridgeStart = R"js((() => {
 'use strict';
 const webview = window.chrome && window.chrome.webview;
 if (window.top !== window || !webview || window.amAudioBridge) return;
 )js";
 
-// The ring and WebView2: after the shared tap, whose log(), graph and
-// startTap() it uses.
 inline constexpr std::string_view kBridgeRing = R"js(
 // The ring's header words (web_audio_ring.hpp).
 const kMagic = 0x47524d41;
@@ -225,30 +165,6 @@ function handOver() {
   r.inWorklet = true;
 }
 
-// Keeps the context going when Chromium suspends it by itself. It does when it
-// loses the sound card, as when another program takes it exclusively, and never
-// resumes it: the song would stay silent (#613). A resume while the card is
-// still taken fails, so this tries until one holds. After a failed one the next
-// does nothing, unless the context is suspended again first.
-const kReviveMillis = 1000;
-function keepAlive(context) {
-  let again = null;
-  const revive = () => {
-    again = null;
-    if (context.state !== 'suspended' || suspended || !busy()) return;
-    again = setTimeout(revive, kReviveMillis);
-    context.suspend().then(() => {
-      if (!suspended && busy()) return context.resume();
-    }).catch(() => {});
-  };
-  const lost = () => {
-    if (again === null) revive();
-  };
-  context.addEventListener('statechange', lost);
-  // Play pressed while the card is taken: wake()'s resume fails with only this.
-  context.addEventListener('error', lost);
-}
-
 webview.addEventListener('sharedbufferreceived', (e) => {
   const info = e.additionalData;
   if (!info || typeof info.amAudioRing !== 'number') return;
@@ -284,7 +200,6 @@ webview.addEventListener('sharedbufferreceived', (e) => {
   }
   starting = startTap(rate, kWorklet, (node) => {
     node.port.onmessage = (e) => fromWorklet(e.data);
-    keepAlive(node.context);
     handOver();
   });
 });

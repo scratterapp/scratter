@@ -290,7 +290,6 @@ TEST_CASE("a queue item says who added it at offset 9, and 0 is the user", "[ipc
         CHECK(decode_body<QueueItem>(payload).has_value() == (byte <= 2));
     }
 
-    // Through a whole list, too.
     const std::array items{QueueItem{.catalog_id = 7,
                                      .source = TrackSource::Catalog,
                                      .added_by = AddedBy::Station,
@@ -334,7 +333,7 @@ TEST_CASE("PlayStationBody carries a station's id and refuses anything else (#48
     }
 
     PlayStationBody after = *body;
-    after.id.back() = 'x'; // bytes after the id
+    after.id.back() = 'x';
     CHECK(round_trip(Opcode::PlayStationReq, after).error() == BodyError::BadValue);
 
     const std::vector<std::byte> bytes(sizeof(PlayStationBody) + 1);
@@ -619,6 +618,29 @@ TEST_CASE("AuthStatusBody takes a problem and reserved bytes from a later daemon
     CHECK(static_cast<int>(later->problem) == 0xEE);
 }
 
+TEST_CASE("PlaybackProblemBody round-trips every problem", "[ipc][messages]") {
+    for (std::uint8_t value = 0; value <= static_cast<std::uint8_t>(PlaybackProblem::SignInRefused);
+         ++value) {
+        const PlaybackProblem problem{value};
+        const auto received = round_trip(Opcode::PlaybackProblemEvent,
+                                         PlaybackProblemBody{.problem = problem, .reserved = {}});
+        REQUIRE(received.has_value());
+        CHECK(received->problem == problem);
+    }
+    CHECK(static_cast<int>(Opcode::PlaybackProblemEvent) == 0x83);
+    CHECK(static_cast<int>(PlaybackProblem::SongFailed) == 9);
+    CHECK(static_cast<int>(PlaybackProblem::SignInRefused) == 10);
+}
+
+TEST_CASE("PlaybackProblemBody takes a problem and reserved bytes from a later daemon",
+          "[ipc][messages]") {
+    std::array<std::byte, sizeof(PlaybackProblemBody)> payload{};
+    payload.fill(std::byte{0xEE});
+    const auto later = decode_body<PlaybackProblemBody>(payload);
+    REQUIRE(later.has_value());
+    CHECK(static_cast<int>(later->problem) == 0xEE);
+}
+
 namespace {
 
 std::array<std::byte, sizeof(SignInPageBody)> raw_page(std::string_view url) {
@@ -743,6 +765,7 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     check_sizes(std::type_identity<QueueShuffleBody>{});
     check_sizes(std::type_identity<AuthEscalationBody>{});
     check_sizes(std::type_identity<AuthStatusBody>{});
+    check_sizes(std::type_identity<PlaybackProblemBody>{});
 
     // SignInPageBody refuses an empty address, so give it a real one.
     std::vector<std::byte> page(sizeof(SignInPageBody) + 1);
@@ -753,11 +776,13 @@ TEST_CASE("every body refuses a payload one byte short or long", "[ipc][messages
     CHECK(decode_body<SignInPageBody>(page).error() == BodyError::WrongSize);
 }
 
-TEST_CASE("Play, Pause, Stop, Next, Previous, QueueGet and QueueClear are header-only frames",
+TEST_CASE("Play, Pause, Stop, Next, Previous, QueueGet, QueueClear, Quit and WindowClosing are "
+          "header-only",
           "[ipc][messages]") {
     for (const Opcode opcode :
          {Opcode::PlayReq, Opcode::PauseReq, Opcode::StopReq, Opcode::NextTrackReq,
-          Opcode::PreviousTrackReq, Opcode::QueueGetReq, Opcode::QueueClearReq}) {
+          Opcode::PreviousTrackReq, Opcode::QueueGetReq, Opcode::QueueClearReq, Opcode::QuitReq,
+          Opcode::QuitEvent, Opcode::WindowClosingReq}) {
         const auto frame = encode_header(header_for(opcode));
         const auto header = validate_frame(frame);
         REQUIRE(header.has_value());
@@ -835,7 +860,7 @@ TEST_CASE("a queue list lands at the spec offsets", "[ipc][messages][queue]") {
 }
 
 TEST_CASE("a queue list holds up to kMaxQueueItems, in one frame", "[ipc][messages][queue]") {
-    std::vector<QueueItem> items(kMaxQueueItems, song(1));
+    const std::vector<QueueItem> items(kMaxQueueItems, song(1));
     const auto full = encode_queue_message(header_for(Opcode::QueueListEvent), 0, items);
     REQUIRE(full.has_value());
     CHECK(full->size() == kMaxFrameBytes);
@@ -845,8 +870,8 @@ TEST_CASE("a queue list holds up to kMaxQueueItems, in one frame", "[ipc][messag
     REQUIRE(list.has_value());
     CHECK(list->items.size() == kMaxQueueItems);
 
-    items.push_back(song(1));
-    CHECK(encode_queue_message(header_for(Opcode::QueueListEvent), 0, items).error() ==
+    const std::vector<QueueItem> too_many(kMaxQueueItems + 1, song(1));
+    CHECK(encode_queue_message(header_for(Opcode::QueueListEvent), 0, too_many).error() ==
           BodyError::BadValue);
 }
 
@@ -885,12 +910,10 @@ TEST_CASE("QueueRemoveBody names a position and a revision", "[ipc][messages][qu
     CHECK(bytes[4] == std::byte{0x04}); // revision
     CHECK(bytes[7] == std::byte{0x01});
 
-    // Any revision is fine: it wraps.
     CHECK(round_trip(Opcode::QueueRemoveReq,
                      QueueRemoveBody{.index = 0, .revision = 0xFFFF'FFFF, .reserved = {}})
               .has_value());
 
-    // No queue has an item there.
     for (const std::uint32_t index : {4095U, kNoQueueIndex}) {
         CHECK(round_trip(Opcode::QueueRemoveReq,
                          QueueRemoveBody{.index = index, .revision = 1, .reserved = {}})
@@ -931,7 +954,6 @@ TEST_CASE("QueuePlayItemBody names a position and a revision", "[ipc][messages][
     CHECK(bytes[4] == std::byte{0x04}); // revision
     CHECK(bytes[7] == std::byte{0x01});
 
-    // No queue has an item there.
     for (const std::uint32_t index : {4095U, kNoQueueIndex}) {
         CHECK(round_trip(Opcode::QueuePlayItemReq,
                          QueuePlayItemBody{.index = index, .revision = 1, .reserved = {}})

@@ -241,6 +241,27 @@ struct AuthStatusBody {
     std::array<std::uint8_t, 6> reserved;
 };
 
+// Why the song asked for last isn't playing. A later daemon may add values, so is_valid() doesn't
+// check it and clients treat an unknown one as SongFailed.
+enum class PlaybackProblem : std::uint8_t {
+    None = 0,
+    GettingAccess = 1, // the song waits for a developer token
+    NoConnection = 2,
+    ServiceFailed = 3, // the token's address answered, but not with a good one
+    ClockWrong = 4,
+    AccessRefused = 5, // Apple refused the developer token
+    KeyringLocked = 6,
+    NoKeyring = 7,
+    NoToken = 8, // none is saved, and this build downloads none
+    SongFailed = 9,
+    SignInRefused = 10, // Apple refused the song but not the developer token: likely the sign-in
+};
+
+struct PlaybackProblemBody {
+    PlaybackProblem problem;
+    std::array<std::uint8_t, 7> reserved;
+};
+
 // Sent only to the client whose SignIn started it. The path holds a secret: never log it (spec
 // 3.3.3).
 inline constexpr std::size_t kSignInPageUrlBytes = 128;
@@ -328,6 +349,7 @@ static_assert(offsetof(LoadTrackBody, added_by) == 9);
 static_assert(WireBody<AuthEscalationBody> && sizeof(AuthEscalationBody) == 8);
 static_assert(WireBody<AuthStatusBody> && sizeof(AuthStatusBody) == 8);
 static_assert(offsetof(AuthStatusBody, problem) == 1);
+static_assert(WireBody<PlaybackProblemBody> && sizeof(PlaybackProblemBody) == 8);
 static_assert(WireBody<SignInPageBody> && sizeof(SignInPageBody) == kSignInPageUrlBytes);
 static_assert(WireBody<TrackChangedBody> && sizeof(TrackChangedBody) == 1304);
 static_assert(offsetof(TrackChangedBody, duration_micros) == 8);
@@ -494,6 +516,8 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
     }
     return false;
 }
+
+[[nodiscard]] constexpr bool is_valid(const PlaybackProblemBody&) noexcept { return true; }
 
 [[nodiscard]] constexpr bool is_valid(const SignInPageBody& body) noexcept {
     const std::string_view all(body.url.data(), body.url.size());

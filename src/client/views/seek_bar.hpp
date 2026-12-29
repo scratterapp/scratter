@@ -11,6 +11,8 @@
 
 namespace am::client {
 
+inline constexpr std::uint64_t kSkipMicros = 10'000'000;
+
 // Dragging shows the new place and letting go sends one seek. The bar holds that place until the
 // daemon gets there, the seek fails, or two seconds pass, so it doesn't jump back.
 class SeekBar {
@@ -19,6 +21,9 @@ class SeekBar {
 
     void draw(const char* id, ImDrawList& draw, ImVec2 at, float width, float height,
               std::uint64_t daemon_position, std::uint64_t length, DaemonLink& link);
+
+    // Skips by skips * kSkipMicros (clamped, no-op while held); call after follow().
+    void skip(int skips, std::uint64_t daemon_position, std::uint64_t length, DaemonLink& link);
 
     void hide() noexcept { held_ = false; }
 
@@ -43,5 +48,7 @@ class SeekBar {
     std::uint64_t seen_connection_ = 0;
     RequestId results_after_ = 0;
 };
+
+void draw_end_clock(ImDrawList& draw, ImVec2 at, const std::string& text, bool& left);
 
 } // namespace am::client

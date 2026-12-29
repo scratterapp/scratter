@@ -8,7 +8,7 @@ inline constexpr std::string_view kPlayerUrl = "https://player.invalid/player.ht
 
 // AM_APP_NAME (the root CMakeLists.txt) is the name MusicKit shows Apple as the
 // app's; it's spliced in between the first two pieces. The script is split
-// twice more, since Visual Studio 2022 takes at most 16 KB in one string
+// three times more, since Visual Studio 2022 takes at most 16 KB in one string
 // literal (C2026, and CI's newer one doesn't mind); the pieces join with nothing
 // in between.
 inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
@@ -38,6 +38,17 @@ inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
                           { value: memoryStorage(), configurable: false, writable: false });
   }
 })();
+
+// When Apple last answered 429. MusicKit's errors don't say so: one for a song it can't get the
+// sound of looks like a song that can't play here, or there's none (#825). MusicKit keeps the
+// fetch it finds as it loads, so this comes before it too.
+let tooManyAt = -Infinity;
+const browserFetch = window.fetch;
+window.fetch = async (...request) => {
+  const answer = await browserFetch(...request);
+  if (answer.status === 429) tooManyAt = performance.now();
+  return answer;
+};
 </script>
 <script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" async></script>
 <script>
@@ -117,6 +128,10 @@ let waiting = false;      // an amLoad is waiting for amConfigure to finish
 let item = null;          // MusicKit's item for songId, once it has loaded
 let seekTo = null;        // an amSeek() from before the song had loaded
 let moving = null;        // the amSeek() MusicKit hasn't finished yet, which play waits for
+let starting = null;      // MusicKit's answer to the last play()
+let answered = false;     // MusicKit has answered it, so this load's song has started
+let loadedAt = null;      // the amSeek() spot this load started from, if there was one
+let correctedLoad = null; // the amLoad number that MusicKit played another song for (#813)
 let songEnd = 0;          // the song's length as the daemon has it, in ms; 0 before am:track
 let atEnd = false;        // the last amSeek() was to the song's end
 let seeking = 0;          // how many seekToTime() calls MusicKit hasn't answered
@@ -126,6 +141,8 @@ let queued = null;        // nextId in MusicKit's queue: { id, index, item }
 let queueing = false;     // a playLater() for this load hasn't answered yet
 let joined = false;       // MusicKit went on to this load's song by itself
 let underway = false;     // this load has been heard, so the next song can be queued
+let startsOver = false;   // stopped, so MusicKit starts the song from 0 and forgets where it was moved
+let stops = 0;            // stop() calls that haven't answered yet
 const lateStarts = new Set(); // songs MusicKit would start at an old amSeek()'s spot
 let similarFor = null;    // the amLoad number amSimilar() asked for, until am:similar
 let asking = false;       // MusicKit's autoplay is on, to hear which songs it adds
@@ -133,21 +150,28 @@ let clearing = false;     // ...and is being turned off, which takes them out ag
 let hadQueued = 0;        // how many songs MusicKit's queue had before them
 let endSent = false;      // am:ended has been printed for this load
 let stopped = false;      // amStop(), or an error after the end, has come since the last load
+let wasPlaying = false;   // wanted was 'play' before the last amStop()
+let held = false;         // amPause() or amStop() came while a load was under way
 let ready = false;        // the song has loaded and can play, pause and seek
 let loads = 0;            // counts loads, so a superseded one gives up
 let lastState = null;     // the last am:state line, so each is printed once
 let trackSent = false;    // am:track has been printed for this load
 let trackDone = false;    // ...with the length that actually plays
 let errorSent = 0;        // the load an am:error was last printed for
+let stopLoad = 0;         // the load amStop() began, which says nothing when it fails...
+let stopLoadFailed = false; // ...as amPlay() then loads the song once more
 let userToken = '';       // the Music-User-Token amSetUserToken() gave; '' signed out
 let appliedToken = '';    // the one of those MusicKit has been given; '' none
 let turn = Promise.resolve(); // done once the MusicKit calls so far that stop or change the song are
 let stuck = 0;            // how many of those are past kCallLimitSeconds
 let tokenApplied = Promise.resolve(); // the sign-in changes queued so far; a load waits for them
 
+const errorCode = (error) =>
+  String(error?.errorCode ?? error?.code ?? error?.name ?? '').toUpperCase();
+
 // Sorts a MusicKit error into one of the contract's kinds by its code.
 function errorKind(error) {
-  const code = String(error?.errorCode ?? error?.code ?? error?.name ?? '').toUpperCase();
+  const code = errorCode(error);
   if (/TOKEN|UNAUTHORIZED|AUTHORIZATION|CONFIGURATION|ACCESS_DENIED/.test(code)) return 'token';
   if (/NOT_FOUND/.test(code)) return 'not-found';
   if (/CONTENT|RESTRICTED|UNSUPPORTED|SUBSCRIPTION|GEO|UPSELL/.test(code)) return 'not-playable';
@@ -157,6 +181,9 @@ function errorKind(error) {
   if (/NETWORK|SERVICE_UNAVAILABLE|SERVER|TIMEOUT/.test(code)) return 'network';
   return 'other';
 }
+
+// Whether Apple just said there were too many requests. MusicKit fails right after the answer.
+const tooMany = () => performance.now() - tooManyAt < 5000;
 
 // Every am:error names the amLoad it's about, or "-" when it's about none, so
 // the daemon can ignore one for a load it has left.
@@ -171,34 +198,48 @@ function sayError(number, kind, error) {
 // the song on an am:error, so each load prints at most one, and only while it's
 // still the current load: MusicKit can report one failure more than once, and
 // can report the previous song's after amLoad has moved on.
-async function songError(mine, error, kind = errorKind(error)) {
+async function songError(mine, error, kind = songErrorKind(error)) {
   if (mine !== loads || errorSent === mine) return;
   errorSent = mine;
-  if ((kind === 'other' || kind === 'license') && await tokenRefused()) kind = 'token';
-  if (mine === loads) sayError(songLoad, kind, error);
+  if ((kind === 'other' || kind === 'license') && !tooMany() && await askApple() === 401) {
+    kind = 'token';
+  } else if (kind === 'refused') {
+    kind = await refusedKind();
+  }
+  // MusicKit's errors after a 429 are never about a token, so those two keep their kind.
+  if (kind !== 'token' && kind !== 'sign-in' && tooMany()) kind = 'too-many-requests';
+  if (mine !== loads) return;
+  if (mine === stopLoad && wanted !== 'play') {
+    stopLoadFailed = true;
+    note(`the stopped song: ${kind} ${clean(error?.description || error?.message || error)}`);
+    return;
+  }
+  sayError(songLoad, kind, error);
 }
 
-// Whether Apple refuses the developer token. When it answers a load with 401,
+// What Apple says about the developer token: the answer's status, 401 when it refuses
+// the token, or null without an answer. When it answers a load with 401,
 // MusicKit's error doesn't say so: it's a TypeError, REQUEST_ERROR for an empty
 // body, or MEDIA_LICENSE for a licence. So this asks the address that Apple's
 // guide to developer tokens uses. Others, like /v1/storefronts/us, can be
 // answered from a cache, with 200 for any token. Not through music.api, which
 // keeps the token it had before a second amConfigure().
-async function tokenRefused() {
-  if (tokenRanOut()) return true;
+async function askApple() {
+  if (tokenRanOut()) return 401;
   try {
     const answer = await fetch('https://api.music.apple.com/v1/test', {
       headers: { Authorization: `Bearer ${music.developerToken}` },
       cache: 'no-store',
       signal: AbortSignal.timeout(5000),
     });
-    return answer.status === 401;
+    return answer.status;
   } catch {
-    return false; // no answer, or no MusicKit
+    return null;
   }
 }
 
 const kNotStarted = { errorCode: 'NOT_STARTED', message: 'MusicKit did not start the song' };
+const kStopped = { errorCode: 'STOPPED', message: 'MusicKit stopped the song' };
 const kRanOut = { errorCode: 'TOKEN_EXPIRED', message: 'the developer token has run out' };
 
 // Whether the developer token's own end time has passed.
@@ -209,6 +250,28 @@ function tokenRanOut() {
   } catch {
     return false; // no MusicKit, or not a token it can read
   }
+}
+
+// The codes errorKind() calls token can be about the user's sign-in as well (#828).
+function songErrorKind(error) {
+  const kind = errorKind(error);
+  return kind === 'token' && !/CONFIGURATION/.test(errorCode(error)) ? 'refused' : kind;
+}
+
+// Which one Apple refused. It's only called the sign-in if Apple takes the developer token, and
+// the sign-in is still the one from when the song failed.
+async function refusedKind() {
+  const signIn = userToken;
+  const status = await askApple();
+  if (status === 401) return 'token';
+  if (status === null) return 'network'; // Apple didn't answer
+  return status === 200 && signIn && signIn === userToken ? 'sign-in' : 'other';
+}
+
+// When Apple refuses a song, MusicKit can also drop the sign-in it was given,
+// whichever token it was about.
+function signInDropped() {
+  return userToken && appliedToken === userToken && !music?.musicUserToken;
 }
 
 // MusicKit renews the Music-User-Token by itself, and the daemon keeps the one
@@ -246,7 +309,10 @@ function sendTrack(fallback = false) {
   const a = item.attributes ?? {};
   const preview = !music.isAuthorized;
   const full = Number(a.durationInMillis ?? item.playbackDuration) || 0;
-  const playing = Math.round(playingSeconds() * 1000);
+  // Until this song is heard, MusicKit can still be on the one before (#791).
+  const now = nowPlaying();
+  const before = !underway && now && item.id && now.id !== item.id;
+  const playing = before ? 0 : Math.round(playingSeconds() * 1000);
   // A preview's length has arrived once it's clearly shorter than the song.
   const known = !preview || (playing > 0 && (full <= 0 || playing < full - 1000));
   if (!known && (!fallback || trackSent)) return;
@@ -276,12 +342,31 @@ function sayEnded() {
   say(`ended ${songLoad}`);
 }
 
+// MusicKit goes on with the start of the song before when this one is loaded, and plays whichever is
+// ready last (#813). So once this one has started, but hasn't been heard, and MusicKit is on another
+// song, it's loaded again. Only once per amLoad, in case MusicKit names this one differently.
+function correctSong() {
+  const now = nowPlaying();
+  if (!ready || !answered || underway || wanted !== 'play' || !item?.id || !now ||
+      now.id === item.id || correctedLoad === songLoad) {
+    return false;
+  }
+  correctedLoad = songLoad;
+  seekTo = loadedAt;
+  pauseNow();
+  load();
+  return true;
+}
+
 // MusicKit's song changed. Moving on to another item (the queued song) means
 // this one is over, even without the ended state: a seamless transition has
 // none. The queued song can be this one again, so its place in the queue counts too.
+// Not before this one has been heard: until then nothing is queued to move on to,
+// and MusicKit can still be finishing the start of the song before (#791).
 function onItemChanged() {
+  if (correctSong()) return;
   const now = nowPlaying();
-  if (ready && item && now &&
+  if (ready && underway && item && now &&
       (now.id !== item.id || (queued && music.nowPlayingItemIndex === queued.index))) {
     sayEnded();
   }
@@ -292,11 +377,15 @@ function onItemChanged() {
 function onPlaybackState(state) {
   const S = MusicKit.PlaybackStates;
   if (state === S.playing) {
+    // MusicKit ignores a pause() while it's still starting the song, and plays on (#798).
+    if (ready && wanted === 'pause') pause();
     sayState('playing');
   } else if (state === S.paused) {
     sayState('paused');
   } else if (state === S.stopped || state === S.none) {
     sayState('stopped');
+    // Apple refusing the next song, which MusicKit fetches ahead, stops this one too (#767).
+    if (ready && underway && !endSent) checkSilent(loads, kStopped);
   } else if (state === S.ended || state === S.completed) {
     sayEnded();
   } else if (state === S.loading || state === S.waiting || state === S.stalled ||
@@ -344,6 +433,11 @@ function queueNext(mine) {
 
 // MusicKit's clock moved: once it's past 0, the song is being heard.
 function onTimeChanged() {
+  // While stop() is under way, MusicKit can still say it plays.
+  if (ready && wanted === 'play' && stops === 0 && nowPlaying()?.id === item?.id &&
+      music.playbackState === MusicKit.PlaybackStates.playing) {
+    startsOver = false;
+  }
   if (!underway && ready && !endSent && music.currentPlaybackTime > 0 &&
       nowPlaying()?.id === item?.id) {
     underway = true;
@@ -423,9 +517,10 @@ function onQueueChanged() {
 // one if Apple refuses it, as it does while another device plays. So with a song
 // queued, this one is loaded again from where it was, once: nothing is queued
 // after it, so the next song loads with setQueue, which may take over from the
-// other device, and an error after that is this song's own.
+// other device, and an error after that is this song's own. Not after a 429: loading
+// it again would only add requests.
 function playbackError(error) {
-  if (!underway || !queued || endSent) {
+  if (!underway || !queued || endSent || (tooMany() && wanted !== 'stop')) {
     if (endSent) stopped = true; // it may be about the song MusicKit went on to
     songError(loads, error);
     return;
@@ -444,7 +539,7 @@ function playbackError(error) {
 // When the song before it ended, MusicKit has gone on to it by itself, and
 // starting it again would be heard, unless it isn't playing after all. While it
 // loads it's left alone: starting it then would bring back the gap.
-async function changeToNext(mine, next, wentOn) {
+async function changeToNext(mine, next, wentOn, playAfterStop) {
   if (!next || next.id !== songId || !next.item || next.item.isPlayable === false ||
       music.queue?.item?.(next.index) !== next.item) {
     return false;
@@ -456,14 +551,23 @@ async function changeToNext(mine, next, wentOn) {
     joined = true;
     return true;
   }
+  // Changing to it plays it. Skip it when the song isn't meant to play, or would be loaded
+  // again for a pause or stop that has come already.
+  // An amStop() from a switch comes before amLoad(), and its amPlay() after.
+  if (held || (wanted !== 'play' && !(wanted === 'stop' && playAfterStop))) return false;
   try {
     await music.changeToMediaAtIndex(next.index);
   } catch (e) {
+    if (tooMany()) throw e; // setQueue() would only ask again
     console.log(`next song ${next.id}: ${clean(e?.message ?? e)}`);
     return false;
   }
   // MusicKit moves past an item it can't play.
-  if (mine !== loads || music.nowPlayingItemIndex !== next.index) return false;
+  if (mine !== loads) return false;
+  if (music.nowPlayingItemIndex !== next.index) {
+    if (tooMany()) throw kNotStarted; // as above
+    return false;
+  }
   item = next.item;
   return true;
 }
@@ -501,20 +605,25 @@ function giveUp() {
             'network');
   ++loads;
 }
-
+)html"
+                                                R"html(
 // Loads songId and leaves it in the play state last asked for.
 async function load() {
   const mine = ++loads;
   ready = false;
+  stopLoadFailed = false;
   moving = null;
-  songEnd = 0;
-  atEnd = false;
+  starting = null;
+  answered = false;
   element = null;
   item = null;
   trackSent = false;
   trackDone = false;
   lastState = null;
   const wentOn = endSent && !stopped;
+  const playAfterStop = wasPlaying;
+  wasPlaying = false;
+  held = false;
   stopped = false;
   endSent = false;
   const next = queued;
@@ -522,7 +631,11 @@ async function load() {
   queueing = false;
   joined = false;
   underway = false;
+  startsOver = false;
   if (asking) autoplayOff();
+  // MusicKit drops the sign-in when Apple refuses a song. It gets it back here, or this one
+  // would be a preview (#300).
+  if (signInDropped()) queueUserToken();
   // A sign-out finishes first, so the song doesn't load still signed in.
   await tokenApplied;
   if (mine !== loads) return;
@@ -534,7 +647,7 @@ async function load() {
   // (amStop came before it), so it's applied once it has started.
   let startAt = null;
   const change = turn.then(() => mine === loads && limited(async () => {
-    if (await changeToNext(mine, next, wentOn)) return true;
+    if (await changeToNext(mine, next, wentOn, playAfterStop)) return true;
     if (mine !== loads) return false;
     // As in queueNext(). Here MusicKit goes silent without an error.
     if (tokenRanOut()) {
@@ -559,29 +672,75 @@ async function load() {
     return;
   }
   if (mine !== loads) return; // a newer load took over
-  if (!started && seekTo !== startAt) { // an amSeek() came meanwhile
+  if (!started && !atEnd && seekTo !== startAt) { // an amSeek() came meanwhile
     load();
     return;
   }
-  ready = true;
-  setTimeout(() => { if (mine === loads) sendTrack(true); }, 2000);
-  if (started && wanted !== 'play') {
-    // Left where a load in this state leaves a song: at its start, not playing.
-    music.pause();
-    if (seekTo === null) seekTo = 0;
+  if (started && (wanted !== 'play' || held || seekTo !== null)) {
+    // MusicKit already plays it, and what it played while the daemon was paused is
+    // lost (#711). seekToTime() can't fix that: before a song has been heard it may do
+    // nothing, or leave MusicKit silent for good. So it's loaded again, from its start
+    // or the seek's spot.
+    pauseNow();
+    load();
+    if (wanted === 'stop') stopLoad = loads;
+    return;
   }
+  ready = true;
+  loadedAt = startAt;
+  setTimeout(() => { if (mine === loads) sendTrack(true); }, 2000);
   if (seekTo !== null) {
     const at = seekTo;
     seekTo = null;
-    try { await music.seekToTime(at); } catch (e) { songError(mine, e); }
+    await seekMusicKit(at);
     if (mine !== loads) return;
   }
   if (wanted === 'play') {
-    if (started) checkStarted(mine); else play();
+    if (started) checkSilent(mine, kNotStarted);
+    else if (!moving) play(); // a newer amSeek() plays it then
   } else {
     sayState(wanted === 'stop' ? 'stopped' : 'paused');
   }
   sendTrack();
+}
+
+// MusicKit drops a play() or pause() that comes within 250 ms of the last one, dropped or not, and
+// answers it as if it had worked (#787, #788). So one that would be dropped waits, unless another
+// play() or pause() comes first. A little over 250, as MusicKit counts in whole ms.
+const kRepeatMillis = 260;
+const calledAt = { play: -Infinity, pause: -Infinity };
+let waitingCall = null;
+
+function wouldDrop(name, again) {
+  clearTimeout(waitingCall);
+  const left = calledAt[name] + kRepeatMillis - performance.now();
+  if (left <= 0) {
+    calledAt[name] = performance.now();
+    return false;
+  }
+  const mine = loads;
+  waitingCall = setTimeout(() => { if (mine === loads && wanted === name) again(); }, left);
+  return true;
+}
+
+async function pause() {
+  if (wouldDrop('pause', pause)) return;
+  const mine = loads;
+  try {
+    await music.pause();
+  } catch (e) {
+    console.log(`pause: ${clean(e?.message ?? e)}`);
+    return;
+  }
+  // While a song starts, MusicKit keeps a pause() until its audio is there, and pauses then even if
+  // a play() has come since (#814).
+  if (mine === loads && wanted === 'play' && !moving) play();
+}
+
+// Without waiting, for a caller that stops the song some other way too, in case MusicKit drops it.
+function pauseNow() {
+  calledAt.pause = performance.now();
+  music.pause();
 }
 
 async function play() {
@@ -596,27 +755,53 @@ async function play() {
     songError(mine, kRanOut);
     return;
   }
+  const again = () => {
+    // pause() takes a few ms to show in playbackState.
+    const paused = calledAt.pause > calledAt.play ||
+      music.playbackState !== MusicKit.PlaybackStates.playing;
+    if (!moving && paused) play();
+  };
+  if (wouldDrop('play', again)) return;
+  const start = music.play();
+  starting = start;
+  answered = false;
   try {
-    await music.play();
+    await start;
   } catch (e) {
     songError(mine, e);
     return;
   }
-  checkStarted(mine);
+  // An answer to an older play() comes as soon as a newer one does.
+  if (mine === loads && starting === start) answered = true;
+  if (correctSong()) return;
+  checkSilent(mine, kNotStarted);
 }
 
 // Apple's cache can give a song's details whatever the token, and when Apple
 // then refuses to play it, MusicKit gives no error: play() and
 // changeToMediaAtIndex() succeed, and nothing plays (#767). They also answer
-// early when MusicKit is still busy with another call, so not playing yet is
-// only an error if Apple refuses the token.
-async function checkStarted(mine) {
+// early when MusicKit is still busy with another call, and quick presses can
+// stop a good song for a moment. So silence is only an error if Apple refuses
+// the token, takes it and MusicKit has dropped the sign-in, or has just answered 429
+// and the song is still silent a second later: the 429 can be about the next song,
+// which MusicKit fetches ahead.
+async function checkSilent(mine, error) {
   const S = MusicKit.PlaybackStates;
   const silent = () => mine === loads && wanted === 'play' &&
     (music.playbackState === S.none || music.playbackState === S.stopped);
-  if (silent() && await tokenRefused() && silent()) songError(mine, kNotStarted, 'token');
+  // MusicKit can drop the sign-in before it goes silent.
+  if (mine !== loads || wanted !== 'play' || (!silent() && !signInDropped())) return;
+  if (tooMany()) {
+    await new Promise((resolve) => { setTimeout(resolve, 1000); });
+    if (silent()) songError(mine, error, 'too-many-requests');
+    return;
+  }
+  const kind = await refusedKind();
+  if (!silent()) return;
+  if (kind === 'token' || (kind === 'sign-in' && signInDropped())) songError(mine, error, kind);
 }
-
+)html"
+                                                R"html(
 // Gives MusicKit the daemon's Music-User-Token, or signs it out if there's
 // none, whatever MusicKit kept in the page's storage from before. A sign-out
 // whose unauthorize() fails or takes over 5 seconds drops MusicKit's token
@@ -629,7 +814,11 @@ async function applyUserToken() {
     if (userToken) {
       instance.musicUserToken = userToken;
       appliedToken = userToken;
-    } else if (instance.isAuthorized) {
+    } else if (instance.isAuthorized || appliedToken) {
+      // MusicKit forgets the token when Apple refuses a song, and unauthorize() without one doesn't
+      // tell Apple. The user's own sign-out has to get there (#767).
+      if (!instance.isAuthorized) instance.musicUserToken = appliedToken;
+      appliedToken = '';
       // MusicKit can take forever (a network stall), and am:ready, loads and
       // sign-ins wait for this, so it gets 5 seconds (#243).
       let late = false;
@@ -656,7 +845,7 @@ async function applyUserToken() {
         const reapply = () => { if (music === instance && userToken) queueUserToken(); };
         unauthorizing.then(reapply, reapply);
       }
-      if (instance.isAuthorized) instance.musicUserToken = '';
+      if (instance.isAuthorized || instance.musicUserToken) instance.musicUserToken = '';
       if (instance.isAuthorized) console.log('user token: MusicKit is still signed in');
     }
   } catch (e) {
@@ -671,8 +860,7 @@ function queueUserToken() {
   tokenApplied = tokenApplied.then(applyUserToken);
   return tokenApplied;
 }
-)html"
-                                                R"html(
+
 // --- What the daemon calls (docs/CEF.md) ---------------------------------
 
 // Resolves true once MusicKit JS has loaded, false if it hasn't in 15 seconds.
@@ -720,6 +908,7 @@ window.amConfigure = async (developerToken) => {
   queued = null;
   appliedToken = '';
   unconfigured = null;
+  starting = null;
   ready = false;
   ++loads;
   if (!(await musicKitLoaded())) {
@@ -747,7 +936,9 @@ window.amConfigure = async (developerToken) => {
       checkRenewedToken(); // in case a renewal came with no event of its own
     });
     configured.addEventListener('userTokenDidChange', () => {
-      if (music === configured) checkRenewedToken();
+      if (music !== configured) return;
+      checkRenewedToken();
+      if (ready && wanted === 'play' && signInDropped()) checkSilent(loads, kNotStarted);
     });
     const itemChanged = () => { if (music === configured) sendTrack(); };
     configured.addEventListener('nowPlayingItemDidChange', () => {
@@ -788,6 +979,8 @@ window.amLoad = (catalogId, number, next) => {
   nextId = next ? String(next) : null;
   similarFor = null;
   seekTo = null;
+  songEnd = 0;
+  atEnd = false;
   waiting = false;
   if (music) {
     load();
@@ -819,24 +1012,51 @@ window.amSimilar = (number) => {
 
 window.amPlay = () => {
   wanted = 'play';
+  if (music && stopLoadFailed) {
+    load();
+    return;
+  }
   if (music && ready && !moving) play();
 };
 
 window.amPause = () => {
   wanted = 'pause';
-  if (music && ready) music.pause();
+  held = true;
+  if (music && ready) pause();
 };
 
 window.amStop = () => {
+  wasPlaying = wanted === 'play';
   wanted = 'stop';
+  held = true;
   seekTo = null;
   atEnd = false;
   stopped = true;
   if (!music || !ready) return;
+  startsOver = true;
+  clearTimeout(waitingCall);
   const instance = music;
-  const stopping = limited(() => instance.stop())
-    .catch((e) => console.log(`stop: ${clean(e?.message ?? e)}`));
+  const late = lateStarts.has(songId);
+  const start = late ? starting : null;
+  const stopping = limited(async () => {
+    ++stops;
+    try {
+      await instance.stop();
+    } catch (e) {
+      console.log(`stop: ${clean(e?.message ?? e)}`);
+    }
+    --stops;
+    await start?.catch(() => {}); // play() says why
+  });
   turn = Promise.all([turn, stopping]); // neither rejects
+  // Stopped before it was heard from a seek's spot: MusicKit keeps that spot, and
+  // forgets a play() while it stops. So the song is loaded again from its start,
+  // after the play() under way, which goes on past an early stop() and would start
+  // it at that spot after all.
+  if (late) {
+    load();
+    stopLoad = loads;
+  }
 };
 
 // amSetUserToken("<token>") signs MusicKit in with a saved Music-User-Token;
@@ -892,9 +1112,10 @@ function hasLoaded(e, at) {
 // part at the new spot: an element moved there would wait for good (#627).
 // But with the next song joined on, or this one joined to the last, that throws
 // away everything loaded and can fail with a playback error (#652), and before
-// the song has played it does nothing. Then the song is loaded again from the
-// new spot. Nor is the element moved before then: MusicKit is still starting the
-// song, and moves it to the startTime itself afterwards.
+// the song has played it does nothing. And a stopped song starts from 0 wherever
+// it was moved to (#799). Then the song is loaded again from the new spot. Nor is the
+// element moved before then: MusicKit is still starting the song, and moves it to the
+// startTime itself afterwards.
 // Otherwise, where the song hasn't loaded, or without the element, it's seekToTime(),
 // which plays on from the old spot if it's told to play before it has moved, so
 // amPlay() waits for it. For 5 seconds at most: a seek that's never answered
@@ -905,26 +1126,16 @@ function hasLoaded(e, at) {
 // at the end without ever having ended (#626).
 const kSeekLimitMillis = 5000;
 
-window.amSeek = (seconds) => {
-  atEnd = ready && songEnd > 0 && Math.round(seconds * 1000) >= songEnd;
-  if (atEnd) {
-    moving = null;
-  } else if (music && ready && !seeking && (underway || joined) && songElement() &&
-             hasLoaded(element, songStart() + seconds)) {
-    moving = null;
-    element.currentTime = songStart() + seconds;
-  } else if (music && ready && (!underway || queued || queueing || joined)) {
-    queued = null;
-    seekTo = seconds;
-    load();
-  } else if (music && ready) {
-    const mine = loads;
-    const seek = {};
-    moving = seek;
+// Resolves once play may go on: true, or false if a newer seek or load took over.
+function seekMusicKit(seconds) {
+  const mine = loads;
+  const seek = {};
+  moving = seek;
+  return new Promise((resolve) => {
     const moved = () => {
-      if (moving !== seek) return; // a newer seek or load took over, or it took too long
-      moving = null;
-      if (wanted === 'play') play();
+      const latest = moving === seek;
+      if (latest) moving = null;
+      resolve(latest);
     };
     const timer = setTimeout(moved, kSeekLimitMillis);
     ++seeking;
@@ -933,6 +1144,28 @@ window.amSeek = (seconds) => {
       clearTimeout(timer);
       moved();
     });
+  });
+}
+
+window.amSeek = (seconds) => {
+  atEnd = songEnd > 0 && Math.round(seconds * 1000) >= songEnd;
+  if (atEnd) {
+    moving = null;
+    seekTo = null;
+  } else if (music && ready && !seeking && !startsOver && (underway || joined) && songElement() &&
+             hasLoaded(element, songStart() + seconds)) {
+    moving = null;
+    element.currentTime = songStart() + seconds;
+    // In the last half second the element also needs the next song's sound to finish
+    // moving. MusicKit only asks for that song's licence when the clock moves, which it
+    // doesn't until then, so both would wait for good (#821).
+    element.dispatchEvent(new Event('timeupdate'));
+  } else if (music && ready && (!underway || startsOver || queued || queueing || joined)) {
+    queued = null;
+    seekTo = seconds;
+    load();
+  } else if (music && ready) {
+    seekMusicKit(seconds).then((moved) => { if (moved && wanted === 'play') play(); });
   } else {
     seekTo = seconds;
   }

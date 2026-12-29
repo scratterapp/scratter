@@ -40,6 +40,7 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -188,7 +189,8 @@ struct UserLibraryOptions {
 
 // Reads both tokens, or returns a one-line message for the window when either
 // is unavailable. Called on the library worker thread only.
-using LibraryTokenSource = std::function<std::expected<LibraryTokens, std::string>()>;
+using LibraryTokenSource =
+    std::function<std::expected<LibraryTokens, std::string>(std::stop_token)>;
 
 // Reads the saved developer token (checked for expiry) and Music-User-Token
 // from the OS keyring. Read-only. `user_service` is the entry the sign-in is
@@ -196,7 +198,8 @@ using LibraryTokenSource = std::function<std::expected<LibraryTokens, std::strin
 // one, as for the daemon, unless a test says otherwise.
 [[nodiscard]] std::expected<LibraryTokens, std::string>
 library_tokens_from_keyring(std::string_view user_service = pal::kVaultService,
-                            std::string_view developer_service = pal::kVaultService);
+                            std::string_view developer_service = pal::kVaultService,
+                            std::stop_token stop = {});
 
 // library_tokens_from_keyring() with these entries, for UserLibrary to call.
 [[nodiscard]] LibraryTokenSource keyring_token_source(std::string user_service,

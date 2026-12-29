@@ -58,6 +58,7 @@ bool MiniView::draw(const Fonts& fonts, const DaemonState& state, const Telemetr
         telemetry.mapped() ? telemetry.snapshot().pts_micros : state.position_micros;
     const std::uint64_t length = loaded ? state.track_duration_micros : 0;
     seek_.follow(state, daemon_position, length);
+    seek_.skip(keys.skips, daemon_position, length, link);
 
     if (keys.toggle && loaded) {
         link.toggle();
@@ -87,9 +88,11 @@ bool MiniView::draw(const Fonts& fonts, const DaemonState& state, const Telemetr
     // bar is drawn, which lets go of it.
     const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !seek_.held() &&
                          !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
-    draw.AddRectFilledMultiColor(origin, {origin.x + size.x, origin.y + size.y},
-                                 to_u32(kRaised, 0.9f), to_u32(kRaised, 0.9f),
-                                 to_u32(kRaised, 0.0f), to_u32(kRaised, 0.0f));
+    if (layout() == Layout::SideBar) {
+        draw.AddRectFilledMultiColor(origin, {origin.x + size.x, origin.y + size.y},
+                                     to_u32(kRaised, 0.9f), to_u32(kRaised, 0.9f),
+                                     to_u32(kRaised, 0.0f), to_u32(kRaised, 0.0f));
+    }
 
     // The cover on the left, with the position bar under everything.
     const float line_y = size.y - edge - em * 0.6f;
@@ -126,8 +129,10 @@ bool MiniView::draw(const Fonts& fonts, const DaemonState& state, const Telemetr
         : volume_shown()
             ? (state.volume_percent == 0 ? std::string{"Muted"}
                                          : "Volume " + std::to_string(state.volume_percent) + "%")
-        : loaded && !state.track_artist.empty() ? state.track_artist
-                                                : displayed_track_subtitle(state, daemon);
+        : loaded && !state.track_artist.empty() &&
+                state.playback_problem == common::PlaybackProblem::None
+            ? state.track_artist
+            : displayed_track_subtitle(state, daemon);
     const float title_size = kBodySize * 1.3f;
     fitted_line(fonts.display, title_size, edge, text_width, title, kText);
     fitted_line(fonts.body, kBodySize * 0.82f, edge + title_size * (em / kBodySize), text_width,

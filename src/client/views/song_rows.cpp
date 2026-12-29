@@ -45,6 +45,8 @@ Columns columns_of(SongTable table) {
 
 } // namespace
 
+float song_row_height() { return ImGui::GetFontSize() * 2.7f; }
+
 void draw_song_heads(const Fonts& fonts, SongTable table, float y, SongOrder* order) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
@@ -106,7 +108,7 @@ std::optional<std::size_t> draw_song_rows(std::span<const net::Song> songs, Song
     ImDrawList& draw = *ImGui::GetWindowDrawList();
     // The songs. Only the rows on screen are laid out (ImGuiListClipper), so
     // a playlist of thousands costs the same per frame as one of ten.
-    const float row_height = em * 2.7f;
+    const float row_height = song_row_height();
     std::optional<std::size_t> play;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     ImGuiListClipper clipper;
@@ -139,7 +141,7 @@ std::optional<std::size_t> draw_song_rows(std::span<const net::Song> songs, Song
             if (lit || hovered || menu_open) {
                 draw.AddRectFilled({at_x.left - em * 0.6f, at.y + em * 0.1f},
                                    {at_x.right + em * 0.6f, at.y + row_height - em * 0.1f},
-                                   to_u32(lit ? kRaised : kSurface), em * 0.4f);
+                                   to_u32(lit ? kRaised : kHover), em * 0.4f);
             }
 
             const float middle_y = at.y + (row_height - em) * 0.5f;

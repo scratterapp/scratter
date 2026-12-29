@@ -378,7 +378,7 @@ class SignInHost final : public CefServerHandler {
                                  "refused\n");
             return false;
         }
-        const auto ours = pal::loopback_peer_is_this_user(port_, *peer);
+        const auto ours = pal::loopback_peer_is_this_user(port_, *peer, pal::LoopbackFamily::IPv4);
         if (!ours) {
             std::fprintf(stderr, "couldn't tell who asked for the sign-in page (%s); refused\n",
                          ours.error().message().c_str());
@@ -513,7 +513,10 @@ class PageClient final : public CefClient,
 
     void forget_setup() { session_.forget_setup(); }
 
-    void set_user_token(std::string script) { session_.set_user_token(std::move(script)); }
+    void set_user_token(std::string script, bool signed_in) {
+        sign_out_.set_signed_in(signed_in);
+        session_.set_user_token(std::move(script));
+    }
 
     void load_song(const std::string& script) { session_.load_song(script); }
 
@@ -703,7 +706,7 @@ class PageClient final : public CefClient,
                                      CefRefPtr<CefRequest> request,
                                      CefRefPtr<CefCallback> callback) override {
         const std::string url = request->GetURL().ToString();
-        const bool for_player = is_allowed_url(url, PageSites::Player);
+        const bool for_player = is_allowed_url(url, PageSites::Player) && !sign_out_.refuses(url);
         const bool for_film = is_allowed_url(url, PageSites::Film);
         if (for_player && for_film) {
             return RV_CONTINUE;
@@ -804,6 +807,7 @@ class PageClient final : public CefClient,
     std::atomic<int> channels_{2};
     // Written on the UI thread, read on the IO thread.
     std::atomic<PageSites> sites_{PageSites::Player};
+    SignOutGuard sign_out_;
     // Set on the UI thread, read on the IO thread.
     std::mutex film_mutex_;
     bool film_on_show_ = false;
@@ -842,6 +846,9 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
         }
         // Nobody clicks on a headless page.
         command_line->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
+        // Headless Ozone on Linux: the daemon has no window, so CEF must not connect to X11 or
+        // Wayland (#649). Windows has no Ozone and ignores this switch.
+        command_line->AppendSwitchWithValue("ozone-platform", "headless");
         command_line->AppendSwitch("disable-gpu");
         command_line->AppendSwitch("disable-gpu-compositing");
         // Runs GPU and audio on the daemon's threads, saving about 75 MB (docs/BENCHMARKS.md).
@@ -855,6 +862,9 @@ class HostApp final : public CefApp, public CefBrowserProcessHandler {
             "AudioServiceOutOfProcess,PartitionAllocDanglingPtr,HardwareMediaKeyHandling");
         command_line->AppendSwitch("disable-extensions");
         command_line->AppendSwitch("disable-background-networking");
+        // WebRTC bypasses our site list and nothing here uses it. This stops it over UDP (#531).
+        command_line->AppendSwitchWithValue("force-webrtc-ip-handling-policy",
+                                            "disable_non_proxied_udp");
         // The spare renderer Chromium keeps ready costs about 45 MB.
         command_line->AppendSwitchWithValue("renderer-process-limit", "1");
         // Only use the Widevine already installed (spec 3.1.1).
@@ -1102,14 +1112,15 @@ void BrowserHost::reload_page() {
 
 bool BrowserHost::set_user_token(std::string&& token) {
     auto script = user_token_script(token);
+    const bool signed_in = !token.empty();
     net::wipe_secret(token);
     if (!script) {
         std::fprintf(stderr, "the saved Apple ID sign-in has characters a token can't have; "
                              "not used\n");
         return false;
     }
-    CefPostTask(TID_UI,
-                base::BindOnce(&PageClient::set_user_token, impl_->client, std::move(*script)));
+    CefPostTask(TID_UI, base::BindOnce(&PageClient::set_user_token, impl_->client,
+                                       std::move(*script), signed_in));
     return true;
 }
 
@@ -1170,6 +1181,6 @@ bool BrowserHost::built_in() noexcept { return true; }
 
 bool BrowserHost::plays_films() noexcept { return true; }
 
-std::size_t BrowserHost::audio_target_frames() noexcept { return audio::AudioPath::kTargetFrames; }
+std::chrono::milliseconds BrowserHost::audio_target() noexcept { return audio::AudioPath::kTarget; }
 
 } // namespace am::daemon
