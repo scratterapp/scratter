@@ -97,7 +97,7 @@ struct SlowDaemon {
     std::atomic<bool> quit_before_later_hellos = false;
     int hellos = 0;
     std::optional<am::common::FrameHeader> late; // the ra.late request, until it's answered
-    std::atomic<int> pauses = 0; // PauseReqs received, over every connection
+    std::atomic<int> pauses = 0;                 // PauseReqs received, over every connection
     std::atomic<int> plays = 0;
 
     SlowDaemon(Reactor r, std::chrono::milliseconds s, bool h)
