@@ -254,6 +254,7 @@ enum class PlaybackProblem : std::uint8_t {
     NoKeyring = 7,
     NoToken = 8, // none is saved, and this build downloads none
     SongFailed = 9,
+    SignInRefused = 10, // Apple refused the song but not the developer token: likely the sign-in
 };
 
 struct PlaybackProblemBody {
