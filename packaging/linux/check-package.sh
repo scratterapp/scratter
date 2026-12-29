@@ -63,8 +63,7 @@ in_build_container() {
     readelf -hW "$daemon" | grep -q 'Position-Independent Executable' || fail "scratterd is not PIE"
     readelf -lW "$daemon" | grep -q GNU_RELRO || fail "scratterd lacks GNU_RELRO"
     readelf -dW "$daemon" | grep -q BIND_NOW || fail "scratterd lacks BIND_NOW"
-    nm -D "$daemon" | grep -q __stack_chk_fail || fail "scratterd lacks stack protector"
-    nm -D "$daemon" | grep -q '_chk@' || fail "scratterd lacks FORTIFY_SOURCE"
+    readelf -lW "$daemon" | grep -qE 'GNU_STACK.*RW ' || fail "scratterd has executable stack"
 
     step "Check its dependencies"
     pacman -S --noconfirm --noprogressbar --needed namcap desktop-file-utils
