@@ -33,8 +33,9 @@ Linux and Windows. Needs Python 3 and nothing else (on Windows, `py` runs it). O
 Windows it also counts open handles, the default build folder is
 build/windows-msvc-release, and that build plays songs but no film, so pass --songs.
 
---songs needs a developer token and an Apple ID in the keyring, as in the app. --volume 0
-keeps the sound card in use without a sound.
+--songs needs a developer token and an Apple ID in the keyring, as in the app. The run starts
+once the first song plays, and each song has to be longer than --interval, or a line can't tell
+a stall from the next song. --volume 0 keeps the sound card in use without a sound.
 
 The summary ends in PASSED, FAILED, or NOT JUDGED when the run was too short
 to say anything about memory (under 45 minutes) but nothing went wrong.
@@ -62,6 +63,9 @@ WARM_UP_SECONDS = 15 * 60
 
 # A shorter slope is mostly noise.
 MIN_JUDGED_SECONDS = 30 * 60
+
+# How long the first song may take to start; the browser has to come up first.
+START_SECONDS = 60
 
 # "Sound stopped": less than this share of the time was played.
 MIN_PLAYED_SHARE = 0.9
@@ -413,6 +417,33 @@ def play_songs(amctl: Path, args) -> str:
     return ""
 
 
+def wait_until_playing(daemon, amctl: Path, args) -> str:
+    """Waits for the first song: `queue` works before it has loaded. Returns a problem, or ""."""
+    deadline = time.monotonic() + START_SECONDS
+    status = {}
+    while time.monotonic() < deadline and daemon.poll() is None:
+        status = playback_status(amctl, args.name) or {}
+        if status.get("state") == "playing" and status.get("duration_micros", 0) > 0:
+            return too_short(status["duration_micros"] / 1e6, args.interval)
+        time.sleep(0.5)
+    if daemon.poll() is not None:
+        return "the daemon quit before a song played; see daemon.log"
+    return (
+        f"no song played within {START_SECONDS} seconds "
+        f"(the daemon says {status.get('state', 'nothing')}); see daemon.log"
+    )
+
+
+def too_short(length_s: float, interval_s: float) -> str:
+    """A line only adds back one song's length, so two that end between lines look like a stall."""
+    if length_s > interval_s:
+        return ""
+    return (
+        f"the song is {length_s:.0f} s long (30 is a preview: not signed in?), "
+        f"and --interval is {interval_s:g}; use a longer song or a shorter interval"
+    )
+
+
 def slope_per_hour(times: list[float], values: list[float]) -> float:
     """The straight line that best fits the points (least squares), as change per hour.
 
@@ -508,8 +539,12 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
             f"the sound stopped or cut out in {len(stalls)} of {len(with_sound)} lines "
             f"(at minute {when}{', ...' if len(stalls) > 10 else ''})"
         )
-    else:
+    elif all(r["state"] == "playing" for r in rows):
         lines.append("playback: played the whole time")
+    else:
+        lines.append("playback: no stalls while it played")
+    if args.songs and rows and not any(r["state"] == "playing" for r in rows):
+        fail("no song ever played")
     not_playing = [r for r in rows if r["state"] not in ("playing", "")]
     silent = [r for r in rows if r["state"] != "playing" or r["sample_rate_hz"] in ("", 0)]
     backwards = [r for r in rows if r["played_s"] != "" and r["played_s"] < 0]
@@ -611,7 +646,10 @@ def main() -> int:
         daemon = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env, **group)
         signal.signal(signal.SIGINT, stop_early)
         signal.signal(signal.SIGTERM, stop_early)
-        if problem := play_songs(amctl, args):
+        problem = play_songs(amctl, args)
+        if not problem and args.songs:
+            problem = wait_until_playing(daemon, amctl, args)
+        if problem:
             print(problem)
             stop_daemon(daemon, log_path)
             return 1
@@ -645,6 +683,11 @@ def main() -> int:
             if played is not None and played < 0 and row["state"] == "playing":
                 played += last_duration_s
             last_duration_s = status.get("duration_micros", 0) / 1e6
+            if args.songs and row["state"] == "playing" and last_duration_s > 0:
+                if problem := too_short(last_duration_s, args.interval):
+                    print(problem)
+                    stop_daemon(daemon, log_path)
+                    return 1
             row["played_s"] = round(played, 1) if played is not None else ""
             span = row["elapsed_s"] - last["elapsed_s"] if last else 0
             row["stalled"] = (

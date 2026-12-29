@@ -222,17 +222,31 @@ def settled_glitches(log_path: Path) -> tuple[int, int]:
         numbers = newer
 
 
-def prepare(daemon, amctl: Path, args):
-    """Sets the volume, and starts the song, if there is one. Tries until the daemon answers."""
+def prepare(daemon, amctl: Path, args) -> str:
+    """Sets the volume, and starts the song, if there is one. Tries until the daemon answers.
+
+    Returns a problem, or "".
+    """
     commands = [["volume", str(args.volume)]] if args.volume is not None else []
     if args.song:
         commands += [["repeat", "one"], ["load", "song", args.song]]
     deadline = now() + args.start_timeout
     for command in commands:
-        while now() < deadline and daemon.poll() is None:
-            if subprocess.run(with_name(amctl, args.name, *command), capture_output=True).returncode == 0:
+        while True:
+            try:
+                done = subprocess.run(
+                    with_name(amctl, args.name, *command),
+                    capture_output=True, text=True, encoding="utf-8", timeout=10,
+                )
+                said, worked = done.stdout + done.stderr, done.returncode == 0
+            except subprocess.TimeoutExpired:
+                said, worked = "no answer", False
+            if worked:
                 break
+            if now() >= deadline or daemon.poll() is not None:
+                return f"amctl {' '.join(command)} didn't work: {said.strip()}"
             time.sleep(0.5)
+    return ""
 
 
 def wait_until_playing(daemon, amctl: Path, args) -> dict | None:
@@ -531,9 +545,11 @@ def main() -> int:
         played = None
         spare = None
         try:
-            prepare(daemon, amctl, args)
-            status = wait_until_playing(daemon, amctl, args)
-            if status is None:
+            problem = prepare(daemon, amctl, args)
+            status = None if problem else wait_until_playing(daemon, amctl, args)
+            if problem:
+                print(problem)
+            elif status is None:
                 print(f"the daemon didn't start playing. The end of {log_path}:")
                 log.flush()
                 print("".join(log_path.read_text(errors="replace").splitlines(True)[-10:]))

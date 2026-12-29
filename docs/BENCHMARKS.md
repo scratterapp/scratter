@@ -303,8 +303,24 @@ with a release build of `main` plus the other pull requests open then:
 | Catalog parser (`catalog_parse`), median | 0.91 to 0.92 ms, 0 allocations |
 | Spectrum (`spectrum_fft`) | 33 to 36 µs an update, 0.11 to 0.12% of a core |
 
-There's no 4-hour soak for Windows yet; `tools/soak/soak.py --songs` can do it. The
-50 window relaunches are in the window's own table below.
+**4-hour soak** (`tools/soak/soak.py --songs`, 2026-12-29, `windows-msvc-release` at
+b8ae9f1d, one 5-minute song over and over at volume 0): **failed on memory.** After the
+first 15 minutes:
+
+| | Start | End | Growth |
+| --- | --- | --- | --- |
+| All 9 processes, working sets | 513.2 MB | 564.1 MB | +14.0 MB an hour |
+| All 9, private and shared memory (the one judged) | 299.9 MB | 349.8 MB | +12.9 MB an hour, limit 10 |
+| WebView2's page (the renderer) | 111.1 MB | 154.4 MB | +12.2 MB an hour |
+| `scratterd` itself | 40.9 MB | 41.8 MB | +0.2 MB an hour |
+
+- Nearly all of it is in the page's process. One run doesn't show whether that's a leak
+  or memory the browser would give back later.
+- The song played the whole time, with 1 late buffer and 0 dropped frames. Open handles
+  went from 3877 to 3915, 9 an hour.
+- Other builds ran on the PC in the first 20 minutes or so.
+
+The 50 window relaunches are in the window's own table below.
 
 ### kero's desktop
 
