@@ -159,6 +159,10 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep <> usPostUninstall then
     Exit;
+  // "Start at login" in the app's settings adds these (src/pal/win32/login_start.cpp).
+  RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#DataName}');
+  RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run',
+                 '{#DataName}');
   if SuppressibleMsgBox('Also remove your Apple Music sign-in and {#AppName}''s other saved data ' +
                         'from this PC?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES then
     Exit;

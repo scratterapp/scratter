@@ -46,6 +46,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -2945,6 +2946,96 @@ TEST_CASE("the settings sign in, and ask before signing out (#464)", "[library][
     }
 }
 
+TEST_CASE("the settings turn starting at login on and off (#444)", "[library][settings]") {
+    const Headless imgui{{960.0f, 700.0f}};
+    static std::string words;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        words = text;
+    };
+    using Answer = std::expected<bool, std::error_code>;
+    using Done = std::expected<void, std::error_code>;
+    Answer enabled = false;
+    int reads = 0;
+    std::vector<bool> asked;
+    Done done;
+    Scene scene;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    const auto shown = [&] {
+        words.clear();
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        ImGui::Begin("settings alone");
+        ImGui::LogToClipboard();
+        settings.draw(scene.fonts, scene.state, *scene.link);
+        ImGui::LogFinish();
+        ImGui::End();
+        ImGui::Render();
+        return words;
+    };
+    const auto away = [] {
+        ImGui::NewFrame();
+        ImGui::Render();
+    };
+    CHECK_FALSE(shown().contains("START AT LOGIN")); // nothing to change it with
+
+    settings.set_login_start({.enabled =
+                                  [&] {
+                                      ++reads;
+                                      return enabled;
+                                  },
+                              .set =
+                                  [&](bool on) {
+                                      asked.push_back(on);
+                                      if (done) {
+                                          enabled = on;
+                                      }
+                                      return done;
+                                  }});
+    away();
+
+    SECTION("where the platform can't, it isn't there") {
+        enabled = std::unexpected(std::make_error_code(std::errc::function_not_supported));
+        CHECK_FALSE(shown().contains("START AT LOGIN"));
+    }
+    SECTION("it's read once each time the page opens") {
+        CHECK(shown().contains("START AT LOGIN"));
+        CHECK(shown().contains("START AT LOGIN"));
+        CHECK(reads == 1);
+        away();
+        CHECK(shown().contains("START AT LOGIN"));
+        CHECK(reads == 2);
+    }
+    SECTION("On and Off change it, and a failure says so") {
+        CHECK_FALSE(shown().contains("Couldn't"));
+        const auto press = [&](const char* label) {
+            ImGuiWindow* window = ImGui::FindWindowByName("settings alone");
+            REQUIRE(window != nullptr);
+            const ImGuiID id = ImHashStr(label, 0, ImHashStr("login start", 0, window->ID));
+            ImGui::GetCurrentContext()->NavNextActivateId = id;
+            ImGui::GetCurrentContext()->NavNextActivateFlags = ImGuiActivateFlags_PreferInput;
+            shown();
+            return shown();
+        };
+        press("On");
+        CHECK(asked == std::vector{true});
+        CHECK(enabled == Answer{true});
+        press("Off");
+        CHECK(asked == std::vector{true, false});
+        CHECK(enabled == Answer{false});
+        done = std::unexpected(std::make_error_code(std::errc::permission_denied));
+        CHECK(press("On").contains("Couldn't change it: "));
+        CHECK(enabled == Answer{false});
+        away();
+        CHECK_FALSE(shown().contains("Couldn't"));
+    }
+    SECTION("so does one that can't be read") {
+        enabled = std::unexpected(std::make_error_code(std::errc::permission_denied));
+        CHECK(shown().contains("Couldn't check it: "));
+    }
+}
+
 TEST_CASE("the settings list the keyboard shortcuts (#640)", "[library][settings]") {
     const Headless imgui{{960.0f, 700.0f}};
     // ImGui's log of the words drawn ends up here, not on the real clipboard.
@@ -3048,7 +3139,7 @@ TEST_CASE("only the address asked for is copied (#853)", "[library][settings]") 
     CHECK(page.follow(state) == Step::Open);
     CHECK(page.follow(state) == Step::Nothing);
 
-    page.copy(**link);
+    page.copy(state, **link);
     CHECK(page.follow(state) == Step::Nothing); // not answered yet
     CHECK_FALSE(page.copied());
     state.sign_in_page_count = 2;
@@ -3059,12 +3150,61 @@ TEST_CASE("only the address asked for is copied (#853)", "[library][settings]") 
     CHECK(page.copied());
 
     // A copy never answered ends with its sign-in: the next one opens as usual.
-    page.copy(**link);
+    page.copy(state, **link);
     state.auth = am::common::AuthState::SignedOut;
     CHECK(page.follow(state) == Step::Nothing);
     CHECK_FALSE(page.copied());
     state.auth = am::common::AuthState::SigningIn;
     state.sign_in_page_count = 3;
+    CHECK(page.follow(state) == Step::Open);
+}
+
+TEST_CASE("Copy address waits for an address on its way (#853)", "[library][settings]") {
+    using Step = am::client::SignInPage::Step;
+    am::client::DaemonLinkOptions options;
+    options.name = "no_daemon_sip2";
+    const auto link = am::client::DaemonLink::start(std::move(options), [] {});
+    REQUIRE(link);
+    am::client::SignInPage page;
+    am::client::DaemonState state;
+    state.auth = am::common::AuthState::SigningIn;
+    const auto asked = [&link] { return (*link)->state().last_result.has_value(); };
+
+    // The browser's own address hasn't come yet: that one is copied, not a second one.
+    state.sign_in_page_due = true;
+    page.copy(state, **link);
+    page.copy(state, **link);
+    CHECK(page.follow(state) == Step::Nothing);
+    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+    CHECK_FALSE(asked());
+    state.sign_in_page_count = 1;
+    state.sign_in_page_due = false;
+    CHECK(page.follow(state) == Step::Copy);
+
+    // Two clicks before the next one comes: one address, copied.
+    page.copy(state, **link);
+    state.sign_in_page_due = true;
+    page.copy(state, **link);
+    CHECK(page.follow(state) == Step::Nothing);
+    state.sign_in_page_count = 2;
+    state.sign_in_page_due = false;
+    CHECK(page.follow(state) == Step::Copy);
+    CHECK(page.follow(state) == Step::Nothing);
+}
+
+TEST_CASE("an address whose sign-in has ended isn't opened or copied (#853)",
+          "[library][settings]") {
+    using Step = am::client::SignInPage::Step;
+    am::client::SignInPage page;
+    am::client::DaemonState state;
+    state.auth = am::common::AuthState::SigningIn;
+    CHECK(page.follow(state) == Step::Nothing);
+    state.sign_in_page_count = 1;
+    state.auth = am::common::AuthState::SignedOut;
+    CHECK(page.follow(state) == Step::Nothing);
+    state.auth = am::common::AuthState::SigningIn;
+    CHECK(page.follow(state) == Step::Nothing); // the next sign-in doesn't open it either
+    state.sign_in_page_count = 2;
     CHECK(page.follow(state) == Step::Open);
 }
 

@@ -21,6 +21,7 @@ namespace {
 constexpr std::array<UCHAR, 4> kLoopback{127, 0, 0, 1};
 constexpr std::array<UCHAR, 16> kLoopbackMapped{0, 0, 0,    0,    0,   0, 0, 0,
                                                 0, 0, 0xff, 0xff, 127, 0, 0, 1};
+constexpr std::array<UCHAR, 16> kLoopback6{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
 
 // Only the low 16 bits hold the network-order port; upper bits are unspecified.
 std::uint16_t port_of(DWORD field) { return ntohs(static_cast<u_short>(field & 0xffffU)); }
@@ -43,12 +44,13 @@ std::optional<DWORD> connection_owner(std::span<const MIB_TCPROW_OWNER_PID> rows
 }
 
 std::optional<DWORD> connection_owner(std::span<const MIB_TCP6ROW_OWNER_PID> rows,
-                                      std::uint16_t local_port, std::uint16_t remote_port) {
+                                      std::uint16_t local_port, std::uint16_t remote_port,
+                                      LoopbackFamily family) {
+    const auto& loopback = family == LoopbackFamily::IPv6 ? kLoopback6 : kLoopbackMapped;
     const auto row = std::ranges::find_if(rows, [&](const MIB_TCP6ROW_OWNER_PID& r) {
-        return r.dwState == MIB_TCP_STATE_ESTAB &&
-               std::ranges::equal(r.ucLocalAddr, kLoopbackMapped) &&
+        return r.dwState == MIB_TCP_STATE_ESTAB && std::ranges::equal(r.ucLocalAddr, loopback) &&
                port_of(r.dwLocalPort) == local_port &&
-               std::ranges::equal(r.ucRemoteAddr, kLoopbackMapped) &&
+               std::ranges::equal(r.ucRemoteAddr, loopback) &&
                port_of(r.dwRemotePort) == remote_port;
     });
     return row == rows.end() ? std::nullopt : std::optional(row->dwOwningPid);
@@ -61,9 +63,9 @@ namespace {
 using child_process::Handle;
 using child_process::os_error;
 
-template <typename Table>
-std::expected<std::optional<DWORD>, std::error_code>
-owner_in(ULONG family, std::uint16_t local_port, std::uint16_t remote_port) {
+// `find` gets the table's rows.
+template <typename Table, typename Find>
+std::expected<std::optional<DWORD>, std::error_code> owner_in(ULONG family, Find find) {
     constexpr int kTries = 5;
     DWORD size = 0;
     DWORD result = ERROR_INSUFFICIENT_BUFFER;
@@ -83,17 +85,22 @@ owner_in(ULONG family, std::uint16_t local_port, std::uint16_t remote_port) {
         return std::nullopt;
     }
     const auto* table = reinterpret_cast<const Table*>(buffer.data());
-    return win32_tcp::connection_owner(std::span(&table->table[0], table->dwNumEntries), local_port,
-                                       remote_port);
+    return find(std::span(&table->table[0], table->dwNumEntries));
 }
 
-std::expected<std::optional<DWORD>, std::error_code> owner_of(std::uint16_t local_port,
-                                                              std::uint16_t remote_port) {
-    auto owner = owner_in<MIB_TCPTABLE_OWNER_PID>(AF_INET, local_port, remote_port);
-    if (!owner || *owner) {
-        return owner;
+std::expected<std::optional<DWORD>, std::error_code>
+owner_of(std::uint16_t local_port, std::uint16_t remote_port, LoopbackFamily family) {
+    if (family == LoopbackFamily::IPv4) {
+        auto owner = owner_in<MIB_TCPTABLE_OWNER_PID>(AF_INET, [&](auto rows) {
+            return win32_tcp::connection_owner(rows, local_port, remote_port);
+        });
+        if (!owner || *owner) {
+            return owner;
+        }
     }
-    return owner_in<MIB_TCP6TABLE_OWNER_PID>(AF_INET6, local_port, remote_port);
+    return owner_in<MIB_TCP6TABLE_OWNER_PID>(AF_INET6, [&](auto rows) {
+        return win32_tcp::connection_owner(rows, local_port, remote_port, family);
+    });
 }
 
 struct UserSid {
@@ -117,10 +124,7 @@ std::expected<void, std::error_code> read_user(HANDLE token, UserSid& out) {
 std::expected<bool, std::error_code> loopback_peer_is_this_user(std::uint16_t server_port,
                                                                 std::uint16_t peer_port,
                                                                 LoopbackFamily family) {
-    if (family != LoopbackFamily::IPv4) { // not written yet (#162)
-        return std::unexpected(std::make_error_code(std::errc::address_family_not_supported));
-    }
-    const auto owner = owner_of(peer_port, server_port);
+    const auto owner = owner_of(peer_port, server_port, family);
     if (!owner) {
         return std::unexpected(owner.error());
     }
@@ -150,7 +154,7 @@ std::expected<bool, std::error_code> loopback_peer_is_this_user(std::uint16_t se
     }
 
     // Re-check ownership while holding `process` so PID reuse can't fool us.
-    const auto still = owner_of(peer_port, server_port);
+    const auto still = owner_of(peer_port, server_port, family);
     if (!still) {
         return std::unexpected(still.error());
     }

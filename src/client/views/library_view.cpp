@@ -794,7 +794,7 @@ void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
     }
     if (state.auth == AuthState::SigningIn) {
         if (sign_in_page_ != nullptr) {
-            sign_in_help(*sign_in_page_, link);
+            sign_in_help(*sign_in_page_, state, link);
             return;
         }
         ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);

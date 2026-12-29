@@ -1,5 +1,5 @@
-// src/pal/interfaces/login_start.hpp (#444). Neither platform has it yet. One
-// that gets it brings its own tests and takes this case off its list.
+// src/pal/interfaces/login_start.hpp (#444) on Linux, which doesn't have it yet. Its own tests take
+// this one's place once it does.
 
 #include "common/app_name.hpp"
 #include "login_start.hpp"
@@ -11,8 +11,7 @@
 #include <string>
 #include <system_error>
 
-TEST_CASE("login start fails with function_not_supported before either platform writes it",
-          "[login_start]") {
+TEST_CASE("login start fails with function_not_supported until Linux has it", "[login_start]") {
     const auto enabled = am::pal::login_start_enabled();
     REQUIRE_FALSE(enabled.has_value());
     CHECK(enabled.error() == std::errc::function_not_supported);

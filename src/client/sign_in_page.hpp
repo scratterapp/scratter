@@ -12,13 +12,16 @@ namespace am::client {
 // but can't always tell whether that worked, so the user can also ask for one to open by hand.
 //
 // An address works once and loading it twice ends the sign-in, so the one that may be open already
-// is never copied: copy() asks the daemon for another.
+// is never copied: copy() asks the daemon for another. A new address ends the one before it, so
+// while one is on its way copy() waits for that one instead.
 class SignInPage {
   public:
     enum class Step : std::uint8_t { Nothing, Open, Copy };
 
-    void copy(DaemonLink& link) {
-        link.sign_in();
+    void copy(const DaemonState& state, DaemonLink& link) {
+        if (!state.sign_in_page_due) {
+            link.sign_in();
+        }
         copy_next_ = true;
         copied_ = false;
     }
@@ -29,6 +32,8 @@ class SignInPage {
         if (state.auth != common::AuthState::SigningIn) {
             copy_next_ = false;
             copied_ = false;
+            seen_ = state.sign_in_page_count; // that sign-in is over, and its address dead
+            return Step::Nothing;
         }
         if (state.sign_in_page_count == seen_) {
             return Step::Nothing;
